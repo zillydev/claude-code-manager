@@ -269,6 +269,8 @@ mod tests {
             copied_overlap: None,
             forked_from_message: None,
             copied_from_message: None,
+            fork_boundary: None,
+            fork_label: None,
         }
     }
     fn act(id: &str, last: i64, awaiting: bool) -> SessionActivity {

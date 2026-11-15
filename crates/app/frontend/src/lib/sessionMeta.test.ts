@@ -20,6 +20,7 @@ import {
   reconcileMeta,
   nextPaletteColor,
   sessionTitle,
+  forkLabel,
   matchesSessionName,
   tagSuggestions,
   type SessionMeta,
@@ -30,6 +31,23 @@ const base: SessionMeta = {
   tags: [{ name: "wip", color: "#e5534b" }],
   sessions: { abc: { alias: "auth", tags: ["wip"], note: "n" } },
 };
+
+describe("forkLabel", () => {
+  const fork = { id: "abc", fork_label: "why does the test hang?" };
+  it("uses the alias when one is set", () => {
+    expect(forkLabel(base, fork)).toBe("auth");
+  });
+  it("falls through a blank alias", () => {
+    const m: SessionMeta = { ...base, sessions: { abc: { alias: "  " } } };
+    expect(forkLabel(m, fork)).toBe("why does the test hang?");
+  });
+  it("uses the fork label when there is no alias", () => {
+    expect(forkLabel(DEFAULT_META, fork)).toBe("why does the test hang?");
+  });
+  it("names a fork with neither", () => {
+    expect(forkLabel(DEFAULT_META, { id: "abc", fork_label: null })).toBe("(no prompt yet)");
+  });
+});
 
 describe("sessionTitle", () => {
   it("uses the alias when one is set (what the row shows)", () => {

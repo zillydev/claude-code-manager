@@ -2,6 +2,8 @@
 // alias/tags/note. Mirrors the Rust `session_meta` store; every mutator is pure
 // (returns a new SessionMeta) and prunes entries with no remaining fields.
 
+import type { SessionSummary } from "../types";
+
 export interface Tag {
   name: string;
   color: string;
@@ -60,6 +62,14 @@ export function sessionTitle(
   claudeTitle: string,
 ): string {
   return meta.sessions[id]?.alias?.trim() || claudeTitle;
+}
+
+/** What a fork is listed as under its parent: its alias, else what it was made to ask. */
+export function forkLabel(
+  meta: SessionMeta,
+  session: Pick<SessionSummary, "id" | "fork_label">,
+): string {
+  return meta.sessions[session.id]?.alias?.trim() || session.fork_label || "(no prompt yet)";
 }
 
 /**

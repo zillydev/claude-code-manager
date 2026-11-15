@@ -3,6 +3,8 @@ import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { invoke } from "@tauri-apps/api/core";
 import type { SessionSummary } from "../types";
 import { buildLineageTree, type LineageNode } from "../lib/lineageTree";
+import { useSessionMeta } from "../hooks/useSessionMeta";
+import { forkLabel } from "../lib/sessionMeta";
 
 export default function LineageTree({
   sessions,
@@ -16,6 +18,7 @@ export default function LineageTree({
   onClose: () => void;
 }) {
   const root = useMemo(() => buildLineageTree(sessions, centerId), [sessions, centerId]);
+  const { meta } = useSessionMeta();
   const [snippets, setSnippets] = useState<Record<string, { snippet: string; onPath: boolean }>>(
     {},
   );
@@ -105,7 +108,9 @@ export default function LineageTree({
           }`}
         >
           <span className="mr-1.5 text-xs text-[var(--color-accent)]">{node.session.project_label}</span>
-          <span className="truncate">{node.session.title}</span>
+          <span className="truncate">
+            {node.edge === "forked" ? forkLabel(meta, node.session) : node.session.title}
+          </span>
           {isCurrent && <span className="ml-2 text-xs">● you</span>}
         </button>
         {node.children.map((c) => renderNode(c, depth + 1, node))}

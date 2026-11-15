@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::display::extract_tag;
-use super::event::Event;
+use super::event::{Event, MessageContent, UserBlock};
 
 /// One row of the sessions list.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -46,6 +46,12 @@ pub struct SessionSummary {
     /// (shared root) uuid, which is a message in `copied_from`. Set by
     /// `store::discover`; `None` otherwise.
     pub copied_from_message: Option<String>,
+    /// This file's own uuid for the last stamped message line: the last message copied from the
+    /// parent. Every message after it was written in the fork. `None` when not a fork.
+    pub fork_boundary: Option<String>,
+    /// What to call this fork under its parent: the latest rename after the boundary, else the first
+    /// prompt typed after it. `None` when neither exists, or when not a fork.
+    pub fork_label: Option<String>,
 }
 
 const TITLE_MAX_CHARS: usize = 60;
@@ -63,10 +69,11 @@ pub fn summarize(
     let mut git_branch: Option<String> = None;
     let mut forked_from: Option<String> = None;
     let mut forked_from_message: Option<String> = None;
+    let mut boundary: Option<(usize, Option<String>)> = None;
     let mut last_event_at: Option<SystemTime> = None;
     let mut awaiting_input = false;
 
-    for ev in events {
+    for (i, ev) in events.iter().enumerate() {
         if ev.is_activity_turn() {
             if let Some(ts) = ev.timestamp() {
                 last_event_at = Some(SystemTime::from(ts));
@@ -80,6 +87,7 @@ pub fn summarize(
         if let Some(src) = ev.forked_from_session() {
             forked_from = Some(src.to_string());
             forked_from_message = ev.forked_from_message().map(str::to_string);
+            boundary = Some((i, ev.uuid().map(|u| u.to_string())));
         }
         if cwd.is_none() {
             if let Some(c) = ev.cwd() {
@@ -118,6 +126,15 @@ pub fn summarize(
     }
 
     let title = session_title(events).map(truncate_title).unwrap_or_else(|| "(untitled)".to_string());
+    // A fork copies its parent's renames too, so only lines after the boundary describe the fork.
+    let (fork_boundary, fork_label) = match boundary {
+        Some((at, uuid)) => {
+            let own = &events[at + 1..];
+            let label = latest_custom_title(own).or_else(|| own.iter().find_map(typed_prompt_of));
+            (uuid, label.map(truncate_title))
+        }
+        None => (None, None),
+    };
 
     SessionSummary {
         id,
@@ -135,6 +152,8 @@ pub fn summarize(
         copied_overlap: None,
         forked_from_message,
         copied_from_message: None,
+        fork_boundary,
+        fork_label,
     }
 }
 
@@ -201,6 +220,26 @@ fn prompt_of(ev: &Event) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Text the user typed as a prompt: stricter than [`prompt_of`], which also takes slash commands,
+/// `!` shell commands and queued commands.
+fn typed_prompt_of(ev: &Event) -> Option<String> {
+    let Event::User(u) = ev else { return None };
+    if u.is_meta.unwrap_or(false) || u.is_compact_summary.unwrap_or(false) || u.is_sidechain {
+        return None;
+    }
+    if let MessageContent::Blocks(blocks) = &u.message.content {
+        if blocks.iter().any(|b| matches!(b, UserBlock::ToolResult { .. })) {
+            return None;
+        }
+    }
+    let text = u.message.content.text();
+    let t = text.trim();
+    if t.is_empty() || t.starts_with('<') || t.starts_with("[Request interrupted") {
+        return None;
+    }
+    Some(t.to_string())
 }
 
 fn prompt_text(raw: &str) -> Option<String> {
@@ -919,5 +958,74 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":"a newer prompt"}}"#,
         ]);
         assert_eq!(title_of(&events), "renamed");
+    }
+
+    const STAMP: &str = r#"{"type":"user","uuid":"00000000-0000-0000-0000-00000000000b","forkedFrom":{"sessionId":"parent","messageUuid":"00000000-0000-0000-0000-00000000000b"},"message":{"role":"user","content":"copied from the parent"}}"#;
+    const RENAME: &str = r#"{"type":"custom-title","customTitle":"named fork"}"#;
+
+    fn typed(text: &str) -> String {
+        format!(r#"{{"type":"user","message":{{"role":"user","content":{}}}}}"#, serde_json::Value::String(text.into()))
+    }
+
+    fn fork_of(raw: &[&str]) -> SessionSummary {
+        summarize_events(&lines(raw))
+    }
+
+    #[test]
+    fn a_fork_with_nothing_after_the_boundary_has_a_boundary_and_no_label() {
+        let s = fork_of(&[STAMP]);
+        assert_eq!(s.fork_boundary.as_deref(), Some("00000000-0000-0000-0000-00000000000b"));
+        assert_eq!(s.fork_label, None);
+    }
+
+    #[test]
+    fn the_first_prompt_typed_after_the_boundary_is_the_label_and_stays() {
+        let first = typed("why does the test hang?");
+        let later = typed("now fix it");
+        let s = fork_of(&[&typed("asked in the parent"), STAMP, &first, &later]);
+        assert_eq!(s.fork_label.as_deref(), Some("why does the test hang?"));
+        assert_eq!(s.title, "now fix it", "the title still follows the latest prompt");
+    }
+
+    #[test]
+    fn commands_queued_prompts_and_tool_results_are_not_typed_prompts() {
+        let skipped = [
+            r#"{"type":"user","message":{"role":"user","content":"<command-message>deploy</command-message>\n<command-name>/deploy</command-name>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<bash-input>git status</bash-input>"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"typed while it worked"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"T1","content":"ok"},{"type":"text","text":"beside a result"}]}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"inserted by the system"}}"#,
+        ];
+        let first = typed("the real question");
+        let mut raw = vec![STAMP];
+        raw.extend(skipped);
+        raw.push(&first);
+        assert_eq!(fork_of(&raw).fork_label.as_deref(), Some("the real question"));
+    }
+
+    #[test]
+    fn only_a_rename_after_the_boundary_labels_the_fork() {
+        let prompt = typed("the fork's question");
+        let inherited = fork_of(&[RENAME, STAMP, &prompt]);
+        assert_eq!(inherited.fork_label.as_deref(), Some("the fork's question"), "the parent's rename is ignored");
+        let own = fork_of(&[STAMP, &prompt, RENAME]);
+        assert_eq!(own.fork_label.as_deref(), Some("named fork"), "a rename outranks the first prompt");
+    }
+
+    #[test]
+    fn a_session_with_no_stamp_has_no_boundary_or_label() {
+        let s = fork_of(&[&typed("hello"), RENAME]);
+        assert_eq!(s.fork_boundary, None);
+        assert_eq!(s.fork_label, None);
+    }
+
+    #[test]
+    fn the_boundary_is_the_forks_own_id_even_when_the_stamp_names_another() {
+        let s = fork_of(&[
+            r#"{"type":"user","uuid":"00000000-0000-0000-0000-0000000000f1","forkedFrom":{"sessionId":"p","messageUuid":"00000000-0000-0000-0000-0000000000a1"},"message":{"role":"user","content":"a"}}"#,
+            r#"{"type":"assistant","uuid":"00000000-0000-0000-0000-0000000000f2","forkedFrom":{"sessionId":"p","messageUuid":"00000000-0000-0000-0000-0000000000a2"},"message":{"role":"assistant","content":[]}}"#,
+        ]);
+        assert_eq!(s.fork_boundary.as_deref(), Some("00000000-0000-0000-0000-0000000000f2"));
+        assert_eq!(s.forked_from_message.as_deref(), Some("00000000-0000-0000-0000-0000000000a2"));
     }
 }

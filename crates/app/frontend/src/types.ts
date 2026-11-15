@@ -23,6 +23,10 @@ export interface SessionSummary {
   forked_from_message: string | null;
   /// The parent message uuid a detected copy branched at (its shared-root head).
   copied_from_message: string | null;
+  /// This file's own uuid for the last message copied from the parent; set only on a fork.
+  fork_boundary: string | null;
+  /// The fork's latest rename after the boundary, else its first typed prompt; set only on a fork.
+  fork_label: string | null;
 }
 
 /// A child session that branched from a given message of the open session.

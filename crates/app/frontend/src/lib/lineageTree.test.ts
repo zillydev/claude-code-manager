@@ -17,6 +17,8 @@ const mk = (over: Partial<SessionSummary> & { id: string }): SessionSummary => (
   copied_overlap: null,
   forked_from_message: null,
   copied_from_message: null,
+  fork_boundary: null,
+  fork_label: null,
   ...over,
 });
 
