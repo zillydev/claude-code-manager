@@ -24,6 +24,9 @@ import { useFind } from "../hooks/useFind";
 import { useEditor } from "../hooks/useEditor";
 import CommitResultBanner from "./CommitResultBanner";
 import ForkMarker from "./ForkMarker";
+import ForkOrigin from "./ForkOrigin";
+import MarkLane, { LANE_PX } from "./MarkLane";
+import { collectMarks, isMarkStepKey, markTitle, stepTarget, turnSnippet } from "../lib/sessionMarks";
 import Dropdown, { menuItemClass } from "./Dropdown";
 import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
@@ -48,8 +51,14 @@ type ImageCopy = { uuid: string; state: "busy" | "done" | "error"; error?: strin
 
 interface Props {
   session: RenderedSession;
-  branchPoints?: Map<string, ForkRef[]>;
-  onOpenSession?: (s: SessionSummary) => void;
+  /** Sessions forked or copied from this one. */
+  derived?: ForkRef[];
+  /** This session's own summary, and its parent's when it is a fork. */
+  summary?: SessionSummary | null;
+  parent?: SessionSummary | null;
+  onOpenSession?: (s: SessionSummary, messageId?: string) => void;
+  /** Scroll to and flash a message of this session, or say why it can't be shown. */
+  onJumpToMessage?: (uuid: string) => void;
   /** Open the lineage tree for this session; omitted/null when it has no lineage. */
   onViewTree?: (() => void) | null;
   /** Scroll+flash request (uuid + a nonce that bumps per request, so the same
@@ -73,8 +82,11 @@ interface Props {
 
 export default function Transcript({
   session,
-  branchPoints,
+  derived,
+  summary = null,
+  parent = null,
   onOpenSession,
+  onJumpToMessage,
   onViewTree,
   scrollToMessage,
   visible = true,
@@ -167,17 +179,38 @@ export default function Transcript({
     () => applyMode(session.turns, mode),
     [mode, session.turns],
   );
-  // A mode switch keeps the turn at the top of the view in place. Measured during the render that
-  // switches, while the DOM still shows the old mode; put back once the new one has laid out.
-  const shownMode = useRef(mode);
-  const modeAnchor = useRef<ScrollAnchor | null>(null);
-  if (shownMode.current !== mode) {
-    shownMode.current = mode;
-    modeAnchor.current = !atBottomRef.current && turnsRef.current ? viewAnchor(turnsRef.current) : null;
+  const { marks, rows } = useMemo(
+    () =>
+      collectMarks({
+        all: session.turns,
+        visible: visibleTurns,
+        derived: derived ?? [],
+        bookmarks: bookmarkUuids ?? [],
+        summary,
+        parent,
+      }),
+    [session.turns, visibleTurns, derived, bookmarkUuids, summary, parent],
+  );
+  const hasLane = marks.length > 0 && !viewingBranch;
+  const markTitles = useMemo(() => {
+    const byId = new Map<string, RenderedTurn>();
+    for (const t of session.turns) for (const id of turnUuids(t)) byId.set(id, t);
+    return marks.map((m) => {
+      const turn = byId.get(m.target);
+      return markTitle(m, turn ? turnSnippet(turn) : "", mode.name);
+    });
+  }, [marks, session.turns, mode.name]);
+  // A mode switch or the lane coming and going re-wraps every message; the top turn stays put. Measured during the
+  // render that changes it, while the DOM still shows the old layout, and put back once the new one has laid out.
+  const shownLayout = useRef({ mode, hasLane });
+  const layoutAnchor = useRef<ScrollAnchor | null>(null);
+  if (shownLayout.current.mode !== mode || shownLayout.current.hasLane !== hasLane) {
+    shownLayout.current = { mode, hasLane };
+    layoutAnchor.current = !atBottomRef.current && turnsRef.current ? viewAnchor(turnsRef.current) : null;
   }
   useEffect(() => {
-    const anchor = modeAnchor.current;
-    modeAnchor.current = null;
+    const anchor = layoutAnchor.current;
+    layoutAnchor.current = null;
     if (!anchor) return;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
@@ -192,7 +225,7 @@ export default function Transcript({
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [mode]);
+  }, [mode, hasLane]);
   // Why a jump landed nowhere, when it does. Cleared by the next one.
   const [jumpMiss, setJumpMiss] = useState<JumpTarget | null>(null);
   // Bumped to re-run the jump after leaving a hiding mode, without re-firing it on
@@ -332,6 +365,27 @@ export default function Transcript({
     }
   }, [session.id, visibleTurns.length, scrollToMessage?.n, setPinned, scheduleRestore]);
 
+  // One flash at a time: a jump back to a message flashed moments ago would otherwise be cut short by the
+  // earlier flash's timer.
+  const flashRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
+  const flash = useCallback((el: HTMLElement) => {
+    const ring = ["ring-2", "ring-[var(--color-accent)]", "rounded"];
+    const prev = flashRef.current;
+    if (prev) {
+      window.clearTimeout(prev.timer);
+      prev.el.classList.remove(...ring);
+    }
+    el.classList.add(...ring);
+    flashRef.current = {
+      el,
+      timer: window.setTimeout(() => {
+        el.classList.remove(...ring);
+        flashRef.current = null;
+      }, 1600),
+    };
+  }, []);
+  useEffect(() => () => window.clearTimeout(flashRef.current?.timer), []);
+
   // Scroll to + flash a specific message (e.g. a fork point opened from the
   // lineage tree). Keyed on the message too, so it also fires when the target is
   // the already-open session. Matches against the turn's full uuid list, so a
@@ -377,11 +431,7 @@ export default function Transcript({
         } else {
           el.scrollIntoView({ block: "center" });
         }
-        el.classList.add("ring-2", "ring-[var(--color-accent)]", "rounded");
-        setTimeout(
-          () => el.classList.remove("ring-2", "ring-[var(--color-accent)]", "rounded"),
-          1600,
-        );
+        flash(el);
         // A find result carries its search: open the bar on it, starting inside this message.
         const { term, uuid } = scrollToMessage;
         if (term) {
@@ -394,7 +444,7 @@ export default function Transcript({
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [session.id, scrollToMessage?.uuid, scrollToMessage?.n, rejump, setPinned, findOpenBar]);
+  }, [session.id, scrollToMessage?.uuid, scrollToMessage?.n, rejump, setPinned, findOpenBar, flash]);
 
   // A jump that landed nowhere can become possible later: showing a rewound
   // branch re-renders the session under the SAME id, so neither the request nor
@@ -442,6 +492,50 @@ export default function Transcript({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, findOpenBar]);
+
+  // ⌘] / ⌘[: the last step and where it left the view, for stepTarget.
+  const lastStep = useRef<{ index: number; scrollTop: number } | null>(null);
+  const stepRaf = useRef(0);
+  useEffect(() => {
+    lastStep.current = null;
+  }, [session.id]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const dir = isMarkStepKey(e);
+      if (!dir || !visible || !hasLane) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      e.preventDefault();
+      const scroller = turnsRef.current;
+      if (!scroller) return;
+      const steps = marks.filter((m) => !m.hidden);
+      const contentTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
+      const tops = steps.map((m) => {
+        const el = scroller.querySelector<HTMLElement>(`[data-msg-uuids~="${m.uuid}"]`);
+        return el ? el.getBoundingClientRect().top - contentTop : Infinity;
+      });
+      const index = stepTarget(tops, scroller.scrollTop, dir, lastStep.current);
+      if (index === null) return;
+      onJumpToMessage?.(steps[index].target);
+      // Remember where the jump leaves the view once it has settled.
+      cancelAnimationFrame(stepRaf.current);
+      lastStep.current = { index, scrollTop: NaN };
+      let prev = NaN;
+      let still = 0;
+      let frames = 0;
+      const settle = () => {
+        const top = scroller.scrollTop;
+        still = top === prev ? still + 1 : 0;
+        prev = top;
+        if (lastStep.current?.index === index) lastStep.current = { index, scrollTop: top };
+        if (++frames < 30 && (frames < 4 || still < 3)) stepRaf.current = requestAnimationFrame(settle);
+      };
+      stepRaf.current = requestAnimationFrame(settle);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, hasLane, marks, onJumpToMessage]);
+  useEffect(() => () => cancelAnimationFrame(stepRaf.current), []);
 
   // A different session means different turn indices: drop the bar's state.
   useEffect(() => {
@@ -574,7 +668,11 @@ export default function Transcript({
 
       {/* Turns (wrapped so the find gutter can overlay the scroller's edge) */}
       <div className="relative flex-1 min-h-0">
-      <div ref={turnsRef} className="no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 py-4 space-y-4">
+      <div
+        ref={turnsRef}
+        className="no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 py-4 space-y-4"
+        style={hasLane ? { paddingRight: `calc(var(--spacing) * 5 + ${LANE_PX}px)` } : undefined}
+      >
         {editor.result && (
           <CommitResultBanner result={editor.result} onDismiss={editor.dismiss} />
         )}
@@ -588,11 +686,7 @@ export default function Transcript({
             turn.type === "user" || turn.type === "assistant" ? turn.uuid : null;
           const forkPending =
             editor.pending?.kind === "fork" && editor.pending.uuid === forkUuid;
-          let marks: ForkRef[] | undefined;
-          if (branchPoints) {
-            if (forkUuid) marks = branchPoints.get(forkUuid);
-            if (!marks && ownUuid) marks = branchPoints.get(ownUuid);
-          }
+          const row = rows.get(i);
           return (
             <Fragment key={turnKeyList[i]}>
               <div onContextMenu={(e) => turnMenu.open(e, turn)}>
@@ -600,7 +694,7 @@ export default function Transcript({
                   turn={turn}
                   turnIndex={i}
                   onFork={handleFork}
-                  bookmarked={ownUuid !== null && bookmarkSet.has(ownUuid)}
+                  bookmarked={!!row?.bookmarked}
                   onToggleBookmark={handleToggleBookmark}
                   forkPending={!!forkPending}
                   imageCopy={imageCopy && imageCopy.uuid === ownUuid ? imageCopy : null}
@@ -610,9 +704,10 @@ export default function Transcript({
                   modeSeq={modeSeq}
                 />
               </div>
-              {marks && onOpenSession && (
-                <ForkMarker refs={marks} onOpen={onOpenSession} />
+              {row && row.refs.length > 0 && onOpenSession && (
+                <ForkMarker refs={row.refs} onOpen={onOpenSession} />
               )}
+              {row?.origin && onOpenSession && <ForkOrigin origin={row.origin} onOpen={onOpenSession} />}
             </Fragment>
           );
         })}
@@ -620,6 +715,17 @@ export default function Transcript({
       </div>
 
       <CustomScrollbar scrollerRef={turnsRef} contentKey={visibleTurns.length} />
+      {hasLane && onJumpToMessage && (
+        <MarkLane
+          scrollerRef={turnsRef}
+          marks={marks}
+          titles={markTitles}
+          contentKey={visibleTurns.length}
+          visible={visible}
+          dimmed={findOpen}
+          onActivate={(m) => onJumpToMessage(m.target)}
+        />
+      )}
 
       {/* Overview ruler: every find match's position, active one brighter.
           pointer-events-none so the scrollbar underneath stays usable. */}
@@ -684,7 +790,10 @@ export default function Transcript({
           top, ↓ while pinned to the bottom); a column keeps ↓ anchored in place
           when ↑ appears above it. */}
       {(!atTop || !atBottom) && (
-        <div className="absolute bottom-4 right-5 z-10 flex flex-col gap-2">
+        <div
+          className="absolute bottom-4 right-5 z-10 flex flex-col gap-2"
+          style={hasLane ? { right: `calc(var(--spacing) * 5 + ${LANE_PX}px)` } : undefined}
+        >
           {!atTop && (
             <button
               onClick={jumpToTop}
@@ -1154,7 +1263,7 @@ function TurnActions({
             <button
               role="menuitem"
               className={menuItemClass}
-              title="Flag this message; find it in the sidebar bookmark browser"
+              title="Flag this message: it gets a tick beside the scrollbar, and is listed in the sidebar bookmark browser"
               onClick={() => {
                 close();
                 onToggleBookmark();

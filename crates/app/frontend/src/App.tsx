@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useSessions, useTranscript } from "./hooks/useSessions";
 import Sidebar from "./components/Sidebar";
@@ -178,6 +178,28 @@ export default function App() {
       });
     },
     [],
+  );
+
+  // Memoised: Transcript keys its marks on these identities.
+  const openId = transcript?.id ?? null;
+  const lineage = useMemo(() => {
+    const summary = openId ? sessions.find((s) => s.id === openId) ?? null : null;
+    const parent = summary?.forked_from ? sessions.find((s) => s.id === summary.forked_from) ?? null : null;
+    const derived: ForkRef[] = [];
+    for (const s of sessions) {
+      if (s.forked_from === openId && s.forked_from_message) derived.push({ session: s, kind: "forked" });
+      if (s.copied_from === openId && s.copied_from_message) derived.push({ session: s, kind: "copied" });
+    }
+    return { summary, parent, derived };
+  }, [sessions, openId]);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const jumpToMessage = useCallback(
+    (uuid: string) => {
+      const t = targetRef.current;
+      if (t) openSession({ id: t.sessionId, file_path: t.filePath, project_label: t.projectLabel }, uuid);
+    },
+    [openSession],
   );
 
   // A session to open by id — from a clicked link, or a fork just written — held until the session list can answer.
@@ -586,20 +608,6 @@ export default function App() {
               sessions.some(
                 (s) => s.forked_from === transcript.id || s.copied_from === transcript.id,
               );
-            const branchPoints = new Map<string, ForkRef[]>();
-            const addBranch = (msg: string, ref: ForkRef) => {
-              const arr = branchPoints.get(msg);
-              if (arr) arr.push(ref);
-              else branchPoints.set(msg, [ref]);
-            };
-            for (const s of sessions) {
-              if (s.forked_from === transcript.id && s.forked_from_message) {
-                addBranch(s.forked_from_message, { session: s, kind: "forked" });
-              }
-              if (s.copied_from === transcript.id && s.copied_from_message) {
-                addBranch(s.copied_from_message, { session: s, kind: "copied" });
-              }
-            }
             return (
               <>
                 <LineageBanner
@@ -611,8 +619,11 @@ export default function App() {
                 <div className="flex-1 overflow-hidden">
                   <Transcript
                     session={transcript}
-                    branchPoints={branchPoints}
-                    onOpenSession={(s) => openSession(s)}
+                    derived={lineage.derived}
+                    summary={lineage.summary}
+                    parent={lineage.parent}
+                    onOpenSession={(s, msg) => openSession(s, msg)}
+                    onJumpToMessage={jumpToMessage}
                     onOpenSessionId={openForkedSession}
                     onViewTree={hasLineage ? () => setLineageFor(transcript.id) : null}
                     scrollToMessage={target?.scrollToMessage ?? null}

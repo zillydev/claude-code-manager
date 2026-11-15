@@ -49,7 +49,7 @@ A tool to browse, search, edit, compact, harvest, and resume Claude Code session
 
 ## Bookmarks
 
-- **Message bookmarks** — flag any user/assistant message from its ⋯ menu (metadata-only, so pre-compaction turns work too); stored as the turn's head uuid in `session-meta.json` (`bookmarks: [uuid]`), live across windows. An accent **⚑** marks bookmarked turns; the sidebar's **⚑ tab** shows the all-sessions browser — grouped by session, snippets + times via `message_previews` — where a click opens that session scrolled to the message (instantly when it's already open). Query them too: `is:bookmarked` in the find tab. Derived sessions do NOT inherit bookmarks. → `2026-08-05-message-bookmarks-design`
+- **Message bookmarks** — flag any user/assistant message from its ⋯ menu (metadata-only, so pre-compaction turns work too); stored as the turn's head uuid in `session-meta.json` (`bookmarks: [uuid]`), live across windows. An accent **⚑** marks bookmarked turns; the sidebar's **⚑ tab** shows the all-sessions browser — grouped by session, snippets + times via `message_previews` — where a click opens that session scrolled to the message (instantly when it's already open). Query them too: `is:bookmarked` in the find tab. Derived sessions do NOT inherit bookmarks. In the open session a bookmarked message also gets a ⚑ tick beside the scrollbar. → `2026-08-05-message-bookmarks-design`
 
 ## Editing & surgery
 
@@ -64,6 +64,7 @@ A tool to browse, search, edit, compact, harvest, and resume Claude Code session
 - **Cross-session copy lineage** — inferred from shared message-uuid overlap (handles background-restart / manual-`/compact` copies that split a session across files); bidirectional badges + banner. → `2026-06-17-compaction-lineage-design`
 - **Inline "forked from here" markers** — at the deepest copied message (the real branch point) in the parent session. → `2026-06-17-fork-point-markers-design`
 - **Lineage tree** — on-demand overlay showing a session's whole fork/copy family as an indented tree (`◀ origin` root, `⑂ forked at "…"` / `⧉ copied · N shared` edges, `● you`), opened from the transcript `⑂ Tree` button or the clickable sidebar `⑂ N`/`⧉ N` badges; click a node to open it. A branch label links to the **parent session scrolled to + flashing the branch message** (matched across merged assistant turns); it's plain text with an explanatory tooltip when that point sits on an edited-away branch the transcript doesn't render. → `2026-06-24-lineage-tree-design`
+- **Mark ticks beside the scrollbar** — a 12px lane left of the scrollbar, drawn only when the open session has marks: a ⑂ tick per fork point (accent), a ⚑ tick per bookmark (green), and a grey ⮌ tick where this session, a fork, left its parent. Click a tick to scroll to and flash its message; close ticks merge into one with a count; ticks hidden by the view mode are dashed and lead to the "Show in Default mode" notice; the lane dims while the find bar is open. `⌘]` / `⌘[` step through the marks, wrapping. Inside a fork, a "⮌ forked from here · above is copied from …" row sits under the last copied message, with a button that opens the parent there. Forks are listed under their parent by the first prompt typed in them (or alias/rename). → `2026-11-15-fork-ticks-design`
 
 ## Harvest (read-only session mining)
 
