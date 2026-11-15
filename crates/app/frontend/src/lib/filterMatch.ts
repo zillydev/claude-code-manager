@@ -17,20 +17,16 @@ export function matches(haystack: string, query: string): boolean {
 }
 
 /**
- * Filter project groups by `query`, matching the project NAME or any of its
- * directories — with 59 projects, `mono` and `Emergent/mono` should both find
- * the same row. A group survives when its name matches (keeping all its cwds,
- * so a name search doesn't hide directories) or, failing that, with only the
- * cwds that match.
+ * Filter project groups by `query`. A plain word matches the project NAME only
+ * (keeping all its cwds), so `lab` doesn't also find every project under
+ * `…/lab/…`. A query containing `/` is a path search instead, narrowing each
+ * group to the cwds that contain it — how `work/mono` picks one of two `mono`s.
  */
 export function matchProjectGroups(groups: ProjectGroup[], query: string): ProjectGroup[] {
   if (!query.trim()) return groups;
+  if (!query.includes("/")) return groups.filter((g) => matches(g.name, query));
   const out: ProjectGroup[] = [];
   for (const g of groups) {
-    if (matches(g.name, query)) {
-      out.push(g);
-      continue;
-    }
     const cwds = g.cwds.filter((c) => matches(c, query));
     if (cwds.length > 0) out.push({ name: g.name, cwds });
   }

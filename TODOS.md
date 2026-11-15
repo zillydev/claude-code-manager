@@ -51,3 +51,4 @@
 - [x] in the session header, a long session title squeezes the project name onto two lines (e.g. "status-" / "demo") instead of keeping it on one line and truncating the title
 - [x] reopening a session shows "(no result)" on all but the last of a set of parallel tool calls
 - [x] switching sessions very quickly logs an unhandled error and leaves a terminal event listener behind
+- [x] the project selector search should match only the root directories, not the path. for example, when I search "lab", it shows many projects because their paths have "lab" in them. but it should only match the actual lab project

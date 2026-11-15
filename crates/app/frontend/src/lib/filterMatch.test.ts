@@ -32,18 +32,24 @@ describe("matchProjectGroups", () => {
     expect(matchProjectGroups(groups, "")).toHaveLength(3);
   });
 
-  it("matches on the project name, keeping all of its directories", () => {
+  it("matches a plain word on the project name only, keeping all of its directories", () => {
     const out = matchProjectGroups(groups, "mono");
-    // "mono" the name, plus "deployer" whose cwd contains mono/
-    expect(out.map((g) => g.name)).toEqual(["mono", "deployer"]);
+    // "deployer" lives under mono/ but its name doesn't match
+    expect(out.map((g) => g.name)).toEqual(["mono"]);
     expect(out[0].cwds).toHaveLength(2);
   });
 
-  it("matches on a directory, narrowing that group to the matching cwds", () => {
-    const out = matchProjectGroups(groups, "work");
+  it("does not match a plain word against directories", () => {
+    expect(matchProjectGroups(groups, "Emergent")).toEqual([]);
+    expect(matchProjectGroups(groups, "work")).toEqual([]);
+  });
+
+  it("treats a query with a slash as a path search, narrowing to matching cwds", () => {
+    const out = matchProjectGroups(groups, "work/mono");
     expect(out).toHaveLength(1);
     expect(out[0].name).toBe("mono");
     expect(out[0].cwds).toEqual(["/Users/z/work/mono"]);
+    expect(matchProjectGroups(groups, "Emergent/").map((g) => g.name)).toEqual(["mono", "deployer"]);
   });
 
   it("drops groups that match neither name nor directory", () => {
