@@ -29,8 +29,8 @@ pub struct SessionSummary {
     /// request input (input + cache_creation + cache_read). Matches the token
     /// count Claude Code's TUI shows, not a cumulative lifetime sum.
     pub total_tokens: u64,
-    /// The source session this one was forked from (Claude Code's `forkedFrom`,
-    /// also written by claude-code-manager forks/edits). `None` if not derived.
+    /// The session this one was forked from: the `forkedFrom.sessionId` of the last stamped message
+    /// line, which the fork that created this session wrote. `None` if not a fork.
     pub forked_from: Option<String>,
     /// Ancestor session this one's history was copied from, inferred from shared
     /// message uuids (fork / resume / background-restart copies that Claude Code
@@ -39,8 +39,8 @@ pub struct SessionSummary {
     pub copied_from: Option<String>,
     /// Number of messages shared with `copied_from` (display: "N shared").
     pub copied_overlap: Option<usize>,
-    /// The parent MESSAGE uuid this session forked at (`forkedFrom.messageUuid`).
-    /// The branch point for an explicit fork; `None` otherwise.
+    /// The parent's message uuid this session forked at: `forkedFrom.messageUuid` from the same stamp
+    /// as `forked_from`. `None` when that stamp has none, or when not a fork.
     pub forked_from_message: Option<String>,
     /// The parent MESSAGE uuid a detected copy branched at — the copy's head
     /// (shared root) uuid, which is a message in `copied_from`. Set by
@@ -75,17 +75,11 @@ pub fn summarize(
             // probe in `parse::last_activity` so the two can't disagree.
             awaiting_input = ev.awaits_user();
         }
+        // Both come from the last stamp: a fork of a fork also carries the stamps it inherited, and each
+        // fork stamps after them, so the last one names this session's direct parent and fork point.
         if let Some(src) = ev.forked_from_session() {
-            if forked_from.is_none() {
-                forked_from = Some(src.to_string());
-            }
-            // `forkedFrom.messageUuid` is per-line provenance — every copied line
-            // records its OWN original uuid. The fork POINT is the deepest copied
-            // message, so the LAST one wins (forked_from_session is only set on
-            // user/assistant events).
-            if let Some(m) = ev.forked_from_message() {
-                forked_from_message = Some(m.to_string());
-            }
+            forked_from = Some(src.to_string());
+            forked_from_message = ev.forked_from_message().map(str::to_string);
         }
         if cwd.is_none() {
             if let Some(c) = ev.cwd() {
@@ -737,12 +731,55 @@ mod tests {
             "p".into(),
             UNIX_EPOCH,
         );
-        assert_eq!(s.forked_from.as_deref(), Some("src"), "session id is first-wins");
+        assert_eq!(s.forked_from.as_deref(), Some("src"));
         assert_eq!(
             s.forked_from_message.as_deref(),
             Some("deepest-copied"),
             "fork point is the deepest copied message"
         );
+    }
+
+    fn stamped(session: &str, msg: Option<&str>) -> Event {
+        let mut u = match user("x", false) {
+            Event::User(u) => u,
+            _ => unreachable!(),
+        };
+        u.forked_from = Some(ForkedFrom { session_id: session.into(), message_uuid: msg.map(Into::into) });
+        Event::User(u)
+    }
+
+    fn summarize_events(events: &[Event]) -> SessionSummary {
+        summarize(events, uuid::Uuid::new_v4(), PathBuf::from("/x.jsonl"), "p".into(), UNIX_EPOCH)
+    }
+
+    #[test]
+    fn a_fork_of_a_fork_names_its_direct_parent_and_that_parents_message() {
+        let s = summarize_events(&[
+            stamped("grandparent", Some("gp-msg")),
+            user("added in the parent", false),
+            stamped("parent", Some("parent-msg")),
+        ]);
+        assert_eq!(s.forked_from.as_deref(), Some("parent"));
+        assert_eq!(s.forked_from_message.as_deref(), Some("parent-msg"));
+    }
+
+    #[test]
+    fn a_stamp_on_every_copied_line_gives_the_last_lines_message() {
+        let s = summarize_events(&[
+            stamped("src", Some("m1")),
+            stamped("src", Some("m2")),
+            stamped("src", Some("m3")),
+            user("typed in the fork", false),
+        ]);
+        assert_eq!(s.forked_from.as_deref(), Some("src"));
+        assert_eq!(s.forked_from_message.as_deref(), Some("m3"));
+    }
+
+    #[test]
+    fn a_last_stamp_without_a_message_does_not_keep_an_earlier_one() {
+        let s = summarize_events(&[stamped("grandparent", Some("gp-msg")), stamped("parent", None)]);
+        assert_eq!(s.forked_from.as_deref(), Some("parent"));
+        assert_eq!(s.forked_from_message, None);
     }
 
     #[test]

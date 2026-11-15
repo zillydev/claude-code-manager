@@ -419,6 +419,39 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_of_a_fork_summarizes_to_its_direct_parent() {
+        use crate::session::{parse::parse_file, summary::summarize};
+        use std::io::Write;
+        let body = format!(
+            concat!(
+                r#"{{"type":"user","uuid":"{a}","parentUuid":null,"sessionId":"OLD","timestamp":"2026-01-01T00:00:00.000Z","message":{{"role":"user","content":"hi"}}}}"#, "\n",
+                r#"{{"type":"assistant","uuid":"{b}","parentUuid":"{a}","sessionId":"OLD","timestamp":"2026-01-01T00:00:01.000Z","message":{{"id":"m1","role":"assistant","content":[{{"type":"text","text":"yo"}}]}}}}"#, "\n",
+            ),
+            a = A, b = B
+        );
+        let src = write_tmp("fof", &body);
+        let root = tmp_root("fof");
+        let fork_b = clone_prefix(&root, &read_raw(&src).unwrap(), B.parse().unwrap(), &opts()).unwrap();
+        let b_path = std::path::Path::new(&fork_b.new_path);
+        let added = format!(
+            r#"{{"type":"user","uuid":"{c}","parentUuid":"{b}","sessionId":"{sid}","timestamp":"2026-01-01T00:00:02.000Z","message":{{"role":"user","content":"only in B"}}}}"#,
+            c = C, b = B, sid = fork_b.new_session_id
+        );
+        let mut f = std::fs::OpenOptions::new().append(true).open(b_path).unwrap();
+        writeln!(f, "{added}").unwrap();
+        drop(f);
+
+        let fork_c = clone_prefix(&root, &read_raw(b_path).unwrap(), C.parse().unwrap(), &opts()).unwrap();
+        let c_path = std::path::PathBuf::from(&fork_c.new_path);
+        let events = parse_file(&c_path).unwrap().events;
+        let s = summarize(&events, fork_c.new_session_id.parse().unwrap(), c_path, "p".into(), std::time::UNIX_EPOCH);
+        assert_eq!(s.forked_from.as_deref(), Some(fork_b.new_session_id.as_str()));
+        assert_eq!(s.forked_from_message.as_deref(), Some(C));
+        std::fs::remove_file(&src).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn clone_rejects_an_unknown_cut() {
         let body = format!(
             r#"{{"type":"user","uuid":"{a}","parentUuid":null,"sessionId":"OLD","message":{{"role":"user","content":"hi"}}}}"#,

@@ -155,8 +155,7 @@ export default function Transcript({
   const editor = useEditor();
   const sourcePath = session.source_path;
 
-  // This session's bookmarks, in transcript order, labelled from the rendered
-  // turns — no backend needed while the session is open.
+  // The set of bookmarked message ids for this session.
   const bookmarkUuids = metaEntry?.bookmarks;
   const bookmarkSet = useMemo(() => new Set(bookmarkUuids ?? []), [bookmarkUuids]);
 
@@ -1155,7 +1154,7 @@ function TurnActions({
             <button
               role="menuitem"
               className={menuItemClass}
-              title="Flag this message; find it via the header ⚑ list or the sidebar bookmark browser"
+              title="Flag this message; find it in the sidebar bookmark browser"
               onClick={() => {
                 close();
                 onToggleBookmark();
