@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# scripts/prove [name ...]: replay scripts/proofs/*.sh, each on a freshly restarted agent copy over a new
+# fixture sandbox, never the real ~/.claude (verify-ui skill, "Proofs"). Prints PASS/FAIL per proof.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$ROOT"
+
+proofs=()
+if [[ $# -gt 0 ]]; then
+  for name in "$@"; do
+    f="scripts/proofs/${name%.sh}.sh"
+    [[ -f "$f" ]] || { echo "prove: no $f" >&2; exit 3; }
+    proofs+=("$f")
+  done
+else
+  shopt -s nullglob
+  proofs=(scripts/proofs/*.sh)
+fi
+if [[ ${#proofs[@]} -eq 0 ]]; then
+  echo "prove: no proofs in scripts/proofs"
+  exit 0
+fi
+
+paths="$(scripts/agent-app.sh paths)"
+state="$(sed -n 's/^state=//p' <<<"$paths")"
+config="$(sed -n 's/^config=//p' <<<"$paths")"
+out="$state/proofs"
+mkdir -p "$out"
+
+failed=0
+report=()
+for proof in "${proofs[@]}"; do
+  name="$(basename "$proof" .sh)"
+  log="$out/$name.log"
+  shot="$out/$name.png"
+  sandbox="$out/$name/claude"
+  rm -rf "$out/$name" "$log" "$shot"
+  mkdir -p "$sandbox"
+  : >"$log"
+  fixture="$(sed -n 's/^# fixture: *//p' "$proof" | head -1)"
+  printf '\033[1;34m[prove]\033[0m %s\n' "$name" >&2
+  if [[ -n "$fixture" ]] && ! (read -ra cmd <<<"$fixture" && "${cmd[@]}" "$sandbox") >>"$log" 2>&1; then
+    report+=("FAIL  $name  the fixture failed  log: $log")
+    failed=1
+    continue
+  fi
+  if ! scripts/agent-app.sh restart --sandbox "$sandbox" >>"$log" 2>&1; then
+    report+=("FAIL  $name  the agent copy did not start  log: $log")
+    failed=1
+    continue
+  fi
+  scripts/ui logs --clear >/dev/null
+  status=PASS
+  why=""
+  if ! PROOF_SANDBOX="$sandbox" PROOF_CONFIG="$config" bash "$proof" >>"$log" 2>&1; then
+    status=FAIL
+    why="the proof failed"
+  fi
+  errors="$(scripts/ui logs 2>&1 || true)"
+  if [[ "$errors" != "(no console errors or warnings)" ]]; then
+    printf '\nconsole:\n%s\n' "$errors" >>"$log"
+    status=FAIL
+    why="${why:+$why; }console errors"
+  fi
+  scripts/ui snap "$shot" >/dev/null 2>&1 || true
+  [[ "$status" == PASS ]] || failed=1
+  report+=("$status  $name  ${why:+$why  }$shot  log: $log")
+done
+
+# Left running, the copy would keep showing the last proof's sandbox.
+scripts/agent-app.sh stop >/dev/null 2>&1 || true
+printf '%s\n' "${report[@]}"
+exit $failed

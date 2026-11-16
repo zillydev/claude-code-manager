@@ -7,12 +7,15 @@ text is exactly Label, else contains it), or two numbers `X Y` in CSS px.
   ui [--guided] windows             --guided targets the guided dev app (make dev-guided)
   ui snap [PATH] [--width PT]       PNG of the webview (default: <state>/snap-NNN.png)
   ui eval EXPR | ui eval --body 'stmts; return x'
-  ui click TARGET [--double]        ui hover TARGET   (JS-synthesized: no CSS :hover)
+  ui click TARGET [--double|--right]  --right opens the page's own menu (not in an editable field)
+  ui hover TARGET                   JS-synthesized: no CSS :hover
   ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, ...)
   ui text [SELECTOR]                visible text, trimmed
   ui find TARGET                    matches with their boxes
   ui wait TARGET [--gone] [--timeout S]
+  ui until EXPR [--timeout S]       wait for a page expression to be truthy
   ui logs [--clear]                 console errors/warnings and uncaught errors
+  ui focus [--blur]                 the page hears its window gain (or lose) focus; nothing moves
   ui resize W H
 """
 import argparse
@@ -96,16 +99,21 @@ def js(window, body):
 
 
 def locate(window, target, scroll=True):
-    """CSS px centre of the target, scrolled into view first."""
+    """CSS px centre of the target, scrolled into view first when it is not."""
     body = FIND_JS % json.dumps(target) + (
         """
 if (!els.length) return null;
 const el = els[0];
-%s
+const r0 = el.getBoundingClientRect();
+if (%s && (r0.top < 0 || r0.left < 0 || r0.bottom > innerHeight || r0.right > innerWidth)) {
+  el.scrollIntoView({ block: "center", inline: "center" });
+  // The scroll's events land a frame later; a person's click comes after them, not before.
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+}
 const r = el.getBoundingClientRect();
 return { x: r.left + r.width / 2, y: r.top + r.height / 2, count: els.length };
 """
-        % ('el.scrollIntoView({ block: "center", inline: "center" });' if scroll else "")
+        % ("true" if scroll else "false")
     )
     found = js(window, body)
     if not found:
@@ -149,6 +157,7 @@ def main():
     sp = sub.add_parser("click")
     sp.add_argument("target", nargs="+")
     sp.add_argument("--double", action="store_true")
+    sp.add_argument("--right", action="store_true")
     sp = sub.add_parser("hover")
     sp.add_argument("target", nargs="+")
     sp = sub.add_parser("type")
@@ -164,9 +173,14 @@ def main():
     sp.add_argument("target", nargs="+")
     sp.add_argument("--gone", action="store_true")
     sp.add_argument("--timeout", type=float, default=10)
+    sp = sub.add_parser("until")
+    sp.add_argument("expr")
+    sp.add_argument("--timeout", type=float, default=10)
     sp = sub.add_parser("logs")
     sp.add_argument("--clear", action="store_true")
     sub.add_parser("native")
+    sp = sub.add_parser("focus")
+    sp.add_argument("--blur", action="store_true")
     sp = sub.add_parser("resize")
     sp.add_argument("width", type=float)
     sp.add_argument("height", type=float)
@@ -194,6 +208,7 @@ def main():
         req = {"cmd": a.cmd, "window": w, "x": x, "y": y}
         if a.cmd == "click":
             req["count"] = 2 if a.double else 1
+            req["button"] = "right" if a.right else "left"
         request(req)
         if a.cmd == "hover":
             # WebKit drops native mouse moves in an inactive app: synthesize them so React's
@@ -232,12 +247,22 @@ return els.slice(0, 20).map((el) => {
             if time.time() > deadline:
                 sys.exit(f"ui: timed out waiting for {target!r}{' to go' if a.gone else ''}")
             time.sleep(0.2)
+    elif a.cmd == "until":
+        deadline = time.time() + a.timeout
+        while not js(w, f"return !!({a.expr}\n);"):
+            if time.time() > deadline:
+                sys.exit(f"ui: timed out waiting for {a.expr!r}")
+            time.sleep(0.2)
+        print("ok")
     elif a.cmd == "logs":
         entries = js(w, "const l = window.__cmAgentLog || []; const out = l.slice(); %s return out;" % ("l.length = 0;" if a.clear else ""))
         for e in entries:
             print(f"[{e['level']}] {e['text']}")
         if not entries:
             print("(no console errors or warnings)")
+    elif a.cmd == "focus":
+        request({"cmd": "focus", "window": w, "focused": not a.blur})
+        print("blurred" if a.blur else "focused")
     elif a.cmd == "native":
         r = request({"cmd": "native", "window": w})
         r.pop("ok")

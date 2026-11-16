@@ -24,6 +24,7 @@ It reads the user's real `~/.claude` sessions. Treat them as read-only: never pr
 | `scripts/agent-app.sh restart --sandbox DIR` (also `start`) | run on a sandbox Claude config dir (`CLAUDE_CONFIG_DIR=DIR`, e.g. from `scripts/guided.sh`) instead of the real `~/.claude` |
 | `scripts/agent-app.sh stop` | when done |
 | `scripts/agent-app.sh logs [n]` | backend stderr, panics |
+| `scripts/agent-app.sh paths` | the copy's state and config dirs (the hook relay's `hook-events.ndjson` is in the config dir) |
 
 Never run `make dev` yourself — that launches the user's own window.
 
@@ -39,19 +40,22 @@ Targets are a CSS selector, `text=Label` (innermost visible element with that te
 scripts/ui snap --width 1000          # PNG path (2x pixels); open it with Read and look
 scripts/ui text [selector]            # visible text, cheaper than a screenshot
 scripts/ui find 'text=Compact'        # matches with boxes
-scripts/ui click 'text=Settings'      # real, trusted clicks (scrolls into view first)
+scripts/ui click 'text=Settings'      # real, trusted clicks (scrolls into view first, and lets the scroll land)
+scripts/ui click --right 'text=Question 3'   # opens the page's own right-click menu
 scripts/ui click 'input[placeholder^="Filter"]'; scripts/ui type 'query'
 scripts/ui key Escape; scripts/ui key cmd+k; scripts/ui key shift+Tab
 scripts/ui key cmd+a; scripts/ui key Backspace   # ⌘ keys the page doesn't take run the app menu item, as in the real app
 scripts/ui wait 'text=Loading…' --gone --timeout 30
+scripts/ui until 'document.querySelector("#x")?.getBoundingClientRect().top >= 0' --timeout 5   # a page expression holds
 scripts/ui eval 'document.querySelectorAll(".row").length'
 scripts/ui eval --body 'const r = await something(); return r'
 scripts/ui logs [--clear]             # console errors/warnings, uncaught errors, rejections
 scripts/ui resize 900 700             # layout at other sizes
 scripts/ui windows; scripts/ui -w win-1 snap
+scripts/ui focus [--blur]             # the page hears its window gain focus, as when you click into it
 ```
 
-Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not; hover-revealed buttons still take clicks); `document.hasFocus()` is false; right-click and native menus/dialogs are not driven.
+Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not), so a button revealed only by CSS hover, like a message's ⋯, can't be clicked: use the row's right-click menu. The window never takes real focus: `scripts/ui focus` sends the page the same event, which is what makes opening a session count as viewing it. Native menus and dialogs are not driven.
 
 ## The loop
 
@@ -59,7 +63,30 @@ Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:h
 2. Walk the feature the way the user would: every new control, the empty/loading/error states you can reach, and one neighbouring feature it could break.
 3. After each step, `scripts/ui snap` and **look at the PNG**: layout, overflow, clipping, alignment, light text on light ground. Check `scripts/ui logs` for errors.
 4. Fix, re-run, repeat until clean. A blank screen or a render loop shows up here, not in vitest.
-5. Close the agent-app pass with a short report (not the user hand-off; that is the next section, "Hand off to the user"): what you exercised, what you fixed, the final screenshot(s), and only what you could not check (native menus, dialogs, real hover styling, multi-monitor, the PTY with a live claude).
+5. Save the walk as a proof (below), then run `make proofs`: every proof replays on a fresh copy over its own fixture sandbox, so a change that broke a neighbouring feature fails here instead of in the user's hands.
+6. Close the agent-app pass with a short report (not the user hand-off; that is the next section, "Hand off to the user"): what you exercised, what you fixed, the proofs you added and the `make proofs` result, the final screenshot(s), and only what you could not check (native menus, dialogs, real hover styling, multi-monitor, the PTY with a live claude).
+
+## Proofs
+
+A proof is the walk from step 2 kept as a script, so nobody has to rediscover how to reach a feature or what shows that it works. `scripts/proofs/<feature>.sh` drives the copy with `scripts/ui` and exits non-zero when the feature is not so. Its header is two lines, what it proves and the fixture that writes its sessions:
+
+```sh
+#!/usr/bin/env bash
+# Proof: a fork of a fork names its direct parent in the sidebar and in its transcript, whose button opens that parent.
+# fixture: scripts/fork-fixture.sh
+set -euo pipefail
+scripts/ui focus
+scripts/ui wait '[data-session-id="…"]' --timeout 10
+[[ "$(scripts/ui eval "document.querySelector('[data-session-id=\"…\"]').innerText")" == *"⮌ from B: and how would you fix it?"* ]]
+```
+
+- `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir, runs the fixture command on it (`<cmd> <dir>`; no fixture line leaves it empty), and restarts the copy with `--sandbox` on it. A proof never sees the real `~/.claude`. It fails a proof that exits non-zero or logs a console error or warning, saves a final screenshot and log per proof under the copy's state dir (`proofs/`), prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
+- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does) and `PROOF_CONFIG` (the copy's config dir: append hook events to its `hook-events.ndjson`).
+- Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line). Write a new one, or extend one, rather than building state by clicking.
+- Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui eval` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
+- Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.
+- Don't open the terminal tab in a proof: it would start the real `claude` through your `claude-tracked` wrapper.
+- One proof per user-facing feature, linked from its `FEATURES.md` entry (`Proof: scripts/proofs/<feature>.sh`). A bug fix adds the case that would have caught it to the feature's proof, and you show it fails without the fix: plant the bug, `scripts/prove <name>` fails, restore.
 
 ## Hand off to the user
 

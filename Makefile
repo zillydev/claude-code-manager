@@ -1,4 +1,4 @@
-.PHONY: dev dev-guided agent agent-stop build app install lint test print clean
+.PHONY: dev dev-guided agent agent-stop build app install lint test proofs print clean
 
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
@@ -60,6 +60,10 @@ lint:
 test: lint
 	cargo test
 	bash scripts/tests/guided_test.sh
+
+# Replay every scripts/proofs/*.sh on a fresh agent copy over its own fixture sandbox.
+proofs:
+	scripts/prove
 
 # Print session list (quick smoke test of the CLI + core)
 print:

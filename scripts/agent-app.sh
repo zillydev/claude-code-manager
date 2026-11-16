@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
-# with its own Vite server and throwaway config dir. One per checkout: start|stop|restart [--sandbox DIR]|status|logs
+# with its own Vite server and throwaway config dir. One per checkout: start|stop|restart [--sandbox DIR]|status|logs|paths
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -154,5 +154,6 @@ case "$cmd" in
     if alive app; then echo "running (vite :$(cat "$STATE/port"), state $STATE)"; else echo "stopped"; exit 1; fi
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR]|status|logs [n]" >&2; exit 3 ;;
+  paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
+  *) echo "usage: $0 start|stop|restart [--sandbox DIR]|status|logs [n]|paths" >&2; exit 3 ;;
 esac

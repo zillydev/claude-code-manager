@@ -5,12 +5,13 @@
 //! - `{"cmd":"windows"}`
 //! - `{"cmd":"snap","window":"main","path":"/tmp/x.png","width":800}` (width in points, optional)
 //! - `{"cmd":"eval","window":"main","js":"<async function body>"}`
-//! - `{"cmd":"click","window":"main","x":10,"y":20,"count":1}` (CSS px from the top left)
+//! - `{"cmd":"click","window":"main","x":10,"y":20,"count":1,"button":"left"}` (CSS px from the top left; "right" opens the page's own menu)
 //! - `{"cmd":"hover","window":"main","x":10,"y":20}`
 //! - `{"cmd":"key","window":"main","key":"Enter","mods":["cmd"]}`
 //! - `{"cmd":"type","window":"main","text":"hello"}`
 //! - `{"cmd":"resize","window":"main","width":1200,"height":800}`
 //! - `{"cmd":"native","window":"main"}` (AppKit visibility state, for diagnosing a hidden page)
+//! - `{"cmd":"focus","window":"main","focused":true}` (the page hears focus or blur; the window stays put)
 
 use std::ffi::OsString;
 
@@ -118,6 +119,7 @@ mod imp {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -127,7 +129,7 @@ mod imp {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
     use objc2::{msg_send, sel};
     use serde_json::{json, Value};
-    use tauri::{AppHandle, Manager, WebviewWindow};
+    use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
     use super::{window_title, Mode};
 
@@ -244,6 +246,7 @@ mod imp {
             }
         };
         eprintln!("agent bridge: listening on {}", path.display());
+        unsafe { watch_menu_actions() };
         let handle = app.handle().clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -251,6 +254,31 @@ mod imp {
                 std::thread::spawn(move || serve(&handle, stream));
             }
         });
+    }
+
+    /// Set when a menu item with its own target sends its action, by `watch_menu_actions`.
+    static MENU_ACTED: AtomicBool = AtomicBool::new(false);
+
+    /// WebKit hands a command key the page leaves alone to the main menu, which runs a targeted item
+    /// (New Window) but sends an untargeted one (Select All) to a key window the ghost never is.
+    unsafe fn watch_menu_actions() {
+        let center: *mut AnyObject = msg_send![AnyClass::get(c"NSNotificationCenter").unwrap(), defaultCenter];
+        let name = nsstring("NSMenuDidSendActionNotification");
+        let block = RcBlock::new(|note: *mut AnyObject| {
+            let info: *mut AnyObject = msg_send![note, userInfo];
+            if info.is_null() {
+                return;
+            }
+            let item: *mut AnyObject = msg_send![info, objectForKey: &*nsstring("MenuItem")];
+            if !item.is_null() {
+                let target: *mut AnyObject = msg_send![item, target];
+                if !target.is_null() {
+                    MENU_ACTED.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        let _: *mut AnyObject = msg_send![center, addObserverForName: &*name, object: std::ptr::null::<AnyObject>(),
+            queue: std::ptr::null::<AnyObject>(), usingBlock: &*block];
     }
 
     fn socket_path() -> PathBuf {
@@ -323,9 +351,10 @@ mod imp {
             "eval" => eval(&win, req["js"].as_str().ok_or("missing js")?.to_string()),
             "click" => {
                 let count = req["count"].as_u64().unwrap_or(1).max(1) as isize;
-                mouse(&win, num("x")?, num("y")?, Some(count))
+                let right = req["button"].as_str() == Some("right");
+                mouse(&win, num("x")?, num("y")?, Some(count), right)
             }
-            "hover" => mouse(&win, num("x")?, num("y")?, None),
+            "hover" => mouse(&win, num("x")?, num("y")?, None, false),
             "key" => {
                 let key = req["key"].as_str().ok_or("missing key")?;
                 let mods: Vec<&str> =
@@ -336,9 +365,10 @@ mod imp {
                     return keys(&win, vec![(chars, code)], flags);
                 }
                 eval(&win, "window.__cmAgentLastKey = null".into())?;
+                MENU_ACTED.store(false, Ordering::SeqCst);
                 keys(&win, vec![(chars.clone(), code)], flags)?;
                 let prevented = eval(&win, "return !!window.__cmAgentLastKey?.defaultPrevented".into())?;
-                if prevented["value"].as_bool() == Some(true) {
+                if prevented["value"].as_bool() == Some(true) || MENU_ACTED.load(Ordering::SeqCst) {
                     return Ok(json!({ "ok": true }));
                 }
                 menu_equivalent(&win, chars, flags)
@@ -356,6 +386,17 @@ mod imp {
                 keys(&win, strokes, 0)
             }
             "native" => native(&win),
+            // The ghost never takes real focus, so send the event Tauri sends when the OS gives it.
+            "focus" => {
+                let event = if req["focused"].as_bool().unwrap_or(true) { "tauri://focus" } else { "tauri://blur" };
+                let label = win.label().to_string();
+                win.emit_filter(event, (), |t| match t {
+                    EventTarget::Window { label: l } | EventTarget::WebviewWindow { label: l } => *l == label,
+                    _ => false,
+                })
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
             "resize" => {
                 win.set_size(tauri::LogicalSize::new(num("width")?, num("height")?)).map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true }))
@@ -533,7 +574,7 @@ mod imp {
     }
 
     /// `count` None moves the pointer only (hover); Some(n) clicks with clickCount n.
-    fn mouse(win: &WebviewWindow, x: f64, y: f64, count: Option<isize>) -> Result<Value, String> {
+    fn mouse(win: &WebviewWindow, x: f64, y: f64, count: Option<isize>, right: bool) -> Result<Value, String> {
         on_main(win, move |ns_window, wv, tx| unsafe {
             let at = window_point(wv, x, y);
             let number: isize = msg_send![ns_window, windowNumber];
@@ -551,12 +592,17 @@ mod imp {
                     pressure: 1.0f32
                 ]
             };
-            // NSEventTypeMouseMoved, LeftMouseDown, LeftMouseUp
+            // NSEventTypeMouseMoved, LeftMouseDown/Up (1, 2), RightMouseDown/Up (3, 4)
             let _: () = msg_send![wv, mouseMoved: event(5, 0)];
             if let Some(n) = count {
                 for i in 1..=n {
-                    let _: () = msg_send![wv, mouseDown: event(1, i)];
-                    let _: () = msg_send![wv, mouseUp: event(2, i)];
+                    if right {
+                        let _: () = msg_send![wv, rightMouseDown: event(3, i)];
+                        let _: () = msg_send![wv, rightMouseUp: event(4, i)];
+                    } else {
+                        let _: () = msg_send![wv, mouseDown: event(1, i)];
+                        let _: () = msg_send![wv, mouseUp: event(2, i)];
+                    }
                 }
             }
             reply_when_drained(wv, sel!(_doAfterProcessingAllPendingMouseEvents:), tx);
