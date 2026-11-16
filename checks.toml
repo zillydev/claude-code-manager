@@ -1,0 +1,6 @@
+# What agents are held to here: `proj check`, run by `make lint` and the pre-commit hook.
+# A correction a pattern can catch becomes a [[rule]] (see workbench/checks/*.toml), not a CLAUDE.md line.
+packs = ["react"]
+
+[allow]
+timers = ["crates/app/frontend/src/lib/time.ts"]

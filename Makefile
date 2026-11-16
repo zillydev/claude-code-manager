@@ -1,8 +1,9 @@
-.PHONY: dev dev-guided agent agent-stop build app install test print clean
+.PHONY: dev dev-guided agent agent-stop build app install lint test print clean
 
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
 PORT ?= 5173
+PROJ ?= proj
 
 # Launch the desktop app in dev mode (scripts/dev.sh). Frontend edits hot-reload
 # via Vite HMR. Rust edits never restart the app on their own (a restart steals
@@ -50,8 +51,13 @@ install: app
 	ditto "$(APP_BUNDLE)" "/Applications/$(APP_NAME)"
 	@echo "Installed $(APP_NAME) -> /Applications (quit + reopen if it was running)"
 
+# checks.toml rules against the ratchet baseline plus the comment check (proj check), then clippy.
+lint:
+	$(PROJ) check
+	cargo clippy --workspace --all-targets -- -D warnings
+
 # Run all tests
-test:
+test: lint
 	cargo test
 	bash scripts/tests/guided_test.sh
 
