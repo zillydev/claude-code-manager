@@ -1,16 +1,16 @@
-//! Stamping the poller's activity rows with what only the app knows: which
-//! sessions its terminals run, and what claude's hooks last said.
+//! The poller's per-session rows: stamped with what only the app knows (which sessions its
+//! terminals run, what claude's hooks last said), then read out by the status machine.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use claude_code_manager_core::session::status::{verdict, FileTurn, Hook, HookPhase, Indicator, Terminal};
 use claude_code_manager_core::session::summary::SessionSummary;
 use claude_code_manager_core::store::paths;
 use serde::Serialize;
 
 use crate::commands::SessionActivity;
-use crate::hooks::HookPhase;
-use crate::terminal::{Hosted, BUSY_QUIET_SECS};
+use crate::terminal::Hosted;
 
 /// A session running in a terminal that discovery can't list yet: claude writes
 /// its file on the first message, so the row is built from the terminal instead.
@@ -21,40 +21,47 @@ pub struct PendingSession {
     pub project_label: String,
 }
 
-fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, hook: Option<&HookPhase>, now: i64) {
+fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, hook: Option<&Hook>, exited: Option<i64>) {
     a.hosted = h.is_some();
     a.owner = h.map(|h| h.owner.clone());
-    a.busy = h.is_some_and(|h| now - h.last_busy_at < BUSY_QUIET_SECS);
-    a.busy_at = h.map_or(0, |h| h.last_busy_at);
-    a.hook = hook.cloned();
-    a.interrupt_at = h.map_or(0, |h| h.last_interrupt_at);
-    a.program = h.and_then(|h| h.program.clone());
+    a.state.terminal = h.map(|h| Terminal {
+        started_at: h.started_at,
+        busy_at: h.last_busy_at,
+        interrupt_at: h.last_interrupt_at,
+    });
+    a.state.report = h.and_then(|h| h.program.as_ref()).map(|p| p.report());
+    a.state.hook = hook.copied();
+    a.state.exited_at = exited;
 }
 
-/// Stamp `hosted`/`busy`/`hook` on the scanned rows, and mint rows for sessions
-/// the scan skipped — it only tail-reads files touched in the last 60s, and a
-/// long tool call and a parked question both write nothing, exactly when their
-/// indicator matters. `sessions` is read only when a row has to be minted.
-///
-/// `busy` is hosted AND recently talking: a PTY that exists says claude is
-/// alive, not that it is working — a session parked on a question is alive and
-/// silent, and used to read as "running" forever.
+fn epoch_secs(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The file region as the discovery snapshot last saw it.
+fn summary_file(s: &SessionSummary) -> FileTurn {
+    FileTurn::from_last(s.last_event_at.map(epoch_secs), s.awaiting_input)
+}
+
+/// Stamp the terminal and hook regions on the scanned rows, and mint rows for hosted, hooked or just-exited
+/// sessions the scan skipped (it reads only files touched in the last 60s). `sessions` is read only when minting.
 pub fn stamp_hosted(
     activity: &mut Vec<SessionActivity>,
     hosted: &[Hosted],
-    hook_state: &HashMap<String, HookPhase>,
+    exits: &BTreeMap<String, i64>,
+    hook_state: &HashMap<String, Hook>,
     sessions: impl FnOnce() -> Vec<SessionSummary>,
     root: &Path,
-    now: i64,
 ) {
     let by_id: BTreeMap<&str, &Hosted> = hosted.iter().map(|h| (h.session_id.as_str(), h)).collect();
     for a in activity.iter_mut() {
-        stamp(a, by_id.get(a.id.as_str()).copied(), hook_state.get(&a.id), now);
+        stamp(a, by_id.get(a.id.as_str()).copied(), hook_state.get(&a.id), exits.get(&a.id).copied());
     }
     // Awaiting needs no minted row — the discovery snapshot already says so;
     // attention/running have no other carrier.
-    let mut want: std::collections::BTreeSet<&str> = by_id.keys().copied().collect();
-    want.extend(hook_state.iter().filter(|(_, h)| h.phase != "awaiting").map(|(id, _)| id.as_str()));
+    let mut want: BTreeSet<&str> = by_id.keys().copied().collect();
+    want.extend(exits.keys().map(String::as_str));
+    want.extend(hook_state.iter().filter(|(_, h)| h.phase != HookPhase::Awaiting).map(|(id, _)| id.as_str()));
     for a in activity.iter() {
         want.remove(a.id.as_str());
     }
@@ -65,49 +72,55 @@ pub fn stamp_hosted(
     for id in want {
         let s = sessions.iter().find(|s| s.id.to_string() == id);
         let h = by_id.get(id).copied();
-        let mut row = SessionActivity {
-            id: id.to_string(),
-            last_event_at: 0,
-            awaiting_input: false,
-            hosted: false,
-            owner: None,
-            busy: false,
-            hook: None,
-            interrupt_at: 0,
-            busy_at: 0,
-            program: None,
-            pending: None,
-        };
-        stamp(&mut row, h, hook_state.get(id), now);
-        match (s.and_then(|s| s.last_event_at), h) {
-            (Some(at), _) => {
-                row.last_event_at =
-                    at.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                row.awaiting_input = s.is_some_and(|s| s.awaiting_input);
-            }
-            (None, Some(h)) => {
-                let file_path = match s {
-                    Some(s) => s.file_path.clone(),
-                    None => match uuid::Uuid::parse_str(id) {
-                        Ok(u) => paths::session_file_path(root, &h.cwd, u),
-                        Err(_) => continue,
-                    },
-                };
-                row.last_event_at = h.started_at;
-                // Nothing sent yet, so claude is waiting on the user, whatever its
-                // startup paint looked like to the busy meter.
-                row.awaiting_input = true;
-                row.busy = false;
-                row.pending = Some(PendingSession {
-                    cwd: h.cwd.clone(),
-                    file_path: file_path.to_string_lossy().into_owned(),
-                    project_label: paths::label_from_cwd(&h.cwd),
-                });
-            }
-            (None, None) => continue,
+        let file = s.map_or(FileTurn::Empty, summary_file);
+        let mut row = SessionActivity::from_file(id.to_string(), file);
+        stamp(&mut row, h, hook_state.get(id), exits.get(id).copied());
+        if file == FileTurn::Empty {
+            let Some(h) = h else { continue };
+            let file_path = match s {
+                Some(s) => s.file_path.clone(),
+                None => match uuid::Uuid::parse_str(id) {
+                    Ok(u) => paths::session_file_path(root, &h.cwd, u),
+                    Err(_) => continue,
+                },
+            };
+            row.last_event_at = h.started_at;
+            row.pending = Some(PendingSession {
+                cwd: h.cwd.clone(),
+                file_path: file_path.to_string_lossy().into_owned(),
+                project_label: paths::label_from_cwd(&h.cwd),
+            });
         }
         activity.push(row);
     }
+}
+
+/// Each row's verdict at `now`, plus a row for every other session whose verdict is not
+/// idle, so a session without a row is idle to every consumer.
+pub fn derive(
+    rows: &[SessionActivity],
+    sessions: &[SessionSummary],
+    last_viewed: &BTreeMap<String, i64>,
+    now: i64,
+) -> Vec<SessionActivity> {
+    let read_out = |mut a: SessionActivity| {
+        a.state.viewed = last_viewed.get(&a.id).copied();
+        a.status = verdict(&a.state, now);
+        a
+    };
+    let have: BTreeSet<&str> = rows.iter().map(|a| a.id.as_str()).collect();
+    let mut out: Vec<SessionActivity> = rows.iter().cloned().map(read_out).collect();
+    for s in sessions {
+        let id = s.id.to_string();
+        if have.contains(id.as_str()) || s.last_event_at.is_none() {
+            continue;
+        }
+        let row = read_out(SessionActivity::from_file(id, summary_file(s)));
+        if row.status.indicator != Indicator::Idle {
+            out.push(row);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -153,10 +166,10 @@ mod tests {
         }
     }
 
-    fn run(hosted: &[Hosted], hooks: &HashMap<String, HookPhase>, sessions: Vec<SessionSummary>) -> Vec<SessionActivity> {
+    fn run(hosted: &[Hosted], hooks: &HashMap<String, Hook>, sessions: Vec<SessionSummary>) -> Vec<SessionActivity> {
         let mut activity = Vec::new();
-        stamp_hosted(&mut activity, hosted, hooks, || sessions, Path::new("/root"), NOW);
-        activity
+        stamp_hosted(&mut activity, hosted, &BTreeMap::new(), hooks, || sessions, Path::new("/root"));
+        derive(&activity, &[], &BTreeMap::new(), NOW)
     }
 
     #[test]
@@ -182,15 +195,15 @@ mod tests {
     fn a_pending_session_reads_as_waiting_through_its_startup_paint() {
         // last_busy_at NOW-1: the boot banner stamped the terminal busy.
         let r = &run(&[hosted(ID)], &HashMap::new(), vec![])[0];
-        assert!(!r.busy);
-        assert!(r.awaiting_input);
+        assert_ne!(r.status.indicator, Indicator::Running);
+        assert!(r.status.awaiting_input);
     }
 
     #[test]
     fn a_pending_row_carries_hook_state() {
-        let hooks = HashMap::from([(ID.to_string(), HookPhase { phase: "attention", since: NOW - 2 })]);
+        let hooks = HashMap::from([(ID.to_string(), Hook { phase: HookPhase::Attention, since: NOW - 2, last: NOW - 2 })]);
         let r = &run(&[hosted(ID)], &hooks, vec![])[0];
-        assert_eq!(r.hook, Some(HookPhase { phase: "attention", since: NOW - 2 }));
+        assert_eq!(r.state.hook, Some(Hook { phase: HookPhase::Attention, since: NOW - 2, last: NOW - 2 }));
         assert!(r.pending.is_some());
     }
 
@@ -206,34 +219,64 @@ mod tests {
         let rows = run(&[hosted(ID)], &HashMap::new(), vec![summary(ID, Some(NOW - 100))]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].last_event_at, NOW - 100);
-        assert!(rows[0].busy, "a real session keeps its terminal's busy stamp");
+        assert_eq!(rows[0].state.terminal.unwrap().busy_at, NOW - 1, "a real session keeps its terminal's busy stamp");
         assert_eq!(rows[0].pending, None);
     }
 
     #[test]
     fn an_unhosted_session_with_no_file_is_never_minted() {
-        let hooks = HashMap::from([(ID.to_string(), HookPhase { phase: "running", since: NOW })]);
+        let hooks = HashMap::from([(ID.to_string(), Hook { phase: HookPhase::Running, since: NOW, last: NOW })]);
         assert!(run(&[], &hooks, vec![]).is_empty());
     }
 
     #[test]
     fn scanned_rows_are_stamped_not_duplicated() {
-        let mut activity = vec![SessionActivity {
-            id: ID.into(),
-            last_event_at: NOW - 3,
-            awaiting_input: false,
-            hosted: false,
-            owner: None,
-            busy: false,
-            hook: None,
-            interrupt_at: 0,
-            busy_at: 0,
-            program: None,
-            pending: None,
-        }];
-        stamp_hosted(&mut activity, &[hosted(ID)], &HashMap::new(), || panic!("no row to mint"), Path::new("/root"), NOW);
-        assert_eq!(activity.len(), 1);
-        assert!(activity[0].hosted && activity[0].busy);
-        assert_eq!(activity[0].pending, None);
+        let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 3 })];
+        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), &HashMap::new(), || panic!("no row to mint"), Path::new("/root"));
+        let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].hosted);
+        assert_eq!(rows[0].status.indicator, Indicator::Running);
+        assert_eq!(rows[0].pending, None);
+    }
+
+    #[test]
+    fn a_session_whose_terminal_just_exited_is_not_running() {
+        // Closed mid-turn 5 s ago: its last line is fresh enough for the backstop to call it running.
+        let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 6 })];
+        let exits = BTreeMap::from([(ID.to_string(), NOW - 5), ("44444444-4444-4444-8444-444444444444".to_string(), NOW - 5)]);
+        let quiet = summary("44444444-4444-4444-8444-444444444444", Some(NOW - 30));
+        stamp_hosted(&mut activity, &[], &exits, &HashMap::new(), || vec![quiet], Path::new("/root"));
+        let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
+        assert_eq!(rows.len(), 2, "the scan skipped the second; it is minted");
+        assert!(rows.iter().all(|r| r.status.indicator == Indicator::Idle && !r.hosted));
+    }
+
+    #[test]
+    fn every_session_that_is_not_idle_gets_a_row() {
+        // Quiet for minutes, so the scan skipped it: finished and unseen, its only carrier is this row.
+        let mut unseen = summary(ID, Some(NOW - 488));
+        unseen.awaiting_input = true;
+        let seen = summary("22222222-2222-4222-8222-222222222222", Some(NOW - 600));
+        let fresh = summary("33333333-3333-4333-8333-333333333333", Some(NOW - 100));
+        let viewed = BTreeMap::from([(ID.to_string(), NOW - 929), (seen.id.to_string(), NOW)]);
+        let rows = derive(&[], &[unseen, seen, fresh.clone()], &viewed, NOW);
+        let got: Vec<(String, Indicator, i64)> =
+            rows.iter().map(|r| (r.id.clone(), r.status.indicator, r.status.seen_at)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (ID.to_string(), Indicator::Unread, NOW - 488),
+                (fresh.id.to_string(), Indicator::Running, NOW - 100),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_view_reaches_every_row() {
+        let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::User { at: NOW - 3 })];
+        stamp_hosted(&mut activity, &[], &BTreeMap::new(), &HashMap::new(), Vec::new, Path::new("/root"));
+        assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 9)]), NOW)[0].status.indicator, Indicator::Unread);
+        assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 3)]), NOW)[0].status.indicator, Indicator::Idle);
     }
 }

@@ -6,6 +6,7 @@ pub mod file_changes;
 pub mod parse;
 pub mod raw;
 pub mod render;
+pub mod status;
 pub mod summary;
 pub mod surgery;
 pub mod tree;

@@ -11,20 +11,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use claude_code_manager_core::session::status::{verdict, FileTurn, Indicator, SessionState, Terminal};
 use claude_code_manager_core::session::summary::SessionSummary;
 use serde::Serialize;
 
 use crate::commands::SessionActivity;
-
-/// A mid-turn session counts as running until its last write goes this stale —
-/// generous so a long thinking pause (which writes nothing) doesn't drop it.
-/// Mirrors the frontend's `RUNNING_STALE_SECS`; a completed turn ends "running"
-/// at once regardless.
-///
-/// It is only a guess at "the process died mid-turn": a long tool call (a
-/// build, a CI poll) writes nothing for minutes and is still running. Hosted
-/// sessions skip it entirely — ccm holds their PTY, so liveness is known.
-pub const RUNNING_STALE_SECS: i64 = 180;
 
 /// Schema version of the published file. Bump on any incompatible change —
 /// consumers are expected to check it.
@@ -56,7 +47,7 @@ pub struct SessionStatus {
 
 /// Everything the mapping needs. Borrowed, so the caller keeps its locks short.
 pub struct Inputs<'a> {
-    /// Fresh tail-scan results (only recently-touched files appear here).
+    /// The poller's rows (see `activity::derive`): recently touched, hosted or hooked sessions.
     pub activity: &'a [SessionActivity],
     /// The discovery snapshot — every known session.
     pub sessions: &'a [SessionSummary],
@@ -75,104 +66,39 @@ pub struct Inputs<'a> {
 /// `last_viewed` entry), matching the sidebar's baseline so a fresh install
 /// doesn't publish hundreds of stale "unread"s.
 pub fn desired_state(input: Inputs<'_>) -> StatusFile {
-    let live: BTreeMap<&str, &SessionActivity> =
-        input.activity.iter().map(|a| (a.id.as_str(), a)).collect();
+    let rows = crate::activity::derive(input.activity, input.sessions, input.last_viewed, input.now);
+    let live: BTreeMap<&str, &SessionActivity> = rows.iter().map(|a| (a.id.as_str(), a)).collect();
 
     let mut sessions = BTreeMap::new();
     for s in input.sessions {
         let id = s.id.to_string();
-        // The activity scan is fresher than discovery; fall back to the
-        // snapshot for sessions it skipped (not touched recently).
-        let (mut last_event_at, mut awaiting, busy, busy_at, interrupt_at) =
-            match live.get(id.as_str()) {
-                Some(a) => (a.last_event_at, a.awaiting_input, a.busy, a.busy_at, a.interrupt_at),
-                None => match s.last_event_at {
-                    Some(t) => (epoch_secs(t), s.awaiting_input, false, 0, 0),
-                    None => continue, // no turns yet — nothing to report
-                },
-            };
         let hosted = input.hosted.get(&id);
-        // An Esc / Ctrl-C in ccm's own terminal ends the turn as surely as the
-        // file's interrupt marker — and Esc before the first token writes no
-        // marker and fires no hook, so the keystroke is the only witness.
-        if interrupt_at > last_event_at && !awaiting {
-            last_event_at = interrupt_at;
-            awaiting = true;
-        }
-        // Claude's own account (the opt-in hook relay) outranks inference
-        // unless the file refutes it: a running phase is only contradicted by
-        // a finished turn or an interrupt (both `awaiting`), never by the tool
-        // lines a turn writes — those handed mid-turn verdicts back to the
-        // quiet-terminal guess, which read a long silence as "parked".
-        let hook = live
-            .get(id.as_str())
-            .and_then(|a| a.hook.as_ref())
-            .filter(|h| h.since >= last_event_at || (h.phase == "running" && !awaiting));
-        // Claude's own report from ccm's terminal states what everything below
-        // infers; `idle` leaves the file's verdict on its last turn standing.
-        let program = live
-            .get(id.as_str())
-            .and_then(|a| a.program.as_ref())
-            .filter(|_| hosted.is_some());
-        let (running, waiting_since) = match program {
-            Some(p) => (
-                p.state == "working",
-                matches!(p.state.as_str(), "blocked" | "done" | "error").then_some(p.since),
-            ),
-            None => {
-                // Without hooks, a hosted session's terminal is the authority: claude's
-                // TUI talks while working and falls silent when it waits. The
-                // file-mtime backstop stays for sessions ccm cannot see into at all.
-                let running = match hook {
-                    // Unhosted: no PTY to prove liveness, so decay like the mtime guess —
-                    // from the last sign of life, hook or file line.
-                    Some(h) => {
-                        h.phase == "running"
-                            && (hosted.is_some()
-                                || input.now - h.since.max(last_event_at) < RUNNING_STALE_SECS)
-                    }
-                    None => {
-                        !awaiting
-                            && if hosted.is_some() {
-                                busy
-                            } else {
-                                input.now - last_event_at < RUNNING_STALE_SECS
-                            }
-                    }
+        let v = match live.get(id.as_str()) {
+            Some(a) => a.status,
+            // Without a row it is idle, so only a hosted one is published.
+            None if hosted.is_some() => {
+                let state = SessionState {
+                    file: FileTurn::from_last(s.last_event_at.map(epoch_secs), s.awaiting_input),
+                    terminal: Some(Terminal { started_at: 0, busy_at: 0, interrupt_at: 0 }),
+                    viewed: input.last_viewed.get(&id).copied(),
+                    ..Default::default()
                 };
-                // Something is waiting on the user that the file cannot show — a
-                // question, a permission prompt, a plan. Hooks date it exactly; the
-                // quiet-terminal inference dates it by when the talking stopped. Either
-                // way it reads as unread from that moment, because the file's last
-                // event is your own prompt, which you have by definition already seen.
-                let waiting_since = match hook {
-                    Some(h) if h.phase != "running" => Some(h.since),
-                    Some(_) => None,
-                    None => (hosted.is_some() && !busy && !awaiting).then_some(busy_at),
-                };
-                (running, waiting_since)
+                verdict(&state, input.now)
             }
+            None => continue,
         };
-        let attention_at = waiting_since.unwrap_or(last_event_at);
-        let unread = !running
-            && (awaiting || waiting_since.is_some())
-            && input.last_viewed.get(&id).is_some_and(|v| attention_at > *v);
-
-        if !running && !unread && hosted.is_none() {
-            continue;
-        }
-        let state = if running {
-            "running"
-        } else if unread {
-            "unread"
-        } else {
-            "idle"
+        let Some(last_event_at) = v.last_event_at else { continue }; // no turns yet — nothing to report
+        let state = match v.indicator {
+            Indicator::Running => "running",
+            Indicator::Unread => "unread",
+            Indicator::Idle if hosted.is_some() => "idle",
+            Indicator::Idle => continue,
         };
         sessions.insert(
             id,
             SessionStatus {
                 state: state.to_string(),
-                awaiting_input: awaiting,
+                awaiting_input: v.awaiting_input,
                 last_event_at,
                 cwd: s.cwd.clone(),
                 title: s.title.clone(),
@@ -244,7 +170,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
     use uuid::Uuid;
-    use crate::program_status::ProgramStatus;
+    use claude_code_manager_core::session::status::{Hook, HookPhase, Report, ReportState, RUNNING_STALE_SECS};
 
     const NOW: i64 = 1_800_000_000;
     const A: &str = "00000000-0000-0000-0000-00000000000a";
@@ -273,52 +199,30 @@ mod tests {
             fork_label: None,
         }
     }
+    fn row(id: &str, last: i64, awaiting: bool, terminal: Option<Terminal>) -> SessionActivity {
+        let mut a = SessionActivity::from_file(id.into(), FileTurn::from_last(Some(last), awaiting));
+        a.hosted = terminal.is_some();
+        a.state.terminal = terminal;
+        a
+    }
     fn act(id: &str, last: i64, awaiting: bool) -> SessionActivity {
-        SessionActivity {
-            id: id.into(),
-            last_event_at: last,
-            awaiting_input: awaiting,
-            hosted: false,
-            owner: None,
-            busy: false,
-            busy_at: 0,
-            hook: None,
-            interrupt_at: 0,
-            program: None,
-            pending: None,
-        }
+        row(id, last, awaiting, None)
     }
     /// Hosted with a talking terminal — claude is actually working.
     fn busy_act(id: &str, last: i64) -> SessionActivity {
-        SessionActivity {
-            id: id.into(),
-            last_event_at: last,
-            awaiting_input: false,
-            hosted: true,
-            owner: None,
-            busy: true,
-            busy_at: last,
-            hook: None,
-            interrupt_at: 0,
-            program: None,
-            pending: None,
-        }
+        row(id, last, false, Some(Terminal { started_at: 0, busy_at: NOW - 1, interrupt_at: 0 }))
     }
     /// Hosted but silent since `quiet_at` — parked on a question, or just sitting.
     fn quiet_act(id: &str, last: i64, quiet_at: i64) -> SessionActivity {
-        SessionActivity {
-            id: id.into(),
-            last_event_at: last,
-            awaiting_input: false,
-            hosted: true,
-            owner: None,
-            busy: false,
-            busy_at: quiet_at,
-            hook: None,
-            interrupt_at: 0,
-            program: None,
-            pending: None,
-        }
+        row(id, last, false, Some(Terminal { started_at: 0, busy_at: quiet_at, interrupt_at: 0 }))
+    }
+    fn esc_at(mut a: SessionActivity, at: i64) -> SessionActivity {
+        a.state.terminal.as_mut().unwrap().interrupt_at = at;
+        a
+    }
+    fn finished(mut a: SessionActivity) -> SessionActivity {
+        a.state.file = FileTurn::User { at: a.last_event_at };
+        a
     }
 
     #[test]
@@ -328,8 +232,7 @@ mod tests {
         // stays open. Every source but the keystroke says "running".
         let sessions = vec![summary(A, "escaped", NOW - 60, false)];
         let hosted = BTreeMap::from([(A.to_string(), Some(1))]);
-        let mut a = hooked(quiet_act(A, NOW - 60, NOW - 59), "running", NOW - 60);
-        a.interrupt_at = NOW - 59;
+        let a = esc_at(hooked(quiet_act(A, NOW - 60, NOW - 59), "running", NOW - 60), NOW - 59);
         let state = |a: SessionActivity, viewed: i64| {
             desired_state(Inputs {
                 activity: &[a],
@@ -346,15 +249,12 @@ mod tests {
         assert_eq!(state(a.clone(), NOW - 59), "idle", "…and seen, since you pressed it");
 
         // An Esc that cleared typed text at an idle prompt changes nothing.
-        let mut idle = quiet_act(A, NOW - 60, NOW - 59);
-        idle.awaiting_input = true;
-        idle.interrupt_at = NOW - 5;
+        let idle = esc_at(finished(quiet_act(A, NOW - 60, NOW - 59)), NOW - 5);
         assert_eq!(state(idle, NOW - 59), "idle", "already your turn; the Esc is not news");
 
         // A file line newer than the Esc (a fresh prompt, claude working on it)
         // outranks it: the keystroke is history.
-        let mut later = busy_act(A, NOW - 30);
-        later.interrupt_at = NOW - 59;
+        let later = esc_at(busy_act(A, NOW - 30), NOW - 59);
         assert_eq!(state(later, NOW - 100), "running", "the Esc is older than the file — inference decides");
     }
 
@@ -374,9 +274,9 @@ mod tests {
                 .state
                 .clone()
         };
-        let report = |a: SessionActivity, state: &str, since: i64| SessionActivity {
-            program: Some(ProgramStatus { state: state.into(), kind: None, msg: None, since }),
-            ..a
+        let report = |mut a: SessionActivity, state: &str, since: i64| {
+            a.state.report = Some(Report { state: ReportState::parse(state).unwrap(), since });
+            a
         };
         // A long silent tool call: the terminal is quiet, claude says working.
         assert_eq!(state(report(quiet_act(A, NOW - 60, NOW - 50), "working", NOW - 60), NOW - 100), "running");
@@ -499,7 +399,7 @@ mod tests {
         // terminal outranks it for a hosted session, which is the whole point:
         // a question asked right after a prompt lands inside that window.
         let out = desired_state(Inputs {
-            activity: &[quiet_act(A, NOW - 5, NOW - 3)],
+            activity: &[quiet_act(A, NOW - 5, NOW - 30)],
             sessions: &sessions,
             hosted: &hosted,
             last_viewed: &BTreeMap::new(), // never opened ⇒ can't be unread either
@@ -553,7 +453,12 @@ mod tests {
 
     /// `act` + a hook phase.
     fn hooked(mut a: SessionActivity, phase: &'static str, since: i64) -> SessionActivity {
-        a.hook = Some(crate::hooks::HookPhase { phase, since });
+        let phase = match phase {
+            "running" => HookPhase::Running,
+            "attention" => HookPhase::Attention,
+            _ => HookPhase::Awaiting,
+        };
+        a.state.hook = Some(Hook { phase, since, last: since });
         a
     }
 
@@ -621,8 +526,7 @@ mod tests {
     fn a_finished_or_interrupted_turn_refutes_hook_running() {
         // awaiting_input covers end_turn, an interrupt, and an API error.
         let sessions = vec![summary(A, "done", NOW - 5, true)];
-        let mut done = quiet_act(A, NOW - 5, NOW - 40);
-        done.awaiting_input = true;
+        let done = finished(quiet_act(A, NOW - 5, NOW - 40));
         let out = desired_state(Inputs {
             activity: &[hooked(done, "running", NOW - 120)],
             sessions: &sessions,

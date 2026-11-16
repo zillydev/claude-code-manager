@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use claude_code_manager_core::session::status::FileTurn;
 use claude_code_manager_core::session::summary::SessionSummary;
 use claude_code_manager_core::store;
 
@@ -19,7 +20,10 @@ struct SharedData {
     sessions: Option<Vec<SessionSummary>>,
     /// Tool call counts from the same discovery as `sessions`, most used first.
     tool_counts: Vec<store::ToolCount>,
+    /// The poller's rows as scanned and stamped, before verdicts.
     activity: Vec<SessionActivity>,
+    /// `activity` with verdicts, plus every other non-idle session; what windows see.
+    derived: Vec<SessionActivity>,
     file_sig: u64,
     /// Per-session last-viewed times (epoch s), merged from every window's
     /// localStorage. Feeds the published status file's unread/idle split.
@@ -61,12 +65,11 @@ impl Shared {
     }
 
     pub fn activity(&self) -> Vec<SessionActivity> {
-        self.data.lock().unwrap().activity.clone()
+        self.data.lock().unwrap().derived.clone()
     }
 
-    /// Replace the cached activity — the poller calls this after stamping
-    /// `hosted` (which only it can know, from the terminal pool) so every
-    /// window's `session_activity` fetch sees the same augmented rows.
+    /// Store the poller's rows once stamped with what only it knows (the terminal pool, hooks),
+    /// so a `rederive` between ticks never sees them half-built.
     pub fn set_activity(&self, activity: Vec<SessionActivity>) {
         self.data.lock().unwrap().activity = activity;
     }
@@ -87,29 +90,34 @@ impl Shared {
         self.data.lock().unwrap().last_viewed.clone()
     }
 
-    /// One poller tick: refresh activity (always) and re-discover iff the dir
-    /// signature changed. Returns what to broadcast.
+    /// Every row's verdict at `now` (see `activity::derive`), cached for `session_activity`.
+    pub fn derive(&self, sessions: &[SessionSummary], now: i64) -> Vec<SessionActivity> {
+        let (base, viewed) = {
+            let d = self.data.lock().unwrap();
+            (d.activity.clone(), d.last_viewed.clone())
+        };
+        let rows = crate::activity::derive(&base, sessions, &viewed, now);
+        self.data.lock().unwrap().derived = rows.clone();
+        rows
+    }
+
+    /// `derive` from the cached discovery only: `None` before the first one, which a command
+    /// on the main thread must not run.
+    pub fn rederive(&self, now: i64) -> Option<Vec<SessionActivity>> {
+        let sessions = self.data.lock().unwrap().sessions.clone()?;
+        Some(self.derive(&sessions, now))
+    }
+
+    /// One poller tick: scan activity (always) and re-discover iff the dir signature changed.
+    /// The rows are stored by `set_activity` once the poller has stamped them.
     pub fn poll(&self, root: &Path) -> PollOutcome {
         let activity: Vec<SessionActivity> = store::scan_activity(root, 60)
             .into_iter()
-            .map(|(id, t, awaiting)| SessionActivity {
-                id: id.to_string(),
-                last_event_at: t
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0),
-                awaiting_input: awaiting,
-                hosted: false, // filled in by the poller, which knows the PTY pool
-                owner: None,
-                busy: false,
-                busy_at: 0,
-                hook: None,
-                interrupt_at: 0,
-                program: None,
-                pending: None,
+            .map(|(id, t, awaiting)| {
+                let at = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                SessionActivity::from_file(id.to_string(), FileTurn::from_last(Some(at), awaiting))
             })
             .collect();
-        self.data.lock().unwrap().activity = activity.clone();
 
         let sig = store::dir_signature(root);
         let changed = self.data.lock().unwrap().file_sig != sig;

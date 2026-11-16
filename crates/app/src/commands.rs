@@ -12,6 +12,7 @@ use claude_code_manager_core::session::render::{
     extend_stats, render_appended, render_session, tool_result_updates, tree_messages,
     RenderedImage, RenderedSession, RenderedTurn, SessionStats,
 };
+use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
 use claude_code_manager_core::session::summary::{self, SessionSummary};
 use claude_code_manager_core::session::tree;
 use claude_code_manager_core::store;
@@ -575,56 +576,51 @@ pub fn set_session_meta(
     Ok(())
 }
 
-/// The frontend's per-session last-viewed map (localStorage `cm:lastViewed`),
-/// pushed so the backend can split "unread" from "already seen" in the
-/// published status file. Merged per session by maximum across windows.
+/// The frontend's per-session last-viewed map (localStorage `cm:lastViewed`), merged per
+/// session by maximum across windows. Every verdict is recomputed and broadcast at once.
 #[tauri::command]
 pub fn set_last_viewed(
+    app: AppHandle,
     map: std::collections::BTreeMap<String, i64>,
     shared: tauri::State<'_, crate::shared::Shared>,
 ) {
     shared.merge_last_viewed(map);
+    // Otherwise a session just read shows unread again until the next poll.
+    if let Some(rows) = shared.rederive(terminal::now_secs()) {
+        let _ = app.emit("activity-updated", &rows);
+    }
 }
 
-#[derive(Serialize, Clone)]
+/// One session's live status: the status machine's state and its verdict.
+#[derive(Serialize, Clone, Debug)]
 pub struct SessionActivity {
     pub id: String,
-    /// Last real-event time, epoch seconds.
+    /// The newest turn's time, epoch seconds; the spawn for a hosted session with none yet.
     pub last_event_at: i64,
-    /// Whether the session's last turn is a completed assistant turn (claude is
-    /// done). Distinguishes a thinking pause (still running) from "unread".
-    pub awaiting_input: bool,
-    /// ccm is running this session's `claude` process (a live PTY in a terminal
-    /// tab). Then liveness is known rather than inferred, so consumers skip the
-    /// staleness backstop — a 20-minute tool call is still "running".
-    #[serde(default)]
+    /// ccm is running this session's `claude` process (a live PTY in a terminal tab).
     pub hosted: bool,
     /// Label of the window whose terminal runs this session (`None` unless `hosted`).
-    #[serde(default)]
     pub owner: Option<String>,
-    /// Hosted AND claude authored real output recently — not just alive, and
-    /// not merely repainting in answer to the user's own keys.
-    pub busy: bool,
-    /// Claude's own account of its state, from the opt-in hook relay: the one
-    /// source that can see a question the session file hasn't recorded yet.
-    pub hook: Option<crate::hooks::HookPhase>,
-    /// Epoch seconds of the user's last Esc / Ctrl-C in this session's terminal
-    /// (0 if none, or not hosted). Ends a turn the file and hooks may both miss.
-    pub interrupt_at: i64,
-    /// Epoch seconds this session's terminal was last visibly working. Only
-    /// meaningful while `hosted` (0 otherwise).
-    ///
-    /// Once it goes quiet, this is the moment claude started waiting on you —
-    /// which the session file cannot tell anyone, because it records a question
-    /// only after it is answered, leaving your own prompt as the last event.
-    #[serde(default)]
-    pub busy_at: i64,
-    /// Claude's own state report from this session's terminal (`OSC 7501`);
-    /// when present it outranks `busy`, `interrupt_at` and `hook`.
-    #[serde(default)]
-    pub program: Option<crate::program_status::ProgramStatus>,
     /// Set while the session runs in a terminal but has no conversation yet.
     pub pending: Option<crate::activity::PendingSession>,
+    #[serde(skip)]
+    pub state: SessionState,
+    pub status: Verdict,
+}
+
+impl SessionActivity {
+    /// A row from the session file's region alone.
+    pub fn from_file(id: String, file: FileTurn) -> Self {
+        SessionActivity {
+            id,
+            last_event_at: file.last_at().unwrap_or(0),
+            hosted: false,
+            owner: None,
+            pending: None,
+            state: SessionState { file, ..Default::default() },
+            status: Verdict::default(),
+        }
+    }
 }
 
 /// The sidebar "running"/"unread" signal, served from the `Shared` cache that

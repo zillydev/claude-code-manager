@@ -2,7 +2,8 @@
 //! The probe must be answered before DA1, which xterm.js answers itself, so the PTY reader does it.
 
 use base64::Engine;
-use serde::{Deserialize, Serialize};
+use claude_code_manager_core::session::status::{Report, ReportState};
+use serde::Serialize;
 
 /// What the PTY writes back to claude's probe: "this terminal speaks 7501".
 pub const PROBE_REPLY: &[u8] = b"\x1b]7501;?\x07";
@@ -14,10 +15,9 @@ const INTRO: &[u8] = b"\x1b]7501;";
 const MAX_PENDING: usize = 8192;
 
 /// The main session's state as claude last reported it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProgramStatus {
-    /// `working` | `blocked` | `done` | `idle` | `error`.
-    pub state: String,
+    pub state: ReportState,
     /// For `blocked`: `question` | `permission` | `auth`, absent for a dialog.
     pub kind: Option<String>,
     /// What it is doing or waiting on, e.g. the question being asked.
@@ -109,13 +109,22 @@ pub fn apply(current: &mut Option<ProgramStatus>, report: &str, now: i64) {
             _ => {}
         }
     }
-    match state {
-        Some("clear") => *current = None,
-        Some(s @ ("working" | "blocked" | "done" | "idle" | "error")) => {
-            let since = current.as_ref().filter(|c| c.state == s).map_or(now, |c| c.since);
-            *current = Some(ProgramStatus { state: s.to_string(), kind, msg, since });
-        }
-        _ => {}
+    let state = match state {
+        Some("clear") => None,
+        Some(s) => match ReportState::parse(s) {
+            Some(s) => Some(s),
+            None => return,
+        },
+        None => return,
+    };
+    let next = Report::step(current.as_ref().map(ProgramStatus::report), state, now);
+    *current = next.map(|r| ProgramStatus { state: r.state, kind, msg, since: r.since });
+}
+
+impl ProgramStatus {
+    /// The status machine's report region.
+    pub fn report(&self) -> Report {
+        Report { state: self.state, since: self.since }
     }
 }
 
@@ -169,11 +178,11 @@ mod tests {
     fn folds_the_measured_session_timeline() {
         let mut st = None;
         apply(&mut st, "state=idle:app=claude-code", 7);
-        assert_eq!(st.as_ref().unwrap().state, "idle");
+        assert_eq!(st.as_ref().unwrap().state, ReportState::Idle);
         apply(&mut st, "state=working:app=claude-code", 12);
         apply(&mut st, "state=working:app=claude-code:progress=50:msg=cmVhZGluZw==", 13);
         let s = st.clone().unwrap();
-        assert_eq!((s.state.as_str(), s.since, s.msg.as_deref()), ("working", 12, Some("reading")));
+        assert_eq!((s.state, s.since, s.msg.as_deref()), (ReportState::Working, 12, Some("reading")));
         let q = base64::engine::general_purpose::STANDARD.encode("answer: Tea or coffee?");
         apply(&mut st, &format!("state=blocked:app=claude-code:kind=question:msg={q}"), 44);
         let s = st.clone().unwrap();
@@ -190,7 +199,7 @@ mod tests {
         apply(&mut st, "state=done:app=claude-code", 5);
         apply(&mut st, "state=working:app=claude-code:id=agent-1:title=eA==", 6);
         apply(&mut st, "state=clear:id=agent-1", 7);
-        assert_eq!(st.unwrap().state, "done");
+        assert_eq!(st.unwrap().state, ReportState::Done);
     }
 
     #[test]
@@ -198,6 +207,6 @@ mod tests {
         let mut st = None;
         apply(&mut st, "state=working:app=claude-code", 1);
         apply(&mut st, "state=paused:app=claude-code", 2);
-        assert_eq!(st.unwrap().state, "working");
+        assert_eq!(st.unwrap().state, ReportState::Working);
     }
 }

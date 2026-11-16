@@ -118,7 +118,7 @@ export default function App() {
     const confirm = (kind: "close" | "quit") => invoke(kind === "close" ? "confirm_close" : "confirm_quit");
     const handle = (kind: "close" | "quit") => (e: { payload: string[] }) => {
       const { sessions: all, activity: act } = closeGuardRef.current;
-      const working = workingSessions(e.payload, all, act, Math.floor(Date.now() / 1000));
+      const working = workingSessions(e.payload, all, act);
       if (working.length === 0) confirm(kind);
       else setStopPrompt({ kind, sessions: working });
     };
@@ -266,7 +266,6 @@ export default function App() {
         all.map((s) => s.id),
         sessions,
         activity,
-        Math.floor(Date.now() / 1000),
       );
       if (working.length > 0) setDeletePrompt({ all, working });
       else await trashSessions(all);
@@ -280,7 +279,7 @@ export default function App() {
   const [takeOver, setTakeOver] = useState<SessionSummary | null>(null);
   const requestTakeOver = useCallback(
     (sessionId: string) => {
-      const [working] = workingSessions([sessionId], sessions, activity, Math.floor(Date.now() / 1000));
+      const [working] = workingSessions([sessionId], sessions, activity);
       if (working) setTakeOver(working);
       else invoke("terminal_close", { sessionId }).catch(() => {});
     },
@@ -367,27 +366,12 @@ export default function App() {
   // reason such sessions never lit up. Re-runs when focus returns, so coming
   // back to the window clears it.
   //
-  // The time to mark seen falls back to the session's own last event, because
-  // `activity` only carries sessions whose file was written in the last 60s: a
-  // session that has gone quiet isn't in the map at all, and keying on it alone
-  // left such a session unread forever — no amount of looking at it could
-  // advance the mark. Marking the last event (not `now`) keeps this idempotent:
-  // once caught up it stops writing, instead of touching storage every tick.
+  // The mark is the status machine's `seenAt`; a session without a live row is idle, and
+  // its own last event is what it has to reach. A time, not `now`, so a caught-up mark stops writing.
   useEffect(() => {
     if (!target || !windowFocused) return;
     const summary = sessions.find((s) => s.id === target.sessionId);
-    const live = activity.get(target.sessionId);
-    const at = live?.at ?? summary?.last_event_at?.secs_since_epoch ?? 0;
-    // A question parked in the terminal writes no event, so its wait is dated
-    // by hooks or by the terminal falling quiet; looking at the window clears
-    // those too. Terminal only once quiet: while claude works it moves every tick.
-    const seen = Math.max(
-      at,
-      live?.hosted && !live.busy ? live.busyAt : 0,
-      live?.hook && live.hook.phase !== "running" ? live.hook.since : 0,
-      live?.hosted ? live.interruptAt : 0, // you pressed it, in this window
-      live?.program && live.program.state !== "working" ? live.program.since : 0,
-    );
+    const seen = activity.get(target.sessionId)?.seenAt ?? summary?.last_event_at?.secs_since_epoch ?? 0;
     if (!seen) return;
     setLastViewed((m) => (seen > (m[target.sessionId] ?? 0) ? { ...m, [target.sessionId]: seen } : m));
   }, [activity, sessions, target, windowFocused, setLastViewed]);
@@ -556,7 +540,6 @@ export default function App() {
               activeId={target?.sessionId ?? null}
               windowFocused={windowFocused}
               activity={activity}
-              lastViewed={lastViewed}
               onSelect={(s, messageUuid, term) => openSession(s, messageUuid, term)}
               onOpenNew={(s, cwd) => openSession({ ...s, newCwd: cwd })}
               onCollapse={() => setConfig({ ui: { sidebarCollapsed: true } })}

@@ -150,8 +150,10 @@ pub fn run() {
             let mut last_status: Option<status_file::StatusFile> = None;
             // Claude's own hook events, tailed and folded across ticks.
             let mut hook_tail = hooks::EventTail::new();
-            let mut hook_state: std::collections::HashMap<String, hooks::HookPhase> =
-                Default::default();
+            let mut hook_state: std::collections::HashMap<
+                String,
+                claude_code_manager_core::session::status::Hook,
+            > = Default::default();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(3));
                 if handle.webview_windows().is_empty() {
@@ -166,30 +168,33 @@ pub fn run() {
                 // Which sessions ccm is running itself. Known here (the poller
                 // owns no state but can reach both pools), and nowhere else:
                 // the activity scan only sees files, not processes.
-                let hosted_now: Vec<terminal::Hosted> = handle
+                let now = terminal::now_secs();
+                let (hosted_now, exits) = handle
                     .state::<Mutex<terminal::TerminalState>>()
                     .lock()
-                    .map(|g| g.hosted())
+                    .map(|mut g| (g.hosted(), g.exits(now)))
                     .unwrap_or_default();
 
                 hooks::fold_into(&mut hook_state, &hook_tail.read_new(&hooks::events_path()));
-                let now = terminal::now_secs();
                 // A week-old phase is a session that ended without saying so.
-                hook_state.retain(|_, h| now - h.since < 7 * 86_400);
+                hook_state.retain(|_, h| now - h.last < 7 * 86_400);
 
-                if !hosted_now.is_empty() || !hook_state.is_empty() {
+                let cache = handle.state::<shared::Shared>();
+                if !hosted_now.is_empty() || !exits.is_empty() || !hook_state.is_empty() {
                     activity::stamp_hosted(
                         &mut outcome.activity,
                         &hosted_now,
+                        &exits,
                         &hook_state,
-                        || handle.state::<shared::Shared>().sessions(&root).unwrap_or_default(),
+                        || cache.sessions(&root).unwrap_or_default(),
                         &root,
-                        now,
                     );
-                    handle.state::<shared::Shared>().set_activity(outcome.activity.clone());
                 }
+                cache.set_activity(outcome.activity);
+                let sessions = cache.sessions(&root).unwrap_or_default();
+                let rows = cache.derive(&sessions, now);
 
-                let _ = handle.emit("activity-updated", &outcome.activity);
+                let _ = handle.emit("activity-updated", &rows);
                 if outcome.sessions_changed {
                     let _ = handle.emit("sessions-changed", ());
                 }
@@ -199,25 +204,15 @@ pub fn run() {
                 // `publish` no-ops unless the content actually changed.
                 let path = status_file::status_path();
                 if config::load().integrations.publish_status {
-                    let hosted: std::collections::BTreeMap<String, Option<i64>> = handle
-                        .state::<Mutex<terminal::TerminalState>>()
-                        .lock()
-                        .map(|g| g.hosted())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|h| (h.session_id, win_id::window_id(&handle, &h.owner)))
+                    let hosted: std::collections::BTreeMap<String, Option<i64>> = hosted_now
+                        .iter()
+                        .map(|h| (h.session_id.clone(), win_id::window_id(&handle, &h.owner)))
                         .collect();
-                    let sessions =
-                        handle.state::<shared::Shared>().sessions(&root).unwrap_or_default();
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
                     let next = status_file::desired_state(status_file::Inputs {
-                        activity: &outcome.activity,
+                        activity: &rows,
                         sessions: &sessions,
                         hosted: &hosted,
-                        last_viewed: &handle.state::<shared::Shared>().last_viewed(),
+                        last_viewed: &cache.last_viewed(),
                         now,
                     });
                     if let Some(published) = status_file::publish(&path, next, last_status.as_ref())

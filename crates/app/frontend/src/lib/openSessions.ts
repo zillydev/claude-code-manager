@@ -1,8 +1,6 @@
 import type { LiveActivity, PendingSession } from "../hooks/useActivity";
 import type { SessionSummary } from "../types";
-import { statusInputs } from "./closeGuard";
 import { sessionUpdatedAt } from "./sessions";
-import { deriveStatus } from "./sessionStatus";
 
 /** A session whose `claude` runs in one of the app's terminals; `mine` when it runs in window `here`, `pending` before its first message. */
 export type OpenSession = { session: SessionSummary; working: boolean; owner: string | null; mine: boolean; pending: boolean };
@@ -50,15 +48,12 @@ function pendingSummary(id: string, p: PendingSession, at: number): SessionSumma
 export function openSessions(
   sessions: SessionSummary[],
   activity: Map<string, LiveActivity>,
-  now: number,
   here: string,
   pending: ReadonlyMap<string, PendingSession> = heldPending(new Map(), sessions, activity),
 ): OpenSession[] {
   const rows: (OpenSession & { updated: number })[] = [];
   const push = (s: SessionSummary, act: LiveActivity, isPending: boolean) => {
-    const i = statusInputs(s, act);
-    // lastViewed only decides the unread dot, never whether a session is running.
-    const working = deriveStatus(i.lastEventAt, i.awaiting, 0, now, i.terminal, i.hook).running;
+    const working = act.indicator === "running";
     // An unstamped owner counts as here: an "other window" row needs a label to bring forward.
     const mine = act.owner == null || act.owner === here;
     rows.push({ session: s, working, owner: act.owner, mine, pending: isPending, updated: sessionUpdatedAt(s, act.at) });

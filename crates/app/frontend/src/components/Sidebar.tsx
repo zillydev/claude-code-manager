@@ -37,8 +37,7 @@ import {
   tagColor,
 } from "../lib/sessionMeta";
 import { sessionUpdatedAt } from "../lib/sessions";
-import { deriveStatus, showsUnread } from "../lib/sessionStatus";
-import { statusInputs } from "../lib/closeGuard";
+import { showsUnread } from "../lib/sessionStatus";
 import { sessionLink } from "../lib/sessionLink";
 import { openBadge } from "../lib/openSessions";
 import { useOpenSessions } from "../hooks/useOpenSessions";
@@ -52,7 +51,6 @@ interface Props {
   /** Whether THIS window has focus — an unseen window doesn't count as read. */
   windowFocused: boolean;
   activity: Map<string, LiveActivity>;
-  lastViewed: Record<string, number>;
   /** Open a session; with a message uuid, scrolled to + flashing that message. */
   onSelect: (s: SessionSummary, messageUuid?: string, term?: string) => void;
   /** Open a session claude hasn't written yet, whose terminal starts in `cwd`. */
@@ -77,7 +75,6 @@ export default function Sidebar({
   activeId,
   windowFocused,
   activity,
-  lastViewed,
   onSelect,
   onOpenNew,
   onCollapse,
@@ -245,7 +242,7 @@ export default function Sidebar({
   };
 
   const now = Math.floor(Date.now() / 1000);
-  const open = useOpenSessions(sessions, activity, now);
+  const open = useOpenSessions(sessions, activity);
   const badge = openBadge(open.rows);
 
   const filtered = useMemo(() => {
@@ -539,19 +536,9 @@ export default function Sidebar({
             const entry = meta.sessions[s.id];
             const renaming = renamingId === s.id;
             const act = activity.get(s.id);
-            const inputs = statusInputs(s, act);
-            // No view history (never opened) ⇒ not unread, else every session floods
-            // unread on first launch. Baseline to the session's own last event so only
-            // sessions you've opened (which persist a real lastViewed) can go unread.
-            const status = deriveStatus(
-              inputs.lastEventAt,
-              inputs.awaiting,
-              lastViewed[s.id] ?? inputs.lastEventAt ?? 0,
-              now,
-              inputs.terminal,
-              inputs.hook,
-            );
-            const unread = showsUnread(status, s.id === activeId, windowFocused);
+            const indicator = act?.indicator ?? "idle";
+            const running = indicator === "running";
+            const unread = showsUnread(indicator, s.id === activeId, windowFocused);
             const picked = selection.ids.has(s.id);
             return (
             <div
@@ -595,7 +582,7 @@ export default function Sidebar({
                   className="absolute left-0.5 top-2.5 text-[var(--color-accent)]"
                   aria-label="Selected"
                 />
-              ) : (status.running || unread) && (
+              ) : (running || unread) && (
                 /* Sits in the row's reserved left gutter (pl-4 below), centred
                    on the first line: py-2 (8px) + half of a 16px line = 16px,
                    less half the dot. It used to float at left-1 over the
@@ -603,10 +590,10 @@ export default function Sidebar({
                    the text's centre. */
                 <span
                   className={`absolute left-1.5 top-3 h-1.5 w-1.5 rounded-full ${
-                    status.running ? "bg-green-500 animate-pulse" : "bg-[var(--color-accent)]"
+                    running ? "bg-green-500 animate-pulse" : "bg-[var(--color-accent)]"
                   }`}
                   title={
-                    status.running
+                    running
                       ? "Claude is working in this session"
                       : "Unread — new since you last opened it"
                   }

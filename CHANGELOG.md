@@ -4,6 +4,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 > **Maintenance:** add entries under **Unreleased** on the feature branch, alongside the `FEATURES.md` update. At release time that heading becomes the version. `release.yml` publishes the section matching the tag and fails if it finds none, so a release can't ship without notes.
 
+## Unreleased
+
+**Fixed**
+
+- **Every permission prompt in a reply shows as your turn.** After you approved one permission prompt, the next one in the same reply was missed: a session running in another terminal kept its running dot instead of showing that Claude was waiting on you, and one in the app's terminal took about ten seconds to notice. This needs the app's status plugin, which is on by default.
+- **Closing a session's terminal stops its "running" dot.** Closing the terminal tab or the window while Claude was working kept the session's dot pulsing, and `session-status.json` saying `running`, for up to three minutes after Claude had been stopped.
+- **The sidebar's dots agree with the published session status.** A session you had never opened in the app could show an unread dot in the sidebar once its hooks or terminal reported that Claude was waiting, while `session-status.json` correctly left it alone. Two rarer cases also disagreed. The sidebar now follows the same rules.
+
 ## v0.1.5 — 2026-11-11
 
 **Added**

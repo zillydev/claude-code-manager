@@ -9,7 +9,6 @@ import { heldPending, openSessions, type OpenSession } from "../lib/openSessions
 export function useOpenSessions(
   sessions: SessionSummary[],
   activity: Map<string, LiveActivity>,
-  now: number,
 ): { rows: OpenSession[]; close: (id: string) => void } {
   // Closed here but still hosted in the last poll (every 3 s): hidden rather than lingering.
   const [closing, setClosing] = useState<ReadonlySet<string>>(new Set());
@@ -25,7 +24,7 @@ export function useOpenSessions(
   const pending = useMemo(() => (held.current = heldPending(held.current, sessions, activity)), [sessions, activity]);
 
   const [here] = useState(() => getCurrentWebviewWindow().label);
-  const rows = openSessions(sessions, activity, now, here, pending).filter((r) => !closing.has(r.session.id));
+  const rows = openSessions(sessions, activity, here, pending).filter((r) => !closing.has(r.session.id));
   const close = (id: string) => {
     setClosing((prev) => new Set(prev).add(id));
     invoke("terminal_close", { sessionId: id }).catch(() =>

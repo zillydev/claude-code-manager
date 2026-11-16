@@ -8,6 +8,8 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::status::Line;
+
 /// One line of a Claude Code session jsonl.
 ///
 /// Forward-compat: unknown `type` values fall through to `Unknown` so that a
@@ -463,69 +465,14 @@ impl Event {
         }
     }
 
-    /// True if this event is a real conversation turn — the signal for session
-    /// "activity" (sidebar running/unread). A non-meta user turn, or a
-    /// non-synthetic assistant turn. Excludes summaries, system lines, titles,
-    /// meta turns. Sidechain (sub-agent) turns DO count — that's claude working.
-    /// Whether this turn leaves the conversation waiting on the USER.
-    ///
-    /// True for an assistant turn that ENDED — any `stop_reason` other than the
-    /// ones that continue the turn (`tool_use`, `pause_turn`, or none yet) —
-    /// and for one parked on a [user-blocking tool](USER_BLOCKING_TOOLS), which
-    /// stops with `tool_use` but waits on the user all the same.
-    ///
-    /// Also true for an interrupt (a user line carrying `interruptedMessageId`).
-    ///
-    /// Sidechain turns never count — a subagent's question never reaches the UI.
-    ///
-    /// Single source of truth for the sidebar's running/unread dots: the cheap
-    /// tail probe ([`parse::last_activity`](super::parse::last_activity)) and the
-    /// full parse ([`summary`](super::summary)) both call this, so a session
-    /// can't read differently depending on which one ran.
+    /// Whether this turn leaves the conversation waiting on the USER; see [`Line`].
     pub fn awaits_user(&self) -> bool {
-        match self {
-            // An interrupt ends the turn as surely as `end_turn` does: claude
-            // stopped and the user is back in control. Without this the line
-            // reads as an ordinary user turn — i.e. "claude is working" — and
-            // a cancelled session showed as running indefinitely (the more so
-            // once hosted sessions stopped relying on the staleness backstop).
-            Event::User(u) if !u.is_sidechain && u.is_interrupt() => true,
-            // An API failure stops the session as surely as `end_turn`.
-            Event::Assistant(a) if !a.is_sidechain && a.is_api_error => true,
-            Event::Assistant(a) if !a.is_sidechain => match a.message.stop_reason.as_deref() {
-                // Still claude's turn: a tool is about to run, a paused server
-                // tool will resume, or the line hasn't finished streaming —
-                // UNLESS the tool is one that parks on the user.
-                Some("tool_use") | Some("pause_turn") | None => {
-                    a.message.content.iter().any(|b| {
-                        matches!(b, Block::ToolUse { name, .. }
-                            if USER_BLOCKING_TOOLS.contains(&name.as_str()))
-                    })
-                }
-                // Every other reason is a turn that ENDED — `end_turn`, but
-                // also `stop_sequence`, `max_tokens`, `refusal`. Listing the
-                // ones that continue (one) rather than the ones that finish
-                // (open-ended) is what keeps a rarer reason from reading as
-                // "claude is still working" forever.
-                Some(_) => true,
-            },
-            _ => false,
-        }
+        Line::of(self).is_some_and(Line::hands_turn_to_user)
     }
 
+    /// Whether this event is a conversation turn, the signal for session activity; see [`Line`].
     pub fn is_activity_turn(&self) -> bool {
-        match self {
-            Event::User(e) => !e.is_meta.unwrap_or(false),
-            // Synthetic assistant lines are client-generated filler, EXCEPT an
-            // API error: that is a real thing that happened, and it ends the
-            // turn. Skipping it left the previous `tool_use` turn as the last
-            // activity — i.e. "claude is working" — for a session that had
-            // stopped dead.
-            Event::Assistant(e) => {
-                e.message.model.as_deref() != Some("<synthetic>") || e.is_api_error
-            }
-            _ => false,
-        }
+        Line::of(self).is_some()
     }
 
     pub fn cwd(&self) -> Option<&str> {

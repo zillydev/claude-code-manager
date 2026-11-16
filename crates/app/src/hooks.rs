@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use serde::Serialize;
+use claude_code_manager_core::session::status::{Hook, HookSignal};
 use serde_json::{json, Value};
 
 /// Marker in the hook commands ccm used to write into `~/.claude/settings.json`,
@@ -144,49 +144,20 @@ pub struct HookEvent {
     pub src: String,
 }
 
-/// What claude last said it was doing, per session.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct HookPhase {
-    /// `running` | `attention` (a question/permission is on screen) | `awaiting`.
-    pub phase: &'static str,
-    /// Epoch seconds the session ENTERED this phase — repeats don't re-date it,
-    /// so "unread since" stays the moment the question first appeared.
-    pub since: i64,
-}
-
-fn is_ask(tool: &str) -> bool {
-    tool == "AskUserQuestion" || tool == "ExitPlanMode"
-}
-
-/// Fold new events into the per-session phase map. Incremental so the poller
+/// Fold new events into each session's hook region. Incremental so the poller
 /// can feed it tailed lines each tick.
-pub fn fold_into(state: &mut HashMap<String, HookPhase>, events: &[HookEvent]) {
+pub fn fold_into(state: &mut HashMap<String, Hook>, events: &[HookEvent]) {
     for ev in events {
         if ev.sid.is_empty() {
             continue;
         }
-        let phase = match ev.event.as_str() {
-            "UserPromptSubmit" => Some("running"),
-            "PreToolUse" if is_ask(&ev.tool) => Some("attention"),
-            "PermissionRequest" => Some("attention"),
-            "Notification" if ev.notif == "permission_prompt" => Some("attention"),
-            "PostToolUse" if is_ask(&ev.tool) => Some("running"),
-            "Stop" | "StopFailure" => Some("awaiting"),
-            // A restart/resume/clear lands claude at an empty prompt; whatever
-            // we knew is stale. Mid-turn auto-compaction also fires this, with
-            // src=compact — the turn is still going, so keep the phase.
-            "SessionStart" if ev.src != "compact" => None,
-            "SessionEnd" => None,
-            _ => continue,
-        };
-        let ts = ev.ts as i64;
-        match phase {
+        let Some(signal) = HookSignal::of(&ev.event, &ev.tool, &ev.notif, &ev.src) else { continue };
+        match Hook::step(state.get(&ev.sid).copied(), signal, ev.ts as i64) {
+            Some(h) => {
+                state.insert(ev.sid.clone(), h);
+            }
             None => {
                 state.remove(&ev.sid);
-            }
-            Some(p) => {
-                let keep = state.get(&ev.sid).filter(|c| c.phase == p).map(|c| c.since);
-                state.insert(ev.sid.clone(), HookPhase { phase: p, since: keep.unwrap_or(ts) });
             }
         }
     }
@@ -274,6 +245,7 @@ fn edit_settings(f: impl FnOnce(&mut Value)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claude_code_manager_core::session::status::HookPhase::{self, Attention, Awaiting, Running};
 
     #[test]
     fn the_bundled_plugin_registers_exactly_our_hook_events() {
@@ -310,19 +282,19 @@ mod tests {
         // finished. Phases must land exactly on those edges.
         let mut state = HashMap::new();
         let sid = "s1";
-        let feed = |state: &mut HashMap<String, HookPhase>, line: String| {
+        let feed = |state: &mut HashMap<String, Hook>, line: String| {
             fold_into(state, &[ev(&line)]);
             state.get(sid).cloned()
         };
         let mk = |ts: f64, event: &str, tool: &str| {
             format!(r#"{{"ts":{ts},"event":"{event}","sid":"s1","tool":"{tool}","notif":"","src":""}}"#)
         };
-        assert_eq!(feed(&mut state, mk(13.5, "UserPromptSubmit", "")).unwrap(), HookPhase { phase: "running", since: 13 });
-        assert_eq!(feed(&mut state, mk(19.4, "PreToolUse", "AskUserQuestion")).unwrap().phase, "attention");
+        assert_eq!(feed(&mut state, mk(13.5, "UserPromptSubmit", "")).unwrap(), Hook { phase: Running, since: 13, last: 13 });
+        assert_eq!(feed(&mut state, mk(19.4, "PreToolUse", "AskUserQuestion")).unwrap().phase, Attention);
         // The permission twin a moment later must not re-date the wait.
-        assert_eq!(feed(&mut state, mk(19.5, "PermissionRequest", "AskUserQuestion")).unwrap(), HookPhase { phase: "attention", since: 19 });
-        assert_eq!(feed(&mut state, mk(31.6, "PostToolUse", "AskUserQuestion")).unwrap().phase, "running");
-        assert_eq!(feed(&mut state, mk(33.5, "Stop", "")).unwrap(), HookPhase { phase: "awaiting", since: 33 });
+        assert_eq!(feed(&mut state, mk(19.5, "PermissionRequest", "AskUserQuestion")).unwrap(), Hook { phase: Attention, since: 19, last: 19 });
+        assert_eq!(feed(&mut state, mk(31.6, "PostToolUse", "AskUserQuestion")).unwrap().phase, Running);
+        assert_eq!(feed(&mut state, mk(33.5, "Stop", "")).unwrap(), Hook { phase: Awaiting, since: 33, last: 33 });
     }
 
     #[test]
@@ -339,7 +311,7 @@ mod tests {
             r#"{"ts":1788185806.84,"event":"Stop","sid":"ccf2f4b3","tool":"","notif":"","src":""}"#,
         ];
         let mut state = HashMap::new();
-        let seq: Vec<Option<(&str, i64)>> = lines
+        let seq: Vec<Option<(HookPhase, i64)>> = lines
             .iter()
             .map(|l| {
                 fold_into(&mut state, &[ev(l)]);
@@ -348,13 +320,23 @@ mod tests {
             .collect();
         assert_eq!(seq, vec![
             None, // SessionStart: an empty prompt — nothing to claim yet
-            Some(("running", 1788185788)),
-            Some(("attention", 1788185793)),
-            Some(("attention", 1788185793)), // the permission twin doesn't re-date it
-            Some(("attention", 1788185793)), // nor does the OS notification 6s later
-            Some(("running", 1788185805)),
-            Some(("awaiting", 1788185806)),
+            Some((Running, 1788185788)),
+            Some((Attention, 1788185793)),
+            Some((Attention, 1788185793)), // the permission twin doesn't re-date it
+            Some((Attention, 1788185793)), // nor does the OS notification 6s later
+            Some((Running, 1788185805)),
+            Some((Awaiting, 1788185806)),
         ]);
+    }
+
+    #[test]
+    fn a_second_card_keeps_the_phase_but_is_the_newest_signal() {
+        let mut state = HashMap::new();
+        fold_into(&mut state, &[
+            ev(r#"{"ts":5,"event":"PermissionRequest","sid":"s1","tool":"Bash"}"#),
+            ev(r#"{"ts":15,"event":"PermissionRequest","sid":"s1","tool":"Bash"}"#),
+        ]);
+        assert_eq!(state["s1"], Hook { phase: Attention, since: 5, last: 15 });
     }
 
     #[test]
@@ -378,9 +360,9 @@ mod tests {
             ev(r#"{"ts":2,"event":"PreToolUse","sid":"s1","tool":"Bash"}"#),
             ev(r#"{"ts":3,"event":"Notification","sid":"s1","notif":"idle_prompt"}"#),
         ]);
-        assert_eq!(state["s1"].phase, "running");
+        assert_eq!(state["s1"].phase, Running);
         fold_into(&mut state, &[ev(r#"{"ts":4,"event":"Notification","sid":"s1","notif":"permission_prompt"}"#)]);
-        assert_eq!(state["s1"].phase, "attention");
+        assert_eq!(state["s1"].phase, Attention);
     }
 
     #[test]

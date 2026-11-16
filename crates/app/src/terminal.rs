@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::program_status::{self, Osc, ProgramStatus};
+use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 
 /// Where a session's `claude` will be started from: the program to run and the
 /// PATH to run it with.
@@ -236,12 +237,6 @@ pub struct Hosted {
     pub started_at: i64,
 }
 
-/// How long after claude's last burst of output we still call the session busy.
-/// Working output is bursty — measured at 1–2.6 kB/s with 2–4s of silence
-/// between bursts inside a single turn — so this has to ride out those gaps
-/// while still dropping the session soon after it really stops.
-pub const BUSY_QUIET_SECS: i64 = 10;
-
 /// Bytes within a second that mean "claude is working", not "the TUI twitched".
 ///
 /// A parked TUI is not silent: it repaints its footer now and then, measured at
@@ -322,6 +317,8 @@ fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
 #[derive(Default)]
 pub struct TerminalState {
     ptys: HashMap<String, PtyHandle>,
+    /// When each recently torn-down PTY went away: its claude is gone, whatever the file's age says.
+    exited: HashMap<String, i64>,
 }
 
 impl TerminalState {
@@ -346,7 +343,19 @@ impl TerminalState {
             .collect()
     }
     pub fn insert(&mut self, session_id: &str, handle: PtyHandle) {
+        self.exited.remove(session_id);
         self.ptys.insert(session_id.to_string(), handle);
+    }
+    /// Sessions whose PTY went away within `RUNNING_STALE_SECS`, with when. Older exits are
+    /// dropped: by then the staleness backstop alone stops them reading as running.
+    pub fn exits(&mut self, now: i64) -> BTreeMap<String, i64> {
+        self.exited.retain(|_, at| now - *at < RUNNING_STALE_SECS);
+        self.exited.iter().map(|(id, at)| (id.clone(), *at)).collect()
+    }
+    fn gone(&mut self, session_id: &str) -> Option<PtyHandle> {
+        let h = self.ptys.remove(session_id)?;
+        self.exited.insert(session_id.to_string(), now_secs());
+        Some(h)
     }
     pub fn write(&mut self, session_id: &str, data: &[u8]) -> std::io::Result<()> {
         if let Some(h) = self.ptys.get_mut(session_id) {
@@ -368,7 +377,7 @@ impl TerminalState {
         }
     }
     pub fn close(&mut self, session_id: &str) {
-        if let Some(mut h) = self.ptys.remove(session_id) {
+        if let Some(mut h) = self.gone(session_id) {
             kill_tree(&mut h.child);
         }
     }
@@ -381,7 +390,7 @@ impl TerminalState {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            if let Some(mut h) = self.ptys.remove(&id) {
+            if let Some(mut h) = self.gone(&id) {
                 kill_tree(&mut h.child);
             }
         }
@@ -393,7 +402,7 @@ impl TerminalState {
         }
     }
     fn remove_key(&mut self, session_id: &str) {
-        self.ptys.remove(session_id);
+        self.gone(session_id);
     }
 }
 
@@ -526,6 +535,7 @@ pub fn spawn_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claude_code_manager_core::session::status::BUSY_QUIET_SECS;
 
     #[test]
     fn claude_args_resume_vs_fresh() {
@@ -697,6 +707,16 @@ mod tests {
         assert_eq!(busy.first().copied(), Some(INPUT_ECHO_SECS), "work never attributed to claude");
         // The gap until then stays within the hold, so the dot never drops.
         const { assert!(INPUT_ECHO_SECS < BUSY_QUIET_SECS) }
+    }
+
+    #[test]
+    fn exits_are_kept_until_the_backstop_covers_them() {
+        let mut t = TerminalState::default();
+        t.exited.insert("a".into(), 1000);
+        t.exited.insert("b".into(), 1000 - RUNNING_STALE_SECS);
+        assert_eq!(t.exits(1000), BTreeMap::from([("a".to_string(), 1000)]));
+        t.remove_key("never-hosted");
+        assert!(!t.exited.contains_key("never-hosted"), "only a PTY that existed can exit");
     }
 
     #[test]
