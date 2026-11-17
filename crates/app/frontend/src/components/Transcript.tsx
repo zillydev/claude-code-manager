@@ -13,7 +13,8 @@ import type {
   ForkRef,
   SessionSummary,
 } from "../types";
-import ToolCall from "./ToolCall";
+import ToolCall, { AskAnswer } from "./ToolCall";
+import { askReply } from "../lib/askQuestion";
 import { ImageStrip } from "./InlineImage";
 import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
 import { AnsiText } from "./AnsiText";
@@ -1619,7 +1620,13 @@ const BlockRenderer = memo(function BlockRenderer({
         />
       );
 
-    case "tool_call":
+    case "tool_call": {
+      const reply = block.name === "AskUserQuestion" ? askReply(block.input_full, block.result?.text ?? null) : null;
+      if (reply) {
+        return (
+          <AskAnswer reply={reply} turnIndex={turnIndex} blockIndex={blockIndex} />
+        );
+      }
       if (mode.toolCalls === "hidden") return null;
       return (
         <ToolCall
@@ -1631,6 +1638,7 @@ const BlockRenderer = memo(function BlockRenderer({
           modeSeq={modeSeq}
         />
       );
+    }
   }
 });
 

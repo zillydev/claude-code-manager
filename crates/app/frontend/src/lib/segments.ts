@@ -9,6 +9,7 @@ export type SegField =
   | "command"
   | "summary"
   | "tool-name"
+  | "ask-answer"
   | "tool-input"
   | "tool-result"
   | "tool-changes"

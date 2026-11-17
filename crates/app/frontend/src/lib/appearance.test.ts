@@ -175,6 +175,18 @@ describe("applyMode", () => {
   });
 });
 
+describe("applyMode with questions", () => {
+  const ask = (result: string | null): ToolBlock => ({
+    ...tool("AskUserQuestion", { questions: [{ question: "Which?", header: "H", options: [{ label: "A" }] }] }),
+    result: result === null ? null : { text: `Your questions have been answered: "Which?"="${result}". You can now continue.`, is_error: false },
+  });
+
+  it("keeps an answered question in Conversation, since the answer is the user's input", () => {
+    const turns = [asst("answered", [ask("A")]), asst("pending", [ask(null)])];
+    expect(applyMode(turns, modeById("conversation")).map(label)).toEqual(["answered"]);
+  });
+});
+
 describe("toolParts", () => {
   const truncated = modeById("truncated");
 

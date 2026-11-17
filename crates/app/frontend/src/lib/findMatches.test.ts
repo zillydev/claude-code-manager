@@ -66,6 +66,24 @@ describe("modelMatches", () => {
     expect(modelMatches(turns, find("needle"), "shown")).toEqual(modelMatches(turns, find("needle")));
   });
 
+  it("leaves an answered question to the DOM, since its bubble is always on screen", () => {
+    const ask: RenderedTurn[] = [
+      {
+        type: "assistant", timestamp: null, model: null, effort: null, uuid: "a2",
+        edit_index: 0, fork_index: 0, edit_uuid: "a2", fork_uuid: "a2", uuids: ["a2"], editable: true,
+        blocks: [
+          {
+            type: "tool_call", id: "t2", name: "AskUserQuestion", input_summary: "",
+            input_full: { questions: [{ question: "Pick a needle?", header: "N", options: [{ label: "Yes" }] }] },
+            result: { text: 'Your questions have been answered: "Pick a needle?"="Yes". You can now continue.', is_error: false },
+          },
+          { type: "tool_call", id: "t3", name: "AskUserQuestion", input_summary: "", input_full: { questions: [{ question: "A needle?", options: [{ label: "Y" }] }] }, result: null },
+        ],
+      },
+    ];
+    expect(modelMatches(ask, find("needle")).map((m) => [m.blockIndex, m.field])).toEqual([[1, "tool-input"]]);
+  });
+
   it("MODEL_FIELDS names exactly the collapsed-body fields", () => {
     expect([...MODEL_FIELDS].sort()).toEqual(["task-result", "tool-changes", "tool-input", "tool-result"]);
   });

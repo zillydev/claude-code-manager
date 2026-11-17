@@ -2,6 +2,7 @@
  *  complete set of display levels, one per kind of content. Pure; DOM-free. */
 import type { RenderedBlock, RenderedTurn } from "../types";
 import { toolDiff } from "./toolDiff";
+import { toolCallShown } from "./findMatches";
 
 /** How tall an open body may grow. `scroll` is today's fixed box for that kind (see SCROLL_PX). */
 export type Height = { kind: "scroll" } | { kind: "clamp"; lines: number } | { kind: "full" };
@@ -135,7 +136,7 @@ export function nextMode(id: string): AppearanceMode {
 function blockShown(b: RenderedBlock, mode: AppearanceMode): boolean | null {
   if (b.type === "text") return true;
   if (b.type === "narration" || b.type === "thinking_summary") return mode.narration === "shown";
-  if (b.type === "tool_call") return mode.toolCalls === "shown";
+  if (b.type === "tool_call") return toolCallShown(b, mode.toolCalls);
   return null;
 }
 

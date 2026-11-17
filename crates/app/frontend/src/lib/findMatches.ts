@@ -1,12 +1,12 @@
 /** In-session find: matches that come from the DATA MODEL (collapsed tool
  *  bodies), plus the ordering/addressing shared with the DOM-side matches
  *  (see findPaint.ts). Pure; DOM-free. */
-import type { RenderedTurn, ToolCallResult } from "../types";
+import type { RenderedBlock, RenderedTurn, ToolCallResult } from "../types";
 import { makeSegId, type SegField } from "./segments";
 import { prettyResultText } from "./toolDisplay";
 import { ansiText } from "./ansi";
 import { diffText, toolDiff } from "./toolDiff";
-import { askLines, askText } from "./askQuestion";
+import { askLines, askReply, askText } from "./askQuestion";
 import { bashLines, bashText } from "./bashBody";
 import { fileChangesText } from "./fileChanges";
 import type { Span } from "./findMatcher";
@@ -51,6 +51,7 @@ const FIELD_RANK: Record<SegField, number> = {
   command: 0,
   summary: 0,
   "tool-name": 0,
+  "ask-answer": 0,
   "tool-input": 1,
   "tool-result": 2,
   "tool-changes": 3,
@@ -114,9 +115,10 @@ export function modelMatches(
   turns.forEach((turn, ti) => {
     if (turn.type === "task_notification") {
       if (turn.result) push(ti, null, "task-result", ansiText(turn.result));
-    } else if (turn.type === "assistant" && toolCalls === "shown") {
+    } else if (turn.type === "assistant") {
       turn.blocks.forEach((b, bi) => {
-        if (b.type !== "tool_call") return;
+        // An answered question's bubble is always on screen, so the DOM side finds it.
+        if (b.type !== "tool_call" || toolCalls === "hidden" || isAnswered(b)) return;
         push(ti, bi, "tool-input", toolInputText(b.name, b.input_full, b.result?.text ?? null));
         if (b.result) push(ti, bi, "tool-result", toolResultText(b.result));
         if (b.result?.file_changes) push(ti, bi, "tool-changes", fileChangesText(b.result.file_changes));
@@ -124,6 +126,19 @@ export function modelMatches(
     }
   });
   return out;
+}
+
+/** Whether a tool call renders at all: an answered question stays as the user's reply when tool calls are hidden. */
+export function toolCallShown(
+  b: Extract<RenderedBlock, { type: "tool_call" }>,
+  toolCalls: AppearanceMode["toolCalls"],
+): boolean {
+  return toolCalls === "shown" || isAnswered(b);
+}
+
+/** An AskUserQuestion with a reply to show, which renders as the user's answer bubble instead of a tool row. */
+export function isAnswered(b: Extract<RenderedBlock, { type: "tool_call" }>): boolean {
+  return b.name === "AskUserQuestion" && askReply(b.input_full, b.result?.text ?? null) !== null;
 }
 
 /** Which collapsible must be open for this match to be visible: `"ti:bi"` for

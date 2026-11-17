@@ -59,16 +59,11 @@ export function askLines(
     const multi = q.multiSelect === true ? " (pick any)" : "";
     out.push({ kind: "question", text: header ? `${header} · ${text}${multi}` : `${text}${multi}` });
     const answer = answers.get(text);
-    const labels = new Set(options.map((o) => str(o.label)));
-    // A single pick is written raw, commas and all, so the whole value is a
-    // label before it is a list of picks.
-    const whole = !!answer && labels.has(answer.value);
-    let picked = 0;
+    const { picked, typed } = resolvePicks(options.map((o) => str(o.label)), answer);
     for (const o of options) {
       const label = str(o.label);
       const desc = str(o.description);
-      const chosen = !!answer && (answer.value === label || (!whole && answer.items.includes(label)));
-      if (chosen) picked++;
+      const chosen = picked.has(label);
       out.push({ kind: "option", label, chosen, text: `  • ${desc ? `${label} — ${desc}` : label}` });
       // The picked option's preview, as Claude Code showed it at decision time.
       const preview = chosen ? str(o.preview) : "";
@@ -76,18 +71,77 @@ export function askLines(
         out.push({ kind: "preview", text: `      ${line}` });
       }
     }
-    // Whatever the user typed rather than picked gets its own row, so a card
-    // never reads as unanswered. Leftover fragments of a plain value are
-    // adjacent pieces of one typed answer, so they re-join.
-    if (answer && !whole) {
-      const typed =
-        picked === 0 ? answer.value : answer.items.filter((it) => !labels.has(it)).join(", ");
-      if (typed.trim()) out.push({ kind: "typed", chosen: true, text: `  ↳ ${typed.trim()}` });
-    }
+    if (typed) out.push({ kind: "typed", chosen: true, text: `  ↳ ${typed}` });
   }
   const outcome = answers.size === 0 ? unansweredOutcome(result) : null;
   if (outcome) out.push(outcome);
   return out;
+}
+
+/** The option labels an answer picked, and what was typed instead. A single pick is written raw, commas and all, so
+ *  the whole value is a label first; leftover fragments are pieces of one typed answer and re-join. */
+function resolvePicks(labels: string[], answer: AskAnswer | undefined): { picked: Set<string>; typed: string } {
+  const picked = new Set<string>();
+  if (!answer) return { picked, typed: "" };
+  const known = new Set(labels);
+  const whole = known.has(answer.value);
+  for (const l of labels) {
+    if (answer.value === l || (!whole && answer.items.includes(l))) picked.add(l);
+  }
+  if (whole) return { picked, typed: "" };
+  const typed = picked.size === 0 ? answer.value : answer.items.filter((it) => !known.has(it)).join(", ");
+  return { picked, typed: typed.trim() };
+}
+
+/** One option of an answered question, as the answer bubble shows it. */
+export interface AskReplyOption {
+  label: string;
+  description: string;
+  /** Shown under a picked option only, as Claude Code showed it at decision time. */
+  preview: string;
+  picked: boolean;
+}
+
+/** One question of an answered card, every option included. */
+export interface AskReplyItem {
+  header: string;
+  question: string;
+  multiSelect: boolean;
+  options: AskReplyOption[];
+  typed: string;
+}
+
+/** What the user replied to an AskUserQuestion card. */
+export interface AskReply {
+  items: AskReplyItem[];
+  /** "Chat about this" or a dismissal, when no question was answered. */
+  outcome: AskLine | null;
+}
+
+/** The user's side of an AskUserQuestion call, or null when there is none to show: no result yet, an unparsed
+ *  result (an error, a future wording), or a malformed input. */
+export function askReply(input: Record<string, unknown>, result: string | null): AskReply | null {
+  const questions = input.questions;
+  if (!result || !Array.isArray(questions) || questions.length === 0) return null;
+  const answers = parseAnswers(
+    result,
+    questions.map((raw) => str((raw as RawQuestion).question)),
+  );
+  const outcome = answers.size === 0 ? unansweredOutcome(result) : null;
+  if (answers.size === 0 && !outcome) return null;
+  const items = questions.map((raw): AskReplyItem => {
+    const q = raw as RawQuestion;
+    const question = str(q.question);
+    const raws = Array.isArray(q.options) ? (q.options as RawOption[]) : [];
+    const { picked, typed } = resolvePicks(raws.map((o) => str(o.label)), answers.get(question));
+    const options = raws.map((o) => {
+      const label = str(o.label);
+      const on = picked.has(label);
+      return { label, description: str(o.description), preview: on ? str(o.preview) : "", picked: on };
+    });
+    return { header: str(q.header), question, multiSelect: q.multiSelect === true, options, typed };
+  });
+  return { items, outcome };
 }
 
 /** The row for a card left unanswered on purpose: "Chat about this" picked, or the questions dismissed. Claude Code

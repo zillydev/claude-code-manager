@@ -6,6 +6,10 @@ What changed in each release, written for people using the app. Build-time detai
 
 ## Unreleased
 
+**Added**
+
+- **Your answers to Claude's questions sit on your side of the transcript.** When Claude asks you a question with options, the whole question now shows on the right like your own messages, instead of inside a collapsed tool call: the question, every option, and the ones you picked or what you typed highlighted. It stays in Conversation mode, so scrolling a session shows every choice you made.
+
 **Fixed**
 
 - **Claude Code's `∴` thinking summaries show in the transcript.** The dim `∴` lines Claude Code 2.1.326 and later shows while it thinks were missing from transcripts. They now show as dim `∴` lines, as in the terminal, collapsed to one line like a tool call until you click one, and the other summaries' suffix reads `· summary`, as it does there.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { askLines, askText, parseAnswers } from "./askQuestion";
+import { askLines, askReply, askText, parseAnswers } from "./askQuestion";
 
 const input = {
   questions: [
@@ -283,5 +283,54 @@ describe("askLines when the question wasn't answered", () => {
 
   it("puts the row in the text the find bar matches", () => {
     expect(askText(askLines(input, CHAT_ABOUT_THIS)!)).toContain("  ↳ Chat about this");
+  });
+});
+
+describe("askReply", () => {
+  const picks = (r: ReturnType<typeof askReply>) => r!.items.map((it) => it.options.filter((o) => o.picked).map((o) => o.label));
+
+  it("keeps every question and option, marking what was picked and what was typed", () => {
+    const reply = askReply(SCREENSHOT.input, SCREENSHOT.result)!;
+    expect(reply.items.map((it) => [it.header, it.question, it.options.length, it.typed])).toEqual([
+      ["Saving green", "Which option do you want?", 2, ""],
+      ["Org guard", "Should the org-workspace budget check also use the discounted amount?", 2, "explain me the current behaviour with standard free"],
+      ["Next steps", "For the four code-review findings:", 2, "no changes"],
+    ]);
+    expect(picks(reply)).toEqual([["Defer, keep the local token"], [], []]);
+    expect(reply.outcome).toBeNull();
+  });
+
+  it("agrees with the card on which options are picked", () => {
+    const chosen = askLines(SCREENSHOT.input, SCREENSHOT.result)!
+      .filter((l) => l.chosen && l.kind === "option")
+      .map((l) => l.label);
+    expect(picks(askReply(SCREENSHOT.input, SCREENSHOT.result)).flat()).toEqual(chosen);
+  });
+
+  it("keeps several picks, and the description of each option", () => {
+    const input = { questions: [{ question: "Which fruits do you like?", multiSelect: true, options: [{ label: "Apple", description: "red" }, { label: "Banana" }, { label: "Cherry" }] }] };
+    const r = 'Your questions have been answered: "Which fruits do you like?"="Apple, Cherry". You can now continue with these answers in mind.';
+    const reply = askReply(input, r)!;
+    expect(picks(reply)).toEqual([["Apple", "Cherry"]]);
+    expect(reply.items[0]).toMatchObject({ multiSelect: true, options: [{ description: "red" }, {}, {}] });
+  });
+
+  it("keeps a picked option's preview, and no other's", () => {
+    const input = { questions: [{ question: "Q?", options: [{ label: "A", preview: "a-art" }, { label: "B", preview: "b-art" }] }] };
+    const reply = askReply(input, '"Q?"="A" selected preview:\na-art. You can now continue.')!;
+    expect(reply.items[0].options.map((o) => o.preview)).toEqual(["a-art", ""]);
+  });
+
+  it("shows a card left unanswered on purpose with its questions, nothing picked", () => {
+    const r = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+    const reply = askReply(input, r)!;
+    expect(picks(reply)).toEqual([[]]);
+    expect(reply.outcome?.text).toBe("  ↳ Dismissed without an answer");
+  });
+
+  it("is null while unanswered or when the result can't be read, so the tool row stays", () => {
+    expect(askReply(input, null)).toBeNull();
+    expect(askReply(input, "<tool_use_error>InputValidationError: …</tool_use_error>")).toBeNull();
+    expect(askReply({}, SCREENSHOT.result)).toBeNull();
   });
 });
