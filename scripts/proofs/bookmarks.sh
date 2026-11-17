@@ -27,4 +27,3 @@ scripts/ui -w win-1 until "(() => {
   const r = el.getBoundingClientRect();
   return r.top >= 0 && r.bottom <= innerHeight;
 })()" --timeout 10
-[[ "$(scripts/ui -w win-1 logs)" == "(no console errors or warnings)" ]]

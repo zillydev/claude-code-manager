@@ -26,7 +26,28 @@ paths="$(scripts/agent-app.sh paths)"
 state="$(sed -n 's/^state=//p' <<<"$paths")"
 config="$(sed -n 's/^config=//p' <<<"$paths")"
 out="$state/proofs"
-mkdir -p "$out"
+kept="$out/failed"
+mkdir -p "$out" "$kept"
+
+# Every open window's console, so a proof that opens a second window needn't check its own.
+console_errors() {
+  local labels label errs all=""
+  labels="$(scripts/ui windows | python3 -I -c 'import json, sys; print("\n".join(w["label"] for w in json.load(sys.stdin)))')"
+  for label in $labels; do
+    errs="$(scripts/ui -w "$label" logs 2>&1 || true)"
+    [[ "$errs" == "(no console errors or warnings)" ]] || all+="[$label]"$'\n'"$errs"$'\n'
+  done
+  printf '%s' "$all"
+}
+
+# The next run reuses a proof's log and screenshot paths; a flaky failure's evidence must outlive the rerun.
+keep() {
+  local stamp
+  stamp="$kept/$name-$(date -u +%Y%m%dT%H%M%SZ)"
+  cp "$log" "$stamp.log"
+  log="$stamp.log"
+  if [[ -f "$shot" ]]; then cp "$shot" "$stamp.png"; shot="$stamp.png"; fi
+}
 
 failed=0
 report=()
@@ -41,11 +62,13 @@ for proof in "${proofs[@]}"; do
   fixture="$(sed -n 's/^# fixture: *//p' "$proof" | head -1)"
   printf '\033[1;34m[prove]\033[0m %s\n' "$name" >&2
   if [[ -n "$fixture" ]] && ! (read -ra cmd <<<"$fixture" && "${cmd[@]}" "$sandbox") >>"$log" 2>&1; then
+    keep
     report+=("FAIL  $name  the fixture failed  log: $log")
     failed=1
     continue
   fi
   if ! scripts/agent-app.sh restart --sandbox "$sandbox" >>"$log" 2>&1; then
+    keep
     report+=("FAIL  $name  the agent copy did not start  log: $log")
     failed=1
     continue
@@ -53,18 +76,22 @@ for proof in "${proofs[@]}"; do
   scripts/ui logs --clear >/dev/null
   status=PASS
   why=""
-  if ! PROOF_SANDBOX="$sandbox" PROOF_CONFIG="$config" bash "$proof" >>"$log" 2>&1; then
+  # The ERR trap names the line and command that failed: a bare [[ … ]] prints nothing of its own.
+  if ! PROOF_SANDBOX="$sandbox" PROOF_CONFIG="$config" bash -c 'set -E; trap '\''echo "proof: line $LINENO failed: $BASH_COMMAND" >&2'\'' ERR; source "$1"' prove "$proof" >>"$log" 2>&1; then
     status=FAIL
     why="the proof failed"
   fi
-  errors="$(scripts/ui logs 2>&1 || true)"
-  if [[ "$errors" != "(no console errors or warnings)" ]]; then
+  errors="$(console_errors)"
+  if [[ -n "$errors" ]]; then
     printf '\nconsole:\n%s\n' "$errors" >>"$log"
     status=FAIL
     why="${why:+$why; }console errors"
   fi
   scripts/ui snap "$shot" >/dev/null 2>&1 || true
-  [[ "$status" == PASS ]] || failed=1
+  if [[ "$status" == FAIL ]]; then
+    failed=1
+    keep
+  fi
   report+=("$status  $name  ${why:+$why  }$shot  log: $log")
 done
 
