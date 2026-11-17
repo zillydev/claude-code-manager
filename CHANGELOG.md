@@ -14,6 +14,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` works with the status plugin installed.** Claude Code ignores this variable once any plugin handles permission prompts, which the app's status plugin does, so a bypass-mode session started with it still stopped on dangerous `rm` commands. The plugin now approves those prompts itself when the session was started with the variable.
+
 - **Claude Code's `∴` thinking summaries show in the transcript.** The dim `∴` lines Claude Code 2.1.326 and later shows while it thinks were missing from transcripts. They now show as dim `∴` lines, as in the terminal, collapsed to one line like a tool call until you click one, and the other summaries' suffix reads `· summary`, as it does there.
 - **Every permission prompt in a reply shows as your turn.** After you approved one permission prompt, the next one in the same reply was missed: a session running in another terminal kept its running dot instead of showing that Claude was waiting on you, and one in the app's terminal took about ten seconds to notice. This needs the app's status plugin, which is on by default.
 - **Closing a session's terminal stops its "running" dot.** Closing the terminal tab or the window while Claude was working kept the session's dot pulsing, and `session-status.json` saying `running`, for up to three minutes after Claude had been stopped.

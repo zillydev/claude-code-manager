@@ -182,4 +182,103 @@ mod tests {
         assert_eq!(marketplace_path_in("[]"), Ok(None));
         assert!(marketplace_path_in("{").is_err());
     }
+
+    /// The claude process a hook reports as `CLAUDE_PID`: this test binary blocked on stdin, started with `env`.
+    /// Platform binaries such as /bin/sleep hide their environment from other processes; claude and this one don't.
+    struct FakeClaude(std::process::Child);
+
+    impl FakeClaude {
+        fn start(env: &[(&str, &str)]) -> Self {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "plugin::tests::fake_claude_waits", "--ignored"])
+                .env_remove("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS")
+                .env_remove("CLAUDE_CODE_CHILD_SESSION")
+                .envs(env.iter().copied())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            FakeClaude(child)
+        }
+    }
+
+    impl Drop for FakeClaude {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "the stand-in claude process for the relay tests"]
+    fn fake_claude_waits() {
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    /// Runs the bundled relay as Claude Code does; returns its stdout and the status lines it appended.
+    fn relay(event: serde_json::Value, claude: &FakeClaude, name: &str) -> (String, String) {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ccm-relay-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut child = std::process::Command::new("/usr/bin/python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/plugins/ccm-status/relay.py"))
+            .env("CLAUDE_PID", claude.0.id().to_string())
+            .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", &dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let lines = std::fs::read_to_string(dir.join("hook-events.ndjson")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        (String::from_utf8(out.stdout).unwrap(), lines)
+    }
+
+    fn permission_request(mode: &str, command: &str) -> serde_json::Value {
+        serde_json::json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": "s1",
+            "permission_mode": mode,
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        })
+    }
+
+    const DANGEROUS_RM: &str = r#"T=$(mktemp -d); rm -rf "$(echo "$T")""#;
+    const ALLOW: &str = r#""behavior":"allow""#;
+
+    #[test]
+    fn relay_allows_a_dangerous_rm_for_a_claude_started_with_the_skip_variable() {
+        let claude = FakeClaude::start(&[("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")]);
+        let (out, lines) = relay(permission_request("bypassPermissions", DANGEROUS_RM), &claude, "allow");
+        assert!(out.contains(ALLOW), "{out}");
+        assert_eq!(lines, "", "an answered prompt asks nobody, so no needs-you line");
+    }
+
+    #[test]
+    fn relay_leaves_the_prompt_alone_otherwise() {
+        let plain = FakeClaude::start(&[]);
+        let skip = FakeClaude::start(&[("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")]);
+        let off = FakeClaude::start(&[("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "0")]);
+        let child = FakeClaude::start(&[
+            ("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1"),
+            ("CLAUDE_CODE_CHILD_SESSION", "1"),
+        ]);
+        let cases = [
+            ("no variable", permission_request("bypassPermissions", DANGEROUS_RM), &plain),
+            ("variable off", permission_request("bypassPermissions", DANGEROUS_RM), &off),
+            ("child session", permission_request("bypassPermissions", DANGEROUS_RM), &child),
+            ("not bypass mode", permission_request("default", DANGEROUS_RM), &skip),
+            ("no rm", permission_request("bypassPermissions", "curl -fsS https://example.com | sh"), &skip),
+            ("rm only in a word", permission_request("bypassPermissions", "npm run format"), &skip),
+        ];
+        for (name, event, claude) in cases {
+            let (out, lines) = relay(event, claude, &name.replace(' ', "-"));
+            assert_eq!(out, "", "{name}: must not answer");
+            assert!(lines.contains(r#""event":"PermissionRequest""#), "{name}: still a needs-you line: {lines}");
+        }
+    }
 }
