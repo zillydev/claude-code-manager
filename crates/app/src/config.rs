@@ -24,6 +24,18 @@ pub struct Config {
     pub appearance: Appearance,
     #[serde(default)]
     pub integrations: Integrations,
+    #[serde(default)]
+    pub sessions: Sessions,
+}
+
+/// How the app starts `claude` in its terminal tab.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sessions {
+    /// Start sessions with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`. A Finder/Dock launch never reads
+    /// the shell profile that usually sets it, and Claude Code ignores it in a settings `env` block.
+    #[serde(default)]
+    pub even_more_dangerously_skip_permissions: bool,
 }
 
 /// How much of a transcript a window shows. Only the id is stored; the modes live in the frontend.
@@ -137,6 +149,7 @@ impl Default for Config {
             ui: Ui::default(),
             appearance: Appearance::default(),
             integrations: Integrations::default(),
+            sessions: Sessions::default(),
         }
     }
 }
@@ -267,6 +280,17 @@ mod tests {
         assert!(serde_json::to_string(&c).unwrap().contains("\"defaultProject\":\"name:mono\""));
     }
 
+
+    #[test]
+    fn skip_permissions_defaults_off_and_round_trips() {
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert!(!c.sessions.even_more_dangerously_skip_permissions, "opt-in only");
+
+        let c: Config =
+            serde_json::from_str(r#"{"sessions":{"evenMoreDangerouslySkipPermissions":true}}"#).unwrap();
+        assert!(c.sessions.even_more_dangerously_skip_permissions);
+        assert!(serde_json::to_string(&c).unwrap().contains("\"evenMoreDangerouslySkipPermissions\":true"));
+    }
 
     #[test]
     fn integrations_default_off_and_round_trip() {

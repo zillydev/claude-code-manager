@@ -270,6 +270,21 @@ export default function Settings({ onClose }: { onClose: () => void }) {
           />
         </Section>
 
+        <Section title="Sessions">
+          <CheckRow
+            label="Skip even protected permission prompts"
+            checked={config.sessions.evenMoreDangerouslySkipPermissions}
+            onChange={(v) => setConfig({ sessions: { evenMoreDangerouslySkipPermissions: v } })}
+          />
+          <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+            Starts sessions in the app's terminal with{" "}
+            <code>CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1</code>, so in bypass permissions
+            mode Claude Code no longer stops to ask about commands it can't rule out as dangerous, such
+            as some <code>rm</code> commands. Set it here because an app opened from the Dock or Finder
+            never reads your shell profile. Applies to sessions started after the change.
+          </div>
+        </Section>
+
         <Section title="Integrations">
           <CheckRow
             label="Publish session status"

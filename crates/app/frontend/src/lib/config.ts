@@ -26,6 +26,10 @@ export interface Config {
     /** Publish live session state to session-status.json for other tools. */
     publishStatus: boolean;
   };
+  sessions: {
+    /** Start the app's sessions with CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1. */
+    evenMoreDangerouslySkipPermissions: boolean;
+  };
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -41,6 +45,7 @@ export const DEFAULT_CONFIG: Config = {
   },
   appearance: { defaultMode: "default" },
   integrations: { publishStatus: false },
+  sessions: { evenMoreDangerouslySkipPermissions: false },
 };
 
 /** The 16 `--color-*` variables for each preset theme. */

@@ -23,6 +23,7 @@ export function mergeConfig(base: Config, p: DeepPartial<Config>): Config {
     ui: { ...base.ui, ...(p.ui ?? {}) },
     appearance: { ...base.appearance, ...(p.appearance ?? {}) },
     integrations: { ...base.integrations, ...(p.integrations ?? {}) },
+    sessions: { ...base.sessions, ...(p.sessions ?? {}) },
   };
 }
 

@@ -406,6 +406,16 @@ impl TerminalState {
     }
 }
 
+/// Environment the user chose in Settings for every session the app starts. Only adds: a variable inherited
+/// from a terminal launch stays as it was when the setting is off.
+fn session_env(cfg: &crate::config::Config) -> Vec<(&'static str, &'static str)> {
+    let mut env = Vec::new();
+    if cfg.sessions.even_more_dangerously_skip_permissions {
+        env.push(("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1"));
+    }
+    env
+}
+
 /// Spawn `claude` under a PTY in `cwd` (`fresh` → `--session-id` a new session,
 /// else `--resume`); stream its output to the window as base64 `terminal-output`
 /// events; emit `terminal-exit` on EOF.
@@ -439,6 +449,9 @@ pub fn spawn_terminal(
     // terminfo is universally present and xterm.js renders 24-bit truecolor.
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    for (k, v) in session_env(&crate::config::load()) {
+        cmd.env(k, v);
+    }
 
     let started_at = now_secs();
     let child =
@@ -547,6 +560,14 @@ mod tests {
             claude_args("abc-123", true),
             vec!["--dangerously-skip-permissions", "--session-id", "abc-123"]
         );
+    }
+
+    #[test]
+    fn session_env_sets_skip_permissions_only_when_chosen() {
+        let mut cfg = crate::config::Config::default();
+        assert!(session_env(&cfg).is_empty());
+        cfg.sessions.even_more_dangerously_skip_permissions = true;
+        assert_eq!(session_env(&cfg), vec![("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")]);
     }
 
     #[test]
