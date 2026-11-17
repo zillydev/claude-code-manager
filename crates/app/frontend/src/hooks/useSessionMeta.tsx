@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "../lib/unlisten";
 import {
   DEFAULT_META,
   setAliasIn,
@@ -87,7 +87,7 @@ export function SessionMetaProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const un = listen<SessionMeta>("session-meta-changed", (e) => {
+    const un = subscribe<SessionMeta>("session-meta-changed", (e) => {
       const json = JSON.stringify(e.payload);
       if (inFlight.current.has(json)) {
         inFlight.current.delete(json); // our own echo
@@ -96,7 +96,7 @@ export function SessionMetaProvider({ children }: { children: ReactNode }) {
       setMeta(e.payload);
     });
     return () => {
-      un.then((f) => f());
+      un.off();
     };
   }, []);
 

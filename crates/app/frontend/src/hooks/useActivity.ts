@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "../lib/unlisten";
 import type { Indicator } from "../lib/sessionStatus";
 
 type Activity = {
@@ -53,9 +53,9 @@ export function useActivity(): Map<string, LiveActivity> {
     invoke<Activity[]>("session_activity")
       .then((rows) => setMap(toMap(rows)))
       .catch(() => {});
-    const un = listen<Activity[]>("activity-updated", (e) => setMap(toMap(e.payload)));
+    const un = subscribe<Activity[]>("activity-updated", (e) => setMap(toMap(e.payload)));
     return () => {
-      un.then((f) => f());
+      un.off();
     };
   }, []);
   return map;

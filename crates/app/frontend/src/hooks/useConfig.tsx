@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "../lib/unlisten";
 import { DEFAULT_CONFIG, prefersDark, resolveThemeKey, type Config } from "../lib/config";
 import { applyConfig } from "../lib/applyConfig";
 
@@ -76,13 +76,13 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const un = listen<Config>("config-changed", (e) => {
+    const un = subscribe<Config>("config-changed", (e) => {
       if (JSON.stringify(e.payload) === lastWritten.current) return; // our own echo
       setConfigState(e.payload);
       applyConfig(e.payload);
     });
     return () => {
-      un.then((f) => f());
+      un.off();
     };
   }, []);
 

@@ -1,15 +1,38 @@
-const RETRY_MS = 50;
-const ATTEMPTS = 6;
+import { invoke, transformCallback } from "@tauri-apps/api/core";
+import type { Event } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
-/** Remove a Tauri listener, retrying while its page-side registration is still in flight.
- *  Tauri's unlisten throws before it reaches the backend in that window, which would leak the listener. */
-export async function unlistenWhenRegistered(unlisten: () => void | Promise<void>): Promise<void> {
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    try {
-      await unlisten();
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, RETRY_MS));
-    }
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__: { unregisterCallback: (id: number) => void };
   }
+}
+
+export type Subscription = {
+  /** Resolves once the backend will deliver the event to this page. */
+  ready: Promise<void>;
+  /** Stops delivery at once; safe to call any time, even before `ready`. */
+  off: () => void;
+};
+
+/** Listen for a Tauri event (`window`: only those sent to this window). Tauri's own unlisten drops the page
+ *  handler before the backend stops sending, so an event in between logs "Couldn't find callback id"; this stops the backend first. */
+export function subscribe<T>(event: string, handler: (e: Event<T>) => void, scope: "app" | "window" = "app"): Subscription {
+  let active = true;
+  const handlerId = transformCallback((e: Event<T>) => {
+    if (active) handler(e);
+  });
+  const target = scope === "window" ? { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } : { kind: "Any" };
+  const pending = invoke<number>("plugin:event|listen", { event, target, handler: handlerId });
+  return {
+    ready: pending.then(() => {}),
+    off: () => {
+      if (!active) return;
+      active = false;
+      pending
+        .then((eventId) => invoke("plugin:event|unlisten", { event, eventId }))
+        .catch(() => {})
+        .finally(() => window.__TAURI_INTERNALS__.unregisterCallback(handlerId));
+    },
+  };
 }

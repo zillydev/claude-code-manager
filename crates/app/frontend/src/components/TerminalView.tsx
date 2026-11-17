@@ -2,12 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import Spinner from "./Spinner";
 import { useConfig } from "../hooks/useConfig";
 import { resolveFont } from "../lib/config";
 import { terminalTheme } from "../lib/terminalTheme";
-import { unlistenWhenRegistered } from "../lib/unlisten";
+import { subscribe } from "../lib/unlisten";
 
 function b64ToBytes(b64: string): Uint8Array {
   const s = atob(b64);
@@ -140,43 +139,48 @@ export default function TerminalView({
     termRef.current = term;
     fitRef.current = fit;
 
-    const w = getCurrentWebviewWindow();
-    const unsubs: Array<() => void> = [];
-    let disposed = false;
-
     listenersReady.current = new Promise<void>((resolve) => {
       listenersReadyResolve.current = resolve;
     });
 
-    (async () => {
-      unsubs.push(
-        await w.listen<{ sessionId: string; data: string }>("terminal-output", (e) => {
+    const subs = [
+      subscribe<{ sessionId: string; data: string }>(
+        "terminal-output",
+        (e) => {
           if (e.payload.sessionId === sessionId) {
             term.write(b64ToBytes(e.payload.data));
             setStarted(true);
           }
-        }),
-        await w.listen<{ sessionId: string }>("terminal-exit", (e) => {
+        },
+        "window",
+      ),
+      subscribe<{ sessionId: string }>(
+        "terminal-exit",
+        (e) => {
           if (e.payload.sessionId === sessionId) {
             term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
             setExited(true);
             onStatusRef.current?.("exited");
           }
-        }),
-        // The owning window closed/exited this session's PTY — it's free now.
-        // If we're blocked on it, retry the open to take it over.
-        await w.listen<{ sessionId: string }>("terminal-released", (e) => {
+        },
+        "window",
+      ),
+      // The owning window closed/exited this session's PTY — it's free now.
+      // If we're blocked on it, retry the open to take it over.
+      subscribe<{ sessionId: string }>(
+        "terminal-released",
+        (e) => {
           if (e.payload.sessionId === sessionId && blockedRef.current) {
             openPtyRef.current();
           }
-        }),
-      );
-      // Listeners are now live — let terminal_open proceed to spawn.
-      listenersReadyResolve.current?.();
-      if (disposed) unsubs.forEach((u) => void unlistenWhenRegistered(u));
-      // NB: terminal_open is deferred to the activation effect below, so the PTY
-      // is spawned only once the host is visible and correctly sized.
-    })();
+        },
+        "window",
+      ),
+    ];
+    // Listeners are now live — let terminal_open proceed to spawn.
+    Promise.all(subs.map((s) => s.ready)).then(() => listenersReadyResolve.current?.());
+    // NB: terminal_open is deferred to the activation effect below, so the PTY
+    // is spawned only once the host is visible and correctly sized.
 
     const onData = term.onData((d) => {
       if (blockedRef.current) return;
@@ -204,8 +208,7 @@ export default function TerminalView({
     ro.observe(host);
 
     return () => {
-      disposed = true;
-      unsubs.forEach((u) => void unlistenWhenRegistered(u));
+      subs.forEach((s) => s.off());
       onData.dispose();
       ro.disconnect();
       clearTimeout(resizeTimer);

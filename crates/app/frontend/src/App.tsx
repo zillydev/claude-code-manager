@@ -12,7 +12,7 @@ import Spinner from "./components/Spinner";
 import DevRebuildBanner from "./components/DevRebuildBanner";
 import ConfirmStopDialog from "./components/ConfirmStopDialog";
 import { SessionHeading } from "./components/SessionHeading";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { subscribe } from "./lib/unlisten";
 import { workingSessions } from "./lib/closeGuard";
 import { missingNotice, resolveLink } from "./lib/sessionLink";
 import { tabOnOpen, type SessionTab } from "./lib/sessionTab";
@@ -114,7 +114,6 @@ export default function App() {
   const closeGuardRef = useRef({ sessions, activity });
   closeGuardRef.current = { sessions, activity };
   useEffect(() => {
-    const win = getCurrentWebviewWindow();
     const confirm = (kind: "close" | "quit") => invoke(kind === "close" ? "confirm_close" : "confirm_quit");
     const handle = (kind: "close" | "quit") => (e: { payload: string[] }) => {
       const { sessions: all, activity: act } = closeGuardRef.current;
@@ -122,8 +121,8 @@ export default function App() {
       if (working.length === 0) confirm(kind);
       else setStopPrompt({ kind, sessions: working });
     };
-    const unlisten = [win.listen<string[]>("close-requested", handle("close")), win.listen<string[]>("quit-requested", handle("quit"))];
-    return () => unlisten.forEach((p) => p.then((f) => f()));
+    const subs = [subscribe<string[]>("close-requested", handle("close"), "window"), subscribe<string[]>("quit-requested", handle("quit"), "window")];
+    return () => subs.forEach((s) => s.off());
   }, []);
   // "Viewed" means seen, not merely open: a session live-tailing in a window on
   // another Space isn't being read, so its turns must still count as unread.
@@ -211,12 +210,10 @@ export default function App() {
   }, []);
   const openForkedSession = useCallback((id: string) => openSessionById(id, "fork"), [openSessionById]);
   useEffect(() => {
-    const unlisten = getCurrentWebviewWindow().listen<string>("open-session-link", (e) => openSessionById(e.payload, "link"));
+    const sub = subscribe<string>("open-session-link", (e) => openSessionById(e.payload, "link"), "window");
     // Only once listening: the backend holds a link until this window can receive it.
-    unlisten.then(() => invoke("link_listener_ready"));
-    return () => {
-      unlisten.then((f) => f());
-    };
+    sub.ready.then(() => invoke("link_listener_ready"));
+    return sub.off;
   }, [openSessionById]);
   useEffect(() => {
     if (!pendingOpen) return;

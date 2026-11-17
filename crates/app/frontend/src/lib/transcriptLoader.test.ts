@@ -24,13 +24,13 @@ function fakeWindow() {
       opens.push({ filePath: String(args?.filePath), reply });
       return reply.promise;
     }) as LoaderDeps["invoke"],
-    listen: (async (event: string, handler: (p: unknown) => void) => {
+    subscribe: (async (event: string, handler: (p: unknown) => void) => {
       const set = listeners.get(event) ?? new Set();
       const registration = { handler };
       set.add(registration);
       listeners.set(event, set);
       return () => set.delete(registration);
-    }) as LoaderDeps["listen"],
+    }) as LoaderDeps["subscribe"],
   };
   const emit = (event: string, payload: unknown) => listeners.get(event)?.forEach((r) => r.handler(payload));
   const subscribers = (event: string) => listeners.get(event)?.size ?? 0;

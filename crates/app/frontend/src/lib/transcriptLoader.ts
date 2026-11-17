@@ -6,7 +6,7 @@ type Unlisten = () => void;
 export interface LoaderDeps {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   /** Subscribe to an event sent to this window; resolves once listening. */
-  listen: <T>(event: string, handler: (payload: T) => void) => Promise<Unlisten>;
+  subscribe: <T>(event: string, handler: (payload: T) => void) => Promise<Unlisten>;
 }
 
 export interface LoaderSink {
@@ -53,7 +53,7 @@ export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
       ["session-stats", sink.stats],
     ];
     for (const [event, handler] of subscriptions) {
-      offs.push(await deps.listen(event, handler as (payload: unknown) => void));
+      offs.push(await deps.subscribe(event, handler as (payload: unknown) => void));
       if (stale()) {
         offs.forEach((off) => off());
         return "superseded";

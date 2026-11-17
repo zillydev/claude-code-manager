@@ -4,3 +4,15 @@ packs = ["react"]
 
 [allow]
 timers = ["crates/app/frontend/src/lib/time.ts"]
+tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
+
+[[rule]]
+id = "tauri-listen"
+pattern = '''from\s+["']@tauri-apps/api/event["']|\.listen\s*(<[^>]*>)?\s*\('''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*"]
+message = """
+Listen for Tauri events with subscribe() from src/lib/unlisten.ts, and stop with its off(). Tauri resolves
+listen() before the page has registered the id, so unlistening straight away (StrictMode's mount→cleanup,
+a panel closed at once) throws an unhandled error and leaves the listener on the backend.
+"""

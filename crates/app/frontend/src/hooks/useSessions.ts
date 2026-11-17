@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { subscribe } from "../lib/unlisten";
 import type { SessionSummary, RenderedSession } from "../types";
 import { patchToolResults } from "../lib/toolResults";
 import { createTranscriptLoader } from "../lib/transcriptLoader";
@@ -39,9 +38,9 @@ export function useSessions() {
     pull();
     // The backend poller broadcasts "sessions-changed" to ALL windows on any
     // discovery change; re-pull the (now cached) list.
-    const un = listen("sessions-changed", () => pull());
+    const un = subscribe("sessions-changed", () => pull());
     return () => {
-      un.then((f) => f());
+      un.off();
     };
   }, [pull]);
 
@@ -55,11 +54,13 @@ export function useTranscript() {
 
   // Live tail events arrive with emit_to(<this window's label>), so each window only hears the session it opened.
   const loader = useMemo(() => {
-    const win = getCurrentWebviewWindow();
     return createTranscriptLoader(
       {
         invoke: (cmd, args) => invoke(cmd, args),
-        listen: (event, handler) => win.listen(event, (e) => handler(e.payload as never)),
+        subscribe: (event, handler) => {
+          const sub = subscribe(event, (e) => handler(e.payload as never), "window");
+          return sub.ready.then(() => sub.off);
+        },
       },
       {
         loaded: setTranscript,
