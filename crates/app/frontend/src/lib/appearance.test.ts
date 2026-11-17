@@ -37,6 +37,7 @@ const fixture: RenderedTurn[] = [
   asst("text"),
   asst("tool-only", [tool()]),
   asst("narration-only", [{ type: "narration", text: "thinking about it" }]),
+  asst("thinking-summary-only", [{ type: "thinking_summary", text: "weighing it" }]),
   asst("thinking-only", [{ type: "thinking", thinking: "" }]),
   asst("text-and-tool", [{ type: "text", text: "hi" }, tool()]),
   asst("thinking-and-tool", [{ type: "thinking", thinking: "" }, tool()]),
@@ -85,6 +86,7 @@ describe("MODES", () => {
     expect(DEFAULT_MODE.compactionSummary).toEqual({ show: "open", height: { kind: "full" } });
     expect(DEFAULT_MODE.shellOutput).toEqual(scroll);
     expect(DEFAULT_MODE.narration).toBe("shown");
+    expect(DEFAULT_MODE.thinkingSummaries).toBe("collapsed");
     expect(DEFAULT_MODE.systemLines).toBe("shown");
     expect(SCROLL_PX).toEqual({
       toolInput: 300,
@@ -111,6 +113,7 @@ describe("MODES", () => {
     expect(inputs.toolInput.show).toBe("open");
     expect(inputs.toolOutput.show).toBe("collapsed");
     expect(inputs.diffs).toEqual({ show: "open", height: { kind: "scroll" } });
+    expect(inputs.thinkingSummaries).toBe("collapsed");
 
     const truncated = modeById("truncated");
     expect(truncated.toolInput).toEqual({ show: "open", height: clamp(12) });
@@ -119,8 +122,10 @@ describe("MODES", () => {
     expect(truncated.taskNotifications).toEqual({ show: "open", height: clamp(15) });
     expect(truncated.compactionSummary).toEqual({ show: "open", height: clamp(20) });
     expect(truncated.shellOutput).toEqual(clamp(15));
+    expect(truncated.thinkingSummaries).toBe("open");
 
     const everything = modeById("everything");
+    expect(everything.thinkingSummaries).toBe("open");
     for (const p of [everything.toolInput, everything.toolOutput, everything.diffs, everything.taskNotifications]) {
       expect(p).toEqual({ show: "open", height: full });
     }

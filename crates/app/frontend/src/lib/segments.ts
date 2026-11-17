@@ -4,6 +4,7 @@ export type SegField =
   | "user-text"
   | "assistant-text"
   | "narration"
+  | "thinking-summary"
   | "system"
   | "command"
   | "summary"

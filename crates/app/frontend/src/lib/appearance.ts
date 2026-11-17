@@ -30,6 +30,8 @@ export interface AppearanceMode {
   /** `!` bash-mode stdout/stderr. */
   shellOutput: Height;
   narration: "shown" | "hidden";
+  /** `∴` summaries: one clipped line, or the whole text. */
+  thinkingSummaries: "collapsed" | "open";
   systemLines: "shown" | "hidden";
 }
 
@@ -66,6 +68,7 @@ const DEFAULT: AppearanceMode = {
   compactionSummary: { show: "open", height: full },
   shellOutput: scroll,
   narration: "shown",
+  thinkingSummaries: "collapsed",
   systemLines: "shown",
 };
 
@@ -101,6 +104,7 @@ export const MODES: readonly AppearanceMode[] = deepFreeze([
     taskNotifications: { show: "open", height: clamp(15) },
     compactionSummary: { show: "open", height: clamp(20) },
     shellOutput: clamp(15),
+    thinkingSummaries: "open",
   },
   {
     ...DEFAULT,
@@ -112,6 +116,7 @@ export const MODES: readonly AppearanceMode[] = deepFreeze([
     diffs: { show: "open", height: full },
     taskNotifications: { show: "open", height: full },
     shellOutput: full,
+    thinkingSummaries: "open",
   },
 ]);
 
@@ -129,7 +134,7 @@ export function nextMode(id: string): AppearanceMode {
 
 function blockShown(b: RenderedBlock, mode: AppearanceMode): boolean | null {
   if (b.type === "text") return true;
-  if (b.type === "narration") return mode.narration === "shown";
+  if (b.type === "narration" || b.type === "thinking_summary") return mode.narration === "shown";
   if (b.type === "tool_call") return mode.toolCalls === "shown";
   return null;
 }

@@ -179,6 +179,10 @@ pub enum RenderedBlock {
     /// summary of the reasoning, shown in the TUI while real thinking is not.
     #[serde(rename = "narration")]
     Narration { text: String },
+    /// A summary whose signature names it `thinking` (2.1.326+); the TUI
+    /// draws it as a dim `∴` line rather than a `· summary` one.
+    #[serde(rename = "thinking_summary")]
+    ThinkingSummary { text: String },
     #[serde(rename = "tool_call")]
     ToolCall {
         id: String,
@@ -189,20 +193,29 @@ pub enum RenderedBlock {
     },
 }
 
-/// Claude Code persists real thinking as an empty string and its "summarized"
-/// line as a text-bearing thinking block; since 2.1.263 the signature's
-/// protobuf header also names the kind. Text is the primary signal; a header
-/// that explicitly says `thinking` overrides it.
-fn is_narration(thinking: &str, signature: Option<&str>) -> bool {
-    use base64::Engine as _;
-    if thinking.trim().is_empty() {
-        return false;
+/// Claude Code persists real thinking as an empty string, so any text is a
+/// summary; the signature's protobuf header names which kind of summary.
+fn render_thinking(thinking: &str, signature: Option<&str>) -> RenderedBlock {
+    let text = thinking.trim();
+    if text.is_empty() {
+        return RenderedBlock::Thinking { thinking: thinking.to_string() };
     }
-    let Some(sig) = signature else { return true };
+    let text = text.to_string();
+    if signature_kind_is_thinking(signature) {
+        RenderedBlock::ThinkingSummary { text }
+    } else {
+        RenderedBlock::Narration { text }
+    }
+}
+
+fn signature_kind_is_thinking(signature: Option<&str>) -> bool {
+    use base64::Engine as _;
+    let Some(sig) = signature else { return false };
     // The kind sits in the first few dozen bytes; decode a 4-aligned prefix.
     let head = &sig[..sig.len().min(64) & !3];
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(head) else { return true };
-    !bytes.windows(8).any(|w| w == b"thinking")
+    base64::engine::general_purpose::STANDARD
+        .decode(head)
+        .is_ok_and(|bytes| bytes.windows(8).any(|w| w == b"thinking"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,11 +308,7 @@ fn render_turns_with_results(
                     blocks.push(RenderedBlock::Text { text: text.clone() });
                 }
                 Block::Thinking { thinking, signature } => {
-                    if is_narration(thinking, signature.as_deref()) {
-                        blocks.push(RenderedBlock::Narration { text: thinking.trim().to_string() });
-                    } else {
-                        blocks.push(RenderedBlock::Thinking { thinking: thinking.clone() });
-                    }
+                    blocks.push(render_thinking(thinking, signature.as_deref()));
                 }
                 Block::ToolUse { id, name, input } => {
                     let result = tool_results.get(id.as_str()).map(|r| ToolCallResult {
@@ -1634,8 +1643,7 @@ mod render_tests {
     #[test]
     fn narration_blocks_render_and_real_thinking_stays_hidden() {
         // Claude Code stores its "summarized" line as a thinking block whose
-        // text is present. Real thinking is persisted as an empty string, and
-        // from 2.1.263 the signed blob tags each: `narration` vs `thinking`.
+        // text is present; real thinking is persisted as an empty string.
         let narration_sig = "CAQS3AsKEQgRGAI4AUIJbmFycmF0aW9uEgxeLYZBo19ITjALvVkaDGi9gbiBSXwmSG4ckSIw";
         let thinking_sig = "CAQSgA8KEAgRGAI4AUIIdGhpbmtpbmcSDNqP4yjVRuVuvUJ/";
         let mk = |thinking: &str, sig: Option<&str>| -> RenderedBlock {
@@ -1666,8 +1674,11 @@ mod render_tests {
         assert!(matches!(mk("", Some(thinking_sig)), RenderedBlock::Thinking { .. }));
         assert!(matches!(mk("", None), RenderedBlock::Thinking { .. }));
 
-        // Text explicitly tagged `thinking` is reasoning, not a summary.
-        assert!(matches!(mk("raw reasoning", Some(thinking_sig)), RenderedBlock::Thinking { .. }));
+        // 2.1.326 tags the summaries it shows as `∴` lines `thinking`.
+        let RenderedBlock::ThinkingSummary { text } = mk("I'm switching to the repo now.", Some(thinking_sig)) else {
+            panic!("tagged thinking summary renders")
+        };
+        assert_eq!(text, "I'm switching to the repo now.");
     }
 
     fn attach(uuid: &str, parent: Option<&str>) -> Event {

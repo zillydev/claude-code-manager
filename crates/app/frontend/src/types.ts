@@ -147,6 +147,7 @@ export type RenderedBlock =
   | { type: "thinking"; thinking: string }
   /** Claude Code's "summarized" line: a short summary of the reasoning. */
   | { type: "narration"; text: string }
+  | { type: "thinking_summary"; text: string }
   | {
       type: "tool_call";
       id: string;

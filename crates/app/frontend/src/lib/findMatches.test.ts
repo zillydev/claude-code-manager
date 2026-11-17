@@ -150,6 +150,7 @@ describe("ordering + keys", () => {
     expect(revealKey(mk(4, 2, "tool-changes", 0))).toBe("4:2");
     expect(revealKey(mk(9, null, "task-result", 0))).toBe("9:task");
     expect(revealKey(mk(3, null, "summary", 0))).toBe("3:summary");
+    expect(revealKey(mk(5, 1, "thinking-summary", 0))).toBe("5:1");
     expect(revealKey(mk(9, null, "user-text", 0))).toBeNull();
     expect(revealKey(mk(4, 2, "tool-name", 0))).toBeNull();
   });

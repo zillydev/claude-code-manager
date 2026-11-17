@@ -46,6 +46,7 @@ const FIELD_RANK: Record<SegField, number> = {
   "user-text": 0,
   "assistant-text": 0,
   narration: 0,
+  "thinking-summary": 0,
   system: 0,
   command: 0,
   summary: 0,
@@ -135,6 +136,7 @@ export function revealKey(m: FindMatch): string | null {
   }
   if (m.field === "task-result") return `${m.turnIndex}:task`;
   if (m.field === "summary") return `${m.turnIndex}:summary`;
+  if (m.field === "thinking-summary") return `${m.turnIndex}:${m.blockIndex}`;
   return null;
 }
 

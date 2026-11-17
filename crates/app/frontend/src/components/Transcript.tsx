@@ -1432,6 +1432,46 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
   );
 });
 
+function ThinkingSummary({
+  text,
+  turnIndex,
+  blockIndex,
+  forceExpand,
+  mode,
+  modeSeq,
+}: {
+  text: string;
+  turnIndex: number;
+  blockIndex: number;
+  forceExpand: boolean;
+  mode: AppearanceMode;
+  modeSeq: number;
+}) {
+  // Kept with the switch it was clicked after; any later switch drops it.
+  const [clicked, setClicked] = useState<{ seq: number; open: boolean } | null>(null);
+  const expanded = clicked?.seq === modeSeq ? clicked.open : mode.thinkingSummaries === "open";
+  const open = expanded || forceExpand;
+  return (
+    <div
+      role="button"
+      aria-expanded={open}
+      onClick={() => {
+        if (!window.getSelection()?.toString()) setClicked({ seq: modeSeq, open: !expanded });
+      }}
+      className="flex items-baseline mb-2 -mx-2 px-2 py-0.5 rounded cursor-pointer hover:bg-[var(--color-surface-hover)] text-sm text-[var(--color-text-dim)]"
+    >
+      <span aria-hidden className="w-4 shrink-0 text-center select-none">{open ? "▾" : "▸"}</span>
+      <span aria-hidden className="shrink-0 mr-1.5 select-none">∴</span>
+      <div
+        data-seg-id={makeSegId(turnIndex, blockIndex, "thinking-summary")}
+        className={`prose prose-sm max-w-none min-w-0 [&_*]:!text-[var(--color-text-dim)] ${open ? "" : "line-clamp-1 [&_*]:!my-0"}`}
+      >
+        <MarkdownBlock text={text} />
+      </div>
+    </div>
+  );
+}
+
 function SummaryBlock({
   turnIndex,
   content,
@@ -1562,8 +1602,21 @@ const BlockRenderer = memo(function BlockRenderer({
           className="prose prose-sm max-w-none mb-2 [&_p]:inline"
         >
           <MarkdownBlock text={block.text} />
-          <span className="text-[11px] text-[var(--color-thinking)]"> · summarized</span>
+          <span className="text-[11px] text-[var(--color-thinking)]"> · summary</span>
         </div>
+      );
+
+    case "thinking_summary":
+      if (mode.narration === "hidden") return null;
+      return (
+        <ThinkingSummary
+          text={block.text}
+          turnIndex={turnIndex}
+          blockIndex={blockIndex}
+          forceExpand={forceExpand}
+          mode={mode}
+          modeSeq={modeSeq}
+        />
       );
 
     case "tool_call":
