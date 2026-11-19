@@ -1,6 +1,6 @@
 ---
 name: verify-ui
-description: Use before handing any claude-manager change to the user for verification, and whenever you need to see or click the real app UI. Starts a hidden copy of the app (scripts/agent-app.sh) and drives it with scripts/ui — screenshots, DOM, clicks, typing, console errors — without touching the user's own window or focus.
+description: Use before handing any claude-manager change to the user for verification, whenever you need to see or click the real app UI, and whenever the user asks to brainstorm or discuss how the UI looks or should look (button placement, layout, a redesign): look at the screens before reading components. Starts a hidden copy of the app (scripts/agent-app.sh) and drives it with scripts/ui — screenshots, DOM, clicks, typing, console errors — without touching the user's own window or focus.
 ---
 
 # Verify a change in the real app
@@ -56,6 +56,15 @@ scripts/ui focus [--blur]             # the page hears its window gain focus, as
 ```
 
 Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not), so a button revealed only by CSS hover, like a message's ⋯, can't be clicked: use the row's right-click menu. A real click does set `:hover` on whatever is under it, and it stays there, since the moves that would end it are dropped: assert a hover-dependent state before any real click lands on that element. The window never takes real focus: `scripts/ui focus` sends the page the same event, which is what makes opening a session count as viewing it. Native menus and dialogs are not driven.
+
+## Brainstorming the UI
+
+When the question is where a control should go or how a screen should look, start from what the user sees, not from the components:
+
+1. `scripts/agent-app.sh start` and `scripts/ui snap` every screen the question touches, also at a narrow width (`scripts/ui resize 700 600`). Look at what is near the spot, what is crowded, what lines up.
+2. Read code only for what a screenshot can't tell you: states you can't reach (errors, hover-only controls) and what each option would cost to build.
+3. Show options as live tweaks: edit the CSS/JSX (it hot-reloads), snap, and give the user the screenshot paths side by side, one per option, instead of describing them.
+4. Revert the tweaks (`git checkout -- <files>`) unless the user picks one to build, and `stop` the copy.
 
 ## The loop
 
