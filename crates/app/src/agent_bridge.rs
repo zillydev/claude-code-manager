@@ -12,6 +12,7 @@
 //! - `{"cmd":"resize","window":"main","width":1200,"height":800}`
 //! - `{"cmd":"native","window":"main"}` (AppKit visibility state, for diagnosing a hidden page)
 //! - `{"cmd":"focus","window":"main","focused":true}` (the page hears focus or blur; the window stays put)
+//! - `{"cmd":"effects","clear":false}` (what `outside_effect` recorded instead of doing)
 
 use std::ffi::OsString;
 
@@ -58,6 +59,26 @@ pub fn refuse_in_agent(what: &str) -> Result<(), String> {
     refusal(enabled(), what)
 }
 
+/// For an action that reaches another app on the user's screen: the agent copy records it for
+/// `scripts/ui effects` instead. `true` means go ahead.
+pub fn outside_effect(kind: &str, detail: &str) -> bool {
+    if !enabled() {
+        return true;
+    }
+    record_effect(&EFFECTS, kind, detail);
+    false
+}
+
+static EFFECTS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn record_effect(log: &std::sync::Mutex<Vec<(String, String)>>, kind: &str, detail: &str) {
+    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+    log.push((kind.to_string(), detail.to_string()));
+    if log.len() > 500 {
+        log.remove(0);
+    }
+}
+
 fn refusal(agent: bool, what: &str) -> Result<(), String> {
     if agent {
         Err(format!("The agent copy of the app can't {what}: it would change the real ~/.claude."))
@@ -70,7 +91,7 @@ fn refusal(agent: bool, what: &str) -> Result<(), String> {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{mode_from, refusal, window_title, Mode};
+    use super::{mode_from, record_effect, refusal, window_title, Mode};
 
     fn set() -> Option<OsString> {
         Some("1".into())
@@ -87,6 +108,17 @@ mod tests {
     #[test]
     fn guided_window_is_titled_for_people() {
         assert_eq!(window_title(Mode::Guided), "Claude Code Manager — guided");
+    }
+
+    #[test]
+    fn recorded_effects_keep_the_newest_500() {
+        let log = std::sync::Mutex::new(Vec::new());
+        for i in 0..501 {
+            record_effect(&log, "zed", &i.to_string());
+        }
+        let log = log.into_inner().unwrap();
+        assert_eq!(log.len(), 500);
+        assert_eq!(log[0], ("zed".to_string(), "1".to_string()));
     }
 
     #[test]
@@ -131,7 +163,7 @@ mod imp {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
-    use super::{window_title, Mode};
+    use super::{window_title, Mode, EFFECTS};
 
     /// Console capture: `window.__cmAgentLog` holds the page's console errors and warnings,
     /// uncaught errors and rejections, for `scripts/ui logs`.
@@ -339,6 +371,14 @@ mod imp {
         let cmd = req["cmd"].as_str().ok_or("missing cmd")?;
         if cmd == "windows" {
             return Ok(windows(app));
+        }
+        if cmd == "effects" {
+            let mut log = EFFECTS.lock().unwrap_or_else(|e| e.into_inner());
+            let list: Vec<Value> = log.iter().map(|(kind, detail)| json!({ "kind": kind, "detail": detail })).collect();
+            if req["clear"].as_bool() == Some(true) {
+                log.clear();
+            }
+            return Ok(json!({ "ok": true, "effects": list }));
         }
         let label = req["window"].as_str().unwrap_or("main");
         let win = app.get_webview_window(label).ok_or_else(|| format!("no window {label:?}"))?;

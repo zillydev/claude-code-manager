@@ -17,6 +17,7 @@ mod status_file;
 mod terminal;
 mod update_check;
 mod win_id;
+mod zed;
 mod window;
 
 use std::sync::Mutex;
@@ -290,6 +291,7 @@ pub fn run() {
             commands::terminal_input,
             commands::terminal_resize,
             commands::terminal_close,
+            zed::open_in_zed,
             clipboard_image::copy_image_png,
             close_guard::confirm_close,
             close_guard::confirm_quit,

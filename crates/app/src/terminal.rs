@@ -124,7 +124,7 @@ pub fn terminal_argv(session_id: &str, fresh: bool) -> Result<(Vec<String>, Opti
 /// terminals. `-l` sources the login profile (where Homebrew's `shellenv` lives)
 /// but not the interactive rc, avoiding interactive-only hangs. Cached; `None`
 /// (leave the inherited PATH alone) if capture fails or isn't a Unix shell.
-fn login_path() -> Option<String> {
+pub(crate) fn login_path() -> Option<String> {
     static CACHE: OnceLock<Option<String>> = OnceLock::new();
     CACHE
         .get_or_init(|| {

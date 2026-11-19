@@ -476,6 +476,7 @@ export default function Sidebar({
             groups={groups}
             project={filter}
             setProject={setFilter}
+            projectCwd={selectedCwd}
             dateRange={dateRange}
             setDateRange={setDateRange}
             tagFilter={tagFilter}

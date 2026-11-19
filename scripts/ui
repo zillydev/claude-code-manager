@@ -14,6 +14,9 @@ text is exactly Label, else contains it), or two numbers `X Y` in CSS px.
   ui find TARGET                    matches with their boxes
   ui wait TARGET [--gone] [--timeout S]
   ui until EXPR [--timeout S]       wait for a page expression to be truthy
+  ui effects [--clear] [--wait TEXT] [--timeout S]
+                                    what the app would have done outside itself (opening Zed, ...): the
+                                    agent copy records these instead of doing them; --wait until one contains TEXT
   ui logs [--clear]                 console errors/warnings and uncaught errors
   ui focus [--blur]                 the page hears its window gain (or lose) focus; nothing moves
   ui resize W H
@@ -176,6 +179,10 @@ def main():
     sp = sub.add_parser("until")
     sp.add_argument("expr")
     sp.add_argument("--timeout", type=float, default=10)
+    sp = sub.add_parser("effects")
+    sp.add_argument("--clear", action="store_true")
+    sp.add_argument("--wait")
+    sp.add_argument("--timeout", type=float, default=5)
     sp = sub.add_parser("logs")
     sp.add_argument("--clear", action="store_true")
     sub.add_parser("native")
@@ -254,6 +261,17 @@ return els.slice(0, 20).map((el) => {
                 sys.exit(f"ui: timed out waiting for {a.expr!r}")
             time.sleep(0.2)
         print("ok")
+    elif a.cmd == "effects":
+        deadline = time.time() + a.timeout
+        while True:
+            entries = request({"cmd": "effects", "clear": a.clear and not a.wait})["effects"]
+            lines = [f"{e['kind']} {e['detail']}" for e in entries]
+            if not a.wait or any(a.wait in line for line in lines):
+                break
+            if time.time() > deadline:
+                sys.exit(f"ui: no recorded effect contains {a.wait!r}; recorded: {lines or 'none'}")
+            time.sleep(0.2)
+        print("\n".join(lines) if lines else "(nothing recorded)")
     elif a.cmd == "logs":
         entries = js(w, "const l = window.__cmAgentLog || []; const out = l.slice(); %s return out;" % ("l.length = 0;" if a.clear else ""))
         for e in entries:

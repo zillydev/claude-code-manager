@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Clock, X } from "lucide-react";
 import type { DateRange } from "../types";
 import type { SessionMeta } from "../lib/sessionMeta";
@@ -8,6 +9,15 @@ import { pinSelected } from "../lib/filterRows";
 import Dropdown, { menuItemClass } from "./Dropdown";
 import FilterMenu, { type MenuItem } from "./FilterMenu";
 import TagChip from "./TagChip";
+
+// Zed's mark, from Simple Icons (CC0). The widened viewBox gives it the inner margin lucide icons have.
+function ZedLogo({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="-2 -2 28 28" fill="currentColor" aria-hidden="true">
+      <path d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z" />
+    </svg>
+  );
+}
 
 const TIME_LABELS: Record<DateRange, string> = {
   all: "All time",
@@ -21,6 +31,8 @@ interface Props {
   /** "" | `name:<name>` | `dir:<cwd>` — the sidebar's project filter value. */
   project: string;
   setProject: (v: string) => void;
+  /** The one folder the project filter names, or null; the Zed button shows only for one. */
+  projectCwd: string | null;
   dateRange: DateRange;
   setDateRange: (v: DateRange) => void;
   tagFilter: Set<string>;
@@ -46,6 +58,7 @@ export default function SessionFilters({
   groups,
   project,
   setProject,
+  projectCwd,
   dateRange,
   setDateRange,
   tagFilter,
@@ -55,6 +68,12 @@ export default function SessionFilters({
   shortenPath,
 }: Props) {
   const [showArchived, setShowArchived] = useState(false);
+  const [zedError, setZedError] = useState<string | null>(null);
+  useEffect(() => setZedError(null), [projectCwd]);
+  const openInZed = (dir: string) => {
+    setZedError(null);
+    invoke("open_in_zed", { dir }).catch((e) => setZedError(String(e).split(dir).join(shortenPath(dir))));
+  };
   const anyActive = project !== "" || dateRange !== "all" || tagFilter.size > 0;
 
   const projectLabel = useMemo(() => {
@@ -63,8 +82,8 @@ export default function SessionFilters({
     return "All projects";
   }, [project, shortenPath]);
 
-  const triggerClass = (active: boolean) =>
-    `text-xs px-1.5 py-1 rounded border outline-none max-w-40 truncate ${
+  const triggerClass = (active: boolean, maxWidth = "max-w-40") =>
+    `text-xs px-1.5 py-1 rounded border outline-none ${maxWidth} truncate ${
       active
         ? "border-[var(--color-accent)] text-[var(--color-accent)]"
         : "border-[var(--color-border)] text-[var(--color-text)] bg-[var(--color-bg)]"
@@ -158,21 +177,35 @@ export default function SessionFilters({
 
   return (
     <>
-      <Dropdown
-        fullWidth
-        trigger={projectLabel}
-        title="Filter by project"
-        triggerClassName={triggerClass(project !== "")}
-      >
-        {(close) => (
-          <FilterMenu
-            close={close}
-            search={{ placeholder: "Filter projects…" }}
-            empty="No projects match"
-            items={(q) => projectItems(q, close)}
-          />
+      {/* One unit, so a narrow sidebar never wraps the Zed button away from the project it opens. */}
+      <div className="flex items-center gap-1.5 min-w-0">
+        <Dropdown
+          fullWidth
+          trigger={projectLabel}
+          title="Filter by project"
+          // Narrower beside the Zed button, which would otherwise push the row onto two lines.
+          triggerClassName={triggerClass(project !== "", projectCwd ? "max-w-28" : "max-w-40")}
+        >
+          {(close) => (
+            <FilterMenu
+              close={close}
+              search={{ placeholder: "Filter projects…" }}
+              empty="No projects match"
+              items={(q) => projectItems(q, close)}
+            />
+          )}
+        </Dropdown>
+        {projectCwd && (
+          <button
+            onClick={() => openInZed(projectCwd)}
+            title={`Open ${shortenPath(projectCwd)} in Zed`}
+            aria-label="Open in Zed"
+            className="flex items-center px-1.5 py-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+          >
+            <ZedLogo size={14} />
+          </button>
         )}
-      </Dropdown>
+      </div>
 
       <Dropdown
         fullWidth
@@ -267,6 +300,11 @@ export default function SessionFilters({
         >
           <X size={14} strokeWidth={2} />
         </button>
+      )}
+      {zedError && (
+        <div role="alert" className="basis-full text-[10px] text-[var(--color-error)] break-words">
+          {zedError}
+        </div>
       )}
     </>
   );

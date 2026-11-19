@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Open the project you're filtering on in Zed.** When the sidebar's project filter is set to a project, a Zed logo beside it opens that project's folder in a new Zed window. When two projects share a name, it opens whichever folder you picked in the filter.
+
 - **Sessions can skip even the protected permission prompts.** Settings → Sessions → "Skip even protected permission prompts" starts sessions in the app's terminal with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`. In bypass permissions mode, Claude Code then stops asking about commands it can't rule out as dangerous, such as an `rm` of a path it can't check, so an overnight run doesn't stall on one. Setting the variable in your shell profile wasn't enough, because an app opened from the Dock or Finder never reads it.
 
 - **Your answers to Claude's questions sit on your side of the transcript.** When Claude asks you a question with options, the whole question now shows on the right like your own messages, instead of inside a collapsed tool call: the question, every option, and the ones you picked or what you typed highlighted. It stays in Conversation mode, so scrolling a session shows every choice you made.
