@@ -14,6 +14,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A session's or message's ⋯ menu stays open when you move the pointer off its row.** It used to vanish as soon as the pointer left the row and come back when you returned, so you had to keep the pointer on the row to reach an item.
+
 - **`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` works with the status plugin installed.** Claude Code ignores this variable once any plugin handles permission prompts, which the app's status plugin does, so a bypass-mode session started with it still stopped on dangerous `rm` commands. The plugin now approves those prompts itself when the session was started with the variable.
 
 - **Claude Code's `∴` thinking summaries show in the transcript.** The dim `∴` lines Claude Code 2.1.326 and later shows while it thinks were missing from transcripts. They now show as dim `∴` lines, as in the terminal, collapsed to one line like a tool call until you click one, and the other summaries' suffix reads `· summary`, as it does there.

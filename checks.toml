@@ -16,3 +16,13 @@ Listen for Tauri events with subscribe() from src/lib/unlisten.ts, and stop with
 listen() before the page has registered the id, so unlistening straight away (StrictMode's mount→cleanup,
 a panel closed at once) throws an unhandled error and leaves the listener on the backend.
 """
+
+[[rule]]
+id = "hover-reveal"
+pattern = '''group-hover:visible'''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*", "crates/app/frontend/src/components/Dropdown.tsx"]
+message = """
+Reveal hover-only controls with hoverRevealClass from src/components/Dropdown.tsx. A hand-written
+`invisible group-hover:visible` also hides any Dropdown menu opened inside it once the pointer leaves the row.
+"""

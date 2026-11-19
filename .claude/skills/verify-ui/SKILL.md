@@ -55,7 +55,7 @@ scripts/ui windows; scripts/ui -w win-1 snap
 scripts/ui focus [--blur]             # the page hears its window gain focus, as when you click into it
 ```
 
-Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not), so a button revealed only by CSS hover, like a message's ⋯, can't be clicked: use the row's right-click menu. The window never takes real focus: `scripts/ui focus` sends the page the same event, which is what makes opening a session count as viewing it. Native menus and dialogs are not driven.
+Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not), so a button revealed only by CSS hover, like a message's ⋯, can't be clicked: use the row's right-click menu. A real click does set `:hover` on whatever is under it, and it stays there, since the moves that would end it are dropped: assert a hover-dependent state before any real click lands on that element. The window never takes real focus: `scripts/ui focus` sends the page the same event, which is what makes opening a session count as viewing it. Native menus and dialogs are not driven.
 
 ## The loop
 

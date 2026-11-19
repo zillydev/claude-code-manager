@@ -28,7 +28,7 @@ import ForkMarker from "./ForkMarker";
 import ForkOrigin from "./ForkOrigin";
 import MarkLane, { LANE_PX } from "./MarkLane";
 import { collectMarks, isMarkStepKey, markTitle, stepTarget, turnSnippet } from "../lib/sessionMarks";
-import Dropdown, { menuItemClass } from "./Dropdown";
+import Dropdown, { menuItemClass, hoverRevealClass } from "./Dropdown";
 import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
 import { ArrowDown, ArrowUp, Ellipsis, GitFork } from "lucide-react";
@@ -1236,7 +1236,7 @@ function TurnActions({
     // the fade-in still animates. It also makes the hidden buttons unclickable.
     <span
       data-capture-skip
-      className={`${imageCopy ? "visible opacity-100" : "invisible opacity-0 group-hover:visible group-hover:opacity-100"} transition-opacity flex gap-2 ml-2 items-center`}
+      className={`${imageCopy ? "visible opacity-100" : hoverRevealClass} transition-opacity flex gap-2 ml-2 items-center`}
     >
       {/* Fork / Bookmark live behind a ⋯ menu so they're not fat-fingered. Both
           resolve by uuid and work on any turn, including pre-compaction ones.

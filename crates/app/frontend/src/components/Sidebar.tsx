@@ -13,7 +13,7 @@ import {
   StickyNote,
   X,
 } from "lucide-react";
-import Dropdown, { menuItemClass, ConfirmMenuItem } from "./Dropdown";
+import Dropdown, { menuItemClass, ConfirmMenuItem, hoverRevealClass } from "./Dropdown";
 import ContextMenu, { useContextMenu } from "./ContextMenu";
 import SessionFilters from "./SessionFilters";
 import TagChip from "./TagChip";
@@ -765,7 +765,7 @@ export default function Sidebar({
 
               {/* Per-row ⋯ menu: Rename / Tags / Note / Delete */}
               {!renaming && (
-              <div className={`flex items-center shrink-0 pr-1.5 transition-opacity ${deletingId === s.id ? "visible opacity-100" : "invisible opacity-0 group-hover:visible group-hover:opacity-100"}`}>
+              <div className={`flex items-center shrink-0 pr-1.5 transition-opacity ${deletingId === s.id ? "visible opacity-100" : hoverRevealClass}`}>
                   <Dropdown
                     trigger={deletingId === s.id ? <Spinner /> : <Ellipsis size={14} />}
                     title="Session actions"

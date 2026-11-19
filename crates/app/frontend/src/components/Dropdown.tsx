@@ -16,6 +16,11 @@ function clipperOf(el: HTMLElement | null): { top: number; bottom: number } {
 export const menuItemClass =
   "block w-full text-left text-[11px] px-3 py-1.5 hover:bg-[var(--color-surface-hover)] disabled:opacity-50";
 
+/** Shown only while a `group` ancestor is hovered, or while a Dropdown inside it is open: the menu is a
+ *  descendant, so a hover-only `invisible` would hide it as soon as the pointer left the row. */
+export const hoverRevealClass =
+  "invisible opacity-0 group-hover:visible group-hover:opacity-100 has-[[aria-expanded=true]]:visible has-[[aria-expanded=true]]:opacity-100";
+
 /** A click-to-open menu: owns open state, closes on Esc / click-outside. The
  *  trigger is a button; `children(close)` renders the items and may call `close`.
  *  Used for the per-turn and per-session action menus. */
