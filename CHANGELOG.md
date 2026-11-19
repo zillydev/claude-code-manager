@@ -16,6 +16,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Typing in the find bar no longer freezes a big session.** The bar waits until you pause before it searches, so it looks for the phrase you meant instead of every match for its first letter or two. Press Enter to search straight away.
+
 - **A session's or message's ⋯ menu stays open when you move the pointer off its row.** It used to vanish as soon as the pointer left the row and come back when you returned, so you had to keep the pointer on the row to reach an item.
 
 - **`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` works with the status plugin installed.** Claude Code ignores this variable once any plugin handles permission prompts, which the app's status plugin does, so a bypass-mode session started with it still stopped on dangerous `rm` commands. The plugin now approves those prompts itself when the session was started with the variable.

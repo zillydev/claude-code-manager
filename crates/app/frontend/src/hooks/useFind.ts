@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RenderedTurn } from "../types";
 import { DEFAULT_MODE, type AppearanceMode } from "../lib/appearance";
 import { activeIndexAfterSearch, turnsReindexed } from "../lib/findHandoff";
@@ -13,6 +13,7 @@ import {
   scrollMatchIntoView,
   type GutterMark,
 } from "../lib/findPaint";
+import { debounce } from "../lib/time";
 import { usePersistentState } from "./usePersistentState";
 
 export interface FindOptions extends FindOpts {
@@ -22,6 +23,8 @@ export interface FindOptions extends FindOpts {
 
 const DEFAULT_OPTS: FindOptions = { caseSensitive: false, wholeWord: false, regex: false, tools: false };
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
+/** Typing searches once keys stop for this long: a one- or two-letter prefix in a big session matches thousands of spans. */
+export const FIND_TYPING_DEBOUNCE_MS = 250;
 
 export interface UseFind {
   open: boolean;
@@ -72,7 +75,27 @@ export function useFind(
   const [focusNonce, setFocusNonce] = useState(0);
   const [marks, setMarks] = useState<GutterMark[]>([]);
 
-  const deferredQuery = useDeferredValue(query);
+  // The query the matches were computed for; typing reaches it through the debounce, everything else at once.
+  const [searchedQuery, setSearchedQuery] = useState("");
+  const searchedRef = useRef(searchedQuery);
+  searchedRef.current = searchedQuery;
+  const typed = useMemo(() => debounce(FIND_TYPING_DEBOUNCE_MS, setSearchedQuery), []);
+  useEffect(() => typed.cancel, [typed]);
+  const searchNow = useCallback(
+    (s: string) => {
+      typed.cancel();
+      setSearchedQuery(s);
+    },
+    [typed],
+  );
+  const setTypedQuery = useCallback(
+    (s: string) => {
+      setQuery(s);
+      if (s === "") searchNow(s);
+      else typed(s);
+    },
+    [typed, searchNow],
+  );
   // Whether the paint effect last left highlights on screen; clearing them needs a re-raster too.
   const painted = useRef(false);
   // Read by the recompute without keying it on every keystroke.
@@ -89,10 +112,13 @@ export function useFind(
 
   const openBar = useCallback((prefill?: string | null, startTurn?: number) => {
     setOpen(true);
-    if (prefill) setQuery(prefill);
+    if (prefill) {
+      setQuery(prefill);
+      searchNow(prefill);
+    }
     if (startTurn !== undefined) setStartAt((prev) => ({ turn: startTurn, n: (prev?.n ?? 0) + 1 }));
     setFocusNonce((n) => n + 1);
-  }, []);
+  }, [searchNow]);
 
   // Close keeps the query (reopen shows the last search, selected) but drops
   // everything derived: matches, error, reveals, paint.
@@ -123,14 +149,14 @@ export function useFind(
         key === null ? (prev.size === 0 ? prev : EMPTY_KEYS) : prev.size === 1 && prev.has(key) ? prev : new Set([key]),
       );
     };
-    if (!open || deferredQuery === "") {
+    if (!open || searchedQuery === "") {
       resetReveals(null);
       setMatches((prev) => (prev.length === 0 ? prev : []));
       setError(null);
       clearHighlights();
       return;
     }
-    const m = compileMatcher(deferredQuery, opts);
+    const m = compileMatcher(searchedQuery, opts);
     if (!m.ok) {
       resetReveals(null);
       setError(m.error);
@@ -144,19 +170,19 @@ export function useFind(
     const model = opts.tools ? modelMatches(turns, m.find, mode.toolCalls) : [];
     const all = [...dom, ...model].sort(compareMatches);
     setMatches((prev) => (sameMatches(prev, all) ? prev : all));
-    const fresh = lastSearch.current?.query !== deferredQuery || lastSearch.current?.opts !== opts;
-    lastSearch.current = { query: deferredQuery, opts };
+    const fresh = lastSearch.current?.query !== searchedQuery || lastSearch.current?.opts !== opts;
+    lastSearch.current = { query: searchedQuery, opts };
     // Decided here because a passive effect runs after this one and would reset a requested start;
-    // the query check skips a pass that still sees the deferred, pre-prefill query.
+    // the query check skips a pass that still sees the pre-prefill query.
     let startTurn: number | null = null;
-    if (startAt && startAt.n !== appliedStart.current && deferredQuery === queryRef.current) {
+    if (startAt && startAt.n !== appliedStart.current && searchedQuery === queryRef.current) {
       appliedStart.current = startAt.n;
       startTurn = startAt.turn;
     }
     const active = activeIndexAfterSearch(activeRef.current, all, fresh, startTurn);
     setActiveIndex(active);
     resetReveals(all[active] ? revealKey(all[active]) : null);
-  }, [open, deferredQuery, opts, turns, mode, containerRef, startAt]);
+  }, [open, searchedQuery, opts, turns, mode, containerRef, startAt]);
 
   // Stepping onto a match inside a collapsed body opens that body.
   useEffect(() => {
@@ -197,12 +223,20 @@ export function useFind(
     return cancelReraster;
   }, [open, matches, activeIndex, revealedKeys, mode, containerRef]);
 
+  // Enter or ⌘G before the debounce fires searches the typed query instead of stepping the stale matches.
+  const flushTyped = useCallback(() => {
+    if (queryRef.current === searchedRef.current) return false;
+    searchNow(queryRef.current);
+    return true;
+  }, [searchNow]);
   const next = useCallback(() => {
+    if (flushTyped()) return;
     setActiveIndex((i) => (matches.length === 0 ? 0 : (i + 1) % matches.length));
-  }, [matches.length]);
+  }, [matches.length, flushTyped]);
   const prev = useCallback(() => {
+    if (flushTyped()) return;
     setActiveIndex((i) => (matches.length === 0 ? 0 : (i - 1 + matches.length) % matches.length));
-  }, [matches.length]);
+  }, [matches.length, flushTyped]);
   const goTo = useCallback(
     (index: number) => {
       setActiveIndex(matches.length === 0 ? 0 : Math.max(0, Math.min(index, matches.length - 1)));
@@ -229,7 +263,7 @@ export function useFind(
     openBar,
     close,
     query,
-    setQuery,
+    setQuery: setTypedQuery,
     opts,
     setOpts,
     count: matches.length,
