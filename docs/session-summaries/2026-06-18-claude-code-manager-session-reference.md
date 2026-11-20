@@ -42,7 +42,7 @@ Built across session `c84ba790-92b6-41ea-881f-971902858ce2` (3 compaction segmen
 
 **Build/run (`Makefile`):** `make tui`, `make webui` (= `cd crates/webui && cargo tauri dev --no-watch`), `make build` (npm install+build frontend, then `cargo build --release`), `make test` (`cargo test`), `make print`, `make clean`.
 
-**Workflow convention (used for nearly every feature):** superpowers `brainstorming` → write spec to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` (committed) → `writing-plans` → plan to `docs/superpowers/plans/` → `executing-plans` (inline) or `subagent-driven-development` (implementer + spec-review + code-quality-review per task) → `finishing-a-development-branch` → **user-directed merge** (`--no-ff` into `main`, verify tests, delete branch). Branch per feature.
+**Workflow convention (used for nearly every feature):** superpowers `brainstorming` → write spec to `docs/specs/YYYY-MM-DD-<topic>-design.md` (committed) → `writing-plans` → plan to `docs/plans/` → `executing-plans` (inline) or `subagent-driven-development` (implementer + spec-review + code-quality-review per task) → `finishing-a-development-branch` → **user-directed merge** (`--no-ff` into `main`, verify tests, delete branch). Branch per feature.
 
 ## 2. Features & fixes (chronological)
 
@@ -94,7 +94,7 @@ Built across session `c84ba790-92b6-41ea-881f-971902858ce2` (3 compaction segmen
 - **User directs all merges** ("merge"/"merge to main") — never merge without explicit instruction. Commit only when asked. Merges are `--no-ff` into `main`, verify tests, delete branch.
 - **`cleanupPeriodDays: 36500`** is set in `~/.claude/settings.json` so sessions aren't auto-pruned.
 - **CSS Custom Highlight API** for find; `::highlight()` rules served raw from `index.html` (lightningcss strips them).
-- Workflow: brainstorm → spec → plan → execute (inline or subagent) → finish → user merge. Specs in `docs/superpowers/specs/`, plans in `docs/superpowers/plans/`.
+- Workflow: brainstorm → spec → plan → execute (inline or subagent) → finish → user merge. Specs in `docs/specs/`, plans in `docs/plans/`.
 
 ## 4. Current state
 - **All work merged to `main`** (HEAD `a5a4b12`). Working tree clean. ~90 tests green at last merge (84 core + 3 webui + 3 tui; plus the frontend `search.test.ts` / `segments.test.ts`).

@@ -474,7 +474,7 @@ The alternatives are grouped by the question they answer. Several were tried sid
 
 *   Interactive mock of the lane and its options: https://claude.ai/artifact/U2WTkLFzbMY3i5Apej1LMa. Standalone; it does not use the app's code. It reserves the lane's width whenever the lane option is on, so it does not show the re-wrap that happens when a session gets its first mark.
 *   `concepts_brief.md` in the repository root: the brainstorm this design was drafted from, including two rounds of independent review.
-*   Earlier designs this one builds on, in `docs/superpowers/specs/`: `2026-06-14-linked-sessions-design.md`, `2026-06-17-fork-point-markers-design.md`, `2026-06-24-lineage-tree-design.md`, `2026-08-05-message-bookmarks-design.md`.
+*   Earlier designs this one builds on, in `docs/specs/`: `2026-06-14-linked-sessions-design.md`, `2026-06-17-fork-point-markers-design.md`, `2026-06-24-lineage-tree-design.md`, `2026-08-05-message-bookmarks-design.md`.
 *   `FEATURES.md`: entries "Fork from here", "Linked / forked sessions", "Inline forked from here markers", "Lineage tree", "Message bookmarks".
 *   Basis for the fork-shape figures: a script run on 2026-11-15 over the 1,227 session files on the author's machine, counting fork stamps on message lines. 171 files carry a stamp; 117 carry exactly one; 22 carry one on every copied line; 32 carry stamps naming two or more different parents; in 17 the stamped lines' own ids differ from the ids in their stamps.
 
@@ -696,7 +696,7 @@ The work is three changes, made and verified in order. Each stage is a separate 
 *   **Type / Scope**: The project's feature catalogue.
 *   **Proposed Changes**: Under "Lineage", add one entry for the mark ticks: the lane beside the scrollbar, what each tick means, the stepping keys, and the "forked from here" row inside a fork, with a pointer to this design's file name. Under "Bookmarks", add a clause to the existing "Message bookmarks" entry saying a bookmarked message also gets a tick in the open session. Edited on the Stage 3 branch. Stages 1 and 2 correct and refine existing behaviour and get no entry.
 
-#### 23. `docs/superpowers/specs/2026-11-15-fork-ticks-design.md` (Create)
+#### 23. `docs/specs/2026-11-15-fork-ticks-design.md` (Create)
 
 *   **Type / Scope**: This design document, saved under the project's naming pattern for designs.
 *   **Proposed Changes**: The contents of `design_draft.md` once approved.

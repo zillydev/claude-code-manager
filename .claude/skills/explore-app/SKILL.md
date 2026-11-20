@@ -30,9 +30,8 @@ This is the outer loop on top of the project's harness: use the app the way its 
 
 ## Filing
 
-- Look in `TODOS.md` first, ticked items included; don't file what is already there.
-- One unticked item per bug, appended to the end of the main checkout's `TODOS.md` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. Copy the screenshot to the main checkout's `screenshots/explore-<date>-<n>.png` and reference it as `ref: screenshots/…`, since the agent copy's state dir is wiped on the next start.
-- Leave the additions uncommitted for the user to review. If `TODOS.md` in the main checkout already has someone else's uncommitted edits, don't touch it: put the items in your report instead.
+- Look in `proj todo` and in `git log` first; don't file what is open or already fixed.
+- One item per bug, filed with `proj todo bug "<text>"` in the user's style: what you did, what you saw, what you expected, the seed scenario, and a screenshot. Copy the screenshot to the main checkout's `screenshots/explore-<date>-<n>.png` and reference it as `ref: screenshots/…`, since the agent copy's state dir is wiped on the next start.
 - A design opinion is not a bug. List suggestions in the report, not in `TODOS.md`.
 - A failure the harness causes (a click that lands wrong, a copy that can't reach a state) is a harness gap: report it as one, not as an app bug.
 

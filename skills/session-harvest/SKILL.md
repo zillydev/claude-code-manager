@@ -91,7 +91,7 @@ Then ask which to generate (e.g. "make 2 and 4"). Generate each chosen one via t
 
 ## Producing each artifact type
 
-**skill** — Do NOT hand-roll the format. Invoke the `superpowers:writing-skills` skill and author the skill from the drilled-down span. Decide destination by judgment and CONFIRM it: `~/.claude/skills/<name>/` for a general/cross-project skill, or `<repo>/skills/<name>/` for a claude-code-manager-specific one.
+**skill** — Do NOT hand-roll the format. Invoke a skill-authoring skill when one is installed (such as `skill-creator`) and author the skill from the drilled-down span. Decide destination by judgment and CONFIRM it: `~/.claude/skills/<name>/` for a general/cross-project skill, or `<repo>/skills/<name>/` for a claude-code-manager-specific one.
 
 **kb** — Write the entry into the user's knowledge base. If they have a `kb` skill (or equivalent wiki convention), invoke it so the entry lands in the right place, matches the house style, and gets cross-referenced; otherwise ask where notes live. Runbooks are kb entries.
 

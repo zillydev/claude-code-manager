@@ -1,5 +1,5 @@
 //! A session's status as one state machine: [`step`] folds every [`Input`] into a [`SessionState`],
-//! [`verdict`] reads it out. Statechart: `docs/superpowers/specs/2026-11-16-session-status-machine-design.md`.
+//! [`verdict`] reads it out. Statechart: `docs/specs/2026-11-16-session-status-machine-design.md`.
 
 use serde::Serialize;
 
