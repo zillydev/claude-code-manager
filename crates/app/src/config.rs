@@ -47,8 +47,7 @@ pub struct Appearance {
     pub default_mode: String,
 }
 
-/// Integrations with other tools. Precise status is owned by the backend (see precise_status.rs); the rest are
-/// opt-in side effects.
+/// Integrations with other tools: opt-in side effects.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Integrations {
@@ -56,27 +55,6 @@ pub struct Integrations {
     /// third-party tools (status bars, notifiers).
     #[serde(default)]
     pub publish_status: bool,
-    #[serde(default)]
-    pub precise_status: PreciseStatus,
-}
-
-/// Whether the bundled status plugin should be in Claude Code, as far as anyone has chosen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PreciseStatus {
-    /// Nobody has chosen; the installed app enables it at launch.
-    #[default]
-    Unset,
-    /// Enabled by the app on its own; the sidebar announces it once.
-    Auto,
-    On,
-    Off,
-}
-
-/// `incoming` from a window, with the fields only the backend may change taken from disk.
-pub fn with_backend_owned(mut incoming: Config, on_disk: &Config) -> Config {
-    incoming.integrations.precise_status = on_disk.integrations.precise_status;
-    incoming
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,13 +364,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
     #[test]
-    fn precise_status_defaults_to_unset_and_round_trips() {
-        let c: Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(c.integrations.precise_status, PreciseStatus::Unset);
-        let c: Config = serde_json::from_str(r#"{"integrations":{"preciseStatus":"off"}}"#).unwrap();
-        assert_eq!(c.integrations.precise_status, PreciseStatus::Off);
-        let out = serde_json::to_value(&c).unwrap();
-        assert_eq!(out["integrations"]["preciseStatus"], "off");
+    fn a_saved_config_drops_the_retired_precise_status_choice() {
+        let c: Config = serde_json::from_str(r#"{"integrations":{"publishStatus":true,"preciseStatus":"on"}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap()["integrations"], serde_json::json!({ "publishStatus": true }));
     }
 
     #[test]
@@ -408,14 +382,14 @@ mod tests {
 
     #[test]
     fn set_config_path_keeps_the_default_mode() {
-        // What set_config does with a window's JSON: parse, keep backend-owned fields, save; then reload.
+        // What set_config does with a window's JSON: parse, save, reload.
         let path = tmp("appearance-roundtrip");
         let incoming: Config = serde_json::from_value(serde_json::json!({
             "theme": "light",
             "appearance": { "defaultMode": "everything" },
         }))
         .unwrap();
-        save_to(&path, &with_backend_owned(incoming, &Config::default())).unwrap();
+        save_to(&path, &incoming).unwrap();
         assert_eq!(load_from(&path).appearance.default_mode, "everything");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -467,15 +441,5 @@ mod tests {
         assert!(!saved.contains("compact"), "{saved}");
         assert_eq!(load_from(&path).appearance.default_mode, "conversation");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn a_window_saving_config_keeps_the_backend_owned_choice() {
-        let mut on_disk = Config::default();
-        on_disk.integrations.precise_status = PreciseStatus::Off;
-        let incoming = Config { theme: "light".into(), ..Config::default() };
-        let saved = with_backend_owned(incoming, &on_disk);
-        assert_eq!(saved.integrations.precise_status, PreciseStatus::Off);
-        assert_eq!(saved.theme, "light");
     }
 }

@@ -24,7 +24,7 @@ It reads the user's real `~/.claude` sessions. Treat them as read-only: never pr
 | `scripts/agent-app.sh restart --sandbox DIR` (also `start`) | run on a sandbox Claude config dir (`CLAUDE_CONFIG_DIR=DIR`, e.g. from `scripts/guided.sh`) instead of the real `~/.claude` |
 | `scripts/agent-app.sh stop` | when done |
 | `scripts/agent-app.sh logs [n]` | backend stderr, panics |
-| `scripts/agent-app.sh paths` | the copy's state and config dirs (the hook relay's `hook-events.ndjson` is in the config dir) |
+| `scripts/agent-app.sh paths` | the copy's state and config dirs |
 
 Never run `make dev` yourself — that launches the user's own window.
 
@@ -91,7 +91,7 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 ```
 
 - `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir, runs the fixture command on it (`<cmd> <dir>`; no fixture line leaves it empty), and restarts the copy with `--sandbox` on it. A proof never sees the real `~/.claude`. It fails a proof that exits non-zero (the log names the line and command that failed) or that leaves a console error or warning in any open window, so a proof needn't check a second window's console itself. It saves a final screenshot and log per proof under the copy's state dir (`proofs/`), copies a failed run's pair to `proofs/failed/<name>-<UTC time>.*` so a rerun can't overwrite the evidence of a flake, prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
-- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does) and `PROOF_CONFIG` (the copy's config dir: append hook events to its `hook-events.ndjson`).
+- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does).
 - Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line). Write a new one, or extend one, rather than building state by clicking.
 - Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui eval` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
 - Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.

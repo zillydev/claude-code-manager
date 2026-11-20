@@ -3,7 +3,7 @@
 
 use claude_code_manager_core::session::event::Event;
 use claude_code_manager_core::session::status::{
-    step, verdict, FileTurn, Hook, HookPhase, HookSignal, Indicator, Input, Line, Report, ReportState,
+    step, verdict, FileTurn, Indicator, Input, Line, Report, ReportState,
     SessionState, Status, Terminal, BUSY_QUIET_SECS, RUNNING_STALE_SECS,
 };
 
@@ -45,9 +45,6 @@ fn user(at: i64) -> FileTurn {
 }
 fn term(busy_at: i64) -> Option<Terminal> {
     Some(Terminal { started_at: 1, busy_at, interrupt_at: 0 })
-}
-fn hook(phase: HookPhase, since: i64) -> Option<Hook> {
-    Some(Hook { phase, since, last: since })
 }
 
 // ---- One regression test per fix the machine absorbs ----
@@ -124,10 +121,9 @@ fn every_shape_of_interrupt_ends_the_turn() {
     let quoting = r#"{"type":"user","uuid":"00000000-0000-0000-0000-0000000000e4","timestamp":"2026-09-08T22:15:46.000Z","isSidechain":false,"message":{"role":"user","content":"why did [Request interrupted by user] appear?"}}"#;
     assert_eq!(line_of(quoting), Some(Line::Prompt));
 
-    // Esc before the first token: no marker, no hook, the PTY alive and quiet. Only the keystroke knows.
+    // Esc before the first token: no marker, the PTY alive and quiet. Only the keystroke knows.
     let escaped = SessionState {
         file: claude(1000),
-        hook: hook(HookPhase::Running, 1000),
         terminal: Some(Terminal { started_at: 1, busy_at: 1001, interrupt_at: 1001 }),
         viewed: Some(900),
         ..Default::default()
@@ -138,7 +134,6 @@ fn every_shape_of_interrupt_ends_the_turn() {
     // An Esc at an idle prompt is not news.
     let idle = SessionState {
         file: user(1000),
-        hook: hook(HookPhase::Awaiting, 1000),
         terminal: Some(Terminal { started_at: 1, busy_at: 999, interrupt_at: 1050 }),
         viewed: Some(1000),
         ..Default::default()
@@ -152,27 +147,6 @@ fn every_shape_of_interrupt_ends_the_turn() {
         ..Default::default()
     };
     assert_eq!(ind(&later, 1085), Indicator::Running);
-}
-
-/// fix(app): a hook "running" phase survives the turn's own tool lines.
-#[test]
-fn a_hook_running_phase_survives_the_turns_tool_lines() {
-    // Prompt at 1000, tool lines up to 1200, terminal silent since 1160 (a long API wait).
-    let mid_turn = SessionState {
-        file: claude(1200),
-        hook: hook(HookPhase::Running, 1000),
-        terminal: term(1160),
-        viewed: Some(900),
-        ..Default::default()
-    };
-    assert_eq!(ind(&mid_turn, 1205), Indicator::Running);
-    // Only a turn-ending line refutes it.
-    let done = SessionState { file: user(1200), ..mid_turn };
-    assert_eq!(ind(&done, 1205), Indicator::Unread);
-    // Unhosted, it decays from the last sign of life, not from the prompt.
-    let unhosted = SessionState { file: claude(1500), hook: hook(HookPhase::Running, 1000), ..Default::default() };
-    assert_eq!(ind(&unhosted, 1600), Indicator::Running);
-    assert_eq!(ind(&unhosted, 1700), Indicator::Idle);
 }
 
 /// fix(app): a long tool call no longer drops the running indicator.
@@ -226,60 +200,6 @@ fn a_task_notification_hands_claude_the_move() {
     assert!(matches!(verdict(&s, 1111).status, Status::YourTurn { since: 1110, .. }));
 }
 
-/// feat(app): let claude report session state itself, via opt-in hooks.
-#[test]
-fn hook_phases() {
-    // A card on screen is your turn the moment it appears, even while the TUI repaints.
-    let card = SessionState {
-        file: claude(1000),
-        hook: hook(HookPhase::Attention, 1050),
-        terminal: term(1090),
-        viewed: Some(1000),
-        ..Default::default()
-    };
-    assert_eq!(verdict(&card, 1100).status, Status::YourTurn { since: 1050, unread: true });
-    // Running through a silent tool call.
-    let silent = SessionState { file: claude(1000), hook: hook(HookPhase::Running, 1001), terminal: term(1010), ..Default::default() };
-    assert_eq!(ind(&silent, 1100), Indicator::Running);
-    // Awaiting is unread at once, and viewing clears it.
-    let stopped = SessionState {
-        file: claude(1000),
-        hook: hook(HookPhase::Awaiting, 1003),
-        terminal: term(1002),
-        viewed: Some(1000),
-        ..Default::default()
-    };
-    assert_eq!(ind(&stopped, 1004), Indicator::Unread);
-    assert_eq!(ind(&SessionState { viewed: Some(1005), ..stopped }, 1010), Indicator::Idle);
-    // A hook that hasn't seen the file's newest line defers to inference.
-    let stale = SessionState { file: claude(1080), hook: hook(HookPhase::Attention, 1050), ..Default::default() };
-    assert_eq!(ind(&stale, 1085), Indicator::Running);
-    // Unhosted running decays, so a SIGKILLed session (which fires no hook) can't strand.
-    let killed = SessionState { file: claude(1000), hook: hook(HookPhase::Running, 1001), ..Default::default() };
-    assert_eq!(ind(&killed, 1100), Indicator::Running);
-    assert_eq!(ind(&killed, 1300), Indicator::Idle);
-}
-
-/// A second permission card in one turn. Hooks fire `PostToolUse` only for AskUserQuestion and
-/// ExitPlanMode, so nothing ends the first card's phase before the second arrives.
-#[test]
-fn a_second_permission_card_is_the_users_turn() {
-    let h = |at, signal| Input::Hook { at, signal };
-    let l = |at, line| Input::Line { at, line };
-    let first = run(&[
-        h(1000, HookSignal::Prompted),
-        l(1000, Line::Prompt),
-        l(1005, Line::Continues),
-        h(1005, HookSignal::Asked),
-        Input::Viewed { at: 1006 },
-    ]);
-    assert_eq!(verdict(&first, 1006).status, Status::YourTurn { since: 1005, unread: false });
-    let approved = step(first, &l(1010, Line::ToolResult));
-    assert_eq!(ind(&approved, 1011), Indicator::Running);
-    let second = [l(1015, Line::Continues), h(1015, HookSignal::Asked)].iter().fold(approved, step);
-    assert_eq!(verdict(&second, 1016).status, Status::YourTurn { since: 1015, unread: true });
-}
-
 /// feat: Claude-reported status in ccm's terminal.
 #[test]
 fn claudes_own_report() {
@@ -300,9 +220,6 @@ fn claudes_own_report() {
     // Idle leaves the file's verdict standing.
     assert_eq!(ind(&reported(ReportState::Idle, 1050, user(1000), 900), 1100), Indicator::Unread);
     assert_eq!(ind(&reported(ReportState::Idle, 1050, claude(1000), 1000), 1100), Indicator::Idle);
-    // It outranks a hook that missed the interrupt.
-    let s = SessionState { hook: hook(HookPhase::Running, 1000), ..reported(ReportState::Idle, 1005, claude(1000), 1000) };
-    assert_eq!(ind(&s, 1010), Indicator::Idle);
     // Only a hosted session has one.
     let s = run(&[Input::Line { at: 1000, line: Line::Prompt }, Input::Report { at: 1000, state: Some(ReportState::Working) }]);
     assert_eq!(s.report, None);
@@ -331,25 +248,8 @@ fn turn_completeness_not_write_recency() {
 #[test]
 fn a_session_never_opened_is_never_unread() {
     assert_eq!(ind(&file(user(1000)), 1100), Indicator::Idle);
-    let card = SessionState { file: claude(1000), hook: hook(HookPhase::Attention, 1050), ..Default::default() };
-    assert_eq!(ind(&card, 1100), Indicator::Idle);
-}
-
-#[test]
-fn hook_signals_map_from_relayed_events() {
-    assert_eq!(HookSignal::of("UserPromptSubmit", "", "", ""), Some(HookSignal::Prompted));
-    assert_eq!(HookSignal::of("PreToolUse", "AskUserQuestion", "", ""), Some(HookSignal::Asked));
-    assert_eq!(HookSignal::of("PreToolUse", "ExitPlanMode", "", ""), Some(HookSignal::Asked));
-    assert_eq!(HookSignal::of("PreToolUse", "Bash", "", ""), None);
-    assert_eq!(HookSignal::of("PermissionRequest", "Bash", "", ""), Some(HookSignal::Asked));
-    assert_eq!(HookSignal::of("Notification", "", "permission_prompt", ""), Some(HookSignal::Asked));
-    assert_eq!(HookSignal::of("Notification", "", "idle_prompt", ""), None);
-    assert_eq!(HookSignal::of("PostToolUse", "AskUserQuestion", "", ""), Some(HookSignal::Answered));
-    assert_eq!(HookSignal::of("Stop", "", "", ""), Some(HookSignal::Stopped));
-    assert_eq!(HookSignal::of("StopFailure", "", "", ""), Some(HookSignal::Stopped));
-    assert_eq!(HookSignal::of("SessionStart", "", "", "resume"), Some(HookSignal::Reset));
-    assert_eq!(HookSignal::of("SessionStart", "", "", "compact"), None, "mid-turn compaction keeps the phase");
-    assert_eq!(HookSignal::of("SessionEnd", "", "", ""), Some(HookSignal::Reset));
+    let parked = SessionState { file: claude(1000), terminal: term(1050), ..Default::default() };
+    assert_eq!(ind(&parked, 1100), Indicator::Idle);
 }
 
 // ---- The spec's "What a session shows" statechart, one row per arrow ----
@@ -366,10 +266,8 @@ fn shown(s: &SessionState, now: i64) -> &'static str {
 
 #[test]
 fn the_statechart_arrows() {
-    use HookSignal::*;
     use Line::*;
     let l = |at, line| Input::Line { at, line };
-    let h = |at, signal| Input::Hook { at, signal };
     let r = |at, state| Input::Report { at, state: Some(state) };
     let hosted_running = [Input::Spawned { at: 990 }, l(1000, Prompt), Input::Output { at: 1001 }];
     let reporting = [Input::Spawned { at: 990 }, l(1000, Prompt), r(1000, ReportState::Working)];
@@ -381,29 +279,23 @@ fn the_statechart_arrows() {
         ("Empty --> Running : claude's-move line [alive]", vec![], Some(l(1000, Prompt)), (1000, 1001), "Empty", "Running"),
         ("Running --> YourTurn : turn-ending line", vec![l(1000, Prompt)], Some(l(1002, Reply)), (1001, 1003), "Running", "Read"),
         ("Running --> YourTurn : Esc in ccm's terminal", hosted_running.to_vec(), Some(Input::InterruptKey { at: 1003 }), (1002, 1004), "Running", "Read"),
-        ("Running --> YourTurn : hook Asked", vec![l(1000, Prompt)], Some(h(1001, Asked)), (1001, 1002), "Running", "Read"),
-        ("Running --> YourTurn : hook Stopped", vec![l(1000, Prompt)], Some(h(1001, Stopped)), (1001, 1002), "Running", "Read"),
         ("Running --> YourTurn : report blocked", reporting.to_vec(), Some(r(1005, ReportState::Blocked)), (1001, 1006), "Running", "Read"),
         ("Running --> YourTurn : report done", reporting.to_vec(), Some(r(1005, ReportState::Done)), (1001, 1006), "Running", "Read"),
         ("Running --> YourTurn : report error", reporting.to_vec(), Some(r(1005, ReportState::Error)), (1001, 1006), "Running", "Read"),
-        ("Running --> YourTurn : 10 s without output [hosted, no hook or report]", hosted_running.to_vec(), None, (1002, 1001 + BUSY_QUIET_SECS), "Running", "Read"),
+        ("Running --> YourTurn : 10 s without output [hosted, no report]", hosted_running.to_vec(), None, (1002, 1001 + BUSY_QUIET_SECS), "Running", "Read"),
         ("Running --> Stalled : 180 s without a sign of life [not hosted]", vec![l(1000, Prompt)], None, (1001, 1000 + RUNNING_STALE_SECS), "Running", "Stalled"),
         ("Running --> Stalled : report idle", reporting.to_vec(), Some(r(1005, ReportState::Idle)), (1001, 1006), "Running", "Stalled"),
         ("YourTurn --> Running : claude's-move line [alive]", vec![l(1000, Reply)], Some(l(1010, Prompt)), (1001, 1011), "Read", "Running"),
-        ("YourTurn --> Running : hook Prompted [alive]", vec![l(1000, Reply)], Some(h(1010, Prompted)), (1001, 1011), "Read", "Running"),
-        ("YourTurn --> Running : hook Answered [alive]", vec![l(1000, Question)], Some(h(1010, Answered)), (1001, 1011), "Read", "Running"),
         ("YourTurn --> Running : report working", vec![Input::Spawned { at: 990 }, l(1000, Reply)], Some(r(1010, ReportState::Working)), (1001, 1011), "Read", "Running"),
         ("Stalled --> Running : claude's-move line [alive]", vec![l(1000, Prompt)], Some(l(1300, Continues)), (1200, 1301), "Stalled", "Running"),
-        ("Stalled --> Running : hook Prompted [alive]", vec![l(1000, Prompt)], Some(h(1300, Prompted)), (1200, 1301), "Stalled", "Running"),
         ("Stalled --> Running : report working", vec![Input::Spawned { at: 990 }, l(1000, Prompt), r(1001, ReportState::Idle)], Some(r(1010, ReportState::Working)), (1002, 1011), "Stalled", "Running"),
         ("Stalled --> YourTurn : turn-ending line", vec![l(1000, Prompt)], Some(l(1300, Reply)), (1200, 1301), "Stalled", "Read"),
         ("Running --> Stalled : terminal Exited", hosted_running.to_vec(), Some(Input::Exited { at: 1003 }), (1002, 1004), "Running", "Stalled"),
         ("YourTurn --> Stalled : terminal Exited [Claude's move]", vec![Input::Spawned { at: 990 }, l(1000, Prompt)], Some(Input::Exited { at: 1012 }), (1011, 1013), "Read", "Stalled"),
-        ("Running --> YourTurn : hook Asked (a second card in the turn)", vec![h(1000, Prompted), l(1000, Prompt), h(1005, Asked), l(1010, ToolResult)], Some(h(1015, Asked)), (1011, 1016), "Running", "Read"),
         ("[*] --> Unread : since after the last view", vec![Input::Viewed { at: 900 }], Some(l(1000, Reply)), (950, 1001), "Empty", "Unread"),
         ("[*] --> Read : otherwise, or never opened", vec![], Some(l(1000, Reply)), (950, 1001), "Empty", "Read"),
         ("Unread --> Read : Viewed up to seen_at", vec![Input::Viewed { at: 900 }, l(1000, Reply)], Some(Input::Viewed { at: 1000 }), (1001, 1001), "Unread", "Read"),
-        ("Read --> Unread : a newer wait", vec![Input::Viewed { at: 1000 }, l(1000, Reply)], Some(h(1010, Stopped)), (1001, 1011), "Read", "Unread"),
+        ("Read --> Unread : a newer wait", vec![Input::Viewed { at: 1000 }, l(1000, Reply)], Some(l(1010, Reply)), (1001, 1011), "Read", "Unread"),
     ];
     for (arrow, before, input, (t0, t1), from, to) in arrows {
         let s = run(&before);
@@ -424,13 +316,12 @@ mod props {
     fn source(i: &Input) -> u8 {
         match i {
             Input::Line { .. } => 0,
-            Input::Hook { .. } => 1,
             Input::Report { .. }
             | Input::Spawned { .. }
             | Input::Output { .. }
             | Input::InterruptKey { .. }
-            | Input::Exited { .. } => 2,
-            Input::Viewed { .. } => 3,
+            | Input::Exited { .. } => 1,
+            Input::Viewed { .. } => 2,
         }
     }
 
@@ -444,16 +335,6 @@ mod props {
             Just(Line::Interrupt),
             Just(Line::ApiError),
             Just(Line::Sidechain),
-        ]
-    }
-
-    fn any_signal() -> impl Strategy<Value = HookSignal> {
-        prop_oneof![
-            Just(HookSignal::Prompted),
-            Just(HookSignal::Asked),
-            Just(HookSignal::Answered),
-            Just(HookSignal::Stopped),
-            Just(HookSignal::Reset),
         ]
     }
 
@@ -472,7 +353,6 @@ mod props {
     #[derive(Clone, Debug)]
     enum Kind {
         Line(Line),
-        Hook(HookSignal),
         Report(Option<ReportState>),
         Spawned,
         Output,
@@ -484,7 +364,6 @@ mod props {
     fn any_kind() -> impl Strategy<Value = Kind> {
         prop_oneof![
             4 => any_line().prop_map(Kind::Line),
-            3 => any_signal().prop_map(Kind::Hook),
             1 => any_report().prop_map(Kind::Report),
             1 => Just(Kind::Spawned),
             3 => Just(Kind::Output),
@@ -505,7 +384,6 @@ mod props {
                     t += gap;
                     match kind {
                         Kind::Line(line) => Input::Line { at: t, line },
-                        Kind::Hook(signal) => Input::Hook { at: t, signal },
                         Kind::Report(state) => Input::Report { at: t, state },
                         Kind::Spawned => Input::Spawned { at: t },
                         Kind::Output => Input::Output { at: t },
@@ -592,7 +470,7 @@ mod props {
         fn a_turn_ending_line_ends_the_turn(inputs in timeline(), extra in 0i64..400) {
             for (s, last) in prefixes(&inputs) {
                 let Input::Line { at, line } = last else { continue };
-                if !line.hands_turn_to_user() || report_in_force(&s) || s.hook.is_some_and(|h| h.last >= at) {
+                if !line.hands_turn_to_user() || report_in_force(&s) {
                     continue;
                 }
                 let status = verdict(&s, at + extra).status;
@@ -606,7 +484,7 @@ mod props {
             for (s, last) in prefixes(&inputs) {
                 let Input::InterruptKey { at } = last else { continue };
                 let FileTurn::Claude { at: line_at } = s.file else { continue };
-                if s.terminal.is_none() || report_in_force(&s) || line_at >= at || s.hook.is_some_and(|h| h.last >= at) {
+                if s.terminal.is_none() || report_in_force(&s) || line_at >= at {
                     continue;
                 }
                 let status = verdict(&s, at + extra).status;
@@ -614,21 +492,8 @@ mod props {
             }
         }
 
-        /// Once claude's prompt hook has fired, any number of the turn's own lines and any silence
-        /// keep a hosted session running until something ends the turn.
-        #[test]
-        fn a_hosted_turn_runs_however_long_its_tools_take(inputs in timeline(), extra in 0i64..100_000) {
-            for (s, last) in prefixes(&inputs) {
-                let (Some(h), Some(t), FileTurn::Claude { at }) = (s.hook, s.terminal, s.file) else { continue };
-                if h.phase != HookPhase::Running || report_in_force(&s) || t.interrupt_at > at {
-                    continue;
-                }
-                prop_assert_eq!(ind(&s, last.at() + extra), Indicator::Running);
-            }
-        }
-
         /// Nothing stays running without evidence: unhosted, a turn decays with its last sign of
-        /// life; hosted, without a hook or report saying so, with the terminal's last burst.
+        /// life; hosted, without a report saying so, with the terminal's last burst.
         #[test]
         fn running_needs_a_sign_of_life(inputs in timeline()) {
             let mut newest = 0;
@@ -640,25 +505,11 @@ mod props {
                     prop_assert_ne!(ind(&s, newest + RUNNING_STALE_SECS), Indicator::Running);
                 }
                 if let Some(t) = s.terminal {
-                    if !report_in_force(&s) && s.hook.is_none_or(|h| h.phase != HookPhase::Running) {
+                    if !report_in_force(&s) {
                         let quiet = t.busy_at.max(last.at()) + BUSY_QUIET_SECS;
                         prop_assert_ne!(ind(&s, quiet), Indicator::Running);
                     }
                 }
-            }
-        }
-
-        /// A question, plan or permission card the hooks just reported is the user's turn, unless
-        /// claude's own report says otherwise or the file has moved on since.
-        #[test]
-        fn a_card_the_hooks_report_is_the_users_turn(inputs in timeline(), extra in 0i64..400) {
-            for (s, last) in prefixes(&inputs) {
-                let Input::Hook { at, signal: HookSignal::Asked } = last else { continue };
-                if report_in_force(&s) || (s.file == FileTurn::Empty && s.terminal.is_none()) || s.file.last_at().is_some_and(|l| l > at) {
-                    continue;
-                }
-                let status = verdict(&s, at + extra).status;
-                prop_assert!(matches!(status, Status::YourTurn { .. }), "{status:?}");
             }
         }
 
@@ -670,7 +521,7 @@ mod props {
                 match last {
                     Input::Exited { at } => exited = Some(at),
                     Input::Spawned { .. } => exited = None,
-                    Input::Line { at, .. } | Input::Hook { at, .. } if exited.is_some_and(|e| at > e) => exited = None,
+                    Input::Line { at, .. } if exited.is_some_and(|e| at > e) => exited = None,
                     _ => {}
                 }
                 if let Some(e) = exited {

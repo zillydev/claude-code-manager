@@ -214,7 +214,7 @@ pub struct PtyHandle {
     last_input: Arc<AtomicI64>,
     /// Epoch seconds of the user's last Esc / Ctrl-C — the keystroke Claude
     /// Code defines as "stop". Esc before the first token leaves no trace in
-    /// the session file and fires no hook; this is the only witness.
+    /// the session file; this is the only witness.
     last_interrupt: Arc<AtomicI64>,
     /// Claude's own state report (`OSC 7501`), once it has sent one.
     program: Arc<Mutex<Option<ProgramStatus>>>,

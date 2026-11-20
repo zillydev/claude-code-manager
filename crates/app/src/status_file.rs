@@ -47,7 +47,7 @@ pub struct SessionStatus {
 
 /// Everything the mapping needs. Borrowed, so the caller keeps its locks short.
 pub struct Inputs<'a> {
-    /// The poller's rows (see `activity::derive`): recently touched, hosted or hooked sessions.
+    /// The poller's rows (see `activity::derive`): recently touched, hosted or just-exited sessions.
     pub activity: &'a [SessionActivity],
     /// The discovery snapshot — every known session.
     pub sessions: &'a [SessionSummary],
@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
     use uuid::Uuid;
-    use claude_code_manager_core::session::status::{Hook, HookPhase, Report, ReportState, RUNNING_STALE_SECS};
+    use claude_code_manager_core::session::status::{Report, ReportState, RUNNING_STALE_SECS};
 
     const NOW: i64 = 1_800_000_000;
     const A: &str = "00000000-0000-0000-0000-00000000000a";
@@ -228,11 +228,11 @@ mod tests {
     #[test]
     fn an_esc_before_the_first_token_ends_the_turn() {
         // Prompt written, Esc 0.4s later: the file gets no reply and no
-        // interrupt marker, hooks record only UserPromptSubmit, and the PTY
-        // stays open. Every source but the keystroke says "running".
+        // interrupt marker, and the PTY stays open. Every source but the
+        // keystroke says "running".
         let sessions = vec![summary(A, "escaped", NOW - 60, false)];
         let hosted = BTreeMap::from([(A.to_string(), Some(1))]);
-        let a = esc_at(hooked(quiet_act(A, NOW - 60, NOW - 59), "running", NOW - 60), NOW - 59);
+        let a = esc_at(quiet_act(A, NOW - 60, NOW - 59), NOW - 59);
         let state = |a: SessionActivity, viewed: i64| {
             desired_state(Inputs {
                 activity: &[a],
@@ -448,108 +448,6 @@ mod tests {
             last_viewed: &inputs(NOW - 30),
             now: NOW,
         });
-        assert_eq!(out.sessions[A].state, "running");
-    }
-
-    /// `act` + a hook phase.
-    fn hooked(mut a: SessionActivity, phase: &'static str, since: i64) -> SessionActivity {
-        let phase = match phase {
-            "running" => HookPhase::Running,
-            "attention" => HookPhase::Attention,
-            _ => HookPhase::Awaiting,
-        };
-        a.state.hook = Some(Hook { phase, since, last: since });
-        a
-    }
-
-    #[test]
-    fn a_hook_phase_outranks_every_inference() {
-        let sessions = vec![summary(A, "hooked", NOW - 30, false)];
-        let viewed = BTreeMap::from([(A.to_string(), NOW - 30)]);
-        let state = |activity: Vec<SessionActivity>, hosted: BTreeMap<String, Option<i64>>| {
-            desired_state(Inputs {
-                activity: &activity,
-                sessions: &sessions,
-                hosted: &hosted,
-                last_viewed: &viewed,
-                now: NOW,
-            })
-            .sessions
-            .get(A)
-            .map(|s| s.state.clone())
-            // Idle + unhosted sessions are excluded from the file entirely.
-            .unwrap_or_else(|| "idle".into())
-        };
-        let hosted_a = || BTreeMap::from([(A.to_string(), Some(1))]);
-
-        // Question on screen: attention says unread even while the terminal is
-        // still repainting (the user is browsing the options).
-        assert_eq!(state(vec![hooked(busy_act(A, NOW - 30), "attention", NOW - 10)], hosted_a()), "unread");
-        // Mid-turn through a silent tool call: running with no volume at all.
-        assert_eq!(state(vec![hooked(quiet_act(A, NOW - 30, NOW - 25), "running", NOW - 29)], hosted_a()), "running");
-        // Turn finished: unread instantly, no quiet-hold to wait out.
-        assert_eq!(state(vec![hooked(quiet_act(A, NOW - 30, NOW - 2), "awaiting", NOW - 1)], hosted_a()), "unread");
-        // Not hosted: hook running still decays like the mtime guess would, so
-        // a SIGKILLed session (which fires no hook) cannot strand as running.
-        assert_eq!(state(vec![hooked(act(A, NOW - 30, false), "running", NOW - 29)], BTreeMap::new()), "running");
-        assert_eq!(state(vec![hooked(act(A, NOW - 300, false), "running", NOW - 299)], BTreeMap::new()), "idle");
-    }
-
-    #[test]
-    fn tool_lines_mid_turn_do_not_hand_the_verdict_back_to_the_terminal() {
-        // Hook says running since the prompt; the file has newer tool lines
-        // (a turn in progress) and the terminal has been quiet a while (a long
-        // API wait). The quiet-terminal guess would call that "parked" → unread.
-        let sessions = vec![summary(A, "mid-turn", NOW - 5, false)];
-        let hosted = BTreeMap::from([(A.to_string(), Some(1))]);
-        let out = desired_state(Inputs {
-            activity: &[hooked(quiet_act(A, NOW - 5, NOW - 40), "running", NOW - 120)],
-            sessions: &sessions,
-            hosted: &hosted,
-            last_viewed: &BTreeMap::from([(A.to_string(), NOW - 300)]),
-            now: NOW,
-        });
-        assert_eq!(out.sessions[A].state, "running");
-
-        // Unhosted: the file's own lines are the liveness evidence.
-        let out = desired_state(Inputs {
-            activity: &[hooked(act(A, NOW - 5, false), "running", NOW - 600)],
-            sessions: &sessions,
-            hosted: &BTreeMap::new(),
-            last_viewed: &BTreeMap::new(),
-            now: NOW,
-        });
-        assert_eq!(out.sessions[A].state, "running");
-    }
-
-    #[test]
-    fn a_finished_or_interrupted_turn_refutes_hook_running() {
-        // awaiting_input covers end_turn, an interrupt, and an API error.
-        let sessions = vec![summary(A, "done", NOW - 5, true)];
-        let done = finished(quiet_act(A, NOW - 5, NOW - 40));
-        let out = desired_state(Inputs {
-            activity: &[hooked(done, "running", NOW - 120)],
-            sessions: &sessions,
-            hosted: &BTreeMap::from([(A.to_string(), Some(1))]),
-            last_viewed: &BTreeMap::from([(A.to_string(), NOW - 300)]),
-            now: NOW,
-        });
-        assert_eq!(out.sessions[A].state, "unread", "the file's finished turn wins");
-    }
-
-    #[test]
-    fn a_stale_hook_phase_defers_to_the_file() {
-        // The file has a newer event than the hook saw — an interrupt, or a
-        // turn continued elsewhere. Whatever the hook thinks is over.
-        let sessions = vec![summary(A, "interrupted", NOW - 5, false)];
-        let out = desired_state(Inputs {
-            activity: &[hooked(act(A, NOW - 5, false), "attention", NOW - 60)],
-            sessions: &sessions,
-            hosted: &BTreeMap::new(),
-            last_viewed: &BTreeMap::from([(A.to_string(), NOW - 300)]),
-            now: NOW,
-        });
-        // Falls back to the mtime guess: 5s-old file, not awaiting → running.
         assert_eq!(out.sessions[A].state, "running");
     }
 

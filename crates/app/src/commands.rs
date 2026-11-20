@@ -552,8 +552,6 @@ pub fn get_config() -> crate::config::Config {
 /// the new theme/typography/behavior live.
 #[tauri::command]
 pub fn set_config(config: crate::config::Config, app: AppHandle) -> Result<(), String> {
-    // A window's copy may predate a choice the backend made since.
-    let config = crate::config::with_backend_owned(config, &crate::config::load());
     crate::config::save(&config).map_err(|e| e.to_string())?;
     let _ = app.emit("config-changed", &config);
     Ok(())

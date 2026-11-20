@@ -1,10 +1,10 @@
 //! The poller's per-session rows: stamped with what only the app knows (which sessions its
-//! terminals run, what claude's hooks last said), then read out by the status machine.
+//! terminals run, what claude reported there), then read out by the status machine.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use claude_code_manager_core::session::status::{verdict, FileTurn, Hook, HookPhase, Indicator, Terminal};
+use claude_code_manager_core::session::status::{verdict, FileTurn, Indicator, Terminal};
 use claude_code_manager_core::session::summary::SessionSummary;
 use claude_code_manager_core::store::paths;
 use serde::Serialize;
@@ -21,7 +21,7 @@ pub struct PendingSession {
     pub project_label: String,
 }
 
-fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, hook: Option<&Hook>, exited: Option<i64>) {
+fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, exited: Option<i64>) {
     a.hosted = h.is_some();
     a.owner = h.map(|h| h.owner.clone());
     a.state.terminal = h.map(|h| Terminal {
@@ -30,7 +30,6 @@ fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, hook: Option<&Hook>, exite
         interrupt_at: h.last_interrupt_at,
     });
     a.state.report = h.and_then(|h| h.program.as_ref()).map(|p| p.report());
-    a.state.hook = hook.copied();
     a.state.exited_at = exited;
 }
 
@@ -43,25 +42,21 @@ fn summary_file(s: &SessionSummary) -> FileTurn {
     FileTurn::from_last(s.last_event_at.map(epoch_secs), s.awaiting_input)
 }
 
-/// Stamp the terminal and hook regions on the scanned rows, and mint rows for hosted, hooked or just-exited
-/// sessions the scan skipped (it reads only files touched in the last 60s). `sessions` is read only when minting.
+/// Stamp the terminal region on the scanned rows, and mint rows for hosted or just-exited sessions the scan
+/// skipped (it reads only files touched in the last 60s). `sessions` is read only when minting.
 pub fn stamp_hosted(
     activity: &mut Vec<SessionActivity>,
     hosted: &[Hosted],
     exits: &BTreeMap<String, i64>,
-    hook_state: &HashMap<String, Hook>,
     sessions: impl FnOnce() -> Vec<SessionSummary>,
     root: &Path,
 ) {
     let by_id: BTreeMap<&str, &Hosted> = hosted.iter().map(|h| (h.session_id.as_str(), h)).collect();
     for a in activity.iter_mut() {
-        stamp(a, by_id.get(a.id.as_str()).copied(), hook_state.get(&a.id), exits.get(&a.id).copied());
+        stamp(a, by_id.get(a.id.as_str()).copied(), exits.get(&a.id).copied());
     }
-    // Awaiting needs no minted row — the discovery snapshot already says so;
-    // attention/running have no other carrier.
     let mut want: BTreeSet<&str> = by_id.keys().copied().collect();
     want.extend(exits.keys().map(String::as_str));
-    want.extend(hook_state.iter().filter(|(_, h)| h.phase != HookPhase::Awaiting).map(|(id, _)| id.as_str()));
     for a in activity.iter() {
         want.remove(a.id.as_str());
     }
@@ -74,7 +69,7 @@ pub fn stamp_hosted(
         let h = by_id.get(id).copied();
         let file = s.map_or(FileTurn::Empty, summary_file);
         let mut row = SessionActivity::from_file(id.to_string(), file);
-        stamp(&mut row, h, hook_state.get(id), exits.get(id).copied());
+        stamp(&mut row, h, exits.get(id).copied());
         if file == FileTurn::Empty {
             let Some(h) = h else { continue };
             let file_path = match s {
@@ -166,15 +161,15 @@ mod tests {
         }
     }
 
-    fn run(hosted: &[Hosted], hooks: &HashMap<String, Hook>, sessions: Vec<SessionSummary>) -> Vec<SessionActivity> {
+    fn run(hosted: &[Hosted], sessions: Vec<SessionSummary>) -> Vec<SessionActivity> {
         let mut activity = Vec::new();
-        stamp_hosted(&mut activity, hosted, &BTreeMap::new(), hooks, || sessions, Path::new("/root"));
+        stamp_hosted(&mut activity, hosted, &BTreeMap::new(), || sessions, Path::new("/root"));
         derive(&activity, &[], &BTreeMap::new(), NOW)
     }
 
     #[test]
     fn a_hosted_session_with_no_file_gets_a_pending_row() {
-        let rows = run(&[hosted(ID)], &HashMap::new(), vec![]);
+        let rows = run(&[hosted(ID)], vec![]);
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
         assert!(r.hosted);
@@ -194,29 +189,21 @@ mod tests {
     #[test]
     fn a_pending_session_reads_as_waiting_through_its_startup_paint() {
         // last_busy_at NOW-1: the boot banner stamped the terminal busy.
-        let r = &run(&[hosted(ID)], &HashMap::new(), vec![])[0];
+        let r = &run(&[hosted(ID)], vec![])[0];
         assert_ne!(r.status.indicator, Indicator::Running);
         assert!(r.status.awaiting_input);
     }
 
     #[test]
-    fn a_pending_row_carries_hook_state() {
-        let hooks = HashMap::from([(ID.to_string(), Hook { phase: HookPhase::Attention, since: NOW - 2, last: NOW - 2 })]);
-        let r = &run(&[hosted(ID)], &hooks, vec![])[0];
-        assert_eq!(r.state.hook, Some(Hook { phase: HookPhase::Attention, since: NOW - 2, last: NOW - 2 }));
-        assert!(r.pending.is_some());
-    }
-
-    #[test]
     fn a_discovered_session_with_no_turns_is_pending_at_its_own_path() {
-        let rows = run(&[hosted(ID)], &HashMap::new(), vec![summary(ID, None)]);
+        let rows = run(&[hosted(ID)], vec![summary(ID, None)]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pending.as_ref().unwrap().file_path, format!("/found/{ID}.jsonl"));
     }
 
     #[test]
     fn a_discovered_session_with_turns_is_minted_without_pending() {
-        let rows = run(&[hosted(ID)], &HashMap::new(), vec![summary(ID, Some(NOW - 100))]);
+        let rows = run(&[hosted(ID)], vec![summary(ID, Some(NOW - 100))]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].last_event_at, NOW - 100);
         assert_eq!(rows[0].state.terminal.unwrap().busy_at, NOW - 1, "a real session keeps its terminal's busy stamp");
@@ -224,15 +211,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unhosted_session_with_no_file_is_never_minted() {
-        let hooks = HashMap::from([(ID.to_string(), Hook { phase: HookPhase::Running, since: NOW, last: NOW })]);
-        assert!(run(&[], &hooks, vec![]).is_empty());
-    }
-
-    #[test]
     fn scanned_rows_are_stamped_not_duplicated() {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 3 })];
-        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), &HashMap::new(), || panic!("no row to mint"), Path::new("/root"));
+        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), || panic!("no row to mint"), Path::new("/root"));
         let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].hosted);
@@ -246,7 +227,7 @@ mod tests {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 6 })];
         let exits = BTreeMap::from([(ID.to_string(), NOW - 5), ("44444444-4444-4444-8444-444444444444".to_string(), NOW - 5)]);
         let quiet = summary("44444444-4444-4444-8444-444444444444", Some(NOW - 30));
-        stamp_hosted(&mut activity, &[], &exits, &HashMap::new(), || vec![quiet], Path::new("/root"));
+        stamp_hosted(&mut activity, &[], &exits, || vec![quiet], Path::new("/root"));
         let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
         assert_eq!(rows.len(), 2, "the scan skipped the second; it is minted");
         assert!(rows.iter().all(|r| r.status.indicator == Indicator::Idle && !r.hosted));
@@ -275,7 +256,7 @@ mod tests {
     #[test]
     fn a_view_reaches_every_row() {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::User { at: NOW - 3 })];
-        stamp_hosted(&mut activity, &[], &BTreeMap::new(), &HashMap::new(), Vec::new, Path::new("/root"));
+        stamp_hosted(&mut activity, &[], &BTreeMap::new(), Vec::new, Path::new("/root"));
         assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 9)]), NOW)[0].status.indicator, Indicator::Unread);
         assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 3)]), NOW)[0].status.indicator, Indicator::Idle);
     }

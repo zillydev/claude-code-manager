@@ -68,7 +68,7 @@ impl Shared {
         self.data.lock().unwrap().derived.clone()
     }
 
-    /// Store the poller's rows once stamped with what only it knows (the terminal pool, hooks),
+    /// Store the poller's rows once stamped with what only it knows (the terminal pool),
     /// so a `rederive` between ticks never sees them half-built.
     pub fn set_activity(&self, activity: Vec<SessionActivity>) {
         self.data.lock().unwrap().activity = activity;

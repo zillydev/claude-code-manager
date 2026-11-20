@@ -3,8 +3,8 @@
 # life by appending lines, as a running claude would.
 usage="usage: $0 CLAUDE_CONFIG_DIR             write the sessions, print KEY ID
        $0 CLAUDE_CONFIG_DIR id KEY      print KEY's session id
-       $0 CLAUDE_CONFIG_DIR KEY KIND [S]  append a prompt|reply|tool|result line, stamped now or S seconds on
-keys: working (never opened), reply (answered after you looked), cards (two permission cards in one reply)"
+       $0 CLAUDE_CONFIG_DIR KEY KIND [S]  append a prompt|reply line, stamped now or S seconds on
+keys: working (never opened), reply (answered after you looked)"
 set -euo pipefail
 [[ $# -ge 1 && "$1" != -* ]] || { echo "$usage" >&2; exit 1; }
 
@@ -16,7 +16,7 @@ root, args = sys.argv[1], sys.argv[2:]
 cwd = "/tmp/status-fixture"
 proj = os.path.join(root, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
 NS = uuid.UUID("3c1f5d8e-2b7a-4c6e-9d0f-5a5a5a5a5a5a")
-KEYS = ("working", "reply", "cards")
+KEYS = ("working", "reply")
 sid = {k: str(uuid.uuid5(NS, "session-" + k)) for k in KEYS}
 path = lambda k: os.path.join(proj, sid[k] + ".jsonl")
 
@@ -33,14 +33,8 @@ def line(k, kind, at, parent):
         base |= {"type": "user", "message": {"role": "user", "content": f"{k}: run the build"}}
     elif kind == "reply":
         base |= assistant("end_turn", [{"type": "text", "text": "The build passes."}])
-    elif kind == "tool":
-        base |= assistant("tool_use", [{"type": "tool_use", "id": "toolu_" + base["uuid"][:8], "name": "Bash",
-                                         "input": {"command": "rm -rf build"}}])
-    elif kind == "result":
-        base |= {"type": "user", "message": {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "toolu_x", "content": "removed"}]}}
     else:
-        sys.exit(f"unknown kind {kind!r}: prompt|reply|tool|result")
+        sys.exit(f"unknown kind {kind!r}: prompt|reply")
     with open(path(k), "a") as f:
         f.write(json.dumps(base) + "\n")
 

@@ -6,9 +6,6 @@ mod commands;
 mod config;
 mod dev_reload;
 mod dock_name;
-mod hooks;
-mod plugin;
-mod precise_status;
 mod program_status;
 mod session_link;
 mod session_meta;
@@ -141,7 +138,6 @@ pub fn run() {
             }
             dev_reload::restore_windows(app.handle());
             update_check::start(app.handle());
-            precise_status::start(app.handle());
             // One app-wide poller: every 3s it refreshes the shared activity scan
             // and (only when the project dir's signature changes) re-discovers,
             // then broadcasts to ALL windows. Replaces each window polling on its
@@ -149,12 +145,6 @@ pub fn run() {
             let handle = app.handle().clone();
             // Last published status, so the file is rewritten only on change.
             let mut last_status: Option<status_file::StatusFile> = None;
-            // Claude's own hook events, tailed and folded across ticks.
-            let mut hook_tail = hooks::EventTail::new();
-            let mut hook_state: std::collections::HashMap<
-                String,
-                claude_code_manager_core::session::status::Hook,
-            > = Default::default();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(3));
                 if handle.webview_windows().is_empty() {
@@ -176,17 +166,12 @@ pub fn run() {
                     .map(|mut g| (g.hosted(), g.exits(now)))
                     .unwrap_or_default();
 
-                hooks::fold_into(&mut hook_state, &hook_tail.read_new(&hooks::events_path()));
-                // A week-old phase is a session that ended without saying so.
-                hook_state.retain(|_, h| now - h.last < 7 * 86_400);
-
                 let cache = handle.state::<shared::Shared>();
-                if !hosted_now.is_empty() || !exits.is_empty() || !hook_state.is_empty() {
+                if !hosted_now.is_empty() || !exits.is_empty() {
                     activity::stamp_hosted(
                         &mut outcome.activity,
                         &hosted_now,
                         &exits,
-                        &hook_state,
                         || cache.sessions(&root).unwrap_or_default(),
                         &root,
                     );
@@ -270,10 +255,6 @@ pub fn run() {
             commands::open_session,
             commands::stop_watching,
             commands::search_messages,
-            precise_status::precise_status_choice,
-            precise_status::precise_status_enabled,
-            precise_status::precise_status_enable,
-            precise_status::precise_status_disable,
             commands::fork_session,
             commands::message_previews,
             commands::delete_session,

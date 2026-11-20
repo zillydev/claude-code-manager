@@ -20,12 +20,15 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **A session's or message's ⋯ menu stays open when you move the pointer off its row.** It used to vanish as soon as the pointer left the row and come back when you returned, so you had to keep the pointer on the row to reach an item.
 
-- **`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` works with the status plugin installed.** Claude Code ignores this variable once any plugin handles permission prompts, which the app's status plugin does, so a bypass-mode session started with it still stopped on dangerous `rm` commands. The plugin now approves those prompts itself when the session was started with the variable.
+- **`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` takes effect.** Claude Code ignores this variable once any plugin handles permission prompts, which the app's status plugin did, so a bypass-mode session started with it still stopped on dangerous `rm` commands. With the plugin gone (see Changed), the variable works.
 
 - **Claude Code's `∴` thinking summaries show in the transcript.** The dim `∴` lines Claude Code 2.1.326 and later shows while it thinks were missing from transcripts. They now show as dim `∴` lines, as in the terminal, collapsed to one line like a tool call until you click one, and the other summaries' suffix reads `· summary`, as it does there.
-- **Every permission prompt in a reply shows as your turn.** After you approved one permission prompt, the next one in the same reply was missed: a session running in another terminal kept its running dot instead of showing that Claude was waiting on you, and one in the app's terminal took about ten seconds to notice. This needs the app's status plugin, which is on by default.
 - **Closing a session's terminal stops its "running" dot.** Closing the terminal tab or the window while Claude was working kept the session's dot pulsing, and `session-status.json` saying `running`, for up to three minutes after Claude had been stopped.
-- **The sidebar's dots agree with the published session status.** A session you had never opened in the app could show an unread dot in the sidebar once its hooks or terminal reported that Claude was waiting, while `session-status.json` correctly left it alone. Two rarer cases also disagreed. The sidebar now follows the same rules.
+- **The sidebar's dots agree with the published session status.** A session you had never opened in the app could show an unread dot in the sidebar once its terminal reported that Claude was waiting, while `session-status.json` correctly left it alone. Two rarer cases also disagreed. The sidebar now follows the same rules.
+
+**Changed**
+
+- **The app no longer adds a status plugin to Claude Code.** Sessions in the app's terminal report their own state through Claude Code 2.1.295 and later, which is exact, so the `ccm-status` plugin had nothing left to add there. If you installed it, remove it with `claude plugin uninstall ccm-status@claude-code-manager` and `claude plugin marketplace remove claude-code-manager`; sessions already running keep working until they restart. Sessions you run in another terminal or in Zed now read from their session file alone, so a question or permission prompt there shows as running until you answer it. The "Precise status via Claude Code hooks" switch is gone from Settings → Integrations, and Apple's command line tools are no longer needed.
 
 ## v0.1.5 — 2026-11-11
 

@@ -1,5 +1,7 @@
 # Precise status as a default-on Claude Code plugin — design
 
+> **Superseded** by `2026-11-20-remove-status-plugin-design.md`: the plugin is removed. One finding below was wrong: Claude Code runs a plugin from its versioned cache (`plugins/cache/<marketplace>/<plugin>/<version>`), not from a directory marketplace's folder, so neither editing the folder nor an app upgrade reached installed copies.
+
 ## Problem
 
 Precise session status (Claude Code's own hooks reporting each session's state) is the better signal, but it is opt-in behind a Settings toggle that writes nine hook entries into `~/.claude/settings.json`. Few people will find the toggle, and the delivery has two problems that rule it out as a default:

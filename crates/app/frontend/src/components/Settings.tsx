@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useConfig } from "../hooks/useConfig";
 import { useWindowView } from "../hooks/useWindowView";
@@ -30,23 +29,6 @@ export default function Settings({ onClose }: { onClose: () => void }) {
   // build someone is actually running when they report a problem.
   const [version, setVersion] = useState<string | null>(null);
   const latest = useUpdateAvailable();
-  // The plugin's state lives in Claude Code, so ask it rather than mirror it.
-  const [statusPlugin, setStatusPlugin] = useState<boolean | null>(null);
-  const [statusPluginBusy, setStatusPluginBusy] = useState(false);
-  const [statusPluginError, setStatusPluginError] = useState<string | null>(null);
-  useEffect(() => {
-    invoke<boolean>("precise_status_enabled")
-      .then(setStatusPlugin)
-      .catch((e) => setStatusPluginError(String(e)));
-  }, []);
-  const toggleStatusPlugin = (want: boolean) => {
-    setStatusPluginError(null);
-    setStatusPluginBusy(true);
-    invoke(want ? "precise_status_enable" : "precise_status_disable")
-      .then(() => setStatusPlugin(want))
-      .catch((e) => setStatusPluginError(String(e)))
-      .finally(() => setStatusPluginBusy(false));
-  };
   useEffect(() => {
     getVersion()
       .then(setVersion)
@@ -299,22 +281,6 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             in the config folder, for other tools to read. Removed when switched off.
             {import.meta.env.DEV && " A dev build writes its own file so it can't disturb the installed app's."}
           </div>
-          <CheckRow
-            label="Precise status via Claude Code hooks"
-            checked={statusPlugin ?? false}
-            disabled={statusPluginBusy || statusPlugin === null}
-            onChange={toggleStatusPlugin}
-          />
-          <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
-            Adds the <code>ccm-status</code> plugin to Claude Code so Claude itself reports each
-            session's state: a question or permission prompt shows as needing you the moment it
-            appears, and a finished turn within seconds. Without it, status is inferred from session
-            files and terminal output. Applies to sessions started after the change; remove it here or
-            with <code>/plugin</code> in Claude Code.
-          </div>
-          {statusPluginError && (
-            <div className="text-[10px] text-[var(--color-error)]">{statusPluginError}</div>
-          )}
         </Section>
 
         <Section title="About">

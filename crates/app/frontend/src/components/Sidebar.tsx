@@ -23,7 +23,6 @@ import TagManager from "./TagManager";
 import GlobalFind from "./GlobalFind";
 import OpenSessionsPane from "./OpenSessionsPane";
 import UpdateNote from "./UpdateNote";
-import PreciseStatusNote from "./PreciseStatusNote";
 import BookmarkBrowser from "./BookmarkBrowser";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { useConfig } from "../hooks/useConfig";
@@ -978,7 +977,6 @@ export default function Sidebar({
       >
         <OpenSessionsPane rows={open.rows} onClose={open.close} onOpen={(s, cwd) => (cwd ? onOpenNew(s, cwd) : onSelect(s))} />
       </div>
-      <PreciseStatusNote onOpenSettings={onOpenSettings} />
       <UpdateNote />
     </aside>
   );

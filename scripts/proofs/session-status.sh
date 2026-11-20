@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: the sidebar dot runs while Claude works, goes unread for a reply or each permission card, reads once opened.
+# Proof: the sidebar dot runs while Claude works, goes unread for a reply, reads once opened.
 # fixture: scripts/status-fixture.sh
 set -euo pipefail
 
@@ -8,10 +8,6 @@ set -euo pipefail
 fx() { scripts/status-fixture.sh "$PROOF_SANDBOX" "$@" >/dev/null; }
 id() { scripts/status-fixture.sh "$PROOF_SANDBOX" id "$1"; }
 row() { printf '[data-session-id="%s"]' "$(id "$1")"; }
-card() {
-  printf '{"ts":%s,"event":"PermissionRequest","sid":"%s","tool":"Bash"}\n' "$(($(date +%s) + $2))" "$(id "$1")" \
-    >>"$PROOF_CONFIG/hook-events.ndjson"
-}
 running='span[title="Claude is working in this session"]'
 unread='span[title^="Unread"]'
 # The poller reads the files every 3 s.
@@ -37,16 +33,3 @@ scripts/ui click "$(row reply)"
 scripts/ui wait "$(row reply) $unread" --gone --timeout 5
 scripts/ui click "$(row working)"
 ! scripts/ui wait "$(row reply) $unread" --timeout $tick
-
-# Each permission card is your turn, the second in the same reply included.
-scripts/ui click "$(row cards)"
-scripts/ui click "$(row working)"
-fx cards prompt 1
-fx cards tool 2
-card cards 2
-scripts/ui wait "$(row cards) $unread" --timeout $tick
-fx cards result 3
-scripts/ui wait "$(row cards) $running" --timeout $tick
-fx cards tool 4
-card cards 4
-scripts/ui wait "$(row cards) $unread" --timeout $tick

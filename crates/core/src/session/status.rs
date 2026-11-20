@@ -81,40 +81,6 @@ impl Line {
     }
 }
 
-/// What a Claude Code hook event, relayed by the ccm-status plugin, says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-pub enum HookSignal {
-    /// `UserPromptSubmit`.
-    Prompted,
-    /// A question, plan or permission card went up: `PreToolUse` of a user-blocking tool,
-    /// `PermissionRequest`, or a `permission_prompt` notification.
-    Asked,
-    /// `PostToolUse` of a user-blocking tool: the card was answered.
-    Answered,
-    /// `Stop` or `StopFailure`.
-    Stopped,
-    /// `SessionStart` (other than a mid-turn compaction) or `SessionEnd`: what was known is stale.
-    Reset,
-}
-
-impl HookSignal {
-    /// Map a relayed hook event's fields; `None` for events that say nothing about status.
-    pub fn of(event: &str, tool: &str, notif: &str, src: &str) -> Option<HookSignal> {
-        let card = USER_BLOCKING_TOOLS.contains(&tool);
-        Some(match event {
-            "UserPromptSubmit" => HookSignal::Prompted,
-            "PreToolUse" if card => HookSignal::Asked,
-            "PermissionRequest" => HookSignal::Asked,
-            "Notification" if notif == "permission_prompt" => HookSignal::Asked,
-            "PostToolUse" if card => HookSignal::Answered,
-            "Stop" | "StopFailure" => HookSignal::Stopped,
-            "SessionStart" if src != "compact" => HookSignal::Reset,
-            "SessionEnd" => HookSignal::Reset,
-            _ => return None,
-        })
-    }
-}
-
 /// Claude's own state report from ccm's terminal (Program Status Protocol, `OSC 7501`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -144,8 +110,6 @@ impl ReportState {
 pub enum Input {
     /// A conversation line of the session file, timestamped.
     Line { at: i64, line: Line },
-    /// A hook event, relayed.
-    Hook { at: i64, signal: HookSignal },
     /// Claude's report from ccm's terminal; `None` is its `clear`.
     Report { at: i64, state: Option<ReportState> },
     /// ccm started this session's `claude` in a terminal.
@@ -164,7 +128,6 @@ impl Input {
     pub fn at(&self) -> i64 {
         match *self {
             Input::Line { at, .. }
-            | Input::Hook { at, .. }
             | Input::Report { at, .. }
             | Input::Spawned { at }
             | Input::Output { at }
@@ -219,39 +182,6 @@ impl FileTurn {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HookPhase {
-    Running,
-    /// A question, plan or permission card is on screen.
-    Attention,
-    Awaiting,
-}
-
-/// The hooks' region: the phase they last put the session in, when it entered it, and the newest signal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-pub struct Hook {
-    pub phase: HookPhase,
-    /// When the session ENTERED this phase: repeats don't re-date it, so "your turn since" stays
-    /// the moment the card first appeared.
-    pub since: i64,
-    /// The newest signal, a repeat included: whether the hooks still speak for the session.
-    pub last: i64,
-}
-
-impl Hook {
-    pub fn step(prev: Option<Hook>, signal: HookSignal, at: i64) -> Option<Hook> {
-        let phase = match signal {
-            HookSignal::Prompted | HookSignal::Answered => HookPhase::Running,
-            HookSignal::Asked => HookPhase::Attention,
-            HookSignal::Stopped => HookPhase::Awaiting,
-            HookSignal::Reset => return None,
-        };
-        let since = prev.filter(|h| h.phase == phase).map_or(at, |h| h.since);
-        Some(Hook { phase, since, last: at })
-    }
-}
-
 /// The report's region: claude's last reported state, and when it entered it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Report {
@@ -281,7 +211,6 @@ pub struct Terminal {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct SessionState {
     pub file: FileTurn,
-    pub hook: Option<Hook>,
     /// Only while `terminal` is: the report lives on ccm's PTY.
     pub report: Option<Report>,
     /// `None` while ccm isn't running the session.
@@ -296,7 +225,6 @@ pub struct SessionState {
 pub fn step(mut s: SessionState, input: &Input) -> SessionState {
     match *input {
         Input::Line { at, line } => s.file = s.file.step(line, at),
-        Input::Hook { at, signal } => s.hook = Hook::step(s.hook, signal, at),
         Input::Report { at, state } => {
             if s.terminal.is_some() {
                 s.report = Report::step(s.report, state, at);
@@ -393,8 +321,8 @@ pub fn verdict(s: &SessionState, now: i64) -> Verdict {
             };
         }
     };
-    // Esc before the first token writes no marker and fires no hook: the keystroke is the only
-    // witness, and it ends the turn as the marker would.
+    // Esc before the first token writes no marker: the keystroke is the only witness, and it ends
+    // the turn as the marker would.
     if let Some(t) = s.terminal {
         if !awaiting && t.interrupt_at > at {
             at = t.interrupt_at;
@@ -417,7 +345,7 @@ pub fn verdict(s: &SessionState, now: i64) -> Verdict {
     Verdict { status, indicator: status.indicator(), awaiting_input: awaiting, last_event_at: Some(at), seen_at }
 }
 
-/// Whether claude is working, and since when it has been waiting on the user if a source can
+/// Whether claude is working, and since when it has been waiting on the user if ccm's terminal can
 /// date a wait the file can't show. The first source in force decides.
 fn speaker(s: &SessionState, at: i64, awaiting: bool, now: i64) -> (bool, Option<i64>) {
     // Claude's own report states what everything below only infers. `idle` leaves the file's
@@ -426,17 +354,6 @@ fn speaker(s: &SessionState, at: i64, awaiting: bool, now: i64) -> (bool, Option
         let waiting = matches!(r.state, ReportState::Blocked | ReportState::Done | ReportState::Error);
         return (r.state == ReportState::Working, waiting.then_some(r.since));
     }
-    // A hook is in force while its newest signal is at least as new as the file's turn. A running
-    // phase also survives the turn's own tool lines: only a turn-ending line refutes it.
-    let hook = s.hook.filter(|h| h.last >= at || (h.phase == HookPhase::Running && !awaiting));
-    // Unhosted, nothing proves the process alive: a sign of life counts while fresh and newer
-    // than the exit ccm saw.
-    let alive = |sign: i64| now - sign < RUNNING_STALE_SECS && s.exited_at.is_none_or(|e| sign > e);
-    if let Some(h) = hook {
-        let alive = s.terminal.is_some() || alive(h.last.max(at));
-        // A card re-signalled after the file moved on is a new one: its wait can't predate that line.
-        return (h.phase == HookPhase::Running && alive, (h.phase != HookPhase::Running).then_some(h.since.max(at)));
-    }
     match s.terminal {
         // Claude's TUI talks while it works and falls silent when it waits, including on a
         // question the file records only once answered.
@@ -444,6 +361,8 @@ fn speaker(s: &SessionState, at: i64, awaiting: bool, now: i64) -> (bool, Option
             let busy = now - t.busy_at < BUSY_QUIET_SECS;
             (!awaiting && busy, (!awaiting && !busy).then_some(t.busy_at))
         }
-        None => (!awaiting && alive(at), None),
+        // Unhosted, nothing proves the process alive: the file's turn counts while fresh and newer
+        // than the exit ccm saw.
+        None => (!awaiting && now - at < RUNNING_STALE_SECS && s.exited_at.is_none_or(|e| at > e), None),
     }
 }
