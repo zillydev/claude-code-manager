@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: Agent calls show chips (with the recorded effort), markdown prompts and reports and a one-line launch; SendMessage names its recipient; task notices show a status pill and a markdown report; find lands inside each.
+# Proof: Agent calls show chips (with the recorded effort), markdown prompts and reports and a one-line launch; SendMessage names its recipient; Workflow shows its script highlighted; task notices show a status pill and a markdown report; find lands inside each.
 # fixture: scripts/agent-fixture.sh
 set -euo pipefail
 
@@ -25,7 +25,7 @@ scripts/ui key cmd+a
 scripts/ui type 'under <sandbox>/chat-work'
 scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === 'under <sandbox>/chat-work'" --timeout 5
 # A message's summary and an Agent's description live only in the row, and find still reaches them.
-for q in 'Protocol fixes from the review' 'Check spec coverage'; do
+for q in 'Protocol fixes from the review' 'Check spec coverage' 'Review the diff for bugs'; do
   scripts/ui key cmd+a
   scripts/ui type "$q"
   scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === '$q'" --timeout 5
@@ -55,5 +55,19 @@ scripts/ui wait 'text=Resuming agent ad468b4' --timeout 5
 [[ "$(scripts/ui eval "[...document.querySelectorAll('[data-seg-id\$=\":tool-input\"] strong')].some((e) => e.innerText === 'Protocol')")" == true ]]
 
 # A task notice leads with its status; an escaped summary reads as typed.
-[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-task-status]')].map((e) => e.dataset.taskStatus).join()")" == completed,killed ]]
+[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-task-status]')].map((e) => e.dataset.taskStatus).join()")" == completed,killed,completed ]]
 scripts/ui wait 'text=Background command "cd chat && cargo test" was stopped' --timeout 5
+
+# A workflow is named by its script's meta, its script and args highlighted, and its launch notice one line.
+[[ "$(row 'review-changes')" == '▸ Workflow: review-changes · Review changed files across dimensions' ]]
+[[ "$(row 'session-digest')" == '▸ Workflow: session-digest' ]]
+scripts/ui click 'text=session-digest'
+scripts/ui wait 'text=launched in background · run wf_32b5841a-2b3 · Answer a question about a long session' --timeout 5
+[[ "$(scripts/ui eval "document.body.innerText.includes('Transcript dir')")" == false ]]
+[[ "$(scripts/ui eval "!!document.querySelector('[data-seg-id\$=\":tool-input\"] code.language-json .hljs-attr')")" == true ]]
+
+# A workflow's report is its JSON return value, cut off by Claude Code: it reads as the prose inside, with a note.
+scripts/ui click 'text=Dynamic workflow "review-changes" completed'
+scripts/ui wait 'text=… 118018 more characters in /tmp/tasks/wsj6l0ewo.output' --timeout 5
+[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-seg-id\$=\":task-result\"] h2')].map((h) => h.innerText).join()")" == 'Chunk 1' ]]
+[[ "$(scripts/ui eval "document.body.innerText.includes('{\"answer\"')")" == false ]]

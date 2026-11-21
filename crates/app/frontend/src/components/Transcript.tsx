@@ -34,6 +34,7 @@ import { AgentEffortsContext, AgentNamesContext, useAgentEfforts } from "../hook
 import { agentNames, proseTask } from "../lib/agentCall";
 import { PlainMarkdown } from "./markdown";
 import { taskResultText } from "../lib/findMatches";
+import { taskReportMarkdown } from "../lib/taskReport";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { entryTags } from "../lib/sessionMeta";
 import { makeSegId } from "../lib/segments";
@@ -1399,7 +1400,7 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
     () => (part.height.kind === "clamp" ? lineCount(taskResultText(summary, result)) : 0),
     [part.height.kind, summary, result],
   );
-  const prose = proseTask(summary);
+  const report = useMemo(() => (proseTask(summary) ? taskReportMarkdown(result) : null), [summary, result]);
   return (
     <div className="my-1 text-sm" data-msg-uuids={uuids}>
       <button
@@ -1427,14 +1428,14 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
           forceFull={forceExpand}
         >
           {(style, ref) =>
-            prose ? (
+            report !== null ? (
               <div
                 ref={ref}
                 data-seg-id={makeSegId(turnIndex, null, "task-result")}
                 className={`ml-4 ${PROSE_BOX} border-l-[var(--color-border)]`}
                 style={style}
               >
-                <PlainMarkdown text={result} />
+                <PlainMarkdown text={report} />
               </div>
             ) : (
               <pre

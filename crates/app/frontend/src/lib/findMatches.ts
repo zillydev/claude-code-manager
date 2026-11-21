@@ -20,6 +20,8 @@ import {
   summaryIsOwn,
 } from "./agentCall";
 import { markdownText } from "../components/markdown";
+import { workflowLaunchLine, workflowMarkdown } from "./workflowCall";
+import { taskReportMarkdown } from "./taskReport";
 import type { Span } from "./findMatcher";
 import type { AppearanceMode } from "./appearance";
 
@@ -109,6 +111,10 @@ export function toolInputText(
     const body = sendMessageBody(input);
     if (body) return markdownText(body);
   }
+  if (name === "Workflow") {
+    const md = workflowMarkdown(input);
+    if (md) return markdownText(md);
+  }
   return JSON.stringify(input, null, 2);
 }
 
@@ -123,12 +129,16 @@ export function toolResultText(result: ToolCallResult, name = ""): string {
     const line = sendReceipt(result.text);
     if (line) return line;
   }
+  if (name === "Workflow" && !result.is_error) {
+    const line = workflowLaunchLine(result.text);
+    if (line) return line;
+  }
   return ansiText(prettyResultText(result.text));
 }
 
 /** The exact text a task notification's body renders: an agent's report as markdown, anything else as terminal text. */
 export function taskResultText(summary: string, result: string): string {
-  return proseTask(summary) ? markdownText(result) : ansiText(result);
+  return proseTask(summary) ? markdownText(taskReportMarkdown(result)) : ansiText(result);
 }
 
 /** Matches inside collapsed bodies, read from the model. `turns` must be the

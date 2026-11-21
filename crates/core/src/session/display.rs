@@ -203,6 +203,11 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
     if let Some(s) = listed {
         return truncate(&s, 120);
     }
+    if name == "Workflow" {
+        if let Some(s) = workflow_label(input) {
+            return truncate(&s, 120);
+        }
+    }
     let keys: &[&str] = match name {
         "Bash" => &["command", "description"],
         "Read" | "Write" | "Edit" | "MultiEdit" => &["file_path"],
@@ -224,6 +229,41 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         }
     }
     truncate(&input.to_string(), 120)
+}
+
+/// A Workflow call by what it runs: an inline script's `meta` name and description, else its script file or saved name.
+fn workflow_label(input: &serde_json::Value) -> Option<String> {
+    let field = |k: &str| input.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    if let Some(script) = field("script") {
+        let meta = &script[script.find("meta")?..];
+        let meta = &meta[..meta.len().min(4000)];
+        return match (meta_string(meta, "name"), meta_string(meta, "description")) {
+            (Some(n), Some(d)) => Some(format!("{n} · {d}")),
+            (n, d) => n.or(d),
+        };
+    }
+    if let Some(path) = field("scriptPath") {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        return Some(file.strip_suffix(".js").unwrap_or(file).to_string());
+    }
+    field("name").map(str::to_string)
+}
+
+/// The first `key: '…'` string literal in a `meta` object (any of the three JS quotes; escapes kept as written).
+fn meta_string(meta: &str, key: &str) -> Option<String> {
+    let at = meta.find(&format!("{key}:"))? + key.len() + 1;
+    let rest = meta[at..].trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'))?;
+    let body = &rest[1..];
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        match c {
+            '\\' if !escaped => escaped = true,
+            c if c == quote && !escaped => return Some(body[..i].to_string()),
+            _ => escaped = false,
+        }
+    }
+    None
 }
 
 fn truncate_front(s: &str, max: usize) -> String {
@@ -327,6 +367,17 @@ mod tests {
         let n = parse_task_notification(tn).expect("parses");
         assert_eq!(n.summary, "Task \"cd x && ls\" was stopped");
         assert_eq!(n.result, "a `<sandbox>` path");
+    }
+
+    #[test]
+    fn workflow_summarises_by_what_it_runs() {
+        let inline = serde_json::json!({"script": "export const meta = {\n  name: 'review-changes',\n  description: \"Review the diff's files\",\n  phases: [{ title: 'Review' }],\n}\nawait agent('x')"});
+        assert_eq!(tool_input_summary("Workflow", &inline), "review-changes · Review the diff's files");
+        let path = serde_json::json!({"scriptPath": "/u/.claude/skills/session-read/session-digest.js", "args": {"plan": {}}});
+        assert_eq!(tool_input_summary("Workflow", &path), "session-digest");
+        assert_eq!(tool_input_summary("Workflow", &serde_json::json!({"name": "nightly", "args": {}})), "nightly");
+        let escaped = serde_json::json!({"script": "export const meta = { name: `it\\`s`, description: 'a' }"});
+        assert_eq!(tool_input_summary("Workflow", &escaped), "it\\`s · a");
     }
 
     #[test]

@@ -60,6 +60,8 @@ lint:
 test: lint
 	cargo test
 	bash scripts/tests/guided_test.sh
+	npm --prefix crates/app/frontend test
+	cd crates/app/frontend && npx tsc --noEmit
 
 # Replay every scripts/proofs/*.sh on a fresh agent copy over its own fixture sandbox.
 proofs:

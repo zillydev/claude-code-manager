@@ -23,6 +23,7 @@ import {
   sendReceipt,
   summaryIsOwn,
 } from "../lib/agentCall";
+import { workflowLaunchLine, workflowMarkdown } from "../lib/workflowCall";
 import { AnsiText } from "./AnsiText";
 import DiffRow from "./DiffRow";
 import { ChangesBadge, FileChangesBody } from "./FileChanges";
@@ -253,7 +254,7 @@ function AnswerRow({
 // Agent prompts and reports are prose written as markdown, so they read as prose rather than a monospace dump.
 export const PROSE_BOX =
   "prose prose-sm max-w-none !text-[0.8125rem] !leading-relaxed px-3 py-2 mb-1 rounded overflow-hidden wrap-anywhere border-l-2 bg-[var(--color-tool-result-bg)] " +
-  "prose-headings:!text-[1em] prose-headings:font-semibold prose-headings:mt-3 prose-headings:mb-1 prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0 prose-pre:my-1.5 [&>:first-child]:mt-0 [&>:last-child]:mb-0";
+  "prose-headings:!text-[1em] prose-headings:font-semibold prose-headings:mt-3 prose-headings:mb-1 prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0 prose-pre:my-1.5 prose-pre:leading-snug [&>:first-child]:mt-0 [&>:last-child]:mb-0";
 
 function AgentChips({ chips }: { chips: string[] }) {
   return (
@@ -309,7 +310,13 @@ function ToolInput({
   // Edit/Write/MultiEdit render as a diff, the way Claude Code shows them in
   // the terminal; AskUserQuestion as a question card; everything else keeps the
   // JSON view.
-  const prompt = isAgentTool(name) ? agentPrompt(input) : name === "SendMessage" ? sendMessageBody(input) : null;
+  const prompt = isAgentTool(name)
+    ? agentPrompt(input)
+    : name === "SendMessage"
+      ? sendMessageBody(input)
+      : name === "Workflow"
+        ? workflowMarkdown(input)
+        : null;
   if (prompt) {
     return (
       <BodyBox {...sizing} scrollPx={SCROLL_PX.toolInput} pad={PY_2}>
@@ -403,7 +410,13 @@ function ToolResult({
   segId,
   ...sizing
 }: { name: string; result: ToolCallResult; segId: string } & Sizing) {
-  const receipt = name === "SendMessage" && !result.is_error ? sendReceipt(result.text) : null;
+  const receipt = result.is_error
+    ? null
+    : name === "SendMessage"
+      ? sendReceipt(result.text)
+      : name === "Workflow"
+        ? workflowLaunchLine(result.text)
+        : null;
   if (receipt) {
     return (
       <div data-seg-id={segId} className="px-2 py-0.5 mb-1 text-xs text-[var(--color-text-dim)]">

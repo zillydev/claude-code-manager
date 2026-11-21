@@ -68,6 +68,20 @@ tool("t5", "SendMessage", {"to": "ad468b47ac7267773", "summary": "Protocol fixes
 task("completed", 'Agent "Build chat protocol translator" finished',
      "The protocol package is built.\n\n**What I built**\n- `chat/protocol.rs` with the `Translator`\n- fixtures under `&lt;sandbox&gt;/chat-work`")
 task("killed", 'Background command "cd chat &amp;&amp; cargo test" was stopped')
+def launched_wf(run, summary):
+    return (f"Workflow launched in background. Task ID: w{run[-6:]}\nSummary: {summary}\nTranscript dir: /tmp/x/workflows/{run}\n"
+            f"Run ID: {run}\nTo resume after editing the script, with the same args if this run had any: …\n\n"
+            "You will be notified when it completes. Use /workflows to watch live progress.")
+review = ("export const meta = {\n  name: 'review-changes',\n  description: 'Review changed files across dimensions',\n"
+          "  phases: [{ title: 'Review' }],\n}\nconst found = await agent('Review the diff for bugs', { label: 'review:bugs' })\n"
+          "return { found }")
+tool("t6", "Workflow", {"script": review}, launched_wf("wf_9c1d2e3f-4a5", "Review changed files across dimensions"))
+tool("t7", "Workflow", {"scriptPath": "/tmp/skills/session-read/session-digest.js",
+                        "args": {"plan": {"chunks": [{"i": 1, "of": 2, "tokens": 28591}]}}},
+     launched_wf("wf_32b5841a-2b3", "Answer a question about a long session"))
+task("completed", 'Dynamic workflow "review-changes" completed',
+     json.dumps({"answer": "You reported **14 bugs**.\n\n## Chunk 1\n- YouTube capture worked"})[:-8]
+     + "\n... (truncated 118018 chars, full result in /tmp/tasks/wsj6l0ewo.output)")
 say("All four are accounted for.")
 sub = os.path.join(proj, sid, "subagents")
 os.makedirs(sub, exist_ok=True)
