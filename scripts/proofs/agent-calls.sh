@@ -55,8 +55,10 @@ scripts/ui wait 'text=Resuming agent ad468b4' --timeout 5
 [[ "$(scripts/ui eval "[...document.querySelectorAll('[data-seg-id\$=\":tool-input\"] strong')].some((e) => e.innerText === 'Protocol')")" == true ]]
 
 # A task notice leads with its status; an escaped summary reads as typed.
-[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-task-status]')].map((e) => e.dataset.taskStatus).join()")" == completed,killed,completed ]]
+[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-task-status]')].map((e) => e.dataset.taskStatus).join()")" == completed,killed,completed,completed ]]
 scripts/ui wait 'text=Background command "cd chat && cargo test" was stopped' --timeout 5
+# A notice delivered mid-turn exists only as a queued attachment, and shows like the others.
+scripts/ui wait 'text=Agent "Build fake claude harness" finished' --timeout 5
 
 # A workflow is named by its script's meta, its script and args highlighted, and its launch notice one line.
 [[ "$(row 'review-changes')" == '▸ Workflow: review-changes · Review changed files across dimensions' ]]

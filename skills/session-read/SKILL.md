@@ -58,7 +58,7 @@ For what the user wanted, decided or confirmed, the evidence is in user turns (`
 - Anything cut says how much and how to get it: `…[+2.1K tok · ccm session show <s> 8fa93966.4]`.
 - Sizes are estimates (characters ÷ 4).
 - A `recap` turn is the summary a compaction wrote. It repeats earlier turns, so `read` prints it as one line and `find` skips it; `show` it when you want the session's own summary of what came before.
-- Not read: subagent transcripts, workflow runs and rewound branches. `info` says how many there are. A subagent's brief and its final report are in the parent session, as an `Agent` call and its result or a `task` turn.
+- Not read: subagent transcripts, workflow runs and rewound branches. `info` says how many there are. A subagent's brief is its `Agent` call. For background work (an `Agent` or `Workflow` call whose result is only a launch receipt) the report is not that result: it is a later `task` turn, whose one call holds it (`show <s> <task turn>.1`).
 
 ## A span that does not fit: the workflow
 

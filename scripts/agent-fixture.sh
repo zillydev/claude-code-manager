@@ -76,6 +76,11 @@ review = ("export const meta = {\n  name: 'review-changes',\n  description: 'Rev
           "  phases: [{ title: 'Review' }],\n}\nconst found = await agent('Review the diff for bugs', { label: 'review:bugs' })\n"
           "return { found }")
 tool("t6", "Workflow", {"script": review}, launched_wf("wf_9c1d2e3f-4a5", "Review changed files across dimensions"))
+# A notice that lands while the assistant is mid-turn is queued: Claude Code writes it as an attachment, not a user line.
+add({"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"}, "prompt":
+     "<task-notification>\n<task-id>y</task-id>\n<status>completed</status>\n"
+     "<summary>Agent \"Build fake claude harness\" finished</summary>\n"
+     "<result>The harness replays **both** recordings.</result>\n</task-notification>"}})
 tool("t7", "Workflow", {"scriptPath": "/tmp/skills/session-read/session-digest.js",
                         "args": {"plan": {"chunks": [{"i": 1, "of": 2, "tokens": 28591}]}}},
      launched_wf("wf_32b5841a-2b3", "Answer a question about a long session"))

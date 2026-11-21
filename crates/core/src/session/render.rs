@@ -544,11 +544,24 @@ fn render_turns_with_results(
                 // lines and this isn't one (forking by uuid still works).
                 let att = &at.attachment;
                 if att.get("type").and_then(|v| v.as_str()) == Some("queued_command") {
-                    // The queue also carries task-notifications (870 of 1050 in
-                    // the corpus) — those already render from their own user
-                    // lines, so only genuine typed prompts pass. Content-based,
-                    // not origin-based: pre-`origin` lines exist. A block-list
-                    // prompt (text + pasted image) contributes its text blocks.
+                    // A notice that lands mid-turn is written only here, never as a user line
+                    // (2 of 2,002 queued notices in the corpus repeat one), so it renders from the queue.
+                    let note = att
+                        .get("prompt")
+                        .and_then(|p| p.as_str())
+                        .and_then(crate::session::display::parse_task_notification);
+                    if let Some(tn) = note {
+                        turns.push(RenderedTurn::TaskNotification {
+                            timestamp: at.timestamp,
+                            uuid: at.uuid.map(|u| u.to_string()).unwrap_or_default(),
+                            status: tn.status,
+                            summary: tn.summary,
+                            result: tn.result,
+                        });
+                        i += 1;
+                        continue;
+                    }
+                    // A block-list prompt (text + pasted image) contributes its text blocks.
                     let text = match att.get("prompt") {
                         Some(serde_json::Value::String(t))
                             if !t.trim_start().starts_with("<task-notification>") =>
@@ -1278,10 +1291,8 @@ mod render_tests {
 
     #[test]
     fn queued_command_attachment_renders_as_a_user_turn() {
-        // A message typed while the agent runs arrives ONLY as a
-        // queued_command attachment (no ordinary user line) — skipping
-        // attachments dropped the user's own words. Task-notification
-        // payloads in the queue stay hidden (their real user lines render).
+        // A prompt typed, or a task notice delivered, while the agent runs is written
+        // only as a queued_command attachment: there is no user line to render instead.
         let a = "00000000-0000-0000-0000-0000000000a1";
         let b = "00000000-0000-0000-0000-0000000000b2";
         let c = "00000000-0000-0000-0000-0000000000c3";
@@ -1300,7 +1311,11 @@ mod render_tests {
         let r = render_session(&sess(vec![
             uev(a, None, "start"),
             mk_att(b, a, "queued while running"),
-            mk_att(c, b, "<task-notification>\n<task-id>x</task-id>"),
+            mk_att(
+                c,
+                b,
+                "<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n<summary>Agent \"probe\" finished</summary>\n<result>found &amp; fixed</result>\n</task-notification>",
+            ),
         ]));
         let users: Vec<&str> = r
             .turns
@@ -1311,6 +1326,17 @@ mod render_tests {
             })
             .collect();
         assert_eq!(users, vec!["start", "queued while running"]);
+        let notices: Vec<(&str, &str, &str, &str)> = r
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::TaskNotification { uuid, status, summary, result, .. } => {
+                    Some((uuid.as_str(), status.as_str(), summary.as_str(), result.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, vec![(c, "completed", "Agent \"probe\" finished", "found & fixed")]);
     }
 
     #[test]

@@ -24,6 +24,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Reports that arrived while Claude was working no longer go missing.** When a background agent, workflow or command finished in the middle of Claude's turn, its notice was left out of the transcript, so the report looked as if it had never come back. About three in ten such notices were affected. They now show in place, like the ones that arrive between turns.
+
 - **Typing in the find bar no longer freezes a big session.** The bar waits until you pause before it searches, so it looks for the phrase you meant instead of every match for its first letter or two. Press Enter to search straight away.
 
 - **A session's or message's ⋯ menu stays open when you move the pointer off its row.** It used to vanish as soon as the pointer left the row and come back when you returned, so you had to keep the pointer on the row to reach an item.
