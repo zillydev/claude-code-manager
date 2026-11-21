@@ -1,9 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo, memo, Fragment, type ReactNode } from "react";
 import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkBreaks from "remark-breaks";
-import rehypeHighlight from "rehype-highlight";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   RenderedSession,
@@ -18,6 +14,7 @@ import { askReply } from "../lib/askQuestion";
 import { ImageStrip } from "./InlineImage";
 import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
 import { AnsiText } from "./AnsiText";
+import { ExternalLink, MD_REHYPE, MD_REMARK } from "./markdown";
 import CustomScrollbar from "./CustomScrollbar";
 import ContextMenu, { useContextMenu } from "./ContextMenu";
 import FindBar from "./FindBar";
@@ -33,6 +30,7 @@ import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
 import { ArrowDown, ArrowUp, Ellipsis, GitFork } from "lucide-react";
 import { useWindowView } from "../hooks/useWindowView";
+import { AgentEffortsContext, useAgentEfforts } from "../hooks/useAgentEfforts";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { entryTags } from "../lib/sessionMeta";
 import { makeSegId } from "../lib/segments";
@@ -545,9 +543,11 @@ export default function Transcript({
 
   const { stats } = session;
   const imageCtx = useImagePathCtx(session.id, session.turns, stats.cwd);
+  const agentEfforts = useAgentEfforts(session.source_path, session.turns);
 
   return (
     <ImagePathContext.Provider value={imageCtx}>
+    <AgentEffortsContext.Provider value={agentEfforts}>
     <div className="relative flex flex-col h-full">
       {/* Header bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
@@ -818,6 +818,7 @@ export default function Transcript({
         </div>
       )}
     </div>
+    </AgentEffortsContext.Provider>
     </ImagePathContext.Provider>
   );
 }
@@ -1318,18 +1319,6 @@ function TurnActions({
 // NOT re-parsed when the transcript re-renders for an unrelated reason (e.g. a
 // find keystroke). `MD_COMPONENTS` is module-level so its identity is stable.
 const MD_COMPONENTS = { a: ExternalLink, ...MD_IMAGE_COMPONENTS };
-// GFM adds tables, strikethrough, task lists, and autolinks (react-markdown is
-// CommonMark-only by default). Module-level for a stable identity (memoization).
-// remark-breaks: a single newline renders as a line break (chat convention —
-// the CC terminal, claude.ai, GitHub comments, Discord all do this). Strict
-// CommonMark treats it as a soft break (a space), which glued "**3. Heading**\n
-// text" onto one line.
-const MD_REMARK = [remarkGfm, remarkBreaks];
-// Syntax highlighting for fenced code blocks (highlight.js via rehype).
-// `detect` off: only explicitly-tagged fences highlight — auto-detection on
-// arbitrary tool output guesses wrong more than it helps. Colors come from the
-// --syn-* theme vars (see index.css), so both themes are covered.
-const MD_REHYPE = [[rehypeHighlight, { detect: false }] as unknown as import("unified").Pluggable];
 
 // An Explanatory-style insight, rendered like the terminal: an accent "★ Insight"
 // header rule + the points as markdown + a closing rule (CSS borders fill the
@@ -1641,26 +1630,6 @@ const BlockRenderer = memo(function BlockRenderer({
     }
   }
 });
-
-function ExternalLink({
-  href,
-  children,
-}: {
-  href?: string;
-  children?: React.ReactNode;
-}) {
-  return (
-    <a
-      href={href}
-      onClick={(e) => {
-        e.preventDefault();
-        if (href) openUrl(href).catch((err) => console.error("openUrl failed:", err));
-      }}
-    >
-      {children}
-    </a>
-  );
-}
 
 function formatTime(ts: string): string {
   try {

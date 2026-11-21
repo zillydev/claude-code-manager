@@ -42,6 +42,11 @@ const cases: Record<string, ToolBlock> = {
       more: 0,
     },
   }),
+  agentLaunched: call("Agent", { description: "Build", subagent_type: "general-purpose", model: "opus", prompt: "Read **first**:\n- `a.rs`" }, {
+    text: "Async agent launched successfully. (internal)\nagentId: a1b2c3 (internal ID)\nThe agent is working.",
+    is_error: false,
+  }),
+  agentReport: call("Agent", { description: "Check", prompt: "Check `x`." }, { text: "## Found\nAll **good**.", is_error: false }),
   images: call("Screenshot", {}, {
     text: "captured",
     is_error: false,

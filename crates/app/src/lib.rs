@@ -257,6 +257,7 @@ pub fn run() {
             commands::search_messages,
             commands::fork_session,
             commands::message_previews,
+            commands::agent_efforts,
             commands::delete_session,
             commands::new_session,
             commands::path_exists,

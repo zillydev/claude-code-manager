@@ -165,7 +165,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
   mkdir -p "$dir"
   dir="$(cd "$dir" && pwd)"
   python3 -I - "$src" "$dir" "$SB_CLAUDE/projects" "$id" <<'PY'
-import json, os, re, sys
+import json, os, re, shutil, sys
 
 src, cwd, projects, sid = sys.argv[1:]
 dest = os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", cwd))
@@ -188,8 +188,11 @@ rewrite(src, os.path.join(dest, sid + ".jsonl"))
 subagents = os.path.join(os.path.dirname(src), sid, "subagents")
 if os.path.isdir(subagents):
     for name in sorted(os.listdir(subagents)):
+        to = os.path.join(dest, sid, "subagents", name)
         if name.endswith(".jsonl"):
-            rewrite(os.path.join(subagents, name), os.path.join(dest, sid, "subagents", name))
+            rewrite(os.path.join(subagents, name), to)
+        elif name.endswith(".meta.json"):
+            shutil.copyfile(os.path.join(subagents, name), to)
 print(os.path.join(dest, sid + ".jsonl"))
 PY
 }

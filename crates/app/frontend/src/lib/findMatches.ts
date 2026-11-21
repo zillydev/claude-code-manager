@@ -9,6 +9,8 @@ import { diffText, toolDiff } from "./toolDiff";
 import { askLines, askReply, askText } from "./askQuestion";
 import { bashLines, bashText } from "./bashBody";
 import { fileChangesText } from "./fileChanges";
+import { agentPrompt, asyncLaunchId, isAgentTool, launchLine } from "./agentCall";
+import { markdownText } from "../components/markdown";
 import type { Span } from "./findMatcher";
 import type { AppearanceMode } from "./appearance";
 
@@ -89,11 +91,20 @@ export function toolInputText(
     const lines = askLines(input, result);
     if (lines) return askText(lines);
   }
+  if (isAgentTool(name)) {
+    const prompt = agentPrompt(input);
+    if (prompt) return markdownText(prompt);
+  }
   return JSON.stringify(input, null, 2);
 }
 
-/** The exact text ToolCall renders for a tool's result (MCP JSON prettified, terminal escapes resolved). */
-export function toolResultText(result: ToolCallResult): string {
+/** The exact text ToolCall renders for a tool's result (MCP JSON prettified, terminal escapes resolved, an Agent's
+ *  report as markdown). */
+export function toolResultText(result: ToolCallResult, name = ""): string {
+  if (isAgentTool(name) && !result.is_error) {
+    const id = asyncLaunchId(result.text);
+    return id ? launchLine(id) : markdownText(result.text);
+  }
   return ansiText(prettyResultText(result.text));
 }
 
@@ -120,7 +131,7 @@ export function modelMatches(
         // An answered question's bubble is always on screen, so the DOM side finds it.
         if (b.type !== "tool_call" || toolCalls === "hidden" || isAnswered(b)) return;
         push(ti, bi, "tool-input", toolInputText(b.name, b.input_full, b.result?.text ?? null));
-        if (b.result) push(ti, bi, "tool-result", toolResultText(b.result));
+        if (b.result) push(ti, bi, "tool-result", toolResultText(b.result, b.name));
         if (b.result?.file_changes) push(ti, bi, "tool-changes", fileChangesText(b.result.file_changes));
       });
     }

@@ -440,6 +440,16 @@ pub async fn message_previews(
     .map_err(|e| e.to_string())?
 }
 
+/// The effort each of a session's subagents ran at, keyed by the Agent call that launched it.
+#[tauri::command]
+pub async fn agent_efforts(file_path: String) -> Result<std::collections::HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        claude_code_manager_core::session::subagents::agent_efforts(std::path::Path::new(&file_path))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[derive(Serialize)]
 pub struct TerminalOpenResult {
     /// "started" | "reused" | "busy".

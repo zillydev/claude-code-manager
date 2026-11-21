@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { Check, Circle, PenLine, Square, type LucideIcon } from "lucide-react";
 import type { RenderedBlock, ToolCallResult } from "../types";
 import { makeSegId } from "../lib/segments";
@@ -10,6 +10,9 @@ import { wordEmphasis } from "../lib/wordDiff";
 import { askLines, type AskLine, type AskReply } from "../lib/askQuestion";
 import { bashLines, type BashLine } from "../lib/bashBody";
 import { ImageStrip } from "./InlineImage";
+import { AgentEffortsContext } from "../hooks/useAgentEfforts";
+import { PlainMarkdown } from "./markdown";
+import { agentChips, agentPrompt, asyncLaunchId, isAgentTool, launchLine } from "../lib/agentCall";
 import { AnsiText } from "./AnsiText";
 import DiffRow from "./DiffRow";
 import { ChangesBadge, FileChangesBody } from "./FileChanges";
@@ -33,6 +36,7 @@ const NONE: Opened = { input: false, output: false, changes: false };
 
 export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mode, modeSeq }: Props) {
   const parts = useMemo(() => toolParts(mode, block), [mode, block]);
+  const ranAt = useContext(AgentEffortsContext).get(block.id);
   const [clicks, setClicks] = useState<{ seq: number; opened: Opened } | null>(null);
   const own: Opened =
     clicks?.seq === modeSeq
@@ -56,7 +60,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
   );
   const needOutputLines = open && (!opened.output || parts.output.height.kind === "clamp");
   const outputLines = useMemo(
-    () => (needOutputLines && block.result ? lineCount(toolResultText(block.result)) : 0),
+    () => (needOutputLines && block.result ? lineCount(toolResultText(block.result, block.name)) : 0),
     [needOutputLines, block],
   );
 
@@ -78,6 +82,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
         <span className="text-[var(--color-text-dim)] text-xs truncate min-w-0">
           {block.input_summary}
         </span>
+        {isAgentTool(block.name) && <AgentChips chips={agentChips(block.input_full, block.result?.text ?? null, ranAt)} />}
         {changes && <ChangesBadge changes={changes} />}
       </button>
 
@@ -104,6 +109,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
             />
           ) : block.result ? (
             <ToolResult
+              name={block.name}
               result={block.result}
               segId={makeSegId(turnIndex, blockIndex, "tool-result")}
               height={parts.output.height}
@@ -228,6 +234,26 @@ function AnswerRow({
   );
 }
 
+// Agent prompts and reports are prose written as markdown, so they read as prose rather than a monospace dump.
+const PROSE_BOX =
+  "prose prose-sm max-w-none !text-[0.8125rem] !leading-relaxed px-3 py-2 mb-1 rounded overflow-hidden wrap-anywhere border-l-2 bg-[var(--color-tool-result-bg)] " +
+  "prose-headings:!text-[1em] prose-headings:font-semibold prose-headings:mt-3 prose-headings:mb-1 prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0 prose-pre:my-1.5 [&>:first-child]:mt-0 [&>:last-child]:mb-0";
+
+function AgentChips({ chips }: { chips: string[] }) {
+  return (
+    <span className="flex items-baseline gap-1 ml-2 shrink-0">
+      {chips.map((c) => (
+        <span
+          key={c}
+          className="rounded border border-[var(--color-border)] px-1.5 text-[11px] leading-4 text-[var(--color-text-dim)]"
+        >
+          {c}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 const linesLabel = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
 
 /** A closed part of an open tool call, in modes that open some parts and not others. */
@@ -267,6 +293,23 @@ function ToolInput({
   // Edit/Write/MultiEdit render as a diff, the way Claude Code shows them in
   // the terminal; AskUserQuestion as a question card; everything else keeps the
   // JSON view.
+  const prompt = isAgentTool(name) ? agentPrompt(input) : null;
+  if (prompt) {
+    return (
+      <BodyBox {...sizing} scrollPx={SCROLL_PX.toolInput} pad={PY_2}>
+        {(style, ref) => (
+          <div
+            ref={ref}
+            data-seg-id={segId}
+            className={`${PROSE_BOX} border-l-[var(--color-tool)]`}
+            style={style}
+          >
+            <PlainMarkdown text={prompt} />
+          </div>
+        )}
+      </BodyBox>
+    );
+  }
   const diff = toolDiff(name, input);
   const bash = diff ? null : name === "Bash" ? bashLines(input) : null;
   const ask = diff || bash ? null : name === "AskUserQuestion" ? askLines(input, resultText) : null;
@@ -338,7 +381,31 @@ function DiffBody({
   );
 }
 
-function ToolResult({ result, segId, ...sizing }: { result: ToolCallResult; segId: string } & Sizing) {
+function ToolResult({
+  name,
+  result,
+  segId,
+  ...sizing
+}: { name: string; result: ToolCallResult; segId: string } & Sizing) {
+  if (isAgentTool(name) && !result.is_error) {
+    const id = asyncLaunchId(result.text);
+    if (id) {
+      return (
+        <div data-seg-id={segId} className="px-2 py-0.5 mb-1 text-xs text-[var(--color-text-dim)]">
+          {launchLine(id)}
+        </div>
+      );
+    }
+    return (
+      <BodyBox {...sizing} scrollPx={SCROLL_PX.toolOutput} pad={PY_2}>
+        {(style, ref) => (
+          <div ref={ref} data-seg-id={segId} className={`${PROSE_BOX} border-l-[var(--color-border)]`} style={style}>
+            <PlainMarkdown text={result.text} />
+          </div>
+        )}
+      </BodyBox>
+    );
+  }
   return (
     <BodyBox {...sizing} scrollPx={SCROLL_PX.toolOutput} pad={PY_2}>
       {(style, ref) => (

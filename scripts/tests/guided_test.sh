@@ -33,6 +33,7 @@ fixture() {
     '{"type":"user","cwd":"/Users/x/my proj.v2","message":{"content":"héllo"}}' \
     '{"type":"assistant","cwd":"/Users/x/my proj.v2","message":{"content":"ok"}}' >"$proj/$SID.jsonl"
   printf '%s\n' '{"type":"user","cwd":"/Users/x/my proj.v2","isSidechain":true}' >"$proj/$SID/subagents/agent-a1.jsonl"
+  printf '%s' '{"toolUseId":"toolu_1"}' >"$proj/$SID/subagents/agent-a1.meta.json"
   printf '%s\n' '{"type":"user","cwd":"/elsewhere"}' >"$proj/99999999-0000-0000-0000-000000000000.jsonl"
   echo '{"theme":"dark"}' >"$REAL/settings.json"
   echo '# mine' >"$REAL/CLAUDE.md"
@@ -159,6 +160,7 @@ for f in files:
 assert json.loads(open(files[0], encoding="utf-8").readline()) == {"type": "summary", "summary": "hi"}
 PY
   grep -q 'héllo' "$out" || fail "non-ascii escaped"
+  [[ "$(cat "$SB/claude/projects/$enc/$SID/subagents/agent-a1.meta.json")" == '{"toolUseId":"toolu_1"}' ]] || fail "meta not copied"
   out="$("$GUIDED" copy "$SID" --cwd "$HOME/w d")" || fail "copy --cwd failed"
   [[ "$out" == "$SB/claude/projects/$(printf %s "$HOME/w d" | sed 's/[^a-zA-Z0-9]/-/g')/$SID.jsonl" ]] || fail "--cwd path: $out"
   grep -q "\"cwd\":\"$HOME/w d\"" "$out" || fail "--cwd not applied"

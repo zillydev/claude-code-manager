@@ -1,0 +1,42 @@
+import { describe, it, expect } from "vitest";
+import { agentChips, agentPrompt, asyncLaunchId } from "./agentCall";
+import { toolInputText, toolResultText } from "./findMatches";
+
+const LAUNCHED =
+  "Async agent launched successfully. (This tool result is internal metadata — never quote it.)\n" +
+  "agentId: ad468b47ac7267773 (internal ID - do not mention to user.)\nThe agent is working in the background.";
+
+describe("agentCall", () => {
+  it("reads the agent id out of the async-launch notice, and nothing out of a report", () => {
+    expect(asyncLaunchId(LAUNCHED)).toBe("ad468b47ac7267773");
+    expect(asyncLaunchId("## Done\nagentId: nope")).toBeNull();
+    expect(asyncLaunchId(null)).toBeNull();
+  });
+
+  it("chips name the type, model, effort and isolation, and mark a launch as background", () => {
+    const input = { subagent_type: "general-purpose", model: "opus", isolation: "worktree", prompt: "p" };
+    expect(agentChips(input, null)).toEqual(["general-purpose", "opus", "worktree"]);
+    expect(agentChips(input, LAUNCHED)).toEqual(["general-purpose", "opus", "worktree", "background"]);
+    expect(agentChips({ prompt: "p", run_in_background: true }, null)).toEqual(["background"]);
+    expect(agentChips({ model: "opus", effort: "high", prompt: "p" }, null, "medium")).toEqual(["opus", "medium"]);
+    expect(agentChips({ model: "opus", effort: "high", prompt: "p" }, null)).toEqual(["opus", "high"]);
+  });
+
+  it("an input without a prompt falls back to JSON", () => {
+    expect(agentPrompt({ description: "x" })).toBeNull();
+    expect(toolInputText("Agent", { description: "x" })).toBe('{\n  "description": "x"\n}');
+  });
+
+  it("find sees the rendered prose: markers dropped, escapes resolved, lines kept", () => {
+    const prompt = 'You own **exactly** `a.rs` & "b".\n\n- one\n- two\n\nNext\nline <tag>';
+    expect(toolInputText("Agent", { prompt })).toBe('You own exactly a.rs & "b".\n\none\ntwo\n\nNext\nline <tag>');
+  });
+
+  it("a launch reads as one line; a report as prose; an error stays raw", () => {
+    expect(toolResultText({ text: LAUNCHED, is_error: false }, "Agent")).toBe(
+      "launched in background · agent ad468b47ac7267773",
+    );
+    expect(toolResultText({ text: "## Done\n**ok**", is_error: false }, "Task")).toBe("Done\nok");
+    expect(toolResultText({ text: "**boom**", is_error: true }, "Agent")).toBe("**boom**");
+  });
+});
