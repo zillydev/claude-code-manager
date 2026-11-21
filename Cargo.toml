@@ -6,12 +6,33 @@ members = [
     "crates/app",
 ]
 
-# `make dev` parses every session file at startup, and unoptimized serde_json plus
-# core's derived Deserialize impls parse ~8x slower than optimized.
-[profile.dev.package."*"]
+# `make dev` parses every session file at startup, several times slower unoptimized. Only the
+# crates on that parse path get opt-level 3: doing all deps makes cold builds ~4x the CPU.
+[profile.dev.package.claude-code-manager-core]
 opt-level = 3
 
-[profile.dev.package.claude-code-manager-core]
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
+[profile.dev.package.ryu]
+opt-level = 3
+
+[profile.dev.package.itoa]
+opt-level = 3
+
+[profile.dev.package.chrono]
+opt-level = 3
+
+[profile.dev.package.uuid]
+opt-level = 3
+
+[profile.dev.package.base64]
 opt-level = 3
 
 [profile.release]
