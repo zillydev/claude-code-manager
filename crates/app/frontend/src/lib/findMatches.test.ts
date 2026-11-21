@@ -84,8 +84,23 @@ describe("modelMatches", () => {
     expect(modelMatches(ask, find("needle")).map((m) => [m.blockIndex, m.field])).toEqual([[1, "tool-input"]]);
   });
 
-  it("MODEL_FIELDS names exactly the collapsed-body fields", () => {
-    expect([...MODEL_FIELDS].sort()).toEqual(["task-result", "tool-changes", "tool-input", "tool-result"]);
+  it("MODEL_FIELDS names exactly the tool and task text that find searches only with tools on", () => {
+    expect([...MODEL_FIELDS].sort()).toEqual(["task-result", "tool-changes", "tool-input", "tool-result", "tool-summary"]);
+  });
+
+  it("searches an Agent's description and a message's summary in the header, which their bodies leave out", () => {
+    const call = (id: string, name: string, input_summary: string, input_full: Record<string, unknown>) =>
+      ({ type: "tool_call", id, name, input_summary, input_full, result: null }) as const;
+    const own: RenderedTurn[] = [{
+      ...(turns[1] as Extract<RenderedTurn, { type: "assistant" }>),
+      blocks: [
+        call("a", "Agent", "needle task", { description: "needle task", prompt: "go" }),
+        call("s", "SendMessage", "needle fixes", { to: "x", summary: "needle fixes", message: "do it" }),
+        call("b", "Bash", "ls needle", { command: "ls needle" }),
+      ],
+    }];
+    const ms = modelMatches(own, find("needle")).map((m) => `${m.blockIndex}:${m.field}`);
+    expect(ms).toEqual(["0:tool-summary", "1:tool-summary", "2:tool-input"]);
   });
 
   it("searches the files a command changed, in the text the transcript draws", () => {

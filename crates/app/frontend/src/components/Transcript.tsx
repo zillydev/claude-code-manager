@@ -9,7 +9,7 @@ import type {
   ForkRef,
   SessionSummary,
 } from "../types";
-import ToolCall, { AskAnswer } from "./ToolCall";
+import ToolCall, { AskAnswer, PROSE_BOX } from "./ToolCall";
 import { askReply } from "../lib/askQuestion";
 import { ImageStrip } from "./InlineImage";
 import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
@@ -30,7 +30,10 @@ import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
 import { ArrowDown, ArrowUp, Ellipsis, GitFork } from "lucide-react";
 import { useWindowView } from "../hooks/useWindowView";
-import { AgentEffortsContext, useAgentEfforts } from "../hooks/useAgentEfforts";
+import { AgentEffortsContext, AgentNamesContext, useAgentEfforts } from "../hooks/useAgentEfforts";
+import { agentNames, proseTask } from "../lib/agentCall";
+import { PlainMarkdown } from "./markdown";
+import { taskResultText } from "../lib/findMatches";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { entryTags } from "../lib/sessionMeta";
 import { makeSegId } from "../lib/segments";
@@ -38,7 +41,6 @@ import { isNearBottom } from "../lib/scroll";
 import { loadPosition, pickAnchor, savePosition, type ScrollAnchor } from "../lib/scrollMemory";
 import { applyMode, DEFAULT_MODE, lineCount, MODES, SCROLL_PX, type AppearanceMode, type Pad } from "../lib/appearance";
 import BodyBox, { PY_2 } from "./BodyBox";
-import { ansiText } from "../lib/ansi";
 import { locateJump, turnKeys, turnUuids, type JumpTarget } from "../lib/jumpTarget";
 import { seedQuery } from "../lib/findHandoff";
 import { SessionHeading } from "./SessionHeading";
@@ -544,10 +546,12 @@ export default function Transcript({
   const { stats } = session;
   const imageCtx = useImagePathCtx(session.id, session.turns, stats.cwd);
   const agentEfforts = useAgentEfforts(session.source_path, session.turns);
+  const names = useMemo(() => agentNames(session.turns), [session.turns]);
 
   return (
     <ImagePathContext.Provider value={imageCtx}>
     <AgentEffortsContext.Provider value={agentEfforts}>
+    <AgentNamesContext.Provider value={names}>
     <div className="relative flex flex-col h-full">
       {/* Header bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
@@ -818,6 +822,7 @@ export default function Transcript({
         </div>
       )}
     </div>
+    </AgentNamesContext.Provider>
     </AgentEffortsContext.Provider>
     </ImagePathContext.Provider>
   );
@@ -1359,6 +1364,12 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
   );
 });
 
+const TASK_STATUS: Record<string, string> = {
+  completed: "border-[color-mix(in_srgb,var(--color-assistant)_45%,transparent)] text-[var(--color-assistant)]",
+  failed: "border-[color-mix(in_srgb,var(--color-error)_45%,transparent)] text-[var(--color-error)]",
+  stopped: "border-[var(--color-border)] text-[var(--color-text-dim)]",
+};
+
 const TaskNotificationBlock = memo(function TaskNotificationBlock({
   uuids,
   turnIndex,
@@ -1384,7 +1395,11 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
   const [clicked, setClicked] = useState<{ seq: number; open: boolean } | null>(null);
   const expanded = clicked?.seq === modeSeq ? clicked.open : part.show === "open";
   const open = expanded || !!forceExpand;
-  const lines = useMemo(() => (part.height.kind === "clamp" ? lineCount(ansiText(result)) : 0), [part.height.kind, result]);
+  const lines = useMemo(
+    () => (part.height.kind === "clamp" ? lineCount(taskResultText(summary, result)) : 0),
+    [part.height.kind, summary, result],
+  );
+  const prose = proseTask(summary);
   return (
     <div className="my-1 text-sm" data-msg-uuids={uuids}>
       <button
@@ -1392,7 +1407,12 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
         className="flex items-baseline text-left w-full hover:bg-[var(--color-surface-hover)] rounded px-2 py-1 transition-colors text-[var(--color-text-dim)]"
       >
         <span className="w-4 shrink-0 text-center">{open ? "▾" : "▸"}</span>
-        <span className="shrink-0 mr-1.5">task · {status} ·</span>
+        <span
+          data-task-status={status}
+          className={`shrink-0 mr-2 rounded border px-1.5 text-[11px] leading-4 self-center ${TASK_STATUS[status] ?? TASK_STATUS.stopped}`}
+        >
+          {status || "task"}
+        </span>
         <span data-seg-id={makeSegId(turnIndex, null, "task-summary")} className="truncate min-w-0">
           <AnsiText text={summary} />
         </span>
@@ -1406,16 +1426,27 @@ const TaskNotificationBlock = memo(function TaskNotificationBlock({
           modeSeq={modeSeq}
           forceFull={forceExpand}
         >
-          {(style, ref) => (
-            <pre
-              ref={ref}
-              data-seg-id={makeSegId(turnIndex, null, "task-result")}
-              className="ml-4 px-3 py-2 rounded text-xs whitespace-pre-wrap break-words overflow-hidden border-l-2 border-l-[var(--color-border)] bg-[var(--color-tool-result-bg)] text-[var(--color-text-dim)]"
-              style={style}
-            >
-              <AnsiText text={result} />
-            </pre>
-          )}
+          {(style, ref) =>
+            prose ? (
+              <div
+                ref={ref}
+                data-seg-id={makeSegId(turnIndex, null, "task-result")}
+                className={`ml-4 ${PROSE_BOX} border-l-[var(--color-border)]`}
+                style={style}
+              >
+                <PlainMarkdown text={result} />
+              </div>
+            ) : (
+              <pre
+                ref={ref}
+                data-seg-id={makeSegId(turnIndex, null, "task-result")}
+                className="ml-4 px-3 py-2 rounded text-xs whitespace-pre-wrap break-words overflow-hidden border-l-2 border-l-[var(--color-border)] bg-[var(--color-tool-result-bg)] text-[var(--color-text-dim)]"
+                style={style}
+              >
+                <AnsiText text={result} />
+              </pre>
+            )
+          }
         </BodyBox>
       )}
     </div>

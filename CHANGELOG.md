@@ -12,6 +12,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Sessions can skip even the protected permission prompts.** Settings → Sessions → "Skip even protected permission prompts" starts sessions in the app's terminal with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`. In bypass permissions mode, Claude Code then stops asking about commands it can't rule out as dangerous, such as an `rm` of a path it can't check, so an overnight run doesn't stall on one. Setting the variable in your shell profile wasn't enough, because an app opened from the Dock or Finder never reads it.
 
+- **Messages to agents and their finished reports are readable.** A message to a background agent shows which agent it went to, by the task you gave it, and reads as formatted text, with the reply notice cut to one line. When an agent finishes, its report reads as formatted text under a coloured status label, and characters like `&&` and `<` no longer show as `&amp;&amp;` and `&lt;`.
+
 - **Subagent calls are readable.** A collapsed agent call shows its type, model and whether it runs in the background. Opened, its instructions read as formatted text instead of one long escaped string, and a background launch is a single line instead of a paragraph of notes meant for Claude.
 
 - **Your answers to Claude's questions sit on your side of the transcript.** When Claude asks you a question with options, the whole question now shows on the right like your own messages, instead of inside a collapsed tool call: the question, every option, and the ones you picked or what you typed highlighted. It stays in Conversation mode, so scrolling a session shows every choice you made.

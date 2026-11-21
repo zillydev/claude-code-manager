@@ -9,6 +9,9 @@ const NONE: Efforts = new Map();
 /** The effort each Agent call's subagent ran at, by tool call id. */
 export const AgentEffortsContext = createContext<Efforts>(NONE);
 
+/** Each background agent's id → its Agent call's description (`agentNames`). */
+export const AgentNamesContext = createContext<ReadonlyMap<string, string>>(NONE);
+
 function agentCallIds(turns: RenderedTurn[]): string[] {
   const ids: string[] = [];
   for (const t of turns) {

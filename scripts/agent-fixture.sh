@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One session that launches subagents in the background, in the foreground and with a failed launch; two of them
-# have written transcripts recording the effort they ran at, and the harness agent has yet to.
+# One session that launches subagents (background, foreground, a failed launch), messages one, and gets task notices;
+# two subagents have transcripts recording the effort they ran at, and the harness agent has yet to write one.
 set -euo pipefail
 [[ $# -eq 1 ]] || { echo "usage: $0 CLAUDE_CONFIG_DIR" >&2; exit 1; }
 
@@ -51,6 +51,23 @@ agent("t3", {"description": "Check spec coverage", "subagent_type": "Explore",
       "## Coverage\n\nTwo sections have **no code** yet:\n\n- Status table\n- Interrupts\n\nEverything else is built.")
 agent("t4", {"description": "Review the diff", "subagent_type": "reviewer", "prompt": "Review `git diff main`."},
       "Agent type 'reviewer' not found. Available agents: general-purpose, Explore", error=True)
+def tool(tid, name, inp, result):
+    add({"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "stop_reason": "tool_use",
+         "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+    add({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": result}]}]}})
+def task(status, summary, result=None):
+    body = f"<task-notification>\n<task-id>x</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n"
+    if result is not None:
+        body += f"<result>{result}</result>\n"
+    add({"type": "user", "message": {"role": "user", "content": body + "</task-notification>"}})
+
+tool("t5", "SendMessage", {"to": "ad468b47ac7267773", "summary": "Protocol fixes from the review",
+     "message": "Follow-up on your **Protocol** package:\n\n1. `Translator::feed` must never panic\n2. Keep the line builders pure"},
+     json.dumps({"success": True, "message": "Resuming agent ad468b4", "resumedAgentId": "ad468b47ac7267773"}))
+task("completed", 'Agent "Build chat protocol translator" finished',
+     "The protocol package is built.\n\n**What I built**\n- `chat/protocol.rs` with the `Translator`\n- fixtures under `&lt;sandbox&gt;/chat-work`")
+task("killed", 'Background command "cd chat &amp;&amp; cargo test" was stopped')
 say("All four are accounted for.")
 sub = os.path.join(proj, sid, "subagents")
 os.makedirs(sub, exist_ok=True)

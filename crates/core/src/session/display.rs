@@ -172,7 +172,8 @@ pub fn parse_task_notification(text: &str) -> Option<TaskNote> {
     if !text.trim_start().starts_with("<task-notification>") {
         return None;
     }
-    let tag = |t: &str| extract_tag(text, t).unwrap_or("").trim().to_string();
+    // Claude Code escapes the fields as XML, so a `&&` in a command arrives as `&amp;&amp;`.
+    let tag = |t: &str| unescape(extract_tag(text, t).unwrap_or("").trim());
     Some(TaskNote { status: tag("status"), summary: tag("summary"), result: tag("result") })
 }
 
@@ -210,6 +211,7 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         "WebFetch" => &["url"],
         "WebSearch" => &["query"],
         "Agent" | "Task" => &["description", "prompt"],
+        "SendMessage" => &["summary", "message", "content"],
         _ => &["query", "file_path", "path", "command", "description", "prompt"],
     };
     for k in keys {
@@ -317,6 +319,22 @@ mod tests {
         assert_eq!(n.summary, "Agent did a thing");
         assert_eq!(n.result, "the full result body");
         assert!(parse_task_notification("hello").is_none());
+    }
+
+    #[test]
+    fn task_notification_fields_lose_their_xml_escapes() {
+        let tn = "<task-notification>\n<status>killed</status>\n<summary>Task \"cd x &amp;&amp; ls\" was stopped</summary>\n<result>a `&lt;sandbox&gt;` path</result>\n</task-notification>";
+        let n = parse_task_notification(tn).expect("parses");
+        assert_eq!(n.summary, "Task \"cd x && ls\" was stopped");
+        assert_eq!(n.result, "a `<sandbox>` path");
+    }
+
+    #[test]
+    fn send_message_summarises_by_its_summary_then_its_message() {
+        let both = serde_json::json!({"to": "a1", "summary": "State fixes", "message": "Follow-up on…"});
+        assert_eq!(tool_input_summary("SendMessage", &both), "State fixes");
+        let bare = serde_json::json!({"to": "a1", "message": "Follow-up\non your package"});
+        assert_eq!(tool_input_summary("SendMessage", &bare), "Follow-up on your package");
     }
 
     #[test]

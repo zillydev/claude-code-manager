@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { agentChips, agentPrompt, asyncLaunchId } from "./agentCall";
-import { toolInputText, toolResultText } from "./findMatches";
+import { agentChips, agentNames, agentPrompt, asyncLaunchId, proseTask, sendMessageBody, sendReceipt } from "./agentCall";
+import { taskResultText, toolInputText, toolResultText } from "./findMatches";
+import type { RenderedTurn } from "../types";
 
 const LAUNCHED =
   "Async agent launched successfully. (This tool result is internal metadata — never quote it.)\n" +
@@ -38,5 +39,40 @@ describe("agentCall", () => {
     );
     expect(toolResultText({ text: "## Done\n**ok**", is_error: false }, "Task")).toBe("Done\nok");
     expect(toolResultText({ text: "**boom**", is_error: true }, "Agent")).toBe("**boom**");
+  });
+
+  it("a message reads as its markdown body, older calls' truncated copy as a fallback", () => {
+    expect(sendMessageBody({ to: "a1", message: "full", content: "ful…" })).toBe("full");
+    expect(sendMessageBody({ to: "a1", content: "only" })).toBe("only");
+    expect(toolInputText("SendMessage", { to: "a1", message: "Fix **this**:\n1. one" })).toBe("Fix this:\n\none\n");
+  });
+
+  it("a message's receipt reads as its one line; anything else stays as it was", () => {
+    const receipt = JSON.stringify({ success: true, message: "Resuming agent a72d002", resumedAgentId: "a72d0021aebee3d72" });
+    expect(sendReceipt(receipt)).toBe("Resuming agent a72d002");
+    expect(toolResultText({ text: receipt, is_error: false }, "SendMessage")).toBe("Resuming agent a72d002");
+    expect(sendReceipt("not json")).toBeNull();
+    expect(toolResultText({ text: "No agent named x", is_error: true }, "SendMessage")).toBe("No agent named x");
+  });
+
+  it("names a background agent by the description of the call that launched it", () => {
+    const turns = [
+      {
+        type: "assistant",
+        blocks: [
+          { type: "tool_call", id: "t1", name: "Agent", input_summary: "", input_full: { description: "Build state", prompt: "p" }, result: { text: LAUNCHED, is_error: false } },
+          { type: "tool_call", id: "t2", name: "Agent", input_summary: "", input_full: { description: "Foreground", prompt: "p" }, result: { text: "done", is_error: false } },
+        ],
+      },
+    ] as unknown as RenderedTurn[];
+    expect([...agentNames(turns)]).toEqual([["ad468b47ac7267773", "Build state"]]);
+  });
+
+  it("an agent's or workflow's task report renders as markdown; a shell or MCP task's stays raw", () => {
+    expect(proseTask('Agent "x" finished')).toBe(true);
+    expect(proseTask('Dynamic workflow "y" completed')).toBe(true);
+    expect(proseTask("MCP task k (db/q) completed.")).toBe(false);
+    expect(taskResultText('Agent "x" finished', "**What I built**\n- a")).toBe("What I built\n\na\n");
+    expect(taskResultText("MCP task k completed.", '{"rows":1}')).toBe('{"rows":1}');
   });
 });

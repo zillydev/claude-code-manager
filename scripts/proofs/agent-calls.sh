@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: an Agent call shows how it runs as chips (with the effort its subagent recorded), its prompt and report as markdown, a background launch as one line, and find lands inside a collapsed prompt.
+# Proof: Agent calls show chips (with the recorded effort), markdown prompts and reports and a one-line launch; SendMessage names its recipient; task notices show a status pill and a markdown report; find lands inside each.
 # fixture: scripts/agent-fixture.sh
 set -euo pipefail
 
@@ -20,6 +20,16 @@ scripts/ui click 'button[title^="Include tool calls"]'
 scripts/ui click 'input[placeholder="Find in session"]'
 scripts/ui type 'fake claude binary'
 scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === 'fake claude binary'" --timeout 5
+# The same inside a collapsed task report, whose `&lt;sandbox&gt;` arrived escaped.
+scripts/ui key cmd+a
+scripts/ui type 'under <sandbox>/chat-work'
+scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === 'under <sandbox>/chat-work'" --timeout 5
+# A message's summary and an Agent's description live only in the row, and find still reaches them.
+for q in 'Protocol fixes from the review' 'Check spec coverage'; do
+  scripts/ui key cmd+a
+  scripts/ui type "$q"
+  scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === '$q'" --timeout 5
+done
 scripts/ui key Escape
 
 scripts/ui click 'text=Build chat protocol translator'
@@ -36,3 +46,14 @@ scripts/ui wait 'h2' --timeout 5
 [[ "$(scripts/ui eval "[...document.querySelectorAll('[data-seg-id\$=\":tool-result\"] h2')].map((h) => h.innerText).join()")" == 'Coverage' ]]
 scripts/ui click 'text=Review the diff'
 scripts/ui wait "text=Agent type 'reviewer' not found. Available agents: general-purpose, Explore" --timeout 5
+
+# A message names the agent it went to, reads as markdown, and its receipt is one line.
+[[ "$(row 'Protocol fixes from the review')" == '▸ SendMessage: Protocol fixes from the review → Build chat protocol translator' ]]
+scripts/ui click 'text=Protocol fixes from the review'
+scripts/ui wait 'text=Resuming agent ad468b4' --timeout 5
+[[ "$(scripts/ui eval "document.body.innerText.includes('resumedAgentId')")" == false ]]
+[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-seg-id\$=\":tool-input\"] strong')].some((e) => e.innerText === 'Protocol')")" == true ]]
+
+# A task notice leads with its status; an escaped summary reads as typed.
+[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-task-status]')].map((e) => e.dataset.taskStatus).join()")" == completed,killed ]]
+scripts/ui wait 'text=Background command "cd chat && cargo test" was stopped' --timeout 5

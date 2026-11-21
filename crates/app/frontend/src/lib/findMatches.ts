@@ -9,7 +9,16 @@ import { diffText, toolDiff } from "./toolDiff";
 import { askLines, askReply, askText } from "./askQuestion";
 import { bashLines, bashText } from "./bashBody";
 import { fileChangesText } from "./fileChanges";
-import { agentPrompt, asyncLaunchId, isAgentTool, launchLine } from "./agentCall";
+import {
+  agentPrompt,
+  asyncLaunchId,
+  isAgentTool,
+  launchLine,
+  proseTask,
+  sendMessageBody,
+  sendReceipt,
+  summaryIsOwn,
+} from "./agentCall";
 import { markdownText } from "../components/markdown";
 import type { Span } from "./findMatcher";
 import type { AppearanceMode } from "./appearance";
@@ -24,10 +33,10 @@ export interface FindMatch {
   end: number;
 }
 
-/** Fields whose text may not be in the DOM (collapsed bodies) — searched from
- *  the model with the renderer's exact transforms, never from the DOM, so a
- *  revealed body is not counted twice. Everything else is DOM-sourced. */
+/** Tool and task text, searched from the model (renderer's exact transforms) only when find includes tools: a
+ *  collapsed body may not be in the DOM. Everything else is DOM-sourced. */
 export const MODEL_FIELDS: ReadonlySet<SegField> = new Set<SegField>([
+  "tool-summary",
   "tool-input",
   "tool-result",
   "tool-changes",
@@ -43,7 +52,7 @@ export function parseSegId(segId: string): {
   return { turnIndex: Number(t), blockIndex: b === "-" ? null : Number(b), field: f as SegField };
 }
 
-// Within one block a tool call renders name → input → result → changed files, top to bottom.
+// Within one block a tool call renders name → summary → input → result → changed files, top to bottom.
 const FIELD_RANK: Record<SegField, number> = {
   "user-text": 0,
   "assistant-text": 0,
@@ -54,9 +63,10 @@ const FIELD_RANK: Record<SegField, number> = {
   summary: 0,
   "tool-name": 0,
   "ask-answer": 0,
-  "tool-input": 1,
-  "tool-result": 2,
-  "tool-changes": 3,
+  "tool-summary": 1,
+  "tool-input": 2,
+  "tool-result": 3,
+  "tool-changes": 4,
   "task-summary": 0,
   "task-result": 1,
 };
@@ -95,6 +105,10 @@ export function toolInputText(
     const prompt = agentPrompt(input);
     if (prompt) return markdownText(prompt);
   }
+  if (name === "SendMessage") {
+    const body = sendMessageBody(input);
+    if (body) return markdownText(body);
+  }
   return JSON.stringify(input, null, 2);
 }
 
@@ -105,7 +119,16 @@ export function toolResultText(result: ToolCallResult, name = ""): string {
     const id = asyncLaunchId(result.text);
     return id ? launchLine(id) : markdownText(result.text);
   }
+  if (name === "SendMessage" && !result.is_error) {
+    const line = sendReceipt(result.text);
+    if (line) return line;
+  }
   return ansiText(prettyResultText(result.text));
+}
+
+/** The exact text a task notification's body renders: an agent's report as markdown, anything else as terminal text. */
+export function taskResultText(summary: string, result: string): string {
+  return proseTask(summary) ? markdownText(result) : ansiText(result);
 }
 
 /** Matches inside collapsed bodies, read from the model. `turns` must be the
@@ -125,11 +148,12 @@ export function modelMatches(
   };
   turns.forEach((turn, ti) => {
     if (turn.type === "task_notification") {
-      if (turn.result) push(ti, null, "task-result", ansiText(turn.result));
+      if (turn.result) push(ti, null, "task-result", taskResultText(turn.summary, turn.result));
     } else if (turn.type === "assistant") {
       turn.blocks.forEach((b, bi) => {
         // An answered question's bubble is always on screen, so the DOM side finds it.
         if (b.type !== "tool_call" || toolCalls === "hidden" || isAnswered(b)) return;
+        if (summaryIsOwn(b.name, b.input_full)) push(ti, bi, "tool-summary", b.input_summary);
         push(ti, bi, "tool-input", toolInputText(b.name, b.input_full, b.result?.text ?? null));
         if (b.result) push(ti, bi, "tool-result", toolResultText(b.result, b.name));
         if (b.result?.file_changes) push(ti, bi, "tool-changes", fileChangesText(b.result.file_changes));

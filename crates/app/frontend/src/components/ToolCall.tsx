@@ -10,9 +10,19 @@ import { wordEmphasis } from "../lib/wordDiff";
 import { askLines, type AskLine, type AskReply } from "../lib/askQuestion";
 import { bashLines, type BashLine } from "../lib/bashBody";
 import { ImageStrip } from "./InlineImage";
-import { AgentEffortsContext } from "../hooks/useAgentEfforts";
+import { AgentEffortsContext, AgentNamesContext } from "../hooks/useAgentEfforts";
 import { PlainMarkdown } from "./markdown";
-import { agentChips, agentPrompt, asyncLaunchId, isAgentTool, launchLine } from "../lib/agentCall";
+import {
+  agentChips,
+  agentPrompt,
+  asyncLaunchId,
+  isAgentTool,
+  launchLine,
+  sendMessageBody,
+  sendMessageTo,
+  sendReceipt,
+  summaryIsOwn,
+} from "../lib/agentCall";
 import { AnsiText } from "./AnsiText";
 import DiffRow from "./DiffRow";
 import { ChangesBadge, FileChangesBody } from "./FileChanges";
@@ -37,6 +47,8 @@ const NONE: Opened = { input: false, output: false, changes: false };
 export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mode, modeSeq }: Props) {
   const parts = useMemo(() => toolParts(mode, block), [mode, block]);
   const ranAt = useContext(AgentEffortsContext).get(block.id);
+  const names = useContext(AgentNamesContext);
+  const to = block.name === "SendMessage" ? sendMessageTo(block.input_full) : null;
   const [clicks, setClicks] = useState<{ seq: number; opened: Opened } | null>(null);
   const own: Opened =
     clicks?.seq === modeSeq
@@ -79,10 +91,14 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
         >
           {prettyToolName(block.name)}:
         </span>
-        <span className="text-[var(--color-text-dim)] text-xs truncate min-w-0">
+        <span
+          data-seg-id={summaryIsOwn(block.name, block.input_full) ? makeSegId(turnIndex, blockIndex, "tool-summary") : undefined}
+          className="text-[var(--color-text-dim)] text-xs truncate min-w-0"
+        >
           {block.input_summary}
         </span>
         {isAgentTool(block.name) && <AgentChips chips={agentChips(block.input_full, block.result?.text ?? null, ranAt)} />}
+        {to && <AgentChips chips={[`→ ${names.get(to) ?? to}`]} />}
         {changes && <ChangesBadge changes={changes} />}
       </button>
 
@@ -235,7 +251,7 @@ function AnswerRow({
 }
 
 // Agent prompts and reports are prose written as markdown, so they read as prose rather than a monospace dump.
-const PROSE_BOX =
+export const PROSE_BOX =
   "prose prose-sm max-w-none !text-[0.8125rem] !leading-relaxed px-3 py-2 mb-1 rounded overflow-hidden wrap-anywhere border-l-2 bg-[var(--color-tool-result-bg)] " +
   "prose-headings:!text-[1em] prose-headings:font-semibold prose-headings:mt-3 prose-headings:mb-1 prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0 prose-pre:my-1.5 [&>:first-child]:mt-0 [&>:last-child]:mb-0";
 
@@ -293,7 +309,7 @@ function ToolInput({
   // Edit/Write/MultiEdit render as a diff, the way Claude Code shows them in
   // the terminal; AskUserQuestion as a question card; everything else keeps the
   // JSON view.
-  const prompt = isAgentTool(name) ? agentPrompt(input) : null;
+  const prompt = isAgentTool(name) ? agentPrompt(input) : name === "SendMessage" ? sendMessageBody(input) : null;
   if (prompt) {
     return (
       <BodyBox {...sizing} scrollPx={SCROLL_PX.toolInput} pad={PY_2}>
@@ -387,6 +403,14 @@ function ToolResult({
   segId,
   ...sizing
 }: { name: string; result: ToolCallResult; segId: string } & Sizing) {
+  const receipt = name === "SendMessage" && !result.is_error ? sendReceipt(result.text) : null;
+  if (receipt) {
+    return (
+      <div data-seg-id={segId} className="px-2 py-0.5 mb-1 text-xs text-[var(--color-text-dim)]">
+        {receipt}
+      </div>
+    );
+  }
   if (isAgentTool(name) && !result.is_error) {
     const id = asyncLaunchId(result.text);
     if (id) {
