@@ -35,6 +35,10 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 
+# The session_status property tests run ~20x slower against an unoptimized proptest.
+[profile.dev.package.proptest]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
