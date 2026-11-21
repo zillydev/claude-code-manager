@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Ask Claude about any past session.** A new `session-read` skill and `ccm session` commands let Claude answer questions about a session from its id, or about a stretch of one from two message ids, without loading the transcript. It sizes the session first, then reads only the turns, tool calls or search hits it needs. A session too long to read in one go is split into chunks, read by parallel readers and merged into one answer that names the turns it rests on. The command-line tool is also installed under the short name `ccm`.
+
 - **Open the project you're filtering on in Zed.** When the sidebar's project filter is set to a project, a Zed logo beside it opens that project's folder in a new Zed window. When two projects share a name, it opens whichever folder you picked in the filter.
 
 - **Sessions can skip even the protected permission prompts.** Settings → Sessions → "Skip even protected permission prompts" starts sessions in the app's terminal with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`. In bypass permissions mode, Claude Code then stops asking about commands it can't rule out as dangerous, such as an `rm` of a path it can't check, so an overnight run doesn't stall on one. Setting the variable in your shell profile wasn't enough, because an app opened from the Dock or Finder never reads it.

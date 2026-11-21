@@ -15,6 +15,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 dirs = "5"
 anyhow = "1"
 base64 = "0.22"
+regex = "1"
 
 [dev-dependencies]
 insta = "1"

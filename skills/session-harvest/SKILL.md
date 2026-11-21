@@ -7,57 +7,39 @@ description: Use when the user wants to mine a PAST Claude Code session for reus
 
 You are mining a finished Claude Code session for knowledge worth keeping, and turning it into durable artifacts: a **skill**, a **kb entry** (the user's runbooks live in the kb), a **summary**, or a **script** for a deterministic flow.
 
-**Read-only guarantee:** this skill only READS sessions (through the `claude-code-manager` binary's `surgery extract`) and WRITES new artifact files. It never rewrites or touches a session file — that's session-surgery's job, not this one. Confirm every file write (destination + one-line intent) before writing.
+**Read-only guarantee:** this skill only READS sessions (through `ccm session`, the commands the `session-read` skill describes) and WRITES new artifact files. It never rewrites or touches a session file — that's session-surgery's job, not this one. Confirm every file write (destination + one-line intent) before writing.
 
 ## Two modes (infer from the request)
 
 - **Targeted** — the user names an artifact type and a span (`from`/`to` message ids) or a whole session: "make a skill from messages A..B", "summarize session X". Produce exactly that.
 - **Discovery** — the user gives a session and asks what's reusable: "what can be reused from session X?". Return a **ranked candidate list**; the user picks which to generate.
 
-## Locate the binary (once)
+## The binary
 
-```bash
-# Resolve the binary: an explicit override, else PATH, else a local build.
-BIN="${CLAUDE_CODE_MANAGER_BIN:-$(command -v claude-code-manager || true)}"
-if [ ! -x "$BIN" ] && [ -n "$CLAUDE_CODE_MANAGER_REPO" ]; then
-  for c in release debug; do
-    [ -x "$CLAUDE_CODE_MANAGER_REPO/target/$c/claude-code-manager" ] \
-      && BIN="$CLAUDE_CODE_MANAGER_REPO/target/$c/claude-code-manager" && break
-  done
-fi
-[ -x "$BIN" ] || {
-  echo "claude-code-manager not found. Install it with:"
-  echo "  cargo install --path crates/cli        # from a clone of the repo"
-  echo "or point CLAUDE_CODE_MANAGER_BIN at the binary."
-  exit 1
-}
-```
+The commands below call `ccm`. If the shell says it is not found, use `claude-code-manager` in its place (the same binary under its long name); if that is missing too, tell the user to run `cargo install --path crates/cli` in a claude-code-manager checkout and stop.
 
-## Navigation: outline-first → drill down → fan out
+## Navigation: outline → drill down → fan out
 
-A session can be huge. Never read it all raw. Navigate in passes:
+A session can be huge. Never read it all raw, and never open the `.jsonl`. The `session-read` skill has the full command set; harvesting uses these:
 
-1. **Outline.** Get the compact, id-annotated map (one line per turn — ids + tool-call one-liners, no outputs):
+1. **Size it and map it.**
    ```bash
-   "$BIN" surgery extract --session "$SESSION" --outline --all-segments
+   ccm session info "$SESSION"
+   ccm session outline "$SESSION"
    ```
-   This is the "table of contents": it shows the arc and, crucially, the **tool-call sequence** (the "what was done"), with each turn's message uuid. A long session is a few hundred lines here — read it fully.
+   The outline has one entry per prompt and one per reply. A reply's entry gives its span of turns (`#308–#327`), its tool tally and size, and its closing text, which is usually the report of what was done. Entries carry the turn's 8-character id. `── segment k/N ──` dividers mark compactions: earlier segments are harvestable too, and a `recap` entry is the summary the compaction wrote, often the densest thing to `show` first. The outline stops at a token budget and prints the command that continues; follow it until you have seen the whole session.
 
-   The outline covers **every conversation tree** in the file — a compacted session shows `── segment k/N · pre-compaction|active ──` dividers between its trees, so pre-compaction work is harvestable too. A `--from/--to` range must stay within one tree (the binary errors if it spans a compaction boundary).
-
-   Each outline turn header is `#<n> <role> <short-id>` where `<short-id>` is the first 8 chars of the message uuid — copy that into `--from/--to`, which accept any uuid prefix (a full uuid works too). A turn tagged ` · compaction summary` is the "continued from a previous conversation" recap — the densest, most useful turn to read first in a compacted session.
-
-2. **Identify & classify spans.** From the outline, mark contiguous turn ranges that carry reusable value and classify each (rubric below). Record each candidate's `from`..`to` message uuids from the outline.
+2. **Identify & classify spans.** From the outline, mark contiguous turn ranges that carry reusable value and classify each (rubric below). Record each candidate's first and last turn, by number or id. `ccm session commands "$SESSION"` and `ccm session files "$SESSION"` list what was run and what was touched, which is often the fastest way to see a repeatable procedure.
 
    **Check whether the distillation already exists first.** Claude Code often auto-writes a project `memory/` file *during* the session, and the user may already keep a kb entry on the topic. Before proposing a **kb** or **summary**, scan the session's project memory dir — `~/.claude/projects/<encoded-cwd>/memory/` — and the user's knowledge base for an entry whose topic overlaps. If one exists, the candidate becomes **"promote/update that"** (sync it into the durable kb), NOT create-new — surface the existing path so you don't silently fork or duplicate the user's own notes.
 
 3. **Drill down** only into the span(s) you will turn into an artifact:
    ```bash
-   "$BIN" surgery extract --session "$SESSION" --from "$FROM" --to "$TO" --all-segments
+   ccm session read "$SESSION" --from "$FROM" --to "$TO" --detail results -o "$FILE"
    ```
-   (full text, tool outputs capped, every turn uuid-annotated.)
+   then Read the file. Inputs and results are capped; anything cut names the `show` command that prints it whole.
 
-4. **Fan out for scale.** If the session is large AND yields several candidates, dispatch one subagent per candidate span: each runs the drill-down `extract --from --to` for its window and returns a structured draft, so your own context only holds the outline + aggregated results. Small sessions: do it inline.
+4. **Fan out for scale.** If the session is large AND yields several candidates, dispatch one subagent per candidate span: each runs the drill-down for its range and returns a structured draft, so your own context only holds the outline and the aggregated results. Small sessions: do it inline. For a summary of a whole session that does not fit one context, use the `session-digest` workflow as the `session-read` skill describes.
 
 ## Classification rubric
 
@@ -105,6 +87,7 @@ Before any file write: show the destination path + a one-line description and ge
 
 ## Errors from the binary
 
-- **"from/to id ... is not on the active path"** — the uuid isn't on the current path (abandoned branch, metadata line, or typo). Re-read the outline and re-pick.
-- **"provide both --from and --to, or neither"** — pass both ids for a range, or neither for the whole session.
-- **"session '...' not found"** — wrong id/path; confirm with the user (or pass the full `.jsonl` path).
+- **"no message id matches '...'"** — the id is not in a turn the session shows (a rewound branch, a hidden line, or a typo). Re-read the outline and re-pick.
+- **"id prefix '...' matches N turns"** — use more characters of the id, or the turn number.
+- **"--from comes after --to"** — the two ends are reversed.
+- **"session '...' not found"** — wrong id or path; confirm with the user (or pass the full `.jsonl` path).

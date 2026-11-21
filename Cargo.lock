@@ -598,6 +598,7 @@ dependencies = [
  "anyhow",
  "clap",
  "claude-code-manager-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -611,6 +612,7 @@ dependencies = [
  "insta",
  "notify",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "uuid",

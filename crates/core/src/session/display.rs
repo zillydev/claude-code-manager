@@ -208,6 +208,9 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
             return truncate(&s, 120);
         }
     }
+    if let Some(s) = named_label(name, input) {
+        return truncate(&s, 120);
+    }
     let keys: &[&str] = match name {
         "Bash" => &["command", "description"],
         "Read" | "Write" | "Edit" | "MultiEdit" => &["file_path"],
@@ -229,6 +232,36 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         }
     }
     truncate(&input.to_string(), 120)
+}
+
+/// A call that acts on a named thing, by that name: the skill it runs, or the task it changes, reads or stops.
+fn named_label(name: &str, input: &serde_json::Value) -> Option<String> {
+    let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let field = |k: &str| input.get(k).map(text).filter(|s| !s.is_empty());
+    match name {
+        "Skill" => {
+            let skill = field("skill").or_else(|| field("command"))?;
+            Some(match field("args") {
+                Some(args) => format!("{skill} · {args}"),
+                None => skill,
+            })
+        }
+        "TaskUpdate" => {
+            let id = field("taskId")?;
+            let changes: Vec<String> = input
+                .as_object()?
+                .iter()
+                .filter(|(k, _)| *k != "taskId")
+                .map(|(k, v)| match v.as_array() {
+                    Some(items) => format!("{k} {}", items.iter().map(text).collect::<Vec<_>>().join(", ")),
+                    None => format!("{k} {}", text(v)),
+                })
+                .collect();
+            Some(format!("#{id} {}", changes.join(" · ")).trim_end().to_string())
+        }
+        "TaskStop" | "TaskGet" | "TaskOutput" => field("task_id").or_else(|| field("taskId")),
+        _ => None,
+    }
 }
 
 /// A Workflow call by what it runs: an inline script's `meta` name and description, else its script file or saved name.
@@ -367,6 +400,19 @@ mod tests {
         let n = parse_task_notification(tn).expect("parses");
         assert_eq!(n.summary, "Task \"cd x && ls\" was stopped");
         assert_eq!(n.result, "a `<sandbox>` path");
+    }
+
+    #[test]
+    fn skill_and_task_calls_summarise_by_the_thing_they_act_on() {
+        let skill = serde_json::json!({"skill": "superpowers:brainstorming"});
+        assert_eq!(tool_input_summary("Skill", &skill), "superpowers:brainstorming");
+        let with_args = serde_json::json!({"skill": "session-read", "args": "93bee5e1 what failed"});
+        assert_eq!(tool_input_summary("Skill", &with_args), "session-read · 93bee5e1 what failed");
+        let blocked = serde_json::json!({"addBlockedBy": ["1", "2"], "taskId": "3"});
+        assert_eq!(tool_input_summary("TaskUpdate", &blocked), "#3 addBlockedBy 1, 2");
+        let done = serde_json::json!({"taskId": "4", "status": "completed"});
+        assert_eq!(tool_input_summary("TaskUpdate", &done), "#4 status completed");
+        assert_eq!(tool_input_summary("TaskStop", &serde_json::json!({"task_id": "bffuik9ep"})), "bffuik9ep");
     }
 
     #[test]

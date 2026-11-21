@@ -1,0 +1,808 @@
+//! Read-only views of a session for agents: addressable turns and tool calls,
+//! token-budgeted text, search over the rendered conversation, and chunk plans.
+
+pub mod chunk;
+pub mod find;
+pub mod view;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use super::display;
+use super::event::{Event, MessageContent, UserBlock};
+use super::render::{render_session, RenderedBlock, RenderedTurn};
+use super::Session;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    User,
+    Assistant,
+    /// A slash command the user ran.
+    Command,
+    /// A `!` shell command the user ran, with its output as the turn's one call.
+    Bash,
+    /// A background task's notice, with its report as the turn's one call.
+    Task,
+    /// The "continued from a previous conversation" turn a compaction writes.
+    Recap,
+    ApiError,
+    System,
+    Summary,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::User => "user",
+            Kind::Assistant => "assistant",
+            Kind::Command => "command",
+            Kind::Bash => "bash",
+            Kind::Task => "task",
+            Kind::Recap => "recap",
+            Kind::ApiError => "error",
+            Kind::System => "system",
+            Kind::Summary => "summary",
+        }
+    }
+
+    /// Whether the turn is something the user did.
+    pub fn is_user_side(self) -> bool {
+        matches!(self, Kind::User | Kind::Command | Kind::Bash)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CallResult {
+    pub text: String,
+    pub is_error: bool,
+    pub images: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Call {
+    /// 1-based position among the turn's calls: the `k` of a `<turn>.<k>` address.
+    pub k: usize,
+    pub name: String,
+    pub input: Value,
+    pub result: Option<CallResult>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Part {
+    Text(String),
+    /// A summary of the model's reasoning, shown only at full detail.
+    Note(String),
+    Call(Call),
+    Image,
+}
+
+#[derive(Debug, Clone)]
+pub struct Turn {
+    /// 1-based ordinal across every segment.
+    pub n: usize,
+    /// Shortest prefix of the head uuid (8 or more hex digits) that names only this turn; empty when the turn has no uuid.
+    pub id: String,
+    pub uuids: Vec<String>,
+    /// 1-based conversation tree; a compaction starts the next one.
+    pub segment: usize,
+    pub kind: Kind,
+    pub ts: Option<DateTime<Utc>>,
+    pub parts: Vec<Part>,
+}
+
+impl Turn {
+    pub fn calls(&self) -> impl Iterator<Item = &Call> {
+        self.parts.iter().filter_map(|p| match p {
+            Part::Call(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.calls().count()
+    }
+
+    /// The turn's text parts joined, without tool calls.
+    pub fn prose(&self) -> String {
+        let texts: Vec<&str> = self
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        texts.join("\n")
+    }
+
+    /// How this turn is written in an address: its id, or its ordinal when it has none.
+    pub fn addr(&self) -> String {
+        if self.id.is_empty() {
+            self.n.to_string()
+        } else {
+            self.id.clone()
+        }
+    }
+}
+
+/// A turn, or one tool call inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Addr {
+    /// Index into [`Doc::turns`].
+    pub turn: usize,
+    pub call: Option<usize>,
+}
+
+/// Parts `lo..hi` of one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    pub turn: usize,
+    pub lo: usize,
+    pub hi: usize,
+}
+
+/// The smallest piece output is cut at: one tool call with the text leading up to it, or a
+/// whole turn that has no calls. Text after a turn's last call belongs to that call's unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unit {
+    pub turn: usize,
+    pub lo: usize,
+    pub hi: usize,
+    pub call: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Doc {
+    pub session_id: String,
+    pub title: String,
+    pub path: PathBuf,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub models: Vec<String>,
+    pub file_bytes: u64,
+    pub segments: usize,
+    /// Messages on branches the session rewound away from; they are not read.
+    pub abandoned: usize,
+    pub turns: Vec<Turn>,
+}
+
+impl Doc {
+    pub fn open(path: &Path) -> Result<Doc> {
+        let session = crate::store::open_session(path.to_path_buf(), String::new())?;
+        Ok(Doc::from_session(&session))
+    }
+
+    pub fn from_session(session: &Session) -> Doc {
+        let rendered = render_session(session);
+        let recaps: HashSet<String> = session
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::User(u) if u.is_compact_summary.unwrap_or(false) => u.uuid.map(|u| u.to_string()),
+                _ => None,
+            })
+            .collect();
+
+        let mut turns: Vec<Turn> = Vec::new();
+        let mut segment = 1usize;
+        for rt in rendered.turns {
+            let (kind, ts, uuids, parts) = match rt {
+                RenderedTurn::Compaction { .. } => {
+                    segment += 1;
+                    continue;
+                }
+                RenderedTurn::User { timestamp, text, images, uuids, .. } => {
+                    let kind = if uuids.iter().any(|u| recaps.contains(u)) { Kind::Recap } else { Kind::User };
+                    let mut parts = vec![Part::Text(text)];
+                    parts.extend(images.iter().map(|_| Part::Image));
+                    (kind, timestamp, uuids, parts)
+                }
+                RenderedTurn::Assistant { timestamp, blocks, uuids, .. } => {
+                    (Kind::Assistant, timestamp, uuids, assistant_parts(blocks))
+                }
+                RenderedTurn::Command { timestamp, command, uuids } => {
+                    (Kind::Command, timestamp, uuids, vec![Part::Text(command)])
+                }
+                RenderedTurn::Bash { timestamp, command, stdout, stderr, uuids } => {
+                    let command = command.unwrap_or_default();
+                    let text = match (stdout.is_empty(), stderr.is_empty()) {
+                        (_, true) => stdout,
+                        (true, false) => stderr,
+                        (false, false) => format!("{stdout}\n{stderr}"),
+                    };
+                    let call = Call {
+                        k: 1,
+                        name: "!".to_string(),
+                        input: serde_json::json!({ "command": command }),
+                        result: Some(CallResult { text: clean(&text), is_error: false, images: 0 }),
+                    };
+                    (Kind::Bash, timestamp, uuids, vec![Part::Call(call)])
+                }
+                RenderedTurn::TaskNotification { timestamp, uuid, status, summary, result } => {
+                    let call = Call {
+                        k: 1,
+                        name: "task".to_string(),
+                        input: serde_json::json!({ "summary": format!("{status} · {summary}") }),
+                        result: Some(CallResult { text: result, is_error: false, images: 0 }),
+                    };
+                    let uuids = if uuid.is_empty() { Vec::new() } else { vec![uuid] };
+                    (Kind::Task, timestamp, uuids, vec![Part::Call(call)])
+                }
+                RenderedTurn::ApiError { timestamp, text } => {
+                    (Kind::ApiError, timestamp, Vec::new(), vec![Part::Text(text)])
+                }
+                RenderedTurn::System { timestamp, content } => {
+                    let text = display::command_label(&content).unwrap_or(content);
+                    (Kind::System, timestamp, Vec::new(), vec![Part::Text(text)])
+                }
+                RenderedTurn::Summary { timestamp, content } => {
+                    (Kind::Summary, timestamp, Vec::new(), vec![Part::Text(content)])
+                }
+            };
+            let uuids: Vec<String> = uuids.into_iter().filter(|u| !u.is_empty()).collect();
+            turns.push(Turn { n: turns.len() + 1, id: String::new(), uuids, segment, kind, ts, parts });
+        }
+        assign_ids(&mut turns);
+
+        Doc {
+            session_id: rendered.id,
+            title: rendered.title,
+            path: session.file_path.clone(),
+            cwd: rendered.stats.cwd,
+            git_branch: rendered.stats.git_branch,
+            models: rendered.stats.models.into_iter().map(|m| m.model).filter(|m| !m.starts_with('<')).collect(),
+            file_bytes: session.bytes_read,
+            segments: segment,
+            abandoned: abandoned(session),
+            turns,
+        }
+    }
+
+    /// Resolve `<turn>` or `<turn>.<k>`, where `<turn>` is an ordinal (up to 6 digits) or a prefix of any uuid in the turn.
+    pub fn resolve(&self, s: &str) -> Result<Addr> {
+        let s = s.trim();
+        let (head, call) = match s.split_once('.') {
+            Some((h, k)) => {
+                let k: usize = k.parse().map_err(|_| anyhow!("'{s}': the part after '.' must be a tool call number"))?;
+                (h, Some(k))
+            }
+            None => (s, None),
+        };
+        let turn = if !head.is_empty() && head.len() <= 6 && head.bytes().all(|b| b.is_ascii_digit()) {
+            let n: usize = head.parse()?;
+            if n == 0 || n > self.turns.len() {
+                bail!("no turn #{n}: the session has {} turns", self.turns.len());
+            }
+            n - 1
+        } else {
+            self.resolve_id(head)?
+        };
+        if let Some(k) = call {
+            let have = self.turns[turn].call_count();
+            if k == 0 || k > have {
+                bail!("turn #{} has {have} tool calls, so there is no call {k}", self.turns[turn].n);
+            }
+        }
+        Ok(Addr { turn, call })
+    }
+
+    fn resolve_id(&self, prefix: &str) -> Result<usize> {
+        let p = prefix.to_ascii_lowercase();
+        if p.len() < 4 || !p.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            bail!("'{prefix}' is not a message id (4 or more hex digits) or a turn number");
+        }
+        let mut hits: Vec<usize> = Vec::new();
+        for (i, t) in self.turns.iter().enumerate() {
+            if t.uuids.contains(&p) {
+                return Ok(i);
+            }
+            if t.uuids.iter().any(|u| u.starts_with(&p)) {
+                hits.push(i);
+            }
+        }
+        match hits.len() {
+            1 => Ok(hits[0]),
+            0 => Err(anyhow!(
+                "no message id matches '{prefix}' in the turns this session shows (it may be on an abandoned branch, or a hidden line)"
+            )),
+            n => Err(anyhow!("id prefix '{prefix}' matches {n} turns: use more characters")),
+        }
+    }
+
+    /// How `a` is written: `<turn>` or `<turn>.<k>`.
+    pub fn addr_str(&self, a: Addr) -> String {
+        let t = self.turns[a.turn].addr();
+        match a.call {
+            Some(k) => format!("{t}.{k}"),
+            None => t,
+        }
+    }
+
+    /// The inclusive range `from..=to` as per-turn slices. A call address cuts inside its turn,
+    /// on [`Unit`] boundaries: `from` starts that call's unit and `to` ends it.
+    pub fn slices(&self, from: Option<Addr>, to: Option<Addr>) -> Result<Vec<Slice>> {
+        if self.turns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let last = self.turns.len() - 1;
+        let (st, slo) = match from {
+            Some(a) => (a.turn, a.call.map_or(0, |k| self.unit_lo(a.turn, k))),
+            None => (0, 0),
+        };
+        let (et, ehi) = match to {
+            Some(a) => (a.turn, a.call.map_or(self.turns[a.turn].parts.len(), |k| self.unit_hi(a.turn, k))),
+            None => (last, self.turns[last].parts.len()),
+        };
+        if st > et || (st == et && slo > ehi) {
+            bail!("--from comes after --to");
+        }
+        Ok((st..=et)
+            .map(|i| Slice {
+                turn: i,
+                lo: if i == st { slo } else { 0 },
+                hi: if i == et { ehi } else { self.turns[i].parts.len() },
+            })
+            .collect())
+    }
+
+    fn call_index(&self, turn: usize, k: usize) -> usize {
+        self.turns[turn]
+            .parts
+            .iter()
+            .position(|p| matches!(p, Part::Call(c) if c.k == k))
+            .expect("call numbers are validated by resolve")
+    }
+
+    fn unit_lo(&self, turn: usize, k: usize) -> usize {
+        if k <= 1 {
+            0
+        } else {
+            self.call_index(turn, k - 1) + 1
+        }
+    }
+
+    fn unit_hi(&self, turn: usize, k: usize) -> usize {
+        if k == self.turns[turn].call_count() {
+            self.turns[turn].parts.len()
+        } else {
+            self.call_index(turn, k) + 1
+        }
+    }
+
+    pub fn units(&self, slices: &[Slice]) -> Vec<Unit> {
+        let mut out: Vec<Unit> = Vec::new();
+        for s in slices {
+            let parts = &self.turns[s.turn].parts;
+            let first = out.len();
+            let mut lo = s.lo;
+            for (i, part) in parts.iter().enumerate().take(s.hi).skip(s.lo) {
+                if let Part::Call(c) = part {
+                    out.push(Unit { turn: s.turn, lo, hi: i + 1, call: Some(c.k) });
+                    lo = i + 1;
+                }
+            }
+            if out.len() > first {
+                out.last_mut().expect("just pushed").hi = s.hi;
+            } else {
+                out.push(Unit { turn: s.turn, lo: s.lo, hi: s.hi, call: None });
+            }
+        }
+        out
+    }
+
+    /// Where `u` starts, as an address a later `--from` accepts.
+    pub fn unit_start(&self, u: &Unit) -> String {
+        let t = self.turns[u.turn].addr();
+        match (u.lo, u.call) {
+            (0, _) | (_, None) => t,
+            (_, Some(k)) => format!("{t}.{k}"),
+        }
+    }
+
+    /// Where `u` ends, as an address a later `--to` accepts.
+    pub fn unit_end(&self, u: &Unit) -> String {
+        let turn = &self.turns[u.turn];
+        match u.call {
+            Some(k) if u.hi < turn.parts.len() => format!("{}.{k}", turn.addr()),
+            _ => turn.addr(),
+        }
+    }
+}
+
+fn assistant_parts(blocks: Vec<RenderedBlock>) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut k = 0usize;
+    for b in blocks {
+        match b {
+            RenderedBlock::Text { text } => {
+                if !text.trim().is_empty() {
+                    parts.push(Part::Text(text));
+                }
+            }
+            RenderedBlock::Thinking { .. } => {}
+            RenderedBlock::Narration { text } | RenderedBlock::ThinkingSummary { text } => parts.push(Part::Note(text)),
+            RenderedBlock::ToolCall { name, input_full, result, .. } => {
+                k += 1;
+                let result = result.map(|r| CallResult {
+                    text: clean(&r.text),
+                    is_error: r.is_error,
+                    images: r.images.len(),
+                });
+                parts.push(Part::Call(Call { k, name, input: input_full, result }));
+            }
+        }
+    }
+    parts
+}
+
+fn clean(s: &str) -> String {
+    display::strip_ansi(s).into_owned()
+}
+
+/// Give each turn the shortest prefix of its head uuid (from 8 digits) that no other turn's uuids share.
+fn assign_ids(turns: &mut [Turn]) {
+    let mut by8: HashMap<String, HashSet<usize>> = HashMap::new();
+    for (i, t) in turns.iter().enumerate() {
+        for u in &t.uuids {
+            by8.entry(u.chars().take(8).collect()).or_default().insert(i);
+        }
+    }
+    let ids: Vec<String> = turns
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let Some(head) = t.uuids.first() else { return String::new() };
+            let short: String = head.chars().take(8).collect();
+            let rivals: Vec<usize> = by8.get(&short).into_iter().flatten().copied().filter(|j| *j != i).collect();
+            if rivals.is_empty() {
+                return short;
+            }
+            (9..=head.len())
+                .map(|len| &head[..len])
+                .find(|p| !rivals.iter().any(|j| turns[*j].uuids.iter().any(|u| u.starts_with(p))))
+                .unwrap_or(head)
+                .to_string()
+        })
+        .collect();
+    for (t, id) in turns.iter_mut().zip(ids) {
+        t.id = id;
+    }
+}
+
+fn abandoned(session: &Session) -> usize {
+    let on_path: HashSet<uuid::Uuid> = super::tree::segments_with_leaf(&session.events, session.leaf)
+        .iter()
+        .flatten()
+        .filter_map(|e| e.uuid())
+        .collect();
+    session
+        .events
+        .iter()
+        .filter(|e| match e {
+            Event::Assistant(a) => !a.is_sidechain,
+            // A parallel call's result is a sibling off the path, not a rewound message.
+            Event::User(u) => !u.is_sidechain && !e.hidden_from_transcript() && !is_tool_results_only(&u.message.content),
+            _ => false,
+        })
+        .filter(|e| e.uuid().is_some_and(|u| !on_path.contains(&u)))
+        .count()
+}
+
+fn is_tool_results_only(content: &MessageContent) -> bool {
+    match content {
+        MessageContent::Blocks(b) => !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. })),
+        MessageContent::Text(_) => false,
+    }
+}
+
+/// Estimated tokens for `chars` characters of text.
+pub fn tok(chars: usize) -> usize {
+    chars.div_ceil(4)
+}
+
+pub fn fmt_tok(chars: usize) -> String {
+    let t = tok(chars);
+    if t < 1000 {
+        format!("~{t} tok")
+    } else if t < 100_000 {
+        format!("~{:.1}K tok", t as f64 / 1e3)
+    } else if t < 1_000_000 {
+        format!("~{}K tok", t / 1000)
+    } else {
+        format!("~{:.1}M tok", t as f64 / 1e6)
+    }
+}
+
+/// One line of at most `max` characters: whitespace runs collapsed, `…` when cut.
+pub fn one_line(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut n = 0usize;
+    let mut words = s.split_whitespace().peekable();
+    while let Some(w) = words.next() {
+        for c in w.chars() {
+            if n + 1 >= max {
+                out.push('…');
+                return out;
+            }
+            out.push(c);
+            n += 1;
+        }
+        if words.peek().is_some() {
+            out.push(' ');
+            n += 1;
+        }
+    }
+    out
+}
+
+/// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.
+pub fn input_text(name: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    match name {
+        "Bash" | "!" => s("command").unwrap_or_default().to_string(),
+        "task" => s("summary").unwrap_or_default().to_string(),
+        "Edit" => format!(
+            "{}\n--- old\n{}\n+++ new\n{}",
+            s("file_path").unwrap_or_default(),
+            s("old_string").unwrap_or_default(),
+            s("new_string").unwrap_or_default()
+        ),
+        "Write" => format!("{}\n{}", s("file_path").unwrap_or_default(), s("content").unwrap_or_default()),
+        _ => match input {
+            Value::Object(map) if map.len() == 1 => match map.values().next() {
+                Some(Value::String(v)) => v.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            },
+            Value::Object(map) => map
+                .iter()
+                .map(|(k, v)| match v {
+                    Value::String(v) if v.contains('\n') => format!("{k}:\n{v}"),
+                    Value::String(v) => format!("{k}: {v}"),
+                    v => format!("{k}: {v}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Value::Null => String::new(),
+            v => v.to_string(),
+        },
+    }
+}
+
+/// One line naming what a call did.
+pub fn call_summary(name: &str, input: &Value) -> String {
+    match name {
+        "Bash" | "!" | "task" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
+        _ => display::tool_input_summary(name, input),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    use super::*;
+
+    /// uuid whose first group is `tag` repeated, so tests can write ids by hand.
+    pub fn uid(tag: &str) -> String {
+        let hex: String = tag.chars().cycle().take(8).collect();
+        format!("{hex}-0000-0000-0000-000000000000")
+    }
+
+    pub struct Lines {
+        out: Vec<String>,
+        last: Option<String>,
+        ts: u32,
+    }
+
+    impl Lines {
+        pub fn new() -> Self {
+            Lines { out: Vec::new(), last: None, ts: 0 }
+        }
+
+        fn push(&mut self, kind: &str, id: &str, rest: Value) -> &mut Self {
+            let mut v = serde_json::json!({
+                "type": kind,
+                "uuid": uid(id),
+                "parentUuid": self.last,
+                "timestamp": format!("2026-03-01T{:02}:{:02}:00Z", 10 + self.ts / 60, self.ts % 60),
+                "cwd": "/work/app",
+            });
+            v.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+            self.out.push(v.to_string());
+            self.last = Some(uid(id));
+            self.ts += 1;
+            self
+        }
+
+        pub fn user(&mut self, id: &str, text: &str) -> &mut Self {
+            self.push("user", id, serde_json::json!({ "message": { "role": "user", "content": text } }))
+        }
+
+        /// An assistant line: `text` (when not empty) followed by one tool_use per `(tool_use_id, name, input)`.
+        pub fn assistant(&mut self, id: &str, text: &str, calls: &[(&str, &str, Value)]) -> &mut Self {
+            let mut content: Vec<Value> = Vec::new();
+            if !text.is_empty() {
+                content.push(serde_json::json!({ "type": "text", "text": text }));
+            }
+            for (tid, name, input) in calls {
+                content.push(serde_json::json!({ "type": "tool_use", "id": tid, "name": name, "input": input }));
+            }
+            self.push(
+                "assistant",
+                id,
+                serde_json::json!({ "message": { "role": "assistant", "model": "claude-test", "content": content } }),
+            )
+        }
+
+        pub fn result(&mut self, id: &str, tid: &str, text: &str, is_error: bool) -> &mut Self {
+            self.push(
+                "user",
+                id,
+                serde_json::json!({ "message": { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": tid, "content": text, "is_error": is_error }
+                ] } }),
+            )
+        }
+
+        /// A system-reminder line, which ends the assistant turn it follows.
+        pub fn attachment(&mut self, id: &str) -> &mut Self {
+            self.push("attachment", id, serde_json::json!({ "attachment": { "type": "output_style" } }))
+        }
+
+        /// Start a new tree the way a compaction does: a null-parent recap line.
+        pub fn compact(&mut self, id: &str, recap: &str) -> &mut Self {
+            self.last = None;
+            self.push(
+                "user",
+                id,
+                serde_json::json!({ "isCompactSummary": true, "message": { "role": "user", "content": recap } }),
+            )
+        }
+
+        pub fn doc(&self) -> Doc {
+            let dir = std::env::temp_dir().join(format!("ccm-reader-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("11111111-2222-3333-4444-555555555555.jsonl");
+            std::fs::write(&path, self.out.join("\n") + "\n").unwrap();
+            let doc = Doc::open(&path).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            doc
+        }
+    }
+
+    /// Prompt, a reply with three calls (one failing) and closing text, a second prompt and reply.
+    pub fn sample() -> Doc {
+        let mut l = Lines::new();
+        l.user("a1", "fix the failing test")
+            .assistant("b1", "Looking at the test first.", &[("t1", "Read", serde_json::json!({ "file_path": "/work/app/src/lib.rs" }))])
+            .result("c1", "t1", "fn add(a: i32, b: i32) -> i32 { a - b }", false)
+            .assistant("b2", "", &[("t2", "Bash", serde_json::json!({ "command": "cargo test" }))])
+            .result("c2", "t2", "running 1 test\ntest add ... FAILED\nassertion failed: add(2, 2) == 4", true)
+            .assistant(
+                "b3",
+                "The operator is wrong.",
+                &[("t3", "Edit", serde_json::json!({ "file_path": "/work/app/src/lib.rs", "old_string": "a - b", "new_string": "a + b" }))],
+            )
+            .result("c3", "t3", "The file has been updated.", false)
+            .assistant("b4", "Fixed: `add` subtracted instead of adding.", &[])
+            .user("a2", "thanks, now commit it")
+            .assistant("b5", "Committed as abc123.", &[]);
+        l.doc()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+
+    #[test]
+    fn turns_merge_a_reply_and_number_its_calls() {
+        let doc = sample();
+        let kinds: Vec<Kind> = doc.turns.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds, vec![Kind::User, Kind::Assistant, Kind::User, Kind::Assistant]);
+        let reply = &doc.turns[1];
+        assert_eq!(reply.id, "b1b1b1b1");
+        assert_eq!(reply.calls().map(|c| (c.k, c.name.as_str())).collect::<Vec<_>>(), vec![(1, "Read"), (2, "Bash"), (3, "Edit")]);
+        assert!(reply.calls().nth(1).unwrap().result.as_ref().unwrap().is_error);
+    }
+
+    #[test]
+    fn an_address_is_an_ordinal_or_any_uuid_prefix_in_the_turn() {
+        let doc = sample();
+        assert_eq!(doc.resolve("2").unwrap(), Addr { turn: 1, call: None });
+        assert_eq!(doc.resolve("b1b1b1b1").unwrap(), Addr { turn: 1, call: None });
+        // c2 is the tool_result line the reply absorbed.
+        assert_eq!(doc.resolve("c2c2").unwrap(), Addr { turn: 1, call: None });
+        assert_eq!(doc.resolve("b1b1b1b1.3").unwrap(), Addr { turn: 1, call: Some(3) });
+        assert_eq!(doc.resolve(&uid("a2")).unwrap().turn, 2);
+        assert!(doc.resolve("2.4").unwrap_err().to_string().contains("3 tool calls"));
+        assert!(doc.resolve("9").unwrap_err().to_string().contains("4 turns"));
+        assert!(doc.resolve("ffff0000").unwrap_err().to_string().contains("no message id"));
+    }
+
+    #[test]
+    fn an_id_grows_until_no_other_turn_shares_it() {
+        let mut turns: Vec<Turn> = ["abcdef01-1111", "abcdef01-2222"]
+            .iter()
+            .enumerate()
+            .map(|(i, u)| Turn {
+                n: i + 1,
+                id: String::new(),
+                uuids: vec![u.to_string()],
+                segment: 1,
+                kind: Kind::User,
+                ts: None,
+                parts: Vec::new(),
+            })
+            .collect();
+        assign_ids(&mut turns);
+        assert_eq!(turns[0].id, "abcdef01-1");
+        assert_eq!(turns[1].id, "abcdef01-2");
+    }
+
+    #[test]
+    fn a_call_address_cuts_inside_its_turn() {
+        let doc = sample();
+        let parts = |s: &Slice| (s.turn, s.lo, s.hi);
+        // Parts of the reply: text, Read, Bash, text, Edit, text.
+        let from2 = doc.slices(Some(doc.resolve("2.2").unwrap()), Some(doc.resolve("2").unwrap())).unwrap();
+        assert_eq!(from2.iter().map(parts).collect::<Vec<_>>(), vec![(1, 2, 6)]);
+        let to2 = doc.slices(None, Some(doc.resolve("2.2").unwrap())).unwrap();
+        assert_eq!(to2.iter().map(parts).collect::<Vec<_>>(), vec![(0, 0, 1), (1, 0, 3)]);
+        // The last call's range runs to the end of the turn, taking the closing text.
+        let to3 = doc.slices(None, Some(doc.resolve("2.3").unwrap())).unwrap();
+        assert_eq!(parts(to3.last().unwrap()), (1, 0, 6));
+        assert!(doc.slices(Some(doc.resolve("3").unwrap()), Some(doc.resolve("2").unwrap())).is_err());
+    }
+
+    #[test]
+    fn units_are_calls_with_their_leading_text() {
+        let doc = sample();
+        let units = doc.units(&doc.slices(None, None).unwrap());
+        let shape: Vec<(usize, usize, usize, Option<usize>)> = units.iter().map(|u| (u.turn, u.lo, u.hi, u.call)).collect();
+        assert_eq!(
+            shape,
+            vec![(0, 0, 1, None), (1, 0, 2, Some(1)), (1, 2, 3, Some(2)), (1, 3, 6, Some(3)), (2, 0, 1, None), (3, 0, 1, None)]
+        );
+        assert_eq!(doc.unit_start(&units[2]), "b1b1b1b1.2");
+        assert_eq!(doc.unit_end(&units[2]), "b1b1b1b1.2");
+        assert_eq!(doc.unit_start(&units[1]), "b1b1b1b1");
+        assert_eq!(doc.unit_end(&units[3]), "b1b1b1b1");
+    }
+
+    #[test]
+    fn a_unit_address_round_trips_through_slices() {
+        let doc = sample();
+        let all = doc.units(&doc.slices(None, None).unwrap());
+        for u in &all {
+            let from = doc.resolve(&doc.unit_start(u)).unwrap();
+            let to = doc.resolve(&doc.unit_end(u)).unwrap();
+            let again = doc.units(&doc.slices(Some(from), Some(to)).unwrap());
+            assert_eq!(again, vec![*u]);
+        }
+    }
+
+    #[test]
+    fn a_compaction_starts_a_segment_and_its_recap_is_marked() {
+        let mut l = Lines::new();
+        l.user("a1", "first").assistant("b1", "one", &[]).compact("d1", "This session is being continued").user("a2", "second");
+        let doc = l.doc();
+        assert_eq!(doc.segments, 2);
+        assert_eq!(doc.turns.iter().map(|t| (t.kind, t.segment)).collect::<Vec<_>>(), vec![
+            (Kind::User, 1),
+            (Kind::Assistant, 1),
+            (Kind::Recap, 2),
+            (Kind::User, 2),
+        ]);
+    }
+
+    #[test]
+    fn one_line_collapses_and_cuts() {
+        assert_eq!(one_line("a  b\n\nc", 20), "a b c");
+        assert_eq!(one_line("abcdefghij", 6), "abcde…");
+    }
+}

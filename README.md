@@ -128,19 +128,27 @@ State is derived from the session files themselves — the same 3s poller behind
 
 ## Skills
 
-Two [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) ship in [`skills/`](skills/), driving the `surgery` CLI:
+Three [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) ship in [`skills/`](skills/), driving the CLI:
 
+- **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill.
 - **`session-surgery`** — shrink a session's context by summarizing or pruning a range of messages into a new resumable session.
 - **`session-harvest`** — read-only mining of a session into a skill, knowledge base entry, script, or summary.
 
 To use them, symlink into your skills directory and make the binary reachable:
 
 ```bash
-ln -s "$PWD/skills/session-surgery" ~/.claude/skills/session-surgery
+for s in session-read session-surgery session-harvest; do ln -s "$PWD/skills/$s" ~/.claude/skills/$s; done
 cargo install --path crates/cli
 ```
 
-The `cargo install` puts the `claude-code-manager` binary on your PATH, which is what the skills call.
+The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skills call. It is useful without the skills too:
+
+```bash
+ccm session info <session-id>              # how big it is, and which command to read it with
+ccm session outline <session-id>           # one entry per prompt and per reply
+ccm session find <session-id> 'E0308'      # search prose, tool inputs and tool results
+ccm session show <session-id> 8fa93966.4   # one tool call's whole input and result
+```
 
 ## Architecture
 
@@ -150,7 +158,7 @@ A Cargo workspace. All session logic lives in `core`, so the app and the CLI can
 | --- | --- |
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline, surgery |
 | `crates/app` | Tauri 2 desktop app; React 19 + TypeScript + Tailwind frontend |
-| `crates/cli` | The `claude-code-manager` binary — `surgery` subcommands, driven by the skills |
+| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands and `surgery` subcommands, driven by the skills |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 

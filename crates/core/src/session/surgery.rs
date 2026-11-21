@@ -432,31 +432,55 @@ pub fn extract(
     }
 }
 
-/// Resolve a session reference (a full file path, or a bare session id) to its
+/// Resolve a session reference (a file path, a session id, or a unique prefix of one) to its
 /// jsonl path under `<root>/projects/**`.
 pub fn resolve_session_path(root: &Path, session: &str) -> Result<PathBuf> {
+    resolve_session(root, session).map(|(path, _)| path)
+}
+
+/// [`resolve_session_path`], plus the shortest way to name the session again: the path as
+/// given, or the id cut to 8 characters when no other session shares them.
+pub fn resolve_session(root: &Path, session: &str) -> Result<(PathBuf, String)> {
     let direct = PathBuf::from(session);
     if direct.is_file() {
-        return Ok(direct);
+        return Ok((direct, session.to_string()));
     }
-    let file_name = format!("{}.jsonl", session);
     let projects = paths::projects_dir(root);
-    for entry in std::fs::read_dir(&projects)?.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let candidate = dir.join(&file_name);
-        if candidate.is_file() {
-            return Ok(candidate);
+    let wanted = session.to_ascii_lowercase();
+    let short: String = wanted.chars().take(8).collect();
+    if wanted.len() < 4 {
+        return Err(anyhow!("'{}' is too short to name a session: give 4 or more characters of its id", session));
+    }
+    let mut hits: Vec<(PathBuf, String)> = Vec::new();
+    let mut share_short = 0usize;
+    for dir in std::fs::read_dir(&projects)?.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if file.extension().is_none_or(|x| x != "jsonl") {
+                continue;
+            }
+            let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+            share_short += usize::from(stem.starts_with(&short));
+            if stem == wanted {
+                hits.insert(0, (file.clone(), stem.to_string()));
+            } else if stem.starts_with(&wanted) {
+                hits.push((file.clone(), stem.to_string()));
+            }
         }
     }
-    Err(anyhow!(
-        "session '{}' not found: not an existing path, and no {} under {}",
-        session,
-        file_name,
-        projects.display()
-    ))
+    let exact = hits.first().is_some_and(|(_, stem)| *stem == wanted);
+    match hits.len() {
+        0 => Err(anyhow!(
+            "session '{}' not found: not an existing path, and no session id under {} starts with it",
+            session,
+            projects.display()
+        )),
+        n if n > 1 && !exact => Err(anyhow!("'{}' matches {} sessions: use more characters of the id", session, n)),
+        _ => {
+            let (path, stem) = hits.swap_remove(0);
+            let name = if share_short == 1 { short } else { stem };
+            Ok((path, name))
+        }
+    }
 }
 
 /// Which surgery to perform on the range.
@@ -872,6 +896,30 @@ mod tests {
         let root = std::env::temp_dir();
         assert_eq!(resolve_session_path(&root, p.to_str().unwrap()).unwrap(), p);
         std::fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn a_session_resolves_by_id_or_unique_prefix_and_gets_a_short_name() {
+        let root = std::env::temp_dir().join(format!("cm-resolve-{}-{}", std::process::id(), Uuid::new_v4()));
+        let dir = root.join("projects").join("-work-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids = [
+            "aaaaaaaa-1111-0000-0000-000000000000",
+            "aaaaaaaa-2222-0000-0000-000000000000",
+            "bbbbbbbb-0000-0000-0000-000000000000",
+        ];
+        for id in ids {
+            std::fs::write(dir.join(format!("{id}.jsonl")), "").unwrap();
+        }
+        let (path, name) = resolve_session(&root, "bbbb").unwrap();
+        assert_eq!(path, dir.join(format!("{}.jsonl", ids[2])));
+        assert_eq!(name, "bbbb");
+        assert_eq!(resolve_session(&root, ids[2]).unwrap().1, "bbbbbbbb");
+        // Two sessions share the first 8 characters, so the short name would not resolve.
+        assert_eq!(resolve_session(&root, ids[0]).unwrap().1, ids[0]);
+        assert!(resolve_session(&root, "aaaaaaaa").unwrap_err().to_string().contains("matches 2 sessions"));
+        assert!(resolve_session(&root, "cccc").unwrap_err().to_string().contains("not found"));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
