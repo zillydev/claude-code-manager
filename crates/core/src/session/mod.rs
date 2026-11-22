@@ -10,7 +10,6 @@ pub mod render;
 pub mod status;
 pub mod subagents;
 pub mod summary;
-pub mod surgery;
 pub mod tree;
 
 use std::path::PathBuf;

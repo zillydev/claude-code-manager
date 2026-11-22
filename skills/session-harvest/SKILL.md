@@ -1,13 +1,13 @@
 ---
 name: session-harvest
-description: Use when the user wants to mine a PAST Claude Code session for reusable artifacts — "what can be reused from session X", "make a skill/kb/script from messages <id>..<id>", "distill/harvest session X", "summarize what we did in session X". Read-only: it never rewrites a session (that's session-surgery). Produces skills, kb entries (runbooks live in the kb), one-off summaries, and scripts for deterministic flows.
+description: Use when the user wants to mine a PAST Claude Code session for reusable artifacts — "what can be reused from session X", "make a skill/kb/script from messages <id>..<id>", "distill/harvest session X", "summarize what we did in session X". Read-only: it never rewrites a session. Produces skills, kb entries (runbooks live in the kb), one-off summaries, and scripts for deterministic flows.
 ---
 
 # Session Harvest
 
 You are mining a finished Claude Code session for knowledge worth keeping, and turning it into durable artifacts: a **skill**, a **kb entry** (the user's runbooks live in the kb), a **summary**, or a **script** for a deterministic flow.
 
-**Read-only guarantee:** this skill only READS sessions (through `ccm session`, the commands the `session-read` skill describes) and WRITES new artifact files. It never rewrites or touches a session file — that's session-surgery's job, not this one. Confirm every file write (destination + one-line intent) before writing.
+**Read-only guarantee:** this skill only READS sessions (through `ccm session`, the commands the `session-read` skill describes) and WRITES new artifact files. It never rewrites or touches a session file. Confirm every file write (destination + one-line intent) before writing.
 
 ## Two modes (infer from the request)
 
@@ -77,7 +77,7 @@ Then ask which to generate (e.g. "make 2 and 4"). Generate each chosen one via t
 
 **kb** — Write the entry into the user's knowledge base. If they have a `kb` skill (or equivalent wiki convention), invoke it so the entry lands in the right place, matches the house style, and gets cross-referenced; otherwise ask where notes live. Runbooks are kb entries.
 
-**summary** — Write a dense, handoff-quality recap and RENDER it in chat (don't save unless asked, then save to a path the user gives). Cover, concretely: goal; decisions made and WHY; current state; concrete artifacts verbatim (file paths, names, commands+outcomes, ids, config keys+values, URLs, errors, versions); open threads; immediate next step. Drop verbose tool output and pleasantries. (Same discipline as session-surgery's summary.)
+**summary** — Write a dense, handoff-quality recap and RENDER it in chat (don't save unless asked, then save to a path the user gives). Cover, concretely: goal; decisions made and WHY; current state; concrete artifacts verbatim (file paths, names, commands+outcomes, ids, config keys+values, URLs, errors, versions); open threads; immediate next step. Drop verbose tool output and pleasantries.
 
 **script** — ONLY for a genuinely deterministic flow (a fixed sequence of commands that ran, no branching/judgment). If the flow needed decisions, recommend a **skill** instead. Write the script (shell/python as fits), make it idempotent where reasonable, propose a path from what it does (repo `scripts/`, `~/.claude`, …) and CONFIRM before writing.
 

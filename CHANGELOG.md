@@ -6,6 +6,10 @@ What changed in each release, written for people using the app. Build-time detai
 
 ## Unreleased
 
+**Removed**
+
+- **The `session-surgery` skill and the `surgery extract` / `surgery rewrite` commands are gone.** Reading a session is now done with `session-read` and `ccm session`. A replacement for summarizing or pruning a stretch of a session will come separately.
+
 **Added**
 
 - **Ask Claude about any past session.** A new `session-read` skill and `ccm session` commands let Claude answer questions about a session from its id, or about a stretch of one from two message ids, without loading the transcript. It sizes the session first, then reads only the turns, tool calls or search hits it needs. A session too long to read in one go is split into chunks, read by parallel readers and merged into one answer that names the turns it rests on. The command-line tool is also installed under the short name `ccm`.

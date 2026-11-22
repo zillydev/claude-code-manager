@@ -1,5 +1,5 @@
 //! The `claude-code-manager` CLI, also installed as `ccm`: what the skills in `skills/` drive.
-//! Read-only `session` commands, session surgery, and a `--print` smoke test.
+//! Read-only `session` commands and a `--print` smoke test.
 
 use std::path::{Path, PathBuf};
 
@@ -9,12 +9,11 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, Opts, Zone};
 use claude_code_manager_core::session::reader::{chunk, find, fmt_tok, Addr, Doc, Slice};
 use claude_code_manager_core::session::summary;
-use claude_code_manager_core::session::surgery;
 use claude_code_manager_core::store;
 use claude_code_manager_core::store::paths;
 
 #[derive(Parser, Debug)]
-#[command(name = "claude-code-manager", about = "Read and rewrite Claude Code sessions")]
+#[command(name = "claude-code-manager", about = "Read Claude Code sessions")]
 struct Cli {
     /// Override the ~/.claude root (useful for inspecting another user's tree).
     #[arg(long)]
@@ -30,11 +29,6 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Rewrite session history to reduce context (summarize or prune a range).
-    Surgery {
-        #[command(subcommand)]
-        op: SurgeryOp,
-    },
     /// Read a session without loading its file: sizes, outline, text, search, chunk plans.
     Session {
         #[command(subcommand)]
@@ -198,44 +192,6 @@ enum SessionOp {
     },
 }
 
-#[derive(Subcommand, Debug)]
-enum SurgeryOp {
-    /// Print the messages in a range (turn-snapped) — or the whole session — for
-    /// summarizing/harvesting. With --outline, print a compact one-line-per-turn map.
-    Extract {
-        /// Session file path or bare session id.
-        #[arg(long)]
-        session: String,
-        /// Start message id (uuid). Omit (with --to) to read the whole session.
-        #[arg(long)]
-        from: Option<String>,
-        /// End message id (uuid). Omit (with --from) to read the whole session.
-        #[arg(long)]
-        to: Option<String>,
-        /// Compact map: one line per turn (ids + tool-call one-liners), no outputs.
-        #[arg(long)]
-        outline: bool,
-        /// Cover ALL conversation trees (pre-compaction + active), not just the active path.
-        #[arg(long)]
-        all_segments: bool,
-    },
-    /// Write a new session with the range pruned or replaced by a summary.
-    Rewrite {
-        #[arg(long)]
-        session: String,
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-        /// "prune" or "summary".
-        #[arg(long)]
-        mode: String,
-        /// File containing the summary text (required for --mode summary).
-        #[arg(long)]
-        summary_file: Option<PathBuf>,
-    },
-}
-
 /// `6000`, `20k`, `1.5k`; `none` or `0` for no limit.
 fn parse_tokens(s: &str) -> Result<Option<usize>> {
     let t = s.trim().to_ascii_lowercase();
@@ -278,7 +234,7 @@ struct Target {
 
 impl Target {
     fn open(root: &Path, session: &str, range: Option<&RangeArgs>) -> Result<Target> {
-        let (path, name) = surgery::resolve_session(root, session)?;
+        let (path, name) = paths::resolve_session(root, session)?;
         let doc = Doc::open(&path).with_context(|| format!("could not read {}", path.display()))?;
         let from = range.and_then(|r| r.from.as_deref()).map(|a| doc.resolve(a)).transpose()?;
         let to = range.and_then(|r| r.to.as_deref()).map(|a| doc.resolve(a)).transpose()?;
@@ -392,43 +348,6 @@ pub fn run() -> Result<()> {
 
     if let Some(Command::Session { op }) = &cli.command {
         return session(&root, op);
-    }
-
-    if let Some(Command::Surgery { op }) = &cli.command {
-        use claude_code_manager_core::session::surgery::RewriteMode;
-        match op {
-            SurgeryOp::Extract { session, from, to, outline, all_segments } => {
-                let path = surgery::resolve_session_path(&root, session)?;
-                print!(
-                    "{}",
-                    surgery::extract(&path, from.as_deref(), to.as_deref(), *outline, *all_segments)?
-                );
-            }
-            SurgeryOp::Rewrite { session, from, to, mode, summary_file } => {
-                let path = surgery::resolve_session_path(&root, session)?;
-                let m = match mode.as_str() {
-                    "prune" => RewriteMode::Prune,
-                    "summary" => RewriteMode::Summary,
-                    other => anyhow::bail!("--mode must be 'prune' or 'summary', got '{}'", other),
-                };
-                let summary_text = match summary_file {
-                    Some(f) => Some(std::fs::read_to_string(f).context("could not read --summary-file")?),
-                    None => None,
-                };
-                let out = surgery::rewrite(&root, &path, from, to, m, summary_text.as_deref())?;
-                println!("new session: {}", out.commit.new_session_id);
-                println!("path: {}", out.commit.new_path);
-                println!("resume with: claude --resume {}", out.commit.new_session_id);
-                println!(
-                    "messages: {} -> {}  (removed ~{} bytes)",
-                    out.messages_before, out.messages_after, out.removed_bytes
-                );
-                if !out.commit.repairs.is_empty() {
-                    println!("tool-pairing repairs: {}", out.commit.repairs.len());
-                }
-            }
-        }
-        return Ok(());
     }
 
     if cli.print {

@@ -4,7 +4,7 @@ A desktop app for browsing, searching, branching, and resuming [Claude Code](htt
 
 Claude Code stores every session as a JSON-lines file under `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`, linked into a tree by `parentUuid`. That format is great for the CLI and awkward for everything else: you can't easily find the session where you solved something, fork a conversation before it went sideways, or trim a bloated context. This reads those files directly and gives you a real interface over them.
 
-> **Safety first:** every fork / surgery writes a **new** session file. Your original transcripts are never mutated.
+> **Safety first:** every fork writes a **new** session file. Your original transcripts are never mutated.
 
 ## What it does
 
@@ -20,7 +20,6 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 **Branch (copy-on-edit, always)**
 - **Fork from any message** into a new resumable session. The fork is a verbatim copy of the file up to that point — nothing is flattened or trimmed — so abandoned branches and pre-compaction history come along, and Claude resumes it exactly as it stood.
-- **Session surgery** (CLI + skill): summarize or prune a range of messages to reclaim context, emitting a new session Claude Code will happily resume.
 
 **Organize**
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
@@ -128,16 +127,15 @@ State is derived from the session files themselves — the same 3s poller behind
 
 ## Skills
 
-Three [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) ship in [`skills/`](skills/), driving the CLI:
+Two [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) ship in [`skills/`](skills/), driving the CLI:
 
 - **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill.
-- **`session-surgery`** — shrink a session's context by summarizing or pruning a range of messages into a new resumable session.
 - **`session-harvest`** — read-only mining of a session into a skill, knowledge base entry, script, or summary.
 
 To use them, symlink into your skills directory and make the binary reachable:
 
 ```bash
-for s in session-read session-surgery session-harvest; do ln -s "$PWD/skills/$s" ~/.claude/skills/$s; done
+for s in session-read session-harvest; do ln -s "$PWD/skills/$s" ~/.claude/skills/$s; done
 cargo install --path crates/cli
 ```
 
@@ -156,9 +154,9 @@ A Cargo workspace. All session logic lives in `core`, so the app and the CLI can
 
 | Crate | What it is |
 | --- | --- |
-| `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline, surgery |
+| `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
 | `crates/app` | Tauri 2 desktop app; React 19 + TypeScript + Tailwind frontend |
-| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands and `surgery` subcommands, driven by the skills |
+| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands, driven by the skills |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 

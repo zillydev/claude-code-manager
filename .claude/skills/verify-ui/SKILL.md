@@ -15,7 +15,7 @@ The user does only the final check. Before you stop and ask for it, exercise the
 - runs its own Vite server from **this checkout**, so frontend edits hot-reload into it;
 - uses a throwaway config dir (`/tmp/ccm-agent-<hash>/config`), so the user's config, bookmarks, session meta and status file are untouched.
 
-It reads the user's real `~/.claude` sessions. Treat them as read-only: never press delete, fork, rename, surgery or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete, fork and the status-plugin toggle (`agent_bridge::refuse_in_agent`), showing an error instead; guard any new command that writes `~/.claude` the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
+It reads the user's real `~/.claude` sessions. Treat them as read-only: never press delete, fork, rename or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete, fork and the status-plugin toggle (`agent_bridge::refuse_in_agent`), showing an error instead; guard any new command that writes `~/.claude` the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
 
 | command | when |
 |---|---|

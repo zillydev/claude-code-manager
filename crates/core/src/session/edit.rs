@@ -131,9 +131,8 @@ pub fn commit(root: &Path, path_lines: &[&RawLine], opts: &CommitOpts) -> Result
 
     // 2.5. Backfill timestamps. Claude Code's session discovery rejects a file
     // with a null/absent `timestamp` on a message line, so every emitted message
-    // must carry a valid timestamp. Synthesized lines (a surgery summary, a
-    // repaired tool_result) and any source message lacking one are filled by
-    // carrying forward the last valid timestamp; a leading gap (no prior valid
+    // must carry a valid timestamp. A synthesized tool_result or a message lacking one
+    // carries forward the last valid timestamp; a leading gap (no prior valid
     // ts) uses the first valid timestamp in the list, else now.
     let fallback_ts = values
         .iter()

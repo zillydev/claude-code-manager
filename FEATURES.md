@@ -1,14 +1,14 @@
 # claude-code-manager — Features
 
-A tool to browse, search, edit, compact, harvest, and resume Claude Code session `.jsonl` files. A **Tauri 2 + React 19 desktop app** over a reusable Rust core (`claude-code-manager-core`).
+A tool to browse, search, edit, harvest, and resume Claude Code session `.jsonl` files. A **Tauri 2 + React 19 desktop app** over a reusable Rust core (`claude-code-manager-core`).
 
 > **Maintenance:** update this file **on the feature branch** as the last step before merging a NEW capability, so the entry lands in the same commit as the feature — fixes and refinements need no entry. Each entry links to its design spec in `docs/specs/` for the full rationale. Per-feature specs are the source of truth for *why/how*; this file is the index of *what exists now*. Entries the proofs cover also say how a user reaches the feature (`Reach:`) and name the proof that shows it works (`Proof:`); a new feature the UI shows gets both, so this file stays the map agents verify and explore from.
 
 ## Architecture
 
-- **Cargo workspace:** `crates/core` (lib — parsing/render/store/surgery; deliberately front-end agnostic so another UI can be added later), `crates/app` (Tauri 2 + React/TS/Vite/Tailwind — the interface), `crates/cli` (the `claude-code-manager` binary, also installed as `ccm`: read-only `session` commands and `surgery` subcommands, driven by the skills).
+- **Cargo workspace:** `crates/core` (lib — parsing/render/store; deliberately front-end agnostic so another UI can be added later), `crates/app` (Tauri 2 + React/TS/Vite/Tailwind — the interface), `crates/cli` (the `claude-code-manager` binary, also installed as `ccm`: read-only `session` commands, driven by the skills).
 - Operates on `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` — one JSON object per line, linked into a tree by `parentUuid`.
-- **Copy-on-edit safety:** every fork/edit/delete/surgery writes a NEW session file; originals are never mutated (sole exception: rename, which appends a `custom-title` line in place).
+- **Copy-on-edit safety:** every fork/edit/delete writes a NEW session file; originals are never mutated (sole exception: rename, which appends a `custom-title` line in place).
 - Run: `make dev` (`scripts/dev.sh`: Vite + debug app, relaunchable) · `make build` · `make test` · `make print` (CLI smoke test).
 
 ## Browsing & viewing
@@ -52,12 +52,11 @@ A tool to browse, search, edit, compact, harvest, and resume Claude Code session
 
 - **Message bookmarks** — flag any user/assistant message from its ⋯ menu (metadata-only, so pre-compaction turns work too); stored as the turn's head uuid in `session-meta.json` (`bookmarks: [uuid]`), live across windows. An accent **⚑** marks bookmarked turns; the sidebar's **⚑ tab** shows the all-sessions browser — grouped by session, snippets + times via `message_previews` — where a click opens that session scrolled to the message (instantly when it's already open). Query them too: `is:bookmarked` in the find tab. Derived sessions do NOT inherit bookmarks. In the open session a bookmarked message also gets a ⚑ tick beside the scrollbar. Reach: a message's ⋯ or right-click menu → Bookmark; the sidebar's ⚑ tab (⌘2). Proof: scripts/proofs/bookmarks.sh → `2026-08-05-message-bookmarks-design`
 
-## Editing & surgery
+## Editing
 
 - **Fork from here** — copies the session file **as-is** up to the chosen message (file order), changing only what session identity requires: a new `sessionId` on every line, `forkedFrom` on the cut line, a fresh `last-prompt`, and — only if the copy would otherwise end on an unanswered `tool_use` — one synthesized `tool_result`. Nothing is flattened, trimmed, or re-uuid'd, so abandoned rewind branches and pre-compaction segments (including the `isCompactSummary` bridge) come along. The cut extends over the `tool_result` lines answering it, so a call is never separated from its result. → `2026-05-30-session-editor-design`
-- **Edit / delete a message** — REMOVED pending a reimplementation (UI, `useEditor` handlers, and the `commit_session` / `delete_message` / `open_for_edit` commands are gone). `core::edit::commit` — the flatten/relink/repair pipeline — stays, since surgery uses it, and the renderer still emits `editable` / `edit_uuid` for the rebuild. → `2026-05-30-session-editor-design`
+- **Edit / delete a message** — REMOVED pending a reimplementation (UI, `useEditor` handlers, and the `commit_session` / `delete_message` / `open_for_edit` commands are gone). `core::edit::commit` — the flatten/relink/repair pipeline — stays for the rebuild, and the renderer still emits `editable` / `edit_uuid` for the rebuild. → `2026-05-30-session-editor-design`
 - **Delete a session** (trash with restore) — or **several at once**: ⌘-click rows to pick them and ⇧-click to pick the range from the last one (a plain click still opens, and clears the pick); picked rows get a check in the status-dot gutter, the footer turns into "N selected · Delete · Clear" (two-step Delete, Esc clears), and right-clicking a picked row offers "Delete N sessions". As in Finder, the first ⌘-click also picks the open session and a ⇧-click with nothing picked runs from it — unless a filter hides it; a filter that hides a picked row drops it. Deleting scrolls the list back to where the pick began (or the nearest row that outlived it), rather than leaving you where the last click was. Any session being deleted with a live terminal has it closed first — through the ⌘W dialog when Claude is mid-turn — so claude never keeps writing to a file that moved.
-- **`session-surgery` skill + CLI** (`surgery extract` / `rewrite`) — summarize or prune a turn-snapped message range → a new resumable session (timestamps backfilled so `claude --resume` accepts it). `--from/--to` accept a uuid **prefix**. → `2026-05-30-session-surgery-skill-design`, `2026-06-18-surgery-rewrite-parity-design`
 
 ## Lineage
 
@@ -74,8 +73,7 @@ A tool to browse, search, edit, compact, harvest, and resume Claude Code session
 
 ## Harvest (read-only session mining)
 
-- **`session-harvest` skill** — outline-first navigation through `ccm session` (`outline`, then `read --from/--to --detail results`; `surgery extract --outline [--all-segments]` remains as the older map), drill down by range, classify spans → produce a **skill / kb entry / script / summary**. Ranks candidates by reuse over novelty; checks for an already-written distillation before proposing kb/summary. Read-only re sessions. → `2026-06-18-session-harvest-design`, `-harvest-all-segments-`, `-sharpen-harvest-tooling-`
-- Outline & drill-down clean machinery: command echoes → `/cmd`, task-notifications collapsed, slash-command/empty turns skipped, embedded skill prompts elided. → `2026-06-18-clean-noisy-messages-design`, `-elide-skill-prompts-design`
+- **`session-harvest` skill** — outline-first navigation through `ccm session` (`outline`, then `read --from/--to --detail results`), drill down by range, classify spans → produce a **skill / kb entry / script / summary**. Ranks candidates by reuse over novelty; checks for an already-written distillation before proposing kb/summary. Read-only re sessions. → `2026-06-18-session-harvest-design`, `-harvest-all-segments-`, `-sharpen-harvest-tooling-`
 
 ## Multi-window
 
@@ -120,7 +118,7 @@ A tool to browse, search, edit, compact, harvest, and resume Claude Code session
 - **Guided dev mode** (`make dev-guided` / `scripts/guided.sh`, debug macOS only) — a visible dev window on a sandbox for the user's final check: `${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided` holds a Claude config dir (mirroring the user's settings, plugins, skills and hooks) and an app config dir, with a one-time `claude auth login` into it and a window titled "Claude Code Manager — guided" on its own Vite port; ⌘⇧R rebuilds and keeps the sandbox, launching never wipes it. Before the hand-off the agent runs `guided.sh reset` (refused while another worktree owns the sandbox), `copy`s the real sessions the test needs (pointed at a scratch folder), writes small hand-made ones and `settings`, then walks the user through one step per message, checking the window with `scripts/ui --guided` and finishing with `guided.sh release`. `agent-app.sh --sandbox DIR` runs the hidden copy on the same sandbox. Part of the `verify-ui` skill and `CLAUDE.md` definition of done.
 - **Dev Rebuild & Relaunch** (⌘⇧R, Develop menu — `make dev` only) — rebuilds while the windows stay up; on success relaunches via the `scripts/dev.sh` loop (exit code 75) restoring every window's frame, open session and sidebar tab; on failure a banner shows the compiler errors with Retry and the old build keeps running. → `2026-09-14-dev-rebuild-relaunch-design`
 - `~/.claude/settings.json` has `cleanupPeriodDays: 36500` so sessions aren't auto-pruned.
-- Skills live in `skills/` (`session-read`, `session-surgery`, `session-harvest`).
+- Skills live in `skills/` (`session-read`, `session-harvest`).
 - **App icon:** `crates/app/icons/icon.svg` is the source (dark squircle, mono "ccm" wordmark, Apple icon-grid margin baked in). Regenerate the PNG/`.icns`/`.ico` set with `cargo tauri icon <1024px raster>` from `crates/app/` — it overwrites `icons/`, then drop the mobile/Windows-Store variants it also emits.
 - **App name:** `productName` in `tauri.conf.json` is "Claude Code Manager" (Dock/Finder/⌘-Tab label and the `.app` filename; window title matches). The bundle `identifier` and config dir stay `claude-code-manager` — those are the stable ids macOS keys permissions on. Dev runs are unbundled, and LaunchServices names those after the binary file, so `src/dock_name.rs` sets the LS display name at startup (JDK `-Xdock:name` technique, `dlsym`-resolved, macOS debug builds only).
 
