@@ -8,7 +8,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Removed**
 
-- **The `session-surgery` skill and the `surgery extract` / `surgery rewrite` commands are gone.** Reading a session is now done with `session-read` and `ccm session`. A replacement for summarizing or pruning a stretch of a session will come separately.
+- **The `session-surgery` and `session-harvest` skills, and the `surgery extract` / `surgery rewrite` commands, are gone.** Reading a session is now done with `session-read` and `ccm session`. A replacement for summarizing or pruning a stretch of a session will come separately.
 
 **Added**
 

@@ -1,4 +1,4 @@
-//! The `claude-code-manager` CLI, also installed as `ccm`: what the skills in `skills/` drive.
+//! The `claude-code-manager` CLI, also installed as `ccm`: what the `session-read` skill drives.
 //! Read-only `session` commands and a `--print` smoke test.
 
 use std::path::{Path, PathBuf};

@@ -127,19 +127,18 @@ State is derived from the session files themselves — the same 3s poller behind
 
 ## Skills
 
-Two [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) ship in [`skills/`](skills/), driving the CLI:
+A [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) ships in [`skills/`](skills/), driving the CLI:
 
 - **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill.
-- **`session-harvest`** — read-only mining of a session into a skill, knowledge base entry, script, or summary.
 
-To use them, symlink into your skills directory and make the binary reachable:
+To use it, symlink it into your skills directory and make the binary reachable:
 
 ```bash
-for s in session-read session-harvest; do ln -s "$PWD/skills/$s" ~/.claude/skills/$s; done
+ln -s "$PWD/skills/session-read" ~/.claude/skills/session-read
 cargo install --path crates/cli
 ```
 
-The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skills call. It is useful without the skills too:
+The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skill calls. It is useful without the skill too:
 
 ```bash
 ccm session info <session-id>              # how big it is, and which command to read it with
@@ -156,7 +155,7 @@ A Cargo workspace. All session logic lives in `core`, so the app and the CLI can
 | --- | --- |
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
 | `crates/app` | Tauri 2 desktop app; React 19 + TypeScript + Tailwind frontend |
-| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands, driven by the skills |
+| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands, driven by the `session-read` skill |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 
