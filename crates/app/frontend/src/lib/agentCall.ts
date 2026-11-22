@@ -1,5 +1,4 @@
 /** Display helpers for Agent tool calls, named Task in older sessions. Pure. */
-import type { RenderedTurn } from "../types";
 
 export const isAgentTool = (name: string) => name === "Agent" || name === "Task";
 
@@ -48,21 +47,6 @@ export function sendReceipt(resultText: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Each background agent's id → the description of the Agent call that launched it, to name a message's recipient. */
-export function agentNames(turns: RenderedTurn[]): Map<string, string> {
-  const names = new Map<string, string>();
-  for (const t of turns) {
-    if (t.type !== "assistant") continue;
-    for (const b of t.blocks) {
-      if (b.type !== "tool_call" || !isAgentTool(b.name)) continue;
-      const id = asyncLaunchId(b.result?.text ?? null);
-      const desc = str(b.input_full.description);
-      if (id && desc) names.set(id, desc);
-    }
-  }
-  return names;
 }
 
 /** Task notifications whose result is a report written in markdown; a shell or MCP task's stays raw. */

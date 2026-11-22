@@ -108,7 +108,10 @@ def locate(window, target, scroll=True):
 if (!els.length) return null;
 const el = els[0];
 const r0 = el.getBoundingClientRect();
-if (%s && (r0.top < 0 || r0.left < 0 || r0.bottom > innerHeight || r0.right > innerWidth)) {
+// Off the window, or under something pinned over the scroller (the session's details panel): a click there misses.
+const hit = document.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2);
+const covered = !hit || !(el.contains(hit) || hit.contains(el));
+if (%s && (covered || r0.top < 0 || r0.left < 0 || r0.bottom > innerHeight || r0.right > innerWidth)) {
   el.scrollIntoView({ block: "center", inline: "center" });
   // The scroll's events land a frame later; a person's click comes after them, not before.
   await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));

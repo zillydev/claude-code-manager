@@ -9,18 +9,9 @@ import { diffText, toolDiff } from "./toolDiff";
 import { askLines, askReply, askText } from "./askQuestion";
 import { bashLines, bashText } from "./bashBody";
 import { fileChangesText } from "./fileChanges";
-import {
-  agentPrompt,
-  asyncLaunchId,
-  isAgentTool,
-  launchLine,
-  proseTask,
-  sendMessageBody,
-  sendReceipt,
-  summaryIsOwn,
-} from "./agentCall";
+import { proseTask, summaryIsOwn } from "./agentCall";
 import { markdownText } from "../components/markdown";
-import { workflowLaunchLine, workflowMarkdown } from "./workflowCall";
+import { plainResult, proseInput, proseResult, resultLine } from "./toolBodies";
 import { taskReportMarkdown } from "./taskReport";
 import type { Span } from "./findMatcher";
 import type { AppearanceMode } from "./appearance";
@@ -103,37 +94,19 @@ export function toolInputText(
     const lines = askLines(input, result);
     if (lines) return askText(lines);
   }
-  if (isAgentTool(name)) {
-    const prompt = agentPrompt(input);
-    if (prompt) return markdownText(prompt);
-  }
-  if (name === "SendMessage") {
-    const body = sendMessageBody(input);
-    if (body) return markdownText(body);
-  }
-  if (name === "Workflow") {
-    const md = workflowMarkdown(input);
-    if (md) return markdownText(md);
-  }
+  const prose = proseInput(name, input);
+  if (prose) return markdownText(prose);
   return JSON.stringify(input, null, 2);
 }
 
 /** The exact text ToolCall renders for a tool's result (MCP JSON prettified, terminal escapes resolved, an Agent's
  *  report as markdown). */
 export function toolResultText(result: ToolCallResult, name = ""): string {
-  if (isAgentTool(name) && !result.is_error) {
-    const id = asyncLaunchId(result.text);
-    return id ? launchLine(id) : markdownText(result.text);
-  }
-  if (name === "SendMessage" && !result.is_error) {
-    const line = sendReceipt(result.text);
-    if (line) return line;
-  }
-  if (name === "Workflow" && !result.is_error) {
-    const line = workflowLaunchLine(result.text);
-    if (line) return line;
-  }
-  return ansiText(prettyResultText(result.text));
+  const line = resultLine(name, result);
+  if (line) return line;
+  const prose = proseResult(name, result);
+  if (prose) return markdownText(prose);
+  return ansiText(prettyResultText(plainResult(name, result) ?? result.text));
 }
 
 /** The exact text a task notification's body renders: an agent's report as markdown, anything else as terminal text. */

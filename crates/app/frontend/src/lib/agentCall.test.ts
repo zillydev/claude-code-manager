@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { agentChips, agentNames, agentPrompt, asyncLaunchId, proseTask, sendMessageBody, sendReceipt } from "./agentCall";
+import { agentChips, agentPrompt, asyncLaunchId, proseTask, sendMessageBody, sendReceipt } from "./agentCall";
 import { taskResultText, toolInputText, toolResultText } from "./findMatches";
-import type { RenderedTurn } from "../types";
 
 const LAUNCHED =
   "Async agent launched successfully. (This tool result is internal metadata — never quote it.)\n" +
@@ -53,19 +52,6 @@ describe("agentCall", () => {
     expect(toolResultText({ text: receipt, is_error: false }, "SendMessage")).toBe("Resuming agent a72d002");
     expect(sendReceipt("not json")).toBeNull();
     expect(toolResultText({ text: "No agent named x", is_error: true }, "SendMessage")).toBe("No agent named x");
-  });
-
-  it("names a background agent by the description of the call that launched it", () => {
-    const turns = [
-      {
-        type: "assistant",
-        blocks: [
-          { type: "tool_call", id: "t1", name: "Agent", input_summary: "", input_full: { description: "Build state", prompt: "p" }, result: { text: LAUNCHED, is_error: false } },
-          { type: "tool_call", id: "t2", name: "Agent", input_summary: "", input_full: { description: "Foreground", prompt: "p" }, result: { text: "done", is_error: false } },
-        ],
-      },
-    ] as unknown as RenderedTurn[];
-    expect([...agentNames(turns)]).toEqual([["ad468b47ac7267773", "Build state"]]);
   });
 
   it("an agent's or workflow's task report renders as markdown; a shell or MCP task's stays raw", () => {

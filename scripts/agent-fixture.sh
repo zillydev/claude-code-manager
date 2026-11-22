@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One session that launches subagents (background, foreground, a failed launch), messages one, and gets task notices;
+# One session that launches subagents and workflows, messages one, runs a skill, tracks and stops tasks, gets notices;
 # two subagents have transcripts recording the effort they ran at, and the harness agent has yet to write one.
 set -euo pipefail
 [[ $# -eq 1 ]] || { echo "usage: $0 CLAUDE_CONFIG_DIR" >&2; exit 1; }
@@ -87,6 +87,22 @@ tool("t7", "Workflow", {"scriptPath": "/tmp/skills/session-read/session-digest.j
 task("completed", 'Dynamic workflow "review-changes" completed',
      json.dumps({"answer": "You reported **14 bugs**.\n\n## Chunk 1\n- YouTube capture worked"})[:-8]
      + "\n... (truncated 118018 chars, full result in /tmp/tasks/wsj6l0ewo.output)")
+tool("t8", "Skill", {"skill": "kb", "args": "search for **DNS** activation"}, "Launching skill: kb")
+tool("t14", "TaskList", {}, "No tasks found")
+tool("t9", "TaskCreate", {"subject": "Port the protocol", "description": "Move `chat/protocol.rs` over and keep its **tests** green", "activeForm": "Porting"},
+     "Task #1 created successfully: Port the protocol")
+tool("t10", "TaskUpdate", {"taskId": "1", "status": "in_progress"}, "Updated task #1 status")
+tool("t11", "TaskUpdate", {"taskId": "1", "addBlockedBy": ["2"], "description": "Waiting on the **fixtures**"},
+     "Updated task #1 blockedBy, description")
+tool("t12", "Bash", {"command": "tail -F chat.log", "description": "Watch the chat log", "run_in_background": True},
+     "Command did not complete within its 120s timeout and was moved to the background (ID: b28f2owu2). "
+     "Output is being written to: /tmp/tasks/b28f2owu2.output")
+tool("t15", "TaskGet", {"taskId": "1"}, "Task #1: Port the protocol\nStatus: in_progress")
+tool("t16", "TaskOutput", {"task_id": "b28f2owu2", "block": True, "timeout": 30000},
+     "<retrieval_status>timeout</retrieval_status>\n\n<task_id>b28f2owu2</task_id>\n\n<task_type>local_bash</task_type>\n\n"
+     "<status>running</status>\n\n<output>\nconnected\nwaiting for messages\n</output>")
+tool("t13", "TaskStop", {"task_id": "b28f2owu2"},
+     json.dumps({"message": "Successfully stopped task: b28f2owu2 (tail -F chat.log)", "task_id": "b28f2owu2"}))
 say("All four are accounted for.")
 sub = os.path.join(proj, sid, "subagents")
 os.makedirs(sub, exist_ok=True)

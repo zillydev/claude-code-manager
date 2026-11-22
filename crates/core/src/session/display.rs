@@ -259,6 +259,8 @@ fn named_label(name: &str, input: &serde_json::Value) -> Option<String> {
                 .collect();
             Some(format!("#{id} {}", changes.join(" · ")).trim_end().to_string())
         }
+        "TaskCreate" => field("subject"),
+        "TaskList" => Some("all tasks".to_string()),
         "TaskStop" | "TaskGet" | "TaskOutput" => field("task_id").or_else(|| field("taskId")),
         _ => None,
     }
@@ -413,6 +415,9 @@ mod tests {
         let done = serde_json::json!({"taskId": "4", "status": "completed"});
         assert_eq!(tool_input_summary("TaskUpdate", &done), "#4 status completed");
         assert_eq!(tool_input_summary("TaskStop", &serde_json::json!({"task_id": "bffuik9ep"})), "bffuik9ep");
+        let create = serde_json::json!({"subject": "Port the protocol", "description": "d", "activeForm": "Porting"});
+        assert_eq!(tool_input_summary("TaskCreate", &create), "Port the protocol");
+        assert_eq!(tool_input_summary("TaskList", &serde_json::json!({})), "all tasks");
     }
 
     #[test]

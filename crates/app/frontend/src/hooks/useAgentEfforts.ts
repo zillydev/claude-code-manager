@@ -2,6 +2,7 @@ import { createContext, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { RenderedTurn } from "../types";
 import { isAgentTool } from "../lib/agentCall";
+import type { SessionNames } from "../lib/sessionNames";
 
 type Efforts = ReadonlyMap<string, string>;
 const NONE: Efforts = new Map();
@@ -9,8 +10,8 @@ const NONE: Efforts = new Map();
 /** The effort each Agent call's subagent ran at, by tool call id. */
 export const AgentEffortsContext = createContext<Efforts>(NONE);
 
-/** Each background agent's id → its Agent call's description (`agentNames`). */
-export const AgentNamesContext = createContext<ReadonlyMap<string, string>>(NONE);
+/** Names for the ids the session's calls pass around (`sessionNames`). */
+export const SessionNamesContext = createContext<SessionNames>({ background: new Map(), tasks: new Map() });
 
 function agentCallIds(turns: RenderedTurn[]): string[] {
   const ids: string[] = [];

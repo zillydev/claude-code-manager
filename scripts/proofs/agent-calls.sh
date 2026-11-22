@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: Agent calls show chips (with the recorded effort), markdown prompts and reports and a one-line launch; SendMessage names its recipient; Workflow shows its script highlighted; task notices show a status pill and a markdown report; find lands inside each.
+# Proof: Agent, SendMessage, Workflow, Skill and task calls read as prose, chips and one-line receipts instead of JSON, names resolved from the session; task notices show a status pill and a markdown report; find lands inside each.
 # fixture: scripts/agent-fixture.sh
 set -euo pipefail
 
@@ -25,7 +25,7 @@ scripts/ui key cmd+a
 scripts/ui type 'under <sandbox>/chat-work'
 scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === 'under <sandbox>/chat-work'" --timeout 5
 # A message's summary and an Agent's description live only in the row, and find still reaches them.
-for q in 'Protocol fixes from the review' 'Check spec coverage' 'Review the diff for bugs'; do
+for q in 'Protocol fixes from the review' 'Check spec coverage' 'Review the diff for bugs' 'Port the protocol'; do
   scripts/ui key cmd+a
   scripts/ui type "$q"
   scripts/ui until "[...(CSS.highlights.get('cm-find-active') ?? [])][0]?.toString() === '$q'" --timeout 5
@@ -73,3 +73,18 @@ scripts/ui click 'text=Dynamic workflow "review-changes" completed'
 scripts/ui wait 'text=… 118018 more characters in /tmp/tasks/wsj6l0ewo.output' --timeout 5
 [[ "$(scripts/ui js "[...document.querySelectorAll('[data-seg-id\$=\":task-result\"] h2')].map((h) => h.innerText).join()")" == 'Chunk 1' ]]
 [[ "$(scripts/ui js "document.body.innerText.includes('{\"answer\"')")" == false ]]
+
+# A skill shows its args as markdown and its launch as one word; tasks read by number and subject with a status pill;
+# output and stop calls name what they read or stopped, from the launch that started it.
+rows() { scripts/ui js "[...document.querySelectorAll('button')].map((b) => b.innerText.replace(/\s+/g, ' ').trim()).filter((t) => /^▸ (Skill|Task\w+):/.test(t)).join(' | ')"; }
+[[ "$(rows)" == '▸ Skill: kb · search for **DNS** activation | ▸ TaskList: all tasks | ▸ TaskCreate: Port the protocol #1 | ▸ TaskUpdate: #1 Port the protocol in progress | ▸ TaskUpdate: #1 Port the protocol blocked by #2 | ▸ TaskGet: #1 Port the protocol | ▸ TaskOutput: Watch the chat log running b28f2owu2 | ▸ TaskStop: Watch the chat log b28f2owu2' ]]
+[[ "$(scripts/ui js "document.querySelector('[data-todo-status]').dataset.todoStatus")" == in_progress ]]
+scripts/ui click 'text=kb · search for **DNS** activation'
+scripts/ui wait 'text=launched' --timeout 5
+scripts/ui click 'text=TaskStop:'
+scripts/ui wait 'text=stopped' --timeout 5
+[[ "$(scripts/ui js "document.body.innerText.includes('Successfully stopped')")" == false ]]
+scripts/ui click 'text=TaskOutput:'
+scripts/ui wait 'text=Waits up to 30s for task b28f2owu2' --timeout 5
+[[ "$(scripts/ui js "document.body.innerText.includes('shell command · running · stopped waiting')")" == true ]]
+[[ "$(scripts/ui js "document.body.innerText.includes('<retrieval_status>')")" == false ]]

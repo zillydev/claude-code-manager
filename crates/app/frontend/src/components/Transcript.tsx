@@ -30,8 +30,9 @@ import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
 import { ArrowDown, ArrowUp, Ellipsis, GitFork } from "lucide-react";
 import { useWindowView } from "../hooks/useWindowView";
-import { AgentEffortsContext, AgentNamesContext, useAgentEfforts } from "../hooks/useAgentEfforts";
-import { agentNames, proseTask } from "../lib/agentCall";
+import { AgentEffortsContext, SessionNamesContext, useAgentEfforts } from "../hooks/useAgentEfforts";
+import { proseTask } from "../lib/agentCall";
+import { sessionNames } from "../lib/sessionNames";
 import { PlainMarkdown } from "./markdown";
 import { taskResultText } from "../lib/findMatches";
 import { taskReportMarkdown } from "../lib/taskReport";
@@ -547,12 +548,12 @@ export default function Transcript({
   const { stats } = session;
   const imageCtx = useImagePathCtx(session.id, session.turns, stats.cwd);
   const agentEfforts = useAgentEfforts(session.source_path, session.turns);
-  const names = useMemo(() => agentNames(session.turns), [session.turns]);
+  const names = useMemo(() => sessionNames(session.turns), [session.turns]);
 
   return (
     <ImagePathContext.Provider value={imageCtx}>
     <AgentEffortsContext.Provider value={agentEfforts}>
-    <AgentNamesContext.Provider value={names}>
+    <SessionNamesContext.Provider value={names}>
     <div className="relative flex flex-col h-full">
       {/* Header bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
@@ -823,7 +824,7 @@ export default function Transcript({
         </div>
       )}
     </div>
-    </AgentNamesContext.Provider>
+    </SessionNamesContext.Provider>
     </AgentEffortsContext.Provider>
     </ImagePathContext.Provider>
   );
