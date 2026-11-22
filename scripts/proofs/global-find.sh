@@ -29,7 +29,7 @@ scripts/ui key cmd+3
 search 'step 7 of the build'
 scripts/ui click 'text=Question 7: how does step 7 of the build work?'
 landed A-u7
-[[ "$(scripts/ui eval 'document.querySelector("input[placeholder=\"Find in session\"]").value')" == "step 7 of the build" ]]
+[[ "$(scripts/ui js 'document.querySelector("input[placeholder=\"Find in session\"]").value')" == "step 7 of the build" ]]
 
 # A hit in the session already open scrolls to it.
 search 'step 2 of the build'

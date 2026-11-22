@@ -47,8 +47,8 @@ scripts/ui key Escape; scripts/ui key cmd+k; scripts/ui key shift+Tab
 scripts/ui key cmd+a; scripts/ui key Backspace   # ⌘ keys the page doesn't take run the app menu item, as in the real app
 scripts/ui wait 'text=Loading…' --gone --timeout 30
 scripts/ui until 'document.querySelector("#x")?.getBoundingClientRect().top >= 0' --timeout 5   # a page expression holds
-scripts/ui eval 'document.querySelectorAll(".row").length'
-scripts/ui eval --body 'const r = await something(); return r'
+scripts/ui js 'document.querySelectorAll(".row").length'
+scripts/ui js --body 'const r = await something(); return r'
 scripts/ui logs [--clear]             # console errors/warnings, uncaught errors, rejections
 scripts/ui effects [--clear] [--wait TEXT]   # what the copy would have done outside itself (opening Zed): it records instead
 scripts/ui resize 900 700             # layout at other sizes
@@ -87,13 +87,13 @@ A proof is the walk from step 2 kept as a script, so nobody has to rediscover ho
 set -euo pipefail
 scripts/ui focus
 scripts/ui wait '[data-session-id="…"]' --timeout 10
-[[ "$(scripts/ui eval "document.querySelector('[data-session-id=\"…\"]').innerText")" == *"⮌ from B: and how would you fix it?"* ]]
+[[ "$(scripts/ui js "document.querySelector('[data-session-id=\"…\"]').innerText")" == *"⮌ from B: and how would you fix it?"* ]]
 ```
 
 - `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir, runs the fixture command on it (`<cmd> <dir>`; no fixture line leaves it empty), and restarts the copy with `--sandbox` on it. A proof never sees the real `~/.claude`. It fails a proof that exits non-zero (the log names the line and command that failed) or that leaves a console error or warning in any open window, so a proof needn't check a second window's console itself. It saves a final screenshot and log per proof under the copy's state dir (`proofs/`), copies a failed run's pair to `proofs/failed/<name>-<UTC time>.*` so a rerun can't overwrite the evidence of a flake, prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
 - The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does).
 - Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line). Write a new one, or extend one, rather than building state by clicking.
-- Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui eval` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
+- Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui js` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
 - Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.
 - Don't open the terminal tab in a proof: it would start the real `claude` through your `claude-tracked` wrapper.
 - One proof per user-facing feature, linked from its `FEATURES.md` entry (`Proof: scripts/proofs/<feature>.sh`). A bug fix adds the case that would have caught it to the feature's proof, and you show it fails without the fix: plant the bug, `scripts/prove <name>` fails, restore.

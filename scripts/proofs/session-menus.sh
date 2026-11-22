@@ -14,7 +14,7 @@ scripts/ui wait "$(row B)" --timeout 10
 
 # The ⋯ trigger shows on CSS :hover, which only a real click applies here, so it is clicked from the page before
 # any real click lands on row B: the pointer is then off the row, the state in which the menu used to vanish.
-scripts/ui eval "document.querySelector('$(row B) button[title=\"Session actions\"]').click()"
+scripts/ui js "document.querySelector('$(row B) button[title=\"Session actions\"]').click()"
 scripts/ui until "$(shown "'$(row B) [role=menu]'")" --timeout 5
 scripts/ui click 'text=Rename'
 scripts/ui wait "$(row B) input" --timeout 5
@@ -27,6 +27,6 @@ scripts/ui wait '[role=menu]' --gone --timeout 5
 
 scripts/ui click "$(row B)"
 scripts/ui wait "$(msg B-u1)" --timeout 10
-scripts/ui eval "document.querySelector('$(msg B-u1) button[title=\"Message actions\"]').click()"
+scripts/ui js "document.querySelector('$(msg B-u1) button[title=\"Message actions\"]').click()"
 scripts/ui until "$(shown "'$(msg B-u1) [role=menu]'")" --timeout 5
 scripts/ui wait 'text=Fork from here' --timeout 5

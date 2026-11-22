@@ -10,7 +10,7 @@ one_line() { scripts/ui until "(() => { const row = document.querySelector('$zed
 
 scripts/ui focus
 scripts/ui wait 'text=All projects' --timeout 10
-[[ "$(scripts/ui eval "!!document.querySelector('$zed')")" == false ]]
+[[ "$(scripts/ui js "!!document.querySelector('$zed')")" == false ]]
 
 # Two folders named app: the filter picks one by path, and the button opens that one.
 pick '[title$="/work/b/app"]'

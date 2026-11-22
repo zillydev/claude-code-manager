@@ -129,7 +129,7 @@ start() {
   "$ROOT/scripts/ui" wait '#root > *' --timeout 30 >/dev/null
   # Hidden pages freeze rAF and throttle timers; ready means the ghost window is ordered in.
   for _ in $(seq 40); do
-    [[ "$("$ROOT/scripts/ui" eval 'document.visibilityState')" == visible ]] && break
+    [[ "$("$ROOT/scripts/ui" js 'document.visibilityState')" == visible ]] && break
     sleep 0.25
   done
   log "ready: vite :$port, config $CONFIG_DIR"

@@ -10,10 +10,10 @@ scripts/ui wait 'text=The linker flags were stale.' --timeout 10
 
 summary='[data-seg-id$=":thinking-summary"]'
 row="document.querySelector('$summary').closest('[role=button]')"
-[[ "$(scripts/ui eval "document.querySelector('[data-seg-id\$=\":narration\"]').innerText.replace(/\\s+/g, ' ').trim()")" \
+[[ "$(scripts/ui js "document.querySelector('[data-seg-id\$=\":narration\"]').innerText.replace(/\\s+/g, ' ').trim()")" \
   == "Tagged narration: the linker step looks wrong. · summary" ]]
-[[ "$(scripts/ui eval "$row.innerText.replace(/\\s+/g, ' ').trim()")" == "▸ ∴ Tagged thinking: I'm switching to the repo"* ]]
-color() { scripts/ui eval "getComputedStyle(document.querySelector('[data-seg-id\$=\":$1\"] p')).color"; }
+[[ "$(scripts/ui js "$row.innerText.replace(/\\s+/g, ' ').trim()")" == "▸ ∴ Tagged thinking: I'm switching to the repo"* ]]
+color() { scripts/ui js "getComputedStyle(document.querySelector('[data-seg-id\$=\":$1\"] p')).color"; }
 [[ "$(color thinking-summary)" != "$(color assistant-text)" ]]
 
 # Collapsed to one line; a click opens it and another closes it.

@@ -9,23 +9,23 @@ scripts/ui click "[data-session-id=\"$sid\"]"
 scripts/ui wait 'text=Only the version bump.' --timeout 10
 
 bubbles='[...document.querySelectorAll("[data-seg-id$=\":ask-answer\"]")]'
-picked() { scripts/ui eval "$bubbles.map((b) => [...b.querySelectorAll('[data-answer-row=option][data-picked]')].map((r) => r.innerText.trim().replace(' — ', '|')))" | tr -d '\n '; }
+picked() { scripts/ui js "$bubbles.map((b) => [...b.querySelectorAll('[data-answer-row=option][data-picked]')].map((r) => r.innerText.trim().replace(' — ', '|')))" | tr -d '\n '; }
 expected='[["CHANGELOG.md|Onefileattheroot"],["macOS","Linux"],[]]'
 [[ "$(picked)" == "$expected" ]]
 # Every option shows without a click, with its description, the picked one's preview and a typed answer.
-rows() { scripts/ui eval "$bubbles.map((b) => [...b.querySelectorAll('[data-answer-row]')].map((r) => r.dataset.answerRow[0]).join(''))" | tr -d '\n '; }
+rows() { scripts/ui js "$bubbles.map((b) => [...b.querySelectorAll('[data-answer-row]')].map((r) => r.dataset.answerRow[0]).join(''))" | tr -d '\n '; }
 [[ "$(rows)" == '["oo","ooooot","oo"]' ]]
 for t in 'GitHub releases — Written per tag' 'Windows' '## Unreleased' 'attach the dSYMs too' 'Dismissed without an answer'; do
-  [[ "$(scripts/ui eval "$bubbles.some((b) => b.innerText.replace(/\n/g, ' ').includes('$t'))")" == true ]]
+  [[ "$(scripts/ui js "$bubbles.some((b) => b.innerText.replace(/\n/g, ' ').includes('$t'))")" == true ]]
 done
 # Rows never touch: two picks next to each other are two highlights, not one block.
-[[ "$(scripts/ui eval "[...document.querySelectorAll('[data-answer-options]')].every((l) => [...l.querySelectorAll('[data-answer-row]')].every((r, i, rs) => i === 0 || r.getBoundingClientRect().top - rs[i - 1].getBoundingClientRect().bottom >= 2))")" == true ]]
+[[ "$(scripts/ui js "[...document.querySelectorAll('[data-answer-options]')].every((l) => [...l.querySelectorAll('[data-answer-row]')].every((r, i, rs) => i === 0 || r.getBoundingClientRect().top - rs[i - 1].getBoundingClientRect().bottom >= 2))")" == true ]]
 # The question reads at the size and weight of message text, not as a caption.
 q="[...document.querySelector('[data-seg-id\$=\":ask-answer\"]').querySelectorAll('span')].find((e) => e.innerText.trim() === 'Where should release notes live?')"
 u="document.querySelector('[data-seg-id\$=\":user-text\"]')"
-[[ "$(scripts/ui eval "getComputedStyle($q).fontSize === getComputedStyle($u).fontSize && +getComputedStyle($q).fontWeight >= 500")" == true ]]
+[[ "$(scripts/ui js "getComputedStyle($q).fontSize === getComputedStyle($u).fontSize && +getComputedStyle($q).fontWeight >= 500")" == true ]]
 # Right-aligned like the user's own messages: each answer ends where a user bubble ends.
-[[ "$(scripts/ui eval "(() => { const r = $u.getBoundingClientRect().right; return $bubbles.every((b) => Math.abs(b.getBoundingClientRect().right - r) < 2) })()")" == true ]]
+[[ "$(scripts/ui js "(() => { const r = $u.getBoundingClientRect().right; return $bubbles.every((b) => Math.abs(b.getBoundingClientRect().right - r) < 2) })()")" == true ]]
 # A question still waiting for its answer keeps the tool row.
 scripts/ui wait 'text=Bump to which version?' --timeout 5
 

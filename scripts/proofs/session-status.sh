@@ -21,7 +21,7 @@ fx working prompt
 scripts/ui wait "$(row working) $running" --timeout $tick
 fx working reply
 scripts/ui wait "$(row working) $running" --gone --timeout $tick
-[[ "$(scripts/ui eval "document.querySelectorAll('$(row working) $unread').length")" == 0 ]]
+[[ "$(scripts/ui js "document.querySelectorAll('$(row working) $unread').length")" == 0 ]]
 
 # A reply after you last looked is unread until you open the session, and stays read when you leave.
 scripts/ui click "$(row reply)"

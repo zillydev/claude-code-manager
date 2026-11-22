@@ -7,7 +7,7 @@ uid() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("6f6b5e2a-8a
 bar='input[placeholder="Find in session"]'
 # Every match count the bar shows, in order: a search run per keystroke would leave one per prefix.
 record() {
-  scripts/ui eval --body "
+  scripts/ui js --body "
     window.__counts = [];
     const bar = document.querySelector('$bar').parentElement;
     const note = () => { const t = bar.innerText.match(/\/(\d+)/)?.[1] ?? '0'; if (window.__counts.at(-1) !== t) window.__counts.push(t); };
@@ -17,7 +17,7 @@ record() {
     note();
     return true" >/dev/null
 }
-counts() { scripts/ui eval 'window.__counts.join(",")'; }
+counts() { scripts/ui js 'window.__counts.join(",")'; }
 
 scripts/ui focus
 scripts/ui click "[data-session-id=\"$(uid session-A)\"]"

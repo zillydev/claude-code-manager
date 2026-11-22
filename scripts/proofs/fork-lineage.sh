@@ -7,7 +7,7 @@ set -euo pipefail
 uid() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("6f6b5e2a-8a51-4a4e-9a7e-0f0f0f0f0f0f"), sys.argv[1]))' "$1"; }
 row() { printf '[data-session-id="%s"]' "$(uid "session-$1")"; }
 msg() { printf '[data-msg-uuids~="%s"]' "$(uid "$1")"; }
-row_text() { scripts/ui eval "document.querySelector('$(row "$1")').innerText"; }
+row_text() { scripts/ui js "document.querySelector('$(row "$1")').innerText"; }
 
 scripts/ui focus
 scripts/ui wait "$(row C)" --timeout 10
