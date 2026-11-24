@@ -14,8 +14,9 @@ use serde_json::Value;
 
 use super::display;
 use super::event::{Event, MessageContent, UserBlock};
-use super::render::{render_session, RenderedBlock, RenderedTurn};
+use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn};
 use super::Session;
+use crate::store::{paths, Provider};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -155,9 +156,21 @@ pub struct Unit {
     pub call: Option<usize>,
 }
 
+/// What a [`Doc`] holds that its rendered session does not.
+#[derive(Debug, Clone)]
+pub struct DocMeta {
+    pub path: PathBuf,
+    pub file_bytes: u64,
+    /// Uuids of the turns a compaction wrote as its recap.
+    pub recaps: HashSet<String>,
+    /// Messages on branches the session rewound away from.
+    pub abandoned: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Doc {
     pub session_id: String,
+    pub provider: Provider,
     pub title: String,
     pub path: PathBuf,
     pub cwd: Option<String>,
@@ -172,12 +185,18 @@ pub struct Doc {
 
 impl Doc {
     pub fn open(path: &Path) -> Result<Doc> {
-        let session = crate::store::open_session(path.to_path_buf(), String::new())?;
-        Ok(Doc::from_session(&session))
+        // An Agy session named by one of its exports is that session all the same.
+        let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
+        match Provider::from_path(&path) {
+            Provider::Agy => {
+                let (rendered, file_bytes) = crate::store::agy::transcript::open_for_reader(&path)?;
+                Ok(Doc::from_rendered(rendered, DocMeta { path, file_bytes, recaps: HashSet::new(), abandoned: 0 }))
+            }
+            Provider::Claude => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
+        }
     }
 
     pub fn from_session(session: &Session) -> Doc {
-        let rendered = render_session(session);
         let recaps: HashSet<String> = session
             .events
             .iter()
@@ -186,7 +205,18 @@ impl Doc {
                 _ => None,
             })
             .collect();
+        let meta = DocMeta {
+            path: session.file_path.clone(),
+            file_bytes: session.bytes_read,
+            recaps,
+            abandoned: abandoned(session),
+        };
+        Doc::from_rendered(render_session(session), meta)
+    }
 
+    /// The reader's view of a rendered session, whichever provider it came from.
+    pub fn from_rendered(rendered: RenderedSession, meta: DocMeta) -> Doc {
+        let recaps = &meta.recaps;
         let mut turns: Vec<Turn> = Vec::new();
         let mut segment = 1usize;
         for rt in rendered.turns {
@@ -250,14 +280,15 @@ impl Doc {
 
         Doc {
             session_id: rendered.id,
+            provider: rendered.provider,
             title: rendered.title,
-            path: session.file_path.clone(),
+            path: meta.path,
             cwd: rendered.stats.cwd,
             git_branch: rendered.stats.git_branch,
             models: rendered.stats.models.into_iter().map(|m| m.model).filter(|m| !m.starts_with('<')).collect(),
-            file_bytes: session.bytes_read,
+            file_bytes: meta.file_bytes,
             segments: segment,
-            abandoned: abandoned(session),
+            abandoned: meta.abandoned,
             turns,
         }
     }
@@ -539,19 +570,39 @@ pub fn one_line(s: &str, max: usize) -> String {
     out
 }
 
+/// Whether `name` runs a shell command: Claude Code's `Bash`, Agy's `run_command`, the user's own `!`.
+pub fn is_shell_tool(name: &str) -> bool {
+    matches!(name, "Bash" | "run_command" | "!")
+}
+
+/// Whether `name` puts a question to the user and waits for the answer.
+pub fn is_question_tool(name: &str) -> bool {
+    matches!(name, "AskUserQuestion" | "ask_question")
+}
+
 /// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.
 pub fn input_text(name: &str, input: &Value) -> String {
-    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default();
+    let edit = |path: &str, old: &str, new: &str| format!("{}\n--- old\n{}\n+++ new\n{}", s(path), s(old), s(new));
+    let write = |path: &str, content: &str| format!("{}\n{}", s(path), s(content));
     match name {
-        "Bash" | "!" => s("command").unwrap_or_default().to_string(),
-        "task" => s("summary").unwrap_or_default().to_string(),
-        "Edit" => format!(
-            "{}\n--- old\n{}\n+++ new\n{}",
-            s("file_path").unwrap_or_default(),
-            s("old_string").unwrap_or_default(),
-            s("new_string").unwrap_or_default()
-        ),
-        "Write" => format!("{}\n{}", s("file_path").unwrap_or_default(), s("content").unwrap_or_default()),
+        "Bash" | "!" => s("command").to_string(),
+        "run_command" => s("CommandLine").to_string(),
+        "task" => s("summary").to_string(),
+        "Edit" => edit("file_path", "old_string", "new_string"),
+        "edit_file" => edit("Path", "Target", "Replacement"),
+        "replace_file_content" => edit("TargetFile", "TargetContent", "ReplacementContent"),
+        "multi_replace_file_content" => {
+            let chunk = |c: &Value| {
+                let part = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default();
+                format!("\n--- old\n{}\n+++ new\n{}", part("TargetContent"), part("ReplacementContent"))
+            };
+            let chunks: String = input.get("ReplacementChunks").and_then(Value::as_array).into_iter().flatten().map(chunk).collect();
+            format!("{}{chunks}", s("TargetFile"))
+        }
+        "Write" => write("file_path", "content"),
+        "write_file" => write("Path", "Content"),
+        "write_to_file" => write("TargetFile", "CodeContent"),
         _ => match input {
             Value::Object(map) if map.len() == 1 => match map.values().next() {
                 Some(Value::String(v)) => v.clone(),
@@ -576,7 +627,7 @@ pub fn input_text(name: &str, input: &Value) -> String {
 /// One line naming what a call did.
 pub fn call_summary(name: &str, input: &Value) -> String {
     match name {
-        "Bash" | "!" | "task" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
+        "Bash" | "!" | "task" | "run_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
         _ => display::tool_input_summary(name, input),
     }
 }

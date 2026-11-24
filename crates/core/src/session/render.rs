@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::event::{Block, Event, MessageContent, UserBlock};
 use super::file_changes::FileChanges;
 use super::Session;
+use crate::store::Provider;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedSession {
@@ -16,6 +17,7 @@ pub struct RenderedSession {
     pub event_count: usize,
     pub stats: SessionStats,
     pub turns: Vec<RenderedTurn>,
+    pub provider: Provider,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -85,6 +87,9 @@ pub enum RenderedTurn {
         /// turns are view-only; their indices are segment-local and must not be
         /// used by the backend.
         editable: bool,
+        /// Why this turn can't be forked at; absent when it can.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_disabled_reason: Option<String>,
     },
     #[serde(rename = "assistant")]
     Assistant {
@@ -108,6 +113,8 @@ pub enum RenderedTurn {
         /// Lets the UI locate this turn by any of them, not just head/fork.
         uuids: Vec<String>,
         editable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_disabled_reason: Option<String>,
     },
     #[serde(rename = "system")]
     System {
@@ -166,6 +173,37 @@ pub enum RenderedTurn {
     /// in the segment immediately above this divider.
     #[serde(rename = "compaction")]
     Compaction { messages_before: usize },
+}
+
+impl RenderedTurn {
+    /// Every message uuid the turn covers; none for a turn that is not a message.
+    pub fn uuids(&self) -> &[String] {
+        match self {
+            RenderedTurn::User { uuids, .. }
+            | RenderedTurn::Assistant { uuids, .. }
+            | RenderedTurn::Command { uuids, .. }
+            | RenderedTurn::Bash { uuids, .. } => uuids,
+            RenderedTurn::TaskNotification { uuid, .. } => std::slice::from_ref(uuid),
+            RenderedTurn::System { .. }
+            | RenderedTurn::Summary { .. }
+            | RenderedTurn::ApiError { .. }
+            | RenderedTurn::Compaction { .. } => &[],
+        }
+    }
+
+    pub fn timestamp(&self) -> Option<DateTime<Utc>> {
+        match self {
+            RenderedTurn::User { timestamp, .. }
+            | RenderedTurn::Assistant { timestamp, .. }
+            | RenderedTurn::System { timestamp, .. }
+            | RenderedTurn::Command { timestamp, .. }
+            | RenderedTurn::Bash { timestamp, .. }
+            | RenderedTurn::Summary { timestamp, .. }
+            | RenderedTurn::TaskNotification { timestamp, .. }
+            | RenderedTurn::ApiError { timestamp, .. } => *timestamp,
+            RenderedTurn::Compaction { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -434,6 +472,7 @@ fn render_turns_with_results(
                     uuids: vec![uuid.clone()],
                     fork_uuid: uuid,
                     editable,
+                    fork_disabled_reason: None,
                 });
                 i += 1;
             }
@@ -531,6 +570,7 @@ fn render_turns_with_results(
                     fork_uuid,
                     uuids,
                     editable,
+                    fork_disabled_reason: None,
                 });
             }
             Event::Attachment(at) => {
@@ -594,6 +634,7 @@ fn render_turns_with_results(
                             fork_uuid: uuid.clone(),
                             uuids: vec![uuid],
                             editable: false,
+                            fork_disabled_reason: None,
                         });
                     }
                 }
@@ -671,6 +712,7 @@ pub fn render_session(session: &Session) -> RenderedSession {
         event_count: session.events.len(),
         stats,
         turns,
+        provider: Provider::Claude,
     }
 }
 
@@ -779,6 +821,19 @@ pub fn extend_stats(stats: &mut SessionStats, appended: &[Event]) {
 }
 
 impl SessionStats {
+    /// Stats a provider totals up itself, over the `span` from its first step to its last.
+    pub(crate) fn from_totals(
+        cwd: Option<String>,
+        git_branch: Option<String>,
+        span: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        models: Vec<ModelUsage>,
+        tokens: TokenBreakdown,
+        context_tokens: u64,
+    ) -> Self {
+        let duration_secs = span.map(|(first, last)| (last - first).num_seconds());
+        SessionStats { cwd, git_branch, duration_secs, models, tokens, context_tokens, span }
+    }
+
     fn empty() -> Self {
         SessionStats {
             cwd: None,

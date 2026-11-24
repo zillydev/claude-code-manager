@@ -56,33 +56,103 @@ pub fn session_file_path(root: &Path, cwd: &str, id: Uuid) -> PathBuf {
         .join(format!("{}.jsonl", id))
 }
 
-/// Resolve a session path, id or unique id prefix to its jsonl under `<root>/projects`, plus the
-/// shortest name for it: the path as given, or the id cut to 8 characters when that is unique.
-pub fn resolve_session(root: &Path, session: &str) -> anyhow::Result<(PathBuf, String)> {
+/// Where each provider keeps its sessions; `None` for one that is not looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Roots {
+    pub claude: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
+}
+
+impl Roots {
+    /// Both providers at their default roots.
+    pub fn from_env() -> Roots {
+        Roots { claude: default_claude_root(), agy: default_agy_root() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.claude.is_none() && self.agy.is_none()
+    }
+}
+
+/// Default Antigravity CLI root: `$CCM_AGY_ROOT` when set and non-empty, else `~/.gemini/antigravity-cli`.
+pub fn default_agy_root() -> Option<PathBuf> {
+    agy_root_from(std::env::var_os("CCM_AGY_ROOT"), dirs::home_dir())
+}
+
+pub fn agy_root_from(root: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match root {
+        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+        _ => home.map(|h| h.join(".gemini").join("antigravity-cli")),
+    }
+}
+
+/// `<agy_root>/conversations` — one `<uuid>.db` per Agy session.
+pub fn agy_conversations_dir(root: &Path) -> PathBuf {
+    root.join("conversations")
+}
+
+/// The Agy root a session's `conversations/<uuid>.db` sits in; `None` for any other `.db`.
+pub fn agy_root_from_db(db_path: &Path) -> Option<PathBuf> {
+    let dir = db_path.parent()?;
+    if dir.file_name() != Some(std::ffi::OsStr::new("conversations")) {
+        return None;
+    }
+    dir.parent().map(Path::to_path_buf)
+}
+
+/// The session `.db` for one of its `brain/<uuid>/.system_generated/logs/transcript[_full].jsonl` exports.
+pub fn agy_db_from_transcript(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    if name != "transcript_full.jsonl" && name != "transcript.jsonl" {
+        return None;
+    }
+    let logs = path.parent()?;
+    let generated = logs.parent()?;
+    let session = generated.parent()?;
+    let brain = session.parent()?;
+    let named = |p: &Path, want: &str| p.file_name() == Some(std::ffi::OsStr::new(want));
+    if !named(logs, "logs") || !named(generated, ".system_generated") || !named(brain, "brain") {
+        return None;
+    }
+    let id = Uuid::parse_str(session.file_name()?.to_str()?).ok()?;
+    Some(agy_conversations_dir(brain.parent()?).join(format!("{id}.db")))
+}
+
+/// Resolve a session path, id or unique id prefix to its file under either root, plus the shortest
+/// name for it: the path as given, or the id cut to 8 characters when no other session shares them.
+pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf, String)> {
     let direct = PathBuf::from(session);
     if direct.is_file() {
         return Ok((direct, session.to_string()));
     }
-    let projects = projects_dir(root);
     let wanted = session.to_ascii_lowercase();
     let short: String = wanted.chars().take(8).collect();
     if wanted.len() < 4 {
         return Err(anyhow::anyhow!("'{}' is too short to name a session: give 4 or more characters of its id", session));
     }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut searched: Vec<String> = Vec::new();
+    if let Some(root) = &roots.claude {
+        let projects = projects_dir(root);
+        searched.push(projects.display().to_string());
+        for dir in std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            files.extend(session_files(&dir, "jsonl"));
+        }
+    }
+    if let Some(root) = &roots.agy {
+        let conversations = agy_conversations_dir(root);
+        searched.push(conversations.display().to_string());
+        files.extend(session_files(&conversations, "db"));
+    }
     let mut hits: Vec<(PathBuf, String)> = Vec::new();
     let mut share_short = 0usize;
-    for dir in std::fs::read_dir(&projects)?.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            if file.extension().is_none_or(|x| x != "jsonl") {
-                continue;
-            }
-            let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else { continue };
-            share_short += usize::from(stem.starts_with(&short));
-            if stem == wanted {
-                hits.insert(0, (file.clone(), stem.to_string()));
-            } else if stem.starts_with(&wanted) {
-                hits.push((file.clone(), stem.to_string()));
-            }
+    for file in files {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+        share_short += usize::from(stem.starts_with(&short));
+        if stem == wanted {
+            hits.insert(0, (file, stem));
+        } else if stem.starts_with(&wanted) {
+            hits.push((file, stem));
         }
     }
     let exact = hits.first().is_some_and(|(_, stem)| *stem == wanted);
@@ -90,7 +160,7 @@ pub fn resolve_session(root: &Path, session: &str) -> anyhow::Result<(PathBuf, S
         0 => Err(anyhow::anyhow!(
             "session '{}' not found: not an existing path, and no session id under {} starts with it",
             session,
-            projects.display()
+            searched.join(" or ")
         )),
         n if n > 1 && !exact => Err(anyhow::anyhow!("'{}' matches {} sessions: use more characters of the id", session, n)),
         _ => {
@@ -99,6 +169,17 @@ pub fn resolve_session(root: &Path, session: &str) -> anyhow::Result<(PathBuf, S
             Ok((path, name))
         }
     }
+}
+
+/// The files in `dir` named `<stem>.<ext>`; none when the directory can't be read.
+fn session_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == ext))
+        .collect()
 }
 
 #[cfg(test)]
@@ -177,14 +258,82 @@ mod tests {
         for id in ids {
             std::fs::write(dir.join(format!("{id}.jsonl")), "").unwrap();
         }
-        let (path, name) = resolve_session(&root, "bbbb").unwrap();
+        let roots = Roots { claude: Some(root.clone()), agy: None };
+        let (path, name) = resolve_session(&roots, "bbbb").unwrap();
         assert_eq!(path, dir.join(format!("{}.jsonl", ids[2])));
         assert_eq!(name, "bbbb");
-        assert_eq!(resolve_session(&root, ids[2]).unwrap().1, "bbbbbbbb");
+        assert_eq!(resolve_session(&roots, ids[2]).unwrap().1, "bbbbbbbb");
         // Two sessions share the first 8 characters, so the short name would not resolve.
-        assert_eq!(resolve_session(&root, ids[0]).unwrap().1, ids[0]);
-        assert!(resolve_session(&root, "aaaaaaaa").unwrap_err().to_string().contains("matches 2 sessions"));
-        assert!(resolve_session(&root, "cccc").unwrap_err().to_string().contains("not found"));
+        assert_eq!(resolve_session(&roots, ids[0]).unwrap().1, ids[0]);
+        assert!(resolve_session(&roots, "aaaaaaaa").unwrap_err().to_string().contains("matches 2 sessions"));
+        assert!(resolve_session(&roots, "cccc").unwrap_err().to_string().contains("not found"));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_session_resolves_across_both_roots() {
+        let root = std::env::temp_dir().join(format!("cm-resolve-both-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let claude = root.join("claude");
+        let agy = root.join("agy");
+        std::fs::create_dir_all(claude.join("projects").join("-work-app")).unwrap();
+        std::fs::create_dir_all(agy.join("conversations")).unwrap();
+        let claude_id = "cccccccc-1111-0000-0000-000000000000";
+        let agy_id = "dddddddd-1111-0000-0000-000000000000";
+        let twin = "cccccccc-2222-0000-0000-000000000000";
+        std::fs::write(claude.join("projects").join("-work-app").join(format!("{claude_id}.jsonl")), "").unwrap();
+        for id in [agy_id, twin] {
+            std::fs::write(agy.join("conversations").join(format!("{id}.db")), "").unwrap();
+        }
+        // Sidecars beside a session's db are not sessions.
+        std::fs::write(agy.join("conversations").join(format!("{agy_id}.db-wal")), "").unwrap();
+
+        let roots = Roots { claude: Some(claude.clone()), agy: Some(agy.clone()) };
+        let (path, name) = resolve_session(&roots, "dddd").unwrap();
+        assert_eq!(path, agy.join("conversations").join(format!("{agy_id}.db")));
+        assert_eq!(name, "dddd");
+        // A Claude and an Agy session share 8 characters: neither gets the short name.
+        assert_eq!(resolve_session(&roots, claude_id).unwrap().1, claude_id);
+        assert!(resolve_session(&roots, "cccccccc").unwrap_err().to_string().contains("matches 2 sessions"));
+
+        // A root left out is not searched, and one that does not exist is not an error.
+        let claude_only = Roots { claude: Some(claude), agy: None };
+        assert!(resolve_session(&claude_only, "dddd").unwrap_err().to_string().contains("not found"));
+        assert_eq!(resolve_session(&claude_only, claude_id).unwrap().1, "cccccccc");
+        let missing = Roots { claude: Some(root.join("nope")), agy: Some(agy) };
+        assert_eq!(resolve_session(&missing, agy_id).unwrap().1, "dddddddd");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn agy_root_prefers_the_override_and_ignores_an_empty_one() {
+        assert_eq!(agy_root_from(Some("/sb".into()), Some("/h".into())), Some("/sb".into()));
+        assert_eq!(agy_root_from(None, Some("/h".into())), Some("/h/.gemini/antigravity-cli".into()));
+        assert_eq!(agy_root_from(Some("".into()), Some("/h".into())), Some("/h/.gemini/antigravity-cli".into()));
+    }
+
+    #[test]
+    fn only_a_db_under_conversations_names_an_agy_root() {
+        let db = Path::new("/r/conversations/11111111-2222-3333-4444-555555555555.db");
+        assert_eq!(agy_root_from_db(db), Some(PathBuf::from("/r")));
+        assert_eq!(agy_root_from_db(Path::new("/tmp/copied.db")), None);
+        assert_eq!(agy_root_from_db(Path::new("copied.db")), None);
+    }
+
+    #[test]
+    fn a_transcript_export_maps_to_its_session_db() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let db = PathBuf::from(format!("/r/conversations/{id}.db"));
+        for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+            let export = PathBuf::from(format!("/r/brain/{id}/.system_generated/logs/{name}"));
+            assert_eq!(agy_db_from_transcript(&export), Some(db.clone()), "{name}");
+        }
+        for other in [
+            format!("/r/brain/{id}/.system_generated/logs/other.jsonl"),
+            "/r/brain/not-a-uuid/.system_generated/logs/transcript_full.jsonl".to_string(),
+            format!("/r/projects/-work/{id}.jsonl"),
+            format!("/r/elsewhere/{id}/.system_generated/logs/transcript_full.jsonl"),
+        ] {
+            assert_eq!(agy_db_from_transcript(Path::new(&other)), None, "{other}");
+        }
     }
 }

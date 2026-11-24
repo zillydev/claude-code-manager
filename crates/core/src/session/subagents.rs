@@ -1,10 +1,13 @@
-//! What a session's subagents recorded about themselves, read from `<session>/subagents/`.
+//! What a session's subagents recorded about themselves: Claude Code's under `<session>/subagents/`,
+//! Agy's as manifests under the session's `brain/` folder.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use serde::Deserialize;
+
+use crate::store::Provider;
 
 #[derive(Deserialize)]
 struct Meta {
@@ -24,6 +27,9 @@ struct Line {
 /// The effort each subagent ran at, keyed by the id of the Agent call that launched it. An Agent call's input
 /// rarely names an effort, so this is the only place the effort it got is recorded.
 pub fn agent_efforts(session_file: &Path) -> HashMap<String, String> {
+    if Provider::from_path(session_file) == Provider::Agy {
+        return crate::store::agy::transcript::subagent_efforts(session_file);
+    }
     let dir = session_file.with_extension("").join("subagents");
     let Ok(entries) = std::fs::read_dir(&dir) else { return HashMap::new() };
     let mut out = HashMap::new();

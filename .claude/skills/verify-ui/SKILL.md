@@ -15,13 +15,13 @@ The user does only the final check. Before you stop and ask for it, exercise the
 - runs its own Vite server from **this checkout**, so frontend edits hot-reload into it;
 - uses a throwaway config dir (`/tmp/ccm-agent-<hash>/config`), so the user's config, bookmarks, session meta and status file are untouched.
 
-It reads the user's real `~/.claude` sessions. Treat them as read-only: never press delete, fork, rename or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete, fork and the status-plugin toggle (`agent_bridge::refuse_in_agent`), showing an error instead; guard any new command that writes `~/.claude` the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
+It reads the user's real `~/.claude` and Agy (`~/.gemini/antigravity-cli`) sessions. Treat them as read-only: never press delete, fork, rename or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete, fork and the status-plugin toggle (`agent_bridge::refuse_in_agent`), showing an error instead; guard any new command that writes `~/.claude` the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
 
 | command | when |
 |---|---|
 | `scripts/agent-app.sh start` | once; a no-op when already running |
 | `scripts/agent-app.sh restart` | after any Rust change (frontend changes hot-reload) |
-| `scripts/agent-app.sh restart --sandbox DIR` (also `start`) | run on a sandbox Claude config dir (`CLAUDE_CONFIG_DIR=DIR`, e.g. from `scripts/guided.sh`) instead of the real `~/.claude` |
+| `scripts/agent-app.sh restart --sandbox DIR --agy-sandbox DIR` (also `start`; either flag alone works) | run on a sandbox Claude config dir (`CLAUDE_CONFIG_DIR`) and a sandbox Agy root (`CCM_AGY_ROOT`), e.g. from `scripts/guided.sh`, instead of the real `~/.claude` and `~/.gemini/antigravity-cli`. With one flag the other provider gets an empty root, so a sandboxed copy never shows real sessions |
 | `scripts/agent-app.sh stop` | when done |
 | `scripts/agent-app.sh logs [n]` | backend stderr, panics |
 | `scripts/agent-app.sh paths` | the copy's state and config dirs |
@@ -78,7 +78,7 @@ When the question is where a control should go or how a screen should look, star
 
 ## Proofs
 
-A proof is the walk from step 2 kept as a script, so nobody has to rediscover how to reach a feature or what shows that it works. `scripts/proofs/<feature>.sh` drives the copy with `scripts/ui` and exits non-zero when the feature is not so. Its header is two lines, what it proves and the fixture that writes its sessions:
+A proof is the walk from step 2 kept as a script, so nobody has to rediscover how to reach a feature or what shows that it works. `scripts/proofs/<feature>.sh` drives the copy with `scripts/ui` and exits non-zero when the feature is not so. Its header says what it proves and names the fixtures that write its sessions, `# fixture:` for Claude Code sessions and `# agy-fixture:` for Agy ones (either, both or neither; with both, a blank line after the `# Proof:` line keeps the header within the comment check's two lines in a row):
 
 ```sh
 #!/usr/bin/env bash
@@ -90,9 +90,9 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 [[ "$(scripts/ui js "document.querySelector('[data-session-id=\"…\"]').innerText")" == *"⮌ from B: and how would you fix it?"* ]]
 ```
 
-- `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir, runs the fixture command on it (`<cmd> <dir>`; no fixture line leaves it empty), and restarts the copy with `--sandbox` on it. A proof never sees the real `~/.claude`. It fails a proof that exits non-zero (the log names the line and command that failed) or that leaves a console error or warning in any open window, so a proof needn't check a second window's console itself. It saves a final screenshot and log per proof under the copy's state dir (`proofs/`), copies a failed run's pair to `proofs/failed/<name>-<UTC time>.*` so a rerun can't overwrite the evidence of a flake, prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
-- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does).
-- Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line). Write a new one, or extend one, rather than building state by clicking.
+- `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir and Agy root, runs each fixture command on its own (`# fixture:` on the config dir, `# agy-fixture:` on the Agy root, as `<cmd> <dir>`; without its line a root stays empty), and restarts the copy with `--sandbox` and `--agy-sandbox` on them. A proof never sees the real `~/.claude` or the real Agy root. It fails a proof that exits non-zero (the log names the line and command that failed) or that leaves a console error or warning in any open window, so a proof needn't check a second window's console itself. It saves a final screenshot and log per proof under the copy's state dir (`proofs/`), copies a failed run's pair to `proofs/failed/<name>-<UTC time>.*` so a rerun can't overwrite the evidence of a flake, prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
+- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does) and `PROOF_AGY_SANDBOX` (that Agy root).
+- Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line), `scripts/agy-fixture.sh` (an Agy root: a session with every step shape, a fork of it, a plain one, an empty one, and a subagent conversation and a Desktop App row that must stay hidden). Write a new one, or extend one, rather than building state by clicking.
 - Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui js` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
 - Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.
 - Don't open the terminal tab in a proof: it would start the real `claude` through your `claude-tracked` wrapper.
@@ -100,12 +100,12 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 
 ## Hand off to the user
 
-After the agent-app pass, the user still checks the feature by hand in a visible dev window on a sandbox (`${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided`, holding `claude/` and `app/`), so their real sessions and config are never touched. You prepare it and walk them through; they run the app. One guided test at a time.
+After the agent-app pass, the user still checks the feature by hand in a visible dev window on a sandbox (`${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided`, holding `claude/`, `agy/` and `app/`), so their real sessions and config are never touched. You prepare it and walk them through; they run the app. One guided test at a time.
 
 Skip it for backend-only changes (nothing visible to click). When a change only shows on real data, say so and give plain `make dev` steps for the user to run on their own data instead.
 
 1. `scripts/guided.sh reset`. If it refuses (exit 2), it names the worktree that holds the sandbox: tell the user which one and stop.
-2. Prepare the sandbox: `scripts/guided.sh copy <session-id> [--cwd DIR]` for each real session the test needs (a standing permission; name those sessions in the hand-off message), hand-write small sessions for exact cases (`scripts/fork-fixture.sh <sandbox>/claude` writes a family of forked sessions), and `scripts/guided.sh settings '<json>'` for app settings.
+2. Prepare the sandbox: `scripts/guided.sh copy <session-id> [--cwd DIR]` for each real session the test needs, Claude Code or Agy (a standing permission; name those sessions in the hand-off message), hand-write small sessions for exact cases (`scripts/fork-fixture.sh <sandbox>/claude` writes a family of forked sessions, `scripts/agy-fixture.sh <sandbox>/agy` an Agy root), and `scripts/guided.sh settings '<json>'` for app settings.
 3. Tell the user to run exactly `make -C <this worktree's absolute path> dev-guided` (absolute: their terminal is rarely in the repo root) and wait for "it's up". Never run it yourself, as with `make dev`. The first run asks for a one-time `claude auth login` into the sandbox; launching never wipes anything.
 4. Walk one step per message ("do X; you should see Y"). After each, `scripts/ui --guided snap` and look at their window before the next step.
 5. On a bug: fix it, then `scripts/guided.sh reset` and re-prepare only if the setup changed (say so); for Rust changes ask for ⌘⇧R, which rebuilds and keeps the sandbox. After any `reset` while their window is open, also ask for ⌘⇧R (or a relaunch): the running app still holds the old config and session state and would write it back.

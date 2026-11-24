@@ -23,6 +23,7 @@ pub struct CommitResult {
     pub new_session_id: String,
     pub new_path: String,
     pub repairs: Vec<Violation>,
+    pub provider: crate::store::Provider,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +219,7 @@ pub fn commit(root: &Path, path_lines: &[&RawLine], opts: &CommitOpts) -> Result
         new_session_id: new_session.to_string(),
         new_path: path.to_string_lossy().into_owned(),
         repairs,
+        provider: crate::store::Provider::Claude,
     })
 }
 

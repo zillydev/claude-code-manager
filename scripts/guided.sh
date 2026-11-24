@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The guided-mode sandbox: a fixed Claude Code config dir and app config dir that a visible dev
+# The guided-mode sandbox: a fixed Claude Code config dir, Agy root and app config dir that a visible dev
 # window runs on. paths|env|login-check [--login]|reset|copy <id> [--cwd DIR]|settings <json>|release|status
 set -euo pipefail
 
@@ -8,9 +8,11 @@ CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
 SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided"
 SB_CLAUDE="$SANDBOX/claude"
 SB_APP="$SANDBOX/app"
+SB_AGY="$SANDBOX/agy"
 OWNER="$SANDBOX/owner"
-# Never CLAUDE_CONFIG_DIR: inside a guided run it already points at the sandbox.
+# Never CLAUDE_CONFIG_DIR or CCM_AGY_ROOT: inside a guided run they already point at the sandbox.
 REAL_ROOT="${CLAUDE_REAL_ROOT:-$HOME/.claude}"
+REAL_AGY_ROOT="${CCM_AGY_REAL_ROOT:-$HOME/.gemini/antigravity-cli}"
 MIRRORED=(settings.json CLAUDE.md plugins skills hooks agents commands)
 
 log() { printf '\033[1;36m[guided]\033[0m %s\n' "$*" >&2; }
@@ -109,14 +111,14 @@ wipe() { chmod -R u+w "$@" 2>/dev/null || true; rm -rf "$@"; }
 
 reset() {
   claim
-  mkdir -p "$SB_CLAUDE" "$SB_APP"
+  mkdir -p "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
   local f name src dst
   for f in "$SB_CLAUDE"/* "$SB_CLAUDE"/.[!.]* "$SB_CLAUDE"/..?*; do
     [[ -e "$f" || -L "$f" ]] || continue
     name="${f##*/}"
     [[ "$name" == .claude.json || "$name" == .credentials.json ]] || wipe "$f"
   done
-  for f in "$SB_APP"/* "$SB_APP"/.[!.]* "$SB_APP"/..?*; do
+  for f in "$SB_APP"/* "$SB_APP"/.[!.]* "$SB_APP"/..?* "$SB_AGY"/* "$SB_AGY"/.[!.]* "$SB_AGY"/..?*; do
     if [[ -e "$f" || -L "$f" ]]; then wipe "$f"; fi
   done
   wipe "$SANDBOX/scratch"
@@ -137,6 +139,114 @@ reset() {
   log "reset; owned by $CHECKOUT"
 }
 
+# An Agy session is a db under conversations/ and a folder under brain/, and names its workspace inside the db.
+copy_agy() {
+  python3 -I -B - "$CHECKOUT/scripts" "$REAL_AGY_ROOT" "$SB_AGY" "$SANDBOX/scratch" "$1" "$2" <<'PY'
+import json, os, re, shutil, sqlite3, stat, sys, urllib.parse
+
+sys.path.insert(0, sys.argv[1])
+import agy_pb
+
+real, sandbox, scratch, sid, cwd = sys.argv[2:]
+src = os.path.join(real, "conversations", sid + ".db")
+dest = os.path.join(sandbox, "conversations", sid + ".db")
+
+def snapshot(path):
+    """A read-only connection that sees every committed step."""
+    # A -wal means agy may hold the db open: mode=ro reads through it. Without one, mode=ro would create
+    # -wal and -shm in the real root, or fail where it cannot; immutable reads the file alone.
+    modes = (["mode=ro"] if os.path.exists(path + "-wal") else []) + ["mode=ro&immutable=1"]
+    for mode in modes:
+        con = None
+        try:
+            con = sqlite3.connect(f"file:{urllib.parse.quote(path)}?{mode}", uri=True)
+            con.execute("SELECT count(*) FROM steps").fetchone()
+            return con, con.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+        except sqlite3.Error as e:
+            error = e
+            if con is not None:
+                con.close()
+    sys.exit(f"could not read {path}: {error}")
+
+source, row = snapshot(src)
+blob = row[0] if row and row[0] else None
+if not cwd:
+    uri = agy_pb.workspace_uri(blob) if blob else None
+    if not uri:
+        sys.exit(f"session {sid} records no workspace; pass --cwd")
+    cwd = os.path.join(scratch, agy_pb.uri_path(uri).rstrip("/").rsplit("/", 1)[-1] or "root")
+os.makedirs(cwd, exist_ok=True)
+cwd = os.path.abspath(cwd)
+
+for suffix in ("", "-wal", "-shm"):
+    if os.path.exists(dest + suffix):
+        os.remove(dest + suffix)
+os.makedirs(os.path.dirname(dest), exist_ok=True)
+copied = sqlite3.connect(dest)
+source.backup(copied)
+source.close()
+if blob:
+    copied.execute("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'", (agy_pb.rewrite_workspace(blob, cwd),))
+copied.commit()
+copied.close()
+
+def clone(a, b):
+    """Copy a file or tree; the real root's modes may be read-only."""
+    if os.path.isdir(b):
+        shutil.rmtree(b)
+    os.makedirs(os.path.dirname(b), exist_ok=True)
+    if os.path.isdir(a):
+        shutil.copytree(a, b, symlinks=True)
+    else:
+        shutil.copyfile(a, b)
+    for dirpath, _, filenames in os.walk(b):
+        for path in [dirpath] + [os.path.join(dirpath, name) for name in filenames]:
+            if not os.path.islink(path):
+                os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+    if os.path.isfile(b):
+        os.chmod(b, os.stat(b).st_mode | stat.S_IWUSR)
+
+def brain(root, conversation, *parts):
+    return os.path.join(root, "brain", conversation, *parts)
+
+if os.path.isdir(brain(real, sid)):
+    clone(brain(real, sid), brain(sandbox, sid))
+    # Step lines name pasted images and saved outputs by their path under the real brain folder,
+    # plain or as a file:// uri, and agy may have spelled that folder through a symlink.
+    new = brain(sandbox, sid)
+    olds = dict.fromkeys([brain(real, sid), brain(os.path.realpath(real), sid)])
+    swaps = [(make(old).encode(), make(new).encode()) for old in olds for make in (agy_pb.file_uri, str)]
+    logs = brain(sandbox, sid, ".system_generated", "logs")
+    for name in sorted(os.listdir(logs)) if os.path.isdir(logs) else []:
+        if re.fullmatch(r"transcript.*\.jsonl", name):
+            path = os.path.join(logs, name)
+            with open(path, "rb") as f:
+                text = f.read()
+            for a, b in swaps:
+                text = text.replace(a, b)
+            with open(path, "wb") as f:
+                f.write(text)
+    # A subagent is a conversation of its own; the session's Agent calls read its effort from its transcript.
+    manifests = brain(sandbox, sid, ".system_generated", "subagents")
+    for name in sorted(os.listdir(manifests)) if os.path.isdir(manifests) else []:
+        try:
+            with open(os.path.join(manifests, name), encoding="utf-8") as f:
+                sub = json.load(f).get("conversationId")
+        except (ValueError, AttributeError, OSError):
+            continue
+        if isinstance(sub, str) and re.fullmatch(r"[0-9A-Za-z-]+", sub):
+            log = (".system_generated", "logs", "transcript_full.jsonl")
+            if os.path.isfile(brain(real, sub, *log)) and not os.path.exists(brain(sandbox, sub, *log)):
+                clone(brain(real, sub, *log), brain(sandbox, sub, *log))
+title = os.path.join("annotations", sid + ".pbtxt")
+if os.path.isfile(os.path.join(real, title)):
+    clone(os.path.join(real, title), os.path.join(sandbox, title))
+os.makedirs(os.path.join(sandbox, "presence"), exist_ok=True)
+open(os.path.join(sandbox, "presence", sid + ".lock"), "wb").close()
+print(dest)
+PY
+}
+
 copy() {
   local id="${1:-}" dir="" src
   [[ -n "$id" ]] || { echo "usage: $0 copy <session-id> [--cwd DIR]" >&2; exit 3; }
@@ -146,7 +256,14 @@ copy() {
   if [[ "${1:-}" == --cwd ]]; then dir="${2:?--cwd needs a folder}"; fi
   local found=("$REAL_ROOT"/projects/*/"$id".jsonl)
   src="${found[0]}"
-  [[ -f "$src" ]] || { log "no session $id under $REAL_ROOT/projects"; exit 1; }
+  if [[ ! -f "$src" ]]; then
+    if [[ -f "$REAL_AGY_ROOT/conversations/$id.db" ]]; then
+      copy_agy "$id" "$dir"
+      return
+    fi
+    log "no session $id under $REAL_ROOT/projects or $REAL_AGY_ROOT/conversations"
+    exit 1
+  fi
   if [[ -z "$dir" ]]; then
     dir="$(python3 -I -c '
 import json, sys
@@ -231,6 +348,7 @@ status() {
   echo "root=$SANDBOX"
   echo "claude=$SB_CLAUDE"
   echo "app=$SB_APP"
+  echo "agy=$SB_AGY"
   if [[ -f "$OWNER" ]]; then echo "owner=$(cat "$OWNER")"; else echo "owner=free"; fi
   if ! command -v claude >/dev/null; then echo "login=unknown (no claude on PATH)"
   elif logged_in; then echo "login=yes"
@@ -238,10 +356,11 @@ status() {
 }
 
 case "${1:-}" in
-  paths) printf 'root=%s\nclaude=%s\napp=%s\n' "$SANDBOX" "$SB_CLAUDE" "$SB_APP" ;;
+  paths) printf 'root=%s\nclaude=%s\napp=%s\nagy=%s\n' "$SANDBOX" "$SB_CLAUDE" "$SB_APP" "$SB_AGY" ;;
   env)
-    mkdir -p "$SB_CLAUDE" "$SB_APP"
-    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CM_GUIDED=1\n' "$SB_CLAUDE" "$SB_APP"
+    mkdir -p "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
+    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CCM_AGY_ROOT=%q\nexport CM_GUIDED=1\n' \
+      "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
     ;;
   login-check) login_check "${2:-}" ;;
   reset) reset ;;

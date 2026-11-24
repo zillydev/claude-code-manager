@@ -150,16 +150,13 @@ pub fn run() {
                 if handle.webview_windows().is_empty() {
                     continue;
                 }
-                let root = match claude_code_manager_core::store::paths::default_claude_root() {
-                    Some(r) => r,
-                    None => continue,
-                };
-                let mut outcome = handle.state::<shared::Shared>().poll(&root);
+                let Ok(roots) = commands::session_roots() else { continue };
+                let now = terminal::now_secs();
+                let mut outcome = handle.state::<shared::Shared>().poll(&roots, now);
 
                 // Which sessions ccm is running itself. Known here (the poller
                 // owns no state but can reach both pools), and nowhere else:
                 // the activity scan only sees files, not processes.
-                let now = terminal::now_secs();
                 let (hosted_now, exits) = handle
                     .state::<Mutex<terminal::TerminalState>>()
                     .lock()
@@ -172,12 +169,12 @@ pub fn run() {
                         &mut outcome.activity,
                         &hosted_now,
                         &exits,
-                        || cache.sessions(&root).unwrap_or_default(),
-                        &root,
+                        || cache.sessions(&roots).unwrap_or_default(),
+                        &roots,
                     );
                 }
                 cache.set_activity(outcome.activity);
-                let sessions = cache.sessions(&root).unwrap_or_default();
+                let sessions = cache.sessions(&roots).unwrap_or_default();
                 let rows = cache.derive(&sessions, now);
 
                 let _ = handle.emit("activity-updated", &rows);

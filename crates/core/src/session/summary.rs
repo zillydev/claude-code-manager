@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::display::extract_tag;
+use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
 
 /// One row of the sessions list.
@@ -52,6 +53,7 @@ pub struct SessionSummary {
     /// What to call this fork under its parent: the latest rename after the boundary, else the first
     /// prompt typed after it. `None` when neither exists, or when not a fork.
     pub fork_label: Option<String>,
+    pub provider: Provider,
 }
 
 const TITLE_MAX_CHARS: usize = 60;
@@ -154,6 +156,7 @@ pub fn summarize(
         copied_from_message: None,
         fork_boundary,
         fork_label,
+        provider: Provider::Claude,
     }
 }
 
@@ -276,7 +279,7 @@ fn strip_command_markup(s: String) -> String {
     }
 }
 
-fn truncate_title(s: String) -> String {
+pub(crate) fn truncate_title(s: String) -> String {
     let collapsed: String = s
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })

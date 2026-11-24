@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
-# with its own Vite server and throwaway config dir. One per checkout: start|stop|restart [--sandbox DIR]|status|logs|paths
+# with its own Vite server and throwaway config dir. One per checkout:
+# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR]|status|logs|paths
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +16,7 @@ SOCK="$CONFIG_DIR/agent.sock"
 export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
 
 SANDBOX=""
+AGY_SANDBOX=""
 
 log() { printf '\033[1;35m[agent-app]\033[0m %s\n' "$*" >&2; }
 
@@ -109,13 +111,20 @@ start() {
 
   # The app's terminals start claude, which would otherwise inherit the launching Claude Code
   # session's markers: no transcript, that session's permission mode and messaging socket.
+  # CCM_AGY_*: a root or home set for another run must not choose this copy's Agy sessions.
   local scrub=() v
   for v in $(compgen -e); do
-    if [[ "$v" == CLAUDE* ]]; then scrub+=(-u "$v"); fi
+    if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* ]]; then scrub+=(-u "$v"); fi
   done
-  # Set after the scrub, which would otherwise remove it.
-  local sandbox_env=()
-  if [[ -n "$SANDBOX" ]]; then sandbox_env=(CLAUDE_CONFIG_DIR="$SANDBOX"); fi
+  # Set after the scrub, which would otherwise remove them. A sandbox for one provider puts the
+  # other on an empty root: a sandboxed copy never shows real sessions.
+  local sandbox_env=() claude_root="$SANDBOX" agy_root="$AGY_SANDBOX"
+  if [[ -n "$SANDBOX$AGY_SANDBOX" ]]; then
+    if [[ -z "$claude_root" ]]; then claude_root="$STATE/empty-claude"; rm -rf "$claude_root"; fi
+    if [[ -z "$agy_root" ]]; then agy_root="$STATE/empty-agy"; rm -rf "$agy_root"; fi
+    mkdir -p "$claude_root" "$agy_root"
+    sandbox_env=(CLAUDE_CONFIG_DIR="$claude_root" CCM_AGY_ROOT="$agy_root")
+  fi
   env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"
@@ -141,6 +150,7 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --sandbox) [[ -n "${2:-}" ]] || { echo "--sandbox needs a directory" >&2; exit 3; }; SANDBOX="$2"; shift 2 ;;
+      --agy-sandbox) [[ -n "${2:-}" ]] || { echo "--agy-sandbox needs a directory" >&2; exit 3; }; AGY_SANDBOX="$2"; shift 2 ;;
       *) echo "unknown option: $1" >&2; exit 3 ;;
     esac
   done
@@ -155,5 +165,5 @@ case "$cmd" in
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR]|status|logs [n]|paths" >&2; exit 3 ;;
+  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR]|status|logs [n]|paths" >&2; exit 3 ;;
 esac

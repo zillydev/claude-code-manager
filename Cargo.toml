@@ -35,6 +35,13 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 
+# Agy sessions are SQLite: unoptimized, every `make dev` read and backup crawls.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
 # The session_status property tests run ~20x slower against an unoptimized proptest.
 [profile.dev.package.proptest]
 opt-level = 3

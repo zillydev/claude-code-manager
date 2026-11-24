@@ -6,14 +6,14 @@ set -euo pipefail
 
 if [[ "${GUIDED:-}" == 1 ]]; then
   for v in $(compgen -e); do
-    if [[ "$v" == CLAUDE* ]]; then unset "$v"; fi
+    if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* ]]; then unset "$v"; fi
   done
   guided="$(dirname "$0")/guided.sh"
   "$guided" login-check --login || exit 1
   # Captured first: a failure inside `eval "$(...)"` would not trip set -e.
   guided_env="$("$guided" env)" || { echo "[dev] guided.sh env failed" >&2; exit 1; }
   eval "$guided_env"
-  if [[ -z "${CLAUDE_CONFIG_DIR:-}" || -z "${CLAUDE_CODE_MANAGER_CONFIG_DIR:-}" || "${CM_GUIDED:-}" != 1 ]]; then
+  if [[ -z "${CLAUDE_CONFIG_DIR:-}" || -z "${CLAUDE_CODE_MANAGER_CONFIG_DIR:-}" || -z "${CCM_AGY_ROOT:-}" || "${CM_GUIDED:-}" != 1 ]]; then
     echo "[dev] guided env incomplete; refusing to start on the real config" >&2
     exit 1
   fi

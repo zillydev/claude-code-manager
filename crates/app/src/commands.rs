@@ -10,14 +10,15 @@ use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{
     extend_stats, render_appended, render_session, tool_result_updates, tree_messages,
-    RenderedImage, RenderedSession, RenderedTurn, SessionStats,
+    RenderedImage, RenderedSession, SessionStats,
 };
 use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
 use claude_code_manager_core::session::summary::{self, SessionSummary};
 use claude_code_manager_core::session::tree;
 use claude_code_manager_core::store;
-use claude_code_manager_core::store::paths;
+use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_core::store::watcher;
+use claude_code_manager_core::store::Provider;
 
 use crate::shared::Shared;
 use serde::Serialize;
@@ -54,6 +55,24 @@ impl WatcherState {
     }
 }
 
+/// Both providers' session roots; an error only when neither can be located.
+pub fn session_roots() -> Result<Roots, String> {
+    let roots = Roots::from_env();
+    if roots.is_empty() {
+        return Err("could not locate ~/.claude or ~/.gemini/antigravity-cli".into());
+    }
+    Ok(roots)
+}
+
+/// Whether a command was handed an Agy session's file: its Claude Code path must not touch one.
+fn is_agy(file_path: &str) -> bool {
+    Provider::try_from_path(std::path::Path::new(file_path)) == Some(Provider::Agy)
+}
+
+/// What the app does not do to an Agy session, said the same way by every command that won't.
+fn agy_unsupported(doing: &str) -> String {
+    format!("{doing} an Antigravity CLI session is not supported.")
+}
 
 /// The sessions list, served from the app-global `Shared` cache (computed once,
 /// single-flight, refreshed by the background poller). discover() fully parses
@@ -62,8 +81,7 @@ impl WatcherState {
 #[tauri::command]
 pub async fn list_sessions(app: AppHandle) -> Result<Vec<SessionSummary>, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<Vec<SessionSummary>, String> {
-        let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
-        app.state::<Shared>().sessions(&root)
+        app.state::<Shared>().sessions(&session_roots()?)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -73,8 +91,7 @@ pub async fn list_sessions(app: AppHandle) -> Result<Vec<SessionSummary>, String
 #[tauri::command]
 pub async fn tool_names(app: AppHandle) -> Result<Vec<store::ToolCount>, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<Vec<store::ToolCount>, String> {
-        let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
-        app.state::<Shared>().tool_counts(&root)
+        app.state::<Shared>().tool_counts(&session_roots()?)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -84,8 +101,7 @@ pub async fn tool_names(app: AppHandle) -> Result<Vec<store::ToolCount>, String>
 #[tauri::command]
 pub async fn refresh_sessions(app: AppHandle) -> Result<Vec<SessionSummary>, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<Vec<SessionSummary>, String> {
-        let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
-        let sessions = app.state::<Shared>().refresh_sessions(&root)?;
+        let sessions = app.state::<Shared>().refresh_sessions(&session_roots()?)?;
         let _ = app.emit("sessions-changed", ());
         Ok(sessions)
     })
@@ -203,7 +219,11 @@ pub async fn open_session(
     let fp_parse = file_path.clone();
     let branch = branch_uuid.clone();
     let (rendered, from) =
-        tauri::async_runtime::spawn_blocking(move || -> Result<(RenderedSession, TailFrom), String> {
+        tauri::async_runtime::spawn_blocking(move || -> Result<(RenderedSession, Option<TailFrom>), String> {
+            if is_agy(&fp_parse) {
+                let rendered = store::agy::transcript::open(std::path::Path::new(&fp_parse), project_label);
+                return rendered.map(|r| (r, None)).map_err(|e| e.to_string());
+            }
             let mut session = store::open_session(fp_parse.into(), project_label)
                 .map_err(|e| e.to_string())?;
             // An unparseable or absent uuid falls back to the live branch:
@@ -219,7 +239,7 @@ pub async fn open_session(
                 has_custom: summary::latest_custom_title(&session.events).is_some(),
                 tree_messages: tree_messages(&session, &rendered),
             };
-            Ok((rendered, from))
+            Ok((rendered, Some(from)))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -243,6 +263,8 @@ pub async fn open_session(
     if branch_uuid.is_some() {
         return Ok(rendered);
     }
+    // An Agy session is shown as it was when opened: nothing tails its files.
+    let Some(from) = from else { return Ok(rendered) };
 
     let (tx, rx) = channel::<()>();
     let fp = file_path.clone();
@@ -358,6 +380,9 @@ fn tail_loop(
 /// Move a session file to the app trash (recoverable). Returns Ok(()) on success.
 #[tauri::command]
 pub async fn delete_session(file_path: String) -> Result<(), String> {
+    if is_agy(&file_path) {
+        return Err(agy_unsupported("Deleting"));
+    }
     crate::agent_bridge::refuse_in_agent("delete a session")?;
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
@@ -385,6 +410,9 @@ pub async fn fork_session(
     fork_uuid: String,
     custom_title: Option<String>,
 ) -> Result<CommitResult, String> {
+    if is_agy(&file_path) {
+        return Err(agy_unsupported("Forking"));
+    }
     crate::agent_bridge::refuse_in_agent("fork a session")?;
     // read_raw + write on a potentially-large file — off the main thread.
     tauri::async_runtime::spawn_blocking(move || -> Result<CommitResult, String> {
@@ -472,6 +500,9 @@ pub fn terminal_open(
     window: tauri::WebviewWindow,
     app: AppHandle,
 ) -> Result<TerminalOpenResult, String> {
+    if is_agy(&file_path) {
+        return Err(agy_unsupported("Opening a terminal for"));
+    }
     let label = window.label().to_string();
     // Resolve cwd/fresh BEFORE locking (file read, no pool access).
     // `new_cwd` Some → a session created here, spawned in that dir. None → resume
@@ -689,40 +720,22 @@ pub async fn resolve_branch_messages(refs: Vec<BranchRef>) -> Result<Vec<BranchS
                 by_file.entry(r.file_path.clone()).or_default().insert(id);
             }
         }
-        let mut snippets: HashMap<uuid::Uuid, String> = HashMap::new();
-        let mut on_path: HashSet<uuid::Uuid> = HashSet::new();
+        // A branch point is reachable only if its parent's transcript renders it; one on an
+        // edited-away branch still gets its label.
+        let mut found: HashMap<uuid::Uuid, store::BranchSnippet> = HashMap::new();
         for (file, wanted) in &by_file {
-            let path = std::path::Path::new(file);
-            snippets.extend(store::message_snippets(path, wanted));
-            // A branch point is reachable only if the transcript actually renders
-            // it. Render the parent (same path the UI uses) and collect every
-            // shown turn's uuids; a message on an edited-away branch won't appear.
-            if let Ok(session) = store::open_session(path.to_path_buf(), String::new()) {
-                for t in &render_session(&session).turns {
-                    if let RenderedTurn::User { uuids, .. } | RenderedTurn::Assistant { uuids, .. } =
-                        t
-                    {
-                        for u in uuids {
-                            if let Ok(id) = uuid::Uuid::parse_str(u) {
-                                if wanted.contains(&id) {
-                                    on_path.insert(id);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            found.extend(store::branch_snippets(std::path::Path::new(file), wanted));
         }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for r in &refs {
             if let Ok(id) = uuid::Uuid::parse_str(&r.message_uuid) {
                 if seen.insert(id) {
-                    if let Some(s) = snippets.get(&id) {
+                    if let Some(s) = found.get(&id) {
                         out.push(BranchSnippet {
                             message_uuid: r.message_uuid.clone(),
-                            snippet: s.clone(),
-                            on_path: on_path.contains(&id),
+                            snippet: s.snippet.clone(),
+                            on_path: s.on_path,
                         });
                     }
                 }

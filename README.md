@@ -30,6 +30,9 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 **Lineage**
 - Fork/copy relationships are detected (including Claude's own background session copies) and shown as an explorable tree.
 
+**Antigravity CLI sessions**
+- Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them. They are read-only: forking, deleting and the terminal tab apply to Claude Code sessions.
+
 ## Requirements
 
 - **macOS** (the app ships as a macOS bundle)
@@ -113,13 +116,14 @@ With **Publish session status** enabled (Settings → Integrations), ccm keeps `
       "cwd": "/path/to/project",
       "title": "…",
       "window": 61729,
-      "hosted": true
+      "hosted": true,
+      "provider": "claude"
     }
   }
 }
 ```
 
-`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `unread` also covers Claude sitting on a question: Claude Code records a question only once it is answered, so `awaiting_input` is still `false` and `last_event_at` is still your own prompt — ccm dates that wait from the moment the terminal went quiet instead. `window` is the macOS window id (the same integer yabai and similar tools use) when ccm is running that session in a terminal tab, `null` otherwise; `hosted` says which. Only sessions that are running, unread, or hosted appear.
+`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `unread` also covers Claude sitting on a question: Claude Code records a question only once it is answered, so `awaiting_input` is still `false` and `last_event_at` is still your own prompt — ccm dates that wait from the moment the terminal went quiet instead. `window` is the macOS window id (the same integer yabai and similar tools use) when ccm is running that session in a terminal tab, `null` otherwise; `hosted` says which. `provider` is the tool the session belongs to: `claude` or `agy`. Only sessions that are running, unread, or hosted appear.
 
 A **dev build writes `session-status.dev.json` instead**, so running `make dev` next to the installed app leaves the real file — and whatever polls it — alone.
 
@@ -138,7 +142,7 @@ ln -s "$PWD/skills/session-read" ~/.claude/skills/session-read
 cargo install --path crates/cli
 ```
 
-The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skill calls. It is useful without the skill too:
+The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skill calls. It reads Claude Code and Antigravity CLI sessions alike, and is useful without the skill too:
 
 ```bash
 ccm session info <session-id>              # how big it is, and which command to read it with
