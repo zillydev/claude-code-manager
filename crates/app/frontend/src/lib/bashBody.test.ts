@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { bashLines, bashText } from "./bashBody";
+import { bashLines, bashText, isBashTool } from "./bashBody";
 
 const text = (input: Record<string, unknown>) => bashText(bashLines(input)!);
 
@@ -31,5 +31,31 @@ describe("bashLines", () => {
     expect(bashLines({ description: "no command" })).toBeNull();
     expect(bashLines({ command: "" })).toBeNull();
     expect(bashLines({ command: 42 })).toBeNull();
+  });
+});
+
+describe("Antigravity's run_command", () => {
+  it("is a shell tool, read from its CommandLine with its summary and settings as notes", () => {
+    expect(isBashTool("run_command")).toBe(true);
+    expect(isBashTool("Bash")).toBe(true);
+    expect(isBashTool("read_file")).toBe(false);
+    const input = {
+      CommandLine: "cargo build\ncargo test",
+      toolSummary: "Build and test",
+      Cwd: "/w",
+      IsDaemon: true,
+      BypassSandbox: true,
+      NotificationTimeoutSeconds: 120,
+      WaitMsBeforeAsync: 500,
+    };
+    expect(text(input).split("\n")).toEqual([
+      "# Build and test",
+      "# in /w",
+      "# keeps running as a daemon",
+      "# runs outside the sandbox",
+      "# notifies after 2m",
+      "cargo build",
+      "cargo test",
+    ]);
   });
 });

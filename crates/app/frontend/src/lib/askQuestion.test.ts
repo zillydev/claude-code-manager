@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { askLines, askReply, askText, parseAnswers } from "./askQuestion";
+import { askLines, askReply, askText, isAskTool, parseAnswers } from "./askQuestion";
 
 const input = {
   questions: [
@@ -332,5 +332,50 @@ describe("askReply", () => {
     expect(askReply(input, null)).toBeNull();
     expect(askReply(input, "<tool_use_error>InputValidationError: …</tool_use_error>")).toBeNull();
     expect(askReply({}, SCREENSHOT.result)).toBeNull();
+  });
+});
+
+describe("Antigravity's ask_question", () => {
+  const agy = {
+    questions: [
+      { question: "Which fix should we keep?", options: ["Return early", "Streaming parser"], is_multi_select: false },
+      { question: "Which checks?", options: ["Unit", "Lint, then types", "Lint"], is_multi_select: true },
+    ],
+  };
+
+  it("is a question tool whose bare-string options are their labels", () => {
+    expect(isAskTool("ask_question")).toBe(true);
+    expect(isAskTool("AskUserQuestion")).toBe(true);
+    expect(isAskTool("run_command")).toBe(false);
+    expect(askText(askLines(agy)!).split("\n")).toEqual([
+      "Which fix should we keep?",
+      "  • Return early",
+      "  • Streaming parser",
+      "",
+      "Which checks? (pick any)",
+      "  • Unit",
+      "  • Lint, then types",
+      "  • Lint",
+    ]);
+  });
+
+  it("reads numbered answers in question order, keeping a label that holds a comma whole", () => {
+    const reply = askReply(agy, "A1: Return early\nA2: Unit, Lint, then types, also run the benches")!;
+    expect(reply.items[0].options.map((o) => o.picked)).toEqual([true, false]);
+    expect(reply.items[1].multiSelect).toBe(true);
+    expect(reply.items[1].options.map((o) => o.picked)).toEqual([true, true, false]);
+    expect(reply.items[1].typed).toBe("also run the benches");
+  });
+
+  it("keeps a typed answer that spans lines, and leaves a skipped question unanswered", () => {
+    const answers = parseAnswers("A1: neither:\nrewrite it\nA2: User Skipped", agy.questions.map((q) => q.question));
+    expect(answers.get("Which fix should we keep?")?.value).toBe("neither:\nrewrite it");
+    expect(answers.has("Which checks?")).toBe(false);
+  });
+
+  it("shows a card skipped whole as dismissed", () => {
+    const reply = askReply(agy, "A1: User Skipped\nA2: User Skipped")!;
+    expect(reply.outcome?.text).toContain("Dismissed without an answer");
+    expect(reply.items.every((it) => it.options.every((o) => !o.picked))).toBe(true);
   });
 });

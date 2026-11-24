@@ -246,6 +246,13 @@ export function toggleBookmarkIn(meta: SessionMeta, id: string, uuid: string): S
   });
 }
 
+/** The bookmarks to toggle when a turn's bookmark is clicked. A turn covering several messages is bookmarked when
+ *  any of them is, so clearing it removes each one it holds; an unmarked turn gains one on its head message. */
+export function bookmarkToggles(uuid: string, uuids: string[], bookmarks: string[]): string[] {
+  const held = [...new Set([uuid, ...uuids])].filter((u) => bookmarks.includes(u));
+  return held.length > 0 ? held : [uuid];
+}
+
 /** Create a tag, or recolor it if the name already exists. */
 export function upsertTagIn(meta: SessionMeta, name: string, color: string): SessionMeta {
   const tags = meta.tags.some((t) => t.name === name)

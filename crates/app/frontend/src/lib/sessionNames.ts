@@ -1,6 +1,8 @@
 /** Names for the ids a session's tool calls pass around, read from the calls that minted them. Pure. */
 import type { RenderedTurn } from "../types";
-import { asyncLaunchId, isAgentTool } from "./agentCall";
+import { agentDescription, asyncLaunchId, isAgentTool } from "./agentCall";
+import { isBashTool } from "./bashBody";
+import { isWorkflowTool } from "./workflowCall";
 
 export interface SessionNames {
   /** A background task's id (agent, shell command, workflow) → what it runs. */
@@ -16,6 +18,9 @@ const firstLine = (s: string) => s.split("\n")[0];
 const BACKGROUNDED =
   /^Command (?:running in background with ID: |did not complete within its \d+s timeout and was moved to the background \(ID: |was manually backgrounded by user with ID: )(\w+)/;
 
+// Antigravity's wording, once a command outlasts the wait it was given.
+const AGY_BACKGROUNDED = /^The command is still running in the background as (task-\d+)/m;
+
 export function sessionNames(turns: RenderedTurn[]): SessionNames {
   const background = new Map<string, string>();
   const tasks = new Map<string, string>();
@@ -27,13 +32,13 @@ export function sessionNames(turns: RenderedTurn[]): SessionNames {
       const input = b.input_full;
       if (isAgentTool(b.name)) {
         const id = asyncLaunchId(text);
-        const desc = str(input.description);
+        const desc = agentDescription(input);
         if (id && desc) background.set(id, desc);
-      } else if (b.name === "Bash") {
-        const id = BACKGROUNDED.exec(text)?.[1];
-        const what = str(input.description) ?? str(input.command);
+      } else if (isBashTool(b.name)) {
+        const id = (BACKGROUNDED.exec(text) ?? AGY_BACKGROUNDED.exec(text))?.[1];
+        const what = str(input.description) ?? str(input.toolSummary) ?? str(input.command) ?? str(input.CommandLine);
         if (id && what) background.set(id, firstLine(what));
-      } else if (b.name === "Workflow") {
+      } else if (isWorkflowTool(b.name)) {
         const id = /^Workflow launched in background\. Task ID: (\w+)/.exec(text)?.[1];
         if (id && b.input_summary) background.set(id, b.input_summary);
       } else if (b.name === "TaskCreate") {

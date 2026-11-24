@@ -40,3 +40,30 @@ describe("sessionNames", () => {
     expect([...names.tasks]).toEqual([["1", "Explore context for TRD impl"]]);
   });
 });
+
+describe("sessionNames in an Antigravity session", () => {
+  it("names a subagent's conversation by its description and a backgrounded command by its summary", () => {
+    const turns = [
+      {
+        type: "assistant",
+        blocks: [
+          call(
+            "invoke_subagent",
+            { TypeName: "research", Role: "Researcher", Prompt: "p", Description: "Research parsers" },
+            "Started subagent Researcher. Conversation ID: 3f2a9c1e-0b7d-4e55-9a10-2c4d6e8f0a12",
+          ),
+          call(
+            "run_command",
+            { CommandLine: "cargo build --release", toolSummary: "Build in the background" },
+            "The command is still running in the background as task-8. Its output is saved to /b/steps/8/output.txt",
+          ),
+          call("run_command", { CommandLine: "ls" }, "a\nb"),
+        ],
+      },
+    ] as unknown as RenderedTurn[];
+    expect([...sessionNames(turns).background]).toEqual([
+      ["3f2a9c1e-0b7d-4e55-9a10-2c4d6e8f0a12", "Research parsers"],
+      ["task-8", "Build in the background"],
+    ]);
+  });
+});

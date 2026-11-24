@@ -2,10 +2,23 @@
 import type { ToolCallResult } from "../types";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
-import { agentPrompt, asyncLaunchId, isAgentTool, launchLine, sendMessageBody, sendReceipt } from "./agentCall";
-import { workflowLaunchLine, workflowMarkdown } from "./workflowCall";
+import {
+  agentPrompt,
+  asyncLaunchId,
+  defineSubagentBody,
+  isAgentTool,
+  isSendMessageTool,
+  launchLine,
+  sendMessageBody,
+  sendReceipt,
+  swarmBody,
+} from "./agentCall";
+import { isWorkflowTool, workflowLaunchLine, workflowMarkdown } from "./workflowCall";
 import {
   createdTaskId,
+  manageTaskBody,
+  scheduleBody,
+  updateStepsBody,
   parseTaskOutput,
   skillBody,
   skillLine,
@@ -20,11 +33,21 @@ import {
 /** A call's input as markdown, or null to keep its own view. */
 export function proseInput(name: string, input: Record<string, unknown>): string | null {
   if (isAgentTool(name)) return agentPrompt(input);
+  if (isSendMessageTool(name)) return sendMessageBody(input);
+  if (isWorkflowTool(name)) return workflowMarkdown(input);
   switch (name) {
-    case "SendMessage":
+    case "post_message":
       return sendMessageBody(input);
-    case "Workflow":
-      return workflowMarkdown(input);
+    case "define_subagent":
+      return defineSubagentBody(input);
+    case "swarm":
+      return swarmBody(input);
+    case "manage_task":
+      return manageTaskBody(input);
+    case "schedule":
+      return scheduleBody(input);
+    case "update_steps":
+      return updateStepsBody(input);
     case "Skill":
       return skillBody(input);
     case "TaskUpdate":
@@ -56,11 +79,9 @@ export function resultLine(name: string, result: ToolCallResult): string | null 
     const id = asyncLaunchId(text);
     return id ? launchLine(id) : null;
   }
+  if (isSendMessageTool(name)) return sendReceipt(text, name);
+  if (isWorkflowTool(name)) return workflowLaunchLine(text);
   switch (name) {
-    case "SendMessage":
-      return sendReceipt(text);
-    case "Workflow":
-      return workflowLaunchLine(text);
     case "Skill":
       return skillLine(text);
     case "TaskStop":

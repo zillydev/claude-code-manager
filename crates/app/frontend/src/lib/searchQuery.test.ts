@@ -58,3 +58,18 @@ describe("isRunnable", () => {
     expect(isRunnable(parseSearchQuery("tool:Bash"))).toBe(true);
   });
 });
+
+describe("provider:", () => {
+  it("narrows to one CLI's sessions and is enough to run on", () => {
+    const q = parseSearchQuery("provider:agy parser");
+    expect(q.provider).toBe("agy");
+    expect(q.text).toBe("parser");
+    expect(isRunnable(parseSearchQuery("provider:claude"))).toBe(true);
+  });
+
+  it("reports a value naming neither CLI", () => {
+    const q = parseSearchQuery("provider:gemini");
+    expect(q.provider).toBeUndefined();
+    expect(q.errors).toEqual(['provider: expects claude|agy, got "gemini"']);
+  });
+});

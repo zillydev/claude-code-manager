@@ -6,6 +6,8 @@ import ToolPreviewLine from "./ToolPreviewLine";
 import Spinner from "./Spinner";
 import MiniCalendar from "./MiniCalendar";
 import TagChip from "./TagChip";
+import ProviderIcon from "./ProviderIcon";
+import { PROVIDERS, providerFullName } from "../lib/provider";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { activeTags, archivedTags, entryTags, sessionTitle, tagColor } from "../lib/sessionMeta";
 import { parseSearchQuery, isRunnable, type SearchQuery } from "../lib/searchQuery";
@@ -94,6 +96,8 @@ export default function GlobalFind({
     suggestions = sug("from:", ["user", "assistant"]);
   } else if (lastToken.startsWith("is:")) {
     suggestions = sug("is:", ["bookmarked"]);
+  } else if (lastToken.startsWith("provider:")) {
+    suggestions = sug("provider:", [...PROVIDERS]);
   } else if (lastToken.startsWith("tool:")) {
     suggestions = suggestTools(tools ?? [], lastToken.slice("tool:".length)).map((n) => `tool:${n}`);
   }
@@ -126,6 +130,7 @@ export default function GlobalFind({
     sessions.filter((s) => {
       if (query.project && !s.project_label.toLowerCase().includes(query.project.toLowerCase()))
         return false;
+      if (query.provider && s.provider !== query.provider) return false;
       if (query.session) {
         const v = query.session.toLowerCase();
         const name = sessionTitle(meta, s.id, s.title).toLowerCase();
@@ -250,6 +255,7 @@ export default function GlobalFind({
   const chips: string[] = [];
   if (q.project) chips.push(`in: ${q.project}`);
   if (q.session) chips.push(`session: ${q.session}`);
+  if (q.provider) chips.push(`provider: ${providerFullName(q.provider)}`);
   if (q.role) chips.push(`from: ${q.role}`);
   if (q.after) chips.push(`after: ${new Date(q.after * 1000).toLocaleDateString()}`);
   if (q.before) chips.push(`before: ${new Date(q.before * 1000).toLocaleDateString()}`);
@@ -412,7 +418,8 @@ export default function GlobalFind({
                         ))}
                       </span>
                     )}
-                    <span className="ml-auto text-[var(--color-text-dim)] shrink-0">
+                    <span className="ml-auto flex items-center gap-1 self-center text-[var(--color-text-dim)] shrink-0">
+                      <ProviderIcon provider={s.provider} />
                       {s.project_label}
                     </span>
                   </div>

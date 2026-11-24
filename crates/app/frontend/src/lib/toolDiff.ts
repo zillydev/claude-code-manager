@@ -66,51 +66,87 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
+/** What a file-editing call changes, whichever CLI's tool made it: one replacement, a whole file, or several hunks. */
+type FileEdit =
+  | { kind: "replace"; old: string; new: string; path: string | null }
+  | { kind: "write"; content: string; path: string | null }
+  | { kind: "multi"; edits: { old: string; new: string }[] };
+
+/** Each `[old, new]` pair of a list of hunks, or null when any is malformed. */
+function hunks(list: unknown, oldKey: string, newKey: string): { old: string; new: string }[] | null {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out: { old: string; new: string }[] = [];
+  for (const e of list) {
+    const o = str((e as Record<string, unknown>)?.[oldKey]);
+    const n = str((e as Record<string, unknown>)?.[newKey]);
+    if (o === null || n === null) return null;
+    out.push({ old: o, new: n });
+  }
+  return out;
+}
+
+function fileEdit(name: string, input: Record<string, unknown>): FileEdit | null {
+  const replace = (o: unknown, n: unknown, path: unknown): FileEdit | null => {
+    const oldS = str(o);
+    const newS = str(n);
+    return oldS === null || newS === null ? null : { kind: "replace", old: oldS, new: newS, path: str(path) };
+  };
+  const write = (content: unknown, path: unknown): FileEdit | null => {
+    const c = str(content);
+    return c === null ? null : { kind: "write", content: c, path: str(path) };
+  };
+  const multi = (edits: { old: string; new: string }[] | null): FileEdit | null =>
+    edits ? { kind: "multi", edits } : null;
+  switch (name) {
+    case "Edit":
+    case "Update":
+      return replace(input.old_string, input.new_string, input.file_path);
+    case "Write":
+      return write(input.content, input.file_path);
+    case "NotebookEdit":
+      return replace(input.old_source ?? "", input.new_source, input.notebook_path);
+    case "MultiEdit":
+      return multi(hunks(input.edits, "old_string", "new_string"));
+    case "edit_file":
+      return replace(input.Target, input.Replacement, input.Path);
+    case "replace_file_content":
+      return replace(input.TargetContent, input.ReplacementContent, input.TargetFile);
+    case "write_file":
+      return write(input.Content, input.Path);
+    case "write_to_file":
+      return write(input.CodeContent, input.TargetFile);
+    case "multi_replace_file_content":
+      return multi(hunks(input.ReplacementChunks, "TargetContent", "ReplacementContent"));
+    default:
+      return null;
+  }
+}
+
 /**
  * The diff view for a tool call, or `null` when the tool isn't one of the
  * file-editing kinds (or its input isn't the shape we expect — a malformed
  * call must fall back to the JSON view rather than render nothing).
  *
- * Claude Code shows these as +/- diffs in the terminal; the transcript used to
- * show pretty-printed JSON with `\n`-escaped strings, which is unreadable for
- * exactly the tools used most (1000+ Edits in a working corpus).
+ * Both CLIs show these as +/- diffs in the terminal; as pretty-printed JSON
+ * with `\n`-escaped strings they are unreadable, for exactly the tools used most.
  */
 export function toolDiff(name: string, input: Record<string, unknown>): DiffLine[] | null {
-  switch (name) {
-    case "Edit":
-    case "Update": {
-      const oldS = str(input.old_string);
-      const newS = str(input.new_string);
-      return oldS === null || newS === null ? null : diffLines(oldS, newS);
-    }
-    case "Write": {
-      const content = str(input.content);
+  const edit = fileEdit(name, input);
+  if (!edit) return null;
+  switch (edit.kind) {
+    case "replace":
+      return diffLines(edit.old, edit.new);
+    case "write":
       // A new file is all additions — there is no "before" to diff against.
-      return content === null
-        ? null
-        : content.split("\n").map((text, index): DiffLine => ({ kind: "add", text, side: "new", index }));
-    }
-    case "NotebookEdit": {
-      const oldS = str(input.old_source);
-      const newS = str(input.new_source);
-      if (newS === null) return null;
-      return diffLines(oldS ?? "", newS);
-    }
-    case "MultiEdit": {
-      const edits = input.edits;
-      if (!Array.isArray(edits) || edits.length === 0) return null;
+      return edit.content.split("\n").map((text, index): DiffLine => ({ kind: "add", text, side: "new", index }));
+    case "multi": {
       const out: DiffLine[] = [];
-      for (const [n, e] of edits.entries()) {
-        const oldS = str((e as Record<string, unknown>)?.old_string);
-        const newS = str((e as Record<string, unknown>)?.new_string);
-        if (oldS === null || newS === null) return null; // malformed → JSON view
+      for (const [n, e] of edit.edits.entries()) {
         if (n > 0) out.push({ kind: "ctx", text: "" }); // blank line between hunks
-        out.push(...diffLines(oldS, newS));
+        out.push(...diffLines(e.old, e.new));
       }
       return out;
     }
-    default:
-      return null;
   }
 }
 
@@ -131,30 +167,15 @@ export function diffText(lines: DiffLine[]): string {
 
 /** The two texts a tool's diff was computed from, so the renderer can
  *  highlight each side once and index into the result. `null` for tools with
- *  no diff view, and for MultiEdit — its hunks come from many texts, so its
- *  lines carry no usable `index` and render unhighlighted. */
+ *  no diff view, and for a multi-hunk edit — its hunks come from many texts, so
+ *  its lines carry no usable `index` and render unhighlighted. */
 export function diffSources(
   name: string,
   input: Record<string, unknown>,
 ): { old: string; new: string; path: string | null } | null {
-  const s = (v: unknown) => (typeof v === "string" ? v : null);
-  const path = s(input.file_path) ?? s(input.notebook_path);
-  switch (name) {
-    case "Edit":
-    case "Update": {
-      const o = s(input.old_string);
-      const n = s(input.new_string);
-      return o === null || n === null ? null : { old: o, new: n, path };
-    }
-    case "Write": {
-      const c = s(input.content);
-      return c === null ? null : { old: "", new: c, path };
-    }
-    case "NotebookEdit": {
-      const n = s(input.new_source);
-      return n === null ? null : { old: s(input.old_source) ?? "", new: n, path };
-    }
-    default:
-      return null;
-  }
+  const edit = fileEdit(name, input);
+  if (!edit || edit.kind === "multi") return null;
+  return edit.kind === "write"
+    ? { old: "", new: edit.content, path: edit.path }
+    : { old: edit.old, new: edit.new, path: edit.path };
 }

@@ -14,6 +14,7 @@ import {
   addSessionTagIn,
   renameTagIn,
   toggleBookmarkIn,
+  bookmarkToggles,
   setTagArchivedIn,
   activeTags,
   archivedTags,
@@ -422,5 +423,17 @@ describe("archived tags", () => {
 
   it("unknown name is a no-op", () => {
     expect(setTagArchivedIn(two, "nope", true)).toBe(two);
+  });
+});
+
+describe("bookmarkToggles", () => {
+  it("bookmarks an unmarked turn on its head message", () => {
+    expect(bookmarkToggles("a", ["a", "b", "c"], [])).toEqual(["a"]);
+    expect(bookmarkToggles("a", ["a", "b"], ["z"])).toEqual(["a"]);
+  });
+
+  it("clears every bookmark a merged turn holds, never adding one beside them", () => {
+    expect(bookmarkToggles("a", ["a", "b", "c"], ["c"])).toEqual(["c"]);
+    expect(bookmarkToggles("a", ["a", "b", "c"], ["b", "a", "z"])).toEqual(["a", "b"]);
   });
 });

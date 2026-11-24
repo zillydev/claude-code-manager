@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: Antigravity CLI sessions list beside Claude Code's, open as transcripts with their fork lineage, and turn up in global find.
+# Proof: Antigravity CLI sessions list beside Claude Code's under their own glyph and filter, open as transcripts with readable tool cards and their fork lineage, and turn up in global find.
 
 # fixture: scripts/fork-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -34,6 +34,22 @@ scripts/ui wait 'text=C: try a streaming parser instead' --timeout 5
 [[ "$(row_text F)" == *"⮌ from Fix Parser Hang On Empty Input"* ]]
 [[ "$(row_text Z)" == *"(untitled)"* ]]
 
+# Every row carries its CLI's glyph, and the provider filter narrows the list and the project menu to one CLI's.
+count() { scripts/ui js "document.querySelectorAll('$1').length"; }
+[[ "$(count '[data-session-id] [data-provider="agy"]')" == 4 && "$(count '[data-session-id] [data-provider="claude"]')" == 5 ]]
+[[ "$(scripts/ui js "document.querySelector('$(row A) [data-provider]').title")" == "Antigravity CLI" ]]
+scripts/ui click 'button[title="Provider: All providers"]'
+scripts/ui click 'text=Antigravity (agy)'
+scripts/ui wait 'text=4/9 sessions' --timeout 5
+[[ "$(count '[data-session-id] [data-provider="claude"]')" == 0 ]]
+scripts/ui click 'button[title="Filter by project"]'
+scripts/ui wait '[role="menu"]' --timeout 5
+menu="$(scripts/ui js "document.querySelector('[role=\"menu\"]').innerText")"
+[[ "$menu" == *agy-fixture* && "$menu" != *fork-fixture* ]]
+scripts/ui key Escape
+scripts/ui click 'button[title="Clear all filters"]'
+scripts/ui wait 'text=9/9 sessions' --timeout 5
+
 # A's prompt shows without agy's envelope, and its reply is one turn over the planner step and both results.
 scripts/ui click "$(row A)"
 scripts/ui wait "$(msg A 0)" --timeout 10
@@ -41,9 +57,26 @@ prompt="$(scripts/ui js "document.querySelector('$(msg A 0)').innerText")"
 [[ "$prompt" == *"Fix the parser so empty input no longer hangs"* && "$prompt" != *USER_REQUEST* && "$prompt" != *ADDITIONAL_METADATA* ]]
 [[ "$(scripts/ui js "document.querySelector('$(msg A 1)') === document.querySelector('$(msg A 3)')")" == true ]]
 
+# The header names agy, whose sessions report no cache writes and resume with its own command.
+[[ "$(scripts/ui js "document.querySelector('[data-provider]:not([data-session-id] *)').dataset.provider")" == agy ]]
+[[ "$(scripts/ui js "document.body.innerText.includes('cache-w')")" == false ]]
+[[ "$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title")" == "Copy: agy --conversation $(session A)" ]]
+
+# agy's edit reads as a diff and its command as a shell snippet, not as JSON.
+scripts/ui click 'text=edit_file:'
+scripts/ui wait 'text=+     if input.is_empty() {' --timeout 5
+[[ "$(scripts/ui js "document.body.innerText.includes('\"Replacement\"')")" == false ]]
+
 # Step 3 is the command Esc cancelled: agy kept it in its db and left it out of the transcript it exports.
 scripts/ui click 'text=run_command:'
+scripts/ui wait 'text=# Run the parser tests' --timeout 5
 scripts/ui wait 'text=[Canceled by user]' --timeout 5
+
+# The question agy asked shows as the user's answer, and the subagent it started as an agent call.
+[[ "$(scripts/ui js "document.querySelector('[data-answer-row][data-picked]').innerText.trim()")" == "Return early on empty input" ]]
+scripts/ui click 'text=invoke_subagent:'
+scripts/ui wait 'text=Survey streaming parser crates and report the trade-offs.' --timeout 5
+scripts/ui wait "text=launched in background · agent $(session SUB)" --timeout 5
 
 # A finished background command and a subagent's report show as notices, a reminder to the model as a system line.
 scripts/ui wait 'text=Background task #8 completed' --timeout 5
@@ -76,6 +109,22 @@ scripts/ui until "(() => {
   const r = el.getBoundingClientRect();
   return r.top >= 0 && r.bottom <= innerHeight && el.contains([...hit][0].commonAncestorContainer);
 })()" --timeout 10
+
+# provider: keeps the search to one CLI's sessions, each result headed by its glyph.
+scripts/ui click 'input[placeholder="Search all sessions…"]'
+scripts/ui key cmd+a
+scripts/ui type 'provider:agy streaming parser'
+scripts/ui key Enter
+scripts/ui wait 'text=C: try a streaming parser instead' --gone --timeout 10
+scripts/ui wait 'text=A streaming parser would avoid the wait.' --gone --timeout 5
+scripts/ui wait 'text=Try a streaming parser instead of the early return' --timeout 5
+
+# A turn that only called a tool is found by that tool and shows as the call, since it has no text to excerpt.
+scripts/ui key cmd+a
+scripts/ui type 'tool:edit_file'
+scripts/ui key Enter
+scripts/ui wait 'text=2 results' --timeout 10
+[[ "$(scripts/ui js "[...document.querySelectorAll('button')].filter((b) => b.innerText.includes('edit_file:') && b.innerText.includes('src/parser.rs') && !b.closest('[data-msg-uuids]')).length")" == 2 ]]
 
 # A bookmark on an Agy message lists in a new window's ⚑ tab by its text, read from the session's files, and opens there.
 scripts/ui click --right "$(msg F 3)"

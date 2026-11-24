@@ -25,6 +25,7 @@ export function heldPending(
 function pendingSummary(id: string, p: PendingSession, at: number): SessionSummary {
   return {
     id,
+    provider: p.provider ?? "claude",
     file_path: p.filePath,
     project_label: p.projectLabel,
     cwd: p.cwd,

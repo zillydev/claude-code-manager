@@ -1,3 +1,6 @@
+import type { Provider } from "../types";
+import { parseProvider } from "./provider";
+
 /** Discord-style query: `key:value` operators (values may be quoted) + free text. */
 export interface SearchQuery {
   text: string;
@@ -11,11 +14,13 @@ export interface SearchQuery {
   tool?: string;
   hasLink: boolean;
   session?: string;
+  /** Only sessions this CLI wrote. */
+  provider?: Provider;
   /** Human-readable problems (e.g. a malformed date) — shown inline, never fatal. */
   errors: string[];
 }
 
-const KEYS = new Set(["in", "from", "before", "after", "tag", "is", "tool", "has", "session"]);
+const KEYS = new Set(["in", "from", "before", "after", "tag", "is", "tool", "has", "session", "provider"]);
 
 /** `yyyy-mm-dd` (local midnight) or `yyyy-mm-ddThh:mm` (local minute). */
 function localDate(d: string): number | null {
@@ -46,6 +51,12 @@ export function parseSearchQuery(input: string): SearchQuery {
         case "in": q.project = val; break;
         case "session": q.session = val; break;
         case "tool": q.tool = val; break;
+        case "provider": {
+          const p = parseProvider(val);
+          if (p) q.provider = p;
+          else q.errors.push(`provider: expects claude|agy, got "${val}"`);
+          break;
+        }
         case "tag": if (val) q.tags.push(val); break;
         case "from": {
           const v = val.toLowerCase();
@@ -83,6 +94,6 @@ export function parseSearchQuery(input: string): SearchQuery {
 export function isRunnable(q: SearchQuery): boolean {
   return (
     q.text.length > 0 || q.bookmarked || q.hasLink ||
-    !!(q.project || q.role || q.tool || q.session || q.after || q.before || q.tags.length)
+    !!(q.project || q.role || q.tool || q.session || q.provider || q.after || q.before || q.tags.length)
   );
 }

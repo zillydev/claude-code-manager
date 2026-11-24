@@ -47,6 +47,20 @@ export function projectGroups(sessions: SessionSummary[]): ProjectGroup[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The project menu's groups while the list is narrowed to one provider: that provider's projects, plus the one the
+ *  project filter already names (from `all`), so narrowing never strands a selection outside its own menu. */
+export function menuGroups(all: ProjectGroup[], narrowed: ProjectGroup[], selected: string): ProjectGroup[] {
+  if (!selected || projectExists(selected, narrowed)) return narrowed;
+  const name = selected.startsWith("name:") ? selected.slice(5) : null;
+  const cwd = selected.startsWith("dir:") ? selected.slice(4) : null;
+  const from = all.find((g) => (name !== null ? g.name === name : cwd !== null && g.cwds.includes(cwd)));
+  if (!from) return narrowed;
+  const kept = cwd !== null ? [cwd] : from.cwds;
+  const merged = new Map(narrowed.map((g) => [g.name, g.cwds]));
+  merged.set(from.name, [...new Set([...(merged.get(from.name) ?? []), ...kept])].sort());
+  return [...merged.entries()].map(([n, cwds]) => ({ name: n, cwds })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /** Whether a sidebar filter value ("" | `name:x` | `dir:/p`) still resolves —
  *  a remembered default project whose sessions are gone must not silently
  *  filter the list down to nothing. "" (all projects) always resolves. */

@@ -1,4 +1,6 @@
-/** Display helpers for Workflow tool calls. Pure. */
+/** Display helpers for workflow calls: Claude Code's Workflow and Antigravity's run_workflow. Pure. */
+
+export const isWorkflowTool = (name: string) => name === "Workflow" || name === "run_workflow";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
 
@@ -15,20 +17,23 @@ const code = (s: string) => {
   return f.length > 1 ? `${f} ${s} ${f}` : `${f}${s}${f}`;
 };
 
-/** A Workflow call as markdown: what it runs and resumes, its args as JSON, an inline script as JavaScript. Null when
- *  the input names nothing to run, so it falls back to JSON. */
+/** A workflow call as markdown: what it runs and resumes, its args as JSON, an inline script in its language
+ *  (JavaScript for Workflow, Python for run_workflow). Null when the input names nothing to run, so it falls back to JSON. */
 export function workflowMarkdown(input: Record<string, unknown>): string | null {
-  const script = str(input.script);
-  const path = str(input.scriptPath);
+  const python = str(input.Script);
+  const script = str(input.script) ?? python;
+  const path = str(input.scriptPath) ?? str(input.ScriptPath);
   const saved = str(input.name);
   if (!script && !path && !saved) return null;
   const parts: string[] = [];
+  const description = str(input.Description);
+  if (description) parts.push(description);
   if (path) parts.push(`Script ${code(path)}`);
   else if (saved) parts.push(`Saved workflow ${code(saved)}`);
   const resume = str(input.resumeFromRunId);
   if (resume) parts.push(`Resumes run ${code(resume)}`);
   if (input.args !== undefined) parts.push(fence("json", JSON.stringify(input.args, null, 2)));
-  if (script) parts.push(fence("js", script));
+  if (script) parts.push(fence(python ? "python" : "js", script));
   return parts.join("\n\n");
 }
 

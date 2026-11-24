@@ -86,8 +86,8 @@ export default function Dropdown({
 
   return (
     // `static` under fullWidth so the menu resolves against the container
-    // (the filters row), not this wrapper.
-    <div className={fullWidth ? "static" : "relative"} ref={ref}>
+    // (the filters row), not this wrapper; `min-w-0` lets a trigger in a flex row truncate.
+    <div className={fullWidth ? "static min-w-0" : "relative"} ref={ref}>
       <button
         ref={triggerRef}
         type="button"

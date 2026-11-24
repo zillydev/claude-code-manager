@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Clock, X } from "lucide-react";
-import type { DateRange } from "../types";
+import { Clock, Layers, X } from "lucide-react";
+import type { DateRange, Provider } from "../types";
+import { PROVIDERS } from "../lib/provider";
+import ProviderIcon from "./ProviderIcon";
 import type { SessionMeta } from "../lib/sessionMeta";
 import { archivedTags } from "../lib/sessionMeta";
 import { matchProjectGroups, matches, type ProjectGroup } from "../lib/filterMatch";
@@ -19,6 +21,15 @@ function ZedLogo({ size }: { size: number }) {
   );
 }
 
+/** "" lists both CLIs' sessions. */
+export type ProviderFilter = Provider | "";
+
+const PROVIDER_LABELS: Record<ProviderFilter, string> = {
+  "": "All providers",
+  claude: "Claude Code",
+  agy: "Antigravity (agy)",
+};
+
 const TIME_LABELS: Record<DateRange, string> = {
   all: "All time",
   today: "Today",
@@ -35,6 +46,8 @@ interface Props {
   projectCwd: string | null;
   dateRange: DateRange;
   setDateRange: (v: DateRange) => void;
+  provider: ProviderFilter;
+  setProvider: (v: ProviderFilter) => void;
   tagFilter: Set<string>;
   setTagFilter: (f: (prev: Set<string>) => Set<string>) => void;
   meta: SessionMeta;
@@ -42,18 +55,8 @@ interface Props {
   shortenPath: (p: string) => string;
 }
 
-/**
- * The sidebar's project / tags / time filters.
- *
- * All three are the same themed `Dropdown` over a `FilterMenu` (type-to-filter,
- * scrolling, ↑/↓/Enter): project and time used to be native `<select>`s, whose
- * popups macOS renders itself, ignoring the app palette. Project and tags are
- * the frequently-used pair and keep full triggers; time is rare, so it shrinks
- * to a clock icon that goes accent when it isn't "All time". Active state shows
- * inside the triggers rather than in a chips row, so the row's height never
- * changes. Menus stretch across the row (`fullWidth`) so they can't spill out
- * of a narrow sidebar.
- */
+/** The sidebar's project / tags / time / provider filters: themed `Dropdown`s over a `FilterMenu`, stretched across
+ *  the row. Time and provider are rare, so each is an icon that goes accent when it narrows the list. */
 export default function SessionFilters({
   groups,
   project,
@@ -61,6 +64,8 @@ export default function SessionFilters({
   projectCwd,
   dateRange,
   setDateRange,
+  provider,
+  setProvider,
   tagFilter,
   setTagFilter,
   meta,
@@ -74,7 +79,7 @@ export default function SessionFilters({
     setZedError(null);
     invoke("open_in_zed", { dir }).catch((e) => setZedError(String(e).split(dir).join(shortenPath(dir))));
   };
-  const anyActive = project !== "" || dateRange !== "all" || tagFilter.size > 0;
+  const anyActive = project !== "" || dateRange !== "all" || provider !== "" || tagFilter.size > 0;
 
   const projectLabel = useMemo(() => {
     if (project.startsWith("name:")) return project.slice(5);
@@ -82,11 +87,17 @@ export default function SessionFilters({
     return "All projects";
   }, [project, shortenPath]);
 
-  const triggerClass = (active: boolean, maxWidth = "max-w-40") =>
-    `text-xs px-1.5 py-1 rounded border outline-none ${maxWidth} truncate ${
+  const triggerClass = (active: boolean, sizing: string) =>
+    `text-xs px-1.5 py-1 rounded border outline-none ${sizing} ${
       active
         ? "border-[var(--color-accent)] text-[var(--color-accent)]"
         : "border-[var(--color-border)] text-[var(--color-text)] bg-[var(--color-bg)]"
+    }`;
+  const iconTriggerClass = (active: boolean) =>
+    `flex items-center shrink-0 px-1 py-1 rounded border ${
+      active
+        ? "border-[var(--color-accent)] text-[var(--color-accent)]"
+        : "border-[var(--color-border)] text-[var(--color-text-dim)] bg-[var(--color-bg)]"
     }`;
 
   const projectItems = (query: string, close: () => void): MenuItem[] => {
@@ -178,13 +189,13 @@ export default function SessionFilters({
   return (
     <>
       {/* One unit, so a narrow sidebar never wraps the Zed button away from the project it opens. */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1 min-w-0">
         <Dropdown
           fullWidth
           trigger={projectLabel}
           title="Filter by project"
           // Narrower beside the Zed button, which would otherwise push the row onto two lines.
-          triggerClassName={triggerClass(project !== "", projectCwd ? "max-w-28" : "max-w-40")}
+          triggerClassName={triggerClass(project !== "", `truncate ${projectCwd ? "max-w-28" : "max-w-40"}`)}
         >
           {(close) => (
             <FilterMenu
@@ -200,7 +211,7 @@ export default function SessionFilters({
             onClick={() => openInZed(projectCwd)}
             title={`Open ${shortenPath(projectCwd)} in Zed`}
             aria-label="Open in Zed"
-            className="flex items-center px-1.5 py-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+            className="flex items-center shrink-0 px-1 py-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
           >
             <ZedLogo size={14} />
           </button>
@@ -214,7 +225,7 @@ export default function SessionFilters({
         }}
         trigger={tagFilter.size > 0 ? `Tags · ${tagFilter.size}` : "Tags"}
         title="Filter by tag"
-        triggerClassName={triggerClass(tagFilter.size > 0)}
+        triggerClassName={triggerClass(tagFilter.size > 0, "shrink-0 whitespace-nowrap")}
       >
         {(close) => (
           <FilterMenu
@@ -262,11 +273,7 @@ export default function SessionFilters({
         fullWidth
         trigger={<Clock size={14} strokeWidth={1.75} />}
         title={`Time: ${TIME_LABELS[dateRange]}`}
-        triggerClassName={`flex items-center px-1.5 py-1 rounded border ${
-          dateRange !== "all"
-            ? "border-[var(--color-accent)] text-[var(--color-accent)]"
-            : "border-[var(--color-border)] text-[var(--color-text-dim)] bg-[var(--color-bg)]"
-        }`}
+        triggerClassName={iconTriggerClass(dateRange !== "all")}
       >
         {(close) => (
           <FilterMenu
@@ -287,16 +294,49 @@ export default function SessionFilters({
         )}
       </Dropdown>
 
+      <Dropdown
+        fullWidth
+        trigger={
+          provider ? <ProviderIcon provider={provider} size={14} /> : <Layers size={14} strokeWidth={1.75} aria-hidden="true" />
+        }
+        title={`Provider: ${PROVIDER_LABELS[provider]}`}
+        triggerClassName={iconTriggerClass(provider !== "")}
+      >
+        {(close) => (
+          <FilterMenu
+            close={close}
+            empty="—"
+            items={() =>
+              (["", ...PROVIDERS] as ProviderFilter[]).map((k) => ({
+                key: k || "__all__",
+                node: (
+                  <span className="flex items-center gap-1.5">
+                    {k ? <ProviderIcon provider={k} /> : <Layers size={12} strokeWidth={1.75} aria-hidden="true" />}
+                    {PROVIDER_LABELS[k]}
+                  </span>
+                ),
+                selected: provider === k,
+                onSelect: () => {
+                  setProvider(k);
+                  close();
+                },
+              }))
+            }
+          />
+        )}
+      </Dropdown>
+
       {anyActive && (
         <button
           onClick={() => {
             setProject("");
             setDateRange("all");
+            setProvider("");
             setTagFilter(() => new Set());
           }}
           title="Clear all filters"
           aria-label="Clear all filters"
-          className="flex items-center px-1.5 py-1 rounded text-[var(--color-text-dim)] hover:text-[var(--color-accent)] hover:bg-[var(--color-surface-hover)]"
+          className="flex items-center shrink-0 px-1 py-1 rounded text-[var(--color-text-dim)] hover:text-[var(--color-accent)] hover:bg-[var(--color-surface-hover)]"
         >
           <X size={14} strokeWidth={2} />
         </button>

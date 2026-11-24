@@ -8,9 +8,12 @@ import type {
   SessionStats,
   ForkRef,
   SessionSummary,
+  Provider,
 } from "../types";
 import ToolCall, { AskAnswer, PROSE_BOX } from "./ToolCall";
-import { askReply } from "../lib/askQuestion";
+import { askReply, isAskTool } from "../lib/askQuestion";
+import { resumeCommand } from "../lib/provider";
+import { bookmarkToggles } from "../lib/sessionMeta";
 import { ImageStrip } from "./InlineImage";
 import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
 import { AnsiText } from "./AnsiText";
@@ -259,9 +262,9 @@ export default function Transcript({
   tagSrcRef.current = { meta, id: session.id, setSessionTags, toggleBookmark };
   // Stable via the ref for the same reason as inheritTags: context methods are
   // rebuilt every provider render, and this is a prop of memoized Turns.
-  const handleToggleBookmark = useCallback((uuid: string) => {
-    const { id, toggleBookmark: tb } = tagSrcRef.current;
-    tb(id, uuid);
+  const handleToggleBookmark = useCallback((uuid: string, uuids: string[]) => {
+    const { id, meta: m, toggleBookmark: tb } = tagSrcRef.current;
+    for (const u of bookmarkToggles(uuid, uuids, m.sessions[id]?.bookmarks ?? [])) tb(id, u);
   }, []);
   const [imageCopy, setImageCopy] = useState<ImageCopy | null>(null);
   const imageCopyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -558,6 +561,7 @@ export default function Transcript({
       {/* Header bar */}
       <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
         <SessionHeading
+          provider={session.provider}
           project={session.project_label}
           title={metaEntry?.alias ?? session.title}
           subtitle={metaEntry?.alias ? session.title : undefined}
@@ -594,6 +598,7 @@ export default function Transcript({
             stats={stats}
             eventCount={session.event_count}
             sessionId={session.id}
+            provider={session.provider}
           />
           {metaEntry?.note && (
             <div className="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-xs text-[var(--color-text-dim)] whitespace-pre-wrap break-words">
@@ -781,8 +786,8 @@ export default function Transcript({
             return (
               <>
                 {item("Fork from here", () => handleFork(turn.fork_uuid))}
-                {item(bookmarkSet.has(turn.uuid) ? "Remove bookmark" : "Bookmark", () =>
-                  handleToggleBookmark(turn.uuid),
+                {item(turn.uuids.some((u) => bookmarkSet.has(u)) ? "Remove bookmark" : "Bookmark", () =>
+                  handleToggleBookmark(turn.uuid, turn.uuids),
                 )}
                 {item("Copy as image", () => handleCopyImage(turn.uuid), imageCopy?.state === "busy")}
               </>
@@ -884,17 +889,21 @@ function StatsPanel({
   stats,
   eventCount,
   sessionId,
+  provider,
 }: {
   stats: SessionStats;
   eventCount: number;
   sessionId: string;
+  provider: Provider;
 }) {
   const totalTokens =
     stats.tokens.input +
     stats.tokens.output +
     stats.tokens.cache_creation;
   const [copied, setCopied] = useState(false);
-  const resumeCmd = `claude --resume ${sessionId}`;
+  const resumeCmd = resumeCommand(provider, sessionId);
+  // Antigravity reports no cache writes, so its sessions leave the figure out instead of showing a zero.
+  const cacheWrites = provider === "agy" && stats.tokens.cache_creation === 0 ? "" : ` · ${compact(stats.tokens.cache_creation)} cache-w`;
   const copyResume = () => {
     navigator.clipboard.writeText(resumeCmd).then(
       () => {
@@ -960,7 +969,7 @@ function StatsPanel({
           <span>
             <span className="text-[var(--color-text)]">{compact(totalTokens)} processed</span>
             <span className="text-[var(--color-text-dim)] ml-3">
-              {compact(stats.tokens.input)} in · {compact(stats.tokens.output)} out · {compact(stats.tokens.cache_creation)} cache-w · {compact(stats.tokens.cache_read)} cache-r
+              {compact(stats.tokens.input)} in · {compact(stats.tokens.output)} out{cacheWrites} · {compact(stats.tokens.cache_read)} cache-r
             </span>
           </span>
         </>
@@ -993,7 +1002,8 @@ const Turn = memo(function Turn({
   turnIndex: number;
   onFork: (forkUuid: string) => void;
   bookmarked: boolean;
-  onToggleBookmark: (uuid: string) => void;
+  /** `uuids` is every message the turn covers: a bookmark on any of them is the turn's. */
+  onToggleBookmark: (uuid: string, uuids: string[]) => void;
   forkPending: boolean;
   imageCopy: ImageCopy | null;
   onCopyImage: (uuid: string) => void;
@@ -1022,7 +1032,7 @@ const Turn = memo(function Turn({
             <TurnActions
               onFork={() => onFork(turn.fork_uuid)}
               bookmarked={bookmarked}
-              onToggleBookmark={() => onToggleBookmark(turn.uuid)}
+              onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
               messageId={turn.uuid}
               forkPending={forkPending}
               imageCopy={imageCopy}
@@ -1070,7 +1080,7 @@ const Turn = memo(function Turn({
             <TurnActions
               onFork={() => onFork(turn.fork_uuid)}
               bookmarked={bookmarked}
-              onToggleBookmark={() => onToggleBookmark(turn.uuid)}
+              onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
               messageId={turn.uuid}
               forkPending={forkPending}
               imageCopy={imageCopy}
@@ -1643,7 +1653,7 @@ const BlockRenderer = memo(function BlockRenderer({
       );
 
     case "tool_call": {
-      const reply = block.name === "AskUserQuestion" ? askReply(block.input_full, block.result?.text ?? null) : null;
+      const reply = isAskTool(block.name) ? askReply(block.input_full, block.result?.text ?? null) : null;
       if (reply) {
         return (
           <AskAnswer reply={reply} turnIndex={turnIndex} blockIndex={blockIndex} />

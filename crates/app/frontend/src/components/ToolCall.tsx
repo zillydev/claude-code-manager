@@ -7,12 +7,12 @@ import { toolInputText, toolResultText } from "../lib/findMatches";
 import { diffSources, toolDiff, type DiffLine } from "../lib/toolDiff";
 import { highlightToLines, languageForPath, type Token } from "../lib/syntax";
 import { wordEmphasis } from "../lib/wordDiff";
-import { askLines, type AskLine, type AskReply } from "../lib/askQuestion";
-import { bashLines, type BashLine } from "../lib/bashBody";
+import { askLines, isAskTool, type AskLine, type AskReply } from "../lib/askQuestion";
+import { bashLines, isBashTool, type BashLine } from "../lib/bashBody";
 import { ImageStrip } from "./InlineImage";
 import { AgentEffortsContext, SessionNamesContext } from "../hooks/useAgentEfforts";
 import { PlainMarkdown } from "./markdown";
-import { agentChips, isAgentTool, sendMessageTo, summaryIsOwn } from "../lib/agentCall";
+import { agentChips, isAgentTool, isSendMessageTool, sendMessageTo, summaryIsOwn } from "../lib/agentCall";
 import { plainResult, proseInput, proseResult, resultLine } from "../lib/toolBodies";
 import { taskRow } from "../lib/taskCalls";
 import { AnsiText } from "./AnsiText";
@@ -40,7 +40,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
   const parts = useMemo(() => toolParts(mode, block), [mode, block]);
   const ranAt = useContext(AgentEffortsContext).get(block.id);
   const names = useContext(SessionNamesContext);
-  const to = block.name === "SendMessage" ? sendMessageTo(block.input_full) : null;
+  const to = isSendMessageTool(block.name) ? sendMessageTo(block.input_full) : null;
   const task = taskRow(block.name, block.input_full, block.result?.text ?? null, names);
   const [clicks, setClicks] = useState<{ seq: number; opened: Opened } | null>(null);
   const own: Opened =
@@ -341,8 +341,8 @@ function ToolInput({
     );
   }
   const diff = toolDiff(name, input);
-  const bash = diff ? null : name === "Bash" ? bashLines(input) : null;
-  const ask = diff || bash ? null : name === "AskUserQuestion" ? askLines(input, resultText) : null;
+  const bash = diff ? null : isBashTool(name) ? bashLines(input) : null;
+  const ask = diff || bash ? null : isAskTool(name) ? askLines(input, resultText) : null;
   return (
     <BodyBox {...sizing} scrollPx={diff ? SCROLL_PX.diffs : SCROLL_PX.toolInput} pad={PY_2}>
       {(style, ref) => (

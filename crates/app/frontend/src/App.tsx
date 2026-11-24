@@ -648,6 +648,7 @@ export default function App() {
               {/* Slim header mirrors the transcript's: session title + the toggle. */}
               <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
                 <SessionHeading
+                  provider={transcript?.provider ?? sessions.find((s) => s.id === target?.sessionId)?.provider}
                   project={transcript?.project_label ?? target?.projectLabel}
                   title={transcript?.title}
                 />

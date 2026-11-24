@@ -5,6 +5,7 @@ import type { SessionSummary } from "../types";
 import { buildLineageTree, type LineageNode } from "../lib/lineageTree";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { forkLabel } from "../lib/sessionMeta";
+import ProviderIcon from "./ProviderIcon";
 
 export default function LineageTree({
   sessions,
@@ -101,17 +102,18 @@ export default function LineageTree({
         <button
           disabled={isCurrent}
           onClick={() => !isCurrent && onOpen(node.session)}
-          className={`block w-full text-left text-sm rounded px-2 py-1 ${
+          className={`flex items-center w-full text-left text-sm rounded px-2 py-1 ${
             isCurrent
               ? "bg-[var(--color-surface-hover)] text-[var(--color-accent)] font-semibold cursor-default"
               : "text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]"
           }`}
         >
-          <span className="mr-1.5 text-xs text-[var(--color-accent)]">{node.session.project_label}</span>
+          <ProviderIcon provider={node.session.provider} className="mr-1 text-[var(--color-accent)]" />
+          <span className="mr-1.5 shrink-0 text-xs text-[var(--color-accent)]">{node.session.project_label}</span>
           <span className="truncate">
             {node.edge === "forked" ? forkLabel(meta, node.session) : node.session.title}
           </span>
-          {isCurrent && <span className="ml-2 text-xs">● you</span>}
+          {isCurrent && <span className="ml-2 shrink-0 text-xs">● you</span>}
         </button>
         {node.children.map((c) => renderNode(c, depth + 1, node))}
       </div>

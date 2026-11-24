@@ -3,6 +3,7 @@ import { buildLineageTree } from "./lineageTree";
 import type { SessionSummary } from "../types";
 
 const mk = (over: Partial<SessionSummary> & { id: string }): SessionSummary => ({
+  provider: "claude",
   file_path: `/p/${over.id}.jsonl`,
   project_label: "proj",
   cwd: null,
