@@ -57,11 +57,17 @@ pub fn pattern(text: &str, fixed: bool, case_sensitive: bool) -> Result<Regex> {
         .with_context(|| format!("'{text}' is not a valid pattern (pass -F to match it literally)"))
 }
 
-struct Hit {
-    line: String,
-    count: usize,
-    field: &'static str,
-    turn: usize,
+/// One piece of text that matched: a turn's prose, a call's input or a call's result.
+#[derive(Debug, Clone)]
+pub struct Hit {
+    /// `#n <address> <field> <snippet>`, as `find` prints it.
+    pub line: String,
+    /// Matches in that piece of text.
+    pub count: usize,
+    /// `prose`, `calls` or `results`.
+    pub field: &'static str,
+    /// The turn's ordinal.
+    pub turn: usize,
 }
 
 /// The text around the first match, on one line.
@@ -86,8 +92,8 @@ fn probe(re: &Regex, text: &str) -> Option<(usize, String, usize)> {
     Some((re.find_iter(text).count(), snippet(text, first.start(), first.end()), line))
 }
 
-/// Matches in `slices`, one line per piece of text that matched, in conversation order.
-pub fn find(doc: &Doc, slices: &[Slice], q: &Query, o: &Opts) -> String {
+/// Every piece of text in `slices` that matches, in conversation order.
+pub fn hits(doc: &Doc, slices: &[Slice], q: &Query) -> Vec<Hit> {
     let tool = q.tool.as_deref().map(str::to_lowercase);
     let mut hits: Vec<Hit> = Vec::new();
     for s in slices {
@@ -127,21 +133,30 @@ pub fn find(doc: &Doc, slices: &[Slice], q: &Query, o: &Opts) -> String {
             }
         }
     }
+    hits
+}
+
+/// `prose N · calls N · results N`: matches by the kind of text they are in.
+pub fn tally(hits: &[Hit]) -> String {
+    let per = |field: &str| hits.iter().filter(|h| h.field == field).map(|h| h.count).sum::<usize>();
+    format!("prose {} · calls {} · results {}", per("prose"), per("calls"), per("results"))
+}
+
+/// Matches in `slices`, one line per piece of text that matched, in conversation order.
+pub fn find(doc: &Doc, slices: &[Slice], q: &Query, o: &Opts) -> String {
+    let hits = hits(doc, slices, q);
     if hits.is_empty() {
         return format!("no match for /{}/ in this range\n", q.re.as_str());
     }
     let total: usize = hits.iter().map(|h| h.count).sum();
-    let per = |field: &str| hits.iter().filter(|h| h.field == field).map(|h| h.count).sum::<usize>();
     let mut turns: Vec<usize> = hits.iter().map(|h| h.turn).collect();
     turns.dedup();
     let mut head = format!(
-        "{total} match{} in {} turn{} (prose {} · calls {} · results {})",
+        "{total} match{} in {} turn{} ({})",
         if total == 1 { "" } else { "es" },
         turns.len(),
         if turns.len() == 1 { "" } else { "s" },
-        per("prose"),
-        per("calls"),
-        per("results")
+        tally(&hits)
     );
     if hits.len() > q.max {
         head.push_str(&format!(

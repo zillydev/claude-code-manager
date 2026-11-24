@@ -623,6 +623,12 @@ pub fn show(doc: &Doc, addr: Addr, filter: &LineFilter, o: &Opts) -> Result<Stri
     Ok(out)
 }
 
+/// Characters `read` prints for the whole session at `detail`.
+pub fn read_chars(doc: &Doc, detail: Detail, o: &Opts) -> usize {
+    let units = doc.units(&doc.slices(None, None).unwrap_or_default());
+    unit_texts(doc, &units, &o.with_detail(detail)).iter().map(|t| chars(t)).sum()
+}
+
 fn sizes(doc: &Doc, o: &Opts) -> [(Detail, usize); 4] {
     let units = doc.units(&doc.slices(None, None).unwrap_or_default());
     [Detail::Prose, Detail::Calls, Detail::Results, Detail::Full].map(|d| {
@@ -631,7 +637,8 @@ fn sizes(doc: &Doc, o: &Opts) -> [(Detail, usize); 4] {
     })
 }
 
-fn sidecars(doc: &Doc) -> (usize, usize) {
+/// The subagent transcripts and workflow runs kept beside the session; neither is read.
+pub fn sidecars(doc: &Doc) -> (usize, usize) {
     fn count(dir: &std::path::Path, ext: &str, deep: bool) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
         entries

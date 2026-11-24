@@ -113,13 +113,13 @@ pub fn segments(lines: &[RawLine]) -> Vec<Vec<&RawLine>> {
         by_uuid: &HashMap<Uuid, &RawLine>,
         cache: &mut HashMap<Uuid, Uuid>,
     ) -> Uuid {
-        if let Some(r) = cache.get(&start) {
-            return *r;
-        }
         let mut chain: Vec<Uuid> = Vec::new();
         let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         let mut cur = start;
         let root = loop {
+            if let Some(r) = cache.get(&cur) {
+                break *r;
+            }
             if !seen.insert(cur) {
                 break cur; // cycle: treat current node as the root
             }
@@ -280,6 +280,22 @@ mod tests {
         assert_eq!(ids(path_to(&lines, b.parse().unwrap())), vec![a.to_string(), b.to_string()]);
         assert_eq!(ids(active_path(&lines)), vec![c.to_string(), d.to_string()]);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_long_chain_resolves_its_root_in_one_pass() {
+        // Quadratic root resolution takes minutes at this length; one pass takes milliseconds.
+        let id = |i: u32| format!("00000000-0000-0000-0000-{i:012x}");
+        let lines: Vec<RawLine> = (0..60_000u32)
+            .map(|i| {
+                let parent = (i > 0).then(|| id(i - 1));
+                RawLine::from_value(serde_json::json!({ "type": "user", "uuid": id(i), "parentUuid": parent }))
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let segs = segments(&lines);
+        assert_eq!((segs.len(), segs[0].len()), (1, 60_000));
+        assert!(started.elapsed().as_secs() < 20, "root resolution walked every chain to its root");
     }
 
     #[test]

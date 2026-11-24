@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/cli",
+    "crates/query",
     "crates/app",
 ]
 
@@ -35,7 +36,17 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 
-# Agy sessions are SQLite: unoptimized, every `make dev` read and backup crawls.
+# The cross-session store parses, renders and inserts every session: unoptimized, a cold build takes minutes.
+[profile.dev.package.claude-code-manager-query]
+opt-level = 3
+
+[profile.dev.package.rayon]
+opt-level = 3
+
+[profile.dev.package.rayon-core]
+opt-level = 3
+
+# Agy sessions are SQLite, and so is the cross-session store: unoptimized, every `make dev` read and backup crawls.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 

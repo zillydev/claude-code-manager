@@ -67,6 +67,8 @@ pub struct CallResult {
 pub struct Call {
     /// 1-based position among the turn's calls: the `k` of a `<turn>.<k>` address.
     pub k: usize,
+    /// The API's tool-use id, which ties the call to its result line; empty for a `!` command or a task notice.
+    pub id: String,
     pub name: String,
     pub input: Value,
     pub result: Option<CallResult>,
@@ -246,6 +248,7 @@ impl Doc {
                     };
                     let call = Call {
                         k: 1,
+                        id: String::new(),
                         name: "!".to_string(),
                         input: serde_json::json!({ "command": command }),
                         result: Some(CallResult { text: clean(&text), is_error: false, images: 0 }),
@@ -255,6 +258,7 @@ impl Doc {
                 RenderedTurn::TaskNotification { timestamp, uuid, status, summary, result } => {
                     let call = Call {
                         k: 1,
+                        id: String::new(),
                         name: "task".to_string(),
                         input: serde_json::json!({ "summary": format!("{status} · {summary}") }),
                         result: Some(CallResult { text: result, is_error: false, images: 0 }),
@@ -456,14 +460,14 @@ fn assistant_parts(blocks: Vec<RenderedBlock>) -> Vec<Part> {
             }
             RenderedBlock::Thinking { .. } => {}
             RenderedBlock::Narration { text } | RenderedBlock::ThinkingSummary { text } => parts.push(Part::Note(text)),
-            RenderedBlock::ToolCall { name, input_full, result, .. } => {
+            RenderedBlock::ToolCall { id, name, input_full, result, .. } => {
                 k += 1;
                 let result = result.map(|r| CallResult {
                     text: clean(&r.text),
                     is_error: r.is_error,
                     images: r.images.len(),
                 });
-                parts.push(Part::Call(Call { k, name, input: input_full, result }));
+                parts.push(Part::Call(Call { k, id, name, input: input_full, result }));
             }
         }
     }

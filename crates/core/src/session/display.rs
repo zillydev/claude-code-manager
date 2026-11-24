@@ -271,7 +271,7 @@ fn workflow_label(input: &serde_json::Value) -> Option<String> {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
     if let Some(script) = field("script") {
         let meta = &script[script.find("meta")?..];
-        let meta = &meta[..meta.len().min(4000)];
+        let meta = &meta[..meta.floor_char_boundary(4000)];
         return match (meta_string(meta, "name"), meta_string(meta, "description")) {
             (Some(n), Some(d)) => Some(format!("{n} · {d}")),
             (n, d) => n.or(d),
@@ -429,6 +429,14 @@ mod tests {
         assert_eq!(tool_input_summary("Workflow", &serde_json::json!({"name": "nightly", "args": {}})), "nightly");
         let escaped = serde_json::json!({"script": "export const meta = { name: `it\\`s`, description: 'a' }"});
         assert_eq!(tool_input_summary("Workflow", &escaped), "it\\`s · a");
+    }
+
+    #[test]
+    fn a_workflow_script_is_cut_on_a_character_boundary() {
+        // Byte 4000 of `meta…` falls inside the three-byte dash.
+        let script = format!("export const meta = {{ name: 'long' }}\n//{}—tail", "x".repeat(3961));
+        assert!(!script[script.find("meta").unwrap()..].is_char_boundary(4000));
+        assert_eq!(tool_input_summary("Workflow", &serde_json::json!({ "script": script })), "long");
     }
 
     #[test]

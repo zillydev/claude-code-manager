@@ -1,5 +1,7 @@
 //! The `claude-code-manager` CLI, also installed as `ccm`: what the `session-read` skill drives.
-//! Read-only `session` commands and a `--print` smoke test.
+//! `session` reads one conversation; `sessions` asks across all of them.
+
+mod sessions;
 
 use std::path::PathBuf;
 
@@ -8,8 +10,6 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, Opts, Zone};
 use claude_code_manager_core::session::reader::{chunk, find, fmt_tok, Addr, Doc, Slice};
-use claude_code_manager_core::session::summary;
-use claude_code_manager_core::store;
 use claude_code_manager_core::store::paths::{self, Roots};
 
 #[derive(Parser, Debug)]
@@ -23,10 +23,6 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     agy_root: Option<PathBuf>,
 
-    /// Print discovered sessions to stdout and exit.
-    #[arg(long)]
-    print: bool,
-
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -37,6 +33,11 @@ enum Command {
     Session {
         #[command(subcommand)]
         op: SessionOp,
+    },
+    /// Ask across sessions: list them, search them, read what the user typed, count with SQL or a saved report.
+    Sessions {
+        #[command(subcommand)]
+        op: sessions::SessionsOp,
     },
 }
 
@@ -53,13 +54,13 @@ struct RangeArgs {
 }
 
 #[derive(Args, Debug)]
-struct OutArgs {
+pub(crate) struct OutArgs {
     /// Stop after about this many tokens and print how to continue (6000, 20k, none). Default 6k, or none with -o.
     #[arg(long, value_name = "TOKENS")]
-    budget: Option<String>,
+    pub(crate) budget: Option<String>,
     /// Write the output to this file and print only its size, for reading with the Read tool.
     #[arg(short = 'o', long = "out", value_name = "FILE")]
-    out: Option<PathBuf>,
+    pub(crate) out: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -197,7 +198,7 @@ enum SessionOp {
 }
 
 /// `6000`, `20k`, `1.5k`; `none` or `0` for no limit.
-fn parse_tokens(s: &str) -> Result<Option<usize>> {
+pub(crate) fn parse_tokens(s: &str) -> Result<Option<usize>> {
     let t = s.trim().to_ascii_lowercase();
     if t == "none" || t == "0" {
         return Ok(None);
@@ -258,7 +259,7 @@ impl Target {
 }
 
 /// Print `text`, or write it to the `-o` file and print what was written.
-fn deliver(text: &str, out: &OutArgs) -> Result<()> {
+pub(crate) fn deliver(text: &str, out: &OutArgs) -> Result<()> {
     match &out.out {
         None => print!("{text}"),
         Some(path) => {
@@ -360,30 +361,13 @@ pub fn run() -> Result<()> {
         bail!("could not locate ~/.claude or ~/.gemini/antigravity-cli (HOME unset?)");
     }
 
-    if let Some(Command::Session { op }) = &cli.command {
-        return session(&roots, op);
-    }
-
-    if cli.print {
-        let disc = store::discover(&roots)?;
-        println!("{} sessions", disc.sessions.len());
-        for s in disc.sessions.iter().take(20) {
-            println!(
-                "  {:6}  {:24}  {:8}  {:>7}  {}",
-                s.provider.as_str(),
-                truncate(&s.project_label, 24),
-                summary::relative_time(s.mtime),
-                summary::compact_tokens(s.total_tokens),
-                truncate(&s.title, 80),
-            );
+    match &cli.command {
+        Some(Command::Session { op }) => return session(&roots, op),
+        Some(Command::Sessions { op }) => {
+            let root = roots.claude.as_deref().context("ccm sessions reads Claude Code sessions, and no Claude root is known: pass --root")?;
+            return sessions::run(root, op);
         }
-        if !disc.warnings.is_empty() {
-            eprintln!("\n{} warnings:", disc.warnings.len());
-            for w in &disc.warnings {
-                eprintln!("  {}", w);
-            }
-        }
-        return Ok(());
+        None => {}
     }
 
     // Bare invocation. There is no interactive mode here — the desktop app is
@@ -391,17 +375,6 @@ pub fn run() -> Result<()> {
     Cli::command().print_help()?;
     println!();
     Ok(())
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else if max <= 1 {
-        "…".to_string()
-    } else {
-        let head: String = s.chars().take(max - 1).collect();
-        format!("{}…", head)
-    }
 }
 
 #[cfg(test)]

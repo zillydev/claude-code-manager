@@ -133,7 +133,7 @@ State is derived from the session files themselves — the same 3s poller behind
 
 A [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) ships in [`skills/`](skills/), driving the CLI:
 
-- **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill.
+- **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill. It also answers questions across sessions (what keeps failing, what you keep typing or correcting, how something was done before) with the `ccm sessions` commands.
 
 To use it, symlink it into your skills directory and make the binary reachable:
 
@@ -151,6 +151,18 @@ ccm session find <session-id> 'E0308'      # search prose, tool inputs and tool 
 ccm session show <session-id> 8fa93966.4   # one tool call's whole input and result
 ```
 
+`ccm sessions` asks across every Claude Code session at once. It keeps each session's turns, tool calls and harness events in a SQLite store in your cache directory, re-reads only the sessions whose file changed, and leaves out the turns a fork or resume copied from another session, so nothing is counted twice:
+
+```bash
+ccm sessions list --project my-repo --since 30d    # the sessions in scope: last active, prompts, calls, failures
+ccm sessions report failures                       # failed calls by tool or program and error, with addresses to open
+ccm sessions find 'force-push' --since 90d         # the same search as `session find`, over every session in scope
+ccm sessions prompts --after-interrupt             # what you typed after stopping the agent
+ccm sessions sql "select program, count(*) n from commands group by 1 order by n desc limit 10"
+```
+
+`ccm sessions schema` prints the views a query can read, and `ccm sessions report` lists the saved queries. The store is a cache of the transcripts: `ccm sessions cache --drop` removes it and the next command builds it again.
+
 ## Architecture
 
 A Cargo workspace. All session logic lives in `core`, so the app and the CLI can't drift — and another front-end can be added without touching it:
@@ -159,7 +171,8 @@ A Cargo workspace. All session logic lives in `core`, so the app and the CLI can
 | --- | --- |
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
 | `crates/app` | Tauri 2 desktop app; React 19 + TypeScript + Tailwind frontend |
-| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` commands, driven by the `session-read` skill |
+| `crates/query` | The cross-session store: every session's rows in SQLite, synced per file, with the views, reports and search behind `ccm sessions` |
+| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` and `sessions` commands, driven by the `session-read` skill |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 

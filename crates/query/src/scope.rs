@@ -1,0 +1,428 @@
+//! What a command reads: the views over the stored rows, narrowed to a scope. What relates one session to
+//! another (which turn is a copy, where a fork came from, the short ids) is worked out here and never stored.
+
+use std::collections::HashMap;
+
+use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use rusqlite::{params, Connection};
+
+use crate::derive::head;
+use crate::out::commas;
+use crate::rows::iso;
+
+/// The sessions and the span of time a command reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    /// Keep sessions whose `cwd` contains this, whatever its case.
+    pub project: Option<String>,
+    /// UTC timestamps, as the views print them. Turns, calls and events are kept by their own.
+    pub since: Option<String>,
+    pub until: Option<String>,
+    /// Session ids or prefixes of them.
+    pub sessions: Vec<String>,
+    /// Include turns copied from another session.
+    pub copies: bool,
+}
+
+/// `7d`, `36h`, `90m`, `2w`: an age.
+pub fn age(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    let unit = s.chars().last()?;
+    let n: i64 = s[..s.len() - unit.len_utf8()].parse().ok().filter(|n| *n >= 0)?;
+    match unit {
+        'm' => Some(Duration::minutes(n)),
+        'h' => Some(Duration::hours(n)),
+        'd' => Some(Duration::days(n)),
+        'w' => Some(Duration::weeks(n)),
+        _ => None,
+    }
+}
+
+/// The UTC timestamp for `--since` or `--until`: an age before `now`, or a local date or
+/// date-time. A bare date is the start of that day, or its end when `end_of_day`.
+pub fn parse_when(s: &str, end_of_day: bool, now: DateTime<Utc>) -> Result<String> {
+    let s = s.trim();
+    if let Some(d) = age(s) {
+        return Ok(iso(now - d));
+    }
+    let local = if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        let time = if end_of_day { NaiveTime::from_hms_milli_opt(23, 59, 59, 999) } else { NaiveTime::from_hms_opt(0, 0, 0) };
+        date.and_time(time.expect("a valid time of day"))
+    } else {
+        ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"]
+            .iter()
+            .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+            .ok_or_else(|| anyhow!("'{s}' is not an age (7d, 36h) or a local date (2026-11-23, 2026-11-23T14:30)"))?
+    };
+    let zoned = Local.from_local_datetime(&local).earliest().ok_or_else(|| anyhow!("'{s}' does not exist in the local time zone"))?;
+    Ok(iso(zoned.with_timezone(&Utc)))
+}
+
+/// [`parse_when`] against the clock.
+pub fn when(s: &str, end_of_day: bool) -> Result<String> {
+    parse_when(s, end_of_day, Utc::now())
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+struct Stored {
+    key: i64,
+    id: String,
+    birth_ns: i64,
+    stamp: Option<String>,
+}
+
+/// Whether `a`'s turns come before `b`'s: a fork comes after the session its stamp names;
+/// otherwise the file created first comes first, then the smaller id.
+fn before(a: &Stored, b: &Stored) -> bool {
+    if b.stamp.as_deref() == Some(a.id.as_str()) {
+        return true;
+    }
+    if a.stamp.as_deref() == Some(b.id.as_str()) {
+        return false;
+    }
+    (a.birth_ns, &a.id) < (b.birth_ns, &b.id)
+}
+
+/// The shortest prefix of each id, 8 characters or more, that no other id shares.
+fn short_ids(ids: &[&str]) -> HashMap<String, String> {
+    let mut sorted: Vec<&str> = ids.to_vec();
+    sorted.sort_unstable();
+    let shared = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    sorted
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let prev = i.checked_sub(1).map_or(0, |p| shared(id, sorted[p]));
+            let next = sorted.get(i + 1).map_or(0, |n| shared(id, n));
+            (id.to_string(), head(id, (prev.max(next) + 1).max(8)).to_string())
+        })
+        .collect()
+}
+
+const VIEWS: &[&str] = &["failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns", "sessions", "x_window"];
+
+/// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`,
+/// `commands` and `failures` on `conn`, narrowed to `scope`.
+pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
+    let mut stored: Vec<Stored> = Vec::new();
+    {
+        let mut q = conn.prepare("select key, id, birth_ns, stamp from s_sessions")?;
+        for row in q.query_map([], |r| Ok(Stored { key: r.get(0)?, id: r.get(1)?, birth_ns: r.get(2)?, stamp: r.get(3)? }))? {
+            stored.push(row?);
+        }
+    }
+    let by_key: HashMap<i64, &Stored> = stored.iter().map(|s| (s.key, s)).collect();
+    let sids = short_ids(&stored.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+
+    for prefix in &scope.sessions {
+        let p = prefix.to_ascii_lowercase();
+        if !stored.iter().any(|s| s.id.starts_with(&p)) {
+            bail!("--session {prefix}: no session id starts with it");
+        }
+    }
+
+    for view in VIEWS {
+        conn.execute_batch(&format!("drop view if exists temp.{view};"))?;
+    }
+    conn.execute_batch(
+        "drop table if exists temp.x_copy; drop table if exists temp.x_sessions;
+         create temp table x_copy(session int, n int, primary key(session, n)) without rowid;
+         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, in_scope int not null default 0);
+         create index temp.x_sessions_sid on x_sessions(sid);
+         begin;",
+    )?;
+
+    // A turn is a copy when another session holds the same content key and comes first.
+    let mut copied: HashMap<i64, i64> = HashMap::new();
+    let mut first_copy: HashMap<i64, (i64, i64)> = HashMap::new();
+    {
+        let mut insert = conn.prepare("insert or ignore into x_copy values (?, ?)")?;
+        let mut q = conn.prepare("select key, session, n from s_turns where key is not null order by key, session, n")?;
+        let mut rows = q.query([])?;
+        let mut group: Vec<(i64, i64)> = Vec::new();
+        let mut group_key: Option<i64> = None;
+        let mut flush = |group: &mut Vec<(i64, i64)>| -> Result<()> {
+            let mut holders: Vec<i64> = group.iter().map(|(s, _)| *s).collect();
+            holders.dedup();
+            if holders.len() > 1 {
+                let known: Vec<&Stored> = holders.iter().filter_map(|k| by_key.get(k).copied()).collect();
+                let owner = known
+                    .iter()
+                    .find(|c| known.iter().all(|d| d.key == c.key || before(c, d)))
+                    .or_else(|| known.iter().min_by_key(|s| (s.birth_ns, &s.id)))
+                    .map(|s| s.key);
+                for (session, n) in group.iter().filter(|(s, _)| Some(*s) != owner) {
+                    insert.execute(params![session, n])?;
+                    *copied.entry(*session).or_default() += 1;
+                    let first = first_copy.entry(*session).or_insert((*n, owner.unwrap_or(*session)));
+                    if *n < first.0 {
+                        *first = (*n, owner.unwrap_or(*session));
+                    }
+                }
+            }
+            group.clear();
+            Ok(())
+        };
+        while let Some(row) = rows.next()? {
+            let key: i64 = row.get(0)?;
+            if group_key != Some(key) {
+                flush(&mut group)?;
+                group_key = Some(key);
+            }
+            group.push((row.get(1)?, row.get(2)?));
+        }
+        flush(&mut group)?;
+    }
+
+    {
+        let by_id: HashMap<&str, &Stored> = stored.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut insert = conn.prepare("insert into x_sessions(session, sid, forked_from, copied) values (?, ?, ?, ?)")?;
+        for s in &stored {
+            // The stamp names the session it was forked from; without one, the owner of its first copied turn.
+            let from = match &s.stamp {
+                Some(id) => Some(by_id.get(id.as_str()).map_or_else(|| head(id, 8).to_string(), |p| sids[&p.id].clone())),
+                None => first_copy.get(&s.key).and_then(|(_, owner)| by_key.get(owner)).map(|p| sids[&p.id].clone()),
+            };
+            insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0)])?;
+        }
+    }
+
+    let window = |col: &str| {
+        let mut sql = String::new();
+        if let Some(since) = &scope.since {
+            sql.push_str(&format!(" and {col} >= {}", quote(since)));
+        }
+        if let Some(until) = &scope.until {
+            sql.push_str(&format!(" and {col} <= {}", quote(until)));
+        }
+        sql
+    };
+    let not_copy = if scope.copies { "" } else { " and cp.n is null" };
+    let mut filters = String::new();
+    if let Some(project) = &scope.project {
+        let text = quote(&project.to_lowercase());
+        let encoded = quote(&claude_code_manager_core::store::paths::encode_project_dir(&project.to_lowercase()));
+        filters.push_str(&format!(
+            " and (instr(lower(coalesce(s.cwd, '')), {text}) > 0 or (s.cwd is null and instr(lower(s.dir), {encoded}) > 0))"
+        ));
+    }
+    if !scope.sessions.is_empty() {
+        let any: Vec<String> = scope.sessions.iter().map(|p| format!("s.id like {}", quote(&format!("{}%", p.to_ascii_lowercase().replace(['%', '_'], ""))))).collect();
+        filters.push_str(&format!(" and ({})", any.join(" or ")));
+    }
+    let turn_at = "x.sid || ' ' || case when t.id = '' then t.n else t.id end";
+    let sql = format!(
+        "update x_sessions set in_scope = 1 where session in (
+           select s.key from s_sessions s where 1 {filters} and (s.error is not null or exists (
+             select 1 from s_turns t left join x_copy cp on cp.session = t.session and cp.n = t.n
+             where t.session = s.key {turn_window} {not_copy})));
+         commit;
+
+         create temp view x_window as
+         select t.session, t.n, (cp.n is not null) as copy
+         from x_sessions x cross join s_turns t on t.session = x.session
+         left join x_copy cp on cp.session = t.session and cp.n = t.n
+         where x.in_scope {turn_window};
+
+         create temp view sessions as
+         select x.sid, s.id, s.project, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
+                s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, s.in_tok, s.out_tok, s.cache_write,
+                s.cache_read, s.read_chars, x.forked_from, s.versions, s.error
+         from x_sessions x cross join s_sessions s on s.key = x.session where x.in_scope;
+
+         create temp view turns as
+         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.project, t.kind, t.text, t.chars, (cp.n is not null) as copy,
+                t.reply_n, t.model, t.effort, t.skill, t.version, t.calls, t.failed, t.in_tok, t.out_tok, t.cache_write, t.cache_read
+         from x_sessions x cross join s_turns t on t.session = x.session
+         join s_sessions s on s.key = t.session
+         left join x_copy cp on cp.session = t.session and cp.n = t.n
+         where x.in_scope {turn_window} {not_copy};
+
+         create temp view prompts as
+         select x.sid, t.n, {turn_at} as at, t.ts, s.project, t.kind, t.source, t.after_interrupt, t.text, t.chars,
+                (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = t.session and a.n = t.prev_a) as reply_to,
+                (select c.tool || ' ' || c.summary from s_calls c where c.session = t.session and c.n = t.lc_n and c.k = t.lc_k) as last_call
+         from x_sessions x cross join s_turns t on t.session = x.session
+         join s_sessions s on s.key = t.session
+         left join x_copy cp on cp.session = t.session and cp.n = t.n
+         where x.in_scope and t.kind in ('user', 'command', 'bash') {turn_window} {not_copy};
+
+         create temp view replies as
+         select x.sid, r.n, {turn_at} as at, t.ts, s.project, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
+                (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = r.session and a.n = r.closing_n) as closing
+         from x_sessions x cross join s_replies r on r.session = x.session
+         join s_turns t on t.session = r.session and t.n = r.n
+         join s_sessions s on s.key = r.session
+         left join x_copy cp on cp.session = r.session and cp.n = r.n
+         where x.in_scope {turn_window} {not_copy};
+
+         create temp view calls as
+         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.project, c.tool, c.summary, c.input, c.input_chars,
+                c.program, c.programs, c.path, c.is_error, c.rejected, c.signature, c.result_head, c.result_tail,
+                c.result_chars, c.result_lines, c.duration_ms, c.meta, t.skill, t.model
+         from x_sessions x cross join s_calls c on c.session = x.session
+         join s_turns t on t.session = c.session and t.n = c.n
+         join s_sessions s on s.key = c.session
+         left join x_copy cp on cp.session = c.session and cp.n = c.n
+         where x.in_scope {call_window} {not_copy};
+
+         create temp view questions as
+         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.project, q.header, q.question, q.options,
+                q.answer, q.rejected, q.wait_ms
+         from x_sessions x cross join s_questions q on q.session = x.session
+         join s_turns t on t.session = q.session and t.n = q.n
+         join s_sessions s on s.key = q.session
+         left join x_copy cp on cp.session = q.session and cp.n = q.n
+         where x.in_scope {question_window} {not_copy};
+
+         create temp view events as
+         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.project, e.type, e.data
+         from x_sessions x cross join s_events e on e.session = x.session
+         join s_sessions s on s.key = e.session
+         left join s_turns t on t.session = e.session and t.n = e.n
+         left join x_copy cp on cp.session = e.session and cp.n = coalesce(e.n, 1)
+         where x.in_scope {event_window} {not_copy};
+
+         create temp view commands as select *, json_extract(input, '$.command') as command from calls where tool = 'Bash';
+         create temp view failures as select * from calls where is_error = 1 and rejected = 0;",
+        turn_window = window("t.ts"),
+        call_window = window("c.ts"),
+        question_window = window("q.ts"),
+        event_window = window("e.ts"),
+    );
+    conn.execute_batch(&sql)?;
+    Ok(())
+}
+
+/// The scope's totals and what was left out: the first lines of every command's output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Header {
+    pub sessions: usize,
+    pub prompts: usize,
+    pub calls: usize,
+    pub failed: usize,
+    pub hold_copies: usize,
+    pub subagents: usize,
+    pub workflows: usize,
+    pub unreadable: usize,
+}
+
+pub fn header(conn: &Connection) -> Result<Header> {
+    let n = |r: &rusqlite::Row, i: usize| r.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0) as usize);
+    let mut h = conn.query_row(
+        "select sum(error is null), sum(error is null and copied > 0), sum(subagents), sum(workflows), sum(error is not null) from sessions",
+        [],
+        |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, unreadable: n(r, 4)?, ..Header::default() }),
+    )?;
+    h.prompts = conn.query_row("select count(*) from prompts", [], |r| n(r, 0))?;
+    (h.calls, h.failed) = conn.query_row("select count(*), sum(is_error = 1 and rejected = 0) from calls", [], |r| Ok((n(r, 0)?, n(r, 1)?)))?;
+    Ok(h)
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", commas(n), if n == 1 { one } else { many })
+}
+
+impl Header {
+    /// The lines that say what a scope does not cover.
+    pub fn left_out(&self) -> String {
+        let mut out = String::new();
+        if self.subagents + self.workflows > 0 {
+            out.push_str(&format!(
+                "not read: {}, {}\n",
+                plural(self.subagents, "subagent transcript", "subagent transcripts"),
+                plural(self.workflows, "workflow run", "workflow runs")
+            ));
+        }
+        if self.unreadable > 0 {
+            out.push_str(&format!(
+                "failed to load: {} · list them: ccm sessions cache --errors\n",
+                plural(self.unreadable, "session", "sessions")
+            ));
+        }
+        out
+    }
+
+    pub fn text(&self, copies: bool) -> String {
+        let mut line = format!(
+            "{} · {} · {}, {} failed",
+            plural(self.sessions, "session", "sessions"),
+            plural(self.prompts, "prompt", "prompts"),
+            plural(self.calls, "call", "calls"),
+            commas(self.failed)
+        );
+        if self.hold_copies > 0 {
+            let hold = if self.hold_copies == 1 { "holds" } else { "hold" };
+            line.push_str(&format!(" · {} {hold} copied turns{}", commas(self.hold_copies), if copies { ", included" } else { "" }));
+        }
+        format!("{line}\n{}", self.left_out())
+    }
+}
+
+/// A session a command reads whole: one in scope that loaded.
+#[derive(Debug, Clone)]
+pub struct InScope {
+    pub key: i64,
+    pub sid: String,
+    pub path: String,
+    pub project: Option<String>,
+}
+
+/// The sessions in scope that loaded, oldest first.
+pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
+    let mut q = conn.prepare(
+        "select x.session, x.sid, s.path, s.project from x_sessions x join s_sessions s on s.key = x.session
+         where x.in_scope and s.error is null order by s.started, x.sid",
+    )?;
+    let rows = q.query_map([], |r| Ok(InScope { key: r.get(0)?, sid: r.get(1)?, path: r.get(2)?, project: r.get(3)? }))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The ordinals of a session's turns inside the scope's span of time, each with whether it is a copy.
+pub fn turns_in_window(conn: &Connection, key: i64) -> Result<Vec<(usize, bool)>> {
+    let mut q = conn.prepare_cached("select n, copy from x_window where session = ? order by n")?;
+    let rows = q.query_map([key], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, bool>(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_id_is_the_shortest_prefix_no_other_session_shares() {
+        let ids = ["aaaaaaaa-1111-0000", "aaaaaaaa-1211-0000", "bbbbbbbb-0000-0000"];
+        let sids = short_ids(&ids);
+        assert_eq!(sids["aaaaaaaa-1111-0000"], "aaaaaaaa-11");
+        assert_eq!(sids["aaaaaaaa-1211-0000"], "aaaaaaaa-12");
+        assert_eq!(sids["bbbbbbbb-0000-0000"], "bbbbbbbb");
+    }
+
+    #[test]
+    fn a_time_is_an_age_or_a_local_date() {
+        let now: DateTime<Utc> = "2026-11-25T12:00:00Z".parse().unwrap();
+        assert_eq!(parse_when("36h", false, now).unwrap(), "2026-11-24T00:00:00.000Z");
+        assert_eq!(parse_when("2w", true, now).unwrap(), "2026-11-11T12:00:00.000Z");
+        let local = |s: &str| iso(Local.from_local_datetime(&s.parse::<NaiveDateTime>().unwrap()).unwrap().with_timezone(&Utc));
+        assert_eq!(parse_when("2026-11-23", false, now).unwrap(), local("2026-11-23T00:00:00"));
+        assert_eq!(parse_when("2026-11-23", true, now).unwrap(), local("2026-11-23T23:59:59.999"));
+        assert_eq!(parse_when("2026-11-23 14:30", true, now).unwrap(), local("2026-11-23T14:30:00"));
+        assert!(parse_when("yesterday", false, now).unwrap_err().to_string().contains("not an age"));
+    }
+
+    #[test]
+    fn a_fork_comes_after_the_session_its_stamp_names_whatever_the_clock_says() {
+        let s = |id: &str, birth_ns: i64, stamp: Option<&str>| Stored { key: 0, id: id.into(), birth_ns, stamp: stamp.map(str::to_string) };
+        let parent = s("bbbb", 20, None);
+        let fork = s("aaaa", 10, Some("bbbb"));
+        assert!(before(&parent, &fork) && !before(&fork, &parent));
+        let (older, newer) = (s("zzzz", 1, None), s("aaaa", 2, None));
+        assert!(before(&older, &newer) && !before(&newer, &older));
+        let (low, high) = (s("aaaa", 5, None), s("bbbb", 5, None));
+        assert!(before(&low, &high));
+    }
+}

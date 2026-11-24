@@ -88,13 +88,13 @@ pub fn segments_with_leaf(events: &[Event], leaf: Option<Uuid>) -> Vec<Vec<&Even
         by_uuid: &HashMap<Uuid, &Event>,
         cache: &mut HashMap<Uuid, Uuid>,
     ) -> Uuid {
-        if let Some(r) = cache.get(&start) {
-            return *r;
-        }
         let mut chain: Vec<Uuid> = Vec::new();
         let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         let mut cur = start;
         let root = loop {
+            if let Some(r) = cache.get(&cur) {
+                break *r;
+            }
             if !seen.insert(cur) {
                 break cur; // cycle: treat current node as the root
             }
@@ -233,6 +233,8 @@ mod tests {
             tool_use_result: None,
             cwd: None, git_branch: None, forked_from: None,
             interrupted_message_id: None,
+            prompt_source: None,
+            version: None,
         })
     }
 
@@ -375,6 +377,18 @@ mod tests {
         let events = vec![user(z, Some(z))];
         let segs = segments(&events); // must not hang
         assert_eq!(segs.len(), 1);
+    }
+
+    #[test]
+    fn a_long_chain_resolves_its_root_in_one_pass() {
+        // Quadratic root resolution takes minutes at this length; one pass takes milliseconds.
+        let id = |i: u32| format!("00000000-0000-0000-0000-{i:012x}");
+        let events: Vec<Event> =
+            (0..60_000u32).map(|i| user(&id(i), (i > 0).then(|| id(i - 1)).as_deref())).collect();
+        let started = std::time::Instant::now();
+        let segs = segments(&events);
+        assert_eq!((segs.len(), segs[0].len()), (1, 60_000));
+        assert!(started.elapsed().as_secs() < 20, "root resolution walked every chain to its root");
     }
 
     #[test]

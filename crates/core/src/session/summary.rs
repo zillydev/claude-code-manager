@@ -357,6 +357,7 @@ mod tests {
             timestamp: Some(Utc::now()),
             is_sidechain: false,
             message: AssistantMessage {
+                id: None,
                 model: Some("claude-opus-4-8".into()),
                 stop_reason: None,
                 content: vec![],
@@ -371,6 +372,8 @@ mod tests {
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
+            attribution_skill: None,
+            version: None,
         })
     }
 
@@ -389,6 +392,8 @@ mod tests {
             tool_use_result: None,
             cwd: None, git_branch: None, forked_from: None,
             interrupted_message_id: None,
+            prompt_source: None,
+            version: None,
         })
     }
 
@@ -642,6 +647,7 @@ mod tests {
             timestamp: Some(Utc::now()),
             is_sidechain: false,
             message: AssistantMessage {
+                id: None,
                 model: Some("claude".into()),
                 stop_reason: Some("tool_use".into()),
                 content: vec![Block::ToolUse {
@@ -657,6 +663,8 @@ mod tests {
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
+            attribution_skill: None,
+            version: None,
         });
         let s = summarize(
             &[ev],

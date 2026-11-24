@@ -34,6 +34,27 @@ pub struct SessionStats {
     /// The span `duration_secs` measures, kept so appended lines can widen it.
     #[serde(skip)]
     span: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// The API messages already in `tokens`, kept so appended lines of one are not counted again.
+    #[serde(skip)]
+    counted: UsageOnce,
+}
+
+/// Token usage counted once per API message. Claude Code writes one line per content block
+/// and repeats the whole message's usage on each, so adding it per line overstates the total.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageOnce {
+    seen: std::collections::HashSet<String>,
+}
+
+impl UsageOnce {
+    /// `a`'s usage the first time its message is seen. A line with no message id always counts.
+    pub fn take<'a>(&mut self, a: &'a super::event::AssistantEvent) -> Option<&'a super::event::Usage> {
+        let usage = a.message.usage.as_ref()?;
+        match &a.message.id {
+            Some(id) if !self.seen.insert(id.clone()) => None,
+            _ => Some(usage),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -831,7 +852,7 @@ impl SessionStats {
         context_tokens: u64,
     ) -> Self {
         let duration_secs = span.map(|(first, last)| (last - first).num_seconds());
-        SessionStats { cwd, git_branch, duration_secs, models, tokens, context_tokens, span }
+        SessionStats { cwd, git_branch, duration_secs, models, tokens, context_tokens, span, counted: UsageOnce::default() }
     }
 
     fn empty() -> Self {
@@ -843,6 +864,7 @@ impl SessionStats {
             tokens: TokenBreakdown { input: 0, output: 0, cache_creation: 0, cache_read: 0 },
             context_tokens: 0,
             span: None,
+            counted: UsageOnce::default(),
         }
     }
 
@@ -882,12 +904,14 @@ impl SessionStats {
                         *efforts.entry(effort.to_string()).or_insert(0) += 1;
                     }
                 }
-                if let Some(usage) = &a.message.usage {
+                if let Some(usage) = self.counted.take(a) {
                     let t = &mut self.tokens;
                     t.input = t.input.saturating_add(usage.input_tokens);
                     t.output = t.output.saturating_add(usage.output_tokens);
                     t.cache_creation = t.cache_creation.saturating_add(usage.cache_creation_input_tokens);
                     t.cache_read = t.cache_read.saturating_add(usage.cache_read_input_tokens);
+                }
+                if let Some(usage) = &a.message.usage {
                     // Current context-window size = the last real turn's full input.
                     if a.message.model.as_deref() != Some("<synthetic>") {
                         self.context_tokens = usage
@@ -1051,6 +1075,8 @@ mod render_tests {
             git_branch: None,
             forked_from: None,
             interrupted_message_id: None,
+            prompt_source: None,
+            version: None,
         })
     }
 
@@ -1061,6 +1087,7 @@ mod render_tests {
             timestamp: Some(Utc::now()),
             is_sidechain: false,
             message: AssistantMessage {
+                id: None,
                 model: Some("claude".into()),
                 stop_reason: None,
                 content: vec![Block::Text { text: text.into() }],
@@ -1072,6 +1099,8 @@ mod render_tests {
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
+            attribution_skill: None,
+            version: None,
         })
     }
 
@@ -1083,6 +1112,7 @@ mod render_tests {
             timestamp: Some(Utc::now()),
             is_sidechain: false,
             message: AssistantMessage {
+                id: None,
                 model: Some("claude".into()),
                 stop_reason: None,
                 content: vec![Block::ToolUse {
@@ -1098,6 +1128,8 @@ mod render_tests {
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
+            attribution_skill: None,
+            version: None,
         })
     }
 
@@ -1124,6 +1156,8 @@ mod render_tests {
             git_branch: None,
             forked_from: None,
             interrupted_message_id: None,
+            prompt_source: None,
+            version: None,
         })
     }
 
@@ -1489,6 +1523,8 @@ mod render_tests {
             git_branch: None,
             forked_from: None,
             interrupted_message_id: None,
+            prompt_source: None,
+            version: None,
         });
         let r = render_session(&sess(vec![
             uev(
@@ -2028,6 +2064,31 @@ mod stats_tests {
         extend_stats(&mut stats, &all[2..]);
         assert_eq!(stats, compute_stats(&refs(&all)));
         assert_eq!((stats.context_tokens, stats.duration_secs), (1005, Some(90)));
+    }
+
+    /// One content block of API message `msg`, carrying the whole message's usage as Claude Code writes it.
+    fn block_line(uuid: u8, parent: u8, msg: &str, output: u64) -> Event {
+        line(&format!(
+            r#"{{"type":"assistant","uuid":"00000000-0000-0000-0000-0000000000{uuid:02x}","parentUuid":"00000000-0000-0000-0000-0000000000{parent:02x}","timestamp":"2026-09-18T10:00:05Z","message":{{"id":"{msg}","role":"assistant","model":"claude-opus-5","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":10,"output_tokens":{output},"cache_creation_input_tokens":100,"cache_read_input_tokens":0}}}}}}"#
+        ))
+    }
+
+    #[test]
+    fn the_lines_of_one_api_message_count_its_usage_once() {
+        let all = vec![
+            user(1, None, "10:00:00"),
+            block_line(2, 1, "msg_a", 200),
+            block_line(3, 2, "msg_a", 200),
+            block_line(4, 3, "msg_a", 200),
+            block_line(5, 4, "msg_b", 50),
+        ];
+        let whole = compute_stats(&refs(&all));
+        assert_eq!((whole.tokens.output, whole.tokens.input, whole.tokens.cache_creation), (250, 20, 200));
+
+        // A message whose lines arrive in two tail reads is still one message.
+        let mut stats = compute_stats(&refs(&all[..3]));
+        extend_stats(&mut stats, &all[3..]);
+        assert_eq!(stats, whole);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 name: session-read
-description: Use when the user gives a Claude Code or Antigravity CLI (`agy`) session id, or two message ids in a session, and asks anything about that conversation — what happened, what was decided and why, what was run, what failed, where a fact came from, or for a summary of it or of a range. Also use whenever you are about to grep, jq or python a `~/.claude/projects/**/*.jsonl` transcript, or open a `~/.gemini/antigravity-cli/conversations/*.db`, by hand. Read-only; it reads through the `ccm session` commands and, for a span too large for one context, a chunked workflow.
+description: Use when the user gives a Claude Code or Antigravity CLI (`agy`) session id, or two message ids in a session, and asks anything about that conversation — what happened, what was decided and why, what was run, what failed, where a fact came from, or for a summary of it or of a range. Also use whenever you are about to grep, jq or python a `~/.claude/projects/**/*.jsonl` transcript, or open a `~/.gemini/antigravity-cli/conversations/*.db`, by hand. Also use when the question is what the user's sessions show across conversations: a pattern across all of them, everything in one project, what keeps failing, what the user keeps correcting, how something was done before, or a retro of a project or period. Read-only; it reads through the `ccm session` and `ccm sessions` commands and, for a span too large for one context, a chunked workflow.
 ---
 
 # Reading a session
@@ -23,7 +23,7 @@ The commands below call `ccm`. If the shell says it is not found, use `claude-co
 
 ## How to read
 
-Always start with `info`. It costs about 300 tokens, and its `next` line tells you which of the three cases below you are in.
+For one session, always start with `info`. It costs about 300 tokens, and its `next` line tells you which of the first three cases below you are in. A question about many sessions is the fourth.
 
 ```bash
 ccm session info <s>
@@ -53,6 +53,8 @@ For what the user wanted, decided or confirmed, the evidence is in user turns (`
 `read --detail` sets how much of each tool call you see: `prose` (none), `calls` (one line each, the default), `results` (capped inputs and outputs), `full`. Start at `calls`, and `show` the calls that matter instead of raising the detail for everything.
 
 **3. It is too large, and the question needs all of it** (a summary, "what went wrong", "what did we decide", a handoff). Use the workflow below.
+
+**4. The question spans many sessions** (what keeps failing, what the user keeps asking for or correcting, how something was handled before, everything in one project or one week). Do not loop the commands above over session files: a third of what the files hold is history a fork or resume copied from another session, so a loop counts things twice. Read `across-sessions.md`, beside this file, and use `ccm sessions`.
 
 ## Rules of the output
 

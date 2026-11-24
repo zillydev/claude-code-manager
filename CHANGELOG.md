@@ -12,6 +12,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Ask Claude what your sessions show across conversations.** New `ccm sessions` commands answer questions over every Claude Code session at once: which tool calls fail most and why, where you stopped the agent and what you said next, what you type again and again, what the agent asks you, which skills earn their place, where the tokens go, and how something was handled before. Counting questions run as saved reports or as SQL over a small set of views; `find` searches every session the way `ccm session find` searches one; `prompts` lists everything you typed with the end of the reply it answered. History that a fork or resume copied from another session is counted once. The `session-read` skill now covers these questions, and for the ones that need reading rather than counting it packs the sessions into reader-sized files and checks every quote a reader brings back against the turn it cites. Antigravity CLI sessions are not included yet.
+
 - **Antigravity CLI sessions show up beside your Claude Code ones.** Sessions from `agy` (`~/.gemini/antigravity-cli`) are listed in the sidebar and open as transcripts, with their titles, projects, token counts, fork links and status dots. Global find, in-session find, bookmarks, tags, notes and the lineage tree work on them, and `ccm session` and the `session-read` skill read them by id. They are read-only: an open one does not update as it runs, and forking, deleting and the terminal tab work on Claude Code sessions only.
 
 - **Ask Claude about any past session.** A new `session-read` skill and `ccm session` commands let Claude answer questions about a session from its id, or about a stretch of one from two message ids, without loading the transcript. It sizes the session first, then reads only the turns, tool calls or search hits it needs. A session too long to read in one go is split into chunks, read by parallel readers and merged into one answer that names the turns it rests on. The command-line tool is also installed under the short name `ccm`.
@@ -32,6 +34,12 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **The token totals above a transcript were about 2.7 times too high for output.** Claude Code writes one line per piece of a reply and repeats the whole reply's token usage on each, and every line was being added up. Each reply is now counted once.
+
+- **Four sessions could not be opened.** A session that ran a workflow whose script had a multi-byte character at one exact position crashed the transcript and every `ccm session` command. It opens now.
+
+- **Very long sessions open faster.** Working out which conversation each message belongs to took time that grew with the square of the session's length: on a 49 MB session it was most of three seconds, and is now a small fraction of one.
+
 - **Reports that arrived while Claude was working no longer go missing.** When a background agent, workflow or command finished in the middle of Claude's turn, its notice was left out of the transcript, so the report looked as if it had never come back. About three in ten such notices were affected. They now show in place, like the ones that arrive between turns.
 
 - **Typing in the find bar no longer freezes a big session.** The bar waits until you pause before it searches, so it looks for the phrase you meant instead of every match for its first letter or two. Press Enter to search straight away.
@@ -45,6 +53,8 @@ What changed in each release, written for people using the app. Build-time detai
 - **The sidebar's dots agree with the published session status.** A session you had never opened in the app could show an unread dot in the sidebar once its terminal reported that Claude was waiting, while `session-status.json` correctly left it alone. Two rarer cases also disagreed. The sidebar now follows the same rules.
 
 **Changed**
+
+- **`ccm --print` is gone.** `ccm sessions list` lists sessions in its place.
 
 - **The app no longer adds a status plugin to Claude Code.** Sessions in the app's terminal report their own state through Claude Code 2.1.295 and later, which is exact, so the `ccm-status` plugin had nothing left to add there. If you installed it, remove it with `claude plugin uninstall ccm-status@claude-code-manager` and `claude plugin marketplace remove claude-code-manager`; sessions already running keep working until they restart. Sessions you run in another terminal or in Zed now read from their session file alone, so a question or permission prompt there shows as running until you answer it. The "Precise status via Claude Code hooks" switch is gone from Settings → Integrations, and Apple's command line tools are no longer needed.
 

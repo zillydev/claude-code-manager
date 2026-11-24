@@ -28,6 +28,7 @@ pub enum Event {
     LastPrompt(LastPromptEvent),
     PermissionMode(PermissionModeEvent),
     FileHistorySnapshot(FileHistorySnapshotEvent),
+    PrLink(PrLinkEvent),
     #[serde(other)]
     Unknown,
 }
@@ -63,6 +64,12 @@ pub struct UserEvent {
     /// real corpus — so the marker text is the signal; see `is_interrupt`.
     #[serde(default, rename = "interruptedMessageId")]
     pub interrupted_message_id: Option<String>,
+    /// How the prompt arrived: `typed`, `queued`, `suggestion_accepted`, `sdk` or `system`. Older versions did not record it.
+    #[serde(default, rename = "promptSource")]
+    pub prompt_source: Option<String>,
+    /// The Claude Code version that wrote the line.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 impl UserEvent {
@@ -111,6 +118,11 @@ pub struct AssistantEvent {
     pub effort: Option<String>,
     #[serde(default, rename = "perTurnEffort")]
     pub per_turn_effort: Option<String>,
+    /// The skill whose invocation this reply belongs to; it lapses with the reply.
+    #[serde(default, rename = "attributionSkill")]
+    pub attribution_skill: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 impl AssistantEvent {
@@ -142,6 +154,58 @@ pub struct SystemEvent {
     pub subtype: Option<String>,
     #[serde(default)]
     pub content: String,
+    /// `compact_boundary`: the line the new tree continues from.
+    #[serde(default, rename = "logicalParentUuid", deserialize_with = "lenient")]
+    pub logical_parent_uuid: Option<Uuid>,
+    /// `turn_duration`: how long Claude Code says the reply took.
+    #[serde(default, rename = "durationMs", deserialize_with = "lenient")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, rename = "messageCount", deserialize_with = "lenient")]
+    pub message_count: Option<u64>,
+    /// `stop_hook_summary`: each hook that ran when the reply stopped, as `{command, durationMs}`.
+    #[serde(default, rename = "hookInfos", deserialize_with = "lenient")]
+    pub hook_infos: Option<Vec<serde_json::Value>>,
+    #[serde(default, rename = "hookErrors", deserialize_with = "lenient")]
+    pub hook_errors: Option<Vec<serde_json::Value>>,
+    #[serde(default, rename = "preventedContinuation", deserialize_with = "lenient")]
+    pub prevented_continuation: Option<bool>,
+    #[serde(default, rename = "stopReason", deserialize_with = "lenient")]
+    pub stop_reason: Option<String>,
+    #[serde(default, rename = "compactMetadata", deserialize_with = "lenient")]
+    pub compact: Option<CompactMetadata>,
+    /// `model_refusal_fallback` and `model_refusal_no_fallback`.
+    #[serde(default, rename = "originalModel", deserialize_with = "lenient")]
+    pub original_model: Option<String>,
+    #[serde(default, rename = "fallbackModel", deserialize_with = "lenient")]
+    pub fallback_model: Option<String>,
+    #[serde(default, rename = "apiRefusalCategory", deserialize_with = "lenient")]
+    pub refusal_category: Option<String>,
+    #[serde(default, rename = "apiRefusalExplanation", deserialize_with = "lenient")]
+    pub refusal_explanation: Option<String>,
+}
+
+/// Why a compaction fired and how large the context was around it.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub struct CompactMetadata {
+    /// `manual` or `auto`.
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default, rename = "preTokens")]
+    pub pre_tokens: Option<u64>,
+    #[serde(default, rename = "postTokens")]
+    pub post_tokens: Option<u64>,
+    #[serde(default, rename = "durationMs")]
+    pub duration_ms: Option<u64>,
+}
+
+/// A harness fact whose shape has changed across versions: a value of another type reads as absent, not as a broken line.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -209,6 +273,19 @@ pub struct FileHistorySnapshotEvent {
     pub message_id: Option<Uuid>,
 }
 
+/// A pull request the session opened or pushed to.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub struct PrLinkEvent {
+    #[serde(default)]
+    pub timestamp: Option<DateTime<Utc>>,
+    #[serde(default, rename = "prNumber", deserialize_with = "lenient")]
+    pub number: Option<u64>,
+    #[serde(default, rename = "prUrl", deserialize_with = "lenient")]
+    pub url: Option<String>,
+    #[serde(default, rename = "prRepository", deserialize_with = "lenient")]
+    pub repository: Option<String>,
+}
+
 /// The `message` field of a `user` event.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct Message {
@@ -220,6 +297,9 @@ pub struct Message {
 /// The `message` field of an `assistant` event.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct AssistantMessage {
+    /// The API message id. Claude Code writes one line per content block, all carrying the same id and usage.
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -588,6 +668,29 @@ mod tests {
         assert_eq!(assistant_with(r#""perTurnEffort":"max","#).turn_effort(), Some("max"));
         assert_eq!(assistant_with(r#""effort":"high","perTurnEffort":"ultra","#).turn_effort(), Some("ultra"));
         assert_eq!(assistant_with("").turn_effort(), None);
+    }
+
+    #[test]
+    fn harness_facts_are_read_and_a_changed_shape_does_not_break_the_line() {
+        let line = r#"{"type":"assistant","version":"2.1.300","attributionSkill":"kb","message":{"id":"msg_1","model":"m","content":[]}}"#;
+        let Event::Assistant(a) = serde_json::from_str(line).unwrap() else { panic!("expected assistant") };
+        assert_eq!((a.message.id.as_deref(), a.version.as_deref(), a.attribution_skill.as_deref()), (Some("msg_1"), Some("2.1.300"), Some("kb")));
+
+        let line = r#"{"type":"system","subtype":"turn_duration","durationMs":70418,"messageCount":52}"#;
+        let Event::System(s) = serde_json::from_str(line).unwrap() else { panic!("expected system") };
+        assert_eq!(s.duration_ms, Some(70418));
+
+        let line = r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":956000}}"#;
+        let Event::System(s) = serde_json::from_str(line).unwrap() else { panic!("expected system") };
+        assert_eq!(s.compact.and_then(|c| c.pre_tokens), Some(956_000));
+
+        let line = r#"{"type":"system","subtype":"local_command","content":"x","durationMs":"soon","hookInfos":{}}"#;
+        let Event::System(s) = serde_json::from_str(line).unwrap() else { panic!("expected system") };
+        assert_eq!((s.content.as_str(), s.duration_ms, s.hook_infos), ("x", None, None));
+
+        let line = r#"{"type":"pr-link","prNumber":7,"prUrl":"https://example.test/pull/7","prRepository":"a/b","timestamp":"2026-06-19T09:44:22.303Z"}"#;
+        let Event::PrLink(p) = serde_json::from_str(line).unwrap() else { panic!("expected pr-link") };
+        assert_eq!((p.number, p.repository.as_deref()), (Some(7), Some("a/b")));
     }
 
     #[test]

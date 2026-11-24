@@ -67,9 +67,9 @@ test: lint
 proofs:
 	scripts/prove
 
-# Print session list (quick smoke test of the CLI + core)
+# Print session list (quick smoke test of the CLI, core and the cross-session store)
 print:
-	cargo run -p claude-code-manager-cli -- --print
+	cargo run -p claude-code-manager-cli -- sessions list
 
 clean:
 	cargo clean

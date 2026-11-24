@@ -1,0 +1,122 @@
+//! `sessions list`: one line per session in scope.
+
+use anyhow::{bail, Result};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+use claude_code_manager_core::session::reader::{fmt_tok, one_line, tok};
+
+use crate::out::{Entry, Zone};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Recent,
+    Size,
+    Failed,
+    Prompts,
+}
+
+impl Sort {
+    pub fn parse(s: &str) -> Result<Sort> {
+        Ok(match s {
+            "recent" => Sort::Recent,
+            "size" => Sort::Size,
+            "failed" => Sort::Failed,
+            "prompts" => Sort::Prompts,
+            other => bail!("--sort must be recent, size, failed or prompts, got '{other}'"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub sid: String,
+    pub id: String,
+    pub project: Option<String>,
+    pub title: String,
+    /// The last turn in scope.
+    pub last_active: Option<String>,
+    pub prompts: usize,
+    pub calls: usize,
+    pub failed: usize,
+    pub read_chars: usize,
+}
+
+/// The sessions in scope that loaded, with what the scope holds of each.
+pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
+    let mut q = conn.prepare(
+        "select s.sid, s.id, s.project, coalesce(s.title, ''), t.last, coalesce(t.prompts, 0), coalesce(t.calls, 0),
+                coalesce(t.failed, 0), coalesce(s.read_chars, 0)
+         from sessions s
+         left join (select sid, max(ts) as last, sum(kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls,
+                           sum(failed) as failed from turns group by sid) t on t.sid = s.sid
+         where s.error is null",
+    )?;
+    let n = |r: &rusqlite::Row, i: usize| r.get::<_, i64>(i).map(|v| v as usize);
+    let mut rows = q
+        .query_map([], |r| {
+            Ok(Row {
+                sid: r.get(0)?,
+                id: r.get(1)?,
+                project: r.get(2)?,
+                title: r.get(3)?,
+                last_active: r.get(4)?,
+                prompts: n(r, 5)?,
+                calls: n(r, 6)?,
+                failed: n(r, 7)?,
+                read_chars: n(r, 8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.sort_by(|a, b| {
+        let order = match sort {
+            Sort::Recent => b.last_active.cmp(&a.last_active),
+            Sort::Size => b.read_chars.cmp(&a.read_chars),
+            Sort::Failed => b.failed.cmp(&a.failed),
+            Sort::Prompts => b.prompts.cmp(&a.prompts),
+        };
+        order.then_with(|| a.sid.cmp(&b.sid))
+    });
+    Ok(rows)
+}
+
+/// The column header and one entry per row.
+pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
+    let sid = rows.iter().map(|r| r.sid.len()).max().unwrap_or(8).max(8);
+    let head = format!("{:<sid$}  last active  prompts  calls  failed  read        title\n", "sid");
+    let entries = rows
+        .iter()
+        .map(|r| Entry {
+            text: format!(
+                "{:<sid$}  {:<11}  {:>7}  {:>5}  {:>6}  {:<10}  {}\n",
+                r.sid,
+                zone.stamp(r.last_active.as_deref(), "%m-%d %H:%M"),
+                r.prompts,
+                r.calls,
+                r.failed,
+                fmt_tok(r.read_chars),
+                one_line(&r.title, 60)
+            ),
+            cursor: r.sid.clone(),
+        })
+        .collect();
+    (head, entries)
+}
+
+pub fn json(rows: &[Row]) -> Value {
+    rows.iter()
+        .map(|r| {
+            json!({
+                "sid": r.sid,
+                "id": r.id,
+                "project": r.project,
+                "title": r.title,
+                "last_active": r.last_active,
+                "prompts": r.prompts,
+                "calls": r.calls,
+                "failed": r.failed,
+                "read_tokens": tok(r.read_chars),
+            })
+        })
+        .collect()
+}
