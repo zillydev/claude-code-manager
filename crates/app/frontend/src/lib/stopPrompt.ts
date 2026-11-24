@@ -1,4 +1,4 @@
-/** What is about to stop a session Claude is working in. */
+/** What is about to stop a session a CLI is working in. */
 export type StopKind = "close" | "quit" | "terminal" | "takeover" | "delete";
 
 const RESUMABLE = "The session can be resumed, but the work in progress is lost.";

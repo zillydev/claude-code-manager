@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { workflowLaunchLine, workflowMarkdown } from "./workflowCall";
+import { isWorkflowTool, workflowLaunchLine, workflowMarkdown } from "./workflowCall";
 import { toolInputText, toolResultText } from "./findMatches";
 
 const LAUNCHED = [
@@ -37,5 +37,16 @@ describe("workflowCall", () => {
     const md = workflowMarkdown({ script })!;
     expect(md).toBe("````js\n" + script + "\n````");
     expect(toolInputText("Workflow", { script })).toBe(script + "\n");
+  });
+});
+
+describe("Antigravity's run_workflow", () => {
+  it("is a workflow tool whose inline script reads as Python under its description", () => {
+    expect(isWorkflowTool("run_workflow")).toBe(true);
+    expect(isWorkflowTool("Workflow")).toBe(true);
+    expect(workflowMarkdown({ Description: "Review the diff", Script: "r = agent('go')" })).toBe(
+      "Review the diff\n\n```python\nr = agent('go')\n```",
+    );
+    expect(workflowMarkdown({ ScriptPath: "/w/flows/review.py" })).toBe("Script `/w/flows/review.py`");
   });
 });

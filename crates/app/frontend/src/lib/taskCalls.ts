@@ -1,4 +1,5 @@
-/** Display helpers for Skill and the task tools (TaskCreate, TaskUpdate, TaskGet, TaskList, TaskOutput, TaskStop). Pure. */
+/** Display helpers for Skill and the task tools (TaskCreate, TaskUpdate, TaskGet, TaskList, TaskOutput, TaskStop), and
+ *  for Antigravity's manage_task, schedule and update_steps. Pure. */
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
 export const taskIds = (v: unknown) => (Array.isArray(v) && v.length ? v.map((x) => `#${String(x)}`).join(", ") : null);
@@ -119,6 +120,82 @@ export function taskOutputBody(input: Record<string, unknown>): string | null {
   return `Waits${wait} for task \`${id}\``;
 }
 
+const text = (v: unknown) => str(v) ?? (typeof v === "number" ? String(v) : null);
+
+/** A manage_task call as what it does to which background task. */
+export function manageTaskBody(input: Record<string, unknown>): string | null {
+  const action = str(input.Action);
+  if (!action) return null;
+  const id = str(input.TaskId);
+  const on = id ? ` \`${id}\`` : "";
+  switch (action) {
+    case "list":
+      return "Lists the background tasks";
+    case "kill":
+      return `Stops task${on}`;
+    case "status":
+      return `Reads task${on}`;
+    case "send_input": {
+      const sent = str(input.Input);
+      return sent ? `Sends input to task${on}\n\n\`\`\`\n${sent}\n\`\`\`` : `Sends input to task${on}`;
+    }
+    default:
+      return `Runs \`${action}\` on task${on}`;
+  }
+}
+
+/** When a schedule call fires: a one-shot timer, or a cron expression. */
+function scheduleWhen(input: Record<string, unknown>): string | null {
+  const cron = str(input.CronExpression);
+  if (cron) return `on cron \`${cron}\``;
+  const secs = typeof input.DurationSeconds === "number" ? input.DurationSeconds : null;
+  if (secs === null) return null;
+  return secs % 60 === 0 && secs > 0 ? `in ${secs / 60}m` : `in ${secs}s`;
+}
+
+/** A schedule call: when it fires, how often, then the prompt it delivers. */
+export function scheduleBody(input: Record<string, unknown>): string | null {
+  const when = scheduleWhen(input);
+  const prompt = str(input.Prompt);
+  if (!when && !prompt) return null;
+  const lines = [when ? `Fires ${when}` : "Fires on a schedule"];
+  const max = text(input.MaxIterations);
+  if (max) lines[0] += `, at most ${max} times`;
+  if (input.IsDaemon === true) lines[0] += ", after this task too";
+  const until = str(input.TimerCondition);
+  if (until && until !== "never") lines.push(`**Cancelled by** ${until === "any" ? "any message" : `a message from \`${until}\``}`);
+  if (prompt) lines.push(prompt);
+  return lines.join("\n\n");
+}
+
+interface Step {
+  title: string;
+  status: string;
+}
+
+function stepsOf(input: Record<string, unknown>): Step[] {
+  const list = input.steps;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((s): Step => ({ title: str((s as Step)?.title) ?? "", status: str((s as Step)?.status) ?? "pending" }))
+    .filter((s) => s.title !== "");
+}
+
+const STEP_MARKS: Record<string, string> = { done: "✓", in_progress: "▸", pending: "○", skipped: "–", failed: "✗" };
+
+/** An update_steps call as the checklist it replaces the plan with; the step under way in bold. */
+export function updateStepsBody(input: Record<string, unknown>): string | null {
+  const steps = stepsOf(input);
+  if (steps.length === 0) return null;
+  return steps
+    .map((s) => {
+      const title = s.status === "in_progress" ? `**${s.title}**` : s.title;
+      const note = s.status === "skipped" || s.status === "failed" ? ` *(${s.status})*` : "";
+      return `- ${STEP_MARKS[s.status] ?? "○"} ${title}${note}`;
+    })
+    .join("\n");
+}
+
 export interface TaskRow {
   /** Replaces the row's input summary; null keeps it. */
   header: string | null;
@@ -154,6 +231,18 @@ export function taskRow(
       const named = id ? names.background.get(id) : undefined;
       const record = name === "TaskOutput" && resultText ? parseTaskOutput(resultText) : null;
       return { header: named ?? null, status: record?.status ?? null, chips: named && id ? [id] : [] };
+    }
+    case "manage_task": {
+      const id = str(input.TaskId);
+      const named = id ? names.background.get(id) : undefined;
+      return { header: named ?? null, status: null, chips: named && id ? [id] : [] };
+    }
+    case "update_steps": {
+      const steps = stepsOf(input);
+      if (steps.length === 0) return null;
+      const current = steps.find((s) => s.status === "in_progress");
+      const done = steps.filter((s) => s.status === "done").length;
+      return { header: current?.title ?? null, status: null, chips: [`${done}/${steps.length} done`] };
     }
     default:
       return null;

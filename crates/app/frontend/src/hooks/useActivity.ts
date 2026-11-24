@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribe } from "../lib/unlisten";
 import type { Indicator } from "../lib/sessionStatus";
+import type { Provider } from "../types";
 
 type Activity = {
   id: string;
@@ -10,12 +11,12 @@ type Activity = {
   hosted: boolean;
   /** Label of the window whose terminal runs it, when hosted. */
   owner?: string | null;
-  pending?: { cwd: string; file_path: string; project_label: string } | null;
+  pending?: { cwd: string; file_path: string; project_label: string; provider?: Provider } | null;
   /** The backend status machine's verdict. */
   status: { indicator: Indicator; seen_at: number };
 };
 /** A session running in a terminal before claude has written its file. */
-export type PendingSession = { cwd: string; filePath: string; projectLabel: string };
+export type PendingSession = { cwd: string; filePath: string; projectLabel: string; provider?: Provider };
 /** A session's live row. A session without one is idle. */
 export type LiveActivity = {
   at: number;
@@ -35,7 +36,9 @@ const toMap = (rows: Activity[]): Map<string, LiveActivity> =>
         at: r.last_event_at,
         hosted: r.hosted,
         owner: r.owner ?? null,
-        pending: r.pending ? { cwd: r.pending.cwd, filePath: r.pending.file_path, projectLabel: r.pending.project_label } : null,
+        pending: r.pending
+          ? { cwd: r.pending.cwd, filePath: r.pending.file_path, projectLabel: r.pending.project_label, provider: r.pending.provider }
+          : null,
         indicator: r.status.indicator,
         seenAt: r.status.seen_at,
       },

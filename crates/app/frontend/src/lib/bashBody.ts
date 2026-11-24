@@ -1,4 +1,4 @@
-/** One rendered line of a Bash tool call: a `#` note, or a line of the script. */
+/** One rendered line of a shell tool call: a `#` note, or a line of the script. */
 export interface BashLine {
   kind: "note" | "cmd";
   text: string;
@@ -12,8 +12,11 @@ function humanMs(ms: number): string {
   return `${ms}ms`;
 }
 
+/** A shell command, as either CLI names the tool. */
+export const isBashTool = (name: string) => name === "Bash" || name === "run_command";
+
 /**
- * A Bash call as a shell snippet: its description and settings as `#` comments,
+ * A shell call as a shell snippet: its description and settings as `#` comments,
  * then the script itself, one line per line.
  *
  * Half of all Bash calls in a working corpus are multi-line, and as JSON every
@@ -24,19 +27,20 @@ function humanMs(ms: number): string {
  * back to the JSON view.
  */
 export function bashLines(input: Record<string, unknown>): BashLine[] | null {
-  const command = input.command;
+  const command = input.command ?? input.CommandLine;
   if (typeof command !== "string" || command === "") return null;
 
   const notes: BashLine[] = [];
-  if (typeof input.description === "string" && input.description) {
-    notes.push({ kind: "note", text: `# ${input.description}` });
-  }
-  if (input.run_in_background === true) {
-    notes.push({ kind: "note", text: "# runs in the background" });
-  }
-  if (typeof input.timeout === "number" && input.timeout > 0) {
-    notes.push({ kind: "note", text: `# timeout ${humanMs(input.timeout)}` });
-  }
+  const note = (text: string) => notes.push({ kind: "note", text: `# ${text}` });
+  const description = input.description ?? input.toolSummary;
+  if (typeof description === "string" && description) note(description);
+  if (typeof input.Cwd === "string" && input.Cwd) note(`in ${input.Cwd}`);
+  if (input.run_in_background === true) note("runs in the background");
+  if (input.IsDaemon === true) note("keeps running as a daemon");
+  if (input.BypassSandbox === true) note("runs outside the sandbox");
+  if (typeof input.timeout === "number" && input.timeout > 0) note(`timeout ${humanMs(input.timeout)}`);
+  const notify = input.NotificationTimeoutSeconds;
+  if (typeof notify === "number" && notify > 0) note(`notifies after ${humanMs(notify * 1000)}`);
   return [...notes, ...command.split("\n").map((text): BashLine => ({ kind: "cmd", text }))];
 }
 

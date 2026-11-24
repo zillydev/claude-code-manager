@@ -6,8 +6,8 @@ import { makeSegId, type SegField } from "./segments";
 import { prettyResultText } from "./toolDisplay";
 import { ansiText } from "./ansi";
 import { diffText, toolDiff } from "./toolDiff";
-import { askLines, askReply, askText } from "./askQuestion";
-import { bashLines, bashText } from "./bashBody";
+import { askLines, askReply, askText, isAskTool } from "./askQuestion";
+import { bashLines, bashText, isBashTool } from "./bashBody";
 import { fileChangesText } from "./fileChanges";
 import { proseTask, summaryIsOwn } from "./agentCall";
 import { markdownText } from "../components/markdown";
@@ -76,8 +76,8 @@ export function compareMatches(a: FindMatch, b: FindMatch): number {
 
 /** The exact text ToolCall renders for a tool's input — one derivation, two
  *  consumers (renderer + find), so painted offsets always line up. File-editing
- *  tools render as a diff, Bash as a shell snippet, AskUserQuestion as its
- *  question card; everything else as pretty JSON. */
+ *  tools render as a diff, a shell command as a shell snippet, a question as
+ *  its question card; everything else as pretty JSON. */
 export function toolInputText(
   name: string,
   input: Record<string, unknown>,
@@ -85,11 +85,11 @@ export function toolInputText(
 ): string {
   const d = toolDiff(name, input);
   if (d) return diffText(d);
-  if (name === "Bash") {
+  if (isBashTool(name)) {
     const lines = bashLines(input);
     if (lines) return bashText(lines);
   }
-  if (name === "AskUserQuestion") {
+  if (isAskTool(name)) {
     // The answers are part of the card, so the matcher sees the same text.
     const lines = askLines(input, result);
     if (lines) return askText(lines);
@@ -156,7 +156,7 @@ export function toolCallShown(
 
 /** An AskUserQuestion with a reply to show, which renders as the user's answer bubble instead of a tool row. */
 export function isAnswered(b: Extract<RenderedBlock, { type: "tool_call" }>): boolean {
-  return b.name === "AskUserQuestion" && askReply(b.input_full, b.result?.text ?? null) !== null;
+  return isAskTool(b.name) && askReply(b.input_full, b.result?.text ?? null) !== null;
 }
 
 /** Which collapsible must be open for this match to be visible: `"ti:bi"` for

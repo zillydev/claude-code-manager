@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diffLineText, diffLines, diffText, toolDiff } from "./toolDiff";
+import { diffLineText, diffLines, diffSources, diffText, toolDiff } from "./toolDiff";
 
 const render = (lines: ReturnType<typeof diffLines>) => diffText(lines).split("\n");
 
@@ -72,5 +72,36 @@ describe("diffText / diffLineText", () => {
     // so this equality is what keeps find-bar offsets aligned with the DOM.
     const lines = diffLines("a\nb", "a\nB");
     expect(diffText(lines)).toBe(lines.map(diffLineText).join("\n"));
+  });
+});
+
+describe("Antigravity's file-editing tools", () => {
+  it("diffs an edit_file and a replace_file_content by their target and replacement", () => {
+    const edit = toolDiff("edit_file", { Path: "/w/a.rs", Target: "loop {}", Replacement: "return;\nloop {}" });
+    expect(render(edit!)).toEqual(["+ return;", "  loop {}"]);
+    const replace = toolDiff("replace_file_content", { TargetFile: "/w/a.rs", TargetContent: "a", ReplacementContent: "b" });
+    expect(render(replace!)).toEqual(["- a", "+ b"]);
+  });
+
+  it("shows a written file as all additions", () => {
+    expect(render(toolDiff("write_file", { Path: "/w/a.rs", Content: "x\ny" })!)).toEqual(["+ x", "+ y"]);
+    expect(render(toolDiff("write_to_file", { TargetFile: "/w/a.rs", CodeContent: "x" })!)).toEqual(["+ x"]);
+  });
+
+  it("joins a multi_replace_file_content's chunks with a blank line, and refuses a malformed one", () => {
+    const chunks = [
+      { TargetContent: "a", ReplacementContent: "b" },
+      { TargetContent: "c", ReplacementContent: "d" },
+    ];
+    const multi = toolDiff("multi_replace_file_content", { TargetFile: "/w/a.rs", ReplacementChunks: chunks });
+    expect(render(multi!)).toEqual(["- a", "+ b", "  ", "- c", "+ d"]);
+    expect(toolDiff("multi_replace_file_content", { ReplacementChunks: [{ TargetContent: "a" }] })).toBeNull();
+    expect(toolDiff("edit_file", { Path: "/w/a.rs" })).toBeNull();
+  });
+
+  it("names the file its sides are highlighted as", () => {
+    expect(diffSources("edit_file", { Path: "/w/a.rs", Target: "a", Replacement: "b" })).toEqual({ old: "a", new: "b", path: "/w/a.rs" });
+    expect(diffSources("write_to_file", { TargetFile: "/w/b.ts", CodeContent: "x" })).toEqual({ old: "", new: "x", path: "/w/b.ts" });
+    expect(diffSources("multi_replace_file_content", { ReplacementChunks: [{ TargetContent: "a", ReplacementContent: "b" }] })).toBeNull();
   });
 });

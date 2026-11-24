@@ -4,8 +4,10 @@ import type { SessionSummary } from "../types";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { sessionTitle } from "../lib/sessionMeta";
 import { stopWording, type StopKind } from "../lib/stopPrompt";
+import { workingHeading } from "../lib/provider";
+import ProviderIcon from "./ProviderIcon";
 
-/** Asks before a window close, a quit, or taking a terminal stops sessions Claude is still working in. */
+/** Asks before a window close, a quit, or taking a terminal stops sessions a CLI is still working in. */
 export default function ConfirmStopDialog({
   kind,
   sessions,
@@ -36,12 +38,13 @@ export default function ConfirmStopDialog({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="text-sm font-medium text-[var(--color-text)]">
-          Claude is still working in {n === 1 ? "1 session" : `${n} sessions`}
+          {workingHeading(sessions)}
         </div>
         <ul className="text-xs text-[var(--color-text)] space-y-1">
           {sessions.map((s) => (
-            <li key={s.id} className="truncate">
-              • {sessionTitle(meta, s.id, s.title)}
+            <li key={s.id} className="flex items-center gap-1.5 min-w-0">
+              <ProviderIcon provider={s.provider} size={11} className="text-[var(--color-text-dim)]" />
+              <span className="truncate">{sessionTitle(meta, s.id, s.title)}</span>
             </li>
           ))}
         </ul>

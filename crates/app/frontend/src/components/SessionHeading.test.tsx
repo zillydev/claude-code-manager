@@ -34,3 +34,12 @@ describe("SessionHeading", () => {
     expect(renderToStaticMarkup(<SessionHeading project="p" />)).not.toContain("min-w-0");
   });
 });
+
+describe("SessionHeading provider glyph", () => {
+  it("marks the project with the CLI that wrote the session, and shows none without a project", () => {
+    const html = renderToStaticMarkup(<SessionHeading provider="agy" project="p" title="t" />);
+    expect(html).toMatch(/data-provider="agy"[^>]*title="Antigravity CLI"/);
+    expect(html.indexOf('data-provider="agy"')).toBeLessThan(html.indexOf(">p<"));
+    expect(renderToStaticMarkup(<SessionHeading provider="agy" title="t" />)).not.toContain("data-provider");
+  });
+});

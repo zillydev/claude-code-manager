@@ -1,4 +1,4 @@
-/** One rendered line of an AskUserQuestion body. */
+/** One rendered line of a question card: Claude Code's AskUserQuestion or Antigravity's ask_question. */
 export interface AskLine {
   kind: "question" | "option" | "typed" | "preview" | "blank" | "outcome";
   text: string;
@@ -24,10 +24,23 @@ interface RawQuestion {
   question?: unknown;
   header?: unknown;
   multiSelect?: unknown;
+  /** Antigravity's spelling of `multiSelect`. */
+  is_multi_select?: unknown;
   options?: unknown;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** The tool that asks the user a question, as either CLI names it. */
+export const isAskTool = (name: string) => name === "AskUserQuestion" || name === "ask_question";
+
+/** A question's options; Antigravity writes each as a bare string, which is its label. */
+function optionsOf(q: RawQuestion): RawOption[] {
+  if (!Array.isArray(q.options)) return [];
+  return q.options.map((o): RawOption => (typeof o === "string" ? { label: o } : ((o ?? {}) as RawOption)));
+}
+
+const isMulti = (q: RawQuestion) => q.multiSelect === true || q.is_multi_select === true;
 
 /**
  * AskUserQuestion's input as displayable lines: the question (prefixed with
@@ -51,12 +64,12 @@ export function askLines(
   for (const [i, raw] of questions.entries()) {
     const q = raw as RawQuestion;
     const text = str(q.question);
-    const options = Array.isArray(q.options) ? (q.options as RawOption[]) : [];
+    const options = optionsOf(q);
     if (!text && options.length === 0) return null;
     if (i > 0) out.push({ kind: "blank", text: "" });
 
     const header = str(q.header);
-    const multi = q.multiSelect === true ? " (pick any)" : "";
+    const multi = isMulti(q) ? " (pick any)" : "";
     out.push({ kind: "question", text: header ? `${header} · ${text}${multi}` : `${text}${multi}` });
     const answer = answers.get(text);
     const { picked, typed } = resolvePicks(options.map((o) => str(o.label)), answer);
@@ -79,18 +92,24 @@ export function askLines(
 }
 
 /** The option labels an answer picked, and what was typed instead. A single pick is written raw, commas and all, so
- *  the whole value is a label first; leftover fragments are pieces of one typed answer and re-join. */
+ *  the whole value is a label first. Several are comma-joined, so the value is read label by label, longest first:
+ *  a label holding ", " stays whole. Leftover fragments are pieces of one typed answer and re-join. */
 function resolvePicks(labels: string[], answer: AskAnswer | undefined): { picked: Set<string>; typed: string } {
   const picked = new Set<string>();
   if (!answer) return { picked, typed: "" };
-  const known = new Set(labels);
-  const whole = known.has(answer.value);
-  for (const l of labels) {
-    if (answer.value === l || (!whole && answer.items.includes(l))) picked.add(l);
+  if (labels.includes(answer.value)) return { picked: picked.add(answer.value), typed: "" };
+  const byLength = labels.filter(Boolean).sort((a, b) => b.length - a.length);
+  const typed: string[] = [];
+  let rest = answer.value;
+  while (rest !== "") {
+    const label = byLength.find((l) => rest === l || rest.startsWith(`${l}, `));
+    const cut = rest.indexOf(", ");
+    const item = label ?? (cut < 0 ? rest : rest.slice(0, cut));
+    if (label) picked.add(label);
+    else typed.push(item);
+    rest = rest.slice(item.length + 2);
   }
-  if (whole) return { picked, typed: "" };
-  const typed = picked.size === 0 ? answer.value : answer.items.filter((it) => !known.has(it)).join(", ");
-  return { picked, typed: typed.trim() };
+  return { picked, typed: (picked.size === 0 ? answer.value : typed.join(", ")).trim() };
 }
 
 /** One option of an answered question, as the answer bubble shows it. */
@@ -132,22 +151,27 @@ export function askReply(input: Record<string, unknown>, result: string | null):
   const items = questions.map((raw): AskReplyItem => {
     const q = raw as RawQuestion;
     const question = str(q.question);
-    const raws = Array.isArray(q.options) ? (q.options as RawOption[]) : [];
+    const raws = optionsOf(q);
     const { picked, typed } = resolvePicks(raws.map((o) => str(o.label)), answers.get(question));
     const options = raws.map((o) => {
       const label = str(o.label);
       const on = picked.has(label);
       return { label, description: str(o.description), preview: on ? str(o.preview) : "", picked: on };
     });
-    return { header: str(q.header), question, multiSelect: q.multiSelect === true, options, typed };
+    return { header: str(q.header), question, multiSelect: isMulti(q), options, typed };
   });
   return { items, outcome };
 }
 
 /** The row for a card left unanswered on purpose: "Chat about this" picked, or the questions dismissed. Claude Code
- *  records both as a rejected tool call worded for the model, so they're recognised by that wording. */
+ *  records both as a rejected tool call worded for the model, so they're recognised by that wording; Antigravity
+ *  answers every question `User Skipped`. */
 function unansweredOutcome(result: string | null): AskLine | null {
   if (!result) return null;
+  const numbered = numberedAnswers(result);
+  if (numbered.length > 0 && numbered.every((a) => a.value === SKIPPED)) {
+    return { kind: "outcome", chosen: false, text: "  ↳ Dismissed without an answer" };
+  }
   if (result.includes("The user wants to clarify these questions")) {
     return { kind: "outcome", chosen: true, text: "  ↳ Chat about this" };
   }
@@ -193,7 +217,24 @@ export function parseAnswers(
     const answer = parseValue(raw);
     if (answer) out.set(e.q, answer);
   });
+  if (found.length > 0) return out;
+  // Antigravity numbers its answers instead of quoting the questions.
+  for (const { n, value } of numberedAnswers(result)) {
+    const q = questions[n - 1];
+    if (q !== undefined && value && value !== SKIPPED) out.set(q, { value, items: value.split(", ") });
+  }
   return out;
+}
+
+const SKIPPED = "User Skipped";
+
+/** Antigravity's answers: each `A<n>:` line opens the nth question's answer, which runs to the next one. */
+function numberedAnswers(result: string): { n: number; value: string }[] {
+  const heads = [...result.matchAll(/^A(\d+):[ \t]*/gm)];
+  return heads.map((h, i) => ({
+    n: Number(h[1]),
+    value: result.slice(h.index + h[0].length, heads[i + 1]?.index ?? result.length).trim(),
+  }));
 }
 
 const CLOSER = /\. (?:You can now continue|Read the answers carefully)[\s\S]*$/;

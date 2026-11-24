@@ -11,6 +11,7 @@ export const SEARCH_OPERATORS: readonly SearchOperator[] = [
   ["tool:", "turns that called a tool (Bash, Write…)"],
   ["has:link", "messages containing a URL"],
   ["session:", "one session, by name or id"],
+  ["provider:", "sessions from claude or agy"],
 ];
 
 /** The word being typed: everything after the last space, empty right after one. */

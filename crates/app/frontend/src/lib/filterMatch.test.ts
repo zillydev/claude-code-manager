@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   matches,
   matchProjectGroups,
+  menuGroups,
   projectExists,
   projectGroups,
   type ProjectGroup,
@@ -92,5 +93,22 @@ describe("projectExists", () => {
     expect(projectExists("name:vanished", groups)).toBe(false);
     expect(projectExists("dir:/nowhere", groups)).toBe(false);
     expect(projectExists("garbage", groups)).toBe(false);
+  });
+});
+
+describe("menuGroups", () => {
+  const narrowed: ProjectGroup[] = [{ name: "deployer", cwds: ["/Users/z/Dev/Emergent/mono/deployer"] }];
+
+  it("offers only the narrowed provider's projects when nothing outside them is picked", () => {
+    expect(menuGroups(groups, narrowed, "")).toBe(narrowed);
+    expect(menuGroups(groups, narrowed, "name:deployer")).toBe(narrowed);
+  });
+
+  it("keeps the picked project in the menu when the narrowed provider has no session there", () => {
+    expect(menuGroups(groups, narrowed, "name:claude-manager").map((g) => g.name)).toEqual(["claude-manager", "deployer"]);
+    expect(menuGroups(groups, narrowed, "dir:/Users/z/work/mono")).toEqual([
+      narrowed[0],
+      { name: "mono", cwds: ["/Users/z/work/mono"] },
+    ]);
   });
 });

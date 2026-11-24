@@ -198,12 +198,15 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
     let listed = match name {
         "AskUserQuestion" => first_of("questions", "question"),
         "TodoWrite" => first_of("todos", "content"),
+        "ask_question" => first_of("questions", "question"),
+        "update_steps" => first_of("steps", "title"),
+        "invoke_subagent" => first_of("Subagents", "Role").or_else(|| first_of("Subagents", "Prompt")),
         _ => None,
     };
     if let Some(s) = listed {
         return truncate(&s, 120);
     }
-    if name == "Workflow" {
+    if matches!(name, "Workflow" | "run_workflow") {
         if let Some(s) = workflow_label(input) {
             return truncate(&s, 120);
         }
@@ -220,13 +223,30 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         "WebSearch" => &["query"],
         "Agent" | "Task" => &["description", "prompt"],
         "SendMessage" => &["summary", "message", "content"],
-        _ => &["query", "file_path", "path", "command", "description", "prompt"],
+        "run_command" => &["CommandLine", "toolSummary"],
+        "edit_file" | "write_file" | "read_file" => &["Path"],
+        "view_file" => &["AbsolutePath", "Path"],
+        "replace_file_content" | "multi_replace_file_content" | "write_to_file" => &["TargetFile"],
+        "list_dir" => &["DirectoryPath"],
+        "grep_search" => &["Query", "Pattern"],
+        "search_web" => &["query", "Query"],
+        "read_url_content" => &["Url"],
+        "invoke_subagent" => &["Description", "Role", "Prompt"],
+        "define_subagent" => &["name", "description"],
+        "send_message" | "post_message" => &["Summary", "Message", "Content"],
+        _ => &[
+            "query", "file_path", "path", "command", "description", "prompt", "Query", "Path", "TargetFile",
+            "AbsolutePath", "DirectoryPath", "CommandLine", "Description", "Prompt",
+        ],
     };
     for k in keys {
         if let Some(v) = input.get(*k) {
             if let Some(s) = v.as_str() {
                 // A path's end names the file; its start is the part a reader can spare.
-                let is_path = matches!(*k, "file_path" | "notebook_path" | "path");
+                let is_path = matches!(
+                    *k,
+                    "file_path" | "notebook_path" | "path" | "Path" | "TargetFile" | "AbsolutePath" | "DirectoryPath"
+                );
                 return if is_path { truncate_front(s, 120) } else { truncate(s, 120) };
             }
         }
@@ -262,13 +282,55 @@ fn named_label(name: &str, input: &serde_json::Value) -> Option<String> {
         "TaskCreate" => field("subject"),
         "TaskList" => Some("all tasks".to_string()),
         "TaskStop" | "TaskGet" | "TaskOutput" => field("task_id").or_else(|| field("taskId")),
+        "manage_task" => {
+            let action = field("Action")?;
+            Some(match field("TaskId") {
+                Some(id) => format!("{action} · {id}"),
+                None => action,
+            })
+        }
+        "schedule" => {
+            let when = match (field("CronExpression"), field("DurationSeconds")) {
+                (Some(cron), _) => Some(format!("cron {cron}")),
+                (None, Some(secs)) => Some(format!("in {secs}s")),
+                (None, None) => None,
+            };
+            match (when, field("Prompt")) {
+                (Some(w), Some(p)) => Some(format!("{w} · {p}")),
+                (w, p) => w.or(p),
+            }
+        }
+        "swarm" => field("Description").or_else(|| field("Prompt")),
+        "find_by_name" => {
+            let pattern = field("Pattern")?;
+            Some(match field("SearchDirectory") {
+                Some(dir) => format!("{pattern} in {dir}"),
+                None => pattern,
+            })
+        }
+        "read_resource" => match (field("ServerName"), field("Uri")) {
+            (Some(server), Some(uri)) => Some(format!("{server} · {uri}")),
+            (server, uri) => uri.or(server),
+        },
+        "list_resources" => field("ServerName"),
         _ => None,
     }
 }
 
 /// A Workflow call by what it runs: an inline script's `meta` name and description, else its script file or saved name.
+/// Antigravity's `run_workflow` describes itself, else is named by its script file or its script's first line.
 fn workflow_label(input: &serde_json::Value) -> Option<String> {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    if let Some(description) = field("Description") {
+        return Some(description.to_string());
+    }
+    if let Some(path) = field("ScriptPath") {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        return Some(file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string());
+    }
+    if let Some(script) = field("Script") {
+        return script.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+    }
     if let Some(script) = field("script") {
         let meta = &script[script.find("meta")?..];
         let meta = &meta[..meta.len().min(4000)];
@@ -482,6 +544,41 @@ mod tests {
             {"question": "Second?", "header": "B", "options": []}
         ]});
         assert_eq!(tool_input_summary("AskUserQuestion", &input), "Which plan should new orgs start on?");
+    }
+
+    #[test]
+    fn antigravity_calls_summarise_by_what_they_act_on() {
+        let s = |name: &str, input: serde_json::Value| tool_input_summary(name, &input);
+        assert_eq!(s("run_command", serde_json::json!({"CommandLine": "cargo test", "toolSummary": "Run tests"})), "cargo test");
+        assert_eq!(s("edit_file", serde_json::json!({"Path": "/w/src/a.rs", "Target": "x", "Replacement": "y"})), "/w/src/a.rs");
+        assert_eq!(s("write_to_file", serde_json::json!({"TargetFile": "/w/b.rs", "CodeContent": "x"})), "/w/b.rs");
+        assert_eq!(s("view_file", serde_json::json!({"AbsolutePath": "/w/c.rs"})), "/w/c.rs");
+        assert_eq!(s("list_dir", serde_json::json!({"DirectoryPath": "/w/src"})), "/w/src");
+        assert_eq!(s("grep_search", serde_json::json!({"Query": "fn parse", "SearchPath": "/w"})), "fn parse");
+        assert_eq!(s("read_url_content", serde_json::json!({"Url": "https://example.com"})), "https://example.com");
+        let ask = serde_json::json!({"questions": [{"question": "Which fix?", "options": ["a", "b"]}]});
+        assert_eq!(s("ask_question", ask), "Which fix?");
+        let steps = serde_json::json!({"steps": [{"title": "Read the parser", "status": "done"}]});
+        assert_eq!(s("update_steps", steps), "Read the parser");
+        let one = serde_json::json!({"TypeName": "research", "Role": "Researcher", "Prompt": "Survey", "Description": "Research parsers"});
+        assert_eq!(s("invoke_subagent", one), "Research parsers");
+        let many = serde_json::json!({"Subagents": [{"TypeName": "research", "Role": "Researcher", "Prompt": "Survey"}]});
+        assert_eq!(s("invoke_subagent", many), "Researcher");
+        assert_eq!(s("manage_task", serde_json::json!({"Action": "kill", "TaskId": "task-8"})), "kill · task-8");
+        assert_eq!(s("schedule", serde_json::json!({"Prompt": "Check CI", "DurationSeconds": 30})), "in 30s · Check CI");
+        assert_eq!(s("find_by_name", serde_json::json!({"Pattern": "*.rs", "SearchDirectory": "/w"})), "*.rs in /w");
+        assert_eq!(s("read_resource", serde_json::json!({"ServerName": "docs", "Uri": "doc://a"})), "docs · doc://a");
+        assert_eq!(s("send_message", serde_json::json!({"Recipient": "abc", "Message": "Go on"})), "Go on");
+        let path = format!("/w/{}/parser.rs", "deep/".repeat(40));
+        assert!(s("read_file", serde_json::json!({"Path": path})).ends_with("/parser.rs"));
+    }
+
+    #[test]
+    fn run_workflow_summarises_by_its_description_then_its_script() {
+        let s = |input: serde_json::Value| tool_input_summary("run_workflow", &input);
+        assert_eq!(s(serde_json::json!({"Description": "Review the diff", "Script": "x = 1"})), "Review the diff");
+        assert_eq!(s(serde_json::json!({"ScriptPath": "/w/flows/review.py"})), "review");
+        assert_eq!(s(serde_json::json!({"Script": "\nresult = agent('go')\nprint(result)"})), "result = agent('go')");
     }
 
     #[test]

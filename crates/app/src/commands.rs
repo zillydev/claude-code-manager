@@ -124,6 +124,7 @@ pub struct MessageHitDto {
     pub ts: Option<i64>,
     pub snippet: String,
     pub match_count: usize,
+    pub tool: Option<store::ToolPreview>,
 }
 
 #[derive(Serialize)]
@@ -186,6 +187,7 @@ pub async fn search_messages(
                     ts: h.ts,
                     snippet: h.snippet,
                     match_count: h.match_count,
+                    tool: h.tool,
                 })
                 .collect(),
             truncated,

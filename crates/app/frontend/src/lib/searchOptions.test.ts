@@ -6,7 +6,7 @@ const ops = (token: string) => matchOperators(token).map(([op]) => op);
 describe("matchOperators", () => {
   it("offers every operator between tokens", () => {
     expect(ops("")).toContain("tool:");
-    expect(ops("")).toHaveLength(9);
+    expect(ops("")).toHaveLength(10);
   });
 
   it("narrows to operators the word being typed starts", () => {

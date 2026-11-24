@@ -15,7 +15,9 @@ import {
 } from "lucide-react";
 import Dropdown, { menuItemClass, ConfirmMenuItem, hoverRevealClass } from "./Dropdown";
 import ContextMenu, { useContextMenu } from "./ContextMenu";
-import SessionFilters from "./SessionFilters";
+import SessionFilters, { type ProviderFilter } from "./SessionFilters";
+import ProviderIcon from "./ProviderIcon";
+import { providerName } from "../lib/provider";
 import TagChip from "./TagChip";
 import TagEditor from "./TagEditor";
 import NoteEditor from "./NoteEditor";
@@ -26,7 +28,7 @@ import UpdateNote from "./UpdateNote";
 import BookmarkBrowser from "./BookmarkBrowser";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { useConfig } from "../hooks/useConfig";
-import { projectExists, projectGroups } from "../lib/filterMatch";
+import { menuGroups, projectExists, projectGroups } from "../lib/filterMatch";
 import {
   entryTags,
   matchesSessionName,
@@ -114,6 +116,7 @@ export default function Sidebar({
   const [newPath, setNewPath] = useState("");
   const [newErr, setNewErr] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<DateRange>("all");
+  const [providerFilter, setProviderFilter] = useState<ProviderFilter>("");
   const [tagFilter, setTagFilter] = useState<Set<string>>(new Set());
   // Keep the filter inside the registry. A tag deleted or renamed in Manage
   // Tags — here or in another window — would otherwise leave a name selected
@@ -197,6 +200,14 @@ export default function Sidebar({
   }, [hoveredId, byId, childrenBySource, copiedChildrenBySource]);
 
   const groups = useMemo(() => projectGroups(sessions), [sessions]);
+  // What the project menu offers: only the filtered provider's projects, plus the one already picked.
+  const projectMenuGroups = useMemo(
+    () =>
+      providerFilter
+        ? menuGroups(groups, projectGroups(sessions.filter((s) => s.provider === providerFilter)), filter)
+        : groups,
+    [groups, sessions, providerFilter, filter],
+  );
 
   // Launch-only default project (Settings). Applied once, after BOTH the config
   // and the session list exist: the value is only meaningful against real
@@ -249,6 +260,7 @@ export default function Sidebar({
       // Project / directory filter (one selector).
       if (filter.startsWith("name:") && s.project_label !== filter.slice(5)) return false;
       if (filter.startsWith("dir:") && s.cwd !== filter.slice(4)) return false;
+      if (providerFilter && s.provider !== providerFilter) return false;
       // Tag filter (any-of): only sessions carrying at least one selected tag.
       if (!matchesTagFilter(meta.sessions[s.id], tagFilter)) return false;
       // Date range — by last conversation turn, not raw file mtime.
@@ -267,7 +279,7 @@ export default function Sidebar({
       }
       return true;
     });
-  }, [sessions, filter, dateRange, textFilter, now, meta, tagFilter, activity]);
+  }, [sessions, filter, providerFilter, dateRange, textFilter, now, meta, tagFilter, activity]);
 
   const sorted = useMemo(() => {
     const items = [...filtered];
@@ -428,10 +440,10 @@ export default function Sidebar({
         </div>
 
         {/* Filters row */}
-        <div className="relative flex gap-1.5 flex-wrap items-center">
+        <div className="relative flex gap-1 flex-wrap items-center">
           <button
             onClick={() => setNewOpen((o) => !o)}
-            className="text-xs px-2 py-1 rounded bg-[var(--color-accent)] text-white"
+            className="shrink-0 whitespace-nowrap text-xs px-2 py-1 rounded bg-[var(--color-accent)] text-white"
             title="New session"
           >
             + New
@@ -472,12 +484,14 @@ export default function Sidebar({
             </div>
           )}
           <SessionFilters
-            groups={groups}
+            groups={projectMenuGroups}
             project={filter}
             setProject={setFilter}
             projectCwd={selectedCwd}
             dateRange={dateRange}
             setDateRange={setDateRange}
+            provider={providerFilter}
+            setProvider={setProviderFilter}
             tagFilter={tagFilter}
             setTagFilter={setTagFilter}
             meta={meta}
@@ -594,7 +608,7 @@ export default function Sidebar({
                   }`}
                   title={
                     running
-                      ? "Claude is working in this session"
+                      ? `${providerName(s.provider)} is working in this session`
                       : "Unread — new since you last opened it"
                   }
                 />
@@ -640,8 +654,9 @@ export default function Sidebar({
                 className="flex-1 text-left pl-4 pr-3 py-2 min-w-0"
               >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-[var(--color-accent)] truncate">
-                      {s.project_label}
+                    <span className="flex items-center gap-1 min-w-0 text-xs font-medium text-[var(--color-accent)]">
+                      <ProviderIcon provider={s.provider} />
+                      <span className="truncate">{s.project_label}</span>
                     </span>
                     <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0">
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
@@ -1004,5 +1019,5 @@ function shortenPath(p: string): string {
 /** The Open tab's tooltip with its numbers. */
 function openTabTitle(count: number, working: number): string {
   const sessions = `${count} session${count === 1 ? "" : "s"} running in a terminal`;
-  return `Open (⌘4) — ${sessions}${working > 0 ? `, Claude working in ${working}` : ""}`;
+  return `Open (⌘4) — ${sessions}${working > 0 ? `, ${working} working` : ""}`;
 }

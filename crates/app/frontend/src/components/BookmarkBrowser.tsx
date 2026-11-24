@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { SessionSummary, ToolPreview } from "../types";
 import ToolPreviewLine from "./ToolPreviewLine";
+import ProviderIcon from "./ProviderIcon";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { sessionTitle } from "../lib/sessionMeta";
 
@@ -80,7 +81,8 @@ export default function BookmarkBrowser({
                 <span className="font-medium text-[var(--color-text)] truncate">
                   {sessionTitle(meta, s.id, s.title)}
                 </span>
-                <span className="text-[var(--color-text-dim)] shrink-0">
+                <span className="flex items-center gap-1 self-center text-[var(--color-text-dim)] shrink-0">
+                  <ProviderIcon provider={s.provider} />
                   {s.project_label} · {uuids.length}
                 </span>
               </div>

@@ -1,4 +1,5 @@
 import type { CommitResult } from "../types";
+import { providerOf, resumeCommand } from "../lib/provider";
 
 export default function CommitResultBanner({
   result,
@@ -7,7 +8,7 @@ export default function CommitResultBanner({
   result: CommitResult;
   onDismiss: () => void;
 }) {
-  const cmd = `claude --resume ${result.new_session_id}`;
+  const cmd = resumeCommand(providerOf(result), result.new_session_id);
   return (
     <div className="px-4 py-3 border-b border-[var(--color-accent)] bg-[var(--color-surface)] text-sm">
       <div className="flex items-center justify-between">

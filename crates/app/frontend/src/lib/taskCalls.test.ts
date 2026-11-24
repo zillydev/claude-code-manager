@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { parseTaskOutput, skillLine, taskOutputBody, taskOutputLine, taskRow, taskStopLine, taskUpdateBody } from "./taskCalls";
+import {
+  manageTaskBody,
+  parseTaskOutput,
+  scheduleBody,
+  skillLine,
+  taskOutputBody,
+  taskOutputLine,
+  taskRow,
+  taskStopLine,
+  taskUpdateBody,
+  updateStepsBody,
+} from "./taskCalls";
 import { toolInputText, toolResultText } from "./findMatches";
 
 describe("taskCalls", () => {
@@ -72,5 +83,43 @@ describe("taskCalls", () => {
     expect(taskStopLine(receipt)).toBe("stopped");
     expect(taskStopLine(JSON.stringify({ message: "Task b1 is not running" }))).toBe("Task b1 is not running");
     expect(toolInputText("TaskStop", { task_id: "b28f2owu2" })).toBe("Stops task b28f2owu2");
+  });
+});
+
+describe("Antigravity's task tools", () => {
+  const names = { background: new Map([["task-8", "Build in the background"]]), tasks: new Map<string, string>() };
+
+  it("says what a manage_task call does to which task, naming it by what it runs", () => {
+    expect(manageTaskBody({ Action: "kill", TaskId: "task-8" })).toBe("Stops task `task-8`");
+    expect(manageTaskBody({ Action: "list" })).toBe("Lists the background tasks");
+    expect(manageTaskBody({ Action: "send_input", TaskId: "task-8", Input: "y" })).toBe("Sends input to task `task-8`\n\n```\ny\n```");
+    expect(manageTaskBody({})).toBeNull();
+    expect(taskRow("manage_task", { Action: "status", TaskId: "task-8" }, null, names)).toEqual({
+      header: "Build in the background",
+      status: null,
+      chips: ["task-8"],
+    });
+  });
+
+  it("says when a schedule fires and what it delivers", () => {
+    expect(scheduleBody({ DurationSeconds: 120, Prompt: "Check CI" })).toBe("Fires in 2m\n\nCheck CI");
+    expect(scheduleBody({ CronExpression: "*/5 * * * *", MaxIterations: 3, Prompt: "Poll" })).toBe(
+      "Fires on cron `*/5 * * * *`, at most 3 times\n\nPoll",
+    );
+    expect(scheduleBody({})).toBeNull();
+  });
+
+  it("shows update_steps as a checklist, headed by the step under way", () => {
+    const input = {
+      steps: [
+        { title: "Read the parser", status: "done" },
+        { title: "Fix the loop", status: "in_progress" },
+        { title: "Run the tests", status: "pending" },
+        { title: "Bench", status: "skipped" },
+      ],
+    };
+    expect(updateStepsBody(input)).toBe("- ✓ Read the parser\n- ▸ **Fix the loop**\n- ○ Run the tests\n- – Bench *(skipped)*");
+    expect(taskRow("update_steps", input, null, names)).toEqual({ header: "Fix the loop", status: null, chips: ["1/4 done"] });
+    expect(updateStepsBody({ steps: [] })).toBeNull();
   });
 });

@@ -1,5 +1,9 @@
+/** The CLI that wrote a session: Claude Code, or the Antigravity CLI (`agy`). */
+export type Provider = "claude" | "agy";
+
 export interface SessionSummary {
   id: string;
+  provider: Provider;
   file_path: string;
   project_label: string;
   cwd: string | null;
@@ -40,6 +44,7 @@ export type SortDir = "asc" | "desc";
 export type DateRange = "all" | "today" | "week" | "month";
 
 export interface RenderedSession {
+  provider: Provider;
   project_label: string;
   id: string;
   source_path: string;
@@ -216,6 +221,7 @@ export interface Violation {
 export interface CommitResult {
   new_session_id: string;
   new_path: string;
+  provider?: Provider;
   repairs: Violation[];
 }
 

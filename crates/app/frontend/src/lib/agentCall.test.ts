@@ -1,5 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { agentChips, agentPrompt, asyncLaunchId, proseTask, sendMessageBody, sendReceipt } from "./agentCall";
+import {
+  agentChips,
+  agentDescription,
+  agentPrompt,
+  asyncLaunchId,
+  defineSubagentBody,
+  isAgentTool,
+  isSendMessageTool,
+  proseTask,
+  sendMessageBody,
+  sendMessageTo,
+  sendReceipt,
+  summaryIsOwn,
+} from "./agentCall";
 import { taskResultText, toolInputText, toolResultText } from "./findMatches";
 
 const LAUNCHED =
@@ -60,5 +73,46 @@ describe("agentCall", () => {
     expect(proseTask("MCP task k (db/q) completed.")).toBe(false);
     expect(taskResultText('Agent "x" finished', "**What I built**\n- a")).toBe("What I built\n\na\n");
     expect(taskResultText("MCP task k completed.", '{"rows":1}')).toBe('{"rows":1}');
+  });
+});
+
+describe("Antigravity's subagent and message calls", () => {
+  const STARTED = "Started subagent Researcher. Conversation ID: 3f2a9c1e-0b7d-4e55-9a10-2c4d6e8f0a12";
+  const one = { TypeName: "research", Role: "Researcher", Prompt: "Survey the crates.", Description: "Research parsers" };
+
+  it("reads an invoke_subagent like an Agent call: prompt, chips, and the conversation it started", () => {
+    expect(isAgentTool("invoke_subagent")).toBe(true);
+    expect(agentPrompt(one)).toBe("Survey the crates.");
+    expect(asyncLaunchId(STARTED)).toBe("3f2a9c1e-0b7d-4e55-9a10-2c4d6e8f0a12");
+    expect(agentChips({ ...one, Workspace: "branch" }, STARTED, "low")).toEqual(["research", "low", "branch", "background"]);
+    expect(toolResultText({ text: STARTED, is_error: false }, "invoke_subagent")).toBe(
+      "launched in background · agent 3f2a9c1e-0b7d-4e55-9a10-2c4d6e8f0a12",
+    );
+    expect(summaryIsOwn("invoke_subagent", one)).toBe(true);
+  });
+
+  it("gives each of several subagents started together its own section", () => {
+    const many = { Subagents: [{ Role: "Researcher", Prompt: "Survey." }, { TypeName: "review", Prompt: "Review." }] };
+    expect(agentPrompt(many)).toBe("**Researcher**\n\nSurvey.\n\n**review**\n\nReview.");
+    expect(agentDescription(many)).toBe("Researcher");
+  });
+
+  it("reads a send_message by its PascalCase fields and its plain one-line receipt", () => {
+    const input = { Recipient: "3f2a", Message: "Keep going." };
+    expect(isSendMessageTool("send_message")).toBe(true);
+    expect(sendMessageBody(input)).toBe("Keep going.");
+    expect(sendMessageTo(input)).toBe("3f2a");
+    expect(toolResultText({ text: "Message sent to 3f2a\n", is_error: false }, "send_message")).toBe("Message sent to 3f2a");
+  });
+
+  it("writes a define_subagent as its name, purpose, grants and system prompt", () => {
+    const input = { name: "reviewer", description: "Reviews diffs", system_prompt: "You review code.", enable_write_tools: true };
+    expect(defineSubagentBody(input)).toBe("Defines subagent `reviewer`\n\n*Reviews diffs*\n\n**Allowed** write tools\n\nYou review code.");
+    expect(defineSubagentBody({})).toBeNull();
+  });
+
+  it("reads a finished workflow's report as prose", () => {
+    expect(proseTask("Workflow review finished")).toBe(true);
+    expect(proseTask("Background task #8 completed")).toBe(false);
   });
 });
