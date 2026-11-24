@@ -12,6 +12,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Antigravity CLI sessions show up beside your Claude Code ones.** Sessions from `agy` (`~/.gemini/antigravity-cli`) are listed in the sidebar and open as transcripts, with their titles, projects, token counts, fork links and status dots. Global find, in-session find, bookmarks, tags, notes and the lineage tree work on them, and `ccm session` and the `session-read` skill read them by id. They are read-only: an open one does not update as it runs, and forking, deleting and the terminal tab work on Claude Code sessions only.
+
 - **Ask Claude about any past session.** A new `session-read` skill and `ccm session` commands let Claude answer questions about a session from its id, or about a stretch of one from two message ids, without loading the transcript. It sizes the session first, then reads only the turns, tool calls or search hits it needs. A session too long to read in one go is split into chunks, read by parallel readers and merged into one answer that names the turns it rests on. The command-line tool is also installed under the short name `ccm`.
 
 - **Open the project you're filtering on in Zed.** When the sidebar's project filter is set to a project, a Zed logo beside it opens that project's folder in a new Zed window. When two projects share a name, it opens whichever folder you picked in the filter.

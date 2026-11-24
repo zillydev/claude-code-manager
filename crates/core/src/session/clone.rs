@@ -248,6 +248,7 @@ pub fn clone_prefix(
             .into_iter()
             .map(|detail| super::edit::Violation { kind: "closed_trailing_tool_use".into(), detail })
             .collect(),
+        provider: crate::store::Provider::Claude,
     })
 }
 

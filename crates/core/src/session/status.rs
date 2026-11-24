@@ -105,6 +105,20 @@ impl ReportState {
     }
 }
 
+/// What a process outside ccm is doing with the session, for a provider whose files show it: who
+/// holds the session's lock, and the run state that process recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalState {
+    /// A process holds the session open and is working.
+    Running,
+    /// A process holds the session open and has been waiting since `since`: at its prompt, or on
+    /// a permission it asked for.
+    IdleParked { since: i64 },
+    /// No process outside ccm holds the session open.
+    Free,
+}
+
 /// One signal about one session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Input {
@@ -122,6 +136,8 @@ pub enum Input {
     Exited { at: i64 },
     /// The user looked at the session up to this time.
     Viewed { at: i64 },
+    /// What a process outside ccm is doing with it; `None` when the provider can't say.
+    External { at: i64, state: Option<ExternalState> },
 }
 
 impl Input {
@@ -133,7 +149,8 @@ impl Input {
             | Input::Output { at }
             | Input::InterruptKey { at }
             | Input::Exited { at }
-            | Input::Viewed { at } => at,
+            | Input::Viewed { at }
+            | Input::External { at, .. } => at,
         }
     }
 }
@@ -219,6 +236,9 @@ pub struct SessionState {
     pub exited_at: Option<i64>,
     /// The latest time the user has seen; `None` if never opened in ccm.
     pub viewed: Option<i64>,
+    /// `None` for a provider whose files don't show a process outside ccm (Claude Code).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalState>,
 }
 
 /// The one transition function.
@@ -251,6 +271,7 @@ pub fn step(mut s: SessionState, input: &Input) -> SessionState {
             s.exited_at = Some(at);
         }
         Input::Viewed { at } => s.viewed = Some(s.viewed.map_or(at, |v| v.max(at))),
+        Input::External { state, .. } => s.external = state,
     }
     s
 }
@@ -259,7 +280,7 @@ pub fn step(mut s: SessionState, input: &Input) -> SessionState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Status {
-    /// No conversation yet, and ccm isn't running it.
+    /// No conversation yet, and nothing has it open.
     #[default]
     Empty,
     /// Claude is working.
@@ -297,7 +318,8 @@ pub struct Verdict {
     pub indicator: Indicator,
     /// The user's move by the file, or by an Esc in ccm's terminal newer than it.
     pub awaiting_input: bool,
-    /// The file's newest turn, or the Esc or spawn standing in for it.
+    /// The file's newest turn, or the Esc or spawn standing in for it. `None` while the session has
+    /// no turn and ccm isn't running it.
     pub last_event_at: Option<i64>,
     /// Viewing the session up to this time makes it read.
     pub seen_at: i64,
@@ -305,12 +327,16 @@ pub struct Verdict {
 
 /// Read the state out at `now`.
 pub fn verdict(s: &SessionState, now: i64) -> Verdict {
-    // Whose move it is: the file's newest turn, or the spawn of a hosted session with none yet.
-    let (mut at, mut awaiting) = match (s.file, s.terminal) {
-        (FileTurn::Claude { at }, _) => (at, false),
-        (FileTurn::User { at }, _) => (at, true),
-        (FileTurn::Empty, Some(t)) => (t.started_at, true),
-        (FileTurn::Empty, None) => {
+    // Whose move it is: the file's newest turn, or what stands in for one in a session with none
+    // yet. `dated` is whether that time is a turn's, and so one to publish.
+    let (mut at, mut awaiting, dated) = match (s.file, s.terminal, s.external) {
+        (FileTurn::Claude { at }, ..) => (at, false, true),
+        (FileTurn::User { at }, ..) => (at, true, true),
+        (FileTurn::Empty, Some(t), _) => (t.started_at, true, true),
+        // Open outside ccm before its first turn is written: working on it, or at its prompt.
+        (FileTurn::Empty, None, Some(ExternalState::Running)) => (now, false, false),
+        (FileTurn::Empty, None, Some(ExternalState::IdleParked { since })) => (since, true, false),
+        (FileTurn::Empty, None, Some(ExternalState::Free) | None) => {
             let status = Status::Empty;
             return Verdict {
                 status,
@@ -342,7 +368,7 @@ pub fn verdict(s: &SessionState, now: i64) -> Verdict {
         Status::YourTurn { since, .. } => since.max(at),
         _ => at,
     };
-    Verdict { status, indicator: status.indicator(), awaiting_input: awaiting, last_event_at: Some(at), seen_at }
+    Verdict { status, indicator: status.indicator(), awaiting_input: awaiting, last_event_at: dated.then_some(at), seen_at }
 }
 
 /// Whether claude is working, and since when it has been waiting on the user if ccm's terminal can
@@ -361,8 +387,17 @@ fn speaker(s: &SessionState, at: i64, awaiting: bool, now: i64) -> (bool, Option
             let busy = now - t.busy_at < BUSY_QUIET_SECS;
             (!awaiting && busy, (!awaiting && !busy).then_some(t.busy_at))
         }
-        // Unhosted, nothing proves the process alive: the file's turn counts while fresh and newer
-        // than the exit ccm saw.
-        None => (!awaiting && now - at < RUNNING_STALE_SECS && s.exited_at.is_none_or(|e| at > e), None),
+        None => match s.external {
+            // The process itself says it is working, for as long as it holds the session: no
+            // backstop, and an exit ccm saw earlier says nothing about this process.
+            Some(ExternalState::Running) => (!awaiting, None),
+            // Waiting with the move still claude's by the file: a prompt the file can't show.
+            Some(ExternalState::IdleParked { since }) => (false, (!awaiting).then_some(since)),
+            // Nothing holds the session, so a turn left unfinished is not being worked on.
+            Some(ExternalState::Free) => (false, None),
+            // Unhosted, nothing proves the process alive: the file's turn counts while fresh and
+            // newer than the exit ccm saw.
+            None => (!awaiting && now - at < RUNNING_STALE_SECS && s.exited_at.is_none_or(|e| at > e), None),
+        },
     }
 }

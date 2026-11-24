@@ -11,11 +11,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 notify = "7"
-uuid = { version = "1", features = ["serde", "v4"] }
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
 dirs = "5"
 anyhow = "1"
 base64 = "0.22"
 regex = "1"
+# bundled: one SQLite everywhere, with FTS5 and the backup API
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 insta = "1"

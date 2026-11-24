@@ -7,7 +7,12 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use super::{call_summary, chunk, fmt_tok, input_text, one_line, Addr, Call, CallResult, Doc, Kind, Part, Slice, Turn, Unit};
+use super::{
+    call_summary, chunk, fmt_tok, input_text, is_question_tool, is_shell_tool, one_line, Addr, Call, CallResult, Doc, Kind,
+    Part, Slice, Turn, Unit,
+};
+use crate::store::agy::SessionFiles;
+use crate::store::Provider;
 
 /// How much of each tool call `read` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,7 +488,7 @@ pub fn prompts(doc: &Doc, slices: &[Slice], to: Option<Addr>, full: bool, o: &Op
                 text.push_str(&format!("#{} {} {when}\n! {}\n", turn.n, turn.addr(), cut(&cmd, show)));
             }
             Kind::Assistant => {
-                for c in turn.calls().filter(|c| c.name == "AskUserQuestion") {
+                for c in turn.calls().filter(|c| is_question_tool(&c.name)) {
                     if let Some(r) = c.result.as_ref().filter(|r| !r.text.trim().is_empty()) {
                         let addr = format!("{}.{}", turn.addr(), c.k);
                         let fetch = format!("{} show {} {addr}", o.cmd, o.session);
@@ -647,6 +652,10 @@ fn sidecars(doc: &Doc) -> (usize, usize) {
             })
             .sum()
     }
+    if doc.provider == Provider::Agy {
+        // One manifest per subagent; Agy has no workflow runs.
+        return (SessionFiles::from_db(&doc.path).map_or(0, |f| count(&f.subagents_dir(), "json", false)), 0);
+    }
     let dir = doc.path.with_extension("");
     (count(&dir.join("subagents"), "jsonl", true), count(&dir.join("workflows"), "json", false))
 }
@@ -691,7 +700,12 @@ fn facts(doc: &Doc, o: &Opts) -> Facts {
 /// How big the session is and how to read it.
 pub fn info(doc: &Doc, o: &Opts) -> String {
     let f = facts(doc, o);
-    let mut out = format!("session  {}\ntitle    {}\n", doc.session_id, one_line(&doc.title, 100));
+    let mut out = format!(
+        "session  {}\nprovider {}\ntitle    {}\n",
+        doc.session_id,
+        doc.provider.as_str(),
+        one_line(&doc.title, 100)
+    );
     let mut project: Vec<String> = Vec::new();
     if let Some(cwd) = &doc.cwd {
         project.push(cwd.clone());
@@ -797,6 +811,7 @@ pub fn info_json(doc: &Doc, o: &Opts) -> Value {
         f.sizes.iter().map(|(d, n)| (d.name().to_string(), json!(super::tok(*n)))).collect();
     json!({
         "session": doc.session_id,
+        "provider": doc.provider.as_str(),
         "title": doc.title,
         "path": doc.path,
         "cwd": doc.cwd,
@@ -826,6 +841,26 @@ fn relative<'a>(doc: &Doc, path: &'a str) -> &'a str {
         .unwrap_or(path)
 }
 
+/// What a file tool does to the file it names.
+enum FileOp {
+    Read,
+    Edit,
+    Write,
+}
+
+impl FileOp {
+    fn of(tool: &str) -> Option<FileOp> {
+        Some(match tool {
+            "Read" | "read_file" | "view_file" => FileOp::Read,
+            "Write" | "write_file" | "write_to_file" => FileOp::Write,
+            "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
+                FileOp::Edit
+            }
+            _ => return None,
+        })
+    }
+}
+
 /// Every file the range read, edited or wrote, in order of first touch.
 pub fn files(doc: &Doc, slices: &[Slice], o: &Opts) -> String {
     #[derive(Default)]
@@ -841,17 +876,20 @@ pub fn files(doc: &Doc, slices: &[Slice], o: &Opts) -> String {
         let turn = &doc.turns[s.turn];
         for part in &turn.parts[s.lo..s.hi] {
             let Part::Call(c) = part else { continue };
-            let path = c.input.get("file_path").or_else(|| c.input.get("notebook_path")).and_then(Value::as_str);
+            // Classified first: a tool that only names a file has not touched it.
+            let Some(op) = FileOp::of(&c.name) else { continue };
+            let path = ["file_path", "notebook_path", "Path", "TargetFile", "AbsolutePath"]
+                .iter()
+                .find_map(|k| c.input.get(k).and_then(Value::as_str));
             let Some(path) = path else { continue };
             let touch = by_path.entry(path.to_string()).or_insert_with(|| {
                 order.push(path.to_string());
                 Touch::default()
             });
-            match c.name.as_str() {
-                "Read" => touch.read += 1,
-                "Write" => touch.write += 1,
-                "Edit" | "MultiEdit" | "NotebookEdit" => touch.edit += 1,
-                _ => continue,
+            match op {
+                FileOp::Read => touch.read += 1,
+                FileOp::Write => touch.write += 1,
+                FileOp::Edit => touch.edit += 1,
             }
             if touch.turns.last() != Some(&turn.n) {
                 touch.turns.push(turn.n);
@@ -886,7 +924,7 @@ pub fn commands(doc: &Doc, slices: &[Slice], failed_only: bool, o: &Opts) -> Str
         let turn = &doc.turns[s.turn];
         for part in &turn.parts[s.lo..s.hi] {
             let Part::Call(c) = part else { continue };
-            if c.name != "Bash" && c.name != "!" {
+            if !is_shell_tool(&c.name) {
                 continue;
             }
             let failed = c.result.as_ref().is_some_and(|r| r.is_error);

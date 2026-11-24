@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use claude_code_manager_core::session::status::{verdict, FileTurn, Indicator, SessionState, Terminal};
 use claude_code_manager_core::session::summary::SessionSummary;
+use claude_code_manager_core::store::Provider;
 use serde::Serialize;
 
 use crate::commands::SessionActivity;
@@ -43,6 +44,8 @@ pub struct SessionStatus {
     pub window: Option<i64>,
     /// Whether ccm is running this session's `claude` process.
     pub hosted: bool,
+    /// Which tool the session belongs to: `claude` | `agy`.
+    pub provider: Provider,
 }
 
 /// Everything the mapping needs. Borrowed, so the caller keeps its locks short.
@@ -104,6 +107,7 @@ pub fn desired_state(input: Inputs<'_>) -> StatusFile {
                 title: s.title.clone(),
                 window: hosted.copied().flatten(),
                 hosted: hosted.is_some(),
+                provider: s.provider,
             },
         );
     }
@@ -197,6 +201,7 @@ mod tests {
             copied_from_message: None,
             fork_boundary: None,
             fork_label: None,
+            provider: Provider::Claude,
         }
     }
     fn row(id: &str, last: i64, awaiting: bool, terminal: Option<Terminal>) -> SessionActivity {
@@ -498,6 +503,7 @@ mod tests {
                 title: "t".into(),
                 window: None,
                 hosted: true,
+                provider: Provider::Claude,
             },
         )])
     }

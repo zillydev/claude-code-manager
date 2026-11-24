@@ -1,7 +1,7 @@
 //! The `claude-code-manager` CLI, also installed as `ccm`: what the `session-read` skill drives.
 //! Read-only `session` commands and a `--print` smoke test.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -10,14 +10,18 @@ use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, 
 use claude_code_manager_core::session::reader::{chunk, find, fmt_tok, Addr, Doc, Slice};
 use claude_code_manager_core::session::summary;
 use claude_code_manager_core::store;
-use claude_code_manager_core::store::paths;
+use claude_code_manager_core::store::paths::{self, Roots};
 
 #[derive(Parser, Debug)]
-#[command(name = "claude-code-manager", about = "Read Claude Code sessions")]
+#[command(name = "claude-code-manager", about = "Read Claude Code and Antigravity CLI sessions")]
 struct Cli {
-    /// Override the ~/.claude root (useful for inspecting another user's tree).
-    #[arg(long)]
+    /// Read Claude Code sessions from here instead of ~/.claude. Without --agy-root, only these are read.
+    #[arg(long, value_name = "PATH")]
     root: Option<PathBuf>,
+
+    /// Read Antigravity CLI sessions from here instead of ~/.gemini/antigravity-cli. Without --root, only these are read.
+    #[arg(long, value_name = "PATH")]
+    agy_root: Option<PathBuf>,
 
     /// Print discovered sessions to stdout and exit.
     #[arg(long)]
@@ -62,14 +66,14 @@ struct OutArgs {
 enum SessionOp {
     /// How big the session is and which command to read it with. Start here.
     Info {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[arg(long)]
         json: bool,
     },
     /// What the user typed: prompts, slash and ! commands, answers to questions.
     Prompts {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -81,7 +85,7 @@ enum SessionOp {
     },
     /// One entry per prompt and per reply: what was asked, and each reply's tools, size and closing text.
     Outline {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -93,7 +97,7 @@ enum SessionOp {
     },
     /// The conversation as text.
     Read {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -108,7 +112,7 @@ enum SessionOp {
     },
     /// One turn in full, or one tool call's whole input and result.
     Show {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         /// A turn, or `<turn>.<k>` for its k-th tool call.
         id: String,
@@ -126,7 +130,7 @@ enum SessionOp {
     },
     /// Search what the conversation shows; each hit names the turn or call it is in.
     Find {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         /// Case-insensitive regex.
         pattern: String,
@@ -155,7 +159,7 @@ enum SessionOp {
     },
     /// Split a range into consecutive pieces of about --target tokens, for one reader each.
     Chunks {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -171,7 +175,7 @@ enum SessionOp {
     },
     /// Files the session read, edited or wrote, with the turns that touched them.
     Files {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -180,7 +184,7 @@ enum SessionOp {
     },
     /// Shell commands in order, with how each ended.
     Commands {
-        /// Session id, a unique prefix of one, or a .jsonl path.
+        /// Session id, a unique prefix of one, or the path of its file.
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -233,8 +237,8 @@ struct Target {
 }
 
 impl Target {
-    fn open(root: &Path, session: &str, range: Option<&RangeArgs>) -> Result<Target> {
-        let (path, name) = paths::resolve_session(root, session)?;
+    fn open(roots: &Roots, session: &str, range: Option<&RangeArgs>) -> Result<Target> {
+        let (path, name) = paths::resolve_session(roots, session)?;
         let doc = Doc::open(&path).with_context(|| format!("could not read {}", path.display()))?;
         let from = range.and_then(|r| r.from.as_deref()).map(|a| doc.resolve(a)).transpose()?;
         let to = range.and_then(|r| r.to.as_deref()).map(|a| doc.resolve(a)).transpose()?;
@@ -265,11 +269,11 @@ fn deliver(text: &str, out: &OutArgs) -> Result<()> {
     Ok(())
 }
 
-fn session(root: &Path, op: &SessionOp) -> Result<()> {
+fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
     let plain = (Detail::Calls, view::DEFAULT_CAP);
     match op {
         SessionOp::Info { session, json } => {
-            let t = Target::open(root, session, None)?;
+            let t = Target::open(roots, session, None)?;
             let o = t.opts(plain.0, plain.1, None)?;
             if *json {
                 println!("{}", serde_json::to_string_pretty(&view::info_json(&t.doc, &o))?);
@@ -278,19 +282,19 @@ fn session(root: &Path, op: &SessionOp) -> Result<()> {
             }
         }
         SessionOp::Prompts { session, range, out, full } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             deliver(&view::prompts(&t.doc, &t.slices, t.to, *full, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Outline { session, range, out, preview } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             deliver(&view::outline(&t.doc, &t.slices, t.to, *preview, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Read { session, range, out, detail, cap } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             deliver(&view::read(&t.doc, &t.slices, t.to, &t.opts(Detail::parse(detail)?, *cap, Some(out))?), out)?;
         }
         SessionOp::Show { session, id, lines, grep, context, out } => {
-            let t = Target::open(root, session, None)?;
+            let t = Target::open(roots, session, None)?;
             let filter = LineFilter {
                 lines: lines.as_deref().map(parse_lines).transpose()?,
                 grep: grep.as_deref().map(|p| find::pattern(p, false, false)).transpose()?,
@@ -300,7 +304,7 @@ fn session(root: &Path, op: &SessionOp) -> Result<()> {
             deliver(&view::show(&t.doc, addr, &filter, &t.opts(plain.0, plain.1, Some(out))?)?, out)?;
         }
         SessionOp::Find { session, pattern, range, out, fields, role, tool, fixed, case_sensitive, max } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             let user_side = match role.as_deref() {
                 None => None,
                 Some("user") => Some(true),
@@ -317,7 +321,7 @@ fn session(root: &Path, op: &SessionOp) -> Result<()> {
             deliver(&find::find(&t.doc, &t.slices, &q, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Chunks { session, range, target, detail, cap, json } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             let o = t.opts(Detail::parse(detail)?, *cap, None)?;
             let target = parse_tokens(target)?.context("--target needs a token count, e.g. 50k")?;
             let chunks = chunk::plan(&t.doc, &t.slices, &o, target);
@@ -328,34 +332,45 @@ fn session(root: &Path, op: &SessionOp) -> Result<()> {
             }
         }
         SessionOp::Files { session, range, out } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             deliver(&view::files(&t.doc, &t.slices, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Commands { session, range, out, failed } => {
-            let t = Target::open(root, session, Some(range))?;
+            let t = Target::open(roots, session, Some(range))?;
             deliver(&view::commands(&t.doc, &t.slices, *failed, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
     }
     Ok(())
 }
 
+/// The roots to read. Naming one root leaves the other provider out unless its root was named too,
+/// by flag or by its environment variable: a fixture root must not pull in the user's real sessions.
+fn roots_from(claude: Option<PathBuf>, agy: Option<PathBuf>, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Roots {
+    if claude.is_none() && agy.is_none() {
+        return Roots::from_env();
+    }
+    let named = |var: &str| env(var).filter(|v| !v.is_empty()).map(PathBuf::from);
+    Roots { claude: claude.or_else(|| named("CLAUDE_CONFIG_DIR")), agy: agy.or_else(|| named("CCM_AGY_ROOT")) }
+}
+
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
-    let root = cli
-        .root
-        .or_else(paths::default_claude_root)
-        .context("could not locate ~/.claude (HOME unset?)")?;
+    let roots = roots_from(cli.root, cli.agy_root, |var| std::env::var_os(var));
+    if roots.is_empty() {
+        bail!("could not locate ~/.claude or ~/.gemini/antigravity-cli (HOME unset?)");
+    }
 
     if let Some(Command::Session { op }) = &cli.command {
-        return session(&root, op);
+        return session(&roots, op);
     }
 
     if cli.print {
-        let disc = store::discover(&root)?;
+        let disc = store::discover(&roots)?;
         println!("{} sessions", disc.sessions.len());
         for s in disc.sessions.iter().take(20) {
             println!(
-                "  {:24}  {:8}  {:>7}  {}",
+                "  {:6}  {:24}  {:8}  {:>7}  {}",
+                s.provider.as_str(),
                 truncate(&s.project_label, 24),
                 summary::relative_time(s.mtime),
                 summary::compact_tokens(s.total_tokens),
@@ -402,6 +417,28 @@ mod tests {
         assert_eq!(parse_tokens("0").unwrap(), None);
         assert!(parse_tokens("lots").is_err());
         assert!(parse_tokens("-5").is_err());
+    }
+
+    #[test]
+    fn naming_one_root_leaves_the_other_provider_out() {
+        let none = |_: &str| None;
+        let both_set = |var: &str| match var {
+            "CLAUDE_CONFIG_DIR" => Some("/env/claude".into()),
+            "CCM_AGY_ROOT" => Some("/env/agy".into()),
+            _ => None,
+        };
+        assert_eq!(roots_from(Some("/fx".into()), None, none), Roots { claude: Some("/fx".into()), agy: None });
+        assert_eq!(roots_from(None, Some("/fx".into()), none), Roots { claude: None, agy: Some("/fx".into()) });
+        assert_eq!(
+            roots_from(Some("/c".into()), Some("/a".into()), both_set),
+            Roots { claude: Some("/c".into()), agy: Some("/a".into()) },
+            "a flag outranks the variable"
+        );
+        // The other root named by its variable is a root someone chose, so it is read.
+        assert_eq!(roots_from(Some("/fx".into()), None, both_set), Roots { claude: Some("/fx".into()), agy: Some("/env/agy".into()) });
+        assert_eq!(roots_from(None, Some("/fx".into()), both_set), Roots { claude: Some("/env/claude".into()), agy: Some("/fx".into()) });
+        let empty = |_: &str| Some("".into());
+        assert_eq!(roots_from(Some("/fx".into()), None, empty), Roots { claude: Some("/fx".into()), agy: None });
     }
 
     #[test]

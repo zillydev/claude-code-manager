@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# scripts/guided.sh against a fixture HOME, a fixture real root and a stub `claude`.
+# scripts/guided.sh against a fixture HOME, fixture real roots and a stub `claude`.
 set -euo pipefail
 
-GUIDED="$(cd "$(dirname "$0")/.." && pwd)/guided.sh"
+SCRIPTS="$(cd "$(dirname "$0")/.." && pwd)"
+GUIDED="$SCRIPTS/guided.sh"
 CHECKOUT="$(cd "$(dirname "$0")/../.." && pwd)"
 SID=11111111-2222-3333-4444-555555555555
 TMPS=()
 
 for v in $(compgen -e); do
-  if [[ "$v" == CLAUDE* ]]; then unset "$v"; fi
+  if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* ]]; then unset "$v"; fi
 done
 unset XDG_CONFIG_HOME
 
@@ -25,6 +26,7 @@ fixture() {
   TMPS+=("$HOME")
   export HOME
   REAL="$HOME/.claude"
+  REAL_AGY="$HOME/.gemini/antigravity-cli"
   SB="$HOME/.config/claude-code-manager/guided"
   local proj="$REAL/projects/-Users-x-my-proj-v2"
   mkdir -p "$proj/$SID/subagents" "$REAL/plugins/market" "$HOME/bin"
@@ -57,11 +59,26 @@ STUB
 }
 BASE_PATH="$PATH"
 
+# A real Agy root under the fixture HOME (scripts/agy-fixture.sh), in a workspace whose name needs escaping.
+agy_fixture() {
+  local ids
+  ids="$("$SCRIPTS/agy-fixture.sh" "$REAL_AGY" "/Users/x/agy proj")"
+  AGY_A="$(sed -n 's/^A //p' <<<"$ids")"
+  AGY_B="$(sed -n 's/^B //p' <<<"$ids")"
+  AGY_SUB="$(sed -n 's/^SUB //p' <<<"$ids")"
+  # B as agy leaves a db it closed cleanly: nothing beside it. A keeps its empty -wal.
+  rm "$REAL_AGY/conversations/$AGY_B.db-wal" "$REAL_AGY/conversations/$AGY_B.db-shm"
+}
+
+# Every file and folder of the real Agy root but SQLite's -shm, which a reader of a db with a -wal rewrites.
+agy_listing() { find "$REAL_AGY" ! -name '*-shm' -exec stat -f '%N %z %m' {} + | sort; }
+
 paths_follow_xdg_then_home() {
   fixture
   local out
   out="$("$GUIDED" paths)"
-  [[ "$out" == "root=$SB"$'\n'"claude=$SB/claude"$'\n'"app=$SB/app" ]] || fail "home: $out"
+  [[ "$out" == "root=$SB"$'\n'"claude=$SB/claude"$'\n'"app=$SB/app"$'\n'"agy=$SB/agy" ]] || fail "home: $out"
+  [[ "$("$GUIDED" status)" == *$'\n'"agy=$SB/agy"$'\n'* ]] || fail "status names no agy root"
   out="$(XDG_CONFIG_HOME="" "$GUIDED" paths | head -1)"
   [[ "$out" == "root=$SB" ]] || fail "empty xdg: $out"
   out="$(XDG_CONFIG_HOME="$HOME/xdg" CLAUDE_CODE_MANAGER_CONFIG_DIR=/nope "$GUIDED" paths | head -1)"
@@ -79,7 +96,8 @@ env_and_login_check_leave_contents_alone() {
   eval "$out"
   [[ "$CLAUDE_CONFIG_DIR" == "$SB/claude" && "$CLAUDE_CODE_MANAGER_CONFIG_DIR" == "$SB/app" && "$CM_GUIDED" == 1 ]] ||
     fail "env: $out"
-  unset CLAUDE_CONFIG_DIR CLAUDE_CODE_MANAGER_CONFIG_DIR CM_GUIDED
+  [[ "$CCM_AGY_ROOT" == "$SB/agy" && -d "$SB/agy" ]] || fail "env agy root: $out"
+  unset CLAUDE_CONFIG_DIR CLAUDE_CODE_MANAGER_CONFIG_DIR CCM_AGY_ROOT CM_GUIDED
   if CLAUDE_CODE_SSE_PORT=1 "$GUIDED" login-check; then fail "stub is logged out but check passed"; fi
   [[ "$(cat "$HOME/claude-env.log")" == "CLAUDE_CONFIG_DIR=$SB/claude" ]] || fail "env leak: $(cat "$HOME/claude-env.log")"
   [[ "$(cat "$SB/claude/projects/seed.jsonl")" == keep && "$(cat "$SB/app/config.json")" == '{"a":1}' ]] ||
@@ -213,6 +231,89 @@ nothing_writes_the_real_root() {
   echo "ok nothing_writes_the_real_root"
 }
 
+copy_agy_session_into_sandbox() {
+  fixture
+  agy_fixture
+  local dir="$SB/scratch/agy proj" out before
+  before="$(agy_listing)"
+  out="$(CCM_AGY_ROOT="$HOME/not-real" "$GUIDED" copy "$AGY_A")" || fail "copy failed"
+  [[ "$out" == "$SB/agy/conversations/$AGY_A.db" && -f "$out" ]] || fail "path: $out"
+  [[ -d "$dir" ]] || fail "scratch dir not created"
+  python3 -I -B - "$SCRIPTS" "$REAL_AGY" "$SB/agy" "$AGY_A" "$AGY_SUB" "$dir" <<'PY' || fail "the copy is not the session in its new workspace"
+import os, sqlite3, sys
+
+sys.path.insert(0, sys.argv[1])
+import agy_pb
+
+real, sandbox, sid, sub, cwd = sys.argv[2:]
+
+def load(root):
+    con = sqlite3.connect(f"file:{root}/conversations/{sid}.db?mode=ro&immutable=1", uri=True)
+    steps = con.execute("SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx").fetchall()
+    (blob,) = con.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+    con.close()
+    return steps, agy_pb.parse(blob)
+
+(steps, was), (copied, now) = load(real), load(sandbox)
+assert copied == steps and len(steps) == 15, len(copied)
+uri = agy_pb.file_uri(cwd).encode()
+assert uri.endswith(b"/scratch/agy%20proj"), uri
+# The workspace keeps its uri alone: the git root, remote and branch named the source checkout.
+assert [agy_pb.parse(v) for n, _, v in now if n == 1] == [[(1, 2, uri)]], now
+assert [v for n, _, v in now if n == 7] == [uri], now
+rest = lambda fields: [f for f in fields if f[0] not in (1, 7)]
+assert rest(now) == rest(was) and {2, 3, 6, 15, 18} <= {n for n, _, _ in now}, now
+assert os.listdir(f"{sandbox}/conversations") == [sid + ".db"], os.listdir(f"{sandbox}/conversations")
+
+old, new = f"{real}/brain/{sid}", f"{sandbox}/brain/{sid}"
+for name in ("transcript_full.jsonl", "transcript.jsonl"):
+    text = open(f"{new}/.system_generated/logs/{name}", encoding="utf-8").read()
+    assert old not in text and text.count(new) == 2, (name, text.count(new))
+    assert text.count("\n") == 14, name
+assert os.path.getsize(f"{new}/.user_uploaded/pasted_image_0.png") > 0
+assert os.path.isfile(f"{new}/.system_generated/steps/8/output.txt")
+assert os.path.isfile(f"{new}/.system_generated/subagents/{sub}.json")
+# The subagent's transcript comes along for its effort; its db does not, so it is no session here either.
+assert os.path.isfile(f"{sandbox}/brain/{sub}/.system_generated/logs/transcript_full.jsonl")
+assert open(f"{sandbox}/annotations/{sid}.pbtxt").read() == 'title:"Fix Parser Hang On Empty Input"'
+assert os.path.getsize(f"{sandbox}/presence/{sid}.lock") == 0
+PY
+  out="$("$GUIDED" copy "$AGY_B" --cwd "$HOME/w d")" || fail "copy --cwd failed"
+  [[ "$out" == "$SB/agy/conversations/$AGY_B.db" ]] || fail "--cwd path: $out"
+  python3 -I -B - "$SCRIPTS" "$out" "$HOME/w d" <<'PY' || fail "--cwd not applied"
+import sqlite3, sys
+
+sys.path.insert(0, sys.argv[1])
+import agy_pb
+
+con = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro&immutable=1", uri=True)
+(blob,) = con.execute("SELECT data FROM trajectory_metadata_blob").fetchone()
+assert agy_pb.workspace_uri(blob) == agy_pb.file_uri(sys.argv[3]) and agy_pb.uri_path(agy_pb.workspace_uri(blob)) == sys.argv[3]
+assert con.execute("SELECT count(*) FROM steps").fetchone() == (4,)
+PY
+  [[ ! -e "$SB/agy/annotations/$AGY_B.pbtxt" ]] || fail "an annotation appeared for a session without one"
+  [[ "$(agy_listing)" == "$before" ]] || fail "copying changed the real agy root"
+  "$GUIDED" reset >/dev/null 2>&1 || fail "reset"
+  [[ -d "$SB/agy" && -z "$(ls -A "$SB/agy")" ]] || fail "reset kept agy sessions"
+  echo "ok copy_agy_session_into_sandbox"
+}
+
+nothing_writes_real_agy_root() {
+  fixture
+  agy_fixture
+  local before
+  before="$(find "$REAL_AGY" -exec stat -f '%N %z %m' {} + | sort)"
+  chmod -R a-w "$REAL_AGY"
+  "$GUIDED" reset >/dev/null 2>&1 || fail "reset"
+  "$GUIDED" copy "$AGY_A" >/dev/null || fail "copy of a db with a -wal"
+  "$GUIDED" copy "$AGY_B" >/dev/null || fail "copy of a db without one"
+  "$GUIDED" copy "$AGY_A" >/dev/null || fail "second copy over the first"
+  "$GUIDED" reset >/dev/null 2>&1 || fail "reset over read-only copies"
+  chmod -R u+w "$REAL_AGY"
+  [[ "$(find "$REAL_AGY" -exec stat -f '%N %z %m' {} + | sort)" == "$before" ]] || fail "real agy root changed"
+  echo "ok nothing_writes_real_agy_root"
+}
+
 settings_merges() {
   fixture
   "$GUIDED" settings '{"density":"compact","a":1}'
@@ -275,6 +376,7 @@ reset_clears_scratch() {
 for t in paths_follow_xdg_then_home env_and_login_check_leave_contents_alone login_flag_logs_in_then_rechecks \
   reset_keeps_login_and_mirrors_setup mirror_points_plugins_at_the_sandbox reset_refuses_while_another_worktree_owns_it \
   reset_takes_over_from_a_deleted_worktree copy_rewrites_cwd_and_subagents nothing_writes_the_real_root \
+  copy_agy_session_into_sandbox nothing_writes_real_agy_root \
   settings_merges release_and_status copy_rejects_unsafe_ids reset_drops_the_mirror_when_repointing_fails \
   reset_clears_scratch; do
   (trap cleanup EXIT; "$t")

@@ -3,7 +3,7 @@
 
 use claude_code_manager_core::session::event::Event;
 use claude_code_manager_core::session::status::{
-    step, verdict, FileTurn, Indicator, Input, Line, Report, ReportState,
+    step, verdict, ExternalState, FileTurn, Indicator, Input, Line, Report, ReportState,
     SessionState, Status, Terminal, BUSY_QUIET_SECS, RUNNING_STALE_SECS,
 };
 
@@ -252,6 +252,84 @@ fn a_session_never_opened_is_never_unread() {
     assert_eq!(ind(&parked, 1100), Indicator::Idle);
 }
 
+// ---- A session open in a process outside ccm (Agy), which says so itself ----
+
+fn outside(file: FileTurn, external: ExternalState) -> SessionState {
+    SessionState { file, external: Some(external), ..Default::default() }
+}
+
+#[test]
+fn an_outside_process_that_says_it_works_stays_running_past_the_backstop() {
+    let building = outside(claude(1000), ExternalState::Running);
+    assert_eq!(ind(&building, 1000 + 10 * RUNNING_STALE_SECS), Indicator::Running, "a long tool call is still a tool call");
+    // Its word counts for its own move only: a finished turn is the user's, whatever the run state says.
+    let replied = outside(user(1000), ExternalState::Running);
+    assert_eq!(verdict(&replied, 1001).status, Status::YourTurn { since: 1000, unread: false });
+}
+
+#[test]
+fn a_session_no_process_holds_is_never_running() {
+    // Crashed 90 s ago mid-turn: inside the backstop that would call a Claude Code session running.
+    let crashed = outside(claude(1000), ExternalState::Free);
+    assert_eq!(verdict(&crashed, 1090).status, Status::Stalled);
+    assert_eq!(ind(&SessionState { viewed: Some(0), ..crashed }, 1090), Indicator::Idle, "and never unread");
+    assert_eq!(ind(&file(claude(1000)), 1090), Indicator::Running, "the backstop is for files that can't say");
+    // A finished turn nobody holds is the user's, unread once it is newer than their last look.
+    let done = SessionState { viewed: Some(900), ..outside(user(1000), ExternalState::Free) };
+    assert_eq!(verdict(&done, 5000).status, Status::YourTurn { since: 1000, unread: true });
+}
+
+#[test]
+fn an_outside_process_parked_on_a_prompt_hands_the_user_the_turn() {
+    // The file ends on a tool call; the process went idle at 1040, waiting on a permission.
+    let parked = SessionState { viewed: Some(1000), ..outside(claude(1000), ExternalState::IdleParked { since: 1040 }) };
+    let v = verdict(&parked, 1100);
+    assert_eq!(v.status, Status::YourTurn { since: 1040, unread: true });
+    assert!(!v.awaiting_input, "the file still says the move is claude's");
+    assert_eq!(ind(&step(parked, &Input::Viewed { at: v.seen_at }), 1100), Indicator::Idle);
+    // Parked at its own prompt after a reply: the reply dates the turn, not the parking.
+    let at_prompt = outside(user(1000), ExternalState::IdleParked { since: 1040 });
+    assert_eq!(verdict(&at_prompt, 1100).status, Status::YourTurn { since: 1000, unread: false });
+}
+
+#[test]
+fn a_session_with_no_turn_yet_shows_what_the_outside_process_is_doing() {
+    let first_turn = outside(FileTurn::Empty, ExternalState::Running);
+    let v = verdict(&first_turn, 1000);
+    assert_eq!(v.status, Status::Running);
+    assert_eq!(v.last_event_at, None, "no turn to date it by");
+    let at_prompt = outside(FileTurn::Empty, ExternalState::IdleParked { since: 990 });
+    assert_eq!(verdict(&at_prompt, 1000).status, Status::YourTurn { since: 990, unread: false });
+    assert_eq!(verdict(&at_prompt, 1000).last_event_at, None);
+    assert_eq!(verdict(&outside(FileTurn::Empty, ExternalState::Free), 1000).status, Status::Empty);
+}
+
+#[test]
+fn an_outside_process_starting_after_ccms_terminal_exited_is_running() {
+    // ccm's terminal closed at 1010; the user reopened the session in their own terminal.
+    let s = run(&[
+        Input::Spawned { at: 990 },
+        Input::Line { at: 1000, line: Line::Prompt },
+        Input::Exited { at: 1010 },
+        Input::External { at: 1012, state: Some(ExternalState::Running) },
+    ]);
+    assert_eq!(ind(&s, 1013), Indicator::Running, "the exit says nothing about another process");
+    assert_eq!(ind(&step(s, &Input::External { at: 1020, state: Some(ExternalState::Free) }), 1021), Indicator::Idle);
+}
+
+#[test]
+fn ccms_own_terminal_outranks_the_outside_view() {
+    // Hosted in ccm, which reports for itself: the lock ccm's own child holds is not news.
+    let hosted = SessionState { terminal: term(0), external: Some(ExternalState::Running), ..file(claude(1000)) };
+    assert_eq!(ind(&hosted, 1000 + BUSY_QUIET_SECS + 1), Indicator::Idle, "the terminal fell silent");
+    let reporting = SessionState {
+        report: Some(Report { state: ReportState::Working, since: 1000 }),
+        external: Some(ExternalState::Free),
+        ..hosted
+    };
+    assert_eq!(ind(&reporting, 9000), Indicator::Running, "its own report decides");
+}
+
 // ---- The spec's "What a session shows" statechart, one row per arrow ----
 
 fn shown(s: &SessionState, now: i64) -> &'static str {
@@ -269,6 +347,7 @@ fn the_statechart_arrows() {
     use Line::*;
     let l = |at, line| Input::Line { at, line };
     let r = |at, state| Input::Report { at, state: Some(state) };
+    let x = |at, state| Input::External { at, state: Some(state) };
     let hosted_running = [Input::Spawned { at: 990 }, l(1000, Prompt), Input::Output { at: 1001 }];
     let reporting = [Input::Spawned { at: 990 }, l(1000, Prompt), r(1000, ReportState::Working)];
     // (arrow as the diagram labels it, inputs before, the transition (None: time passing), read at, from, to)
@@ -296,6 +375,11 @@ fn the_statechart_arrows() {
         ("[*] --> Read : otherwise, or never opened", vec![], Some(l(1000, Reply)), (950, 1001), "Empty", "Read"),
         ("Unread --> Read : Viewed up to seen_at", vec![Input::Viewed { at: 900 }, l(1000, Reply)], Some(Input::Viewed { at: 1000 }), (1001, 1001), "Unread", "Read"),
         ("Read --> Unread : a newer wait", vec![Input::Viewed { at: 1000 }, l(1000, Reply)], Some(l(1010, Reply)), (1001, 1011), "Read", "Unread"),
+        ("Empty --> Running : outside process working", vec![], Some(x(1000, ExternalState::Running)), (999, 1001), "Empty", "Running"),
+        ("Empty --> YourTurn : outside process parked", vec![], Some(x(1000, ExternalState::IdleParked { since: 1000 })), (999, 1001), "Empty", "Read"),
+        ("Running --> Stalled : outside process gone", vec![l(1000, Prompt), x(1000, ExternalState::Running)], Some(x(1005, ExternalState::Free)), (1004, 1006), "Running", "Stalled"),
+        ("Running --> YourTurn : outside process parked", vec![l(1000, Prompt), x(1000, ExternalState::Running)], Some(x(1005, ExternalState::IdleParked { since: 1005 })), (1004, 1006), "Running", "Read"),
+        ("Stalled --> Running : outside process working", vec![l(1000, Prompt), x(1000, ExternalState::Free)], Some(x(1500, ExternalState::Running)), (1499, 1501), "Stalled", "Running"),
     ];
     for (arrow, before, input, (t0, t1), from, to) in arrows {
         let s = run(&before);
@@ -322,6 +406,7 @@ mod props {
             | Input::InterruptKey { .. }
             | Input::Exited { .. } => 1,
             Input::Viewed { .. } => 2,
+            Input::External { .. } => 3,
         }
     }
 
@@ -336,6 +421,19 @@ mod props {
             Just(Line::ApiError),
             Just(Line::Sidechain),
         ]
+    }
+
+    /// What the outside process is doing; a parked one is stamped when the input arrives.
+    #[derive(Clone, Copy, Debug)]
+    enum Outside {
+        Unknown,
+        Running,
+        Parked,
+        Free,
+    }
+
+    fn any_outside() -> impl Strategy<Value = Outside> {
+        prop_oneof![Just(Outside::Unknown), Just(Outside::Running), Just(Outside::Parked), Just(Outside::Free)]
     }
 
     fn any_report() -> impl Strategy<Value = Option<ReportState>> {
@@ -359,6 +457,7 @@ mod props {
         InterruptKey,
         Exited,
         Viewed(i64),
+        External(Outside),
     }
 
     fn any_kind() -> impl Strategy<Value = Kind> {
@@ -370,6 +469,7 @@ mod props {
             1 => Just(Kind::InterruptKey),
             1 => Just(Kind::Exited),
             2 => (0i64..60).prop_map(Kind::Viewed),
+            2 => any_outside().prop_map(Kind::External),
         ]
     }
 
@@ -390,6 +490,15 @@ mod props {
                         Kind::InterruptKey => Input::InterruptKey { at: t },
                         Kind::Exited => Input::Exited { at: t },
                         Kind::Viewed(back) => Input::Viewed { at: t - back },
+                        Kind::External(outside) => Input::External {
+                            at: t,
+                            state: match outside {
+                                Outside::Unknown => None,
+                                Outside::Running => Some(ExternalState::Running),
+                                Outside::Parked => Some(ExternalState::IdleParked { since: t }),
+                                Outside::Free => Some(ExternalState::Free),
+                            },
+                        },
                     }
                 })
                 .collect()
@@ -416,6 +525,16 @@ mod props {
         s.report.is_some() && s.terminal.is_some()
     }
 
+    /// Whether a process outside ccm says it is working on a session ccm isn't running.
+    fn working_outside(s: &SessionState) -> bool {
+        s.terminal.is_none() && s.external == Some(ExternalState::Running)
+    }
+
+    /// Whether an outside process holds a session that has no turn yet.
+    fn open_outside(s: &SessionState) -> bool {
+        matches!(s.external, Some(ExternalState::Running | ExternalState::IdleParked { .. }))
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 4000, ..ProptestConfig::default() })]
 
@@ -426,7 +545,10 @@ mod props {
                 for later in LATER {
                     let v = verdict(&s, last.at() + later);
                     prop_assert_eq!(v.indicator, v.status.indicator());
-                    prop_assert_eq!(v.status == Status::Empty, s.file == FileTurn::Empty && s.terminal.is_none());
+                    prop_assert_eq!(
+                        v.status == Status::Empty,
+                        s.file == FileTurn::Empty && s.terminal.is_none() && !open_outside(&s)
+                    );
                     if let Status::YourTurn { since, unread } = v.status {
                         prop_assert_eq!(unread, s.viewed.is_some_and(|w| since > w));
                     }
@@ -493,7 +615,8 @@ mod props {
         }
 
         /// Nothing stays running without evidence: unhosted, a turn decays with its last sign of
-        /// life; hosted, without a report saying so, with the terminal's last burst.
+        /// life unless an outside process says it is working; hosted, without a report saying so,
+        /// with the terminal's last burst.
         #[test]
         fn running_needs_a_sign_of_life(inputs in timeline()) {
             let mut newest = 0;
@@ -501,7 +624,7 @@ mod props {
                 if !matches!(last, Input::Viewed { .. }) {
                     newest = newest.max(last.at());
                 }
-                if s.terminal.is_none() {
+                if s.terminal.is_none() && !working_outside(&s) {
                     prop_assert_ne!(ind(&s, newest + RUNNING_STALE_SECS), Indicator::Running);
                 }
                 if let Some(t) = s.terminal {
@@ -513,7 +636,8 @@ mod props {
             }
         }
 
-        /// Once ccm's terminal for a session exits, nothing older than the exit shows claude working.
+        /// Once ccm's terminal for a session exits, nothing older than the exit shows claude working:
+        /// only a process outside ccm saying so for itself.
         #[test]
         fn an_exited_terminal_is_not_running(inputs in timeline(), extra in 0i64..400) {
             let mut exited: Option<i64> = None;
@@ -524,8 +648,19 @@ mod props {
                     Input::Line { at, .. } if exited.is_some_and(|e| at > e) => exited = None,
                     _ => {}
                 }
-                if let Some(e) = exited {
+                if let Some(e) = exited.filter(|_| !working_outside(&s)) {
                     prop_assert_ne!(ind(&s, last.at().max(e) + extra), Indicator::Running);
+                }
+            }
+        }
+
+        /// A session no outside process holds is never running unless ccm runs it, however fresh
+        /// its last line.
+        #[test]
+        fn a_session_nothing_holds_is_not_running(inputs in timeline(), extra in 0i64..400) {
+            for (s, last) in prefixes(&inputs) {
+                if s.terminal.is_none() && s.external == Some(ExternalState::Free) {
+                    prop_assert_ne!(ind(&s, last.at() + extra), Indicator::Running);
                 }
             }
         }

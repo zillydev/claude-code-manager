@@ -367,7 +367,7 @@ pub struct Usage {
 /// Tools whose `tool_use` parks the session on the USER rather than on claude:
 /// the client renders them as a selection / approval UI and nothing advances
 /// until the user acts on it.
-pub const USER_BLOCKING_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode"];
+pub const USER_BLOCKING_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode", "ask_question"];
 
 /// Injected machinery that Claude Code writes as a user-role line: skill
 /// bodies, slash-command echoes, session caveats. The transcript never shows

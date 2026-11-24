@@ -2,11 +2,11 @@
 //! terminals run, what claude reported there), then read out by the status machine.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
-use claude_code_manager_core::session::status::{verdict, FileTurn, Indicator, Terminal};
+use claude_code_manager_core::session::status::{verdict, ExternalState, FileTurn, Indicator, Terminal};
 use claude_code_manager_core::session::summary::SessionSummary;
-use claude_code_manager_core::store::paths;
+use claude_code_manager_core::store::paths::{self, Roots};
+use claude_code_manager_core::store::Provider;
 use serde::Serialize;
 
 use crate::commands::SessionActivity;
@@ -19,6 +19,7 @@ pub struct PendingSession {
     pub cwd: String,
     pub file_path: String,
     pub project_label: String,
+    pub provider: Provider,
 }
 
 fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, exited: Option<i64>) {
@@ -42,6 +43,16 @@ fn summary_file(s: &SessionSummary) -> FileTurn {
     FileTurn::from_last(s.last_event_at.map(epoch_secs), s.awaiting_input)
 }
 
+/// A row for a session the scan skipped, from the discovery snapshot. The scan reports every Agy
+/// session a process holds, so one it skipped is held by none.
+fn minted(s: &SessionSummary) -> SessionActivity {
+    let mut row = SessionActivity::from_file(s.id.to_string(), summary_file(s));
+    if s.provider == Provider::Agy {
+        row.state.external = Some(ExternalState::Free);
+    }
+    row
+}
+
 /// Stamp the terminal region on the scanned rows, and mint rows for hosted or just-exited sessions the scan
 /// skipped (it reads only files touched in the last 60s). `sessions` is read only when minting.
 pub fn stamp_hosted(
@@ -49,7 +60,7 @@ pub fn stamp_hosted(
     hosted: &[Hosted],
     exits: &BTreeMap<String, i64>,
     sessions: impl FnOnce() -> Vec<SessionSummary>,
-    root: &Path,
+    roots: &Roots,
 ) {
     let by_id: BTreeMap<&str, &Hosted> = hosted.iter().map(|h| (h.session_id.as_str(), h)).collect();
     for a in activity.iter_mut() {
@@ -67,23 +78,22 @@ pub fn stamp_hosted(
     for id in want {
         let s = sessions.iter().find(|s| s.id.to_string() == id);
         let h = by_id.get(id).copied();
-        let file = s.map_or(FileTurn::Empty, summary_file);
-        let mut row = SessionActivity::from_file(id.to_string(), file);
+        let mut row = s.map_or_else(|| SessionActivity::from_file(id.to_string(), FileTurn::Empty), minted);
         stamp(&mut row, h, exits.get(id).copied());
-        if file == FileTurn::Empty {
+        if row.state.file == FileTurn::Empty {
             let Some(h) = h else { continue };
-            let file_path = match s {
-                Some(s) => s.file_path.clone(),
-                None => match uuid::Uuid::parse_str(id) {
-                    Ok(u) => paths::session_file_path(root, &h.cwd, u),
-                    Err(_) => continue,
-                },
+            // A session with no file yet is one ccm started, and it only starts Claude Code's.
+            let file_path = match (s, &roots.claude, uuid::Uuid::parse_str(id)) {
+                (Some(s), ..) => s.file_path.clone(),
+                (None, Some(root), Ok(u)) => paths::session_file_path(root, &h.cwd, u),
+                (None, ..) => continue,
             };
             row.last_event_at = h.started_at;
             row.pending = Some(PendingSession {
                 cwd: h.cwd.clone(),
                 file_path: file_path.to_string_lossy().into_owned(),
                 project_label: paths::label_from_cwd(&h.cwd),
+                provider: s.map_or(Provider::Claude, |s| s.provider),
             });
         }
         activity.push(row);
@@ -110,7 +120,7 @@ pub fn derive(
         if have.contains(id.as_str()) || s.last_event_at.is_none() {
             continue;
         }
-        let row = read_out(SessionActivity::from_file(id, summary_file(s)));
+        let row = read_out(minted(s));
         if row.status.indicator != Indicator::Idle {
             out.push(row);
         }
@@ -121,8 +131,12 @@ pub fn derive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
+
+    fn roots() -> Roots {
+        Roots { claude: Some("/root".into()), agy: None }
+    }
 
     const NOW: i64 = 1_000_000;
     const ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -158,12 +172,13 @@ mod tests {
             copied_from_message: None,
             fork_boundary: None,
             fork_label: None,
+            provider: Provider::Claude,
         }
     }
 
     fn run(hosted: &[Hosted], sessions: Vec<SessionSummary>) -> Vec<SessionActivity> {
         let mut activity = Vec::new();
-        stamp_hosted(&mut activity, hosted, &BTreeMap::new(), || sessions, Path::new("/root"));
+        stamp_hosted(&mut activity, hosted, &BTreeMap::new(), || sessions, &roots());
         derive(&activity, &[], &BTreeMap::new(), NOW)
     }
 
@@ -182,6 +197,7 @@ mod tests {
                 cwd: "/work/mono".into(),
                 file_path: expected.to_string_lossy().into_owned(),
                 project_label: "mono".into(),
+                provider: Provider::Claude,
             })
         );
     }
@@ -213,7 +229,7 @@ mod tests {
     #[test]
     fn scanned_rows_are_stamped_not_duplicated() {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 3 })];
-        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), || panic!("no row to mint"), Path::new("/root"));
+        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), || panic!("no row to mint"), &roots());
         let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].hosted);
@@ -227,7 +243,7 @@ mod tests {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 6 })];
         let exits = BTreeMap::from([(ID.to_string(), NOW - 5), ("44444444-4444-4444-8444-444444444444".to_string(), NOW - 5)]);
         let quiet = summary("44444444-4444-4444-8444-444444444444", Some(NOW - 30));
-        stamp_hosted(&mut activity, &[], &exits, || vec![quiet], Path::new("/root"));
+        stamp_hosted(&mut activity, &[], &exits, || vec![quiet], &roots());
         let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
         assert_eq!(rows.len(), 2, "the scan skipped the second; it is minted");
         assert!(rows.iter().all(|r| r.status.indicator == Indicator::Idle && !r.hosted));
@@ -254,9 +270,33 @@ mod tests {
     }
 
     #[test]
+    fn an_agy_session_the_scan_skipped_is_held_by_no_process() {
+        // Its last step was a prompt 90 s ago: a Claude Code session that fresh would count as running.
+        let mut crashed = summary(ID, Some(NOW - 90));
+        crashed.provider = Provider::Agy;
+        assert!(derive(&[], &[crashed.clone()], &BTreeMap::new(), NOW).is_empty(), "idle, so it gets no row");
+        crashed.provider = Provider::Claude;
+        assert_eq!(derive(&[], &[crashed], &BTreeMap::new(), NOW)[0].status.indicator, Indicator::Running);
+
+        // Finished and unseen, it is unread like any other session.
+        let mut done = summary(ID, Some(NOW - 90));
+        (done.provider, done.awaiting_input) = (Provider::Agy, true);
+        let rows = derive(&[], &[done], &BTreeMap::from([(ID.to_string(), NOW - 500)]), NOW);
+        assert_eq!(rows[0].status.indicator, Indicator::Unread);
+    }
+
+    #[test]
+    fn a_pending_session_needs_a_claude_root_to_name_its_file() {
+        let mut activity = Vec::new();
+        let agy_only = Roots { claude: None, agy: Some("/agy".into()) };
+        stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), Vec::new, &agy_only);
+        assert!(activity.is_empty());
+    }
+
+    #[test]
     fn a_view_reaches_every_row() {
         let mut activity = vec![SessionActivity::from_file(ID.into(), FileTurn::User { at: NOW - 3 })];
-        stamp_hosted(&mut activity, &[], &BTreeMap::new(), Vec::new, Path::new("/root"));
+        stamp_hosted(&mut activity, &[], &BTreeMap::new(), Vec::new, &roots());
         assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 9)]), NOW)[0].status.indicator, Indicator::Unread);
         assert_eq!(derive(&activity, &[], &BTreeMap::from([(ID.to_string(), NOW - 3)]), NOW)[0].status.indicator, Indicator::Idle);
     }
