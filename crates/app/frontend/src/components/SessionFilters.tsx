@@ -11,6 +11,7 @@ import { pinSelected } from "../lib/filterRows";
 import Dropdown, { menuItemClass } from "./Dropdown";
 import FilterMenu, { type MenuItem } from "./FilterMenu";
 import TagChip from "./TagChip";
+import { shortenHome } from "../lib/fileLink";
 
 // Zed's mark, from Simple Icons (CC0). The widened viewBox gives it the inner margin lucide icons have.
 function ZedLogo({ size }: { size: number }) {
@@ -52,7 +53,6 @@ interface Props {
   setTagFilter: (f: (prev: Set<string>) => Set<string>) => void;
   meta: SessionMeta;
   onManageTags: () => void;
-  shortenPath: (p: string) => string;
 }
 
 /** The sidebar's project / tags / time / provider filters: themed `Dropdown`s over a `FilterMenu`, stretched across
@@ -70,22 +70,21 @@ export default function SessionFilters({
   setTagFilter,
   meta,
   onManageTags,
-  shortenPath,
 }: Props) {
   const [showArchived, setShowArchived] = useState(false);
   const [zedError, setZedError] = useState<string | null>(null);
   useEffect(() => setZedError(null), [projectCwd]);
   const openInZed = (dir: string) => {
     setZedError(null);
-    invoke("open_in_zed", { dir }).catch((e) => setZedError(String(e).split(dir).join(shortenPath(dir))));
+    invoke("open_in_zed", { dir }).catch((e) => setZedError(String(e).split(dir).join(shortenHome(dir))));
   };
   const anyActive = project !== "" || dateRange !== "all" || provider !== "" || tagFilter.size > 0;
 
   const projectLabel = useMemo(() => {
     if (project.startsWith("name:")) return project.slice(5);
-    if (project.startsWith("dir:")) return shortenPath(project.slice(4));
+    if (project.startsWith("dir:")) return shortenHome(project.slice(4));
     return "All projects";
-  }, [project, shortenPath]);
+  }, [project]);
 
   const triggerClass = (active: boolean, sizing: string) =>
     `text-xs px-1.5 py-1 rounded border outline-none ${sizing} ${
@@ -120,7 +119,7 @@ export default function SessionFilters({
         g.cwds.forEach((c) => {
           out.push({
             key: `dir:${c}`,
-            node: shortenPath(c),
+            node: shortenHome(c),
             title: c,
             section: g.name,
             selected: project === `dir:${c}`,
@@ -209,7 +208,7 @@ export default function SessionFilters({
         {projectCwd && (
           <button
             onClick={() => openInZed(projectCwd)}
-            title={`Open ${shortenPath(projectCwd)} in Zed`}
+            title={`Open ${shortenHome(projectCwd)} in Zed`}
             aria-label="Open in Zed"
             className="flex items-center shrink-0 px-1 py-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
           >

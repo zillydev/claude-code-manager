@@ -29,7 +29,7 @@ login_check() {
   logged_in "$SB_CLAUDE" || { log "not logged in"; return 1; }
 }
 
-# Owner is the checkout that last reset the sandbox; one whose folder is gone can be taken over.
+# Owner is the checkout that last reset the sandbox, and only it writes there; one whose folder is gone can be taken over.
 claim() {
   local owner=""
   [[ -f "$OWNER" ]] && owner="$(cat "$OWNER")"
@@ -245,6 +245,7 @@ copy() {
   # Ids feed a glob and a path: no wildcards or `..`.
   [[ "$id" =~ ^[0-9A-Za-z-]+$ ]] || { log "invalid session id: $id"; exit 3; }
   shift
+  claim
   if [[ "${1:-}" == --cwd ]]; then dir="${2:?--cwd needs a folder}"; fi
   local found=("$REAL_ROOT"/projects/*/"$id".jsonl)
   src="${found[0]}"
@@ -308,6 +309,7 @@ PY
 
 settings() {
   [[ -n "${1:-}" ]] || { echo "usage: $0 settings '<json object>'" >&2; exit 3; }
+  claim
   mkdir -p "$SB_APP"
   python3 -I - "$SB_APP/config.json" "$1" <<'PY'
 import json, os, sys

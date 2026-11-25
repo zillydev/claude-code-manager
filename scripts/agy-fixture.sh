@@ -367,7 +367,7 @@ SPAWN = a.result(
 report = "## Streaming parser survey\n\n- **nom**: mature, zero-copy, steeper to read\n- **winnow**: nom's successor, clearer errors\n\nRecommendation: keep the early return; a streaming parser is not needed for this input size."
 a.message(at(137, 30), sid["SUB"], report)
 a.system(at(137, 31), "Reminder: work efficiently. In this turn, issue in parallel every independent search, read and edit or write you need next.", kind="work_efficiently_reminder")
-a.planner(at(140), (4200, 20000, 260), content="The early return is in place and the release build passed. The Researcher's survey agrees: no streaming parser is needed here.")
+a.planner(at(140), (4200, 20000, 260), content=f"The early return is in place in [parser.rs]({URI}/src/parser.rs#L2-L4) and the release build passed. The Researcher's survey agrees: no streaming parser is needed here.")
 
 # ---- F: A forked at its edit result, as agy's own /fork records one ----
 f = Conversation("F", at(125))

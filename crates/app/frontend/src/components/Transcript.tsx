@@ -15,9 +15,9 @@ import { askReply, isAskTool } from "../lib/askQuestion";
 import { resumeCommand } from "../lib/provider";
 import { bookmarkToggles } from "../lib/sessionMeta";
 import { ImageStrip } from "./InlineImage";
-import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
+import { ImagePathContext, MD_PATH_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
 import { AnsiText } from "./AnsiText";
-import { ExternalLink, MD_REHYPE, MD_REMARK } from "./markdown";
+import { MD_REHYPE, MD_REMARK } from "./markdown";
 import CustomScrollbar from "./CustomScrollbar";
 import ContextMenu, { useContextMenu } from "./ContextMenu";
 import FindBar from "./FindBar";
@@ -51,6 +51,7 @@ import { seedQuery } from "../lib/findHandoff";
 import { SessionHeading } from "./SessionHeading";
 import { effortSummary, shortModel } from "../lib/modelLabel";
 import { captureTurn } from "../lib/messageImage";
+import { shortenHome } from "../lib/fileLink";
 
 /** Progress of "Copy as image" on one turn, shown in its action row. */
 type ImageCopy = { uuid: string; state: "busy" | "done" | "error"; error?: string };
@@ -931,7 +932,7 @@ function StatsPanel({
         {stats.cwd && (
           <>
             <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">cwd</span>
-            <span className="text-[var(--color-text)] font-mono">{shortenPath(stats.cwd)}</span>
+            <span className="text-[var(--color-text)] font-mono">{shortenHome(stats.cwd)}</span>
           </>
         )}
         {stats.git_branch && (
@@ -1331,12 +1332,6 @@ function TurnActions({
   );
 }
 
-// Markdown parsing (react-markdown → AST) is the single most expensive thing in
-// a render. Memoizing on the source text means each block is parsed once and is
-// NOT re-parsed when the transcript re-renders for an unrelated reason (e.g. a
-// find keystroke). `MD_COMPONENTS` is module-level so its identity is stable.
-const MD_COMPONENTS = { a: ExternalLink, ...MD_IMAGE_COMPONENTS };
-
 // An Explanatory-style insight, rendered like the terminal: an accent "★ Insight"
 // header rule + the points as markdown + a closing rule (CSS borders fill the
 // width crisply, unlike literal ─ characters which would wrap).
@@ -1348,18 +1343,20 @@ function InsightBlock({ content }: { content: string }) {
         <span className="flex-1 border-t border-[var(--color-accent)] opacity-50" />
       </div>
       <div className="py-1">
-        <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_COMPONENTS} urlTransform={mdUrlTransform}>{content}</Markdown>
+        <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>{content}</Markdown>
       </div>
       <div className="border-t border-[var(--color-accent)] opacity-50" />
     </div>
   );
 }
 
+// Markdown parsing is the costliest part of a render: memoized on the text, a block
+// is not re-parsed when the transcript re-renders for an unrelated reason (a find keystroke).
 const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
   const segs = splitInsights(text);
   // Fast path: no insight block → one Markdown render (unchanged behavior).
   if (segs.length === 1 && segs[0].kind === "md") {
-    return <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_COMPONENTS} urlTransform={mdUrlTransform}>{text}</Markdown>;
+    return <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>{text}</Markdown>;
   }
   return (
     <>
@@ -1367,7 +1364,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
         s.kind === "insight" ? (
           <InsightBlock key={i} content={s.content} />
         ) : (
-          <Markdown key={i} remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_COMPONENTS} urlTransform={mdUrlTransform}>
+          <Markdown key={i} remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>
             {s.text}
           </Markdown>
         ),
@@ -1691,10 +1688,6 @@ function formatFullDate(ts: string): string | undefined {
   return d.toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
 }
 
-function shortenPath(p: string): string {
-  const home = p.replace(/^\/Users\/[^/]+/, "~");
-  return home;
-}
 
 function formatDuration(secs: number): string {
   if (secs < 60) return `${secs}s`;
