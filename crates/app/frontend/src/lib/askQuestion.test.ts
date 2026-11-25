@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { askLines, askReply, askText, isAskTool, parseAnswers } from "./askQuestion";
+// The cases `ccm sessions` reads answers by too (`reader::tool::answers` in the core crate).
+import sharedCases from "../../../../core/src/session/reader/ask_answers.json";
 
 const input = {
   questions: [
@@ -69,6 +71,13 @@ const SCREENSHOT = {
 };
 
 describe("parseAnswers", () => {
+  it("reads every case the session store reads the same way", () => {
+    for (const c of sharedCases) {
+      const got = parseAnswers(c.result, c.questions);
+      expect(c.questions.map((q) => got.get(q)?.value ?? null), c.name).toEqual(c.answers);
+    }
+  });
+
   it("reads a picked option out of the result sentence", () => {
     const r =
       'Your questions have been answered: "Where should the link live?"="Settings". You can now continue with these answers in mind.';

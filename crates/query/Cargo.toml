@@ -20,5 +20,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 uuid = "1"
 
 [dev-dependencies]
+claude-code-manager-core = { path = "../core", features = ["testkit"] }
 insta = "1"
 proptest = "1"

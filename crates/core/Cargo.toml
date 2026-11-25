@@ -19,6 +19,10 @@ regex = "1"
 # bundled: one SQLite everywhere, with FTS5
 rusqlite = { version = "0.32", features = ["bundled"] }
 
+[features]
+# agy::testkit: builds Antigravity CLI roots for other crates' tests.
+testkit = []
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -3,7 +3,10 @@
 
 pub mod chunk;
 pub mod find;
+pub mod tool;
 pub mod view;
+
+pub use tool::{call_path, op, Op};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -273,8 +276,10 @@ impl Doc {
                     let text = display::command_label(&content).unwrap_or(content);
                     (Kind::System, timestamp, Vec::new(), vec![Part::Text(text)])
                 }
+                // An Antigravity summary is a checkpoint's, which repeats earlier turns as a compaction's recap does.
                 RenderedTurn::Summary { timestamp, content } => {
-                    (Kind::Summary, timestamp, Vec::new(), vec![Part::Text(content)])
+                    let kind = if rendered.provider == Provider::Agy { Kind::Recap } else { Kind::Summary };
+                    (kind, timestamp, Vec::new(), vec![Part::Text(content)])
                 }
             };
             let uuids: Vec<String> = uuids.into_iter().filter(|u| !u.is_empty()).collect();
@@ -572,16 +577,6 @@ pub fn one_line(s: &str, max: usize) -> String {
         }
     }
     out
-}
-
-/// Whether `name` runs a shell command: Claude Code's `Bash`, Agy's `run_command`, the user's own `!`.
-pub fn is_shell_tool(name: &str) -> bool {
-    matches!(name, "Bash" | "run_command" | "!")
-}
-
-/// Whether `name` puts a question to the user and waits for the answer.
-pub fn is_question_tool(name: &str) -> bool {
-    matches!(name, "AskUserQuestion" | "ask_question")
 }
 
 /// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.

@@ -1,0 +1,133 @@
+[
+  {
+    "name": "a picked option",
+    "questions": [
+      "Where should the link live?"
+    ],
+    "result": "Your questions have been answered: \"Where should the link live?\"=\"Settings\". You can now continue with these answers in mind.",
+    "answers": [
+      "Settings"
+    ]
+  },
+  {
+    "name": "several picks, comma-joined",
+    "questions": [
+      "Which fruits do you like?"
+    ],
+    "result": "Your questions have been answered: \"Which fruits do you like?\"=\"Apple, Cherry\". You can now continue with these answers in mind.",
+    "answers": [
+      "Apple, Cherry"
+    ]
+  },
+  {
+    "name": "a CSV-quoted label keeps its commas",
+    "questions": [
+      "Which of the reviewer's six refactors should I do in this PR? I'd reply on every thread either way."
+    ],
+    "result": "Your questions have been answered: \"Which of the reviewer's six refactors should I do in this PR? I'd reply on every thread either way.\"=\"\"Small ones: 1, 2, 3, 4 (Recommended)\"\". You can now continue with these answers in mind.",
+    "answers": [
+      "Small ones: 1, 2, 3, 4 (Recommended)"
+    ]
+  },
+  {
+    "name": "quoted items split at the quote-comma-quote seam",
+    "questions": [
+      "Q",
+      "Q2"
+    ],
+    "result": "\"Q\"=\"\"A, x\", \"B, y\"\", \"Q2\"=\"C\"",
+    "answers": [
+      "A, x, B, y",
+      "C"
+    ]
+  },
+  {
+    "name": "typed with no option picked",
+    "questions": [
+      "Which key name should the single merged key use?"
+    ],
+    "result": "Your questions have been answered: \"Which key name should the single merged key use?\"=(no option selected) notes: include \"SMB\" in the key name. You can now continue with these answers in mind.",
+    "answers": [
+      "include \"SMB\" in the key name"
+    ]
+  },
+  {
+    "name": "an error answers nothing",
+    "questions": [
+      "Q"
+    ],
+    "result": "<tool_use_error>InputValidationError: …</tool_use_error>",
+    "answers": [
+      null
+    ]
+  },
+  {
+    "name": "an empty result answers nothing",
+    "questions": [
+      "Q"
+    ],
+    "result": "",
+    "answers": [
+      null
+    ]
+  },
+  {
+    "name": "a pick with a preview, quotes inside",
+    "questions": [
+      "Q"
+    ],
+    "result": "The user answered: \"Q\"=\"Convert me to Standard (Recommended)\" selected preview:\n  -> gate returns \"was_pro\"\n  -> banner never renders. Read the answers carefully — and follow what they say.",
+    "answers": [
+      "Convert me to Standard (Recommended)"
+    ]
+  },
+  {
+    "name": "a question holding quotes, the other closing wording",
+    "questions": [
+      "Codex P1: should the low-credit check use the lower bar only when the selected deploy actually gets the discount (monthly, Starter tier)?",
+      "Codex P2: where should the replace card's \"Deploy as new app\" price get fixed?"
+    ],
+    "result": "The user answered: \"Codex P1: should the low-credit check use the lower bar only when the selected deploy actually gets the discount (monthly, Starter tier)?\"=\"maybe it's fixed in staging, fetch latest changes, and accept the narrow gap\", \"Codex P2: where should the replace card's \"Deploy as new app\" price get fixed?\"=\"how does this work for free deployment\". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.",
+    "answers": [
+      "maybe it's fixed in staging, fetch latest changes, and accept the narrow gap",
+      "how does this work for free deployment"
+    ]
+  },
+  {
+    "name": "Antigravity's numbered answers",
+    "questions": [
+      "Which guard?",
+      "Which checks?"
+    ],
+    "result": "A1: Return early\nA2: Unit, Lint, then types, also run the benches",
+    "answers": [
+      "Return early",
+      "Unit, Lint, then types, also run the benches"
+    ]
+  },
+  {
+    "name": "Antigravity: a multi-line answer and a skipped one",
+    "questions": [
+      "Which guard?",
+      "Which checks?"
+    ],
+    "result": "A1: neither:\nrewrite it\nA2: User Skipped",
+    "answers": [
+      "neither:\nrewrite it",
+      null
+    ]
+  },
+  {
+    "name": "Antigravity: every question skipped",
+    "questions": [
+      "Which guard?",
+      "Which checks?"
+    ],
+    "result": "A1: User Skipped\nA2: User Skipped",
+    "answers": [
+      null,
+      null
+    ],
+    "skipped": true
+  }
+]

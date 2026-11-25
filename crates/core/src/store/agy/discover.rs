@@ -226,24 +226,37 @@ fn spawned(sessions: &[SessionFiles]) -> HashSet<Uuid> {
         .collect()
 }
 
-pub(crate) fn discover(root: &Path) -> Result<Found> {
+/// The Antigravity CLI sessions under `root`, and the summaries database's warning: no desktop app import and no
+/// subagent, by its summary row, a spawner's manifest, or (opened only while unsummarised) its `parent_references`.
+pub fn cli_sessions(root: &Path) -> Result<(Vec<SessionFiles>, Option<String>)> {
     let dir = paths::agy_conversations_dir(root);
     let sessions = sessions_in(root).map_err(|e| anyhow!("could not read {}: {}", dir.display(), e))?;
-    let mut found = Found::default();
-    let known = summaries(root).unwrap_or_else(|e| {
-        found.warnings.push(e);
-        Arc::default()
-    });
+    let (known, warning) = match summaries(root) {
+        Ok(known) => (known, None),
+        Err(e) => (Arc::default(), Some(e)),
+    };
     let subagents = spawned(&sessions);
+    // A subagent spawned moments ago has no row yet, but its own database names its parent.
+    let names_parent = |f: &SessionFiles| open_db_ro(&f.db).and_then(|c| read_meta(&c)).is_ok_and(|m| m.subagent);
+    let mut out: Vec<SessionFiles> = sessions
+        .into_iter()
+        .filter(|f| !known.excluded.contains(&f.id) && !subagents.contains(&f.id))
+        .filter(|f| known.rows.contains_key(&f.id) || !names_parent(f))
+        .collect();
+    out.sort_by(|a, b| a.db.cmp(&b.db));
+    Ok((out, warning))
+}
+
+pub(crate) fn discover(root: &Path) -> Result<Found> {
+    let mut found = Found::default();
+    let (sessions, warning) = cli_sessions(root)?;
+    found.warnings.extend(warning);
+    let known = summaries(root).unwrap_or_default();
     for files in sessions {
-        // Neither a subagent nor what the summaries database rules out is a session to list: no need to open them.
-        if known.excluded.contains(&files.id) || subagents.contains(&files.id) {
-            continue;
-        }
         let sig = FileSig::of(&files);
         let facts = facts(&files, sig);
         found.warnings.extend(facts.warning.clone());
-        if facts.meta.subagent || facts.unreadable {
+        if facts.unreadable {
             continue;
         }
         for (name, n) in &facts.tools {
@@ -275,12 +288,7 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
     let known = summaries(root).unwrap_or_default();
     let now = SystemTime::now();
     let mut out = Vec::new();
-    let sessions = sessions_in(root).unwrap_or_default();
-    let subagents = spawned(&sessions);
-    for files in sessions {
-        if known.excluded.contains(&files.id) || subagents.contains(&files.id) {
-            continue;
-        }
+    for files in cli_sessions(root).map(|(s, _)| s).unwrap_or_default() {
         let sig = FileSig::of(&files);
         let recent = now.duration_since(sig.mtime()).map_or(u64::MAX, |d| d.as_secs()) <= recent_secs;
         let locked = presence::is_locked(&files.presence_lock());
@@ -289,7 +297,7 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
             continue;
         }
         let facts = facts(&files, sig);
-        if facts.meta.subagent || facts.unreadable {
+        if facts.unreadable {
             continue;
         }
         let external = match (locked, running) {
@@ -411,6 +419,7 @@ mod tests {
         );
         let found = discover(&root).unwrap();
         assert_eq!(ids(&found), vec![cli]);
+        assert_eq!(cli_sessions(&root).unwrap().0.iter().map(|f| f.id).collect::<Vec<_>>(), vec![cli], "the store's sessions too");
         assert!(found.warnings.is_empty(), "{:?}", found.warnings);
         assert!(scan_activity(&root, 60).iter().all(|a| a.id == cli));
         std::fs::remove_dir_all(&root).ok();
@@ -480,7 +489,7 @@ mod tests {
         let s = by_id(&found, with_export);
         assert_eq!((s.title.as_str(), s.project_label.as_str()), ("still listed", "from summary"));
         assert!(s.awaiting_input);
-        assert_eq!(s.last_event_at, Some(SystemTime::from(a.created_at(1))));
+        assert_eq!(s.last_event_at, Some(SystemTime::from(a.exported_at(1))));
         std::fs::remove_dir_all(&root).ok();
     }
 

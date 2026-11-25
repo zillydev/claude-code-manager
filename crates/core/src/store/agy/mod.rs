@@ -10,6 +10,8 @@ pub mod proto;
 pub mod tail;
 pub mod transcript;
 
+pub use discover::cli_sessions;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -237,6 +239,10 @@ pub struct DbStep {
     /// A planner response's calls, in `tool_calls` order (`step_payload.20.7`).
     pub calls: Vec<DbCall>,
     pub error: Option<String>,
+    /// The run the step belongs to (`metadata.12`): one prompt and everything the agent did for it.
+    pub execution: Option<String>,
+    /// The conversation and step the step was first written as (`metadata.20`); a fork's copy keeps its source's.
+    pub origin: Option<(Uuid, u64)>,
 }
 
 impl DbStep {
@@ -289,6 +295,11 @@ fn step_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, DbStep)> {
         call: meta.as_ref().and_then(|m| m.message(4)).and_then(|c| call_of(&c)),
         calls,
         error,
+        execution: meta.as_ref().and_then(|m| m.str(12)).filter(|e| !e.is_empty()).map(str::to_string),
+        origin: meta
+            .as_ref()
+            .and_then(|m| m.message(20))
+            .and_then(|o| Some((Uuid::parse_str(o.str(4)?).ok()?, o.varint(2).unwrap_or(0)))),
     };
     Ok((idx, step))
 }
@@ -700,8 +711,8 @@ pub fn summaries(root: &Path) -> Result<Arc<Summaries>, String> {
     Ok(read)
 }
 
-#[cfg(test)]
-pub(crate) mod testkit;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 
 #[cfg(test)]
 mod tests {
