@@ -38,6 +38,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Opening a second session's Terminal tab showed nothing.** After you had looked at one session, the Terminal tab of the next one you opened stayed blank instead of starting its CLI. It starts now.
+
 - **The token totals above a transcript were about 2.7 times too high for output.** Claude Code writes one line per piece of a reply and repeats the whole reply's token usage on each, and every line was being added up. Each reply is now counted once.
 
 - **Four sessions could not be opened.** A session that ran a workflow whose script had a multi-byte character at one exact position crashed the transcript and every `ccm session` command. It opens now.

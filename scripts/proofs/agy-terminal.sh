@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: + New starts agy with the Settings flags, the tab binds to the conversation its first prompt makes, tails it live, closes cleanly, resumes, and stands back from an agy that holds a session elsewhere or a tab that resumes one already open.
+# Proof: a session opened after another starts its own agy in the Terminal tab, + New starts agy with the Settings flags, the tab binds to the conversation its first prompt makes, tails it live, closes cleanly, resumes, and stands back from an agy that holds a session elsewhere or a tab that resumes one already open.
 
 # agy-fixture: scripts/agy-fixture.sh
 set -euo pipefail
@@ -40,6 +40,17 @@ scripts/ui key Enter
 scripts/ui wait "text=✓ Using $fake" --timeout 5
 scripts/ui click 'text=Plan'
 scripts/ui key Escape
+
+# A session's Terminal tab starts its own agy even when another session was open first.
+scripts/ui click "$(row "$(session A)")"
+selected "$(session A)"
+scripts/ui click "$(row "$(session F)")"
+selected "$(session F)"
+scripts/ui key cmd+e
+scripts/ui wait "text=fake agy --conversation $(session F)" --timeout 10
+scripts/ui js 'document.querySelector("button[title=\"Close terminal session (stops agy)\"]").click(), 1'
+scripts/ui wait 'text=[process exited]' --timeout 8
+scripts/ui key cmd+e
 
 # + New starts it in the chosen directory with those flags, and remembers agy for the next one.
 new_agy
