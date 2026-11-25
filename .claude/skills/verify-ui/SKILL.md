@@ -29,6 +29,7 @@ The copy starts Claude Code only with `CM_CLAUDE_BIN` and a sandbox, or in the l
 | `scripts/agent-app.sh stop` | when done; runs `scripts/sandbox-cleanup` on the copy's Claude sandbox when that script exists, and releases the lane |
 | `scripts/agent-app.sh logs [n]` | backend stderr, panics |
 | `scripts/agent-app.sh paths` | the copy's state and config dirs |
+| `scripts/agent-app.sh list` | every running copy, its worktree and memory; the sandboxes' holders |
 
 Never run `make dev` yourself — that launches the user's own window.
 
@@ -40,7 +41,9 @@ The lane runs a session only when its cwd is under the copy's state dir (`$(scri
 
 ### Parallel sessions
 
-Each worktree runs its own copy: the state dir, socket, Vite port and build all follow the checkout path, so a worktree's `scripts/ui` only ever drives that worktree's copy, even while other sessions build or drive theirs. A fresh worktree's first `start` clones the newest sibling checkout's `target/` and `node_modules` (APFS copy-on-write, no extra disk) and is ready in about 15 s instead of a full cold build. Each running copy holds about 1 GB of memory, so `stop` it when you finish.
+Each worktree runs its own copy: the state dir, socket, Vite port and build all follow the checkout path, so a worktree's `scripts/ui` only ever drives that worktree's copy, even while other sessions build or drive theirs. A fresh worktree's first `start` clones the `target/` and `node_modules` of the sibling checkout that built most recently and is not building now (APFS copy-on-write, no extra disk), then cleans the packages whose build-script outputs name another checkout's path (on today's tree, `tauri`), so the clone keeps building after that sibling is removed; it is ready in about 25 s instead of a full cold build. `scripts/agent-app.sh donor` names the checkout it would clone.
+
+`scripts/agent-app.sh list` names every running copy on the machine: its worktree, uptime, what its Claude sessions come from (a sandbox, the lane, or the real `~/.claude`), and the memory of its app, its web content process, its Vite server and every process the app started (chat hosts, terminals), then who holds the guided and the agents' sandboxes. A copy holds about 0.5 to 1 GB; read `list` before starting another, and `stop` yours when you finish.
 
 ## Driving it: `scripts/ui`
 
