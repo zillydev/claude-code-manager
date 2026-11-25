@@ -1006,7 +1006,12 @@ mod imp {
             let insets: Insets = msg_send![wv, safeAreaInsets];
             let bounds: Rect = msg_send![wv, bounds];
             let flipped: Bool = msg_send![wv, isFlipped];
+            // The web content process is launchd's child, not the app's: only WebKit can name it.
+            let web: Sel = sel!(_webProcessIdentifier);
+            let responds: Bool = msg_send![wv, respondsToSelector: web];
+            let web_pid: Option<i32> = responds.as_bool().then(|| msg_send![wv, _webProcessIdentifier]);
             let _ = tx.send(Ok(json!({
+                "webProcess": web_pid,
                 "ok": true,
                 "isVisible": visible.as_bool(),
                 // NSWindowOcclusionStateVisible = 1 << 1

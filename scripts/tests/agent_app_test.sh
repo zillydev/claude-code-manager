@@ -39,7 +39,7 @@ fixture() {
   STATE="/tmp/ccm-agent-$(printf %s "$CO" | shasum | cut -c1-8)"
   TMPS+=("$STATE")
   mkdir -p "$CO/scripts" "$CO/target" "$CO/crates/app/frontend/node_modules/.bin" "$SB" "$HOME/bin"
-  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$CO/scripts/"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$CO/scripts/"
   printf '#!/bin/sh\n' >"$CO/crates/app/frontend/node_modules/.bin/vite"
   printf '#!/bin/sh\necho "{\\"loggedIn\\": true}"\n' >"$HOME/bin/claude"
   printf '#!/bin/sh\nexit 1\n' >"$HOME/bin/cargo"
@@ -112,7 +112,75 @@ a_running_copy_takes_no_new_flags() {
   echo "ok a_running_copy_takes_no_new_flags"
 }
 
-for t in claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
+# A repo with sibling worktrees: `a` built last, `b` before it, and the checkout under test, `me`.
+repo_fixture() {
+  fixture
+  local w
+  git init -q "$HOME/repo"
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  for w in a b me; do
+    git -C "$HOME/repo" worktree add -q --detach "$HOME/repo/wt-$w"
+    mkdir -p "$HOME/repo/wt-$w/scripts" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin"
+    cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$HOME/repo/wt-$w/scripts/"
+    cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin/"
+  done
+  for w in b a; do
+    mkdir -p "$HOME/repo/wt-$w/target/debug"
+    printf '#!/bin/sh\n' >"$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+    chmod +x "$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+    touch "$HOME/repo/wt-$w/target/debug/.cargo-lock"
+    touch -t "$([[ $w == b ]] && echo 202601010000 || echo 202601020000)" "$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+  done
+  ME="$HOME/repo/wt-me"
+  TMPS+=("/tmp/ccm-agent-$(printf %s "$ME" | shasum | cut -c1-8)")
+}
+
+the_donor_is_the_newest_build_not_building_now() {
+  repo_fixture
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-a" && pwd -P)" ]] || fail "not the newest"
+  # cargo holds an flock on target/debug/.cargo-lock for a whole build.
+  local held
+  exec {held}< <(python3 -I -c 'import fcntl, sys, time
+f = open(sys.argv[1], "rb"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(600)' "$HOME/repo/wt-a/target/debug/.cargo-lock")
+  SLEEPERS+=($!)
+  read -r _ <&"$held"
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-b" && pwd -P)" ]] || fail "took a checkout mid-build"
+  echo "ok the_donor_is_the_newest_build_not_building_now"
+}
+
+a_clone_cleans_what_names_another_checkout() {
+  repo_fixture
+  local build="$HOME/repo/wt-a/target/debug/build"
+  mkdir -p "$build/tauri-0123456789abcdef/out/lists" "$build/serde-0123456789abcdef/out" "$build/plain-0123456789abcdef"
+  # Build scripts write the resolved path, as git names the worktree.
+  printf '["%s/target/debug/build/tauri-0123456789abcdef/out/x.toml"]' "$(cd "$HOME/repo/wt-a" && pwd -P)" >"$build/tauri-0123456789abcdef/out/lists/files"
+  printf 'no paths here' >"$build/serde-0123456789abcdef/out/data"
+  printf '%s/target/debug/build/plain-0123456789abcdef/out' "$(cd "$HOME/repo/wt-a" && pwd -P)" >"$build/plain-0123456789abcdef/root-output"
+  printf '#!/bin/sh\necho "$*" >>"$HOME/cargo.log"\n[ "$1" = clean ]\n' >"$HOME/bin/cargo"
+  [[ "$(exit_of "$ME/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(head -1 "$HOME/cargo.log")" == "clean -p tauri" ]] || fail "cleaned: $(cat "$HOME/cargo.log")"
+  [[ -f "$ME/target/debug/build/serde-0123456789abcdef/out/data" ]] || fail "lost a clean package's output"
+  echo "ok a_clone_cleans_what_names_another_checkout"
+}
+
+list_names_a_running_copy_and_the_holders() {
+  fixture
+  mkdir -p "$STATE"
+  sleeper
+  echo "$SLEEPER" >"$STATE/app.pid"
+  echo "$CO" >"$STATE/worktree"
+  echo "$HOME/sb" >"$STATE/claude-sandbox"
+  local out
+  out="$("$APP" list)"
+  [[ "$out" == *"$CO"$'\n'"  state $STATE, up "*", Claude sessions from $HOME/sb"* ]] || fail "copy: $out"
+  [[ "$out" == *"app    $(printf '%7s' "$SLEEPER")"* ]] || fail "app row: $out"
+  [[ "$out" == *"the bridge did not name it"* ]] || fail "web row: $out"
+  [[ "$out" == *"guided sandbox: free"* && "$out" == *"agents' sandbox: free"* ]] || fail "holders: $out"
+  echo "ok list_names_a_running_copy_and_the_holders"
+}
+
+for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
+  list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
   stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_running_copy_takes_no_new_flags; do
   (trap cleanup EXIT; "$t")
 done

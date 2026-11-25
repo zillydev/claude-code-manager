@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
 # with its own Vite server and throwaway config dir. One per checkout:
-# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths
+# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths|list|donor
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -109,13 +109,69 @@ free_port() {
   python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
 
-# The checkout of this repo (main or another worktree) that built the app most recently.
+# Whether cargo is building in checkout $1: it holds an flock on target/debug/.cargo-lock for the whole build.
+# A non-blocking try, released at once, tells without waiting.
+building() {
+  python3 -I -c 'import fcntl, sys
+try:
+    f = open(sys.argv[1], "rb")
+except OSError:
+    sys.exit(1)
+try:
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+sys.exit(1)' "$1/target/debug/.cargo-lock"
+}
+
+# The checkout of this repo (main or another worktree) that built the app most recently and is not building now:
+# a target cloned mid-build is half written.
 donor() {
+  local w here
+  # git names worktrees by their resolved path.
+  here="$(cd "$ROOT" && pwd -P)"
   git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
-    if [[ "$w" != "$ROOT" && -x "$w/target/debug/claude-code-manager-app" ]]; then
+    if [[ "$w" != "$here" && -x "$w/target/debug/claude-code-manager-app" ]]; then
       printf '%s\t%s\n' "$(stat -f %m "$w/target/debug/claude-code-manager-app")" "$w"
     fi
-  done | sort -rn | head -1 | cut -f2
+  done | sort -rn | cut -f2 | while IFS= read -r w; do
+    if building "$w"; then log "skipping $w: cargo is building there"; else printf '%s\n' "$w"; break; fi
+  done
+}
+
+# Build-script outputs naming another checkout (tauri's permission lists; a donor's donor too) would fail once it is
+# removed: clean those packages so they rerun here. Cargo rewrites its own output and root-output itself.
+unpin_donor() {
+  local pkgs checkouts=()
+  mapfile -t checkouts < <(git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p')
+  pkgs="$(python3 -I - "$ROOT" "$ROOT/target/debug/build" "${checkouts[@]}" <<'PY'
+import os, re, sys
+
+root, build, *checkouts = sys.argv[1:]
+spellings = {root, os.path.realpath(root)}
+others = [w.encode() + b"/" for w in checkouts if w not in spellings]
+pkgs = set()
+for entry in os.listdir(build) if os.path.isdir(build) else []:
+    m = re.fullmatch(r"(.+)-[0-9a-f]{16}", entry)
+    if not m:
+        continue
+    for dirpath, _, files in os.walk(os.path.join(build, entry, "out")):
+        for name in files:
+            try:
+                text = open(os.path.join(dirpath, name), "rb").read()
+                for own in spellings:
+                    text = text.replace(own.encode() + b"/", b"")
+            except OSError:
+                continue
+            if any(o in text for o in others):
+                pkgs.add(m.group(1))
+print("\n".join(sorted(pkgs)))
+PY
+  )"
+  [[ -n "$pkgs" ]] || return 0
+  log "cleaning what names another checkout: $(tr '\n' ' ' <<<"$pkgs")"
+  # shellcheck disable=SC2046
+  (cd "$ROOT" && cargo clean $(printf -- '-p %s ' $pkgs)) >>"$STATE/build.log" 2>&1
 }
 
 # A fresh worktree starts from the donor's caches: APFS clones are instant and copy-on-write,
@@ -127,7 +183,7 @@ seed() {
   [[ -n "$from" ]] || return 0
   if [[ -z "${CARGO_TARGET_DIR:-}" && ! -e "$ROOT/target" ]]; then
     log "cloning $from/target"
-    cp -c -Rp "$from/target" "$ROOT/target" 2>/dev/null || rm -rf "$ROOT/target"
+    if cp -c -Rp "$from/target" "$ROOT/target" 2>/dev/null; then unpin_donor; else rm -rf "$ROOT/target"; fi
   fi
   if [[ ! -e "$FRONTEND_DIR/node_modules" && -d "$from/crates/app/frontend/node_modules" ]] &&
     cmp -s "$from/$lock" "$ROOT/$lock"; then
@@ -165,6 +221,7 @@ start() {
   stop
   if [[ -n "$REAL_CLAUDE" ]]; then claim_lane; else release_lane; fi
   mkdir -p "$STATE"
+  printf '%s\n' "$ROOT" >"$STATE/worktree"
   rm -rf "$CONFIG_DIR"
   mkdir -p "$CONFIG_DIR"
 
@@ -229,6 +286,92 @@ start() {
   log "ready: vite :$port, config $CONFIG_DIR"
 }
 
+# Every running copy on this machine, what it runs on and the memory its processes hold; then who holds the
+# guided and the agents' sandboxes.
+list_copies() {
+  python3 -I - "$(sed -n 's/^root=//p' <("$ROOT/scripts/guided.sh" paths))" "$("$LANE" path)" <<'PY'
+import glob, json, os, socket, subprocess, sys
+
+guided, agents = sys.argv[1:]
+table = {}
+for line in subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,etime=,command="], capture_output=True, text=True).stdout.splitlines():
+    pid, ppid, rss, etime, command = line.split(None, 4)
+    table[int(pid)] = (int(ppid), int(rss), etime, command)
+
+
+def read(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return None
+
+
+def alive(path):
+    pid = read(path)
+    return int(pid) if pid and pid.isdigit() and int(pid) in table else None
+
+
+def web_process(state):
+    # The web content process is launchd's child, not the app's: the copy's bridge asks WebKit for it.
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(3)
+        s.connect(os.path.join(state, "config", "agent.sock"))
+        s.sendall(b'{"cmd":"native","window":"main"}\n')
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        return json.loads(buf).get("webProcess")
+    except (OSError, ValueError):
+        return None
+
+
+def row(kind, pid):
+    words = table[pid][3].split()
+    what = " ".join([os.path.basename(words[0])] + words[1:3])[:60]
+    print(f"  {kind:<6} {pid:>7} {table[pid][1] / 1024:>7.0f} MB  {what}")
+    return table[pid][1]
+
+
+copies = 0
+for state in sorted(glob.glob("/tmp/ccm-agent-*")):
+    app = alive(os.path.join(state, "app.pid"))
+    if app is None:
+        continue
+    copies += 1
+    worktree = read(os.path.join(state, "worktree")) or table[app][3].split("/target/debug/")[0]
+    sandbox = read(os.path.join(state, "claude-sandbox"))
+    on = "the real ~/.claude" if not sandbox else ("the lane, " + sandbox if sandbox == agents else sandbox)
+    print(f"{worktree}\n  state {state}, up {table[app][2]}, Claude sessions from {on}")
+    total = row("app", app)
+    web = web_process(state)
+    if web in table:
+        total += row("web", web)
+    else:
+        print("  web          ?           the bridge did not name it")
+    vite = alive(os.path.join(state, "vite.pid"))
+    if vite is not None:
+        total += row("vite", vite)
+    kids, stack = [], [app]
+    while stack:
+        parent = stack.pop()
+        found = [pid for pid, entry in table.items() if entry[0] == parent]
+        kids += found
+        stack += found
+    for pid in sorted(kids):
+        total += row("child", pid)
+    print(f"  total  {total / 1024:>15.0f} MB")
+if not copies:
+    print("no agent copy is running")
+owner = read(os.path.join(guided, "owner"))
+print(f"guided sandbox: {'held by ' + owner if owner else 'free'}")
+PY
+  "$LANE" status | sed -n "s/^holder=/agents' sandbox: /p"
+}
+
 cmd="${1:-}"
 shift || true
 FLAGS="$*"
@@ -261,5 +404,7 @@ case "$cmd" in
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths" >&2; exit 3 ;;
+  list) list_copies ;;
+  donor) donor ;;
+  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;
 esac
