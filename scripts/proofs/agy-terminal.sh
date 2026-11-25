@@ -85,17 +85,17 @@ scripts/ui wait "text=fake agy --conversation $bound --dangerously-skip-permissi
 b="$(session B)"
 # Its banner comes once it holds the session's lock. Its stdin is a FIFO this script holds open, so it waits there.
 mkfifo "$fifos/stdin"
-exec {held}< <(HOME="$PROOF_AGY_HOME" "$fake" --conversation "$b" <"$fifos/stdin")
+exec 8< <(HOME="$PROOF_AGY_HOME" "$fake" --conversation "$b" <"$fifos/stdin")
 outside=$!
-exec {keep}>"$fifos/stdin"
-read -r -u "$held" _
+exec 7>"$fifos/stdin"
+read -r -u 8 _
 scripts/ui click "$(row "$b")"
 scripts/ui key cmd+e
 scripts/ui wait 'text=An agy outside this app has this session open.' --timeout 10
 pkill -f "conversation $b"
 # Its output ends when it exits, and its lock with it.
-cat <&"$held" >/dev/null
-exec {keep}>&-
+cat <&8 >/dev/null
+exec 7>&-
 scripts/ui click 'text=Check again'
 scripts/ui wait "text=fake agy --conversation $b" --timeout 10
 

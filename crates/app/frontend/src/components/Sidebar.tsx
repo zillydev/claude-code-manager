@@ -48,6 +48,7 @@ import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Select
 import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
 import { shortenHome } from "../lib/fileLink";
+import { sessionRowMarks } from "../lib/sessionRow";
 
 interface Props {
   sessions: SessionSummary[];
@@ -472,7 +473,12 @@ export default function Sidebar({
               trigger={<ChevronDown size={11} />}
               title="Start a session with…"
               triggerClassName="h-full flex items-center px-0.5 py-1 hover:bg-white/10"
-              onOpenChange={(o) => o && checkAgy()}
+              // The menu and the new-session popover share the slot under this row; the popover would cover it.
+              onOpenChange={(o) => {
+                if (!o) return;
+                checkAgy();
+                setNewOpen(false);
+              }}
             >
               {(close) => (
                 <div className="text-[var(--color-text)]">
@@ -624,7 +630,7 @@ export default function Sidebar({
             return (
             <div
               key={s.id}
-              data-session-id={s.id}
+              {...sessionRowMarks(s.id, activeId)}
               onContextMenu={(e) => {
                 setConfirmDelete(false);
                 rowMenu.open(e, s);
@@ -725,7 +731,7 @@ export default function Sidebar({
                       <ProviderIcon provider={s.provider} />
                       <span className="truncate">{s.project_label}</span>
                     </span>
-                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0">
+                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0" data-clock={linkCopiedId === s.id ? undefined : ""}>
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
                     </span>
                   </div>

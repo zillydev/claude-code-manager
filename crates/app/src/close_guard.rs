@@ -38,7 +38,13 @@ pub fn on_close_requested(win: &Window, api: &CloseRequestApi) {
 pub fn request_quit(app: &AppHandle) {
     let ids = affected_sessions(&hosted(app), None);
     let windows = app.webview_windows();
-    let target = windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next());
+    // Every agent-copy window answers isKeyWindow, so there the window `scripts/ui focus` named decides, then "main".
+    let target = if crate::agent_bridge::enabled() {
+        let focused = crate::agent_bridge::focused_label();
+        focused.as_deref().and_then(|l| windows.get(l)).or_else(|| windows.get("main")).or_else(|| windows.values().min_by_key(|w| w.label().to_string()))
+    } else {
+        windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next())
+    };
     match target {
         Some(w) if !ids.is_empty() => {
             let _ = app.emit_to(w.label(), "quit-requested", ids);

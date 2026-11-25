@@ -15,6 +15,9 @@ pub fn copy_image_png(request: Request<'_>) -> Result<Option<String>, String> {
     check_png(png)?;
     if let Some(path) = agent_target(agent_bridge::enabled(), &config::config_dir()) {
         std::fs::write(&path, png).map_err(|e| format!("write {}: {e}", path.display()))?;
+        agent_bridge::record_clipboard(
+            serde_json::json!({ "via": "copy_image_png", "types": ["image/png"], "bytes": png.len(), "path": path }),
+        );
         return Ok(Some(path.display().to_string()));
     }
     write_pasteboard(png)?;

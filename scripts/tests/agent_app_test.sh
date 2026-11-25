@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# scripts/agent-app.sh's guards and lane releases, run from a scratch checkout (its own state dir) with stub
+# `claude` and `cargo`, so no copy starts.
+set -euo pipefail
+
+SCRIPTS="$(cd "$(dirname "$0")/.." && pwd)"
+TMPS=()
+SLEEPERS=()
+
+for v in $(compgen -e); do
+  if [[ "$v" == CLAUDE* || "$v" == CM_* || "$v" == CCM_* ]]; then unset "$v"; fi
+done
+unset XDG_CONFIG_HOME
+BASE_PATH="$PATH"
+
+cleanup() {
+  local d p
+  for p in "${SLEEPERS[@]+"${SLEEPERS[@]}"}"; do kill "$p" 2>/dev/null || true; done
+  for d in "${TMPS[@]+"${TMPS[@]}"}"; do rm -rf "$d"; done
+}
+
+fail() { printf 'FAIL %s: %s\n' "${FUNCNAME[1]}" "$*" >&2; exit 1; }
+
+sleeper() {
+  sleep 600 &
+  SLEEPERS+=($!)
+  SLEEPER=$!
+}
+
+# A checkout holding only the scripts, a logged-in agents' sandbox, and a `cargo` that fails the build.
+fixture() {
+  HOME="$(mktemp -d)"
+  TMPS+=("$HOME")
+  export HOME
+  CO="$HOME/checkout"
+  APP="$CO/scripts/agent-app.sh"
+  SB="$HOME/.config/claude-code-manager/agents/claude"
+  HOLDER="$HOME/.config/claude-code-manager/agents/holder"
+  STATE="/tmp/ccm-agent-$(printf %s "$CO" | shasum | cut -c1-8)"
+  TMPS+=("$STATE")
+  mkdir -p "$CO/scripts" "$CO/target" "$CO/crates/app/frontend/node_modules/.bin" "$SB" "$HOME/bin"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$CO/scripts/"
+  printf '#!/bin/sh\n' >"$CO/crates/app/frontend/node_modules/.bin/vite"
+  printf '#!/bin/sh\necho "{\\"loggedIn\\": true}"\n' >"$HOME/bin/claude"
+  printf '#!/bin/sh\nexit 1\n' >"$HOME/bin/cargo"
+  chmod +x "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/bin/claude" "$HOME/bin/cargo"
+  PATH="$HOME/bin:$BASE_PATH"
+}
+
+exit_of() {
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+
+claude_bin_is_the_stand_in_only() {
+  fixture
+  [[ "$(CM_CLAUDE_BIN=/bin/echo exit_of "$APP" start)" == 3 ]] || fail "another program"
+  printf '#!/bin/sh\n' >"$CO/scripts/claude-tap"
+  chmod +x "$CO/scripts/claude-tap"
+  [[ "$(CM_CLAUDE_BIN="$CO/scripts/claude-tap" CM_TAP_BIN=/bin/echo exit_of "$APP" start --sandbox "$HOME/sb")" == 3 ]] ||
+    fail "the tap without the lane"
+  printf '#!/bin/sh\n' >"$CO/scripts/fake-claude"
+  chmod +x "$CO/scripts/fake-claude"
+  [[ "$(CM_CLAUDE_BIN="$CO/scripts/fake-claude" exit_of "$APP" start --sandbox "$HOME/sb")" == 1 ]] ||
+    fail "the stand-in was not taken up to the build"
+  echo "ok claude_bin_is_the_stand_in_only"
+}
+
+flags_that_contradict_or_reach_a_login_are_refused() {
+  fixture
+  local base="$HOME/.config/claude-code-manager"
+  [[ "$(exit_of "$APP" start --tap)" == 3 ]] || fail "--tap alone"
+  [[ "$(exit_of "$APP" start --real-claude --sandbox "$HOME/sb")" == 3 ]] || fail "--real-claude with --sandbox"
+  [[ "$(exit_of "$APP" start --sandbox "$SB")" == 3 ]] || fail "the agents' sandbox"
+  [[ "$(exit_of "$APP" start --sandbox "$base/guided/claude")" == 3 ]] || fail "the guided sandbox"
+  [[ "$(exit_of "$APP" start --sandbox "$base")" == 3 ]] || fail "around both"
+  [[ "$(exit_of "$APP" start --agy-sandbox "$base/guided/agy")" == 3 ]] || fail "the guided Agy root"
+  [[ "$(exit_of "$APP" start --agy-home "$base/guided")" == 3 ]] || fail "a home on the guided sandbox"
+  ln -s "$SB" "$HOME/link"
+  [[ "$(exit_of "$APP" start --sandbox "$HOME/link")" == 3 ]] || fail "a link to the agents' sandbox"
+  [[ ! -e "$HOLDER" ]] || fail "claimed while refusing"
+  echo "ok flags_that_contradict_or_reach_a_login_are_refused"
+}
+
+stop_releases_only_an_ended_claimer() {
+  fixture
+  printf '%s\n999999\nnever\n' "$CO" >"$HOLDER"
+  "$APP" stop >/dev/null 2>&1
+  [[ ! -e "$HOLDER" ]] || fail "kept a claim whose claimer ended"
+  sleeper
+  printf '%s\n%s\n%s\n' "$CO" "$SLEEPER" "$(ps -o lstart= -p "$SLEEPER" | sed 's/^ *//')" >"$HOLDER"
+  "$APP" stop >/dev/null 2>&1
+  [[ -e "$HOLDER" ]] || fail "released a recording's claim"
+  echo "ok stop_releases_only_an_ended_claimer"
+}
+
+a_failed_lane_start_gives_the_claim_back() {
+  fixture
+  [[ "$(exit_of "$APP" restart --real-claude)" == 1 ]] || fail "the stub build did not fail"
+  [[ ! -e "$HOLDER" ]] || fail "the claim outlived the failed start: $(cat "$HOLDER")"
+  echo "ok a_failed_lane_start_gives_the_claim_back"
+}
+
+a_failed_restart_keeps_a_running_lane_copys_claim() {
+  fixture
+  mkdir -p "$STATE"
+  sleeper
+  echo "$SLEEPER" >"$STATE/app.pid"
+  echo "$SB" >"$STATE/claude-sandbox"
+  printf '%s\n999999\nnever\n' "$CO" >"$HOLDER"
+  [[ "$(exit_of "$APP" restart --real-claude)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(sed -n 1p "$HOLDER" 2>/dev/null)" == "$CO" ]] || fail "released while the lane copy runs"
+  echo "ok a_failed_restart_keeps_a_running_lane_copys_claim"
+}
+
+a_running_copy_takes_no_new_flags() {
+  fixture
+  mkdir -p "$STATE"
+  sleeper
+  echo "$SLEEPER" >"$STATE/app.pid"
+  [[ "$(exit_of "$APP" start --sandbox "$HOME/sb")" == 3 ]] || fail "a sandbox for a running copy"
+  [[ "$(exit_of "$APP" start --real-claude)" == 3 ]] || fail "the lane for a running copy"
+  [[ "$(exit_of "$APP" start)" == 0 ]] || fail "a plain start"
+  [[ ! -e "$HOLDER" ]] || fail "claimed for a running copy"
+  echo "ok a_running_copy_takes_no_new_flags"
+}
+
+# A repo with sibling worktrees: `a` built last, `b` before it, and the checkout under test, `me`. The main
+# checkout has the scripts too. `cargo` knows tauri and serde, records `clean`, and fails a build.
+repo_fixture() {
+  fixture
+  local w
+  git init -q "$HOME/repo"
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  mkdir -p "$HOME/repo/scripts" "$HOME/repo/crates/app/frontend/node_modules/.bin"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$HOME/repo/scripts/"
+  cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/crates/app/frontend/node_modules/.bin/"
+  TMPS+=("/tmp/ccm-agent-$(printf %s "$HOME/repo" | shasum | cut -c1-8)")
+  cat >"$HOME/bin/cargo" <<'STUB'
+#!/bin/sh
+case "$1" in
+  metadata) echo '{"packages": [{"name": "tauri"}, {"name": "serde"}]}' ;;
+  clean) echo "$*" >>"$HOME/cargo.log"; [ ! -e "$HOME/clean-fails" ] || exit 101 ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$HOME/bin/cargo"
+  for w in a b me; do
+    git -C "$HOME/repo" worktree add -q --detach "$HOME/repo/wt-$w"
+    mkdir -p "$HOME/repo/wt-$w/scripts" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin"
+    cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$HOME/repo/wt-$w/scripts/"
+    cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin/"
+  done
+  for w in b a; do
+    mkdir -p "$HOME/repo/wt-$w/target/debug"
+    printf '#!/bin/sh\n' >"$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+    chmod +x "$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+    touch "$HOME/repo/wt-$w/target/debug/.cargo-lock"
+    touch -t "$([[ $w == b ]] && echo 202601010000 || echo 202601020000)" "$HOME/repo/wt-$w/target/debug/claude-code-manager-app"
+  done
+  ME="$HOME/repo/wt-me"
+  TMPS+=("/tmp/ccm-agent-$(printf %s "$ME" | shasum | cut -c1-8)")
+}
+
+the_donor_is_the_newest_build_not_building_now() {
+  repo_fixture
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-a" && pwd -P)" ]] || fail "not the newest"
+  # cargo holds an flock on target/debug/.cargo-lock for a whole build.
+  exec 8< <(python3 -I -c 'import fcntl, sys, time
+f = open(sys.argv[1], "rb"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(600)' "$HOME/repo/wt-a/target/debug/.cargo-lock")
+  SLEEPERS+=($!)
+  read -r _ <&8
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-b" && pwd -P)" ]] || fail "took a checkout mid-build"
+  echo "ok the_donor_is_the_newest_build_not_building_now"
+}
+
+# Build outputs in a's target: tauri's name a's path, serde's nothing, gone's (not in this lockfile) a's path,
+# and plain's cargo's own root-output names it.
+donor_outputs() {
+  local build="$HOME/repo/wt-a/target/debug/build" a
+  a="$(cd "$HOME/repo/wt-a" && pwd -P)"
+  mkdir -p "$build/tauri-0123456789abcdef/out/lists" "$build/serde-0123456789abcdef/out" \
+    "$build/gone-0123456789abcdef/out" "$build/plain-0123456789abcdef"
+  printf '["%s/target/debug/build/tauri-0123456789abcdef/out/x.toml"]' "$a" >"$build/tauri-0123456789abcdef/out/lists/files"
+  printf 'no paths here' >"$build/serde-0123456789abcdef/out/data"
+  printf '%s/crates/x' "$a" >"$build/gone-0123456789abcdef/out/data"
+  printf '%s/target/debug/build/plain-0123456789abcdef/out' "$a" >"$build/plain-0123456789abcdef/root-output"
+}
+
+a_clone_cleans_what_names_another_checkout() {
+  repo_fixture
+  donor_outputs
+  [[ "$(exit_of "$ME/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(cat "$HOME/cargo.log")" == "clean --target-dir $ME/target.tmp -p tauri" ]] || fail "cleaned: $(cat "$HOME/cargo.log")"
+  [[ -f "$ME/target/debug/build/serde-0123456789abcdef/out/data" && ! -e "$ME/target.tmp" ]] || fail "the clone is not in place"
+  echo "ok a_clone_cleans_what_names_another_checkout"
+}
+
+the_main_checkout_sees_its_worktrees_paths() {
+  repo_fixture
+  donor_outputs
+  [[ "$(exit_of "$HOME/repo/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(cat "$HOME/cargo.log" 2>/dev/null)" == "clean --target-dir $HOME/repo/target.tmp -p tauri" ]] ||
+    fail "cleaned: $(cat "$HOME/cargo.log" 2>/dev/null)"
+  echo "ok the_main_checkout_sees_its_worktrees_paths"
+}
+
+a_failed_clean_leaves_no_clone() {
+  repo_fixture
+  donor_outputs
+  touch "$HOME/clean-fails"
+  [[ "$(exit_of "$ME/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ ! -e "$ME/target" && ! -e "$ME/target.tmp" ]] || fail "a half-cleaned clone was kept"
+  echo "ok a_failed_clean_leaves_no_clone"
+}
+
+a_copys_own_worktree_is_never_a_donor() {
+  repo_fixture
+  local base
+  base="$(mktemp -d /tmp/ccm-agent-test-XXXXXX)"
+  TMPS+=("$base")
+  git -C "$HOME/repo" worktree add -q --detach "$base/wt"
+  mkdir -p "$base/wt/target/debug"
+  printf '#!/bin/sh\n' >"$base/wt/target/debug/claude-code-manager-app"
+  chmod +x "$base/wt/target/debug/claude-code-manager-app"
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-a" && pwd -P)" ]] || fail "took a copy's worktree"
+  echo "ok a_copys_own_worktree_is_never_a_donor"
+}
+
+list_names_a_running_copy_and_the_holders() {
+  fixture
+  mkdir -p "$STATE"
+  # A copy's app runs as its build's binary: here a copy of sleep under that name.
+  mkdir -p "$CO/target/debug"
+  cp /bin/sleep "$CO/target/debug/claude-code-manager-app"
+  "$CO/target/debug/claude-code-manager-app" 600 &
+  SLEEPERS+=($!)
+  echo $! >"$STATE/app.pid"
+  echo "$CO" >"$STATE/worktree"
+  echo "$HOME/sb" >"$STATE/claude-sandbox"
+  local out
+  out="$("$APP" list)"
+  [[ "$out" == *"$CO"$'\n'"  state $STATE, up "*", Claude sessions from $HOME/sb"* ]] || fail "copy: $out"
+  [[ "$out" == *"app    $(printf '%7s' "$(cat "$STATE/app.pid")")"* ]] || fail "app row: $out"
+  [[ "$out" == *"the bridge did not name it"* ]] || fail "web row: $out"
+  [[ "$out" == *"guided sandbox: free"* && "$out" == *"agents' sandbox: free"* ]] || fail "holders: $out"
+  echo "ok list_names_a_running_copy_and_the_holders"
+}
+
+for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
+  the_main_checkout_sees_its_worktrees_paths a_failed_clean_leaves_no_clone a_copys_own_worktree_is_never_a_donor \
+  list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
+  stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
+  a_running_copy_takes_no_new_flags; do
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
+done
+echo "all ok"

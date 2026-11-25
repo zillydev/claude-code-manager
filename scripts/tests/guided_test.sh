@@ -397,6 +397,6 @@ for t in paths_follow_xdg_then_home env_and_login_check_leave_contents_alone log
   copy_agy_session_into_sandbox nothing_writes_real_agy_root \
   settings_merges release_and_status copy_rejects_unsafe_ids reset_drops_the_mirror_when_repointing_fails \
   reset_clears_scratch; do
-  (trap cleanup EXIT; "$t")
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

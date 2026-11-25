@@ -14,6 +14,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
+use crate::agent_bridge::same_dir;
 use crate::config::AgySettings;
 use crate::terminal::{self, Entrypoint, Launch, Rekey, TerminalState};
 
@@ -22,7 +23,7 @@ const AGY_FALLBACK_DIRS: &[&str] = &["~/.local/bin", "/opt/homebrew/bin", "/usr/
 /// The `--mode` values `agy` takes; anything else in the config leaves the flag off.
 const MODES: &[&str] = &["auto", "accept-edits", "plan"];
 
-pub(crate) fn home_dir() -> Option<PathBuf> {
+fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
@@ -76,7 +77,8 @@ pub fn agy_args(s: &AgySettings, conversation: Option<&str>, log_file: Option<&P
 /// The home `agy` runs under. It reads its store from `$HOME` alone, so a copy with sandboxed sessions may start
 /// it only under an explicit home of its own, or it would write into the user's real store. Pure.
 pub fn home_for(agy_home: Option<&str>, agy_root: Option<&str>, sandboxed_copy: bool, real_home: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let home = agy_home.filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| Some(h.as_path()) != real_home);
+    let same = |h: &Path| real_home.is_some_and(|r| same_dir(h, r));
+    let home = agy_home.filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| !same(h));
     if home.is_some() {
         return Ok(home);
     }
@@ -91,7 +93,7 @@ pub fn home_for(agy_home: Option<&str>, agy_root: Option<&str>, sandboxed_copy: 
 pub fn spawn_home() -> Result<Option<PathBuf>, String> {
     let var = |k: &str| std::env::var(k).ok();
     let copy = crate::agent_bridge::mode() != crate::agent_bridge::Mode::Off;
-    home_for(var("CCM_AGY_HOME").as_deref(), var("CCM_AGY_ROOT").as_deref(), copy, home_dir().as_deref())
+    home_for(var("CCM_AGY_HOME").as_deref(), var("CCM_AGY_ROOT").as_deref(), copy, crate::agent_bridge::real_home().as_deref())
 }
 
 /// The store the `agy` this app starts writes into.
@@ -345,6 +347,15 @@ mod tests {
         assert!(home_for(Some("/Users/me"), Some("/tmp/agy"), true, Some(real)).is_err(), "the real home is no sandbox");
         assert_eq!(home_for(Some("/tmp/h"), Some("/tmp/agy"), true, Some(real)), Ok(Some(PathBuf::from("/tmp/h"))));
         assert_eq!(home_for(Some(""), Some(""), false, Some(real)), Ok(None), "empty means unset");
+        #[cfg(unix)]
+        {
+            let tmp = std::env::temp_dir().join(format!("ccm-home-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(tmp.join("me")).unwrap();
+            std::os::unix::fs::symlink(tmp.join("me"), tmp.join("link")).unwrap();
+            let link = tmp.join("link");
+            assert!(home_for(link.to_str(), Some("/tmp/agy"), true, Some(&tmp.join("me"))).is_err(), "a link to the real home");
+            std::fs::remove_dir_all(&tmp).ok();
+        }
     }
 
     #[test]
