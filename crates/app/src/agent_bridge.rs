@@ -120,11 +120,11 @@ fn sandbox_root(active: Option<PathBuf>, real: Option<&Path>) -> Result<PathBuf,
         return Err(format!("its sandbox root {} is not an absolute path", active.display()));
     }
     let active = canonicalize_with_ancestor(&active);
-    if active.starts_with(&real) || real.starts_with(&active) {
+    if within(&active, &real) || within(&real, &active) {
         return Err(format!("its sandbox root overlaps the real {shown}"));
     }
     for entry in std::fs::read_dir(&active).into_iter().flatten().flatten() {
-        if entry.path().canonicalize().is_ok_and(|p| p.starts_with(&real)) {
+        if entry.path().canonicalize().is_ok_and(|p| within(&p, &real)) {
             return Err(format!("its sandbox's {} leads into the real {shown}", entry.file_name().to_string_lossy()));
         }
     }
@@ -143,7 +143,7 @@ pub fn refuse_lane_cwd(cwd: &str) -> Result<(), String> {
 fn lane_cwd(root: Option<&Path>, cwd: &str) -> Result<(), String> {
     let Some(root) = root else { return Ok(()) };
     let at = Path::new(cwd);
-    if at.is_absolute() && canonicalize_with_ancestor(at).starts_with(canonicalize_with_ancestor(root)) {
+    if at.is_absolute() && within(at, root) {
         return Ok(());
     }
     Err(format!(
@@ -156,29 +156,52 @@ fn lane_cwd(root: Option<&Path>, cwd: &str) -> Result<(), String> {
 fn sandboxed(active: Option<PathBuf>, real: Option<&Path>, target: &Path) -> Result<(), String> {
     let active = sandbox_root(active, real)?;
     let target = canonicalize_with_ancestor(target);
-    if !target.starts_with(&active) || target == active {
+    if !within(&target, &active) || same_dir(&target, &active) {
         return Err(format!("{} is outside its sandbox root {}", target.display(), active.display()));
     }
     Ok(())
 }
 
-/// `path` with its nearest existing ancestor resolved (symlinks, `..`) and the rest appended, so a path that does not
-/// exist yet compares the same way as one that does.
+/// Whether `path` is `root` or inside it. A directory has more than one spelling (macOS's firmlinks under
+/// `/System/Volumes/Data`, letter case), so the nearest existing ancestor of each is compared by its file identity.
+pub(crate) fn within(path: &Path, root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let root = canonicalize_with_ancestor(root);
+    let Some((base, rest)) = root.ancestors().find_map(|a| Some((id(a)?, root.strip_prefix(a).ok()?.to_path_buf()))) else {
+        return canonicalize_with_ancestor(path).starts_with(&root);
+    };
+    let path = canonicalize_with_ancestor(path);
+    path.ancestors().find(|a| id(a) == Some(base)).is_some_and(|a| path.strip_prefix(a).is_ok_and(|tail| tail.starts_with(&rest)))
+}
+
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
+    within(a, b) && within(b, a)
+}
+
+/// `path` with its longest existing prefix resolved (symlinks, `..`) and the rest appended, so a path that does not
+/// exist yet compares the same way as one that does. A `..` after a missing component cancels it.
 pub(crate) fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut at = path;
-    loop {
-        if let Ok(real) = at.canonicalize() {
-            return rest.iter().rev().fold(real, |p, c| p.join(c));
-        }
-        match (at.parent(), at.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_os_string());
-                at = parent;
+    use std::path::Component;
+    let mut real = PathBuf::new();
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => real.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if missing.pop().is_none() {
+                    real.pop();
+                }
             }
-            _ => return path.to_path_buf(),
+            Component::Normal(name) if missing.is_empty() => match real.join(name).canonicalize() {
+                Ok(next) => real = next,
+                Err(_) => missing.push(name),
+            },
+            Component::Normal(name) => missing.push(name),
         }
     }
+    missing.iter().fold(real, |p, c| p.join(c))
 }
 
 /// For an action that reaches another app on the user's screen: the agent copy records it for
@@ -313,6 +336,39 @@ mod tests {
             let real_link = tmp.join("real-link");
             std::os::unix::fs::symlink(&real, &real_link).unwrap();
             assert!(sandbox_root(Some(real.clone()), Some(&real_link)).is_err(), "the real root reached through a link");
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The same directory under another spelling: macOS's firmlink to the data volume, or other letter case on a
+    /// case-insensitive volume. `realpath` keeps both, so only the files' identity tells.
+    fn spellings(path: &Path) -> Vec<std::path::PathBuf> {
+        let real = path.canonicalize().unwrap();
+        let firm = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+        let name = real.file_name().unwrap().to_string_lossy();
+        let upper = real.with_file_name(name.to_uppercase());
+        [firm, upper].into_iter().filter(|p| p.exists() && p.as_os_str() != real.as_os_str()).collect()
+    }
+
+    #[test]
+    fn another_spelling_of_the_real_root_is_still_the_real_root() {
+        let tmp = std::env::temp_dir().join(format!("ccm-spell-{}", uuid::Uuid::new_v4()));
+        let (real, sandbox) = (tmp.join("home/.claude"), tmp.join("sandbox"));
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let others = spellings(&real);
+        assert!(!others.is_empty(), "this volume has neither a firmlink nor case-insensitive spelling to test");
+        for other in &others {
+            assert!(sandbox_root(Some(other.clone()), Some(&real)).is_err(), "the real root as {}", other.display());
+            assert!(sandbox_root(Some(other.join("sub")), Some(&real)).is_err(), "inside it as {}", other.display());
+            assert!(sandbox_root(Some(real.clone()), Some(other)).is_err(), "the real root named as {}", other.display());
+        }
+        for other in spellings(&tmp.join("home")) {
+            assert!(sandbox_root(Some(other.clone()), Some(&real)).is_err(), "around it as {}", other.display());
+        }
+        for other in spellings(&sandbox) {
+            assert!(sandboxed(Some(sandbox.clone()), Some(&real), &other.join("x.jsonl")).is_ok(), "inside the sandbox as {}", other.display());
+            assert_eq!(lane_cwd(Some(&sandbox), other.join("a").to_str().unwrap()), Ok(()), "a lane cwd as {}", other.display());
         }
         std::fs::remove_dir_all(&tmp).ok();
     }

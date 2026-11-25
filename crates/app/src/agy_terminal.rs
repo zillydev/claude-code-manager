@@ -14,7 +14,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
-use crate::agent_bridge::canonicalize_with_ancestor;
+use crate::agent_bridge::same_dir;
 use crate::config::AgySettings;
 use crate::terminal::{self, Entrypoint, Launch, Rekey, TerminalState};
 
@@ -77,7 +77,7 @@ pub fn agy_args(s: &AgySettings, conversation: Option<&str>, log_file: Option<&P
 /// The home `agy` runs under. It reads its store from `$HOME` alone, so a copy with sandboxed sessions may start
 /// it only under an explicit home of its own, or it would write into the user's real store. Pure.
 pub fn home_for(agy_home: Option<&str>, agy_root: Option<&str>, sandboxed_copy: bool, real_home: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let same = |h: &Path| real_home.is_some_and(|r| canonicalize_with_ancestor(h) == canonicalize_with_ancestor(r));
+    let same = |h: &Path| real_home.is_some_and(|r| same_dir(h, r));
     let home = agy_home.filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| !same(h));
     if home.is_some() {
         return Ok(home);
