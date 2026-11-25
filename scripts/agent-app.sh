@@ -126,12 +126,13 @@ sys.exit(1)' "$1/target/debug/.cargo-lock"
 }
 
 # The checkout of this repo (main or another worktree) that built the app most recently and is not building now:
-# a target cloned mid-build is half written.
+# a target cloned mid-build is half written. A copy's own throwaway worktrees (under /tmp/ccm-agent-*) never count.
 donor() {
   local w here
   # git names worktrees by their resolved path.
   here="$(cd "$ROOT" && pwd -P)"
   git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
+    if [[ "$w" == /tmp/ccm-agent-* || "$w" == /private/tmp/ccm-agent-* ]]; then continue; fi
     if [[ "$w" != "$here" && -x "$w/target/debug/claude-code-manager-app" ]]; then
       printf '%s\t%s\n' "$(stat -f %m "$w/target/debug/claude-code-manager-app")" "$w"
     fi
@@ -140,17 +141,31 @@ donor() {
   done
 }
 
-# Build-script outputs naming another checkout (tauri's permission lists; a donor's donor too) would fail once it is
-# removed: clean those packages so they rerun here. Cargo rewrites its own output and root-output itself.
-unpin_donor() {
-  local pkgs checkouts=()
+# The packages under build dir $1 whose build-script outputs name another checkout of the repo (tauri's permission
+# lists; a donor's donor too): they would fail once that checkout is removed. Cargo rewrites its own output files.
+foreign_outputs() {
+  local checkouts=()
   mapfile -t checkouts < <(git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p')
-  pkgs="$(python3 -I - "$ROOT" "$ROOT/target/debug/build" "${checkouts[@]}" <<'PY'
+  python3 -I - "$ROOT" "$1" "${checkouts[@]}" <<'PY'
 import os, re, sys
 
 root, build, *checkouts = sys.argv[1:]
-spellings = {root, os.path.realpath(root)}
-others = [w.encode() + b"/" for w in checkouts if w not in spellings]
+own = [p.encode() + b"/" for p in {root, os.path.realpath(root)}]
+others = [w.encode() + b"/" for w in checkouts if w not in {root, os.path.realpath(root)}]
+
+
+def foreign(text):
+    # The main checkout's path begins every worktree's: an occurrence is this checkout's own only when one of its
+    # own spellings matches there and is the longer of the two.
+    for other in others:
+        at = text.find(other)
+        while at >= 0:
+            if not any(text.startswith(o, at) and len(o) > len(other) for o in own):
+                return True
+            at = text.find(other, at + 1)
+    return False
+
+
 pkgs = set()
 for entry in os.listdir(build) if os.path.isdir(build) else []:
     m = re.fullmatch(r"(.+)-[0-9a-f]{16}", entry)
@@ -159,20 +174,42 @@ for entry in os.listdir(build) if os.path.isdir(build) else []:
     for dirpath, _, files in os.walk(os.path.join(build, entry, "out")):
         for name in files:
             try:
-                text = open(os.path.join(dirpath, name), "rb").read()
-                for own in spellings:
-                    text = text.replace(own.encode() + b"/", b"")
+                if foreign(open(os.path.join(dirpath, name), "rb").read()):
+                    pkgs.add(m.group(1))
             except OSError:
-                continue
-            if any(o in text for o in others):
-                pkgs.add(m.group(1))
+                pass
 print("\n".join(sorted(pkgs)))
 PY
-  )"
-  [[ -n "$pkgs" ]] || return 0
-  log "cleaning what names another checkout: $(tr '\n' ' ' <<<"$pkgs")"
-  # shellcheck disable=SC2046
-  (cd "$ROOT" && cargo clean $(printf -- '-p %s ' $pkgs)) >>"$STATE/build.log" 2>&1
+}
+
+# Clones $1's target into target.tmp while holding its build lock (a build starting there waits for the copy), cleans
+# the packages that name other checkouts, and only then puts it in place: a failure leaves no half-pinned target.
+clone_target() {
+  local from="$1" tmp="$ROOT/target.tmp" pkgs known
+  rm -rf "$tmp"
+  python3 -I -c 'import fcntl, subprocess, sys
+try:
+    lock = open(sys.argv[1], "rb")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("cargo started building there")
+except OSError:
+    pass
+sys.exit(subprocess.run(["cp", "-c", "-Rp", sys.argv[2], sys.argv[3]]).returncode)' \
+    "$from/target/debug/.cargo-lock" "$from/target" "$tmp" || return 1
+  pkgs="$(foreign_outputs "$tmp/debug/build")" || return 1
+  if [[ -n "$pkgs" ]]; then
+    # Only names this checkout's lockfile knows: cargo clean -p refuses any other.
+    known="$(cd "$ROOT" && cargo metadata --format-version 1 --offline 2>/dev/null |
+      python3 -I -c 'import json, sys; print("\n".join(sorted({p["name"] for p in json.load(sys.stdin)["packages"]})))')" || return 1
+    pkgs="$(comm -12 <(sort -u <<<"$pkgs") <(sort -u <<<"$known"))"
+  fi
+  if [[ -n "$pkgs" ]]; then
+    log "cleaning what names another checkout: $(tr '\n' ' ' <<<"$pkgs")"
+    # shellcheck disable=SC2046
+    (cd "$ROOT" && cargo clean --target-dir "$tmp" $(printf -- '-p %s ' $pkgs)) >>"$STATE/build.log" 2>&1 || return 1
+  fi
+  mv "$tmp" "$ROOT/target"
 }
 
 # A fresh worktree starts from the donor's caches: APFS clones are instant and copy-on-write,
@@ -184,7 +221,7 @@ seed() {
   [[ -n "$from" ]] || return 0
   if [[ -z "${CARGO_TARGET_DIR:-}" && ! -e "$ROOT/target" ]]; then
     log "cloning $from/target"
-    if cp -c -Rp "$from/target" "$ROOT/target" 2>/dev/null; then unpin_donor; else rm -rf "$ROOT/target"; fi
+    clone_target "$from" || { rm -rf "$ROOT/target.tmp"; log "could not prime from $from; building from scratch"; }
   fi
   if [[ ! -e "$FRONTEND_DIR/node_modules" && -d "$from/crates/app/frontend/node_modules" ]] &&
     cmp -s "$from/$lock" "$ROOT/$lock"; then
@@ -340,7 +377,8 @@ def row(kind, pid):
 copies = 0
 for state in sorted(glob.glob("/tmp/ccm-agent-*")):
     app = alive(os.path.join(state, "app.pid"))
-    if app is None:
+    # A pid left in a stopped copy's state dir may since name another process.
+    if app is None or not table[app][3].split()[0].endswith("/target/debug/claude-code-manager-app"):
         continue
     copies += 1
     worktree = read(os.path.join(state, "worktree")) or table[app][3].split("/target/debug/")[0]
@@ -370,7 +408,7 @@ if not copies:
 owner = read(os.path.join(guided, "owner"))
 print(f"guided sandbox: {'held by ' + owner if owner else 'free'}")
 PY
-  "$LANE" status | sed -n "s/^holder=/agents' sandbox: /p"
+  printf "agents' sandbox: %s\n" "$("$LANE" holder)"
 }
 
 cmd="${1:-}"

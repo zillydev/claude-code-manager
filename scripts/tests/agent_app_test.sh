@@ -126,12 +126,26 @@ a_running_copy_takes_no_new_flags() {
   echo "ok a_running_copy_takes_no_new_flags"
 }
 
-# A repo with sibling worktrees: `a` built last, `b` before it, and the checkout under test, `me`.
+# A repo with sibling worktrees: `a` built last, `b` before it, and the checkout under test, `me`. The main
+# checkout has the scripts too. `cargo` knows tauri and serde, records `clean`, and fails a build.
 repo_fixture() {
   fixture
   local w
   git init -q "$HOME/repo"
   git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  mkdir -p "$HOME/repo/scripts" "$HOME/repo/crates/app/frontend/node_modules/.bin"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$HOME/repo/scripts/"
+  cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/crates/app/frontend/node_modules/.bin/"
+  TMPS+=("/tmp/ccm-agent-$(printf %s "$HOME/repo" | shasum | cut -c1-8)")
+  cat >"$HOME/bin/cargo" <<'STUB'
+#!/bin/sh
+case "$1" in
+  metadata) echo '{"packages": [{"name": "tauri"}, {"name": "serde"}]}' ;;
+  clean) echo "$*" >>"$HOME/cargo.log"; [ ! -e "$HOME/clean-fails" ] || exit 101 ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$HOME/bin/cargo"
   for w in a b me; do
     git -C "$HOME/repo" worktree add -q --detach "$HOME/repo/wt-$w"
     mkdir -p "$HOME/repo/wt-$w/scripts" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin"
@@ -162,38 +176,81 @@ f = open(sys.argv[1], "rb"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=
   echo "ok the_donor_is_the_newest_build_not_building_now"
 }
 
+# Build outputs in a's target: tauri's name a's path, serde's nothing, gone's (not in this lockfile) a's path,
+# and plain's cargo's own root-output names it.
+donor_outputs() {
+  local build="$HOME/repo/wt-a/target/debug/build" a
+  a="$(cd "$HOME/repo/wt-a" && pwd -P)"
+  mkdir -p "$build/tauri-0123456789abcdef/out/lists" "$build/serde-0123456789abcdef/out" \
+    "$build/gone-0123456789abcdef/out" "$build/plain-0123456789abcdef"
+  printf '["%s/target/debug/build/tauri-0123456789abcdef/out/x.toml"]' "$a" >"$build/tauri-0123456789abcdef/out/lists/files"
+  printf 'no paths here' >"$build/serde-0123456789abcdef/out/data"
+  printf '%s/crates/x' "$a" >"$build/gone-0123456789abcdef/out/data"
+  printf '%s/target/debug/build/plain-0123456789abcdef/out' "$a" >"$build/plain-0123456789abcdef/root-output"
+}
+
 a_clone_cleans_what_names_another_checkout() {
   repo_fixture
-  local build="$HOME/repo/wt-a/target/debug/build"
-  mkdir -p "$build/tauri-0123456789abcdef/out/lists" "$build/serde-0123456789abcdef/out" "$build/plain-0123456789abcdef"
-  # Build scripts write the resolved path, as git names the worktree.
-  printf '["%s/target/debug/build/tauri-0123456789abcdef/out/x.toml"]' "$(cd "$HOME/repo/wt-a" && pwd -P)" >"$build/tauri-0123456789abcdef/out/lists/files"
-  printf 'no paths here' >"$build/serde-0123456789abcdef/out/data"
-  printf '%s/target/debug/build/plain-0123456789abcdef/out' "$(cd "$HOME/repo/wt-a" && pwd -P)" >"$build/plain-0123456789abcdef/root-output"
-  printf '#!/bin/sh\necho "$*" >>"$HOME/cargo.log"\n[ "$1" = clean ]\n' >"$HOME/bin/cargo"
+  donor_outputs
   [[ "$(exit_of "$ME/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
-  [[ "$(head -1 "$HOME/cargo.log")" == "clean -p tauri" ]] || fail "cleaned: $(cat "$HOME/cargo.log")"
-  [[ -f "$ME/target/debug/build/serde-0123456789abcdef/out/data" ]] || fail "lost a clean package's output"
+  [[ "$(cat "$HOME/cargo.log")" == "clean --target-dir $ME/target.tmp -p tauri" ]] || fail "cleaned: $(cat "$HOME/cargo.log")"
+  [[ -f "$ME/target/debug/build/serde-0123456789abcdef/out/data" && ! -e "$ME/target.tmp" ]] || fail "the clone is not in place"
   echo "ok a_clone_cleans_what_names_another_checkout"
+}
+
+the_main_checkout_sees_its_worktrees_paths() {
+  repo_fixture
+  donor_outputs
+  [[ "$(exit_of "$HOME/repo/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(cat "$HOME/cargo.log" 2>/dev/null)" == "clean --target-dir $HOME/repo/target.tmp -p tauri" ]] ||
+    fail "cleaned: $(cat "$HOME/cargo.log" 2>/dev/null)"
+  echo "ok the_main_checkout_sees_its_worktrees_paths"
+}
+
+a_failed_clean_leaves_no_clone() {
+  repo_fixture
+  donor_outputs
+  touch "$HOME/clean-fails"
+  [[ "$(exit_of "$ME/scripts/agent-app.sh" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ ! -e "$ME/target" && ! -e "$ME/target.tmp" ]] || fail "a half-cleaned clone was kept"
+  echo "ok a_failed_clean_leaves_no_clone"
+}
+
+a_copys_own_worktree_is_never_a_donor() {
+  repo_fixture
+  local base
+  base="$(mktemp -d /tmp/ccm-agent-test-XXXXXX)"
+  TMPS+=("$base")
+  git -C "$HOME/repo" worktree add -q --detach "$base/wt"
+  mkdir -p "$base/wt/target/debug"
+  printf '#!/bin/sh\n' >"$base/wt/target/debug/claude-code-manager-app"
+  chmod +x "$base/wt/target/debug/claude-code-manager-app"
+  [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-a" && pwd -P)" ]] || fail "took a copy's worktree"
+  echo "ok a_copys_own_worktree_is_never_a_donor"
 }
 
 list_names_a_running_copy_and_the_holders() {
   fixture
   mkdir -p "$STATE"
-  sleeper
-  echo "$SLEEPER" >"$STATE/app.pid"
+  # A copy's app runs as its build's binary: here a copy of sleep under that name.
+  mkdir -p "$CO/target/debug"
+  cp /bin/sleep "$CO/target/debug/claude-code-manager-app"
+  "$CO/target/debug/claude-code-manager-app" 600 &
+  SLEEPERS+=($!)
+  echo $! >"$STATE/app.pid"
   echo "$CO" >"$STATE/worktree"
   echo "$HOME/sb" >"$STATE/claude-sandbox"
   local out
   out="$("$APP" list)"
   [[ "$out" == *"$CO"$'\n'"  state $STATE, up "*", Claude sessions from $HOME/sb"* ]] || fail "copy: $out"
-  [[ "$out" == *"app    $(printf '%7s' "$SLEEPER")"* ]] || fail "app row: $out"
+  [[ "$out" == *"app    $(printf '%7s' "$(cat "$STATE/app.pid")")"* ]] || fail "app row: $out"
   [[ "$out" == *"the bridge did not name it"* ]] || fail "web row: $out"
   [[ "$out" == *"guided sandbox: free"* && "$out" == *"agents' sandbox: free"* ]] || fail "holders: $out"
   echo "ok list_names_a_running_copy_and_the_holders"
 }
 
 for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
+  the_main_checkout_sees_its_worktrees_paths a_failed_clean_leaves_no_clone a_copys_own_worktree_is_never_a_donor \
   list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
   stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
   a_running_copy_takes_no_new_flags; do

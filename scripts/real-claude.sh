@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The agents' sandbox, where agents run the real `claude` (scripts/agent-app.sh --real-claude); one holder, by worktree.
-# claim [--pid PID]|release [--idle]|reset|status|path
+# claim [--pid PID]|release [--idle]|reset|status|holder|path
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -91,12 +91,16 @@ reset() {
   log "emptied $SANDBOX/projects"
 }
 
-status() {
+holder() {
   local holder
+  if holder="$(live_holder)"; then echo "$holder"
+  elif [[ -f "$HOLDER" ]]; then echo "free (stale claim by $(sed -n 1p "$HOLDER"))"
+  else echo "free"; fi
+}
+
+status() {
   echo "path=$SANDBOX"
-  if holder="$(live_holder)"; then echo "holder=$holder"
-  elif [[ -f "$HOLDER" ]]; then echo "holder=free (stale claim by $(sed -n 1p "$HOLDER"))"
-  else echo "holder=free"; fi
+  echo "holder=$(holder)"
   if ! command -v claude >/dev/null; then echo "login=unknown (no claude on PATH)"
   elif logged_in "$SANDBOX"; then echo "login=yes"
   else echo "login=no"; fi
@@ -107,6 +111,7 @@ case "${1:-}" in
   release) release "${2:-}" ;;
   reset) reset ;;
   status) status ;;
+  holder) holder ;;
   path) printf '%s\n' "$SANDBOX" ;;
-  *) echo "usage: $0 claim [--pid PID]|release [--idle]|reset|status|path" >&2; exit 3 ;;
+  *) echo "usage: $0 claim [--pid PID]|release [--idle]|reset|status|holder|path" >&2; exit 3 ;;
 esac

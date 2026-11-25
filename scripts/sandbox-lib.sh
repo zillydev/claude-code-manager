@@ -18,25 +18,22 @@ logged_in() {
     "$out" 2>/dev/null
 }
 
-# mkdir is atomic: one caller at a time holds $1 until unlock or its exit. The holder's pid is kept inside, so a
-# lock whose holder died is broken at once; one with no pid yet is a holder between mkdir and writing it.
+# An flock on file $1 held through this shell's own descriptor until unlock or its exit, so a holder that dies frees
+# it at once. Python only takes it: the lock belongs to the open file both share.
 lock() {
-  local dir="$1" tries=0 pid
-  until mkdir "$dir" 2>/dev/null; do
-    pid="$(cat "$dir/pid" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$dir"; continue; fi
-    if ((++tries > 200)); then
-      echo "could not take the lock $dir (held by ${pid:-a process starting})" >&2
-      return 1
-    fi
-    sleep 0.05
-  done
-  echo "$$" >"$dir/pid"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$dir'" EXIT
+  local file="$1"
+  if [[ -d "$file" ]]; then rm -rf "$file"; fi
+  exec {LOCK_FD}>>"$file"
+  python3 -I -c 'import fcntl, sys, time
+for _ in range(int(float(sys.argv[2]) / 0.05)):
+    try:
+        fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        time.sleep(0.05)
+sys.exit(1)' "$LOCK_FD" "${SANDBOX_LOCK_WAIT:-20}" || { echo "could not take the lock $file: another claim is in progress" >&2; return 1; }
 }
 
 unlock() {
-  rm -rf "$1"
-  trap - EXIT
+  exec {LOCK_FD}>&-
 }
