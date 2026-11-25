@@ -44,7 +44,7 @@ Each worktree runs its own copy: the state dir, socket, Vite port and build all 
 
 ## Driving it: `scripts/ui`
 
-Targets are a CSS selector, `text=Label` (innermost visible element with that text) or `X Y` in CSS px.
+Targets are a CSS selector, `text=Label` (innermost visible element with that text) or `X Y` in CSS px (`X,Y` where a verb takes two targets). Every verb exits 0 when it did what it says, 1 when what it waited for or checked did not hold, 2 when it could not run. All input is an event sent to the webview: the pointer never moves and the system pasteboard is never written or read.
 
 ```sh
 scripts/ui snap --width 1000          # PNG path (2x pixels); open it with Read and look
@@ -65,9 +65,26 @@ scripts/ui effects [--clear] [--wait TEXT]   # what the copy would have done out
 scripts/ui resize 900 700             # layout at other sizes
 scripts/ui windows; scripts/ui -w win-1 snap
 scripts/ui focus [--blur]             # the page hears its window gain focus, as when you click into it
+scripts/ui hover '[data-session-id="…"]'   # a real hover: CSS :hover and a trusted mouseenter (--js: the old synthesized events)
+scripts/ui unhover                    # the hover off every element (exit 2 if it stays)
+scripts/ui scroll 'text=Question 3' --by 400   # native wheel at the target, ≤120 px a tick; returns once it held for two frames
+scripts/ui drag 900,300 1150,300 --steps 6     # down, drags, up: selects text, moves a splitter
+scripts/ui compose 'input[placeholder^="Filter"]' '日本' --steps に にほ   # input-method typing: composition events, then the text
+scripts/ui paste TARGET --text 'hi' --file a.png   # a paste event carrying them; uncancelled text goes into an editable target
+scripts/ui drop TARGET --file a.png   # dragenter, dragover, drop carrying the files; prints whether the page accepted it
+scripts/ui clipboard [--clear]        # what the page copied: Copy buttons, ⌘C, ⌘X, Copy as image (⌘V is refused: use paste)
+scripts/ui pasteboard                 # the system pasteboard's change count, to show nothing reached it
+scripts/ui snap --element 'TARGET' [--pad 8]   # just that element's box
+scripts/ui snap --still               # animations, transitions and the caret stopped, clock-drawn [data-clock] hidden
+scripts/ui frames --mark '[data-seg-id]' --until 'EXPR' --timeout 5 [--strip 6]   # boxes and scroll every frame: prints the log's path
+scripts/ui check covered [--controls SEL]   # visible text under a fixed, absolute or sticky button or link
+scripts/ui check still --mark '[data-seg-id]' --during 'CMD' --until 'EXPR' --timeout 10   # rows above a change stay put; a live block settles in place
+scripts/ui check pinned --during 'CMD' --until 'EXPR' --timeout 10   # a reader at the bottom stays there; one scrolled away sees nothing move
 ```
 
-Known limits: hover is synthesized in JS (React enter/over handlers run, CSS `:hover` does not), so a button revealed only by CSS hover, like a message's ⋯, can't be clicked: use the row's right-click menu. A real click does set `:hover` on whatever is under it, and it stays there, since the moves that would end it are dropped: assert a hover-dependent state before any real click lands on that element. The window never takes real focus: `scripts/ui focus` sends the page the same event, which is what makes opening a session count as viewing it. Native menus and dialogs are not driven.
+The agent copy's page reads as active (its window answers `isKeyWindow`, though AppKit's key window stays the user's), so simulated moves set a real `:hover`: a hover-only control, like a row's ⋯, can be hovered and clicked. A click still leaves `:hover` on what it clicked; `unhover` clears it. The window never takes real focus: `scripts/ui focus` sends the page the event Tauri sends on focus, which is what makes opening a session count as viewing it. In the copy, `navigator.clipboard` and ⌘C/⌘X record into `scripts/ui clipboard`, and dates format in UTC and en-US unless a call names its own. Native menus and dialogs are not driven. `scripts/ui --guided` only reads and snaps.
+
+The frames log is `{"marks": [SEL…], "frames": [{"t", "dt", "scroll": {"top", "height", "client", "y"}, "boxes": [{"mark", "id", "kind", "key", "x", "y", "w", "h"}]}]}`: boxes in page px, `key` the element's first 80 characters without clock-drawn text, `kind` the part of `data-seg-id` after its last `:` (or `live-block`, `live-prompt`). The checks' page side is in `scripts/ui-page/*.mjs`, with `node --test` cases each check must fail; a new check adds one there. An element the page draws from the wall clock (a relative time) carries `data-clock`, so `snap --still` and the rows leave it out.
 
 ## Brainstorming the UI
 
@@ -105,7 +122,8 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 - The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does), `PROOF_AGY_SANDBOX` (that Agy root) and `PROOF_AGY_HOME` (the home holding it, which the copy starts `agy` under).
 - Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line), `scripts/agy-fixture.sh` (an Agy root: a session with every step shape, a fork of it, a plain one, an empty one, and a subagent conversation and a Desktop App row that must stay hidden). Write a new one, or extend one, rather than building state by clicking.
 - Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui js` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
-- Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.
+- Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock. `frames --for` is the driver's only wait on the clock, for looking; proofs use `--until`.
+- `scripts/prove` exports `FAKE_CLAUDE_CLOCK` (a fixed instant) to the copy, so the stand-in writes the same times on every run; a proof that needs the wall clock puts `# clock: wall` in its header.
 - A Claude Code session's Terminal tab in a proof runs `CM_CLAUDE_BIN` when one is set, and otherwise shows the copy's refusal (`scripts/proofs/harness-sandbox.sh`); a proof never runs the real `claude`. An Agy one is fine with Settings' binary set to `scripts/fake-agy`, which stands in for `agy` under `PROOF_AGY_HOME` (the proof's Agy root is that home's `.gemini/antigravity-cli`): it makes a conversation on the first line typed and logs it as `agy` does (`scripts/proofs/agy-terminal.sh`).
 - One proof per user-facing feature, linked from its `FEATURES.md` entry (`Proof: scripts/proofs/<feature>.sh`). A bug fix adds the case that would have caught it to the feature's proof, and you show it fails without the fix: plant the bug, `scripts/prove <name>` fails, restore.
 
