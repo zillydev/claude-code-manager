@@ -725,7 +725,7 @@ export default function Sidebar({
                       <ProviderIcon provider={s.provider} />
                       <span className="truncate">{s.project_label}</span>
                     </span>
-                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0">
+                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0" data-clock={linkCopiedId === s.id ? undefined : ""}>
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
                     </span>
                   </div>

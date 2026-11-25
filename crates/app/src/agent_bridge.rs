@@ -13,6 +13,8 @@
 //! - `{"cmd":"native","window":"main"}` (AppKit visibility state, for diagnosing a hidden page)
 //! - `{"cmd":"focus","window":"main","focused":true}` (the page hears focus or blur; the window stays put)
 //! - `{"cmd":"effects","clear":false}` (what `outside_effect` recorded instead of doing)
+//! - `scroll` (x, y, dy), `drag` (from, to, steps), `simhover` (points), `unhover`, `compose` (steps, text),
+//!   `clipboard` (clear), `pasteboard`, and `snap`'s `rect`: the driver's verbs, each described where `handle` runs it
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -190,6 +192,20 @@ pub fn outside_effect(kind: &str, detail: &str) -> bool {
 }
 
 static EFFECTS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// What the agent copy would have put on the pasteboard, kept for `scripts/ui clipboard` with the page's own writes.
+pub fn record_clipboard(entry: serde_json::Value) {
+    let mut entry = entry;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    entry["at"] = at.into();
+    let mut log = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    log.push(entry);
+    if log.len() > 200 {
+        log.remove(0);
+    }
+}
+
+static CLIPBOARD: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
 
 fn record_effect(log: &std::sync::Mutex<Vec<(String, String)>>, kind: &str, detail: &str) {
     let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
@@ -395,11 +411,11 @@ mod imp {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
-    use super::{window_title, Mode, EFFECTS};
+    use super::{window_title, Mode, CLIPBOARD, EFFECTS};
 
     /// Console capture: `window.__cmAgentLog` holds the page's console errors and warnings,
     /// uncaught errors and rejections, for `scripts/ui logs`.
-    const INIT_SCRIPT: &str = r#"(() => {
+    const CONSOLE_SCRIPT: &str = r#"(() => {
       if (window.__cmAgentLog) return;
       const log = (window.__cmAgentLog = []);
       const push = (level, args) => {
@@ -418,6 +434,62 @@ mod imp {
       window.addEventListener("unhandledrejection", (e) => push("unhandled", [e.reason]));
       window.addEventListener("keydown", (e) => { window.__cmAgentLastKey = e; }, true);
     })();"#;
+
+    /// The agent copy only: the page's clipboard writes go to `window.__cmAgentClipboard` for `scripts/ui clipboard`
+    /// and reads are refused, and dates format in UTC and en-US unless a call names its own, so screens match.
+    const AGENT_SCRIPT: &str = r#"(() => {
+      if (window.__cmAgentClipboard) return;
+      const log = (window.__cmAgentClipboard = []);
+      const record = (entry) => { log.push({ at: Date.now(), ...entry }); if (log.length > 200) log.shift(); };
+      const bytes = (text) => new TextEncoder().encode(text).length;
+      if (window.Clipboard) {
+        const refuse = async () => { throw new DOMException("the agent copy never reads the clipboard: use scripts/ui paste", "NotAllowedError"); };
+        Clipboard.prototype.writeText = async function (text) {
+          text = String(text);
+          record({ via: "writeText", types: ["text/plain"], text, bytes: bytes(text) });
+        };
+        Clipboard.prototype.write = async function (items) {
+          const types = [];
+          let text = null, size = 0;
+          for (const item of items) for (const type of item.types) {
+            const blob = await item.getType(type);
+            types.push(type);
+            size += blob.size;
+            if (type.startsWith("text/")) text = (text ?? "") + (await blob.text());
+          }
+          record({ via: "write", types, text, bytes: size });
+        };
+        Clipboard.prototype.readText = refuse;
+        Clipboard.prototype.read = refuse;
+      }
+      const pin = (options) => ({ ...options, timeZone: options?.timeZone ?? "UTC" });
+      const DTF = Intl.DateTimeFormat;
+      const Pinned = function DateTimeFormat(locales, options) { return new DTF(locales ?? "en-US", pin(options)); };
+      Pinned.prototype = DTF.prototype;
+      Pinned.supportedLocalesOf = DTF.supportedLocalesOf.bind(DTF);
+      Intl.DateTimeFormat = Pinned;
+      for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+        const orig = Date.prototype[name];
+        Date.prototype[name] = function (locales, options) { return orig.call(this, locales ?? "en-US", pin(options)); };
+      }
+    })();"#;
+
+    /// ⌘C or ⌘X in the agent copy: the page hears its `copy` or `cut` event, and what it would have put on the
+    /// pasteboard (its own data, else the selection) is recorded instead.
+    const RECORD_CUT_COPY: &str = r#"
+      const kind = %KIND%;
+      const el = document.activeElement;
+      const field = el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && typeof el.selectionStart === "number"));
+      const selected = field ? el.value.slice(el.selectionStart, el.selectionEnd) : String(window.getSelection() ?? "");
+      const dt = new DataTransfer();
+      const target = el && el !== document.body ? el : (window.getSelection()?.anchorNode?.parentElement ?? document.body);
+      const plain = target.dispatchEvent(new ClipboardEvent(kind, { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+      const types = plain ? (selected ? ["text/plain"] : []) : [...dt.types];
+      const text = plain ? selected : dt.getData("text/plain");
+      const entry = { at: Date.now(), via: kind === "copy" ? "⌘C" : "⌘X", types, text, bytes: new TextEncoder().encode(text).length };
+      (window.__cmAgentClipboard ??= []).push(entry);
+      return entry;
+    "#;
 
     const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -460,6 +532,27 @@ mod imp {
     unsafe impl Encode for Rect {
         const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
     }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Range {
+        location: usize,
+        length: usize,
+    }
+    unsafe impl Encode for Range {
+        const ENCODING: Encoding = Encoding::Struct("_NSRange", &[usize::ENCODING, usize::ENCODING]);
+    }
+    /// NSNotFound: "no replacement range", so marked and inserted text go where the selection is.
+    const NOT_FOUND: Range = Range { location: isize::MAX as usize, length: 0 };
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, count: u32, wheel1: i32, wheel2: i32, wheel3: i32) -> *mut c_void;
+        fn CGEventSetLocation(event: *mut c_void, location: Point);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
 
     /// Every window is titled for its mode and loads that copy's own Vite server
     /// (`CM_DEV_URL`) so the binary stays the one `make dev` builds; agent windows start hidden.
@@ -480,7 +573,8 @@ mod imp {
     /// In agent mode, ghosts each window as its page finishes loading: ordered in any
     /// earlier, during launch, AppKit takes the order back.
     pub fn plugin(mode: Mode) -> tauri::plugin::TauriPlugin<tauri::Wry> {
-        let builder = tauri::plugin::Builder::new("agent-bridge").js_init_script(INIT_SCRIPT);
+        let init = if mode == Mode::Agent { format!("{CONSOLE_SCRIPT}\n{AGENT_SCRIPT}") } else { CONSOLE_SCRIPT.to_string() };
+        let builder = tauri::plugin::Builder::new("agent-bridge").js_init_script(init);
         if mode != Mode::Agent {
             return builder.build();
         }
@@ -569,6 +663,9 @@ mod imp {
             let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
             if !wv.is_null() {
                 let _: Bool = msg_send![ns_window, makeFirstResponder: wv];
+                // Made active once, here: WebKit then hit-tests at the real pointer, which must not come mid-proof.
+                answer_key(ns_window);
+                let _: () = msg_send![wv, viewDidMoveToWindow];
                 // Private WebKit switch; keeps the page "visible" even when covered.
                 let s: Sel = sel!(_setWindowOcclusionDetectionEnabled:);
                 let responds: Bool = msg_send![wv, respondsToSelector: s];
@@ -612,14 +709,46 @@ mod imp {
             }
             return Ok(json!({ "ok": true, "effects": list }));
         }
+        if cmd == "pasteboard" {
+            return pasteboard_change_count();
+        }
         let label = req["window"].as_str().unwrap_or("main");
         let win = app.get_webview_window(label).ok_or_else(|| format!("no window {label:?}"))?;
         let num = |k: &str| req[k].as_f64().ok_or_else(|| format!("missing {k}"));
+        let pair = |k: &str| -> Result<(f64, f64), String> {
+            match req[k].as_array().map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64))) {
+                Some((Some(x), Some(y))) => Ok((x, y)),
+                _ => Err(format!("missing {k}: [x, y]")),
+            }
+        };
         match cmd {
             "snap" => {
                 let path = req["path"].as_str().ok_or("missing path")?.to_string();
-                snap(&win, path, req["width"].as_f64())
+                let rect = match req["rect"].as_array() {
+                    Some(r) if r.len() == 4 => {
+                        let v: Vec<f64> = r.iter().filter_map(Value::as_f64).collect();
+                        (v.len() == 4).then(|| Rect { origin: Point { x: v[0], y: v[1] }, size: Size { width: v[2], height: v[3] } })
+                    }
+                    _ => None,
+                };
+                snap(&win, path, req["width"].as_f64(), rect)
             }
+            "scroll" => scroll(&win, num("x")?, num("y")?, num("dy")?),
+            "drag" => drag(&win, pair("from")?, pair("to")?, req["steps"].as_u64().unwrap_or(8).max(1) as usize),
+            "simhover" => simulate_moves(&win, req["points"].as_array().ok_or("missing points")?.iter().map(|p| {
+                let a = p.as_array().ok_or("a point is [x, y]")?;
+                match (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64)) {
+                    (Some(x), Some(y)) => Ok((x, y)),
+                    _ => Err("a point is [x, y]".to_string()),
+                }
+            }).collect::<Result<Vec<_>, _>>()?),
+            "unhover" => unhover(&win),
+            "compose" => {
+                let steps: Vec<String> =
+                    req["steps"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+                compose(&win, steps, req["text"].as_str().ok_or("missing text")?.to_string())
+            }
+            "clipboard" => clipboard(&win, req["clear"].as_bool() == Some(true)),
             "eval" => eval(&win, req["js"].as_str().ok_or("missing js")?.to_string()),
             "click" => {
                 let count = req["count"].as_u64().unwrap_or(1).max(1) as isize;
@@ -645,7 +774,13 @@ mod imp {
                 if prevented["value"].as_bool() == Some(true) || MENU_ACTED.load(Ordering::SeqCst) {
                     return Ok(json!({ "ok": true }));
                 }
-                menu_equivalent(&win, chars, flags)
+                let reply = menu_equivalent(&win, chars, flags)?;
+                match reply["refused"].as_str() {
+                    Some("copy:") => eval(&win, RECORD_CUT_COPY.replace("%KIND%", "\"copy\"")),
+                    Some("cut:") => eval(&win, RECORD_CUT_COPY.replace("%KIND%", "\"cut\"")),
+                    Some(_) => Err("the agent copy never reads the system pasteboard: paste with scripts/ui paste".into()),
+                    None => Ok(reply),
+                }
             }
             "type" => {
                 let text = req["text"].as_str().ok_or("missing text")?;
@@ -710,7 +845,7 @@ mod imp {
         rx.recv_timeout(TIMEOUT).map_err(|_| "timed out waiting for the webview".to_string())?
     }
 
-    fn snap(win: &WebviewWindow, path: String, width: Option<f64>) -> Result<Value, String> {
+    fn snap(win: &WebviewWindow, path: String, width: Option<f64>, rect: Option<Rect>) -> Result<Value, String> {
         on_main(win, move |_, wv, tx| unsafe {
             let config: Option<Retained<AnyObject>> = match AnyClass::get(c"WKSnapshotConfiguration") {
                 Some(cls) => msg_send![msg_send![cls, alloc], init],
@@ -721,10 +856,10 @@ mod imp {
                 // from the page's origin: that leaves a blank strip the inset's height.
                 let bounds: Rect = msg_send![wv, bounds];
                 let insets: Insets = msg_send![wv, safeAreaInsets];
-                let rect = Rect {
+                let rect = rect.unwrap_or(Rect {
                     origin: Point { x: 0.0, y: 0.0 },
                     size: Size { width: bounds.size.width, height: bounds.size.height - insets.top },
-                };
+                });
                 let _: () = msg_send![&**c, setRect: rect];
                 if let Some(w) = width {
                     let n: Retained<AnyObject> = msg_send![AnyClass::get(c"NSNumber").unwrap(), numberWithDouble: w];
@@ -897,6 +1032,167 @@ mod imp {
         let _: () = msg_send![wv, performSelector: drained, withObject: &*block as *const _ as *const AnyObject];
     }
 
+    unsafe fn mouse_event(ns_window: *mut AnyObject, kind: usize, at: Point, clicks: isize) -> *mut AnyObject {
+        let number: isize = msg_send![ns_window, windowNumber];
+        msg_send![
+            AnyClass::get(c"NSEvent").unwrap(),
+            mouseEventWithType: kind,
+            location: at,
+            modifierFlags: 0usize,
+            timestamp: uptime(),
+            windowNumber: number,
+            context: std::ptr::null::<AnyObject>(),
+            eventNumber: 0isize,
+            clickCount: clicks,
+            pressure: if clicks > 0 { 1.0f32 } else { 0.0f32 }
+        ]
+    }
+
+    /// Wheel events made as the hardware's are: a `CGEvent` turned into an `NSEvent`. Such an event has no window,
+    /// so its location is the window point, given in the flipped global space the `CGEvent` keeps.
+    fn scroll(win: &WebviewWindow, x: f64, y: f64, dy: f64) -> Result<Value, String> {
+        on_main(win, move |_, wv, tx| unsafe {
+            let at = window_point(wv, x, y);
+            let screens: *mut AnyObject = msg_send![AnyClass::get(c"NSScreen").unwrap(), screens];
+            let primary: *mut AnyObject = msg_send![screens, firstObject];
+            if primary.is_null() {
+                let _ = tx.send(Err("no screen to place a wheel event on".into()));
+                return;
+            }
+            let frame: Rect = msg_send![primary, frame];
+            // A positive wheel delta scrolls up; `dy` is how far down to go.
+            let mut left = -dy;
+            let mut sent = 0;
+            while left.abs() >= 0.5 {
+                let step = left.clamp(-120.0, 120.0).round();
+                left -= step;
+                // kCGScrollEventUnitPixel
+                let cg = CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 1, step as i32, 0, 0);
+                if cg.is_null() {
+                    let _ = tx.send(Err("could not create a wheel event".into()));
+                    return;
+                }
+                CGEventSetLocation(cg, Point { x: at.x, y: frame.size.height - at.y });
+                let event: *mut AnyObject = msg_send![AnyClass::get(c"NSEvent").unwrap(), eventWithCGEvent: cg];
+                CFRelease(cg);
+                if event.is_null() {
+                    let _ = tx.send(Err("could not make an NSEvent from the wheel event".into()));
+                    return;
+                }
+                let _: () = msg_send![wv, scrollWheel: event];
+                sent += 1;
+            }
+            let _ = tx.send(Ok(json!({ "ok": true, "events": sent })));
+        })
+    }
+
+    fn drag(win: &WebviewWindow, from: (f64, f64), to: (f64, f64), steps: usize) -> Result<Value, String> {
+        on_main(win, move |ns_window, wv, tx| unsafe {
+            let at = |t: f64| window_point(wv, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            // NSEventTypeLeftMouseDown, LeftMouseDragged, LeftMouseUp
+            let _: () = msg_send![wv, mouseMoved: mouse_event(ns_window, 5, at(0.0), 0)];
+            let _: () = msg_send![wv, mouseDown: mouse_event(ns_window, 1, at(0.0), 1)];
+            for i in 1..=steps {
+                let _: () = msg_send![wv, mouseDragged: mouse_event(ns_window, 6, at(i as f64 / steps as f64), 1)];
+            }
+            let _: () = msg_send![wv, mouseUp: mouse_event(ns_window, 2, at(1.0), 1)];
+            reply_when_drained(wv, sel!(_doAfterProcessingAllPendingMouseEvents:), tx);
+        })
+    }
+
+    /// The ghost window answers `isKeyWindow` with YES, so WebKit treats its page as active: an inactive page's
+    /// mouse moves reach its scrollbars only, so hover could not work. AppKit's key window stays the user's.
+    extern "C-unwind" fn is_key_window(_: *mut AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+
+    /// On the window's own class, not a subclass: tao's event handling sends to the superclass of the window's
+    /// class, which a subclass would make its own. Only agent-copy windows exist in this process.
+    unsafe fn answer_key(ns_window: *mut AnyObject) {
+        static DONE: std::sync::Once = std::sync::Once::new();
+        DONE.call_once(|| {
+            let cls = (*ns_window).class() as *const AnyClass as *mut AnyClass;
+            let imp: objc2::runtime::Imp =
+                std::mem::transmute(is_key_window as extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
+            let sel = sel!(isKeyWindow);
+            if !objc2::ffi::class_addMethod(cls, sel, imp, c"B@:".as_ptr()).as_bool() {
+                let method = objc2::ffi::class_getInstanceMethod(cls, sel);
+                objc2::ffi::method_setImplementation(method as *mut _, imp);
+            }
+        });
+    }
+
+    /// `points` as simulated pointer moves: WebKit's own test hook, which updates `:hover` and sends trusted enter
+    /// and leave events. A move only counts when it goes somewhere new.
+    unsafe fn simulate(ns_window: *mut AnyObject, wv: *mut AnyObject, points: Vec<Point>, tx: mpsc::Sender<Result<Value, String>>) {
+        let hook = sel!(_simulateMouseMove:);
+        let responds: Bool = msg_send![wv, respondsToSelector: hook];
+        if !responds.as_bool() {
+            let _ = tx.send(Err("this WebKit has no _simulateMouseMove:".into()));
+            return;
+        }
+        for at in points {
+            let _: () = msg_send![wv, _simulateMouseMove: mouse_event(ns_window, 5, at, 0)];
+        }
+        reply_when_drained(wv, sel!(_doAfterProcessingAllPendingMouseEvents:), tx);
+    }
+
+    fn simulate_moves(win: &WebviewWindow, points: Vec<(f64, f64)>) -> Result<Value, String> {
+        on_main(win, move |ns_window, wv, tx| unsafe {
+            let at = points.iter().map(|(x, y)| window_point(wv, *x, *y)).collect();
+            simulate(ns_window, wv, at, tx);
+        })
+    }
+
+    /// Takes the simulated pointer off every element: a move into the strip under the title bar, inside the view
+    /// (WebKit drops its first responder's moves outside it) but above the page.
+    fn unhover(win: &WebviewWindow) -> Result<Value, String> {
+        on_main(win, move |ns_window, wv, tx| unsafe {
+            let insets: Insets = msg_send![wv, safeAreaInsets];
+            if insets.top < 2.0 {
+                let _ = tx.send(Err("the page has no strip above it to move the pointer to".into()));
+                return;
+            }
+            let strip = |x: f64| window_point(wv, x, -insets.top / 2.0);
+            simulate(ns_window, wv, vec![strip(3.0), strip(1.0)], tx);
+        })
+    }
+
+    /// Input-method typing: each step is the marked (composing) text, then `text` is committed.
+    fn compose(win: &WebviewWindow, steps: Vec<String>, text: String) -> Result<Value, String> {
+        on_main(win, move |_, wv, tx| unsafe {
+            for step in &steps {
+                let s = nsstring(step);
+                let len = step.encode_utf16().count();
+                let _: () = msg_send![wv, setMarkedText: &*s, selectedRange: Range { location: len, length: 0 }, replacementRange: NOT_FOUND];
+            }
+            let _: () = msg_send![wv, insertText: &*nsstring(&text), replacementRange: NOT_FOUND];
+            reply_when_drained(wv, sel!(_doAfterProcessingAllPendingKeyEvents:), tx);
+        })
+    }
+
+    /// The page's own clipboard writes and the app's (⌘C, ⌘X, Copy as image), oldest first.
+    fn clipboard(win: &WebviewWindow, clear: bool) -> Result<Value, String> {
+        let body = format!("const l = window.__cmAgentClipboard || []; const out = l.slice(); {} return out;", if clear { "l.length = 0;" } else { "" });
+        let page = eval(win, body)?;
+        let mut all: Vec<Value> = page["value"].as_array().cloned().unwrap_or_default();
+        let mut native = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        all.extend(native.iter().cloned());
+        if clear {
+            native.clear();
+        }
+        all.sort_by_key(|e| e["at"].as_u64().unwrap_or(0));
+        Ok(json!({ "ok": true, "clipboard": all }))
+    }
+
+    fn pasteboard_change_count() -> Result<Value, String> {
+        unsafe {
+            let board: *mut AnyObject = msg_send![AnyClass::get(c"NSPasteboard").ok_or("no NSPasteboard")?, generalPasteboard];
+            let count: isize = msg_send![board, changeCount];
+            Ok(json!({ "ok": true, "changeCount": count }))
+        }
+    }
+
     fn keys(win: &WebviewWindow, strokes: Vec<(String, u16)>, flags: usize) -> Result<Value, String> {
         on_main(win, move |ns_window, wv, tx| unsafe {
             let number: isize = msg_send![ns_window, windowNumber];
@@ -996,6 +1292,13 @@ mod imp {
             let title = rust_string(msg_send![item, title]);
             let action: Option<Sel> = msg_send![item, action];
             let target: *mut AnyObject = msg_send![item, target];
+            // The agent copy's clipboard is a recorder: these would reach the user's pasteboard.
+            if let Some(name) = action.map(|a| a.name().to_string_lossy().into_owned()) {
+                if super::enabled() && matches!(name.as_str(), "copy:" | "cut:" | "paste:") {
+                    let _ = tx.send(Ok(json!({ "ok": true, "menu": title, "refused": name })));
+                    return;
+                }
+            }
             if let Some(action) = action {
                 let _: Bool = if target.is_null() {
                     msg_send![wv, tryToPerform: action, with: item]
