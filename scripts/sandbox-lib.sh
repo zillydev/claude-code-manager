@@ -18,22 +18,18 @@ logged_in() {
     "$out" 2>/dev/null
 }
 
-# An flock on file $1 held through this shell's own descriptor until unlock or its exit, so a holder that dies frees
-# it at once. Python only takes it: the lock belongs to the open file both share.
+# An flock on file $1 held through this shell's descriptor 9 until unlock or its exit, so a holder that dies frees it
+# at once. A fixed descriptor, since macOS's /bin/bash 3.2 has no `{var}>` form; Python only takes the lock.
 lock() {
   local file="$1"
   if [[ -d "$file" ]]; then rm -rf "$file"; fi
-  exec {LOCK_FD}>>"$file"
-  python3 -I -c 'import fcntl, sys, time
-for _ in range(int(float(sys.argv[2]) / 0.05)):
-    try:
-        fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sys.exit(0)
-    except BlockingIOError:
-        time.sleep(0.05)
-sys.exit(1)' "$LOCK_FD" "${SANDBOX_LOCK_WAIT:-20}" || { echo "could not take the lock $file: another claim is in progress" >&2; return 1; }
+  exec 9>>"$file"
+  python3 -I -c 'import fcntl, signal, sys
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
+signal.setitimer(signal.ITIMER_REAL, float(sys.argv[1]))
+fcntl.flock(9, fcntl.LOCK_EX)' "${SANDBOX_LOCK_WAIT:-20}" 9>&9 || { echo "could not take the lock $file: another claim is in progress" >&2; return 1; }
 }
 
 unlock() {
-  exec {LOCK_FD}>&-
+  exec 9>&-
 }

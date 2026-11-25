@@ -177,10 +177,9 @@ a_dead_holders_lock_is_broken_at_once() {
 
 a_live_holders_lock_waits() {
   fixture
-  local held
-  exec {held}< <(bash -c 'source "$1"; lock "$2"; echo held; sleep 600' _ "$SCRIPTS/sandbox-lib.sh" "$HOLDER.lock")
+  exec 8< <(bash -c 'source "$1"; lock "$2"; echo held; sleep 600' _ "$SCRIPTS/sandbox-lib.sh" "$HOLDER.lock")
   SLEEPERS+=($!)
-  read -r _ <&"$held"
+  read -r _ <&8
   sleeper
   local start rc=0
   start=$SECONDS
@@ -248,6 +247,6 @@ for t in path_follows_xdg_then_home claim_names_the_worktree_and_sets_haiku clai
   claim_refuses_a_holder_whose_copy_runs claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
   a_dead_holders_lock_is_broken_at_once a_live_holders_lock_waits release_idle_keeps_a_running_claimer release_only_by_the_holder \
   reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account claim_needs_the_sandbox; do
-  (trap cleanup EXIT; "$t")
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

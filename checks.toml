@@ -54,3 +54,21 @@ message = """
 set -e ignores a negated command, so `! cmd` checks nothing. Assert the exit status instead:
 `if cmd; then echo '…' >&2; exit 1; fi`, or `expect_exit 1 cmd` from `scripts/proofs/lib/expect.sh`.
 """
+
+[[rule]]
+id = "named-fd"
+pattern = '''\bexec\s+\{[A-Za-z_][A-Za-z0-9_]*\}[<>]'''
+include = ["scripts/**"]
+message = """
+Open a fixed descriptor (`exec 8>>file`, `<&8`, `exec 8>&-`), not `{var}>`: a script run as `#!/usr/bin/env bash`
+gets macOS's /bin/bash 3.2 whenever Homebrew's bash is not first on PATH, and 3.2 runs `{var}` as a command.
+"""
+
+[[rule]]
+id = "test-runner-status"
+pattern = '''trap +[A-Za-z_]+ +EXIT *; *"\$'''
+include = ["scripts/**"]
+message = """
+Re-raise the test's own status from its EXIT trap: `(trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")`. On bash 3.2 a
+plain `trap cleanup EXIT` leaves the trap's last status as the subshell's, so a failed test reads as passed.
+"""

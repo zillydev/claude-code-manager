@@ -167,11 +167,10 @@ the_donor_is_the_newest_build_not_building_now() {
   repo_fixture
   [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-a" && pwd -P)" ]] || fail "not the newest"
   # cargo holds an flock on target/debug/.cargo-lock for a whole build.
-  local held
-  exec {held}< <(python3 -I -c 'import fcntl, sys, time
+  exec 8< <(python3 -I -c 'import fcntl, sys, time
 f = open(sys.argv[1], "rb"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(600)' "$HOME/repo/wt-a/target/debug/.cargo-lock")
   SLEEPERS+=($!)
-  read -r _ <&"$held"
+  read -r _ <&8
   [[ "$("$ME/scripts/agent-app.sh" donor 2>/dev/null)" == "$(cd "$HOME/repo/wt-b" && pwd -P)" ]] || fail "took a checkout mid-build"
   echo "ok the_donor_is_the_newest_build_not_building_now"
 }
@@ -254,6 +253,6 @@ for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_name
   list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
   stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
   a_running_copy_takes_no_new_flags; do
-  (trap cleanup EXIT; "$t")
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"
