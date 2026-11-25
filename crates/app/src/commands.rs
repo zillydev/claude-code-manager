@@ -653,7 +653,7 @@ pub async fn terminal_open(
         _ => None,
     };
     let launch = match provider {
-        Provider::Claude => terminal::claude_launch(&session_id, plan.fresh),
+        Provider::Claude => crate::agent_bridge::refuse_lane_cwd(&plan.cwd).and_then(|()| terminal::claude_launch(&session_id, plan.fresh)),
         Provider::Agy => {
             let conversation = (!plan.fresh).then_some(session_id.as_str());
             crate::agy_terminal::launch(conversation, log_file.clone(), home.as_deref())

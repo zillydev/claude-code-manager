@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The agents' sandbox, where agents run the real `claude` (scripts/agent-app.sh --real-claude); one holder, by worktree.
-# claim [--pid PID]|release|reset|status|path
+# claim [--pid PID]|release [--idle]|reset|status|path
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,22 +8,36 @@ CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
 SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/claude"
 HOLDER="${SANDBOX%/*}/holder"
 
+# shellcheck source=scripts/sandbox-lib.sh
+source "$CHECKOUT/scripts/sandbox-lib.sh"
+
 log() { printf '\033[1;33m[real-claude]\033[0m %s\n' "$*" >&2; }
 
-# The state dir scripts/agent-app.sh keeps for the copy of `checkout`.
+# Whether the agent copy of `checkout` runs on this sandbox: its pid (scripts/agent-app.sh's state dir) is alive
+# and its recorded Claude sandbox is this one.
 copy_running() {
-  local pid="/tmp/ccm-agent-$(printf %s "$1" | shasum | cut -c1-8)/app.pid"
-  [[ -f "$pid" ]] && kill -0 "$(cat "$pid")" 2>/dev/null
+  local state
+  state="/tmp/ccm-agent-$(printf %s "$1" | shasum | cut -c1-8)"
+  [[ -f "$state/app.pid" ]] && kill -0 "$(cat "$state/app.pid")" 2>/dev/null &&
+    [[ -f "$state/claude-sandbox" && "$(cat "$state/claude-sandbox")" == "$SANDBOX" ]]
 }
 
-# A claim is live while its holder's copy runs or the process that claimed it (a copy starting, a recording) does.
+started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//'; }
+
+# The process that claimed, still running: its pid alive with the start time recorded, so a reused pid does not count.
+claimer_running() {
+  local pid since
+  pid="$(sed -n 2p "$HOLDER")"
+  since="$(sed -n 3p "$HOLDER")"
+  [[ "$pid" =~ ^[0-9]+$ && -n "$since" && "$(started "$pid")" == "$since" ]]
+}
+
 live_holder() {
   [[ -f "$HOLDER" ]] || return 1
-  local holder pid
+  local holder
   holder="$(sed -n 1p "$HOLDER")"
-  pid="$(sed -n 2p "$HOLDER")"
   [[ -n "$holder" ]] || return 1
-  if copy_running "$holder" || { [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; }; then
+  if copy_running "$holder" || claimer_running; then
     printf '%s\n' "$holder"
     return 0
   fi
@@ -39,42 +53,34 @@ not_held_elsewhere() {
   fi
 }
 
-claude_here() {
-  local scrub=() v
-  for v in $(compgen -e); do
-    if [[ "$v" == CLAUDE* ]]; then scrub+=(-u "$v"); fi
-  done
-  env "${scrub[@]+"${scrub[@]}"}" CLAUDE_CONFIG_DIR="$SANDBOX" claude "$@"
-}
-
-# Reads only `loggedIn`: the rest of `auth status` names the account and is never printed.
-logged_in() {
-  local out
-  out="$(claude_here auth status 2>/dev/null)" || true
-  python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1] or "{}").get("loggedIn") is True else 1)' \
-    "$out" 2>/dev/null
-}
-
 claim() {
-  local pid="$PPID"
+  local pid="$PPID" tmp
   if [[ "${1:-}" == --pid ]]; then pid="${2:?--pid needs a process id}"; fi
   [[ -d "$SANDBOX" ]] || { log "no agents' sandbox at $SANDBOX: the user logs it in once (CLAUDE_CONFIG_DIR=$SANDBOX claude auth login)"; exit 1; }
+  lock "$HOLDER.lock"
   not_held_elsewhere
   if [[ -f "$HOLDER" && "$(sed -n 1p "$HOLDER")" != "$CHECKOUT" ]]; then
     log "taking over a stale claim by $(sed -n 1p "$HOLDER")"
   fi
-  printf '%s\n%s\n' "$CHECKOUT" "$pid" >"$HOLDER.tmp"
-  mv "$HOLDER.tmp" "$HOLDER"
+  tmp="$HOLDER.$$.tmp"
+  printf '%s\n%s\n%s\n' "$CHECKOUT" "$pid" "$(started "$pid")" >"$tmp"
+  mv "$tmp" "$HOLDER"
+  unlock "$HOLDER.lock"
   printf '{"model": "haiku"}\n' >"$SANDBOX/settings.json"
 }
 
+# --idle: only while the process that claimed is gone, so a recording in this worktree keeps its claim.
 release() {
-  if [[ -f "$HOLDER" && "$(sed -n 1p "$HOLDER")" == "$CHECKOUT" ]]; then
-    rm -f "$HOLDER"
-    log "released"
-  elif [[ -f "$HOLDER" ]]; then
+  [[ -f "$HOLDER" ]] || return 0
+  if [[ "$(sed -n 1p "$HOLDER")" != "$CHECKOUT" ]]; then
     log "not released: held by $(sed -n 1p "$HOLDER")"
+    return 0
   fi
+  if [[ "${1:-}" == --idle ]] && claimer_running && [[ "$(sed -n 2p "$HOLDER")" != "$PPID" ]]; then
+    return 0
+  fi
+  rm -f "$HOLDER"
+  log "released"
 }
 
 # Sessions go; the login (.claude.json, the Keychain item) stays.
@@ -92,15 +98,15 @@ status() {
   elif [[ -f "$HOLDER" ]]; then echo "holder=free (stale claim by $(sed -n 1p "$HOLDER"))"
   else echo "holder=free"; fi
   if ! command -v claude >/dev/null; then echo "login=unknown (no claude on PATH)"
-  elif logged_in; then echo "login=yes"
+  elif logged_in "$SANDBOX"; then echo "login=yes"
   else echo "login=no"; fi
 }
 
 case "${1:-}" in
   claim) shift; claim "$@" ;;
-  release) release ;;
+  release) release "${2:-}" ;;
   reset) reset ;;
   status) status ;;
   path) printf '%s\n' "$SANDBOX" ;;
-  *) echo "usage: $0 claim [--pid PID]|release|reset|status|path" >&2; exit 3 ;;
+  *) echo "usage: $0 claim [--pid PID]|release [--idle]|reset|status|path" >&2; exit 3 ;;
 esac

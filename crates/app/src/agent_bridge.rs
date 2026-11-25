@@ -107,15 +107,47 @@ pub fn refuse_in_agent_for(provider: Provider, target: &Path, what: &str) -> Res
     sandboxed(env_dir(var), real_root(provider).as_deref(), target).map_err(|why| format!("The agent copy of the app can't {what}: {why}"))
 }
 
-/// `active` resolved, when it is set and neither is, holds nor sits inside the real root.
+/// `active` resolved, when it is an absolute path that neither is, holds nor sits inside the real root, and none of
+/// its entries leads into it.
 fn sandbox_root(active: Option<PathBuf>, real: Option<&Path>) -> Result<PathBuf, String> {
     let real = real.map(canonicalize_with_ancestor).ok_or("there is no home directory to tell the real store by")?;
     let shown = real.display();
-    let active = active.map(|a| canonicalize_with_ancestor(&a)).ok_or_else(|| format!("it would change the real {shown}"))?;
+    let active = active.ok_or_else(|| format!("it would change the real {shown}"))?;
+    // A child resolves a relative root against its own cwd, not the app's.
+    if !active.is_absolute() {
+        return Err(format!("its sandbox root {} is not an absolute path", active.display()));
+    }
+    let active = canonicalize_with_ancestor(&active);
     if active.starts_with(&real) || real.starts_with(&active) {
         return Err(format!("its sandbox root overlaps the real {shown}"));
     }
+    for entry in std::fs::read_dir(&active).into_iter().flatten().flatten() {
+        if entry.path().canonicalize().is_ok_and(|p| p.starts_with(&real)) {
+            return Err(format!("its sandbox's {} leads into the real {shown}", entry.file_name().to_string_lossy()));
+        }
+    }
     Ok(active)
+}
+
+/// In the lane the real `claude` runs with every permission, so a session there runs only under the copy's state
+/// dir (`CM_LANE_ROOT`), never where project settings and hooks of the user's own would apply.
+pub fn refuse_lane_cwd(cwd: &str) -> Result<(), String> {
+    if !enabled() {
+        return Ok(());
+    }
+    lane_cwd(env_dir("CM_LANE_ROOT").as_deref(), cwd)
+}
+
+fn lane_cwd(root: Option<&Path>, cwd: &str) -> Result<(), String> {
+    let Some(root) = root else { return Ok(()) };
+    let at = Path::new(cwd);
+    if at.is_absolute() && canonicalize_with_ancestor(at).starts_with(canonicalize_with_ancestor(root)) {
+        return Ok(());
+    }
+    Err(format!(
+        "The real-claude lane runs sessions only under {} (scripts/lane-fixture.sh writes them there); this one's folder is {cwd}",
+        root.display()
+    ))
 }
 
 /// Whether a write to `target` stays inside the sandbox root `active`, away from the real root.
@@ -130,7 +162,7 @@ fn sandboxed(active: Option<PathBuf>, real: Option<&Path>, target: &Path) -> Res
 
 /// `path` with its nearest existing ancestor resolved (symlinks, `..`) and the rest appended, so a path that does not
 /// exist yet compares the same way as one that does.
-fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path;
     loop {
@@ -173,7 +205,9 @@ mod tests {
 
     use std::path::Path;
 
-    use super::{canonicalize_with_ancestor, claude_sandbox, mode_from, real_home, record_effect, sandbox_root, sandboxed, window_title, Mode};
+    use super::{
+        canonicalize_with_ancestor, claude_sandbox, lane_cwd, mode_from, real_home, record_effect, sandbox_root, sandboxed, window_title, Mode,
+    };
 
     fn set() -> Option<OsString> {
         Some("1".into())
@@ -247,8 +281,16 @@ mod tests {
         assert!(sandbox_root(Some(tmp.join("home")), Some(&real)).is_err(), "around the real root");
         assert!(sandbox_root(Some(sandbox.join("../home/.claude")), Some(&real)).is_err(), "a `..` to the real root");
         assert!(sandbox_root(Some(sandbox.clone()), None).is_err(), "no home to compare with");
+        let err = sandbox_root(Some("relative/sandbox".into()), Some(&real)).unwrap_err();
+        assert!(err.contains("not an absolute path"), "a relative root: {err}");
         #[cfg(unix)]
         {
+            let linked = tmp.join("linked");
+            std::fs::create_dir_all(real.join("projects")).unwrap();
+            std::fs::create_dir_all(&linked).unwrap();
+            std::os::unix::fs::symlink(real.join("projects"), linked.join("projects")).unwrap();
+            let err = sandbox_root(Some(linked), Some(&real)).unwrap_err();
+            assert!(err.contains("projects leads into the real"), "an entry linked into the real root: {err}");
             let link = tmp.join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert!(sandbox_root(Some(link), Some(&real)).is_err(), "a link to the real root");
@@ -256,6 +298,20 @@ mod tests {
             std::os::unix::fs::symlink(&real, &real_link).unwrap();
             assert!(sandbox_root(Some(real.clone()), Some(&real_link)).is_err(), "the real root reached through a link");
         }
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn a_lane_session_runs_only_under_the_copys_state_dir() {
+        let tmp = std::env::temp_dir().join(format!("ccm-lane-{}", uuid::Uuid::new_v4()));
+        let state = tmp.join("state");
+        std::fs::create_dir_all(state.join("lane/a")).unwrap();
+        assert_eq!(lane_cwd(None, "/anywhere"), Ok(()), "outside the lane");
+        assert_eq!(lane_cwd(Some(&state), state.join("lane/a").to_str().unwrap()), Ok(()));
+        let err = lane_cwd(Some(&state), tmp.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("under"), "{err}");
+        assert!(lane_cwd(Some(&state), state.join("lane/../..").to_str().unwrap()).is_err(), "a `..` out of it");
+        assert!(lane_cwd(Some(&state), "lane/a").is_err(), "a relative cwd");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

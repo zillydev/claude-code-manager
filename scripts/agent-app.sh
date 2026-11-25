@@ -42,7 +42,8 @@ stop() {
   fi
 }
 
-release_lane() { "$LANE" release 2>/dev/null || true; }
+# Only a claim whose claimer has ended: a recording running in this worktree keeps its own.
+release_lane() { "$LANE" release --idle 2>/dev/null || true; }
 
 # The real `claude` on PATH, never the claude-tracked wrapper, which would tie the lane's sessions to the user's windows.
 real_claude() {
@@ -54,19 +55,22 @@ real_claude() {
   return 1
 }
 
-# The lane: the agents' sandbox, claimed and logged in, and the real `claude` (or the tap) as CM_CLAUDE_BIN.
+# The lane: the agents' sandbox, claimed and logged in, and the real `claude` (or the tap, given it as CM_TAP_BIN) as CM_CLAUDE_BIN.
 claim_lane() {
   [[ -z "${LANE_CLAIMED:-}" ]] || return 0
-  local bin
+  local bin real
+  real="$(real_claude)" || { log "no claude on PATH for --real-claude"; exit 3; }
+  bin="$real"
   if [[ -n "$TAP" ]]; then
     bin="$ROOT/scripts/claude-tap"
     [[ -x "$bin" ]] || { log "--tap needs scripts/claude-tap in this checkout"; exit 3; }
-  else
-    bin="$(real_claude)" || { log "no claude on PATH for --real-claude"; exit 3; }
+    # The tap runs the real claude it is given and writes under the copy's state dir.
+    export CM_TAP_BIN="$real"
   fi
   "$LANE" claim --pid $$
+  # A start that fails before the copy runs gives the claim back.
+  trap '[[ -n "${LANE_UP:-}" ]] || "$LANE" release 2>/dev/null || true' EXIT
   if ! "$LANE" status | grep -qx 'login=yes'; then
-    release_lane
     log "the agents' sandbox ($("$LANE" path)) is not logged in; the user logs it in once"
     exit 2
   fi
@@ -75,18 +79,30 @@ claim_lane() {
   LANE_CLAIMED=1
 }
 
-# Outside the lane the copy may start only this checkout's stand-in or tap, and only on a sandbox (agent_bridge.rs).
+# Outside the lane the copy may start only this checkout's stand-in, and only on a sandbox (agent_bridge.rs).
 check_claude_bin() {
-  local bin="${CM_CLAUDE_BIN:-}" allowed
+  local bin="${CM_CLAUDE_BIN:-}" allowed="$ROOT/scripts/fake-claude"
   [[ -n "$bin" ]] || return 0
-  for allowed in "$ROOT/scripts/fake-claude" "$ROOT/scripts/claude-tap"; do
-    if [[ -e "$bin" && -e "$allowed" && "$(realpath "$bin")" == "$(realpath "$allowed")" ]]; then
-      export CM_CLAUDE_BIN="$allowed"
-      return 0
+  if [[ -e "$bin" && -e "$allowed" && "$(realpath "$bin")" == "$(realpath "$allowed")" ]]; then
+    export CM_CLAUDE_BIN="$allowed"
+    return 0
+  fi
+  log "CM_CLAUDE_BIN=$bin is not this checkout's scripts/fake-claude; the real claude runs only with --real-claude (the tap with --real-claude --tap)"
+  exit 3
+}
+
+# A directory flag as an absolute path: the copy's children resolve a relative one against their own cwd.
+absolute() { mkdir -p "$1" && (cd "$1" && pwd -P); }
+
+# The guided and agents' sandboxes hold the user's logins: only the lane runs on one.
+check_sandbox() {
+  local base="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager" root
+  for root in "$base/agents" "$base/guided"; do
+    if python3 -I -c 'import os, sys; a, b = (os.path.realpath(p) for p in sys.argv[1:]); sys.exit(0 if a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep) else 1)' "$SANDBOX" "$root"; then
+      log "--sandbox $SANDBOX overlaps $root, which only the real-claude lane (--real-claude) or the user's guided window runs on"
+      exit 3
     fi
   done
-  log "CM_CLAUDE_BIN=$bin is not this checkout's scripts/fake-claude or scripts/claude-tap; the real claude runs only with --real-claude"
-  exit 3
 }
 
 free_port() {
@@ -139,6 +155,10 @@ build() {
 
 start() {
   if alive app; then
+    if [[ -n "$FLAGS" ]]; then
+      log "already running: its sandbox and lane are set at start (scripts/agent-app.sh restart $FLAGS)"
+      exit 3
+    fi
     log "already running (scripts/agent-app.sh restart to rebuild)"
     return 0
   fi
@@ -169,9 +189,11 @@ start() {
   # The app's terminals start claude, which would otherwise inherit the launching Claude Code
   # session's markers: no transcript, that session's permission mode and messaging socket.
   # CCM_AGY_*: a root or home set for another run must not choose this copy's Agy sessions.
+  # CM_TAP_* and CM_LANE_*: only the lane sets them, below.
   local scrub=() v
   for v in $(compgen -e); do
-    if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* ]]; then scrub+=(-u "$v"); fi
+    if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* || "$v" == CM_LANE_* ]]; then scrub+=(-u "$v"); fi
+    if [[ "$v" == CM_TAP_* && -z "$TAP" ]]; then scrub+=(-u "$v"); fi
   done
   # Set after the scrub, which would otherwise remove them. A sandbox for one provider puts the
   # other on an empty root: a sandboxed copy never shows real sessions.
@@ -185,6 +207,8 @@ start() {
   fi
   # The only home this copy may start agy under: without one it refuses, since agy writes to $HOME.
   if [[ -n "$AGY_HOME" ]]; then sandbox_env+=(CCM_AGY_HOME="$AGY_HOME"); fi
+  # The lane's sessions run only under this state dir (agent_bridge::refuse_lane_cwd).
+  if [[ -n "$REAL_CLAUDE" ]]; then sandbox_env+=(CM_LANE_ROOT="$STATE"); fi
   env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"
@@ -201,11 +225,13 @@ start() {
     [[ "$("$ROOT/scripts/ui" js 'document.visibilityState')" == visible ]] && break
     sleep 0.25
   done
+  LANE_UP=1
   log "ready: vite :$port, config $CONFIG_DIR"
 }
 
 cmd="${1:-}"
 shift || true
+FLAGS="$*"
 if [[ "$cmd" == start || "$cmd" == restart ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -220,6 +246,9 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
   [[ -z "$TAP" || -n "$REAL_CLAUDE" ]] || { echo "--tap goes with --real-claude" >&2; exit 3; }
   [[ -z "$REAL_CLAUDE" || -z "$SANDBOX" ]] || { echo "--real-claude runs on the agents' sandbox; drop --sandbox" >&2; exit 3; }
   if [[ -z "$REAL_CLAUDE" ]]; then check_claude_bin; fi
+  if [[ -n "$SANDBOX" ]]; then check_sandbox; SANDBOX="$(absolute "$SANDBOX")"; fi
+  if [[ -n "$AGY_SANDBOX" ]]; then AGY_SANDBOX="$(absolute "$AGY_SANDBOX")"; fi
+  if [[ -n "$AGY_HOME" ]]; then AGY_HOME="$(absolute "$AGY_HOME")"; fi
 fi
 
 case "$cmd" in

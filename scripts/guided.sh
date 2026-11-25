@@ -17,28 +17,16 @@ MIRRORED=(settings.json CLAUDE.md plugins skills hooks agents commands)
 
 log() { printf '\033[1;36m[guided]\033[0m %s\n' "$*" >&2; }
 
-sandbox_claude() {
-  local scrub=() v
-  for v in $(compgen -e); do
-    if [[ "$v" == CLAUDE* ]]; then scrub+=(-u "$v"); fi
-  done
-  env "${scrub[@]+"${scrub[@]}"}" CLAUDE_CONFIG_DIR="$SB_CLAUDE" claude "$@"
-}
-
-logged_in() {
-  local out
-  out="$(sandbox_claude auth status 2>/dev/null)" || true
-  python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1] or "{}").get("loggedIn") is True else 1)' \
-    "$out" 2>/dev/null
-}
+# shellcheck source=scripts/sandbox-lib.sh
+source "$CHECKOUT/scripts/sandbox-lib.sh"
 
 login_check() {
   mkdir -p "$SB_CLAUDE"
-  logged_in && return 0
+  logged_in "$SB_CLAUDE" && return 0
   [[ "${1:-}" == --login ]] || return 1
   echo "Guided mode needs its own Claude login (one time only)."
-  sandbox_claude auth login || true
-  logged_in || { log "not logged in"; return 1; }
+  sandbox_claude "$SB_CLAUDE" auth login || true
+  logged_in "$SB_CLAUDE" || { log "not logged in"; return 1; }
 }
 
 # Owner is the checkout that last reset the sandbox; one whose folder is gone can be taken over.
@@ -110,6 +98,9 @@ PY
 wipe() { chmod -R u+w "$@" 2>/dev/null || true; rm -rf "$@"; }
 
 reset() {
+  mkdir -p "$SANDBOX"
+  # Held from the owner check to the owner write, so two resets cannot both take the sandbox.
+  lock "$OWNER.lock"
   claim
   mkdir -p "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
   local f name src dst
@@ -136,6 +127,7 @@ reset() {
     exit 1
   fi
   printf '%s\n' "$CHECKOUT" >"$OWNER"
+  unlock "$OWNER.lock"
   log "reset; owned by $CHECKOUT"
 }
 
@@ -351,7 +343,7 @@ status() {
   echo "agy=$SB_AGY"
   if [[ -f "$OWNER" ]]; then echo "owner=$(cat "$OWNER")"; else echo "owner=free"; fi
   if ! command -v claude >/dev/null; then echo "login=unknown (no claude on PATH)"
-  elif logged_in; then echo "login=yes"
+  elif logged_in "$SB_CLAUDE"; then echo "login=yes"
   else echo "login=no"; fi
 }
 

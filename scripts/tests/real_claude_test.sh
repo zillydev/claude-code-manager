@@ -55,6 +55,19 @@ sleeper() {
   SLEEPER=$!
 }
 
+started() { ps -o lstart= -p "$1" | sed 's/^ *//'; }
+
+# A holder file as a claim by `checkout` from the live process `pid` writes it.
+held_by() { printf '%s\n%s\n%s\n' "$1" "$2" "$(started "$2")" >"$HOLDER"; }
+
+# A copy of the scripts at another path: another worktree, as far as the claim can tell.
+worktree() {
+  local dir="$HOME/wt-$1"
+  mkdir -p "$dir/scripts"
+  cp "$LANE" "$SCRIPTS/sandbox-lib.sh" "$dir/scripts/"
+  printf '%s\n' "$dir"
+}
+
 path_follows_xdg_then_home() {
   fixture
   [[ "$("$LANE" path)" == "$SB" ]] || fail "home: $("$LANE" path)"
@@ -67,7 +80,7 @@ claim_names_the_worktree_and_sets_haiku() {
   echo '{"model": "opus", "theme": "dark"}' >"$SB/settings.json"
   sleeper
   "$LANE" claim --pid "$SLEEPER" 2>/dev/null || fail "claim"
-  [[ "$(cat "$HOLDER")" == "$CHECKOUT"$'\n'"$SLEEPER" ]] || fail "holder: $(cat "$HOLDER")"
+  [[ "$(cat "$HOLDER")" == "$CHECKOUT"$'\n'"$SLEEPER"$'\n'"$(started "$SLEEPER")" ]] || fail "holder: $(cat "$HOLDER")"
   python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d == {"model": "haiku"}, d' "$SB/settings.json" ||
     fail "settings"
   grep -q stub-in "$SB/.claude.json" || fail "login touched"
@@ -79,7 +92,7 @@ claim_names_the_worktree_and_sets_haiku() {
 claim_refuses_a_live_holder() {
   fixture
   sleeper
-  printf '/some/other/worktree\n%s\n' "$SLEEPER" >"$HOLDER"
+  held_by /some/other/worktree "$SLEEPER"
   local rc=0 err
   err="$("$LANE" claim 2>&1)" || rc=$?
   [[ $rc == 2 ]] || fail "exit $rc"
@@ -101,7 +114,10 @@ claim_refuses_a_holder_whose_copy_runs() {
   TMPS+=("$state")
   sleeper
   echo "$SLEEPER" >"$state/app.pid"
-  printf '%s\n999999\n' "$other" >"$HOLDER"
+  printf '%s\n999999\nnever\n' "$other" >"$HOLDER"
+  echo "$HOME/elsewhere" >"$state/claude-sandbox"
+  [[ "$("$LANE" status)" == *"holder=free (stale"* ]] || fail "a copy on another sandbox counted: $("$LANE" status)"
+  echo "$SB" >"$state/claude-sandbox"
   local rc=0
   "$LANE" claim 2>/dev/null || rc=$?
   [[ $rc == 2 ]] || fail "exit $rc"
@@ -117,6 +133,49 @@ claim_takes_a_stale_holder() {
   "$LANE" claim --pid "$SLEEPER" 2>/dev/null || fail "claim"
   [[ "$(sed -n 1p "$HOLDER")" == "$CHECKOUT" ]] || fail "holder: $(cat "$HOLDER")"
   echo "ok claim_takes_a_stale_holder"
+}
+
+a_reused_pid_is_no_claimer() {
+  fixture
+  sleeper
+  printf '/some/other/worktree\n%s\nMon Jan  1 00:00:00 2001\n' "$SLEEPER" >"$HOLDER"
+  "$LANE" claim 2>/dev/null || fail "a live pid with another start time held it"
+  echo "ok a_reused_pid_is_no_claimer"
+}
+
+one_of_many_claimers_wins() {
+  fixture
+  local i rc wins=0 pids=() dirs=() claimers=()
+  for i in 1 2 3 4 5 6 7 8; do
+    sleeper
+    dirs+=("$(worktree "$i")")
+    pids+=("$SLEEPER")
+  done
+  for i in 0 1 2 3 4 5 6 7; do
+    (rc=0; "${dirs[$i]}/scripts/real-claude.sh" claim --pid "${pids[$i]}" 2>/dev/null || rc=$?; echo "$rc" >"$HOME/rc-$i") &
+    claimers+=($!)
+  done
+  wait "${claimers[@]}"
+  for i in 0 1 2 3 4 5 6 7; do
+    rc="$(cat "$HOME/rc-$i")"
+    if [[ "$rc" == 0 ]]; then ((++wins)); elif [[ "$rc" != 2 ]]; then fail "claimer $i exited $rc"; fi
+  done
+  [[ $wins == 1 ]] || fail "$wins claimers won"
+  [[ ! -e "$HOLDER.lock" ]] || fail "the lock was left behind"
+  echo "ok one_of_many_claimers_wins"
+}
+
+release_idle_keeps_a_running_claimer() {
+  fixture
+  sleeper
+  "$LANE" claim --pid "$SLEEPER" 2>/dev/null
+  "$LANE" release --idle 2>/dev/null
+  [[ -e "$HOLDER" ]] || fail "released while its claimer runs"
+  kill "$SLEEPER"
+  wait "$SLEEPER" 2>/dev/null || true
+  "$LANE" release --idle 2>/dev/null
+  [[ ! -e "$HOLDER" ]] || fail "kept after its claimer ended"
+  echo "ok release_idle_keeps_a_running_claimer"
 }
 
 release_only_by_the_holder() {
@@ -162,7 +221,8 @@ claim_needs_the_sandbox() {
 }
 
 for t in path_follows_xdg_then_home claim_names_the_worktree_and_sets_haiku claim_refuses_a_live_holder \
-  claim_refuses_a_holder_whose_copy_runs claim_takes_a_stale_holder release_only_by_the_holder \
+  claim_refuses_a_holder_whose_copy_runs claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
+  release_idle_keeps_a_running_claimer release_only_by_the_holder \
   reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account claim_needs_the_sandbox; do
   (trap cleanup EXIT; "$t")
 done
