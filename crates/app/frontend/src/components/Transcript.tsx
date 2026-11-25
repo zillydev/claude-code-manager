@@ -770,22 +770,29 @@ export default function Transcript({
             if (turn.type !== "user" && turn.type !== "assistant") {
               return <div className="px-3 py-1.5 text-[11px] text-[var(--color-text-dim)]">No actions</div>;
             }
-            const item = (label: string, onClick: () => void, disabled = false) => (
-              <button
-                role="menuitem"
-                className={menuItemClass}
-                disabled={disabled}
-                onClick={() => {
-                  turnMenu.close();
-                  onClick();
-                }}
-              >
-                {label}
-              </button>
+            const item = (label: string, onClick: () => void, disabled = false, title?: string) => (
+              <span className="block" title={title}>
+                <button
+                  role="menuitem"
+                  className={menuItemClass}
+                  disabled={disabled}
+                  onClick={() => {
+                    turnMenu.close();
+                    onClick();
+                  }}
+                >
+                  {label}
+                </button>
+              </span>
             );
             return (
               <>
-                {item("Fork from here", () => handleFork(turn.fork_uuid))}
+                {item(
+                  "Fork from here",
+                  () => handleFork(turn.fork_uuid),
+                  !!turn.fork_disabled_reason,
+                  turn.fork_disabled_reason ?? FORK_TITLE,
+                )}
                 {item(turn.uuids.some((u) => bookmarkSet.has(u)) ? "Remove bookmark" : "Bookmark", () =>
                   handleToggleBookmark(turn.uuid, turn.uuids),
                 )}
@@ -1031,6 +1038,7 @@ const Turn = memo(function Turn({
           <div className="flex items-baseline gap-2 mb-1 justify-end">
             <TurnActions
               onFork={() => onFork(turn.fork_uuid)}
+              forkDisabledReason={turn.fork_disabled_reason}
               bookmarked={bookmarked}
               onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
               messageId={turn.uuid}
@@ -1079,6 +1087,7 @@ const Turn = memo(function Turn({
             )}
             <TurnActions
               onFork={() => onFork(turn.fork_uuid)}
+              forkDisabledReason={turn.fork_disabled_reason}
               bookmarked={bookmarked}
               onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
               messageId={turn.uuid}
@@ -1223,8 +1232,11 @@ const Turn = memo(function Turn({
   }
 });
 
+const FORK_TITLE = "Create a new session ending at this message, with the history up to here (pre-compaction included)";
+
 function TurnActions({
   onFork,
+  forkDisabledReason,
   bookmarked,
   onToggleBookmark,
   messageId,
@@ -1233,6 +1245,7 @@ function TurnActions({
   onCopyImage,
 }: {
   onFork: () => void;
+  forkDisabledReason?: string;
   bookmarked: boolean;
   onToggleBookmark: () => void;
   messageId: string;
@@ -1267,18 +1280,20 @@ function TurnActions({
       >
         {(close) => (
           <>
-            <button
-              role="menuitem"
-              className={menuItemClass}
-              disabled={busy}
-              title="Create a new session ending at this message — a verbatim copy of the file up to here, keeping pre-compaction history"
-              onClick={() => {
-                close();
-                onFork();
-              }}
-            >
-              Fork from here
-            </button>
+            {/* WKWebView shows no tooltip on a disabled button, so the wrapper carries it. */}
+            <span className="block" title={forkDisabledReason ?? FORK_TITLE}>
+              <button
+                role="menuitem"
+                className={menuItemClass}
+                disabled={busy || !!forkDisabledReason}
+                onClick={() => {
+                  close();
+                  onFork();
+                }}
+              >
+                Fork from here
+              </button>
+            </span>
             <button
               role="menuitem"
               className={menuItemClass}

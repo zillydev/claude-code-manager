@@ -7,7 +7,7 @@ text is exactly Label, else contains it), or two numbers `X Y` in CSS px.
   ui [--guided] windows             --guided targets the guided dev app (make dev-guided)
   ui snap [PATH] [--width PT]       PNG of the webview (default: <state>/snap-NNN.png)
   ui js EXPR | ui js --body 'stmts; return x'
-  ui click TARGET [--double|--right]  --right opens the page's own menu (not in an editable field)
+  ui click TARGET [--double|--right] [--mods cmd,shift]  --right opens the page's own menu (not in an editable field)
   ui hover TARGET                   JS-synthesized: no CSS :hover
   ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, ...)
   ui text [SELECTOR]                visible text, trimmed
@@ -164,6 +164,7 @@ def main():
     sp.add_argument("target", nargs="+")
     sp.add_argument("--double", action="store_true")
     sp.add_argument("--right", action="store_true")
+    sp.add_argument("--mods", default="", help="modifiers held for the click, comma-separated: cmd, shift, alt, ctrl")
     sp = sub.add_parser("hover")
     sp.add_argument("target", nargs="+")
     sp = sub.add_parser("type")
@@ -219,6 +220,7 @@ def main():
         if a.cmd == "click":
             req["count"] = 2 if a.double else 1
             req["button"] = "right" if a.right else "left"
+            req["mods"] = [m for m in a.mods.split(",") if m]
         request(req)
         if a.cmd == "hover":
             # WebKit drops native mouse moves in an inactive app: synthesize them so React's

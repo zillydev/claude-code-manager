@@ -124,11 +124,13 @@ export default function Dropdown({
 export function ConfirmMenuItem({
   label,
   confirmLabel,
+  title,
   onConfirm,
   close,
 }: {
   label: string;
   confirmLabel: string;
+  title?: string;
   onConfirm: () => void;
   close: () => void;
 }) {
@@ -136,6 +138,7 @@ export function ConfirmMenuItem({
   return confirming ? (
     <button
       role="menuitem"
+      title={title}
       className={`${menuItemClass} text-[var(--color-error)] font-medium`}
       onClick={(e) => {
         e.stopPropagation();
@@ -148,6 +151,7 @@ export function ConfirmMenuItem({
   ) : (
     <button
       role="menuitem"
+      title={title}
       className={`${menuItemClass} text-[var(--color-error)]`}
       onClick={(e) => {
         e.stopPropagation();

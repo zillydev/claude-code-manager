@@ -247,20 +247,23 @@ export default function App() {
     if (target) invoke("terminal_close", { sessionId: target.sessionId }).catch(() => {});
   }, [target]);
 
-  // Deleting a session whose claude still runs would leave it writing after the file moved, so its terminal
-  // closes first — after asking, the way ⌘W does, if Claude is mid-turn in any of them.
+  // A CLI still running would write after its session's files went, so each terminal closes first, awaited: an agy
+  // holds its session's lock until it exits. Asks first, the way ⌘W does, if a CLI is mid-turn in any of them.
   const [deletePrompt, setDeletePrompt] = useState<{ all: SessionSummary[]; working: SessionSummary[] } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const trashSessions = useCallback(
     async (all: SessionSummary[]) => {
-      await Promise.all(
-        all.filter((s) => activity.get(s.id)?.hosted).map((s) => invoke("terminal_close", { sessionId: s.id }).catch(() => {})),
-      );
+      await Promise.all(all.map((s) => invoke("terminal_close", { sessionId: s.id }).catch(() => {})));
       const results = await Promise.allSettled(all.map((s) => invoke("delete_session", { filePath: s.file_path })));
-      results.forEach((r, i) => r.status === "rejected" && console.error(`delete failed: ${all[i].file_path}`, r.reason));
-      if (all.some((s) => s.id === target?.sessionId)) setTarget(null);
+      const deleted = all.filter((_, i) => results[i].status === "fulfilled");
+      const failed = results.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []));
+      // A trashed Claude session can come back with its tags; a deleted Agy session cannot.
+      for (const s of deleted) if (providerOf(s) === "agy") metaOpsRef.current.dropSession(s.id);
+      if (deleted.some((s) => s.id === target?.sessionId)) setTarget(null);
+      setDeleteError(failed.length > 0 ? failed.join("\n") : null);
       refresh();
     },
-    [activity, target, refresh],
+    [target, refresh],
   );
   const deleteSessions = useCallback(
     async (all: SessionSummary[]) => {
@@ -612,6 +615,17 @@ export default function App() {
         </>
       )}
       <main className="flex-1 overflow-hidden flex flex-col">
+        {deleteError && (
+          <div className="mx-4 mt-2 px-3 py-2 rounded border border-[var(--color-error)] bg-[var(--color-surface)] text-xs flex items-start justify-between gap-3">
+            <span className="text-[var(--color-error)] whitespace-pre-line">{deleteError}</span>
+            <button
+              onClick={() => setDeleteError(null)}
+              className="text-[var(--color-text-dim)] hover:text-[var(--color-text)]"
+            >
+              dismiss
+            </button>
+          </div>
+        )}
         {openMissing && (
           <div className="mx-4 mt-2 px-3 py-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)] text-xs flex items-center justify-between gap-3">
             <span className="text-[var(--color-text-dim)]">{openMissing}</span>
@@ -754,6 +768,7 @@ export default function App() {
         <ConfirmStopDialog
           kind="delete"
           sessions={deletePrompt.working}
+          deleteTargets={deletePrompt.all}
           onCancel={() => setDeletePrompt(null)}
           onConfirm={() => {
             void trashSessions(deletePrompt.all);

@@ -203,10 +203,10 @@ impl Pairing {
 
 /// A subagent this session spawned, from `brain/<cid>/.system_generated/subagents/<uuid>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Manifest {
+pub(crate) struct Manifest {
     conversation: String,
     role: Option<String>,
-    spawn_step: Option<u64>,
+    pub(crate) spawn_step: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -219,7 +219,7 @@ struct ManifestFile {
     spawn_step_index: Option<u64>,
 }
 
-fn read_manifests(files: &SessionFiles) -> Vec<Manifest> {
+pub(crate) fn read_manifests(files: &SessionFiles) -> Vec<Manifest> {
     let Ok(entries) = std::fs::read_dir(files.subagents_dir()) else { return Vec::new() };
     let mut out: Vec<Manifest> = entries
         .flatten()

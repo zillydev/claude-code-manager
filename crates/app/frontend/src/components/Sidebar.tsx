@@ -45,6 +45,7 @@ import { sessionLink } from "../lib/sessionLink";
 import { openBadge } from "../lib/openSessions";
 import { useOpenSessions } from "../hooks/useOpenSessions";
 import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Selection } from "../lib/selection";
+import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
 
 interface Props {
@@ -902,8 +903,9 @@ export default function Sidebar({
                           Copy link
                         </button>
                         <ConfirmMenuItem
-                          label="Delete"
-                          confirmLabel="Confirm delete"
+                          label={deleteLabels([s]).idle}
+                          confirmLabel={deleteLabels([s]).armed}
+                          title={deleteLabels([s]).title}
                           close={close}
                           onConfirm={async () => {
                             setDeletingId(s.id);
@@ -931,6 +933,7 @@ export default function Sidebar({
           <span className="text-[var(--color-text)]">{picks.length} selected</span>
           <button
             disabled={bulkDeleting}
+            title={deleteLabels(picks).title}
             onClick={() => {
               if (!confirmBulk) setConfirmBulk(true);
               else void deletePicks();
@@ -940,7 +943,7 @@ export default function Sidebar({
             }`}
           >
             {bulkDeleting && <Spinner />}
-            {confirmBulk ? `Delete ${picks.length}` : "Delete"}
+            {confirmBulk ? deleteLabels(picks).armed : "Delete"}
           </button>
           <button
             onClick={() => setSelection(noSelection)}
@@ -963,6 +966,7 @@ export default function Sidebar({
             const entry = meta.sessions[s.id];
             // Right-clicking one of several picked rows acts on all of them; any other row, on itself.
             const many = picks.length > 1 && selection.ids.has(s.id);
+            const labels = deleteLabels(many ? picks : [s]);
             const item = (label: string, onClick: () => void) => (
               <button
                 role="menuitem"
@@ -994,6 +998,7 @@ export default function Sidebar({
                     by accident, and this deletes a session. */}
                 <button
                   role="menuitem"
+                  title={labels.title}
                   className={`${menuItemClass} text-[var(--color-error)] ${confirmDelete ? "font-medium" : ""}`}
                   onClick={() => {
                     if (!confirmDelete) {
@@ -1006,13 +1011,7 @@ export default function Sidebar({
                     else void onDelete([s]);
                   }}
                 >
-                  {many
-                    ? confirmDelete
-                      ? `Confirm delete ${picks.length}`
-                      : `Delete ${picks.length} sessions`
-                    : confirmDelete
-                      ? "Confirm delete"
-                      : "Delete"}
+                  {confirmDelete ? labels.armed : labels.idle}
                 </button>
               </>
             );

@@ -15,7 +15,7 @@ The user does only the final check. Before you stop and ask for it, exercise the
 - runs its own Vite server from **this checkout**, so frontend edits hot-reload into it;
 - uses a throwaway config dir (`/tmp/ccm-agent-<hash>/config`), so the user's config, bookmarks, session meta and status file are untouched.
 
-It reads the user's real `~/.claude` and Agy (`~/.gemini/antigravity-cli`) sessions. Treat them as read-only: never press delete, fork, rename or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete, fork and the status-plugin toggle (`agent_bridge::refuse_in_agent`), showing an error instead; guard any new command that writes `~/.claude` the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
+It reads the user's real `~/.claude` and Agy (`~/.gemini/antigravity-cli`) sessions. Treat them as read-only: never press delete, fork, rename or anything that writes a session file, and don't start claude in the terminal tab unless the change is about it. As a backstop the agent copy refuses delete and fork (`agent_bridge::refuse_in_agent_for`) unless that provider's store is a sandbox (`--sandbox`, `--agy-sandbox`) apart from the real one and the target is inside it, showing an error instead; guard any new command that writes a session store the same way. A command that opens another app on the user's screen goes through `agent_bridge::outside_effect`, which the copy records for `scripts/ui effects` instead of doing.
 
 | command | when |
 |---|---|
@@ -43,6 +43,7 @@ scripts/ui text [selector]            # visible text, cheaper than a screenshot
 scripts/ui find 'text=Compact'        # matches with boxes
 scripts/ui click 'text=Settings'      # real, trusted clicks (scrolls into view first, and lets the scroll land)
 scripts/ui click --right 'text=Question 3'   # opens the page's own right-click menu
+scripts/ui click --mods cmd '[data-session-id="…"]'   # a click with keys held: ⌘-click picks another row
 scripts/ui click 'input[placeholder^="Filter"]'; scripts/ui type 'query'
 scripts/ui key Escape; scripts/ui key cmd+k; scripts/ui key shift+Tab
 scripts/ui key cmd+a; scripts/ui key Backspace   # ⌘ keys the page doesn't take run the app menu item, as in the real app

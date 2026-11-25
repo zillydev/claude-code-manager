@@ -1,7 +1,10 @@
 //! Antigravity CLI (`agy`) sessions: a SQLite database per conversation under `<agy_root>/conversations/`, with a
-//! JSONL export of its steps under `brain/<uuid>/`. Everything here is read-only.
+//! JSONL export of its steps under `brain/<uuid>/`. Everything here only reads them, apart from [`fork`] and
+//! [`delete`], which write only the fork's files and remove only the deleted session's.
 
+pub mod delete;
 pub mod discover;
+pub mod fork;
 pub mod presence;
 pub mod proto;
 pub mod tail;

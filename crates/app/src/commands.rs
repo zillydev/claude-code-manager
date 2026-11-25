@@ -69,11 +69,6 @@ fn is_agy(file_path: &str) -> bool {
     Provider::try_from_path(std::path::Path::new(file_path)) == Some(Provider::Agy)
 }
 
-/// What the app does not do to an Agy session, said the same way by every command that won't.
-fn agy_unsupported(doing: &str) -> String {
-    format!("{doing} an Antigravity CLI session is not supported.")
-}
-
 /// The sessions list, served from the app-global `Shared` cache (computed once,
 /// single-flight, refreshed by the background poller). discover() fully parses
 /// every session file, so it runs at most once across all windows;
@@ -415,55 +410,60 @@ fn tail_loop(
     }
 }
 
-/// Move a session file to the app trash (recoverable). Returns Ok(()) on success.
+/// Delete a session: a Claude session moves to the app trash (recoverable); an Agy session, which has no trash, is
+/// removed for good.
 #[tauri::command]
 pub async fn delete_session(file_path: String) -> Result<(), String> {
-    if is_agy(&file_path) {
-        return Err(agy_unsupported("Deleting"));
-    }
-    crate::agent_bridge::refuse_in_agent("delete a session")?;
+    let path = PathBuf::from(&file_path);
+    let provider = Provider::try_from_path(&path).ok_or("no session file to delete")?;
+    crate::agent_bridge::refuse_in_agent_for(provider, &path, "delete a session")?;
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
-        store::trash_session(&root, std::path::Path::new(&file_path)).map_err(|e| e.to_string())?;
+        match provider {
+            Provider::Claude => {
+                let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
+                store::trash_session(&root, &path).map_err(|e| e.to_string())?;
+            }
+            Provider::Agy => {
+                for warning in store::agy::delete::delete(&path).map_err(|e| format!("{e:#}"))? {
+                    eprintln!("[delete_session] {} deleted, but an Antigravity CLI index kept it: {warning}", path.display());
+                }
+            }
+        }
         Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Fork: copy the source file's lines up to `fork_uuid` in FILE order as a new
-/// session, changing only what session identity requires (see
-/// [`session::clone`](claude_code_manager_core::session::clone)). Nothing is
-/// flattened, trimmed, or re-uuid'd, so abandoned branches, pre-compaction
-/// segments, attachments and system lines all come along and the copy carries
-/// exactly the history the source had at that point.
-///
-/// Resolving by uuid against the current file (not a positional index) is
-/// required: the live-tail renders streamed turns with batch-local indices, so
-/// an index can truncate the fork; the uuid is stable and found at its true
-/// position here.
+/// Fork a session after the message `fork_uuid`, by uuid rather than a live-tail index, which can be batch-local.
+/// See [`clone_prefix`] and [`store::agy::fork::fork`]; an Agy fork can't be given a title, so one is refused.
 #[tauri::command]
 pub async fn fork_session(
     file_path: String,
     fork_uuid: String,
     custom_title: Option<String>,
 ) -> Result<CommitResult, String> {
-    if is_agy(&file_path) {
-        return Err(agy_unsupported("Forking"));
+    let path = PathBuf::from(&file_path);
+    let provider = Provider::try_from_path(&path).ok_or("no session file to fork")?;
+    if provider == Provider::Agy && custom_title.is_some() {
+        return Err("An Antigravity CLI fork cannot be given a title.".to_string());
     }
-    crate::agent_bridge::refuse_in_agent("fork a session")?;
-    // read_raw + write on a potentially-large file — off the main thread.
+    crate::agent_bridge::refuse_in_agent_for(provider, &path, "fork a session")?;
+    let cut = uuid::Uuid::parse_str(&fork_uuid).map_err(|e| format!("invalid fork uuid: {e}"))?;
+    // Both copy and rewrite a potentially large session: off the main thread.
     tauri::async_runtime::spawn_blocking(move || -> Result<CommitResult, String> {
-        let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
-        let path = PathBuf::from(&file_path);
-        let lines = read_raw(&path).map_err(|e| e.to_string())?;
-        let cut = uuid::Uuid::parse_str(&fork_uuid)
-            .map_err(|e| format!("invalid fork uuid: {e}"))?;
-        // Launch cwd (first cwd in file order) so the copy lands in the same
-        // project dir as the source and stays resumable.
-        let cwd = first_cwd(&lines).unwrap_or_else(|| ".".to_string());
-        let opts = CloneOpts { target_cwd: cwd, custom_title };
-        clone_prefix(&root, &lines, cut, &opts).map_err(|e| e.to_string())
+        match provider {
+            Provider::Claude => {
+                let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
+                let lines = read_raw(&path).map_err(|e| e.to_string())?;
+                // Launch cwd (first cwd in file order) so the copy lands in the same
+                // project dir as the source and stays resumable.
+                let cwd = first_cwd(&lines).unwrap_or_else(|| ".".to_string());
+                let opts = CloneOpts { target_cwd: cwd, custom_title };
+                clone_prefix(&root, &lines, cut, &opts).map_err(|e| e.to_string())
+            }
+            Provider::Agy => store::agy::fork::fork(&path, cut).map_err(|e| format!("{e:#}")),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
