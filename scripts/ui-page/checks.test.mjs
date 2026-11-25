@@ -85,11 +85,20 @@ test("row kinds follow the rows contract", () => {
   assert.equal(rowKindOf(el({})), "div");
 });
 
-test("covered: a control floats when it or an ancestor up to its scroller is positioned out of the flow", () => {
-  assert.equal(floats(["static", "static", "absolute"]), true, "a button in an absolute wrapper");
-  assert.equal(floats(["sticky"]), true);
-  assert.equal(floats(["static", "relative", "static"]), false);
+test("covered: a control floats when it or an ancestor below its scroller is positioned out of the flow", () => {
+  const at = (position, more = {}) => ({ position, scroller: false, dialog: false, ...more });
+  assert.equal(floats([at("static"), at("static"), at("absolute")]), true, "a button in an absolute wrapper");
+  assert.equal(floats([at("sticky")]), true);
+  assert.equal(floats([at("static"), at("relative"), at("static")]), false);
   assert.equal(floats([]), false);
+  assert.equal(floats([at("static"), at("absolute", { scroller: true })]), false, "the scroller's own positioning");
+  assert.equal(floats([at("static"), at("relative", { scroller: true }), at("fixed")]), false, "beyond the scroller");
+});
+
+test("covered: a control inside a dialog is the dialog's, drawn over the page on purpose", () => {
+  const at = (position, more = {}) => ({ position, scroller: false, dialog: false, ...more });
+  assert.equal(floats([at("absolute"), at("fixed", { dialog: true })]), false);
+  assert.equal(floats([at("static", { dialog: true })]), false);
 });
 
 test("still: rows below the change move with it, and that is no fault", () => {

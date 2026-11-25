@@ -30,10 +30,15 @@ function coveredFaults(texts, controls, topControlAt) {
   return faults;
 }
 
-/** Whether a control floats over the page: it or an ancestor up to its scroller (`positions`, its own first) is
- * positioned out of the flow, as the transcript's scroll buttons are inside an absolute wrapper. */
-function floats(positions) {
-  return positions.some((p) => p === "fixed" || p === "absolute" || p === "sticky");
+/** Whether a control floats: it or an ancestor below its scroller (`chain`: {position, scroller, dialog}, its own
+ * first) is fixed, absolute or sticky. One inside a dialog belongs to it: a dialog covers the page on purpose. */
+function floats(chain) {
+  if (chain.some((c) => c.dialog)) return false;
+  for (const c of chain) {
+    if (c.scroller) return false;
+    if (c.position === "fixed" || c.position === "absolute" || c.position === "sticky") return true;
+  }
+  return false;
 }
 
 /** Throws (scripts/ui exits 2) on a log no judgement can be made from. */
@@ -138,16 +143,17 @@ function describe(el) {
 /** The page's visible text, clipped to each scroller's visible box, and the controls drawn over the page. */
 function coveredInPage(controlsSel) {
   const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  const positions = (el) => {
+  const chain = (el) => {
     const out = [];
     for (let at = el; at && at !== document.body; at = at.parentElement) {
-      out.push(getComputedStyle(at).position);
-      if (at !== el && /(auto|scroll)/.test(getComputedStyle(at).overflowY)) break;
+      const s = getComputedStyle(at);
+      const dialog = at.getAttribute("role") === "dialog" || at.getAttribute("aria-modal") === "true";
+      out.push({ position: s.position, scroller: at !== el && /(auto|scroll)/.test(s.overflowY), dialog });
     }
     return out;
   };
   const controls = [...document.querySelectorAll("button, a[href], [role=button]")]
-    .filter((el) => shown(el) && floats(positions(el)))
+    .filter((el) => shown(el) && floats(chain(el)))
     .concat(controlsSel ? [...document.querySelectorAll(controlsSel)].filter(shown) : []);
   const unique = [...new Set(controls)];
   const boxOf = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });

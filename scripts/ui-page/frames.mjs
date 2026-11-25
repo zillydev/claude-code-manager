@@ -53,7 +53,44 @@ function findScroller(sel, marks) {
 
 const round = (v) => Math.round(v * 10) / 10;
 
-/** Starts the log. `until`, a page expression, is judged on every frame; `done(ms)` resolves once it held. */
+/**
+ * `--until` judged frame by frame: only frames seen after `arm()` (once `--during` has run) count, and an expression
+ * that throws ends every wait with its error.
+ */
+function untilGate(holds) {
+  const gate = { met: null, error: null, armed: false, waiters: [] };
+  const settle = (fn) => {
+    for (const w of gate.waiters.splice(0)) {
+      clearTimeout(w.timer);
+      fn(w);
+    }
+  };
+  gate.arm = () => {
+    gate.armed = true;
+  };
+  gate.see = (t) => {
+    if (!gate.armed || gate.met !== null || gate.error) return;
+    try {
+      if (holds()) {
+        gate.met = t;
+        settle((w) => w.resolve(true));
+      }
+    } catch (e) {
+      gate.error = e instanceof Error ? e : new Error(String(e));
+      settle((w) => w.reject(gate.error));
+    }
+  };
+  gate.done = (ms) => {
+    if (gate.error) return Promise.reject(gate.error);
+    if (gate.met !== null || !gate.armed) return Promise.resolve(gate.met !== null);
+    return new Promise((resolve, reject) => {
+      gate.waiters.push({ resolve, reject, timer: setTimeout(() => resolve(false), ms) });
+    });
+  };
+  return gate;
+}
+
+/** Starts the log, with `--until` (a page expression) judged by `untilGate`. */
 function framesStart({ marks = [], scroller = null, until = null, max = 3000 } = {}) {
   window.__cmFrames?.stop();
   const sc = findScroller(scroller, marks);
@@ -63,17 +100,11 @@ function framesStart({ marks = [], scroller = null, until = null, max = 3000 } =
     if (!ids.has(el)) ids.set(el, nextId++);
     return ids.get(el);
   };
-  const holds = until ? new Function(`return !!(${until});`) : null;
-  const rec = { marks, frames: [], running: true, t0: null, last: null, dropped: 0, met: null, waiters: [] };
-  rec.done = (ms) =>
-    rec.met !== null || !holds
-      ? Promise.resolve(rec.met !== null)
-      : new Promise((resolve) => {
-          const waiter = { resolve, timer: setTimeout(() => resolve(false), ms) };
-          rec.waiters.push(waiter);
-        });
+  const gate = untilGate(until ? new Function(`return !!(${until});`) : () => true);
+  const rec = { marks, frames: [], running: true, t0: null, last: null, dropped: 0, gate };
   const tick = (now) => {
     if (!rec.running) return;
+    requestAnimationFrame(tick);
     if (rec.t0 === null) rec.t0 = now;
     const top = sc === document.scrollingElement ? 0 : sc.getBoundingClientRect().top;
     const frame = {
@@ -93,23 +124,16 @@ function framesStart({ marks = [], scroller = null, until = null, max = 3000 } =
       }
     });
     rec.frames.push(frame);
-    if (holds && rec.met === null && holds()) {
-      rec.met = frame.t;
-      for (const w of rec.waiters.splice(0)) {
-        clearTimeout(w.timer);
-        w.resolve(true);
-      }
-    }
+    gate.see(frame.t);
     if (rec.frames.length > max) {
       rec.frames.shift();
       rec.dropped++;
     }
     rec.last = now;
-    requestAnimationFrame(tick);
   };
   rec.stop = () => {
     rec.running = false;
-    return { marks: rec.marks, dropped: rec.dropped, until: rec.met, frames: rec.frames };
+    return { marks: rec.marks, dropped: rec.dropped, until: gate.met, frames: rec.frames };
   };
   window.__cmFrames = rec;
   requestAnimationFrame(tick);
@@ -124,4 +148,4 @@ function framesStop() {
   return rec.stop();
 }
 
-export { rowKindOf, rowKey, findScroller, framesStart, framesStop };
+export { rowKindOf, rowKey, untilGate, findScroller, framesStart, framesStop };

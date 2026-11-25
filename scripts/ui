@@ -276,7 +276,7 @@ def until_held(w, timeout):
     deadline = time.time() + timeout
     while True:
         left = deadline - time.time()
-        if js(w, f"return await window.__cmFrames.done({max(0, min(left, 10)) * 1000:.0f});"):
+        if js(w, f"return await window.__cmFrames.gate.done({max(0, min(left, 10)) * 1000:.0f});"):
             return True
         if left <= 10:
             return False
@@ -291,6 +291,8 @@ def record_frames(w, a, marks):
             r = subprocess.run(a.during, shell=True)
             if r.returncode != 0:
                 die(2, f"--during exited {r.returncode}: {a.during}")
+        # Frames before this point saw the page before --during ran: --until does not count them.
+        js(w, "window.__cmFrames.gate.arm();")
         if a.until:
             held = until_held(w, a.timeout)
         else:
@@ -511,9 +513,10 @@ else if (el?.isContentEditable) getSelection().selectAllChildren(el), getSelecti
             a.during = None
             page(w, f"framesStart({json.dumps({'marks': a.mark, 'scroller': a.scroller, 'until': a.until})})")
             start, held = time.time(), a.until is None
+            js(w, "window.__cmFrames.gate.arm();")
             while len(shots) < a.strip:
                 shots.append(request({"cmd": "snap", "window": w, "path": os.path.abspath(next_snap())})["path"])
-                if a.until and js(w, "return window.__cmFrames.met !== null;"):
+                if a.until and js(w, "return window.__cmFrames.gate.met !== null;"):
                     held = True
                     break
                 time.sleep(max(0, start + span * len(shots) / a.strip - time.time()))
