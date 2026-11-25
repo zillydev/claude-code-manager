@@ -472,7 +472,12 @@ export default function Sidebar({
               trigger={<ChevronDown size={11} />}
               title="Start a session with…"
               triggerClassName="h-full flex items-center px-0.5 py-1 hover:bg-white/10"
-              onOpenChange={(o) => o && checkAgy()}
+              // The menu and the new-session popover share the slot under this row; the popover would cover it.
+              onOpenChange={(o) => {
+                if (!o) return;
+                checkAgy();
+                setNewOpen(false);
+              }}
             >
               {(close) => (
                 <div className="text-[var(--color-text)]">
