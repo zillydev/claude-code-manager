@@ -47,6 +47,7 @@ import { useOpenSessions } from "../hooks/useOpenSessions";
 import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Selection } from "../lib/selection";
 import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
+import { sessionRowMarks } from "../lib/sessionRow";
 
 interface Props {
   sessions: SessionSummary[];
@@ -629,7 +630,7 @@ export default function Sidebar({
             return (
             <div
               key={s.id}
-              data-session-id={s.id}
+              {...sessionRowMarks(s.id, activeId)}
               onContextMenu={(e) => {
                 setConfirmDelete(false);
                 rowMenu.open(e, s);
@@ -730,7 +731,7 @@ export default function Sidebar({
                       <ProviderIcon provider={s.provider} />
                       <span className="truncate">{s.project_label}</span>
                     </span>
-                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0">
+                    <span className="text-[10px] text-[var(--color-text-dim)] ml-2 shrink-0" data-clock={linkCopiedId === s.id ? undefined : ""}>
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
                     </span>
                   </div>

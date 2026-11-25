@@ -4,7 +4,7 @@
 
 Before handing a change to the user for verification:
 
-1. `make test`: `make lint` (`proj check` and clippy), `cargo test`, `bash scripts/tests/guided_test.sh`, the frontend tests and `tsc --noEmit`.
+1. `make test`: `make lint` (`proj check` and clippy), `cargo test`, the shell tests (`scripts/tests/guided_test.sh`, `real_claude_test.sh`, `agent_app_test.sh`), the driver's page tests (`node --test scripts/ui-page/`), the frontend tests and `tsc --noEmit`.
 2. For anything the UI shows, use the `verify-ui` skill: exercise the change in the hidden agent app (`scripts/agent-app.sh`, `scripts/ui`), look at the screenshots, check `scripts/ui logs`, and fix what you find. Save that walk as a proof in `scripts/proofs/` (the skill's "Proofs") and run `make proofs`: every proof must pass.
 3. Report what you exercised, the proofs you added and the `make proofs` result, and attach the final screenshot paths; list only what the agent app cannot check.
 4. Hand off to the user in the guided dev window per the `verify-ui` skill ("Hand off to the user"): sandbox, prepared sessions, one step per message. Skip it for backend-only changes; for real-data-only changes give plain `make dev` steps instead.

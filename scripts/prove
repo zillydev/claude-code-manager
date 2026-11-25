@@ -71,6 +71,8 @@ for proof in "${proofs[@]}"; do
       break
     fi
   done
+  # The stand-in's clock (spec B, "Time"): two runs write the same times. `# clock: wall` keeps the wall clock.
+  if grep -q '^# clock: *wall *$' "$proof"; then unset FAKE_CLAUDE_CLOCK; else export FAKE_CLAUDE_CLOCK=2026-11-01T09:00:00Z; fi
   if [[ -n "$broke" ]]; then
     keep
     report+=("FAIL  $name  the $broke failed  log: $log")
@@ -98,6 +100,8 @@ for proof in "${proofs[@]}"; do
     why="${why:+$why; }console errors"
   fi
   scripts/ui snap "$shot" >/dev/null 2>&1 || true
+  # The contract's cleanup hook: what the proof's stand-ins left in its sandbox.
+  if [[ -x scripts/sandbox-cleanup ]]; then scripts/sandbox-cleanup "$sandbox" >>"$log" 2>&1 || true; fi
   if [[ "$status" == FAIL ]]; then
     failed=1
     keep

@@ -3,12 +3,36 @@
 
 Targets are a CSS selector, `text=Label` (the smallest visible element whose
 text is exactly Label, else contains it), or two numbers `X Y` in CSS px.
+Every verb exits 0 when it did what it says, 1 when what it waited for or
+checked did not hold, 2 when it could not run.
 
   ui [--guided] windows             --guided targets the guided dev app (make dev-guided)
-  ui snap [PATH] [--width PT]       PNG of the webview (default: <state>/snap-NNN.png)
+  ui snap [PATH] [--width PT] [--element TARGET [--pad N]] [--still]
+                                    PNG of the webview (default: <state>/snap-NNN.png); --element: only that
+                                    element's box, scrolled into view; --still: the hover moved off the page,
+                                    animations, transitions and the caret stopped and clock-drawn [data-clock]
+                                    elements hidden, for this snap only
   ui js EXPR | ui js --body 'stmts; return x'
   ui click TARGET [--double|--right] [--mods cmd,shift]  --right opens the page's own menu (not in an editable field)
-  ui hover TARGET                   JS-synthesized: no CSS :hover
+  ui hover TARGET [--js]            a real hover (CSS :hover, trusted mouseenter); --js: JS-synthesized events instead
+  ui unhover                        moves the hover off every element
+  ui scroll TARGET --by DY          native wheel events at the target (positive DY scrolls down); returns once the
+                                    scroll position has held for two frames, printing how far it moved
+  ui drag FROM TO [--steps N]       mouse down at FROM, N drags, up at TO (each a target or X,Y)
+  ui compose TARGET TEXT [--steps S ...]  input-method typing: marked text per step (default: TEXT's prefixes), then TEXT
+  ui paste TARGET [--text T] [--file PATH ...]   a paste event carrying them; uncancelled text goes into an editable target
+  ui drop TARGET --file PATH ...    dragenter, dragover and drop on the target carrying the files
+  ui clipboard [--clear]            what the page copied (Copy, ⌘C, ⌘X, Copy as image): the copy never writes or
+                                    reads the system pasteboard
+  ui pasteboard                     the system pasteboard's change count (never its contents)
+  ui frames [--mark SEL ...] [--scroller SEL] (--until EXPR --timeout S | --for MS) [--strip N] [--out PATH]
+                                    the boxes of marked elements and the scroll on every frame; prints the log's path
+                                    (and with --strip, N snaps across the run). --for waits on the clock: for looking,
+                                    never in a proof
+  ui check covered [--controls SEL]
+  ui check still --mark SEL ... --during CMD --until EXPR --timeout S [--scroller SEL]
+  ui check pinned [--mark SEL ...] --during CMD --until EXPR --timeout S [--scroller SEL]
+                                    one line per fault and exit 1; see the verify-ui skill
   ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, ...)
   ui text [SELECTOR]                visible text, trimmed
   ui find TARGET                    matches with their boxes
@@ -22,10 +46,13 @@ text is exactly Label, else contains it), or two numbers `X Y` in CSS px.
   ui resize W H
 """
 import argparse
+import base64
 import glob
 import hashlib
 import json
+import mimetypes
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -35,6 +62,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 STATE = "/tmp/ccm-agent-" + hashlib.sha1(ROOT.encode()).hexdigest()[:8]
 SOCK = os.environ.get("CM_AGENT_SOCK", os.path.join(STATE, "config", "agent.sock"))
 START_HINT = "scripts/agent-app.sh start"
+PAGE_DIR = os.path.join(ROOT, "scripts", "ui-page")
+# Rows, as the rows contract defines them: what `check pinned` follows by default.
+ROWS = "[data-seg-id], [data-chat-block], [data-chat-prompt]"
+# The guided window is the user's: only reading and snapping reach it.
+GUIDED_VERBS = {"windows", "snap", "js", "text", "find", "wait", "until", "logs", "native"}
 
 # Resolves a target to its element in the page; shared by click, hover, find, wait.
 FIND_JS = r"""
@@ -71,9 +103,29 @@ return el.tagName;
 """
 
 
-def next_snap():
-    """Numbered, so a screenshot survives the next one."""
-    return os.path.join(STATE, f"snap-{len(glob.glob(os.path.join(STATE, 'snap-*.png'))) + 1:03d}.png")
+def die(code, msg):
+    print(f"ui: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def next_snap(kind="snap", ext="png"):
+    """Numbered, so a file survives the next one."""
+    return os.path.join(STATE, f"{kind}-{len(glob.glob(os.path.join(STATE, f'{kind}-*.{ext}'))) + 1:03d}.{ext}")
+
+
+def page_code():
+    """scripts/ui-page/*.mjs as one script body: frames.mjs first, since the checks use its helpers."""
+    parts = []
+    for name in ("frames.mjs", "checks.mjs"):
+        with open(os.path.join(PAGE_DIR, name), encoding="utf-8") as f:
+            text = f.read()
+        text = re.sub(r"^import .*?;\s*$", "", text, flags=re.M)
+        parts.append(re.sub(r"^export \{[^}]*\};?\s*$", "", text, flags=re.M))
+    return "\n".join(parts)
+
+
+def page(window, call):
+    return js(window, page_code() + f"\nreturn await ({call});")
 
 
 def request(req, timeout=20):
@@ -82,7 +134,7 @@ def request(req, timeout=20):
     try:
         s.connect(SOCK)
     except OSError:
-        sys.exit(f"ui: no agent app at {SOCK} (start it: {START_HINT})")
+        die(2, f"no agent app at {SOCK} (start it: {START_HINT})")
     s.sendall((json.dumps(req) + "\n").encode())
     buf = b""
     while not buf.endswith(b"\n"):
@@ -91,9 +143,12 @@ def request(req, timeout=20):
             break
         buf += chunk
     s.close()
-    reply = json.loads(buf)
+    try:
+        reply = json.loads(buf)
+    except ValueError:
+        die(2, f"the app closed the connection without a reply to {req.get('cmd')}")
     if not reply.get("ok"):
-        sys.exit(f"ui: {reply.get('error')}")
+        die(2, reply.get("error"))
     return reply
 
 
@@ -101,8 +156,8 @@ def js(window, body):
     return request({"cmd": "eval", "window": window, "js": body})["value"]
 
 
-def locate(window, target, scroll=True):
-    """CSS px centre of the target, scrolled into view first when it is not."""
+def locate(window, target, scroll=True, box=False):
+    """CSS px centre of the target (or its box), scrolled into view first when it is not."""
     body = FIND_JS % json.dumps(target) + (
         """
 if (!els.length) return null;
@@ -117,33 +172,152 @@ if (%s && (covered || r0.top < 0 || r0.left < 0 || r0.bottom > innerHeight || r0
   await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
 }
 const r = el.getBoundingClientRect();
-return { x: r.left + r.width / 2, y: r.top + r.height / 2, count: els.length };
+return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, w: r.width, h: r.height, count: els.length };
 """
         % ("true" if scroll else "false")
     )
     found = js(window, body)
     if not found:
-        sys.exit(f"ui: nothing matches {target!r}")
-    return found["x"], found["y"]
+        die(2, f"nothing matches {target!r}")
+    return found if box else (found["x"], found["y"])
 
 
-def point(window, args):
+def point(window, args, scroll=True):
     if len(args) == 2:
         try:
             return float(args[0]), float(args[1])
         except ValueError:
             pass
-    return locate(window, " ".join(args))
+    if len(args) == 1 and re.fullmatch(r"-?[\d.]+,-?[\d.]+", args[0]):
+        x, y = args[0].split(",")
+        return float(x), float(y)
+    return locate(window, " ".join(args), scroll)
+
+
+def poll(window, expr, timeout):
+    """Whether the page expression became truthy within the timeout."""
+    deadline = time.time() + timeout
+    while not js(window, f"return !!({expr}\n);"):
+        if time.time() > deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+# The scroll positions of what is under a point and its ancestors, kept from the first call: the element under
+# the point changes as the content scrolls.
+SCROLL_SIG_JS = r"""
+if (!window.__cmScrollEls) {
+  window.__cmScrollEls = [];
+  for (let el = document.elementFromPoint(%f, %f); el; el = el.parentElement) window.__cmScrollEls.push(el);
+}
+const sig = () => window.__cmScrollEls.map((el) => el.scrollTop).concat(scrollY).join(",");
+"""
+
+# Waits for the wheel's scroll to start (it lands a few frames after the events) and then to hold for two frames.
+SCROLL_SETTLE_JS = SCROLL_SIG_JS + r"""
+const before = %s;
+const frame = () => new Promise((done) => requestAnimationFrame(done));
+let last = sig(), still = 0, waited = 0;
+while (last === before && waited++ < 30) { await frame(); last = sig(); }
+while (still < 2) { await frame(); const now = sig(); still = now === last ? still + 1 : 0; last = now; }
+window.__cmScrollEls = null;
+return last;
+"""
+
+PASTE_JS = r"""
+const [target, text, files, kind] = %s;
+""" + FIND_JS.replace("const target = %s;\n", "") + r"""
+const el = els[0];
+if (!el) return null;
+const dt = new DataTransfer();
+if (text !== null) dt.setData("text/plain", text);
+for (const f of files) {
+  const bytes = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+  dt.items.add(new File([bytes], f.name, { type: f.type }));
+}
+const r = el.getBoundingClientRect();
+const at = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+if (kind === "paste") {
+  el.focus?.();
+  const plain = el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+  let inserted = false;
+  if (plain && text && (el.isContentEditable || el.matches("input, textarea"))) inserted = document.execCommand("insertText", false, text);
+  return { cancelled: !plain, inserted, files: dt.files.length };
+}
+let accepted = false;
+for (const type of ["dragenter", "dragover", "drop"]) {
+  const ok = el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true, ...at }));
+  if (type === "drop") accepted = !ok;
+}
+return { accepted, files: dt.files.length };
+"""
+
+STILL_CSS = (
+    "*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }"
+    " [data-clock] { visibility: hidden !important; }"
+)
+
+
+def file_payload(paths):
+    out = []
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            die(2, f"cannot read {path}: {e}")
+        out.append({"name": os.path.basename(path), "type": mimetypes.guess_type(path)[0] or "application/octet-stream",
+                    "data": base64.b64encode(data).decode()})
+    return out
+
+
+def until_held(w, timeout):
+    """Waits on the page's frame loop, which judges --until on every frame, in waits the bridge's timeout allows."""
+    deadline = time.time() + timeout
+    while True:
+        left = deadline - time.time()
+        if js(w, f"return await window.__cmFrames.gate.done({max(0, min(left, 10)) * 1000:.0f});"):
+            return True
+        if left <= 10:
+            return False
+
+
+def record_frames(w, a, marks):
+    """Starts the frame log, runs what the caller does in between, and returns (log, whether --until held)."""
+    page(w, f"framesStart({json.dumps({'marks': marks, 'scroller': a.scroller, 'until': a.until})})")
+    held = True
+    try:
+        if getattr(a, "during", None):
+            r = subprocess.run(a.during, shell=True)
+            if r.returncode != 0:
+                die(2, f"--during exited {r.returncode}: {a.during}")
+        # Frames before this point saw the page before --during ran: --until does not count them.
+        js(w, "window.__cmFrames.gate.arm();")
+        if a.until:
+            held = until_held(w, a.timeout)
+        else:
+            time.sleep(a.for_ms / 1000)
+    finally:
+        log = page(w, "framesStop()")
+    return log, held
+
+
+def write_log(log, path=None):
+    path = os.path.abspath(path or next_snap("frames", "json"))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(log, f)
+    return path
 
 
 def guided_sock():
     try:
         r = subprocess.run([os.path.join(ROOT, "scripts", "guided.sh"), "paths"], capture_output=True, text=True)
     except OSError as e:
-        sys.exit(f"ui: cannot run scripts/guided.sh: {e}")
+        die(2, f"cannot run scripts/guided.sh: {e}")
     app = next((l[4:] for l in r.stdout.splitlines() if l.startswith("app=")), None)
     if r.returncode != 0 or not app:
-        sys.exit(f"ui: scripts/guided.sh paths gave no app= line (exit {r.returncode}): {r.stderr.strip()}")
+        die(2, f"scripts/guided.sh paths gave no app= line (exit {r.returncode}): {r.stderr.strip()}")
     return os.path.join(app, "agent.sock")
 
 
@@ -154,9 +328,13 @@ def main():
     p.add_argument("--guided", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("windows")
-    sp = sub.add_parser("snap")
-    sp.add_argument("path", nargs="?")
-    sp.add_argument("--width", type=float)
+    sp = sub.add_parser("snap", help="a PNG of the webview")
+    sp.add_argument("path", nargs="?", help="where to write it (default: <state>/snap-NNN.png)")
+    sp.add_argument("--width", type=float, help="the snap's width in points")
+    sp.add_argument("--element", help="only this target's box, scrolled into view first")
+    sp.add_argument("--pad", type=float, default=0, help="CSS px around --element's box")
+    sp.add_argument("--still", action="store_true", help="for this snap only: the hover moved off the page, animations, "
+                    "transitions and the caret stopped, and clock-drawn [data-clock] elements hidden")
     sp = sub.add_parser("js")
     sp.add_argument("code")
     sp.add_argument("--body", action="store_true")
@@ -167,6 +345,65 @@ def main():
     sp.add_argument("--mods", default="", help="modifiers held for the click, comma-separated: cmd, shift, alt, ctrl")
     sp = sub.add_parser("hover")
     sp.add_argument("target", nargs="+")
+    sp.add_argument("--js", action="store_true")
+    sub.add_parser("unhover")
+    sp = sub.add_parser("scroll")
+    sp.add_argument("target", nargs="+")
+    sp.add_argument("--by", type=float, required=True)
+    sp = sub.add_parser("drag")
+    sp.add_argument("source")
+    sp.add_argument("dest")
+    sp.add_argument("--steps", type=int, default=8)
+    sp = sub.add_parser("compose")
+    sp.add_argument("target")
+    sp.add_argument("text")
+    sp.add_argument("--steps", nargs="+")
+    sp = sub.add_parser("paste")
+    sp.add_argument("target")
+    sp.add_argument("--text")
+    sp.add_argument("--file", nargs="+", default=[])
+    sp = sub.add_parser("drop")
+    sp.add_argument("target")
+    sp.add_argument("--file", nargs="+", required=True)
+    sp = sub.add_parser("clipboard")
+    sp.add_argument("--clear", action="store_true")
+    sub.add_parser("pasteboard")
+    sp = sub.add_parser("frames")
+    sp.add_argument("--mark", nargs="+", default=[])
+    sp.add_argument("--scroller")
+    sp.add_argument("--until")
+    sp.add_argument("--timeout", type=float, default=10)
+    sp.add_argument("--for", dest="for_ms", type=float)
+    sp.add_argument("--strip", type=int, default=0)
+    sp.add_argument("--out")
+    sp = sub.add_parser(
+        "check",
+        help="a check of the page: covered, still or pinned",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="""Each check prints one line per fault, naming the elements and the pixels.
+Exit 0: no fault ("ok"). Exit 1: a fault (the last line names the frames log for still and pinned).
+Exit 2: it could not run: no copy, --during failed, --until did not hold within --timeout, or a run it
+cannot judge (marks that matched nothing, fewer than two frames, frames dropped, no row in view).
+
+  covered  visible text drawn under a button or link that is, or sits in, a fixed, absolute or sticky box
+           below its scroller (dialogs excepted)
+  still    while --during runs and until --until holds: a marked row above the one that changes moves in
+           its scroller's content, or a live block settles into its row at another top or height
+  pinned   while --during runs and until --until holds: a reader at the bottom is not at the bottom at
+           the end, or a reader scrolled away sees the row at the top of its view move""",
+    )
+    sp.add_argument("name", choices=["covered", "still", "pinned"], help="the check to run")
+    sp.add_argument("--controls", metavar="SEL", help="covered: more elements to count as controls, positioned or not")
+    sp.add_argument("--mark", nargs="+", default=[], metavar="SEL",
+                    help="still (required) and pinned: the rows to follow (pinned's default: [data-seg-id], "
+                    "[data-chat-block], [data-chat-prompt])")
+    sp.add_argument("--scroller", metavar="SEL",
+                    help="still and pinned: the scroller the rows are in (default: the first mark's scroll container)")
+    sp.add_argument("--during", metavar="CMD", help="still and pinned (required): the shell command whose effect is judged")
+    sp.add_argument("--until", metavar="EXPR",
+                    help="still and pinned (required): a page expression; the run ends on the first frame after "
+                    "--during returns where it holds")
+    sp.add_argument("--timeout", type=float, default=10, metavar="S", help="seconds --until may take (default 10)")
     sp = sub.add_parser("type")
     sp.add_argument("text")
     sp = sub.add_parser("key")
@@ -197,6 +434,8 @@ def main():
     sp.add_argument("height", type=float)
     a = p.parse_args()
     if a.guided:
+        if a.cmd not in GUIDED_VERBS or (a.cmd == "snap" and (a.element or a.still)):
+            die(2, f"{a.cmd} drives the page; the guided window is the user's, where scripts/ui only reads and snaps")
         SOCK = guided_sock()
         START_HINT = "the user runs make dev-guided"
     w = a.window
@@ -208,12 +447,33 @@ def main():
         req = {"cmd": "snap", "window": w, "path": path}
         if a.width:
             req["width"] = a.width
-        r = request(req)
+        if a.element:
+            b = locate(w, a.element, box=True)
+            x0, y0 = max(0, b["left"] - a.pad), max(0, b["top"] - a.pad)
+            req["rect"] = [x0, y0, b["left"] + b["w"] + a.pad - x0, b["top"] + b["h"] + a.pad - y0]
+        if a.still:
+            # A hover left by an earlier click or move would show hover-only controls in one run and not the next.
+            request({"cmd": "unhover", "window": w})
+            js(w, "const s = document.createElement('style'); s.id = '__cm-still'; s.textContent = %s; document.head.append(s);"
+               " await new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)));" % json.dumps(STILL_CSS))
+        try:
+            r = request(req)
+        finally:
+            if a.still:
+                js(w, "document.getElementById('__cm-still')?.remove();")
         print(f"{r['path']} ({r['width']}x{r['height']})")
     elif a.cmd == "js":
         body = a.code if a.body else f"return ({a.code}\n);"
         v = js(w, body)
         print(v if isinstance(v, str) else json.dumps(v, indent=2))
+    elif a.cmd == "hover" and not a.js:
+        b = locate(w, " ".join(a.target), box=True)
+        # A simulated move counts only when it goes somewhere new: arrive from just beside the target.
+        beside = b["left"] - 3 if b["left"] >= 3 else b["left"] + b["w"] + 3
+        request({"cmd": "simhover", "window": w, "points": [[beside, b["y"]], [b["x"], b["y"]]]})
+        if not js(w, f"return !!document.elementFromPoint({b['x']}, {b['y']})?.matches(':hover');"):
+            die(1, f"{' '.join(a.target)!r} did not take the hover")
+        print(f"hover {b['x']:.0f},{b['y']:.0f}")
     elif a.cmd in ("click", "hover"):
         x, y = point(w, a.target)
         req = {"cmd": a.cmd, "window": w, "x": x, "y": y}
@@ -223,10 +483,99 @@ def main():
             req["mods"] = [m for m in a.mods.split(",") if m]
         request(req)
         if a.cmd == "hover":
-            # WebKit drops native mouse moves in an inactive app: synthesize them so React's
-            # enter/over handlers run (CSS :hover still won't apply).
+            # React's enter/over handlers run; CSS :hover does not apply.
             js(w, HOVER_JS % (x, y))
         print(f"{a.cmd} {x:.0f},{y:.0f}")
+    elif a.cmd == "unhover":
+        hovered = "return [...document.querySelectorAll(':hover')].map((e) => e.tagName.toLowerCase()).join(' ');"
+        request({"cmd": "unhover", "window": w})
+        left = js(w, hovered)
+        if left:
+            die(2, f"the hover stayed on: {left}")
+        print("unhovered")
+    elif a.cmd == "scroll":
+        x, y = point(w, a.target, scroll=False)
+        before = js(w, "window.__cmScrollEls = null;" + SCROLL_SIG_JS % (x, y) + "return sig();")
+        request({"cmd": "scroll", "window": w, "x": x, "y": y, "dy": a.by})
+        after = js(w, SCROLL_SETTLE_JS % (x, y, json.dumps(before)))
+        moved = next((m for m in (round(float(n) - float(o)) for n, o in zip(after.split(","), before.split(","))) if m), 0)
+        if not moved:
+            die(1, "nothing under the target scrolled")
+        print(f"scrolled {moved}px")
+    elif a.cmd == "drag":
+        src = point(w, [a.source])
+        dst = point(w, [a.dest], scroll=False)
+        request({"cmd": "drag", "window": w, "from": list(src), "to": list(dst), "steps": a.steps})
+        print(f"drag {src[0]:.0f},{src[1]:.0f} -> {dst[0]:.0f},{dst[1]:.0f}")
+    elif a.cmd == "compose":
+        x, y = point(w, [a.target])
+        request({"cmd": "click", "window": w, "x": x, "y": y, "count": 1, "button": "left", "mods": []})
+        # Typing goes on from the end of what the field holds, wherever the click put the caret.
+        js(w, """const el = document.activeElement;
+if (el && typeof el.selectionStart === "number") el.setSelectionRange(el.value.length, el.value.length);
+else if (el?.isContentEditable) getSelection().selectAllChildren(el), getSelection().collapseToEnd();""")
+        steps = a.steps or [a.text[: i + 1] for i in range(len(a.text))]
+        request({"cmd": "compose", "window": w, "steps": steps, "text": a.text})
+        print(f"composed {a.text!r} in {len(steps)} steps")
+    elif a.cmd in ("paste", "drop"):
+        text = a.text if a.cmd == "paste" else None
+        r = js(w, PASTE_JS % json.dumps([a.target, text, file_payload(a.file), a.cmd]))
+        if r is None:
+            die(2, f"nothing matches {a.target!r}")
+        print(json.dumps(r))
+    elif a.cmd == "clipboard":
+        print(json.dumps(request({"cmd": "clipboard", "window": w, "clear": a.clear})["clipboard"], indent=2, ensure_ascii=False))
+    elif a.cmd == "pasteboard":
+        print(request({"cmd": "pasteboard"})["changeCount"])
+    elif a.cmd == "frames":
+        if (a.until is None) == (a.for_ms is None):
+            die(2, "frames needs --until EXPR --timeout S, or --for MS")
+        shots = []
+        if a.strip:
+            # Snaps spread across the run, taken between polls; the log is what proofs read.
+            span = (a.for_ms / 1000) if a.for_ms else a.timeout
+            a.during = None
+            page(w, f"framesStart({json.dumps({'marks': a.mark, 'scroller': a.scroller, 'until': a.until})})")
+            start, held = time.time(), a.until is None
+            js(w, "window.__cmFrames.gate.arm();")
+            while len(shots) < a.strip:
+                shots.append(request({"cmd": "snap", "window": w, "path": os.path.abspath(next_snap())})["path"])
+                if a.until and js(w, "return window.__cmFrames.gate.met !== null;"):
+                    held = True
+                    break
+                time.sleep(max(0, start + span * len(shots) / a.strip - time.time()))
+            if a.until and not held:
+                held = until_held(w, max(0, start + a.timeout - time.time()))
+            log = page(w, "framesStop()")
+        else:
+            log, held = record_frames(w, a, a.mark)
+        print(write_log(log, a.out))
+        for shot in shots:
+            print(shot)
+        if not held:
+            die(1, f"timed out waiting for {a.until!r}")
+    elif a.cmd == "check":
+        if a.name == "covered":
+            faults = page(w, f"coveredInPage({json.dumps(a.controls)})")
+        else:
+            if not (a.during and a.until):
+                die(2, f"check {a.name} needs --during CMD --until EXPR --timeout S")
+            if a.name == "still" and not a.mark:
+                die(2, "check still needs --mark SEL")
+            a.for_ms = None
+            log, held = record_frames(w, a, a.mark or [ROWS])
+            path = write_log(log)
+            if not held:
+                die(2, f"timed out waiting for {a.until!r} (frames: {path})")
+            fn = "stillFaults" if a.name == "still" else "pinnedFaults"
+            faults = js(w, page_code() + f"\nreturn {fn}(JSON.parse({json.dumps(json.dumps(log))}));")
+            if faults:
+                faults.append(f"frames: {path}")
+        for line in faults:
+            print(line)
+        if faults:
+            sys.exit(1)
+        print("ok")
     elif a.cmd == "type":
         request({"cmd": "type", "window": w, "text": a.text})
     elif a.cmd == "key":
@@ -235,7 +584,7 @@ def main():
     elif a.cmd == "text":
         t = js(w, f"const el = document.querySelector({json.dumps(a.selector)}); return el ? el.innerText : null;")
         if t is None:
-            sys.exit(f"ui: nothing matches {a.selector!r}")
+            die(2, f"nothing matches {a.selector!r}")
         t = "\n".join(line for line in (l.rstrip() for l in t.splitlines()) if line)
         print(t[: a.max] + (f"\n… cut at {a.max} of {len(t)} chars: pass a selector or --max" if len(t) > a.max else ""))
     elif a.cmd == "find":
@@ -257,14 +606,11 @@ return els.slice(0, 20).map((el) => {
                 print("ok")
                 return
             if time.time() > deadline:
-                sys.exit(f"ui: timed out waiting for {target!r}{' to go' if a.gone else ''}")
+                die(1, f"timed out waiting for {target!r}{' to go' if a.gone else ''}")
             time.sleep(0.2)
     elif a.cmd == "until":
-        deadline = time.time() + a.timeout
-        while not js(w, f"return !!({a.expr}\n);"):
-            if time.time() > deadline:
-                sys.exit(f"ui: timed out waiting for {a.expr!r}")
-            time.sleep(0.2)
+        if not poll(w, a.expr, a.timeout):
+            die(1, f"timed out waiting for {a.expr!r}")
         print("ok")
     elif a.cmd == "effects":
         deadline = time.time() + a.timeout
@@ -274,7 +620,7 @@ return els.slice(0, 20).map((el) => {
             if not a.wait or any(a.wait in line for line in lines):
                 break
             if time.time() > deadline:
-                sys.exit(f"ui: no recorded effect contains {a.wait!r}; recorded: {lines or 'none'}")
+                die(1, f"no recorded effect contains {a.wait!r}; recorded: {lines or 'none'}")
             time.sleep(0.2)
         print("\n".join(lines) if lines else "(nothing recorded)")
     elif a.cmd == "logs":

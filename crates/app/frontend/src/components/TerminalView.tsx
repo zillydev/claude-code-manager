@@ -103,6 +103,7 @@ export default function TerminalView({
     } catch (err) {
       ptyKeyRef.current = "";
       t.write(`\r\n\x1b[31m[failed to start: ${err}]\x1b[0m\r\n`);
+      setStarted(true);
     }
   }, []);
   const openPtyRef = useRef(openPty);

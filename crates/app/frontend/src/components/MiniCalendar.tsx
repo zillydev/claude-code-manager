@@ -38,7 +38,9 @@ export default function MiniCalendar({ onPick }: { onPick: (value: string) => vo
   return (
     <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-bg)] p-2 text-xs w-56">
       <div className="flex items-center justify-between mb-1">
-        <span className="font-medium text-[var(--color-text)]">{monthLabel}</span>
+        <span className="font-medium text-[var(--color-text)]" data-clock>
+          {monthLabel}
+        </span>
         <span className="flex gap-1">
           <button
             onClick={() => setView(new Date(view.getFullYear(), view.getMonth() - 1, 1))}
@@ -68,7 +70,7 @@ export default function MiniCalendar({ onPick }: { onPick: (value: string) => vo
           <span key={d}>{d}</span>
         ))}
       </div>
-      <div className="grid grid-cols-7">
+      <div className="grid grid-cols-7" data-clock>
         {cells.map((d) => (
           <button
             key={d.toISOString()}
