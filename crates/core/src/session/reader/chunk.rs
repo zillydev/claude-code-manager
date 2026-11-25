@@ -110,6 +110,7 @@ pub fn json(doc: &Doc, chunks: &[Chunk], o: &Opts) -> Value {
     let of = chunks.len();
     json!({
         "session": doc.session_id,
+        "provider": doc.provider.as_str(),
         "title": doc.title,
         "detail": o.detail.name(),
         "chunks": chunks.iter().enumerate().map(|(i, c)| json!({

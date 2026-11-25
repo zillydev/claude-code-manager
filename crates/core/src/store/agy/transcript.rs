@@ -132,17 +132,17 @@ impl Loaded {
 }
 
 /// Which call each planner step makes, and which call each result step answers.
-struct Pairing {
+pub struct Pairing {
     /// Planner step → its call ids, in `tool_calls` order.
-    call_ids: HashMap<u64, Vec<String>>,
+    pub call_ids: HashMap<u64, Vec<String>>,
     /// Result step → the call it answers.
-    result_call: HashMap<u64, String>,
+    pub result_call: HashMap<u64, String>,
 }
 
 impl Pairing {
     /// The database names each call; without it a call is named by its planner and position, and
     /// a result is matched to the call that many steps before it.
-    fn of(loaded: &Loaded) -> Pairing {
+    pub fn of(loaded: &Loaded) -> Pairing {
         let rows = loaded.db.as_ref().map(|d| &d.steps);
         let mut order: BTreeMap<u64, (Option<&StepLine>, Option<&DbStep>)> = BTreeMap::new();
         for line in &loaded.lines {
@@ -237,7 +237,7 @@ struct Notice<'a> {
 }
 
 /// A system step's text, out of the wrapper `agy` writes around it.
-fn system_body(content: &str) -> &str {
+pub fn system_body(content: &str) -> &str {
     // The body sits between two lines that are the tag alone; the sentence above them names it too.
     const OPEN: &str = "\n<SYSTEM_MESSAGE>\n";
     let inner = match (content.find(OPEN), content.rfind("\n</SYSTEM_MESSAGE>")) {
@@ -274,6 +274,17 @@ fn notices(content: &str) -> Vec<Notice<'_>> {
             }
         })
         .collect()
+}
+
+/// The conversation a spawn call's result names.
+pub fn spawned_conversation(result: &str) -> Option<&str> {
+    result.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).find(|t| t.len() == 36 && Uuid::parse_str(t).is_ok())
+}
+
+/// The result steps of commands that went on in the background: those a task notice names.
+pub fn backgrounded(loaded: &Loaded) -> HashSet<u64> {
+    let systems = loaded.lines.iter().filter(|l| l.step_kind() == StepKind::SystemMessage);
+    systems.flat_map(|l| notices(&l.content).into_iter().filter_map(|n| task_step(n.sender))).collect()
 }
 
 /// The step a `<conversation>/task-<N>` sender names: the backgrounded command's result step.
@@ -318,6 +329,9 @@ struct Builder {
     /// User and assistant steps so far, and turns in the segment since the last checkpoint.
     messages: usize,
     segment_turns: usize,
+    /// The step being rendered, and for each turn the steps it was built from.
+    step: u64,
+    turn_steps: Vec<Vec<u64>>,
 }
 
 impl Builder {
@@ -330,6 +344,7 @@ impl Builder {
             self.segment_turns += 1;
         }
         self.turns.push(turn);
+        self.turn_steps.push(vec![self.step]);
     }
 
     /// A turn that is not part of a reply ends the reply before it.
@@ -349,7 +364,10 @@ impl Builder {
         let message = self.messages;
         self.messages += 1;
         let turn = match self.open {
-            Some(t) => t,
+            Some(t) => {
+                self.turn_steps[t].push(step.idx);
+                t
+            }
             None => {
                 let t = self.turns.len();
                 self.push(
@@ -409,12 +427,12 @@ impl Builder {
             return None;
         }
         let role = input_full.get("Role").and_then(|r| r.as_str())?;
-        let child = result.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).find(|t| Uuid::parse_str(t).is_ok_and(|_| t.len() == 36))?;
-        Some((child.to_string(), role.to_string()))
+        Some((spawned_conversation(result)?.to_string(), role.to_string()))
     }
 
     fn result(&mut self, call: &str, idx: u64, result: ToolCallResult) {
         let Some(&(turn, block)) = self.calls.get(call) else { return };
+        self.turn_steps[turn].push(idx);
         let uuid = self.uuid(idx);
         let message = self.messages;
         self.messages += 1;
@@ -510,6 +528,25 @@ fn latest_prompt(lines: &[StepLine]) -> Option<&str> {
 
 /// Render a loaded session. `load_images` is off for callers that only read text.
 pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> RenderedSession {
+    render_steps(loaded, project_label, load_images).0
+}
+
+/// A session as `ccm sessions` stores it: the rendered session, what it was read from, and each rendered turn's
+/// steps, which a system line, an API error and a summary carry no uuid to recover.
+pub struct Reading {
+    pub loaded: Loaded,
+    pub rendered: RenderedSession,
+    pub turn_steps: Vec<Vec<u64>>,
+}
+
+/// Read and render the session at `db_path`, keeping what each turn was built from.
+pub fn read(db_path: &Path) -> Result<Reading> {
+    let loaded = load(db_path)?;
+    let (rendered, turn_steps) = render_steps(&loaded, String::new(), true);
+    Ok(Reading { loaded, rendered, turn_steps })
+}
+
+fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (RenderedSession, Vec<Vec<u64>>) {
     let files = &loaded.files;
     let pairing = Pairing::of(loaded);
     // A subagent's role, from its manifest, else from the call that started it: a fork's copy has no manifests.
@@ -524,9 +561,12 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
         calls: HashMap::new(),
         messages: 0,
         segment_turns: 0,
+        step: 0,
+        turn_steps: Vec::new(),
     };
 
     for step in &steps {
+        b.step = step.idx;
         let timestamp = step.timestamp();
         match (step.kind(), step.line) {
             (StepKind::UserInput, Some(line)) => {
@@ -681,7 +721,7 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
     let meta = loaded.db.as_ref().map(|d| &d.meta);
     let cwd = meta.and_then(|m| m.cwd.clone()).or_else(|| summary.as_ref().and_then(|s| s.workspace.clone()));
     let annotation = annotation_title(&files.annotation());
-    RenderedSession {
+    let session = RenderedSession {
         project_label,
         id: files.id.to_string(),
         source_path: files.db.to_string_lossy().into_owned(),
@@ -690,7 +730,8 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
         stats: stats(loaded, cwd, meta.and_then(|m| m.git_branch.clone())),
         turns: b.turns,
         provider: Provider::Agy,
-    }
+    };
+    (session, b.turn_steps)
 }
 
 /// Read and render the session at `db_path`.
@@ -698,11 +739,6 @@ pub fn open(db_path: &Path, project_label: String) -> Result<RenderedSession> {
     Ok(render(&load(db_path)?, project_label, true))
 }
 
-/// The rendered session and its size on disk, for `ccm session`.
-pub fn open_for_reader(db_path: &Path) -> Result<(RenderedSession, u64)> {
-    let loaded = load(db_path)?;
-    Ok((render(&loaded, String::new(), true), loaded.file_bytes()))
-}
 
 /// The effort each subagent ran at, keyed by the id of the `invoke_subagent` call that spawned it.
 pub fn subagent_efforts(db_path: &Path) -> HashMap<String, String> {
@@ -995,6 +1031,50 @@ mod tests {
     }
 
     #[test]
+    fn each_turn_names_the_steps_it_was_built_from() {
+        let root = temp_root("reading-steps");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("look")
+            .planner("Reading.", &[("read_file", json!({ "Path": "/a" }))])
+            .result("a")
+            .planner("Done.", &[])
+            .system("a reminder")
+            .checkpoint("what came before")
+            .user("again");
+        let reading = read(&s.write().db).unwrap();
+        assert_eq!(shape(&reading.rendered), ["user", "assistant", "system", "compaction", "summary", "user"]);
+        assert_eq!(reading.turn_steps, vec![vec![0], vec![1, 2, 3], vec![4], vec![5], vec![5], vec![6]]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_step_keeps_its_run_and_where_it_was_first_written() {
+        let root = temp_root("step-origin");
+        let (parent, cid) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = Fixture::new(&root, cid, "/work/app");
+        s.user("copied").step(|st| st.origin = Some((parent, 4))).planner("mine", &[]).user("next");
+        let steps = load(&s.write().db).unwrap().db.unwrap().steps;
+        assert_eq!(steps[&0].origin, Some((parent, 4)));
+        assert_eq!(steps[&1].origin, Some((cid, 1)));
+        assert_eq!(steps[&0].execution, steps[&1].execution, "a prompt and its reply are one run");
+        assert_ne!(steps[&1].execution, steps[&2].execution, "the next prompt starts another");
+        assert_eq!(steps[&1].created_at, Some(s.created_at(1)), "to the nanosecond, which the export cuts to the second");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_reader_reads_a_checkpoint_summary_as_a_recap() {
+        let root = temp_root("checkpoint-recap");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("first").planner("one", &[]).checkpoint("The user asked for one.").user("second");
+        let doc = crate::session::reader::Doc::open(&s.write().db).unwrap();
+        let kinds: Vec<&str> = doc.turns.iter().map(|t| t.kind.label()).collect();
+        assert_eq!(kinds, ["user", "assistant", "recap", "user"]);
+        assert_eq!(doc.segments, 2);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_reply_merges_its_planner_steps_and_their_results() {
         let root = temp_root("merge");
         let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
@@ -1019,7 +1099,7 @@ mod tests {
             panic!()
         };
         assert_eq!((model.as_deref(), effort.as_deref()), (Some("gemini-4-neon"), Some("high")));
-        assert_eq!(*timestamp, Some(s.created_at(1)));
+        assert_eq!(*timestamp, Some(s.exported_at(1)));
         assert!(matches!(&blocks[0], RenderedBlock::ThinkingSummary { text } if text == "Reading first."));
         assert_eq!(uuid, &step_id(&s, 1), "the first planner step heads the turn");
         assert_eq!(edit_uuid, &step_id(&s, 4), "the first planner step with text");
@@ -1451,7 +1531,7 @@ mod tests {
         let previews = crate::store::message_previews(&sf.path, &wanted);
         assert_eq!(previews[&result_step].snippet, "All done here.");
         assert_eq!(previews[&agy_step_uuid(s.cid, 0)].snippet, "go");
-        assert_eq!(previews[&result_step].ts, Some(s.created_at(1)));
+        assert_eq!(previews[&result_step].ts, Some(s.exported_at(1)));
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -8,51 +8,15 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use claude_code_manager_core::session::reader::find as reader_find;
+use claude_code_manager_core::store::agy::testkit::Fixture;
+use claude_code_manager_core::store::agy::{agy_step_uuid, fork};
 use claude_code_manager_query::out::{self, Entry, Zone};
 use claude_code_manager_query::store::{self, Store};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, rows, sql, Scope, Sessions};
 use kit::*;
 
-fn q(s: &Sessions, query: &str) -> String {
-    sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap().text(80, None)
-}
-
-fn one(s: &Sessions, query: &str) -> i64 {
-    s.conn().query_row(query, [], |r| r.get::<_, Option<i64>>(0)).unwrap().unwrap_or(0)
-}
-
 fn with_copies() -> Scope {
     Scope { copies: true, ..Scope::default() }
-}
-
-/// Every stored row, by session id, without what differs from one machine or run to the next.
-fn dump(conn: &Connection) -> String {
-    let mut out = String::new();
-    let sessions = "select id, dir, cwd, project, branch, title, started, ended, turns, prompts, calls, failed, compactions, abandoned,
-                    subagents, workflows, in_tok, out_tok, cache_write, cache_read, read_chars, stamp, versions, error
-                    from s_sessions order by id";
-    let child = |table: &str, order: &str| format!("select s.id, t.* from {table} t join s_sessions s on s.key = t.session order by s.id, {order}");
-    let tables = [
-        ("s_sessions", sessions.to_string(), None),
-        ("s_turns", child("s_turns", "t.n"), Some(1)),
-        ("s_calls", child("s_calls", "t.n, t.k"), Some(1)),
-        ("s_replies", child("s_replies", "t.n"), Some(1)),
-        ("s_questions", child("s_questions", "t.n, t.k, t.q"), Some(1)),
-        ("s_events", child("s_events", "t.ts, t.type, t.data"), Some(1)),
-    ];
-    for (name, query, skip) in tables {
-        out.push_str(&format!("== {name}\n"));
-        let mut stmt = conn.prepare(&query).unwrap();
-        let columns = stmt.column_count();
-        let mut rows = stmt.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            let cells: Vec<String> =
-                (0..columns).filter(|i| Some(*i) != skip).map(|i| format!("{:?}", row.get::<_, rusqlite::types::Value>(i).unwrap())).collect();
-            out.push_str(&cells.join("|"));
-            out.push('\n');
-        }
-    }
-    out
 }
 
 fn fnv(text: &str) -> String {
@@ -65,7 +29,7 @@ fn fnv(text: &str) -> String {
 
 #[test]
 fn the_rows_stored_from_the_fixture_are_pinned_to_the_store_version() {
-    let root = corpus();
+    let root = mixed_corpus();
     let s = root.all();
     let hash = fnv(&format!("{}{}", store::SCHEMA, dump(s.conn())));
     assert_eq!(
@@ -316,12 +280,12 @@ fn a_half_written_last_line_is_read_once_it_is_whole() {
 #[test]
 fn a_session_whose_render_panics_keeps_a_row_with_its_error() {
     let root = corpus();
-    let mut st = Store::open(&root.dir, &root.cache()).unwrap();
-    let build = |session: &claude_code_manager_core::session::Session, dir: &str| {
-        if session.id.to_string() == B {
+    let mut st = Store::open(&root.roots(), &root.cache()).unwrap();
+    let build = |source: rows::Source<'_>| {
+        if matches!(&source, rows::Source::Claude { session, .. } if session.id.to_string() == B) {
             panic!("byte index 4000 is not a char boundary");
         }
-        rows::build(session, dir)
+        rows::of(source)
     };
     assert_eq!(st.sync_with(&build).unwrap(), store::Synced { read: 3, removed: 0 });
     let info = st.info().unwrap();
@@ -456,7 +420,7 @@ fn every_report_runs_on_the_fixture() {
         ");
     assert_eq!(run("silent"), "error  n  sessions  programs  last_seen  examples\n(no rows)\n");
     assert_eq!(report::REPORTS.len(), 12);
-    assert!(report::SCHEMA.chars().count() / 4 < 900, "the schema is meant to cost about 700 tokens");
+    assert!(report::SCHEMA.chars().count() / 4 < 900, "the schema is meant to cost under 900 tokens");
 }
 
 #[test]
@@ -511,7 +475,7 @@ fn following_after_to_the_end_prints_what_o_writes() {
     let s = root.open(with_copies());
     let listed = list::entries(&list::rows(s.conn(), list::Sort::Recent).unwrap(), Zone::Utc).1;
     let typed = prompts::entries(s.conn(), &prompts::Options { zone: Zone::Utc, ..Default::default() }).unwrap().0;
-    let query = reader_find::Query { re: reader_find::pattern("merge", false, false).unwrap(), fields: reader_find::Fields::ALL, user_side: None, tool: None, max: usize::MAX };
+    let query = reader_find::Query { re: reader_find::pattern("merge", false, false).unwrap(), fields: reader_find::Fields::ALL, user_side: None, tool: None, op: None, max: usize::MAX };
     let found = find::search(s.conn(), &query, true).unwrap().entries(2, Zone::Utc, &|sid| format!("ccm session find {sid} merge"));
     for (entries, budget) in [(&listed, 30), (&typed, 60), (&found, 40)] {
         let whole: String = entries.iter().map(|e| e.text.as_str()).collect();
@@ -529,10 +493,10 @@ fn list_prompts_and_find_print_the_fixture() {
     let listed: String = entries.iter().map(|e| e.text.as_str()).collect();
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
-        sid       last active  prompts  calls  failed  read        title
-        cccccccc  03-05 09:22        5      3       1  ~281 tok    merge
-        bbbbbbbb  03-01 11:25        1      2       0  ~149 tok    merge
-        aaaaaaaa  03-01 10:16        3      6       2  ~287 tok    run the whole suite first, then ask me how to commit
+        sid       provider  last active  prompts  calls  failed  read        title
+        cccccccc  claude    03-05 09:22        5      3       1  ~281 tok    merge
+        bbbbbbbb  claude    03-01 11:25        1      2       0  ~149 tok    merge
+        aaaaaaaa  claude    03-01 10:16        3      6       2  ~287 tok    run the whole suite first, then ask me how to commit
         ");
     let by_failed: Vec<String> = list::rows(s.conn(), list::Sort::Failed).unwrap().into_iter().map(|r| r.sid).collect();
     assert_eq!(by_failed, ["aaaaaaaa", "cccccccc", "bbbbbbbb"]);
@@ -540,7 +504,7 @@ fn list_prompts_and_find_print_the_fixture() {
     let (entries, counts) = prompts::entries(s.conn(), &prompts::Options { zone: Zone::Utc, ..Default::default() }).unwrap();
     assert_eq!(counts, prompts::Counts { sessions: 3, prompts: 9, answers: 2 });
     insta::assert_snapshot!(entries.iter().map(|e| e.text.as_str()).collect::<String>(), @r"
-        ══ aaaaaaaa · app · 03-01 → 03-01 · 3 prompts · 2 answers
+        ══ aaaaaaaa · claude · app · 03-01 → 03-01 · 3 prompts · 2 answers
         aaaaaaaa a1a1a1a1 #1 · 03-01 10:01
           > fix the failing test
 
@@ -560,12 +524,12 @@ fn list_prompts_and_find_print_the_fixture() {
           question: Which files?
           > Only lib.rs
 
-        ══ bbbbbbbb · app · 03-01 → 03-01 · 1 prompt
+        ══ bbbbbbbb · claude · app · 03-01 → 03-01 · 1 prompt
         bbbbbbbb d1d1d1d1 #3 · 03-01 11:24
           reply: Fixed: `add` subtracted instead of adding.
           > merge
 
-        ══ cccccccc · site · 03-05 → 03-05 · 5 prompts
+        ══ cccccccc · claude · site · 03-05 → 03-05 · 5 prompts
         cccccccc a1a1a1a1 #1 · 03-05 09:00
           > merge
 
@@ -588,19 +552,19 @@ fn list_prompts_and_find_print_the_fixture() {
     let cursors: Vec<String> = prompts::entries(s.conn(), &narrowed).unwrap().0.into_iter().map(|e| e.cursor).collect();
     assert_eq!(cursors, ["aaaaaaaa/6"]);
 
-    let query = |p: &str| reader_find::Query { re: reader_find::pattern(p, false, false).unwrap(), fields: reader_find::Fields::ALL, user_side: None, tool: None, max: usize::MAX };
+    let query = |p: &str| reader_find::Query { re: reader_find::pattern(p, false, false).unwrap(), fields: reader_find::Fields::ALL, user_side: None, tool: None, op: None, max: usize::MAX };
     let found = find::search(s.conn(), &query("add|merge"), false).unwrap();
     let hits: String = found.entries(2, Zone::Utc, &|sid| format!("ccm session find {sid} 'add|merge'")).iter().map(|e| e.text.as_str()).collect();
     insta::assert_snapshot!(format!("{}{hits}", found.summary("add|merge")), @r"
         13 matches in 3 sessions (prose 9 · calls 1 · results 3) · 5 more in copied turns, skipped
-        aaaaaaaa  app  03-01 → 03-01   6 in 2 turns
+        aaaaaaaa  claude  app  03-01 → 03-01   6 in 2 turns
           #2 b1b1b1b1.1 result  L1 fn add(a: i32, b: i32) -> i32 { a - b }
           #2 b1b1b1b1.2 result  L3 Exit code 101 running 1 test test add ... FAILED assertion failed: add(2, 2) == 4  ×2
           more in that session: ccm session find aaaaaaaa 'add|merge'
-        bbbbbbbb  app  03-01 → 03-01   2 in 2 turns
+        bbbbbbbb  claude  app  03-01 → 03-01   2 in 2 turns
           #3 d1d1d1d1 prose   merge
           #4 e1e1e1e1 prose   Merged into main.
-        cccccccc  site  03-05 → 03-05   5 in 5 turns
+        cccccccc  claude  site  03-05 → 03-05   5 in 5 turns
           #1 a1a1a1a1 prose   merge
           #2 b1b1b1b1 prose   Merged.
           more in that session: ccm session find cccccccc 'add|merge'
@@ -631,9 +595,9 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
     let files = pack::write(&chunks, &dir).unwrap();
     let plan = pack::text(pack::View::Prompts, &chunks, &files, &s.header.left_out()).replace(&dir.display().to_string(), "<dir>");
     insta::assert_snapshot!(plan, @r"
-        view prompts · 3 sessions · 9 prompts · ~279 tok · 2 chunks
-        1/2  <dir>/chunk-01.txt  1 session  3 prompts  ~143 tok
-        2/2  <dir>/chunk-02.txt  2 sessions  6 prompts  ~137 tok
+        view prompts · 3 sessions · 9 prompts · ~286 tok · 2 chunks
+        1/2  <dir>/chunk-01.txt  1 session  3 prompts  ~145 tok
+        2/2  <dir>/chunk-02.txt  2 sessions  6 prompts  ~142 tok
         ");
     assert!(!dir.join("chunk-07.txt").exists() && dir.join("notes.txt").exists());
     let written: String = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
@@ -647,7 +611,7 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
     let (outline, unread) = pack::rendered_blocks(s.conn(), pack::View::Outline, false, Zone::Utc).unwrap();
     assert_eq!(unread, 0);
     insta::assert_snapshot!(outline.iter().flat_map(|b| b.pieces.iter().map(|p| p.text.as_str())).collect::<String>(), @r#"
-        ══ aaaaaaaa · app · 03-01 → 03-01 · 3 prompts
+        ══ aaaaaaaa · claude · app · 03-01 → 03-01 · 3 prompts
         #1 user a1a1a1a1 03-01 10:01  fix the failing test
         #2 assistant b1b1b1b1 03-01 10:02  3 calls: Bash 1 · Edit 1 · Read 1 · 1 failed · ~87 tok
              ⟶ Fixed: `add` subtracted instead of adding.
@@ -658,12 +622,12 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
         #7 assistant b6b6b6b6 03-01 10:16  2 calls: AskUserQuestion 1 · Bash 1 · 1 failed · ~96 tok
              ⟶ Committed as abc1234.
 
-        ══ bbbbbbbb · app · 03-01 → 03-01 · 1 prompt
+        ══ bbbbbbbb · claude · app · 03-01 → 03-01 · 1 prompt
         #3 user d1d1d1d1 03-01 11:24  merge
         #4 assistant e1e1e1e1 03-01 11:25  2 calls: Read 2 · ~17 tok
              ⟶ Merged into main.
 
-        ══ cccccccc · site · 03-05 → 03-05 · 5 prompts
+        ══ cccccccc · claude · site · 03-05 → 03-05 · 5 prompts
         ── segment 1/2 ──
         #1 user a1a1a1a1 03-05 09:00  merge
         #2 assistant b1b1b1b1 03-05 09:01  1 call: Bash 1 · 1 failed · ~35 tok
@@ -686,7 +650,7 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
     let (read, _) = pack::rendered_blocks(s.conn(), pack::View::Read(claude_code_manager_core::session::reader::view::Detail::Calls), false, Zone::Utc).unwrap();
     let b = read.iter().find(|b| b.sid == "bbbbbbbb").unwrap();
     insta::assert_snapshot!(b.pieces.iter().map(|p| p.text.as_str()).collect::<String>(), @r"
-        ══ bbbbbbbb · app · 03-01 → 03-01 · 1 prompt
+        ══ bbbbbbbb · claude · app · 03-01 → 03-01 · 1 prompt
         ── #3 user d1d1d1d1 · 03-01 11:24
         merge
 
@@ -748,7 +712,7 @@ fn check_says_whether_each_quote_is_at_its_address() {
 fn the_store_is_the_users_alone_and_one_of_another_version_is_rebuilt() {
     let root = corpus();
     drop(root.all());
-    let path = store::db_path(&root.dir, &root.cache());
+    let path = store::db_path(&root.roots(), &root.cache());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -766,6 +730,11 @@ enum Op {
     Append(u8, u8),
     Delete(u8),
     Fork(u8, u8, bool),
+    AgyNew(u8),
+    AgyAppend(u8, u8),
+    AgyDelete(u8),
+    /// agy's database copied and cut by the app's fork.
+    AgyFork(u8, u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -774,7 +743,23 @@ fn op() -> impl Strategy<Value = Op> {
         (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::Append(s, n)),
         any::<u8>().prop_map(Op::Delete),
         (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(s, n, stamp)| Op::Fork(s, n, stamp)),
+        any::<u8>().prop_map(Op::AgyNew),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyAppend(s, n)),
+        any::<u8>().prop_map(Op::AgyDelete),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyFork(s, n)),
     ]
+}
+
+/// One prompt and its reply as agy writes them: a command that passes or fails, then text.
+fn agy_exchange(f: &mut Fixture, tag: usize, variant: u8) {
+    f.user(&format!("prompt {tag} {variant}"))
+        .planner("working", &[("run_command", json!({ "CommandLine": format!("make step-{variant}") }))]);
+    if variant.is_multiple_of(3) {
+        f.failed_result("make: *** no rule");
+    } else {
+        f.result("ok");
+    }
+    f.planner(&format!("done {tag}"), &[]);
 }
 
 fn exchange(l: &mut Lines, tag: usize, variant: u8) {
@@ -794,8 +779,11 @@ proptest! {
     fn syncing_gives_the_rows_of_a_build_from_nothing(ops in proptest::collection::vec(op(), 1..9)) {
         let root = Root::new();
         let mut sessions: Vec<(String, Lines)> = Vec::new();
+        let mut agy: Vec<Fixture> = Vec::new();
+        // Forks the app made: deleted, never appended to.
+        let mut agy_forks: Vec<std::path::PathBuf> = Vec::new();
         let mut made = 0usize;
-        let mut store = Store::open(&root.dir, &root.cache()).unwrap();
+        let mut store = Store::open(&root.roots(), &root.cache()).unwrap();
         for (step, op) in ops.iter().enumerate() {
             let pick = |s: u8, len: usize| (len > 0).then(|| s as usize % len.max(1));
             match op {
@@ -824,13 +812,46 @@ proptest! {
                     sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), fork));
                     made += 1;
                 }
+                Op::AgyNew(v) => {
+                    let id = uuid::Uuid::parse_str(&format!("{:08x}-0000-0000-0000-00000000000a", 0x2000_0000 + made)).unwrap();
+                    let mut f = Fixture::new(&root.agy(), id, if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
+                    f.start += chrono::Duration::minutes(made as i64);
+                    agy_exchange(&mut f, step * 10, *v);
+                    agy.push(f);
+                    made += 1;
+                }
+                Op::AgyAppend(s, v) => {
+                    let Some(i) = pick(*s, agy.len()) else { continue };
+                    agy_exchange(&mut agy[i], step * 10 + 1, *v);
+                }
+                Op::AgyDelete(s) => {
+                    let forks = agy_forks.len();
+                    let Some(i) = pick(*s, agy.len() + forks) else { continue };
+                    if i < forks {
+                        std::fs::remove_file(agy_forks.remove(i)).unwrap();
+                    } else {
+                        std::fs::remove_file(agy.remove(i - forks).files().db).unwrap();
+                    }
+                }
+                Op::AgyFork(s, n) => {
+                    let Some(i) = pick(*s, agy.len()) else { continue };
+                    let f = &mut agy[i];
+                    let files = f.write();
+                    std::fs::remove_file(files.presence_lock()).ok();
+                    let cut = *n as u64 % f.next();
+                    let forked = fork::fork(&files.db, agy_step_uuid(f.cid, cut)).unwrap();
+                    agy_forks.push(forked.new_path.into());
+                }
+            }
+            for f in &mut agy {
+                f.write();
             }
             for (id, lines) in &sessions {
                 root.write(id, lines);
             }
             store.sync().unwrap();
             let fresh_dir = root.dir.join(format!("fresh-{step}"));
-            let mut fresh = Store::open(&root.dir, &fresh_dir).unwrap();
+            let mut fresh = Store::open(&root.roots(), &fresh_dir).unwrap();
             fresh.sync().unwrap();
             prop_assert_eq!(dump(&store.conn), dump(&fresh.conn));
             // A second sync finds nothing to read.
@@ -845,11 +866,13 @@ proptest! {
         until in prop_oneof![Just(None), Just(Some("2026-03-01T10:15:00.250Z")), Just(Some("2026-03-05T09:07:00.500Z")), Just(Some("2026-02-01T00:00:00.000Z"))],
         only in prop_oneof![Just(vec![]), Just(vec!["aaaaaaaa"]), Just(vec!["bbbb", "cccccccc-0000"])],
         copies in any::<bool>(),
+        provider in prop_oneof![Just(None), Just(Some("claude")), Just(Some("agy"))],
     ) {
-        let root = corpus();
+        let root = mixed_corpus();
         let everything = root.open(with_copies());
         let scope = Scope {
             project: project.map(str::to_string),
+            provider: provider.map(str::to_string),
             since: since.map(str::to_string),
             until: until.map(str::to_string),
             sessions: only.iter().map(|s| s.to_string()).collect(),
@@ -860,13 +883,17 @@ proptest! {
             t.rows.iter().map(|r| r.iter().map(|v| format!("{v:?}")).collect()).collect()
         };
         // From the unscoped views: which sessions pass the filters, and which turns are copies.
-        let passes = |sid: &str, cwd: &str| {
-            project.is_none_or(|p| cwd.to_lowercase().contains(&p.to_lowercase())) && (only.is_empty() || only.iter().any(|o| format!("{sid}-0000").starts_with(o)))
-        };
         let inside = |ts: &str| since.is_none_or(|s| ts >= s) && until.is_none_or(|u| ts <= u);
         let text = |v: &str| v.trim_start_matches("Text(\"").trim_end_matches("\")").to_string();
         let cwd_of: std::collections::HashMap<String, String> =
             rows(&everything, "select sid, cwd from sessions").into_iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
+        let provider_of: std::collections::HashMap<String, String> =
+            rows(&everything, "select sid, provider from sessions").into_iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
+        let passes = |sid: &str, cwd: &str| {
+            project.is_none_or(|p| cwd.to_lowercase().contains(&p.to_lowercase()))
+                && (only.is_empty() || only.iter().any(|o| format!("{sid}-0000").starts_with(o)))
+                && provider.is_none_or(|p| provider_of[sid] == p)
+        };
         let copy: BTreeSet<(String, String)> =
             rows(&everything, "select sid, n from turns where copy").into_iter().map(|r| (text(&r[0]), r[1].clone())).collect();
         let visible = |sid: &str, n: &str, ts: &str| passes(sid, &cwd_of[sid]) && inside(ts) && (copies || !copy.contains(&(sid.to_string(), n.to_string())));

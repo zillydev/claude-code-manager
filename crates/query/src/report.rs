@@ -40,7 +40,7 @@ order by n desc, what, signature",
         name: "silent",
         answers: "commands that reported success but printed a shell error: a missing command, a bad glob, a missing file",
         sql: r"with shown as (
-  select sid, ts, at, coalesce(program, 'Bash') as program,
+  select sid, ts, at, coalesce(program, tool) as program,
          lower(coalesce(
            'command not found: ' || regexp_substr(result_head, '(?m)^(?:\(eval\):\d+|zsh): command not found: (\S+)'),
            'command not found: ' || regexp_substr(result_head, '(?m)^(?:ba)?sh: (?:line \d+: )?(\S+): command not found'),
@@ -62,12 +62,12 @@ order by n desc, error",
         name: "stops",
         answers: "each interrupt and declined call: what was running, what the user typed next, their reason",
         sql: "select i.at, i.ts, i.project, 'interrupt' as stop,
-       (select c.tool || ' ' || c.summary from calls c where c.sid = i.sid and c.n < i.n order by c.n desc, c.k desc limit 1) as running,
+       (select c.tool || ' ' || c.summary from calls c where c.sid = i.sid and c.n <= i.n order by c.n desc, c.k desc limit 1) as running,
        null as reason,
        (select p.text from prompts p where p.sid = i.sid and p.n > i.n order by p.n limit 1) as typed_next
 from turns i
-where i.kind = 'interrupt'
-  and not exists (select 1 from calls c where c.sid = i.sid and c.n = i.n - 1 and c.rejected = 1)
+where i.interrupted = 1
+  and not exists (select 1 from calls c where c.sid = i.sid and c.n in (i.n, i.n - 1) and c.rejected = 1)
 union all
 select c.at, c.ts, c.project, 'declined', c.tool || ' ' || c.summary,
        case when instr(c.result_head, 'the user said:') > 0
@@ -109,7 +109,7 @@ order by replies desc, skill",
     Report {
         name: "tools",
         answers: "each tool and program: calls, error rate, wall time, result tokens",
-        sql: "select case when tool = 'Bash' then coalesce(program, 'Bash') else tool end as what, count(*) as calls,
+        sql: "select case when op = 'shell' then coalesce(program, tool) else tool end as what, count(*) as calls,
        sum(is_error = 1 and rejected = 0) as failed,
        round(100.0 * sum(is_error = 1 and rejected = 0) / count(*), 1) as fail_pct,
        round(sum(duration_ms) / 60000.0, 1) as wall_min, tok(sum(result_chars)) as result_tok
@@ -122,7 +122,7 @@ order by calls desc, what",
         answers: "files read more than once in a session, most first",
         sql: "select sid, project, count(*) as reads, tok(sum(result_chars)) as result_tok, path, min(at) as first_read
 from calls
-where tool = 'Read' and path is not null
+where op = 'read' and path is not null
 group by sid, path
 having count(*) > 1
 order by reads desc, result_tok desc, sid, path",
@@ -169,6 +169,10 @@ from (
          case when coalesce(json_array_length(data, '$.hookErrors'), 0) > 0 or json_extract(data, '$.preventedContinuation') then at end
   from events
   where type = 'stop_hook'
+  union all
+  select null, 'PreToolUse', 1, 0, 0, ts, at
+  from failures
+  where result_head like '%tool call denied by pre-tool hook%'
 )
 group by hook, event
 order by blocked desc, errors desc, runs desc, hook, event",
@@ -177,38 +181,41 @@ order by blocked desc, errors desc, runs desc, hook, event",
 
 /// The views, the conventions, the functions and six worked queries.
 pub const SCHEMA: &str = r#"Views (scope flags narrow every one; copied turns are left out unless --copies)
-sessions   sid id project cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows in_tok out_tok cache_write cache_read read_chars forked_from versions error
-turns      sid n id at ts project kind text chars copy reply_n model effort skill version calls failed in_tok out_tok cache_write cache_read
-prompts    sid n at ts project kind source after_interrupt text chars reply_to last_call
-replies    sid n at ts project trigger turns calls failed out_tok duration_ms closing
-calls      sid n k at ts project tool summary input input_chars program programs path is_error rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
-questions  sid n k q at ts project header question options answer rejected wait_ms
-events     sid n at ts project type data
-commands   calls where tool = 'Bash', plus command
+sessions   sid id provider project cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows in_tok out_tok cache_write cache_read read_chars forked_from versions error
+turns      sid n id at ts provider project kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
+prompts    sid n at ts provider project kind source after_interrupt text chars reply_to last_call
+replies    sid n at ts provider project trigger turns calls failed out_tok duration_ms closing
+calls      sid n k at ts provider project tool op summary input input_chars program programs path is_error rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
+questions  sid n k q at ts provider project header question options answer rejected wait_ms
+events     sid n at ts provider project type data
+commands   calls where op = 'shell', plus command
 failures   calls where is_error = 1 and rejected = 0
 
 Conventions
-- Join on (sid, n), and (sid, n, k) for one call. n is the turn's #n; k numbers a call within its turn.
+- Join on (sid, n), and (sid, n, k) for one call; k numbers a call within turn #n.
 - at is what `ccm session show` takes: `ccm session show 59a0dc6a 654b9adc.1`.
 - ts is UTC ISO-8601 and compares as text: ts >= ago('14d').
 - *_tok are tokens the API reported, *_chars are characters; tok(chars) estimates tokens.
-- Flags are 0 or 1; NULL means Claude Code did not record it (a call with no result has NULL is_error). is_error is the exit status of the last command in a pipeline: `x | tail` hides x's failure, which the `silent` report looks for.
+- provider: claude or agy (Antigravity CLI). tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent.
+- Flags are 0 or 1; NULL means not recorded (no result: NULL is_error). is_error is a pipeline's last exit status: `x | tail` hides x's failure (see the `silent` report).
 - input, programs, options, versions, meta and data are JSON: json_extract(input, '$.file_path').
-- Text is capped: a call's input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300. Bodies are one `show` away.
+- Text is capped: input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300; `show` has the rest.
 - turns.kind: user command bash assistant task recap error system summary interrupt. prompts.kind: user command bash.
+- turns.interrupted: the user stopped the agent there (an interrupt turn, an agy turn with a canceled step).
 - events.type: turn_duration stop_hook hook compaction refusal pr_link plan_exit edited_file.
+- agy has no cache_write, version, compaction trigger (NULL) or events but turn_duration and compaction. Its skill is the …/skills/<name>/SKILL.md its reply read, even to inspect it.
 - A reply is the assistant's turns from one trigger (a prompt or a task notice) to the next; turns.reply_n is that trigger's n.
 
 Functions
-x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (the first match, or its first group) · one_line(text, n) · tok(chars) · ago('14d')
+x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first match or group) · one_line(text, n) · tok(chars) · ago('14d')
 
 Examples
-select program, count(*) n, sum(is_error) failed from commands group by 1 order by failed desc limit 10
+select provider, program, count(*) n, sum(is_error) failed from commands group by 1, 2 order by failed desc limit 10
 select signature, count(*) n, min(at) example from failures where tool like 'mcp__%' group by 1 order by n desc limit 10
 select at, one_line(text, 100) from prompts where after_interrupt and ts >= ago('7d') order by ts
 select skill, sum(calls) calls, sum(failed) failed from turns where skill is not null group by 1 order by 2 desc
 select p.at, one_line(p.text, 80), r.duration_ms / 60000 min from prompts p join replies r using (sid, n) order by r.duration_ms desc limit 10
-select sid, path, count(*) reads from calls where tool = 'Read' group by 1, 2 having reads > 3 order by reads desc
+select sid, path, count(*) reads from calls where op = 'read' group by 1, 2 having reads > 3 order by reads desc
 
 Saved queries to adapt: ccm sessions report, and ccm sessions report <name> --sql
 "#;

@@ -38,6 +38,7 @@ struct Item {
     question: Option<(usize, usize)>,
     at: String,
     ts: Option<String>,
+    provider: String,
     project: Option<String>,
     kind: String,
     source: Option<String>,
@@ -50,10 +51,11 @@ struct Item {
 
 fn items(conn: &Connection, o: &Options) -> Result<Vec<Item>> {
     let mut q = conn.prepare(
-        "select p.sid, p.n, null, null, p.at, p.ts, p.project, p.kind, p.source, p.after_interrupt, p.text, p.reply_to, p.last_call, s.started
+        "select p.sid, p.n, null, null, p.at, p.ts, p.project, p.kind, p.source, p.after_interrupt, p.text, p.reply_to, p.last_call, s.started,
+                p.provider
          from prompts p join sessions s on s.sid = p.sid
          union all
-         select a.sid, a.n, a.k, a.q, a.at, a.ts, a.project, 'answer', null, 0, a.answer, a.question, null, s.started
+         select a.sid, a.n, a.k, a.q, a.at, a.ts, a.project, 'answer', null, 0, a.answer, a.question, null, s.started, a.provider
          from questions a join sessions s on s.sid = a.sid where a.answer is not null
          order by 14, 1, 2, 3, 4",
     )?;
@@ -66,6 +68,7 @@ fn items(conn: &Connection, o: &Options) -> Result<Vec<Item>> {
             question: k.zip(q).map(|(k, q)| (k as usize, q as usize)),
             at: r.get(4)?,
             ts: r.get(5)?,
+            provider: r.get(14)?,
             project: r.get(6)?,
             kind: r.get(7)?,
             source: r.get(8)?,
@@ -124,8 +127,9 @@ pub fn entries(conn: &Connection, o: &Options) -> Result<(Vec<Entry>, Counts)> {
         let day = |ts: Option<&String>| o.zone.stamp(ts.map(String::as_str), "%m-%d");
         let stamps = || session.iter().filter_map(|x| x.ts.as_ref());
         let mut header = format!(
-            "══ {} · {} · {} → {} · {} prompt{}",
+            "══ {} · {} · {} · {} → {} · {} prompt{}",
             session[0].sid,
+            session[0].provider,
             session[0].project.as_deref().unwrap_or("-"),
             day(stamps().min()),
             day(stamps().max()),

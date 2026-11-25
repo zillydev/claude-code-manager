@@ -39,6 +39,12 @@ pub struct Step {
     /// A planner's calls.
     pub calls: Vec<Call>,
     pub error: Option<String>,
+    /// The run it belongs to: a prompt starts the next one.
+    pub execution: Uuid,
+    /// The conversation and step it was first written as; `None` is this one.
+    pub origin: Option<(Uuid, u64)>,
+    /// A prompt sent into the reply under way.
+    pub injected: bool,
 }
 
 pub struct Fixture {
@@ -53,6 +59,7 @@ pub struct Fixture {
     pub start: DateTime<Utc>,
     /// Calls of the newest planner still waiting for their result step.
     pending: std::collections::VecDeque<Call>,
+    execution: Uuid,
 }
 
 const PREAMBLE: &str = "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.";
@@ -69,6 +76,7 @@ impl Fixture {
             steps: Vec::new(),
             start: "2026-11-24T10:00:00Z".parse().unwrap(),
             pending: Default::default(),
+            execution: Uuid::new_v4(),
         }
     }
 
@@ -76,9 +84,15 @@ impl Fixture {
         SessionFiles { root: self.root.clone(), id: self.cid, db: self.root.join("conversations").join(format!("{}.db", self.cid)) }
     }
 
-    /// When step `idx` was created: ten seconds apart, each finishing two seconds in.
+    /// When step `idx` was created: ten seconds apart, at a fraction of a second the export's
+    /// whole seconds leave out, each finishing two seconds in.
     pub fn created_at(&self, idx: u64) -> DateTime<Utc> {
-        self.start + Duration::seconds(10 * idx as i64)
+        self.start + Duration::seconds(10 * idx as i64) + Duration::nanoseconds(123_456_789 + idx as i64)
+    }
+
+    /// Step `idx`'s creation as its exported line has it: cut to the second.
+    pub fn exported_at(&self, idx: u64) -> DateTime<Utc> {
+        DateTime::from_timestamp(self.created_at(idx).timestamp(), 0).unwrap()
     }
 
     /// The index the next step gets.
@@ -87,16 +101,30 @@ impl Fixture {
     }
 
     fn push(&mut self, step_type: i64, kind: &str, source: &str, extra: Json) -> &mut Self {
+        if step_type == USER_INPUT {
+            self.execution = Uuid::new_v4();
+        }
         let idx = self.next();
         let mut line = json!({
             "step_index": idx,
             "source": source,
             "type": kind,
             "status": "DONE",
-            "created_at": self.created_at(idx).format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "created_at": self.exported_at(idx).format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         });
         line.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        self.steps.push(Step { step_type, status: DONE, has_subtrajectory: false, line: Some(line), call: None, calls: Vec::new(), error: None });
+        self.steps.push(Step {
+            step_type,
+            status: DONE,
+            has_subtrajectory: false,
+            line: Some(line),
+            call: None,
+            calls: Vec::new(),
+            error: None,
+            execution: self.execution,
+            origin: None,
+            injected: false,
+        });
         self
     }
 
@@ -154,6 +182,23 @@ impl Fixture {
         self.step(|s| s.error = Some(error.to_string()))
     }
 
+    /// The next command's result as `agy` 1.5.16 leaves it when the user declines it at the permission prompt.
+    pub fn declined_result(&mut self, command: &str) -> &mut Self {
+        self.failed_result(&format!("permission check failed for unsandboxed \"{command}\": user denied permission to run command:\n{command}\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."))
+    }
+
+    /// What a hook injected, as the system step `agy` writes for it.
+    pub fn hook_injection(&mut self, event: &str, text: &str) -> &mut Self {
+        self.system(&format!("The following system message was injected by a {event} hook:\n{text}")).line(|l| l["source"] = json!("SYSTEM_SDK"))
+    }
+
+    /// A message a background task or subagent sends: a system step that starts a run of its own.
+    pub fn notice(&mut self, sender: &str, body: &str) -> &mut Self {
+        self.execution = Uuid::new_v4();
+        let at = self.exported_at(self.next()).format("%Y-%m-%dT%H:%M:%SZ");
+        self.system(&format!("[Message] timestamp={at} sender={sender} priority=MESSAGE_PRIORITY_HIGH content={body}"))
+    }
+
     /// The next call's result as Esc leaves it: canceled in the database, absent from the export.
     pub fn canceled_result(&mut self) -> &mut Self {
         self.result("");
@@ -200,8 +245,9 @@ impl Fixture {
     fn metadata(&self, idx: u64, step: &Step) -> Vec<u8> {
         let created = encode_timestamp(self.created_at(idx));
         let completed = encode_timestamp(self.created_at(idx) + Duration::seconds(2));
-        let (trajectory, cascade) = (self.trajectory_id.to_string(), self.cid.to_string());
-        let provenance = encode(&[bytes(1, trajectory.as_bytes()), varint(2, idx), bytes(4, cascade.as_bytes())]);
+        let (from, from_idx) = step.origin.unwrap_or((self.cid, idx));
+        let (trajectory, cascade, execution) = (self.trajectory_id.to_string(), from.to_string(), step.execution.to_string());
+        let provenance = encode(&[bytes(1, trajectory.as_bytes()), varint(2, from_idx), bytes(4, cascade.as_bytes())]);
         let call = step.call.as_ref().map(encode_call);
         let mut fields = vec![bytes(1, &created), varint(3, 2)];
         if let Some(call) = &call {
@@ -210,7 +256,11 @@ impl Fixture {
         if matches!(step.status, DONE | ERROR | CANCELED) {
             fields.push(bytes(8, &completed));
         }
+        fields.push(bytes(12, execution.as_bytes()));
         fields.push(bytes(20, &provenance));
+        if step.injected {
+            fields.push(varint(33, 1));
+        }
         encode(&fields)
     }
 
