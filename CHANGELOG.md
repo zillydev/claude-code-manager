@@ -38,6 +38,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A Terminal tab could stick on "Starting claude…" while its claude was running.** When the tab came back to a claude that was already running, the tab waited for claude to draw, but claude had nothing new to draw. The tab now asks it to redraw, so its screen shows again.
+
 - **Opening a second session's Terminal tab showed nothing.** After you had looked at one session, the Terminal tab of the next one you opened stayed blank instead of starting its CLI. It starts now.
 
 - **The token totals above a transcript were about 2.7 times too high for output.** Claude Code writes one line per piece of a reply and repeats the whole reply's token usage on each, and every line was being added up. Each reply is now counted once.

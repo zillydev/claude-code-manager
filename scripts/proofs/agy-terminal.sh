@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session opened after another starts its own agy in the Terminal tab, + New starts agy with the Settings flags, the tab binds to the conversation its first prompt makes, tails it live, closes cleanly, resumes, and stands back from an agy that holds a session elsewhere or a tab that resumes one already open.
+# Proof: a session opened after another starts its own agy in the Terminal tab, which a reloaded page finds again, + New starts agy with the Settings flags, the tab binds to the conversation its first prompt makes, tails it live, closes cleanly, resumes, and stands back from an agy that holds a session elsewhere or a tab that resumes one already open.
 
 # agy-fixture: scripts/agy-fixture.sh
 set -euo pipefail
@@ -48,6 +48,17 @@ scripts/ui click "$(row "$(session F)")"
 selected "$(session F)"
 scripts/ui key cmd+e
 scripts/ui wait "text=fake agy --conversation $(session F)" --timeout 10
+
+# A new page finds that agy still running, and the agy repaints into its fresh xterm.
+loaded="$(scripts/ui js 'performance.timeOrigin')"
+scripts/ui js 'location.reload(), 1'
+scripts/ui until "performance.timeOrigin > $loaded && !!document.querySelector('$(row "$(session F)")')" --timeout 20
+scripts/ui focus
+scripts/ui click "$(row "$(session F)")"
+selected "$(session F)"
+scripts/ui key cmd+e
+scripts/ui wait "text=fake agy --conversation $(session F)" --timeout 10
+scripts/ui wait 'text=Starting agy…' --gone --timeout 5
 scripts/ui js 'document.querySelector("button[title=\"Close terminal session (stops agy)\"]").click(), 1'
 scripts/ui wait 'text=[process exited]' --timeout 8
 scripts/ui key cmd+e

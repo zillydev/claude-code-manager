@@ -53,11 +53,22 @@ def reply(cid, text):
     with open(path, "a") as f:
         f.write("".join(json.dumps(s) + "\n" for s in steps))
 
+banner = "fake agy " + " ".join(a for a in args if not a.startswith("/"))
+size = [os.get_terminal_size(1) if os.isatty(1) else None]
+
+def winch(*_):
+    # As a TUI does: it repaints only when the size it reads has changed since the last signal.
+    now = os.get_terminal_size(1)
+    if now != size[0]:
+        size[0] = now
+        print(f"\x1b[2J\x1b[H{banner}", flush=True)
+
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+signal.signal(signal.SIGWINCH, winch)
 cid = flag("--conversation")
 if cid:
     hold(cid)
-print("fake agy " + " ".join(a for a in args if not a.startswith("/")), flush=True)
+print(banner, flush=True)
 for line in sys.stdin:
     text = line.strip()
     if not text:

@@ -70,6 +70,7 @@ export default function TerminalView({
   target.current = { sessionId, filePath, cwd, provider };
   // The PTY this view talks to. Minted before each open, so output sent before the reply is already ours.
   const ptyKeyRef = useRef<string>("");
+  const repaintRef = useRef(false);
 
   // (Re)attempt to take the session's PTY: spawn if free, show why not otherwise. Shared by first activation,
   // Restart, "Check again" / "Open anyway", and the "terminal-released" retry.
@@ -95,6 +96,12 @@ export default function TerminalView({
         setBlocked(null);
         setExited(false);
         onStatusRef.current?.("live");
+        if (res.status === "reused") {
+          // Its CLI painted before this xterm existed and repaints only when the size it reads changes: narrow it a
+          // column now, and the terminal-output handler restores the size once the narrow repaint arrives.
+          repaintRef.current = true;
+          invoke("terminal_resize", { ptyKey: ptyKeyRef.current, rows: t.rows, cols: t.cols > 1 ? t.cols - 1 : t.cols + 1 }).catch(() => {});
+        }
         return;
       }
       ptyKeyRef.current = "";
@@ -198,6 +205,10 @@ export default function TerminalView({
           if (e.payload.ptyKey === ptyKeyRef.current) {
             term.write(b64ToBytes(e.payload.data));
             setStarted(true);
+            if (repaintRef.current) {
+              repaintRef.current = false;
+              resizeRef.current(term);
+            }
           }
         },
         "window",
@@ -293,9 +304,8 @@ export default function TerminalView({
 
   const openedRef = useRef(false);
   // On first activation (pane visible): open the xterm into the now-laid-out
-  // host, fit, and spawn the PTY at the correct size. On later activations just
-  // refit. Always resize afterward: for a reused PTY that repaint also recovers
-  // whatever it sent while the open was in flight.
+  // host, fit, and spawn (or take) the PTY at that size. On later activations
+  // refit and resize.
   useEffect(() => {
     if (!active) return;
     const t = termRef.current;
@@ -321,8 +331,8 @@ export default function TerminalView({
         } catch {
           /* ignore */
         }
+        resizeRef.current(t);
       }
-      resizeRef.current(t);
       t.focus();
     });
     return () => cancelAnimationFrame(raf);
