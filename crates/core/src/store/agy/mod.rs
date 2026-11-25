@@ -365,24 +365,9 @@ pub fn read_cwd(db: &Path) -> Option<String> {
     from_db.or_else(|| summaries(&files.root).ok()?.rows.get(&files.id)?.workspace.clone())
 }
 
-/// The tool a planner calls to start a subagent. `agy` 1.5.16 answers it with a plain `GENERIC` step and no
-/// `has_subtrajectory` flag, so the call is the one sign of a spawn its database always holds.
+/// The tool a planner calls to start a subagent. `agy` 1.5.16 answers it with a plain `GENERIC` step, which names
+/// the new conversation (`"conversationId"`).
 pub const SPAWN_TOOL: &str = "invoke_subagent";
-
-/// The first step at or after which the conversation has a subagent, which is where `agy` stops
-/// allowing a fork: a call to [`SPAWN_TOOL`], or a step typed or flagged as a subagent's.
-pub fn first_subagent_step(conn: &Connection, steps: &BTreeMap<u64, DbStep>) -> rusqlite::Result<Option<u64>> {
-    let marked: Option<i64> = conn.query_row(
-        "SELECT MIN(idx) FROM steps WHERE has_subtrajectory != 0 OR step_type IN (?1, ?2)",
-        [BROWSER_SUBAGENT, INVOKE_SUBAGENT],
-        |r| r.get(0),
-    )?;
-    let called = steps
-        .iter()
-        .find(|(_, s)| s.kind() == StepKind::Planner && s.calls.iter().any(|c| tool_name(&c.name) == SPAWN_TOOL))
-        .map(|(idx, _)| *idx);
-    Ok([marked.and_then(|i| u64::try_from(i).ok()), called].into_iter().flatten().min())
-}
 
 /// The newest step of the conversation, reduced to what decides whose move it is.
 #[derive(Debug, Clone, PartialEq, Eq)]

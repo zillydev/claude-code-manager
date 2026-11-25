@@ -13,7 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    agy_step_uuid, annotation_title, first_subagent_step, open_db_ro, pick_title, read_meta, read_steps,
+    agy_step_uuid, annotation_title, open_db_ro, pick_title, read_meta, read_steps,
     split_model_effort, stat, strip_step_timestamps, summaries, tool_name, typed_prompt, user_text, DbMeta, DbStep,
     Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
@@ -28,14 +28,12 @@ use crate::store::{
 };
 
 pub const CANCELED_TEXT: &str = "[Canceled by user]";
-pub const FORK_PAST_SUBAGENT: &str = "Cannot fork at or after a subagent invocation";
 
 /// What the database added to the export.
 #[derive(Debug, Clone, Default)]
 pub struct Db {
     pub meta: DbMeta,
     pub steps: BTreeMap<u64, DbStep>,
-    pub first_subagent: Option<u64>,
 }
 
 /// A session read off disk, before rendering.
@@ -60,8 +58,7 @@ pub fn load(db_path: &Path) -> Result<Loaded> {
         super::for_each_line(buf, |l| lines.push(l));
     }
     let db = open_db_ro(&files.db).and_then(|conn| {
-        let steps = read_steps(&conn)?;
-        Ok(Db { meta: read_meta(&conn)?, first_subagent: first_subagent_step(&conn, &steps)?, steps })
+        Ok(Db { meta: read_meta(&conn)?, steps: read_steps(&conn)? })
     });
     let db = match db {
         Ok(db) => Some(db),
@@ -132,23 +129,6 @@ impl Loaded {
         }
         by_idx.into_values().collect()
     }
-
-    fn first_subagent(&self, manifests: &[Manifest]) -> Option<u64> {
-        let spawned = manifests.iter().filter_map(|m| m.spawn_step).min();
-        let recorded = match &self.db {
-            Some(db) => db.first_subagent,
-            None => self
-                .lines
-                .iter()
-                .filter(|l| {
-                    matches!(l.kind.as_str(), "INVOKE_SUBAGENT" | "BROWSER_SUBAGENT")
-                        || l.tool_calls.iter().any(|c| tool_name(&c.name) == SPAWN_TOOL)
-                })
-                .map(|l| l.step_index)
-                .min(),
-        };
-        [spawned, recorded].into_iter().flatten().min()
-    }
 }
 
 /// Which call each planner step makes, and which call each result step answers.
@@ -208,7 +188,7 @@ impl Pairing {
 /// A subagent this session spawned, from `brain/<cid>/.system_generated/subagents/<uuid>.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
-    conversation: String,
+    pub(crate) conversation: String,
     role: Option<String>,
     pub(crate) spawn_step: Option<u64>,
 }
@@ -330,8 +310,6 @@ fn image_at(files: &SessionFiles, media: &str) -> Option<RenderedImage> {
 struct Builder {
     cid: Uuid,
     turns: Vec<RenderedTurn>,
-    /// Per turn, the step a fork cut at it would keep through.
-    cuts: Vec<Option<u64>>,
     /// The assistant turn later planner steps still merge into.
     open: Option<usize>,
     open_has_text: bool,
@@ -347,22 +325,21 @@ impl Builder {
         agy_step_uuid(self.cid, idx).to_string()
     }
 
-    fn push(&mut self, turn: RenderedTurn, cut: Option<u64>) {
+    fn push(&mut self, turn: RenderedTurn) {
         if matches!(turn, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }) {
             self.segment_turns += 1;
         }
         self.turns.push(turn);
-        self.cuts.push(cut);
     }
 
     /// A turn that is not part of a reply ends the reply before it.
-    fn push_closing(&mut self, turn: RenderedTurn, cut: Option<u64>) {
+    fn push_closing(&mut self, turn: RenderedTurn) {
         self.open = None;
-        self.push(turn, cut);
+        self.push(turn);
     }
 
     fn api_error(&mut self, timestamp: Option<DateTime<Utc>>, text: String) {
-        self.push_closing(RenderedTurn::ApiError { timestamp, text }, None);
+        self.push_closing(RenderedTurn::ApiError { timestamp, text });
     }
 
     /// Add a planner step's blocks to the reply being built, starting one if none is open.
@@ -388,9 +365,7 @@ impl Builder {
                         fork_uuid: uuid.clone(),
                         uuids: Vec::new(),
                         editable: true,
-                        fork_disabled_reason: None,
-                    },
-                    None,
+                    }
                 );
                 self.open = Some(t);
                 self.open_has_text = false;
@@ -422,10 +397,22 @@ impl Builder {
         *fork_index = message;
         *fork_uuid = uuid.clone();
         uuids.push(uuid);
-        self.cuts[turn] = Some(step.idx);
     }
 
     /// Show `result` under the call it answers; a result step extends the reply's fork cutoff.
+    /// The subagent a spawn call's result names, and the role the call gave it.
+    fn spawned(&self, call: &str, result: &str) -> Option<(String, String)> {
+        let &(turn, block) = self.calls.get(call)?;
+        let RenderedTurn::Assistant { blocks, .. } = &self.turns[turn] else { return None };
+        let Some(RenderedBlock::ToolCall { name, input_full, .. }) = blocks.get(block) else { return None };
+        if tool_name(name) != SPAWN_TOOL {
+            return None;
+        }
+        let role = input_full.get("Role").and_then(|r| r.as_str())?;
+        let child = result.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).find(|t| Uuid::parse_str(t).is_ok_and(|_| t.len() == 36))?;
+        Some((child.to_string(), role.to_string()))
+    }
+
     fn result(&mut self, call: &str, idx: u64, result: ToolCallResult) {
         let Some(&(turn, block)) = self.calls.get(call) else { return };
         let uuid = self.uuid(idx);
@@ -439,7 +426,6 @@ impl Builder {
         if self.open == Some(turn) {
             *fork_index = message;
             *fork_uuid = uuid;
-            self.cuts[turn] = Some(idx);
         }
     }
 
@@ -462,9 +448,9 @@ impl Builder {
             }
         }
         let messages_before = std::mem::take(&mut self.segment_turns);
-        self.push(RenderedTurn::Compaction { messages_before }, None);
+        self.push(RenderedTurn::Compaction { messages_before });
         if !summary.trim().is_empty() {
-            self.push(RenderedTurn::Summary { timestamp, content: summary.to_string() }, None);
+            self.push(RenderedTurn::Summary { timestamp, content: summary.to_string() });
         }
     }
 }
@@ -526,12 +512,13 @@ fn latest_prompt(lines: &[StepLine]) -> Option<&str> {
 pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> RenderedSession {
     let files = &loaded.files;
     let pairing = Pairing::of(loaded);
-    let manifests = read_manifests(files);
+    // A subagent's role, from its manifest, else from the call that started it: a fork's copy has no manifests.
+    let mut roles: HashMap<String, String> =
+        read_manifests(files).into_iter().filter_map(|m| Some((m.conversation, m.role?))).collect();
     let steps = loaded.steps();
     let mut b = Builder {
         cid: files.id,
         turns: Vec::new(),
-        cuts: Vec::new(),
         open: None,
         open_has_text: false,
         calls: HashMap::new(),
@@ -550,7 +537,7 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                 }
                 let uuid = b.uuid(step.idx);
                 if line.media.is_empty() && text.starts_with('/') && !text.contains('\n') {
-                    b.push(RenderedTurn::Command { timestamp, command: text.to_string(), uuids: vec![uuid] }, None);
+                    b.push(RenderedTurn::Command { timestamp, command: text.to_string(), uuids: vec![uuid] });
                     continue;
                 }
                 let images = if load_images { line.media.iter().filter_map(|m| image_at(files, m)).collect() } else { Vec::new() };
@@ -568,9 +555,7 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                         fork_uuid: uuid.clone(),
                         uuids: vec![uuid],
                         editable: true,
-                        fork_disabled_reason: None,
-                    },
-                    Some(step.idx),
+                    }
                 );
             }
             (StepKind::Planner, line) => {
@@ -642,6 +627,9 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                     _ => Vec::new(),
                 };
                 let is_error = matches!(progress, Progress::Canceled | Progress::Error);
+                if let Some((child, role)) = b.spawned(call, &text) {
+                    roles.entry(child).or_insert(role);
+                }
                 b.result(call, step.idx, ToolCallResult { text, is_error, images, file_changes: None });
             }
             (StepKind::SystemMessage, Some(line)) => {
@@ -650,12 +638,12 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                 // A reminder to the model carries no message: it shows as the system line it is.
                 if delivered.is_empty() && !system_body(&line.content).is_empty() {
                     let content = system_body(&line.content).to_string();
-                    b.push_closing(RenderedTurn::System { timestamp, content }, None);
+                    b.push_closing(RenderedTurn::System { timestamp, content });
                 }
                 for notice in delivered {
                     let at = notice.timestamp.or(timestamp);
                     if notice.sender == "system" {
-                        b.push_closing(RenderedTurn::System { timestamp: at, content: notice.body.to_string() }, None);
+                        b.push_closing(RenderedTurn::System { timestamp: at, content: notice.body.to_string() });
                         continue;
                     }
                     let (status, summary) = match task_step(notice.sender) {
@@ -668,11 +656,7 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                             (status, format!("Background task #{task} {status}"))
                         }
                         None => {
-                            let role = manifests
-                                .iter()
-                                .find(|m| m.conversation == notice.sender)
-                                .and_then(|m| m.role.as_deref())
-                                .unwrap_or("Subagent");
+                            let role = roles.get(notice.sender).map_or("Subagent", String::as_str);
                             ("completed", format!("Agent {role} finished"))
                         }
                     };
@@ -683,25 +667,13 @@ pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> Rend
                             status: status.to_string(),
                             summary,
                             result: notice.body.to_string(),
-                        },
-                        None,
+                        }
                     );
                 }
             }
             (StepKind::Checkpoint, Some(line)) => b.checkpoint(timestamp, &line.content),
             // A user, system or checkpoint step the export never wrote has nothing to show.
             (_, None) => {}
-        }
-    }
-
-    if let Some(first) = loaded.first_subagent(&manifests) {
-        for (turn, cut) in b.turns.iter_mut().zip(&b.cuts) {
-            if cut.is_none_or(|c| c < first) {
-                continue;
-            }
-            if let RenderedTurn::User { fork_disabled_reason, .. } | RenderedTurn::Assistant { fork_disabled_reason, .. } = turn {
-                *fork_disabled_reason = Some(FORK_PAST_SUBAGENT.to_string());
-            }
         }
     }
 
@@ -1205,6 +1177,23 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_named_by_its_spawn_call_when_no_manifest_says() {
+        // A fork's copy keeps the spawn and the report but not the manifest.
+        let root = temp_root("subagent-role");
+        let sub = Uuid::new_v4();
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("run it")
+            .planner("", &[("invoke_subagent", json!({ "Role": "Runner", "Prompt": "echo" }))])
+            .result(&format!("Created the following subagent:\n{{\n  \"conversationId\":  \"{sub}\"\n}}"))
+            .system(&format!("[Message] timestamp=2026-11-25T09:42:46Z sender={sub} priority=MESSAGE_PRIORITY_HIGH content=from-sub"));
+        let r = rendered(&mut s);
+        let summaries: Vec<&str> =
+            r.turns.iter().filter_map(|t| if let RenderedTurn::TaskNotification { summary, .. } = t { Some(summary.as_str()) } else { None }).collect();
+        assert_eq!(summaries, vec!["Agent Runner finished"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_system_step_is_read_whatever_wraps_its_messages() {
         let message = "[Message] timestamp=2026-11-24T10:43:00Z sender=abc priority=MESSAGE_PRIORITY_HIGH content=report";
         let read = |content: &str| notices(content).iter().map(|n| (n.sender.to_string(), n.body.to_string())).collect::<Vec<_>>();
@@ -1216,54 +1205,6 @@ mod tests {
         assert_eq!(system_body("Preamble.\n\n<SYSTEM_MESSAGE>\n</SYSTEM_MESSAGE>"), "");
         assert!(read("Reminder: work efficiently.").is_empty());
         assert_eq!(system_body("Preamble.\n\n<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>"), "Reminder: work efficiently.");
-    }
-
-    #[test]
-    fn turns_at_or_after_a_subagent_cannot_be_forked() {
-        let root = temp_root("subagent-fork");
-        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
-        s.user("first").planner("answer", &[]).user("spawn one").planner("", &[("invoke_subagent", json!({}))]).result("spawned");
-        s.step(|st| {
-            st.step_type = super::super::INVOKE_SUBAGENT;
-            st.has_subtrajectory = true;
-        })
-        .line(|l| l["type"] = json!("INVOKE_SUBAGENT"));
-        s.user("after");
-        let r = rendered(&mut s);
-        let reasons: Vec<Option<&str>> = r
-            .turns
-            .iter()
-            .map(|t| match t {
-                RenderedTurn::User { fork_disabled_reason, .. } | RenderedTurn::Assistant { fork_disabled_reason, .. } => {
-                    fork_disabled_reason.as_deref()
-                }
-                _ => None,
-            })
-            .collect();
-        // The reply that spawned it is cut at its result step, which is the spawn itself.
-        assert_eq!(reasons, vec![None, None, None, Some(FORK_PAST_SUBAGENT), Some(FORK_PAST_SUBAGENT)]);
-        assert_eq!(calls(&r.turns[3]), vec![("call_3_0", "invoke_subagent", Some(("spawned", false)))], "a spawn's own step type is a result");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn a_spawn_answered_by_a_plain_result_still_stops_forks() {
-        // agy 1.5.16 answers invoke_subagent with a GENERIC step and no flag, and may not have written a manifest.
-        let root = temp_root("subagent-plain");
-        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
-        s.user("spawn one").planner("", &[("invoke_subagent", json!({ "Role": "Runner" }))]).result("Created the following subagent").user("after");
-        let reasons: Vec<bool> = rendered(&mut s)
-            .turns
-            .iter()
-            .filter_map(|t| match t {
-                RenderedTurn::User { fork_disabled_reason, .. } | RenderedTurn::Assistant { fork_disabled_reason, .. } => {
-                    Some(fork_disabled_reason.is_some())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(reasons, vec![false, true, true]);
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

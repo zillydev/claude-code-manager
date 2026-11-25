@@ -31,7 +31,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 - Fork/copy relationships are detected (including Claude's own background session copies) and shown as an explorable tree.
 
 **Antigravity CLI sessions**
-- Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them, the terminal tab runs `agy` on them, and they fork from any turn before a subagent was started. Deleting one is permanent, since `agy` keeps no trash.
+- Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them, the terminal tab runs `agy` on them, and they fork from any turn. Deleting one is permanent, since `agy` keeps no trash.
 
 ## Requirements
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: Antigravity CLI sessions list beside Claude Code's under their own glyph and filter, open as transcripts with readable tool cards and their fork lineage, turn up in global find, fork from any step before a subagent, and delete for good.
+# Proof: Antigravity CLI sessions list beside Claude Code's under their own glyph and filter, open as transcripts with readable tool cards and their fork lineage, turn up in global find, fork from any step, and delete for good.
 
 # fixture: scripts/fork-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -143,23 +143,22 @@ scripts/ui -w win-1 until "(() => {
   return r.top >= 0 && r.bottom <= innerHeight;
 })()" --timeout 10
 
-# A turn at or after a subagent's spawn can't be forked, and its menu says why.
+# The reply after A's subagent reported forks: the fork opens on its own copy of A, named as A's child, with the
+# subagent's work as history under a new id, so the fork can't message A's subagent.
 scripts/ui key cmd+1
 scripts/ui click "$(row A)"
 scripts/ui wait "$(msg A 14)" --timeout 10
-fork_item() { scripts/ui js "(() => { const b = [...document.querySelectorAll('button[role=menuitem]')].find((b) => b.innerText === 'Fork from here'); return [b.disabled, b.parentElement.title].join('|') })()"; }
 scripts/ui click --right "$(msg A 14)"
-[[ "$(fork_item)" == "true|Cannot fork at or after a subagent invocation" ]]
-scripts/ui key Escape
-
-# A prompt before it forks: the fork opens on its own copy of A up to that prompt, named as A's child.
-scripts/ui click --right "$(msg A 4)"
-[[ "$(fork_item)" == false\|* ]]
 scripts/ui click 'text=Fork from here'
 scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session A)'" --timeout 10
 fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
 [[ -f "$PROOF_AGY_SANDBOX/conversations/$fork.db" && -d "$PROOF_AGY_SANDBOX/brain/$fork" ]]
-scripts/ui wait "[data-msg-uuids~=\"$(stepid "$fork" 4)\"]" --timeout 10
+scripts/ui wait "[data-msg-uuids~=\"$(stepid "$fork" 14)\"]" --timeout 10
+scripts/ui click 'text=invoke_subagent:'
+scripts/ui wait 'text=launched in background · agent' --timeout 5
+scripts/ui wait 'text=Agent Researcher finished' --timeout 5
+[[ "$(scripts/ui js "document.body.innerText.includes('$(session SUB)')")" == false ]]
+[[ "$(scripts/ui js "document.querySelectorAll('$(row SUB)').length")" == 0 ]]
 scripts/ui wait 'text=FORKED FROM HERE' --timeout 5
 scripts/ui wait "[data-session-id=\"$fork\"]" --timeout 10
 [[ "$(scripts/ui js "document.querySelector('[data-session-id=\"$fork\"]').innerText")" == *"from Fix Parser Hang On Empty Input"* ]]

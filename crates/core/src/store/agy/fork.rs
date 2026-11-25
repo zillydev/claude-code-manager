@@ -1,5 +1,5 @@
 //! Fork an `agy` session at any step: a new conversation of the source's steps up to the cut, linked to its parent
-//! by a `parent_references` row the way `agy`'s own `/fork` links one.
+//! by a `parent_references` row the way `agy`'s own `/fork` links one. Subagents it started come along as history.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,10 +11,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::proto::{self, Field, Message, Value};
-use super::transcript::{read_manifests, FORK_PAST_SUBAGENT};
+use super::transcript::read_manifests;
 use super::{
-    agy_step_uuid, first_subagent_step, presence, read_steps, sidecar, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE,
-    REF_FORK,
+    agy_step_uuid, presence, read_steps, sidecar, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK,
+    SPAWN_TOOL,
 };
 use crate::session::edit::CommitResult;
 use crate::store::Provider;
@@ -51,7 +51,7 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     check_schema(&conn)?;
     let steps = read_steps(&conn)?;
     let k = cut_step(&steps, src.id, cut)?;
-    refuse_past_subagent(&conn, &steps, &src, k)?;
+    let swaps = Swaps::new(&src, new.id, subagents(&conn, &steps, &src, k)?);
     let encoded: i64 =
         conn.query_row("SELECT COUNT(*) FROM steps WHERE idx <= ?1 AND step_format != 0", [k as i64], |r| r.get(0))?;
     if encoded != 0 {
@@ -61,7 +61,7 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     let tx = conn.transaction()?;
     let (src_trajectory, trajectory_type) = rewrite_identity(&tx, src.id, new.id)?;
     trim(&tx, k)?;
-    rewrite_step_paths(&tx, src.id, new.id)?;
+    rewrite_step_refs(&tx, &swaps)?;
     let ref_data = proto::encode(&[
         Field { number: 1, value: Value::Bytes(src_trajectory.as_bytes()) },
         Field { number: 2, value: Value::Varint(k) },
@@ -78,7 +78,7 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     conn.close().map_err(|(_, e)| e)?;
 
-    copy_brain(&src, &staging.brain(), new.id, k)?;
+    copy_brain(&src, &staging.brain(), &swaps, k)?;
     // Discovery starts from `conversations/*.db`, so the database goes into place last, after its `brain/`.
     staging.place(&new)?;
     Ok(CommitResult {
@@ -203,14 +203,25 @@ fn cut_step(steps: &BTreeMap<u64, DbStep>, cid: Uuid, cut: Uuid) -> Result<u64> 
     Ok(k)
 }
 
-/// `agy` refuses to fork a conversation that has spawned a subagent; so does this, at or after the spawn.
-fn refuse_past_subagent(conn: &Connection, steps: &BTreeMap<u64, DbStep>, src: &SessionFiles, k: u64) -> Result<()> {
-    let recorded = first_subagent_step(conn, steps)?.is_some_and(|s| s <= k);
-    let spawned = read_manifests(src).iter().any(|m| m.spawn_step.is_some_and(|s| s <= k));
-    if recorded || spawned {
-        bail!("{FORK_PAST_SUBAGENT}.");
+/// The subagents started up to step `k`: each is a conversation of its own that still answers to the source, so the
+/// fork must not be able to reach it. They are named by the source's manifests and by each spawn call's result.
+fn subagents(conn: &Connection, steps: &BTreeMap<u64, DbStep>, src: &SessionFiles, k: u64) -> Result<Vec<Uuid>> {
+    let mut ids: Vec<Uuid> = read_manifests(src)
+        .into_iter()
+        .filter(|m| m.spawn_step.is_some_and(|s| s <= k))
+        .filter_map(|m| Uuid::parse_str(&m.conversation).ok())
+        .collect();
+    let named = regex::bytes::Regex::new(r#""conversationId":\s*"([0-9a-fA-F-]{36})""#).expect("valid regex");
+    let results = steps.iter().filter(|(idx, s)| **idx <= k && s.call.as_ref().is_some_and(|c| tool_name(&c.name) == SPAWN_TOOL));
+    for (idx, _) in results {
+        let payload: Option<Vec<u8>> = conn.query_row("SELECT step_payload FROM steps WHERE idx = ?1", [*idx as i64], |r| r.get(0))?;
+        let found = named.captures_iter(payload.as_deref().unwrap_or_default());
+        ids.extend(found.filter_map(|c| std::str::from_utf8(&c[1]).ok().and_then(|s| Uuid::parse_str(s).ok())));
     }
-    Ok(())
+    ids.sort();
+    ids.dedup();
+    ids.retain(|id| *id != src.id);
+    Ok(ids)
 }
 
 /// Give the copy its own trajectory and conversation ids, and a creation time of now. Returns the source's
@@ -296,17 +307,41 @@ fn rows(conn: &Connection, table: &str) -> Result<Vec<(i64, Vec<u8>)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Point the kept steps' references into the source's `brain/` at the fork's own copy. The ids are the same
-/// length, so every protobuf length stays right; `metadata` names where each step came from and is kept.
-fn rewrite_step_paths(conn: &Connection, src: Uuid, new: Uuid) -> Result<()> {
-    let (from, to) = (src.to_string(), new.to_string());
+/// The ids a fork's copy changes, all 36 bytes so protobuf lengths hold: `brain/<src>` to its own, and each subagent's
+/// to a fresh id naming no conversation, so a message to one fails instead of reaching the source's subagent.
+struct Swaps {
+    brain: (String, String),
+    subagents: Vec<(String, String)>,
+}
+
+impl Swaps {
+    fn new(src: &SessionFiles, new: Uuid, subagents: Vec<Uuid>) -> Swaps {
+        Swaps {
+            brain: (format!("brain/{}", src.id), format!("brain/{new}")),
+            subagents: subagents.into_iter().map(|id| (id.to_string(), Uuid::new_v4().to_string())).collect(),
+        }
+    }
+
+    /// `buf` with every swap made; `None` when it holds none.
+    fn apply(&self, buf: &[u8]) -> Option<Vec<u8>> {
+        let mut out: Option<Vec<u8>> = replace_whole(buf, &self.brain.0, &self.brain.1, false);
+        for (from, to) in &self.subagents {
+            if let Some(o) = replace_whole(out.as_deref().unwrap_or(buf), from, to, true) {
+                out = Some(o);
+            }
+        }
+        out
+    }
+}
+
+/// Make the swaps in the kept steps' payloads; `metadata` names where each step came from and is kept.
+fn rewrite_step_refs(conn: &Connection, swaps: &Swaps) -> Result<()> {
     let mut stmt = conn.prepare("SELECT idx, step_payload, task_details, render_info, error_details FROM steps")?;
     let rows: Vec<(i64, [Option<Vec<u8>>; 4])> = stmt
         .query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])))?
         .collect::<rusqlite::Result<_>>()?;
     for (idx, blobs) in rows {
-        let rewritten: Vec<Option<Vec<u8>>> =
-            blobs.iter().map(|b| b.as_deref().and_then(|b| rewrite_brain_refs(b, &from, &to))).collect();
+        let rewritten: Vec<Option<Vec<u8>>> = blobs.iter().map(|b| b.as_deref().and_then(|b| swaps.apply(b))).collect();
         if rewritten.iter().all(Option::is_none) {
             continue;
         }
@@ -319,21 +354,21 @@ fn rewrite_step_paths(conn: &Connection, src: Uuid, new: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// `buf` with each `brain/<from>` that is a whole id (not the start of a longer one) changed to `brain/<to>`;
-/// `None` when there is none.
-pub(crate) fn rewrite_brain_refs(buf: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
-    let needle = format!("brain/{from}");
-    let needle = needle.as_bytes();
+/// `buf` with each `from` that is not the end of a longer id changed to `to` (and, when `bare`, not the start of
+/// one either); `None` when there is none.
+fn replace_whole(buf: &[u8], from: &str, to: &str, bare: bool) -> Option<Vec<u8>> {
+    let id_byte = |b: &u8| b.is_ascii_hexdigit() || *b == b'-';
+    let needle = from.as_bytes();
     let mut out: Option<Vec<u8>> = None;
     let (mut copied, mut at) = (0usize, 0usize);
     while let Some(pos) = buf[at..].windows(needle.len()).position(|w| w == needle) {
         let start = at + pos;
         let end = start + needle.len();
-        let whole = buf.get(end).is_none_or(|b| !(b.is_ascii_hexdigit() || *b == b'-'));
-        if whole {
+        let after = buf.get(end).is_none_or(|b| !id_byte(b));
+        let before = !bare || start == 0 || !id_byte(&buf[start - 1]);
+        if after && before {
             let o = out.get_or_insert_with(|| Vec::with_capacity(buf.len()));
             o.extend_from_slice(&buf[copied..start]);
-            o.extend_from_slice(b"brain/");
             o.extend_from_slice(to.as_bytes());
             copied = end;
         }
@@ -361,14 +396,12 @@ fn is_export(rel: &Path) -> bool {
     matches!(parts.as_slice(), [".system_generated", "logs", "transcript_full.jsonl" | "transcript.jsonl"])
 }
 
-/// Copy `brain/<src>/` to `dest`, keeping the exports' lines up to step `k` with their paths pointed at `new`.
-fn copy_brain(src: &SessionFiles, dest: &Path, new: Uuid, k: u64) -> Result<()> {
+/// Copy `brain/<src>/` to `dest`, keeping the exports' lines up to step `k` with the swaps made.
+fn copy_brain(src: &SessionFiles, dest: &Path, swaps: &Swaps, k: u64) -> Result<()> {
     let root = src.brain();
     if !root.is_dir() {
         return Ok(());
     }
-    let from = src.id.to_string();
-    let to = new.to_string();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         let dir = root.join(&rel);
@@ -387,7 +420,7 @@ fn copy_brain(src: &SessionFiles, dest: &Path, new: Uuid, k: u64) -> Result<()> 
                 copy_link(&path, &target)?;
             } else if is_export(&rel) {
                 let lines = fs::read(&path)?;
-                fs::write(&target, export_prefix(&lines, k, &from, &to))?;
+                fs::write(&target, export_prefix(&lines, k, swaps))?;
             } else {
                 fs::copy(&path, &target).with_context(|| format!("could not copy {}", path.display()))?;
             }
@@ -408,8 +441,8 @@ fn copy_link(path: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The export's lines for steps up to `k`, with `brain/<from>` pointed at `brain/<to>`.
-fn export_prefix(buf: &[u8], k: u64, from: &str, to: &str) -> Vec<u8> {
+/// The export's lines for steps up to `k`, with the swaps made.
+fn export_prefix(buf: &[u8], k: u64, swaps: &Swaps) -> Vec<u8> {
     #[derive(serde::Deserialize)]
     struct Index {
         step_index: u64,
@@ -420,7 +453,7 @@ fn export_prefix(buf: &[u8], k: u64, from: &str, to: &str) -> Vec<u8> {
         if step_index > k {
             continue;
         }
-        match rewrite_brain_refs(line, from, to) {
+        match swaps.apply(line) {
             Some(l) => out.extend_from_slice(&l),
             None => out.extend_from_slice(line),
         }
@@ -432,7 +465,7 @@ fn export_prefix(buf: &[u8], k: u64, from: &str, to: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
-    use super::super::{discover, open_db_ro, read_meta, transcript, INVOKE_SUBAGENT};
+    use super::super::{discover, open_db_ro, read_meta, transcript};
     use super::*;
     use rusqlite::Connection;
     use serde_json::json;
@@ -613,13 +646,6 @@ mod tests {
         assert!(err.to_string().contains("is not in this session"), "{err}");
 
         let conn = Connection::open(&src.db).unwrap();
-        conn.execute("UPDATE steps SET step_type = ?1 WHERE idx = 5", [INVOKE_SUBAGENT]).unwrap();
-        drop(conn);
-        let err = fork(&src.db, agy_step_uuid(src.id, 7)).unwrap_err();
-        assert!(err.to_string().contains(FORK_PAST_SUBAGENT), "{err}");
-        fork(&src.db, agy_step_uuid(src.id, 1)).expect("a cut before the spawn is allowed");
-
-        let conn = Connection::open(&src.db).unwrap();
         conn.execute("UPDATE steps SET step_format = 1 WHERE idx = 0", []).unwrap();
         drop(conn);
         let err = fork(&src.db, agy_step_uuid(src.id, 1)).unwrap_err();
@@ -627,34 +653,109 @@ mod tests {
 
         assert!(leftovers(&root).is_empty());
         let forks = std::fs::read_dir(root.join("conversations")).unwrap().count();
-        assert_eq!(forks, 2, "the source and the one allowed fork");
+        assert_eq!(forks, 1, "only the source");
         std::fs::remove_dir_all(&root).ok();
     }
 
-    #[test]
-    fn a_spawn_recorded_only_in_a_manifest_also_stops_a_fork() {
-        let root = temp_root("fork-manifest");
-        let src = session(&root);
-        std::fs::write(
-            src.subagents_dir().join("sub.json"),
-            json!({ "conversationId": Uuid::new_v4().to_string(), "spawnStepIndex": 4 }).to_string(),
-        )
-        .unwrap();
-        assert!(fork(&src.db, agy_step_uuid(src.id, 4)).is_err());
-        assert!(fork(&src.db, agy_step_uuid(src.id, 3)).is_ok());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn a_spawn_with_only_its_call_on_record_stops_a_fork() {
-        // As agy 1.5.16 writes one: a planner calling invoke_subagent, a GENERIC result, no flag and no manifest.
-        let root = temp_root("fork-plain-spawn");
-        let mut f = Fixture::new(&root, Uuid::new_v4(), "/work/app");
-        f.user("first").planner("answer", &[]).user("spawn one").planner("", &[("invoke_subagent", json!({}))]).result("Created");
+    /// A session that started two subagents: `Runner` named only in its spawn call's result, as `agy` 1.5.16 writes
+    /// one, `Scout` only in a manifest; each reported back by a message.
+    fn spawning(root: &Path) -> (SessionFiles, [SessionFiles; 2]) {
+        let (cid, runner, scout) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let log = format!("file://{}/brain/{runner}/.system_generated/logs/transcript.jsonl", root.display());
+        let created = format!("Created the following subagent:\n{{\n  \"conversationId\":  \"{runner}\",\n  \"logAbsoluteUri\":  \"{log}\"\n}}");
+        let mut f = Fixture::new(root, cid, "/work/app");
+        f.user("start two")
+            .planner("", &[("invoke_subagent", json!({ "Role": "Runner" })), ("invoke_subagent", json!({ "Role": "Scout" }))])
+            .result(&created)
+            .result("Created the scout")
+            .system(&format!("[Message] timestamp=2026-11-25T09:42:46Z sender={runner} priority=MESSAGE_PRIORITY_HIGH content=ran it"))
+            .system(&format!("[Message] timestamp=2026-11-25T09:42:47Z sender={scout} priority=MESSAGE_PRIORITY_HIGH content=found it"))
+            .planner("both reported", &[]);
         let src = f.write();
-        let err = fork(&src.db, agy_step_uuid(src.id, 3)).unwrap_err();
-        assert!(err.to_string().contains(FORK_PAST_SUBAGENT), "{err}");
-        assert!(fork(&src.db, agy_step_uuid(src.id, 2)).is_ok(), "the prompt before the spawn forks");
+        let conn = Connection::open(&src.db).unwrap();
+        let mut payload: Vec<u8> = conn.query_row("SELECT step_payload FROM steps WHERE idx = 2", [], |r| r.get(0)).unwrap();
+        payload.extend(proto::encode(&[bytes(25, created.as_bytes())]));
+        conn.execute("UPDATE steps SET step_payload = ?1 WHERE idx = 2", params![payload]).unwrap();
+        drop(conn);
+        std::fs::create_dir_all(src.subagents_dir()).unwrap();
+        let manifest = json!({ "conversationId": scout.to_string(), "spawnStepIndex": 3 });
+        std::fs::write(src.subagents_dir().join(format!("{scout}.json")), manifest.to_string()).unwrap();
+        let children = [runner, scout].map(|c| {
+            let child = Fixture::new(root, c, "/work/app").system(&format!("[Message] sender={cid} content=go")).write();
+            std::fs::create_dir_all(child.brain().join(".system_generated/messages")).unwrap();
+            child
+        });
+        let row = |id: Uuid, parent: Option<Uuid>| SummaryFixture { id, parent, nesting_depth: parent.map_or(0, |_| 1), ..Default::default() };
+        write_summaries(root, &[row(cid, None), row(runner, Some(cid)), row(scout, Some(cid))]);
+        (src, children)
+    }
+
+    fn whole_tree(files: &SessionFiles) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = vec![(files.db.clone(), std::fs::read(&files.db).unwrap())];
+        let mut stack = vec![files.brain()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push((e.path(), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_fork_past_its_subagents_keeps_their_work_but_cannot_reach_them() {
+        let root = temp_root("fork-subagents");
+        let (src, children) = spawning(&root);
+        let before: Vec<_> = children.iter().map(whole_tree).collect();
+
+        let r = fork(&src.db, agy_step_uuid(src.id, 6)).unwrap();
+        let new = SessionFiles::from_db(Path::new(&r.new_path)).unwrap();
+        assert_eq!(step_ids(&new.db), (0..=6).collect::<Vec<_>>());
+
+        let conn = open_db_ro(&new.db).unwrap();
+        let payloads: Vec<Vec<u8>> = {
+            let mut stmt = conn.prepare("SELECT step_payload FROM steps ORDER BY idx").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        let export = std::fs::read_to_string(new.transcript()).unwrap();
+        let holds = |b: &[u8], id: &Uuid| b.windows(36).any(|w| w == id.to_string().as_bytes());
+        for child in &children {
+            assert!(!payloads.iter().any(|p| holds(p, &child.id)), "the fork's steps don't name {}", child.id);
+            assert!(!export.contains(&child.id.to_string()));
+        }
+        // Each subagent gets one fresh id, the same in its spawn result and in the report it sent.
+        let sender = regex::Regex::new(r"sender=([0-9a-f-]{36})").unwrap();
+        let senders: Vec<&str> = sender.captures_iter(&export).map(|c| c.get(1).unwrap().as_str()).collect();
+        assert_eq!(senders.len(), 2);
+        assert!(senders.iter().all(|s| !root.join("conversations").join(format!("{s}.db")).exists()), "naming no conversation");
+        assert!(export.contains(&format!("\\\"conversationId\\\":  \\\"{}\\\"", senders[0])), "{export}");
+        assert!(export.contains(&format!("brain/{}/.system_generated/logs", senders[0])), "the log path follows");
+        assert!(holds(&payloads[2], &Uuid::parse_str(senders[0]).unwrap()));
+
+        // Nothing that makes them the fork's comes along, and the subagents themselves are untouched.
+        assert!(!new.subagents_dir().exists());
+        assert_eq!(children.iter().map(whole_tree).collect::<Vec<_>>(), before);
+        let found = discover::discover(&root).unwrap();
+        let mut listed: Vec<Uuid> = found.sessions.iter().map(|s| s.id).collect();
+        listed.sort();
+        let mut want = vec![src.id, new.id];
+        want.sort();
+        assert_eq!(listed, want, "the source's subagents stay hidden");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_fork_before_a_subagent_has_none_to_hide() {
+        let root = temp_root("fork-before-subagents");
+        let (src, children) = spawning(&root);
+        let r = fork(&src.db, agy_step_uuid(src.id, 0)).unwrap();
+        let export = std::fs::read_to_string(SessionFiles::from_db(Path::new(&r.new_path)).unwrap().transcript()).unwrap();
+        assert_eq!(export.lines().count(), 1);
+        assert!(children.iter().all(|c| !export.contains(&c.id.to_string())));
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -675,11 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_brain_ids_are_rewritten() {
+    fn only_whole_ids_are_rewritten() {
         let (a, b) = ("11111111-2222-3333-4444-555555555555", "99999999-8888-7777-6666-000000000000");
         let text = format!("x brain/{a}/f brain/{a} brain/{a}0 brain/{a}-x brain/{a}\"");
-        let out = String::from_utf8(rewrite_brain_refs(text.as_bytes(), a, b).unwrap()).unwrap();
+        let out = String::from_utf8(replace_whole(text.as_bytes(), &format!("brain/{a}"), &format!("brain/{b}"), false).unwrap()).unwrap();
         assert_eq!(out, format!("x brain/{b}/f brain/{b} brain/{a}0 brain/{a}-x brain/{b}\""));
-        assert_eq!(rewrite_brain_refs(b"no refs here", a, b), None);
+        assert_eq!(replace_whole(b"no refs here", a, b, false), None);
+        let bare = format!("sender={a} f{a} {a}0 \"{a}\"");
+        let out = String::from_utf8(replace_whole(bare.as_bytes(), a, b, true).unwrap()).unwrap();
+        assert_eq!(out, format!("sender={b} f{a} {a}0 \"{b}\""), "a bare id is whole on both sides");
     }
 }

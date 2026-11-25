@@ -103,8 +103,6 @@ export type RenderedTurn =
       /** Every event uuid this turn covers (one for a user turn). */
       uuids: string[];
       editable: boolean;
-      /** Why this turn can't be forked from; absent when it can. */
-      fork_disabled_reason?: string;
     }
   | {
       type: "assistant";
@@ -120,8 +118,6 @@ export type RenderedTurn =
       /** Every merged assistant event's uuid (head + all merged-in events). */
       uuids: string[];
       editable: boolean;
-      /** Why this turn can't be forked from; absent when it can. */
-      fork_disabled_reason?: string;
     }
   | { type: "system"; timestamp: string | null; content: string }
   | { type: "command"; timestamp: string | null; command: string; uuids: string[] }
