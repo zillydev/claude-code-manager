@@ -56,7 +56,8 @@ const TerminalPane = forwardRef<
     const before = openedRef.current;
     const kept = keptTerminals(before, sessionId, status);
     if (kept === before) return;
-    setOpened(kept);
+    // An update, not `kept`: the view the effect above just added for this session is not in `before` yet.
+    setOpened((m) => keptTerminals(m, sessionId, status));
     onDroppedRef.current?.(Object.keys(before).filter((k) => !(k in kept)).map((k) => before[k].sessionId));
   }, [sessionId, status]);
 
