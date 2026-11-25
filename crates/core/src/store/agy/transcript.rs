@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::{
     agy_step_uuid, annotation_title, first_subagent_step, open_db_ro, pick_title, read_meta, read_steps,
     split_model_effort, stat, strip_step_timestamps, summaries, tool_name, typed_prompt, user_text, DbMeta, DbStep,
-    Progress, SessionFiles, StepKind, StepLine,
+    Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
 use crate::session::display::tool_input_summary;
 use crate::session::render::{
@@ -60,7 +60,8 @@ pub fn load(db_path: &Path) -> Result<Loaded> {
         super::for_each_line(buf, |l| lines.push(l));
     }
     let db = open_db_ro(&files.db).and_then(|conn| {
-        Ok(Db { meta: read_meta(&conn)?, steps: read_steps(&conn)?, first_subagent: first_subagent_step(&conn)? })
+        let steps = read_steps(&conn)?;
+        Ok(Db { meta: read_meta(&conn)?, first_subagent: first_subagent_step(&conn, &steps)?, steps })
     });
     let db = match db {
         Ok(db) => Some(db),
@@ -139,7 +140,10 @@ impl Loaded {
             None => self
                 .lines
                 .iter()
-                .filter(|l| matches!(l.kind.as_str(), "INVOKE_SUBAGENT" | "BROWSER_SUBAGENT"))
+                .filter(|l| {
+                    matches!(l.kind.as_str(), "INVOKE_SUBAGENT" | "BROWSER_SUBAGENT")
+                        || l.tool_calls.iter().any(|c| tool_name(&c.name) == SPAWN_TOOL)
+                })
                 .map(|l| l.step_index)
                 .min(),
         };
@@ -747,7 +751,7 @@ pub fn subagent_efforts(db_path: &Path) -> HashMap<String, String> {
             let line = loaded.lines.iter().find(|l| l.step_index == step && l.step_kind() == StepKind::Planner)?;
             let used = taken.entry(step).or_default();
             let free: Vec<usize> = (0..line.tool_calls.len())
-                .filter(|k| tool_name(&line.tool_calls[*k].name) == "invoke_subagent" && !used.contains(k))
+                .filter(|k| tool_name(&line.tool_calls[*k].name) == SPAWN_TOOL && !used.contains(k))
                 .collect();
             let asks_for = |k: usize, role: &str| {
                 ["Role", "TypeName"].iter().any(|key| {
@@ -1239,6 +1243,26 @@ mod tests {
         // The reply that spawned it is cut at its result step, which is the spawn itself.
         assert_eq!(reasons, vec![None, None, None, Some(FORK_PAST_SUBAGENT), Some(FORK_PAST_SUBAGENT)]);
         assert_eq!(calls(&r.turns[3]), vec![("call_3_0", "invoke_subagent", Some(("spawned", false)))], "a spawn's own step type is a result");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_spawn_answered_by_a_plain_result_still_stops_forks() {
+        // agy 1.5.16 answers invoke_subagent with a GENERIC step and no flag, and may not have written a manifest.
+        let root = temp_root("subagent-plain");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("spawn one").planner("", &[("invoke_subagent", json!({ "Role": "Runner" }))]).result("Created the following subagent").user("after");
+        let reasons: Vec<bool> = rendered(&mut s)
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::User { fork_disabled_reason, .. } | RenderedTurn::Assistant { fork_disabled_reason, .. } => {
+                    Some(fork_disabled_reason.is_some())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons, vec![false, true, true]);
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::proto::{self, Field, Message, Value};
 use super::transcript::{read_manifests, FORK_PAST_SUBAGENT};
 use super::{
-    agy_step_uuid, presence, read_steps, sidecar, DbStep, SessionFiles, StepKind, BROWSER_SUBAGENT, INVOKE_SUBAGENT,
-    PLANNER_RESPONSE, REF_FORK,
+    agy_step_uuid, first_subagent_step, presence, read_steps, sidecar, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE,
+    REF_FORK,
 };
 use crate::session::edit::CommitResult;
 use crate::store::Provider;
@@ -51,7 +51,7 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     check_schema(&conn)?;
     let steps = read_steps(&conn)?;
     let k = cut_step(&steps, src.id, cut)?;
-    refuse_past_subagent(&conn, &src, k)?;
+    refuse_past_subagent(&conn, &steps, &src, k)?;
     let encoded: i64 =
         conn.query_row("SELECT COUNT(*) FROM steps WHERE idx <= ?1 AND step_format != 0", [k as i64], |r| r.get(0))?;
     if encoded != 0 {
@@ -204,14 +204,10 @@ fn cut_step(steps: &BTreeMap<u64, DbStep>, cid: Uuid, cut: Uuid) -> Result<u64> 
 }
 
 /// `agy` refuses to fork a conversation that has spawned a subagent; so does this, at or after the spawn.
-fn refuse_past_subagent(conn: &Connection, src: &SessionFiles, k: u64) -> Result<()> {
-    let recorded: Option<i64> = conn.query_row(
-        "SELECT MIN(idx) FROM steps WHERE idx <= ?1 AND (has_subtrajectory != 0 OR step_type IN (?2, ?3))",
-        params![k as i64, BROWSER_SUBAGENT, INVOKE_SUBAGENT],
-        |r| r.get(0),
-    )?;
+fn refuse_past_subagent(conn: &Connection, steps: &BTreeMap<u64, DbStep>, src: &SessionFiles, k: u64) -> Result<()> {
+    let recorded = first_subagent_step(conn, steps)?.is_some_and(|s| s <= k);
     let spawned = read_manifests(src).iter().any(|m| m.spawn_step.is_some_and(|s| s <= k));
-    if recorded.is_some() || spawned {
+    if recorded || spawned {
         bail!("{FORK_PAST_SUBAGENT}.");
     }
     Ok(())
@@ -436,7 +432,7 @@ fn export_prefix(buf: &[u8], k: u64, from: &str, to: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
-    use super::super::{discover, open_db_ro, read_meta, transcript};
+    use super::super::{discover, open_db_ro, read_meta, transcript, INVOKE_SUBAGENT};
     use super::*;
     use rusqlite::Connection;
     use serde_json::json;
@@ -646,6 +642,19 @@ mod tests {
         .unwrap();
         assert!(fork(&src.db, agy_step_uuid(src.id, 4)).is_err());
         assert!(fork(&src.db, agy_step_uuid(src.id, 3)).is_ok());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_spawn_with_only_its_call_on_record_stops_a_fork() {
+        // As agy 1.5.16 writes one: a planner calling invoke_subagent, a GENERIC result, no flag and no manifest.
+        let root = temp_root("fork-plain-spawn");
+        let mut f = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        f.user("first").planner("answer", &[]).user("spawn one").planner("", &[("invoke_subagent", json!({}))]).result("Created");
+        let src = f.write();
+        let err = fork(&src.db, agy_step_uuid(src.id, 3)).unwrap_err();
+        assert!(err.to_string().contains(FORK_PAST_SUBAGENT), "{err}");
+        assert!(fork(&src.db, agy_step_uuid(src.id, 2)).is_ok(), "the prompt before the spawn forks");
         std::fs::remove_dir_all(&root).ok();
     }
 
