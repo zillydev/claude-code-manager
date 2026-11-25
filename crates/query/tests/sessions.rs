@@ -321,7 +321,7 @@ fn a_session_whose_render_panics_keeps_a_row_with_its_error() {
         if session.id.to_string() == B {
             panic!("byte index 4000 is not a char boundary");
         }
-        rows::build(session, dir)
+        rows::claude(session, dir)
     };
     assert_eq!(st.sync_with(&build).unwrap(), store::Synced { read: 3, removed: 0 });
     let info = st.info().unwrap();

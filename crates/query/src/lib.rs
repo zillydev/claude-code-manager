@@ -3,6 +3,7 @@
 
 pub mod check;
 pub mod derive;
+pub mod facts;
 pub mod find;
 pub mod list;
 pub mod out;

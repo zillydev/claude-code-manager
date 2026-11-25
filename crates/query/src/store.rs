@@ -129,7 +129,7 @@ pub struct Info {
     pub errors: Vec<(String, String)>,
 }
 
-/// What turns a parsed session into its rows: [`rows::build`], or a test's stand-in.
+/// What turns a parsed session into its rows: [`rows::claude`], or a test's stand-in.
 pub type Build = dyn Fn(&Session, &str) -> SessionRows + Sync + std::panic::RefUnwindSafe;
 
 /// What a sync has to do.
@@ -242,7 +242,7 @@ impl Store {
 
     /// Bring the store up to date with the transcripts under the root.
     pub fn sync(&mut self) -> Result<Synced> {
-        self.sync_with(&rows::build)
+        self.sync_with(&rows::claude)
     }
 
     /// [`Store::sync`] with the rows of each session made by `build`.
@@ -342,10 +342,10 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
         count(r.abandoned),
         count(r.subagents),
         count(r.workflows),
-        count(r.tokens[0] as usize),
-        count(r.tokens[1] as usize),
-        count(r.tokens[2] as usize),
-        count(r.tokens[3] as usize),
+        r.tokens[0].filter(|_| ok).map(|n| n as i64),
+        r.tokens[1].filter(|_| ok).map(|n| n as i64),
+        r.tokens[2].filter(|_| ok).map(|n| n as i64),
+        r.tokens[3].filter(|_| ok).map(|n| n as i64),
         count(r.read_chars),
         r.stamp,
         ok.then(|| json!(r.versions).to_string()),
@@ -355,7 +355,7 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
 
     let mut turns = conn.prepare_cached("insert into s_turns values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for t in &r.turn_rows {
-        let tok = |i: usize| t.tokens.map(|u| u[i] as i64);
+        let tok = |i: usize| t.tokens.and_then(|u| u[i]).map(|n| n as i64);
         turns.execute(params![
             session,
             t.n as i64,
