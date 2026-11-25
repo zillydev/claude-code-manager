@@ -10,7 +10,7 @@ use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{
     extend_stats, render_appended, render_session, tool_result_updates, tree_messages,
-    RenderedImage, RenderedSession, SessionStats,
+    RenderedImage, RenderedSession, RenderedTurn, SessionStats, ToolResultUpdate,
 };
 use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
 use claude_code_manager_core::session::summary::{self, SessionSummary};
@@ -273,13 +273,13 @@ pub async fn open_session(
                 guard.watchers.insert(label.clone(), w);
                 let seen = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
                 let fp = file_path.clone();
-                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, app_clone, label));
+                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, |u| send_tail(&app_clone, &label, seq, u)));
             }
         }
         Follow::Agy(tail) => {
             if let Ok((w, logs)) = watcher::watch_agy_session(path, tx) {
                 guard.watchers.insert(label.clone(), w);
-                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, app_clone, label));
+                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, |u| send_tail(&app_clone, &label, seq, u)));
             }
         }
     }
@@ -306,28 +306,57 @@ fn next_change(rx: &std::sync::mpsc::Receiver<()>) -> bool {
     true
 }
 
+/// One live-tail update to the open transcript.
+enum TailUpdate {
+    Stats(LiveStats),
+    Title(String),
+    ToolResults(Vec<ToolResultUpdate>),
+    Turns(Vec<RenderedTurn>),
+}
+
+/// Sends `update` to window `label` while open `seq` is still its newest. A batch already queued when the window
+/// switched sessions would otherwise land in the next session's transcript and header; false tells the tail to stop.
+fn send_tail(app: &AppHandle, label: &str, seq: u64, update: TailUpdate) -> bool {
+    let state = app.state::<Mutex<WatcherState>>();
+    while_current(&state, label, seq, || {
+        let _ = match update {
+            TailUpdate::Stats(live) => app.emit_to(label, "session-stats", &live),
+            TailUpdate::Title(title) => app.emit_to(label, "session-title", &title),
+            TailUpdate::ToolResults(updates) => app.emit_to(label, "session-tool-results", &updates),
+            TailUpdate::Turns(turns) => app.emit_to(label, "session-updated", &turns),
+        };
+    })
+}
+
+/// Runs `send` only while open `seq` is `label`'s newest, under the lock that numbers opens and stops, so a switch
+/// cannot land between the check and the send.
+fn while_current(state: &Mutex<WatcherState>, label: &str, seq: u64, send: impl FnOnce()) -> bool {
+    let Ok(guard) = state.lock() else { return false };
+    if !guard.is_latest(label, seq) {
+        return false;
+    }
+    send();
+    true
+}
+
 fn agy_tail_loop(
     rx: std::sync::mpsc::Receiver<()>,
     mut tail: store::agy::tail::Tail,
     mut logs: watcher::AgyLogs,
-    app: AppHandle,
-    label: String,
+    mut send: impl FnMut(TailUpdate) -> bool,
 ) {
     while next_change(&rx) {
         // The first step makes `logs/`: from then on its export's own writes wake the tail too.
         logs.watch();
         let Ok(d) = tail.step() else { continue };
-        if let Some((stats, event_count)) = d.stats {
-            let _ = app.emit_to(label.as_str(), "session-stats", &LiveStats { stats, event_count });
-        }
-        if let Some(title) = d.title {
-            let _ = app.emit_to(label.as_str(), "session-title", &title);
-        }
-        if !d.results.is_empty() {
-            let _ = app.emit_to(label.as_str(), "session-tool-results", &d.results);
-        }
-        if !d.turns.is_empty() {
-            let _ = app.emit_to(label.as_str(), "session-updated", &d.turns);
+        let updates = [
+            d.stats.map(|(stats, event_count)| TailUpdate::Stats(LiveStats { stats, event_count })),
+            d.title.map(TailUpdate::Title),
+            (!d.results.is_empty()).then_some(TailUpdate::ToolResults(d.results)),
+            (!d.turns.is_empty()).then_some(TailUpdate::Turns(d.turns)),
+        ];
+        if !updates.into_iter().flatten().all(&mut send) {
+            return;
         }
     }
 }
@@ -343,7 +372,7 @@ pub fn stop_watching(window: tauri::WebviewWindow, app: AppHandle) -> Result<(),
 }
 
 /// The open session's header figures, as the live tail keeps them current (`session-stats`).
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct LiveStats {
     stats: SessionStats,
     event_count: usize,
@@ -361,8 +390,7 @@ fn tail_loop(
     file_path: &str,
     from: TailFrom,
     mut live: LiveStats,
-    app: AppHandle,
-    label: String,
+    mut send: impl FnMut(TailUpdate) -> bool,
 ) {
     let TailFrom { mut offset, mut has_custom, mut tree_messages } = from;
     let path = std::path::PathBuf::from(file_path);
@@ -380,12 +408,16 @@ fn tail_loop(
         // The header's tokens, duration and event count grow with the file, as the sidebar's do.
         extend_stats(&mut live.stats, &outcome.events);
         live.event_count += outcome.events.len();
-        let _ = app.emit_to(label.as_str(), "session-stats", &live);
+        if !send(TailUpdate::Stats(live.clone())) {
+            return;
+        }
 
         // The open transcript's title follows new prompts and renames, as the sidebar's does.
         if let Some(title) = summary::title_after_append(has_custom, &outcome.events) {
             has_custom |= summary::latest_custom_title(&outcome.events).is_some();
-            let _ = app.emit_to(label.as_str(), "session-title", &title);
+            if !send(TailUpdate::Title(title)) {
+                return;
+            }
         }
 
         let new_turns = render_appended(&outcome.events, &mut tree_messages);
@@ -399,12 +431,11 @@ fn tail_loop(
         // no turns rendered — a pure tool-result message is suppressed
         // machinery, producing exactly the turnless batch that needs this.
         let updates = tool_result_updates(&outcome.events);
-        if !updates.is_empty() {
-            let _ = app.emit_to(label.as_str(), "session-tool-results", &updates);
+        if !updates.is_empty() && !send(TailUpdate::ToolResults(updates)) {
+            return;
         }
-
-        if !new_turns.is_empty() {
-            let _ = app.emit_to(label.as_str(), "session-updated", &new_turns);
+        if !new_turns.is_empty() && !send(TailUpdate::Turns(new_turns)) {
+            return;
         }
         offset = outcome.bytes_read;
     }
@@ -953,8 +984,10 @@ pub fn focus_window(label: String, app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{launch_plan, session_file_exists, WatcherState};
+    use super::{launch_plan, session_file_exists, tail_loop, while_current, LiveStats, TailFrom, TailUpdate, WatcherState};
+    use claude_code_manager_core::session::render::compute_stats;
     use std::path::{Path, PathBuf};
+    use std::sync::{mpsc::channel, Mutex};
 
     const ID: &str = "11111111-2222-4333-8444-555555555555";
 
@@ -1039,5 +1072,44 @@ mod tests {
         let open = s.begin("main");
         s.forget_window("main");
         assert!(!s.is_latest("main", open));
+    }
+
+    /// What window "main" hears from a tail whose session gained a prompt while that change was still queued,
+    /// after `switched` stops (as `stop_watching` does when another session is opened) or not.
+    fn tail_after_change(name: &str, switched: bool) -> Vec<&'static str> {
+        let path = std::env::temp_dir().join(format!("cm-tail-{}-{name}.jsonl", std::process::id()));
+        std::fs::write(&path, r#"{"type":"user","uuid":"00000000-0000-0000-0000-000000000001","message":{"role":"user","content":"one"}}"#.to_owned() + "\n").unwrap();
+        let state = Mutex::new(WatcherState::default());
+        let seq = state.lock().unwrap().begin("main");
+        let (tx, rx) = channel();
+        tx.send(()).unwrap();
+        drop(tx);
+        if switched {
+            state.lock().unwrap().begin("main");
+        }
+        let mut heard = Vec::new();
+        let from = TailFrom { offset: 0, has_custom: false, tree_messages: None };
+        let live = LiveStats { stats: compute_stats(&[]), event_count: 0 };
+        tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
+            while_current(&state, "main", seq, || {
+                heard.push(match u {
+                    TailUpdate::Stats(_) => "stats",
+                    TailUpdate::Title(_) => "title",
+                    TailUpdate::ToolResults(_) => "results",
+                    TailUpdate::Turns(_) => "turns",
+                })
+            })
+        });
+        heard
+    }
+
+    #[test]
+    fn the_open_session_hears_its_new_lines() {
+        assert_eq!(tail_after_change("live", false), ["stats", "title", "turns"]);
+    }
+
+    #[test]
+    fn a_batch_queued_before_a_switch_never_reaches_the_next_session() {
+        assert!(tail_after_change("switched", true).is_empty(), "the old session's lines were sent to the window showing another");
     }
 }

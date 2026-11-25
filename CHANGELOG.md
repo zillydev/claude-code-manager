@@ -38,6 +38,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Switching sessions could show the previous session's newest turn in the one you opened.** If the session you left was still being written, its last few lines could land at the bottom of the next session's transcript, and its model, token counts, duration and title could replace the next session's in the header. A window now shows updates only from the session it has open.
+
 - **A Terminal tab could stick on "Starting claude…" while its claude was running.** When the tab came back to a claude that was already running, the tab waited for claude to draw, but claude had nothing new to draw. The tab now asks it to redraw, so its screen shows again.
 
 - **Opening a second session's Terminal tab showed nothing.** After you had looked at one session, the Terminal tab of the next one you opened stayed blank instead of starting its CLI. It starts now.

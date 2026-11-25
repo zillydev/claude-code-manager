@@ -96,7 +96,7 @@ A tool to browse, search, edit, and resume Claude Code session `.jsonl` files. A
 
 ## Live tail & scrolling
 
-- Open sessions **live-tail** their file — new turns stream in (so a session being written, incl. by the embedded terminal, updates in real time).
+- Open sessions **live-tail** their file — new turns stream in (so a session being written, incl. by the embedded terminal, updates in real time). A window follows only the session it shows: lines another session wrote just before you switched away never reach the next one's transcript or header. Proof: `scripts/proofs/live-tail.sh`
 - **Tail-follow** — auto-scroll to a new turn only when the user is pinned to the bottom; a scrolled-up reader is left alone. Scroll-to-bottom restored when returning from the Terminal tab.
 
 ## Customization
