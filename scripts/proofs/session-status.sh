@@ -32,4 +32,6 @@ scripts/ui wait "$(row reply) $unread" --timeout $tick
 scripts/ui click "$(row reply)"
 scripts/ui wait "$(row reply) $unread" --gone --timeout 5
 scripts/ui click "$(row working)"
-! scripts/ui wait "$(row reply) $unread" --timeout $tick
+stayed=0
+scripts/ui wait "$(row reply) $unread" --timeout $tick || stayed=$?
+[[ $stayed == 1 ]]

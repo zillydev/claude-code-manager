@@ -14,7 +14,6 @@ trap 'rm -rf "${file%/*}"' EXIT
 
 scripts/ui focus
 scripts/ui wait "$(row B)" --timeout 10
-pasteboard_before="$(scripts/ui pasteboard)"
 
 # Hover: a real :hover reveals the row's ⋯, and unhover hides it.
 [[ "$(scripts/ui js "$menu_shown")" == false ]]
@@ -33,6 +32,14 @@ at="$(scripts/ui js --body "const r = $scroller.getBoundingClientRect(); return 
 [[ "$(scripts/ui scroll "$at" --by -240)" == "scrolled -240px" ]]
 [[ "$(scripts/ui js "Math.round($scroller.scrollTop)")" == "$((top - 240))" ]]
 scripts/ui until '__wheels.length > 0 && __wheels.every(Boolean)' --timeout 2
+
+# covered: the transcript's scroll buttons sit in an absolute wrapper; with a prompt under them, the check names it.
+scripts/ui js --body "const b = document.querySelector('button[title=\"Scroll to top\"]').getBoundingClientRect();
+  const q = [...document.querySelectorAll('[data-seg-id\$=user-text]')].at(-3).getBoundingClientRect();
+  $scroller.scrollTop += q.top + q.height / 2 - (b.top + b.height / 2); return 1"
+covered=0
+faults="$(scripts/ui check covered)" || covered=$?
+[[ $covered == 1 && "$faults" == *'button[title="Scroll to'*'covers "Question'* ]]
 
 # Frames: a scroll during the run shows in the log's scroll positions.
 log="$(scripts/ui frames --mark '[data-seg-id$=user-text]' --until '(() => { if (!window.__moved) { window.__moved = 1; '"$scroller"'.scrollTop -= 100; } return window.__moved++ > 3; })()' --timeout 5)"
@@ -56,12 +63,12 @@ scripts/ui drag "$x0,$y" "$x1,$y" --steps 6
 
 # An element snap is the element's box, at the window's scale.
 snap="$(scripts/ui snap --element "$(row B)" | cut -d' ' -f1)"
-python3 -I - "$snap" "$(scripts/ui js --body "const r = document.querySelector('$(row B)').getBoundingClientRect(); return r.width + ' ' + r.height")" <<'PY'
+python3 -I - "$snap" "$(scripts/ui js --body "const r = document.querySelector('$(row B)').getBoundingClientRect(); return r.width + ' ' + r.height + ' ' + devicePixelRatio")" <<'PY'
 import struct, sys
 with open(sys.argv[1], "rb") as f:
     w, h = struct.unpack(">II", f.read(24)[16:24])
-bw, bh = (float(v) for v in sys.argv[2].split())
-assert abs(w - 2 * bw) <= 2 and abs(h - 2 * bh) <= 2, (w, h, bw, bh)
+bw, bh, scale = (float(v) for v in sys.argv[2].split())
+assert abs(w - scale * bw) <= scale and abs(h - scale * bh) <= scale, (w, h, bw, bh, scale)
 PY
 
 # Compose, paste and drop on the sidebar filter: a listener sees composition, the pasted file and the dropped one.
@@ -80,22 +87,29 @@ scripts/ui paste "$filter" --text 'step 7' --file "$file"
 [[ "$(scripts/ui drop "$filter" --file "$file")" == *'"accepted": true'* ]]
 [[ "$(scripts/ui js '__seen.slice(-2).join("|")')" == "paste:notes.txt/text/plain/12|drop:notes.txt/text/plain/12" ]]
 
-# Copy and ⌘C reach scripts/ui clipboard, ⌘V is refused, and the system pasteboard never changes.
+# Copy, ⌘C and ⌘X reach scripts/ui clipboard, ⌘X cuts, ⌘V is refused, and the system pasteboard never changes
+# meanwhile (a copy the user makes while this runs would move it too).
 scripts/ui key cmd+a
 scripts/ui key Backspace
 scripts/ui wait "$(row B)" --timeout 5
 scripts/ui clipboard --clear
+pasteboard_before="$(scripts/ui pasteboard)"
 scripts/ui click --right "$(row B)"
 scripts/ui click 'text=Copy link'
 scripts/ui click "$filter"
 scripts/ui type 'copied'
 scripts/ui key cmd+a
 scripts/ui key cmd+c
-! scripts/ui key cmd+v
+scripts/ui js --body "document.querySelector('$filter').setSelectionRange(4, 6); return 1"
+scripts/ui key cmd+x
+[[ "$(scripts/ui js "document.querySelector('$filter').value")" == copi ]]
+pasted=0
+refusal="$(scripts/ui key cmd+v 2>&1)" || pasted=$?
+[[ $pasted == 2 && "$refusal" == *"paste with scripts/ui paste"* ]]
+[[ "$(scripts/ui pasteboard)" == "$pasteboard_before" ]]
 clip="$(scripts/ui clipboard)"
 python3 -I - "$clip" "$(uid session-B)" <<'PY'
 import json, sys
 entries = [(e["via"], e["text"]) for e in json.loads(sys.argv[1])]
-assert entries == [("writeText", f"claude-code-manager://session/{sys.argv[2]}"), ("⌘C", "copied")], entries
+assert entries == [("writeText", f"claude-code-manager://session/{sys.argv[2]}"), ("⌘C", "copied"), ("⌘X", "ed")], entries
 PY
-[[ "$(scripts/ui pasteboard)" == "$pasteboard_before" ]]

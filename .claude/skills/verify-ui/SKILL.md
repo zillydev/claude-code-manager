@@ -68,26 +68,27 @@ scripts/ui effects [--clear] [--wait TEXT]   # what the copy would have done out
 scripts/ui resize 900 700             # layout at other sizes
 scripts/ui windows; scripts/ui -w win-1 snap
 scripts/ui focus [--blur]             # the page hears its window gain focus, as when you click into it
-scripts/ui hover '[data-session-id="…"]'   # a real hover: CSS :hover and a trusted mouseenter (--js: the old synthesized events)
+scripts/ui hover '[data-session-id="…"]'   # a real hover: CSS :hover and a trusted mouseenter (--js: synthesized JS events, no :hover)
 scripts/ui unhover                    # the hover off every element (exit 2 if it stays)
-scripts/ui scroll 'text=Question 3' --by 400   # native wheel at the target, ≤120 px a tick; returns once it held for two frames
+scripts/ui scroll 'text=Question 3' --by 400   # native wheel at the target, ≤120 px a tick; returns once it held for two frames (exit 1 if nothing moved)
 scripts/ui drag 900,300 1150,300 --steps 6     # down, drags, up: selects text, moves a splitter
-scripts/ui compose 'input[placeholder^="Filter"]' '日本' --steps に にほ   # input-method typing: composition events, then the text
+scripts/ui compose 'input[placeholder^="Filter"]' '日本' --steps に にほ   # input-method typing at the end of the field's text: composition events, then the text
 scripts/ui paste TARGET --text 'hi' --file a.png   # a paste event carrying them; uncancelled text goes into an editable target
 scripts/ui drop TARGET --file a.png   # dragenter, dragover, drop carrying the files; prints whether the page accepted it
-scripts/ui clipboard [--clear]        # what the page copied: Copy buttons, ⌘C, ⌘X, Copy as image (⌘V is refused: use paste)
-scripts/ui pasteboard                 # the system pasteboard's change count, to show nothing reached it
+scripts/ui clipboard [--clear]        # what the page copied: Copy buttons, execCommand, ⌘C, ⌘X (which also cuts), Copy as image (⌘V is refused: use paste)
+scripts/ui pasteboard                 # the system pasteboard's change count: compare it across your own steps only, since a copy the user makes meanwhile moves it too
 scripts/ui snap --element 'TARGET' [--pad 8]   # just that element's box
 scripts/ui snap --still               # animations, transitions and the caret stopped, clock-drawn [data-clock] hidden
 scripts/ui frames --mark '[data-seg-id]' --until 'EXPR' --timeout 5 [--strip 6]   # boxes and scroll every frame: prints the log's path
-scripts/ui check covered [--controls SEL]   # visible text under a fixed, absolute or sticky button or link
+scripts/ui check covered [--controls SEL]   # visible text under a button or link that is, or sits in, a fixed, absolute or sticky box (up to its scroller)
 scripts/ui check still --mark '[data-seg-id]' --during 'CMD' --until 'EXPR' --timeout 10   # rows above a change stay put; a live block settles in place
 scripts/ui check pinned --during 'CMD' --until 'EXPR' --timeout 10   # a reader at the bottom stays there; one scrolled away sees nothing move
+# still and pinned exit 2 on a run they cannot judge: marks that matched nothing, fewer than two frames, dropped frames
 ```
 
-The agent copy's page reads as active (its window answers `isKeyWindow`, though AppKit's key window stays the user's), so simulated moves set a real `:hover`: a hover-only control, like a row's ⋯, can be hovered and clicked. A click still leaves `:hover` on what it clicked; `unhover` clears it. The window never takes real focus: `scripts/ui focus` sends the page the event Tauri sends on focus, which is what makes opening a session count as viewing it. In the copy, `navigator.clipboard` and ⌘C/⌘X record into `scripts/ui clipboard`, and dates format in UTC and en-US unless a call names its own. Native menus and dialogs are not driven. `scripts/ui --guided` only reads and snaps.
+The agent copy's page reads as active (its window answers `isKeyWindow`, though AppKit's key window stays the user's), so simulated moves set a real `:hover`: a hover-only control, like a row's ⋯, can be hovered and clicked. It is made active once per window, followed at once by a move off every element, so no page starts hovered at the user's real pointer. A click still leaves `:hover` on what it clicked; `unhover` clears it. The window never takes real focus: `scripts/ui focus` (or `--blur`) sends the page the event Tauri sends on focus, which is what makes opening a session count as viewing it; `document.hasFocus()` answers what it last said, across reloads, and the app's quit prompt goes to that window (else `main`). In the copy, `navigator.clipboard`, `execCommand('copy'|'cut')` and ⌘C/⌘X record into `scripts/ui clipboard`; a trusted `dragstart` is cancelled, so `drag` never starts a system drag that would end at the real pointer. Dates format in UTC and en-US unless a call names a locale or zone (`[]` counts as none); the local getters (`getHours`, `getDate`) keep the machine's zone, since pinning them would take the `Date` constructor and setters too. Native menus and dialogs are not driven. `scripts/ui --guided` only reads and snaps.
 
-The frames log is `{"marks": [SEL…], "frames": [{"t", "dt", "scroll": {"top", "height", "client", "y"}, "boxes": [{"mark", "id", "kind", "key", "x", "y", "w", "h"}]}]}`: boxes in page px, `key` the element's first 80 characters without clock-drawn text, `kind` the part of `data-seg-id` after its last `:` (or `live-block`, `live-prompt`). The checks' page side is in `scripts/ui-page/*.mjs`, with `node --test` cases each check must fail; a new check adds one there. An element the page draws from the wall clock (a relative time) carries `data-clock`, so `snap --still` and the rows leave it out.
+The frames log is `{"marks": [SEL…], "dropped": N, "until": <ms or null>, "frames": [{"t", "dt", "scroll": {"top", "height", "client", "y"}, "boxes": [{"mark", "id", "kind", "key", "x", "y", "w", "h", "block"?}]}]}`: boxes in page px, `--until` judged on every frame, `key` the element's first 80 characters without clock-drawn text, `kind` the part of `data-seg-id` after its last `:` (or `live-block`, `live-prompt`). The checks' page side is in `scripts/ui-page/*.mjs`, with `node --test` cases each check must fail; a new check adds one there. An element the page draws from the wall clock (the sidebar's relative time, the date picker's month and today) carries `data-clock`, so `snap --still` and the rows leave it out; the sidebar's Today/Week/Month filter and the status dots are not text and stay unmarked.
 
 ## Brainstorming the UI
 

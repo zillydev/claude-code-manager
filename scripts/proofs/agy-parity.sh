@@ -172,7 +172,9 @@ scripts/ui wait 'text=Confirm permanent delete' --timeout 5
 scripts/ui click 'text=Confirm permanent delete'
 scripts/ui wait "$(row B)" --gone --timeout 10
 [[ ! -e "$PROOF_AGY_SANDBOX/conversations/$(session B).db" && ! -e "$PROOF_AGY_SANDBOX/brain/$(session B)" ]]
-! scripts/ui wait "$(row B)" --timeout 8
+stayed=0
+scripts/ui wait "$(row B)" --timeout 8 || stayed=$?
+[[ $stayed == 1 ]]
 
 # A selection of both tools' sessions counts the ones deleted for good.
 scripts/ui click "$(row Z)"
