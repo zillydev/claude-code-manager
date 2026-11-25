@@ -129,8 +129,9 @@ impl Found {
     fn session_line(s: &SessionHits, zone: Zone) -> String {
         let day = |t: Option<DateTime<Utc>>| zone.stamp(t.map(crate::rows::iso).as_deref(), "%m-%d");
         format!(
-            "{}  {}  {} → {}   {} in {} turn{}\n",
+            "{}  {}  {}  {} → {}   {} in {} turn{}\n",
             s.session.sid,
+            s.session.provider,
             s.session.project.as_deref().unwrap_or("-"),
             day(s.first),
             day(s.last),

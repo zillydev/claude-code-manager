@@ -36,3 +36,12 @@ Keep a background process alive with a wait of its own (Python's signal.pause(),
 holds open), not stdin from a process substitution: nothing waits for <(tail -f /dev/null), so killing the reader
 leaves the feeder and its subshell running after the script exits.
 """
+
+[[rule]]
+id = "query-tool-name"
+pattern = '''\btool\s*(=|in\s*\()\s*''''
+include = ["crates/query/src/report.rs", "crates/query/src/scope.rs"]
+message = """
+Filter a saved query or a view on op ('shell', 'read', 'edit', 'write', 'ask', 'agent'), not on a tool's name:
+tool is each CLI's own spelling (Bash, run_command), so tool = 'Bash' leaves Antigravity sessions out.
+"""

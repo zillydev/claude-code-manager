@@ -132,17 +132,17 @@ impl Loaded {
 }
 
 /// Which call each planner step makes, and which call each result step answers.
-struct Pairing {
+pub struct Pairing {
     /// Planner step → its call ids, in `tool_calls` order.
-    call_ids: HashMap<u64, Vec<String>>,
+    pub call_ids: HashMap<u64, Vec<String>>,
     /// Result step → the call it answers.
-    result_call: HashMap<u64, String>,
+    pub result_call: HashMap<u64, String>,
 }
 
 impl Pairing {
     /// The database names each call; without it a call is named by its planner and position, and
     /// a result is matched to the call that many steps before it.
-    fn of(loaded: &Loaded) -> Pairing {
+    pub fn of(loaded: &Loaded) -> Pairing {
         let rows = loaded.db.as_ref().map(|d| &d.steps);
         let mut order: BTreeMap<u64, (Option<&StepLine>, Option<&DbStep>)> = BTreeMap::new();
         for line in &loaded.lines {
@@ -274,6 +274,17 @@ fn notices(content: &str) -> Vec<Notice<'_>> {
             }
         })
         .collect()
+}
+
+/// The conversation a spawn call's result names.
+pub fn spawned_conversation(result: &str) -> Option<&str> {
+    result.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).find(|t| t.len() == 36 && Uuid::parse_str(t).is_ok())
+}
+
+/// The result steps of commands that went on in the background: those a task notice names.
+pub fn backgrounded(loaded: &Loaded) -> HashSet<u64> {
+    let systems = loaded.lines.iter().filter(|l| l.step_kind() == StepKind::SystemMessage);
+    systems.flat_map(|l| notices(&l.content).into_iter().filter_map(|n| task_step(n.sender))).collect()
 }
 
 /// The step a `<conversation>/task-<N>` sender names: the backgrounded command's result step.
@@ -416,8 +427,7 @@ impl Builder {
             return None;
         }
         let role = input_full.get("Role").and_then(|r| r.as_str())?;
-        let child = result.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).find(|t| Uuid::parse_str(t).is_ok_and(|_| t.len() == 36))?;
-        Some((child.to_string(), role.to_string()))
+        Some((spawned_conversation(result)?.to_string(), role.to_string()))
     }
 
     fn result(&mut self, call: &str, idx: u64, result: ToolCallResult) {
@@ -532,7 +542,7 @@ pub struct Reading {
 /// Read and render the session at `db_path`, keeping what each turn was built from.
 pub fn read(db_path: &Path) -> Result<Reading> {
     let loaded = load(db_path)?;
-    let (rendered, turn_steps) = render_steps(&loaded, String::new(), false);
+    let (rendered, turn_steps) = render_steps(&loaded, String::new(), true);
     Ok(Reading { loaded, rendered, turn_steps })
 }
 
@@ -729,11 +739,6 @@ pub fn open(db_path: &Path, project_label: String) -> Result<RenderedSession> {
     Ok(render(&load(db_path)?, project_label, true))
 }
 
-/// The rendered session and its size on disk, for `ccm session`.
-pub fn open_for_reader(db_path: &Path) -> Result<(RenderedSession, u64)> {
-    let loaded = load(db_path)?;
-    Ok((render(&loaded, String::new(), true), loaded.file_bytes()))
-}
 
 /// The effort each subagent ran at, keyed by the id of the `invoke_subagent` call that spawned it.
 pub fn subagent_efforts(db_path: &Path) -> HashMap<String, String> {

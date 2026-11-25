@@ -8,9 +8,11 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use claude_code_manager_core::session::event::{AssistantEvent, Block, Event, MessageContent, UserBlock};
-use claude_code_manager_core::session::reader::{Doc, Kind, Turn};
+use claude_code_manager_core::session::reader::{call_path, op, tool, Doc, Kind, Op, Turn};
 use claude_code_manager_core::session::render::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
+use claude_code_manager_core::store::agy::transcript::{backgrounded, spawned_conversation, Loaded, Pairing, CANCELED_TEXT};
+use claude_code_manager_core::store::agy::{split_model_effort, DbStep, Progress, StepKind, StepLine};
 use claude_code_manager_core::store::paths;
 
 use crate::derive;
@@ -47,14 +49,14 @@ pub struct Facts {
     /// Usage no turn carries (an Antigravity checkpoint's), added to the session's totals; a slot
     /// the provider does not report is `None`, and so is the session's total for it.
     pub tokens: [Option<u64>; 4],
+    /// Blanked in the text a content key hashes: a fork rewrites its source's id to its own.
+    pub own_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TurnFacts {
     /// The content key's timestamp at full precision.
     pub key_ts: Option<DateTime<Utc>>,
-    /// The text the content key hashes, when not the turn's own.
-    pub key_text: Option<String>,
     /// The turn is only an interrupt marker: its kind is `interrupt`.
     pub marker: bool,
     pub interrupted: bool,
@@ -336,7 +338,6 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
             };
             TurnFacts {
                 key_ts: turn.ts,
-                key_text: None,
                 marker,
                 interrupted: marker,
                 model: first_assistant(&assistants, |a| a.message.model.clone()),
@@ -366,5 +367,198 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
         calls: call_facts(&session.events, doc),
         events: event_rows(session, doc),
         tokens: [Some(0); 4],
+        own_id: None,
+    }
+}
+
+/// One Antigravity step: its exported line, its database row, or both.
+#[derive(Clone, Copy, Default)]
+struct AgyStep<'a> {
+    line: Option<&'a StepLine>,
+    row: Option<&'a DbStep>,
+}
+
+impl AgyStep<'_> {
+    fn kind(&self) -> Option<StepKind> {
+        self.line.map(StepLine::step_kind).or_else(|| self.row.map(DbStep::kind))
+    }
+
+    /// The database's creation time to the nanosecond, else the export's to the second.
+    fn created(&self) -> Option<DateTime<Utc>> {
+        self.row.and_then(|r| r.created_at).or_else(|| self.line.and_then(|l| l.created_at))
+    }
+
+    /// The row is updated in place after the line was exported, so where it has settled it wins.
+    fn progress(&self) -> Progress {
+        match self.row.map(|r| Progress::of_db(r.status)) {
+            Some(p) if p != Progress::Pending => p,
+            _ => self.line.map_or(Progress::Pending, |l| Progress::of_line(&l.status)),
+        }
+    }
+}
+
+fn skill_read(path: &str) -> Option<&str> {
+    let dir = path.strip_suffix("/SKILL.md")?;
+    let (parent, name) = dir.rsplit_once('/')?;
+    (parent.ends_with("/skills") && !name.is_empty()).then_some(name)
+}
+
+/// What an Antigravity session's database and export say. `turn_steps` holds each `Doc` turn's step indices.
+pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
+    let mut steps: std::collections::BTreeMap<u64, AgyStep> = std::collections::BTreeMap::new();
+    for line in &loaded.lines {
+        steps.entry(line.step_index).or_default().line = Some(line);
+    }
+    for (idx, row) in loaded.db.iter().flat_map(|d| &d.steps) {
+        steps.entry(*idx).or_default().row = Some(row);
+    }
+    let step = |idx: &u64| steps.get(idx).copied().unwrap_or_default();
+    let usage = |l: &StepLine| [Some(l.input_tokens), Some(l.output_tokens), None, Some(l.cache_read_tokens)];
+    let add = |sum: &mut [Option<u64>; 4], u: [Option<u64>; 4]| {
+        for (s, n) in sum.iter_mut().zip(u) {
+            *s = match (*s, n) {
+                (Some(a), Some(b)) => Some(a + b),
+                _ => None,
+            };
+        }
+    };
+
+    let mut skill: Option<String> = None;
+    let mut turns: Vec<TurnFacts> = Vec::with_capacity(doc.turns.len());
+    for (turn, idxs) in doc.turns.iter().zip(turn_steps.iter().chain(std::iter::repeat(&Vec::new()))) {
+        let of = || idxs.iter().map(step);
+        let planners = || of().filter(|s| s.kind() == Some(StepKind::Planner)).filter_map(|s| s.line);
+        if turn.kind.is_user_side() || turn.kind == Kind::Task {
+            skill = None;
+        }
+        let read_skills: Vec<&str> = turn
+            .calls()
+            .filter(|c| op(&c.name) == Some(Op::Read))
+            .filter_map(|c| skill_read(call_path(&c.input)?))
+            .collect();
+        let turn_skill = (turn.kind == Kind::Assistant).then(|| read_skills.first().map(|s| s.to_string()).or(skill.clone())).flatten();
+        if let Some(last) = read_skills.last() {
+            skill = Some(last.to_string());
+        }
+        let model = planners().map(|l| l.model.as_str()).find(|m| !m.is_empty()).map(split_model_effort);
+        let head = of().next();
+        turns.push(TurnFacts {
+            key_ts: head.and_then(|s| s.created()),
+            marker: turn.kind == Kind::ApiError && turn.prose() == CANCELED_TEXT,
+            interrupted: of().any(|s| s.progress() == Progress::Canceled),
+            model: model.map(|(m, _)| m.to_string()).filter(|m| !m.is_empty()),
+            effort: model.and_then(|(_, e)| e).map(str::to_string),
+            skill: turn_skill,
+            version: None,
+            source: head
+                .and_then(|s| s.line)
+                .filter(|_| turn.kind.is_user_side())
+                .and_then(|l| (l.source == "USER_EXPLICIT").then(|| "typed".to_string())),
+            tokens: (turn.kind == Kind::Assistant).then(|| {
+                let mut sum = [Some(0); 4];
+                for l in planners() {
+                    add(&mut sum, usage(l));
+                }
+                sum
+            }),
+        });
+    }
+
+    let pairing = Pairing::of(loaded);
+    let background = backgrounded(loaded);
+    let mut calls: HashMap<String, CallFacts> = HashMap::new();
+    for (planner, ids) in &pairing.call_ids {
+        for id in ids {
+            calls.entry(id.clone()).or_default().called = step(planner).created();
+        }
+    }
+    for (result, id) in &pairing.result_call {
+        let s = step(result);
+        let f = calls.entry(id.clone()).or_default();
+        f.called = s.created().or(f.called);
+        f.answered = s.row.and_then(|r| r.completed_at);
+        if s.progress() == Progress::Canceled {
+            f.rejected = Some(true);
+        }
+        if background.contains(result) {
+            f.meta.insert("isAsync".to_string(), json!(true));
+        }
+    }
+    for c in doc.turns.iter().flat_map(Turn::calls) {
+        let Some(result) = &c.result else { continue };
+        let f = calls.entry(c.id.clone()).or_default();
+        match op(&c.name) {
+            Some(Op::Agent) => {
+                if let Some(child) = spawned_conversation(&result.text) {
+                    f.meta.insert("agentId".to_string(), json!(child));
+                }
+            }
+            Some(Op::Ask) => {
+                let questions: Vec<&str> = c
+                    .input
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default())
+                    .collect();
+                let answers = tool::answers(&result.text, &questions);
+                if answers.skipped {
+                    f.rejected = Some(true);
+                }
+                f.answers = Some(answers.values);
+            }
+            _ => {}
+        }
+    }
+
+    // Each event follows the turn holding the last step before it.
+    let turn_of: HashMap<u64, usize> =
+        doc.turns.iter().zip(turn_steps).flat_map(|(t, idxs)| idxs.iter().map(move |i| (*i, t.n))).collect();
+    let before = |idx: u64| steps.range(..idx).rev().find_map(|(i, _)| turn_of.get(i).copied());
+    let mut events: Vec<EventRow> = Vec::new();
+    let mut runs: Vec<(String, Vec<u64>)> = Vec::new();
+    for (idx, s) in &steps {
+        let Some(run) = s.row.and_then(|r| r.execution.as_ref()) else { continue };
+        match runs.iter_mut().find(|(r, _)| r == run) {
+            Some((_, idxs)) => idxs.push(*idx),
+            None => runs.push((run.clone(), vec![*idx])),
+        }
+    }
+    for (_, idxs) in &runs {
+        let Some(trigger) = idxs.iter().find(|i| step(i).kind() == Some(StepKind::UserInput)) else { continue };
+        let first = idxs.iter().filter_map(|i| step(i).created()).min();
+        let last = idxs.iter().filter_map(|i| step(i).row.and_then(|r| r.completed_at).or_else(|| step(i).created())).max();
+        let (Some(first), Some(last)) = (first, last) else { continue };
+        let data = json!({ "durationMs": (last - first).num_milliseconds(), "messageCount": idxs.len() });
+        events.push(EventRow { n: turn_of.get(trigger).copied(), ts: Some(iso(last)), kind: "turn_duration", data: data.to_string() });
+    }
+    let mut extra = [Some(0), Some(0), None, Some(0)];
+    let mut context: Option<u64> = None;
+    for (idx, s) in &steps {
+        let Some(line) = s.line else { continue };
+        match line.step_kind() {
+            StepKind::Planner => context = Some(line.input_tokens + line.cache_read_tokens),
+            StepKind::Checkpoint => {
+                add(&mut extra, usage(line));
+                let data = json!({ "trigger": null, "preTokens": context, "postTokens": null, "durationMs": null });
+                events.push(EventRow { n: before(*idx), ts: s.created().map(iso), kind: "compaction", data: data.to_string() });
+            }
+            _ => {}
+        }
+    }
+    events.sort_by(|a, b| a.ts.cmp(&b.ts));
+
+    let meta = loaded.db.as_ref().map(|d| &d.meta);
+    Facts {
+        cwd: doc.cwd.clone(),
+        branch: doc.git_branch.clone(),
+        stamp: meta.and_then(|m| m.fork).map(|(parent, _)| parent.to_string()),
+        versions: Vec::new(),
+        turns,
+        calls,
+        events,
+        tokens: extra,
+        own_id: Some(loaded.files.id.to_string()),
     }
 }

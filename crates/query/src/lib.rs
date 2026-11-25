@@ -1,4 +1,5 @@
-//! Questions across sessions: every session's rows in a SQLite store, kept current per file.
+//! Questions across sessions, Claude Code's and the Antigravity CLI's: every session's rows in a SQLite store,
+//! kept current per session.
 //! The transcripts stay the only source of truth: deleting the store loses nothing.
 
 pub mod check;
@@ -18,6 +19,7 @@ pub mod store;
 use std::path::Path;
 
 use anyhow::Result;
+use claude_code_manager_core::store::paths::Roots;
 
 pub use scope::{Header, Scope};
 pub use store::Store;
@@ -30,9 +32,9 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Sync the store under `cache_dir` with the transcripts under `root` and narrow the views to `scope`.
-    pub fn open(root: &Path, cache_dir: &Path, scope: Scope) -> Result<Sessions> {
-        let mut store = Store::open(root, cache_dir)?;
+    /// Sync the store under `cache_dir` with the sessions under `roots` and narrow the views to `scope`.
+    pub fn open(roots: &Roots, cache_dir: &Path, scope: Scope) -> Result<Sessions> {
+        let mut store = Store::open(roots, cache_dir)?;
         store.sync()?;
         sql::register_functions(&store.conn)?;
         scope::attach(&store.conn, &scope)?;

@@ -1,6 +1,6 @@
 //! `ccm sessions`: questions across every session, answered from the store in `crates/query`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -8,6 +8,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 
 use claude_code_manager_core::session::reader::{find as reader_find, fmt_tok};
+use claude_code_manager_core::store::paths::Roots;
 use claude_code_manager_query::out::{self, commas, Entry, Zone};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
 
@@ -21,6 +22,9 @@ pub struct ScopeArgs {
     /// Sessions started in a directory whose path contains this, whatever its case.
     #[arg(long, value_name = "TEXT")]
     project: Option<String>,
+    /// Only the sessions one CLI recorded: claude (Claude Code) or agy (Antigravity CLI).
+    #[arg(long, value_name = "claude|agy")]
+    provider: Option<String>,
     /// Only what happened after this: an age (7d, 36h) or a local date or date-time (2026-11-23, 2026-11-23T14:30).
     #[arg(long, value_name = "WHEN")]
     since: Option<String>,
@@ -39,6 +43,7 @@ impl ScopeArgs {
     fn scope(&self) -> Result<Scope> {
         Ok(Scope {
             project: self.project.clone(),
+            provider: self.provider.clone(),
             since: self.since.as_deref().map(|s| scope::when(s, false)).transpose()?,
             until: self.until.as_deref().map(|s| scope::when(s, true)).transpose()?,
             sessions: self.sessions.clone(),
@@ -52,6 +57,9 @@ impl ScopeArgs {
         let mut flag = |name: &str, value: &str| out.push_str(&format!(" {name} {}", shell_word(value)));
         if let Some(p) = &self.project {
             flag("--project", p);
+        }
+        if let Some(p) = &self.provider {
+            flag("--provider", p);
         }
         if let Some(s) = &self.since {
             flag("--since", s);
@@ -69,7 +77,7 @@ impl ScopeArgs {
     }
 
     fn json(&self) -> serde_json::Value {
-        json!({ "project": self.project, "since": self.since, "until": self.until, "sessions": self.sessions, "copies": self.copies })
+        json!({ "project": self.project, "provider": self.provider, "since": self.since, "until": self.until, "sessions": self.sessions, "copies": self.copies })
     }
 }
 
@@ -128,6 +136,9 @@ pub enum SessionsOp {
         /// Only calls to tools whose name contains this.
         #[arg(long, value_name = "NAME")]
         tool: Option<String>,
+        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask or agent.
+        #[arg(long, value_name = "OP")]
+        op: Option<String>,
         /// Match the pattern literally.
         #[arg(short = 'F', long)]
         fixed: bool,
@@ -284,8 +295,8 @@ fn cache_dir() -> Result<PathBuf> {
     store::default_cache_dir().context("could not locate a cache directory (HOME unset?)")
 }
 
-fn open(root: &Path, scope: &ScopeArgs) -> Result<Sessions> {
-    Sessions::open(root, &cache_dir()?, scope.scope()?)
+fn open(roots: &Roots, scope: &ScopeArgs) -> Result<Sessions> {
+    Sessions::open(roots, &cache_dir()?, scope.scope()?)
 }
 
 /// `head`, then the entries that fit the budget, then the command that continues.
@@ -313,10 +324,10 @@ fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> 
     deliver(&format!("{head}{}", result.text(t.width, budget(out)?)), out)
 }
 
-pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
+pub fn run(roots: &Roots, op: &SessionsOp) -> Result<()> {
     match op {
         SessionsOp::List { scope, out, sort, json, after } => {
-            let s = open(root, scope)?;
+            let s = open(roots, scope)?;
             let rows = list::rows(s.conn(), list::Sort::parse(sort)?)?;
             if *json {
                 eprint!("{}", s.header.text(s.scope.copies));
@@ -328,7 +339,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
             let head = format!("{}{columns}", s.header.text(s.scope.copies));
             deliver(&paged(&head, &entries, after.as_deref(), out, "sessions", &command)?, out)
         }
-        SessionsOp::Find { pattern, scope, out, fields, role, tool, fixed, case_sensitive, max, count, by, after } => {
+        SessionsOp::Find { pattern, scope, out, fields, role, tool, op, fixed, case_sensitive, max, count, by, after } => {
             let user_side = match role.as_deref() {
                 None => None,
                 Some("user") => Some(true),
@@ -340,9 +351,10 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
                 fields: reader_find::Fields::parse(fields)?,
                 user_side,
                 tool: tool.clone(),
+                op: op.as_deref().map(reader_find::Fields::op).transpose()?,
                 max: usize::MAX,
             };
-            let s = open(root, scope)?;
+            let s = open(roots, scope)?;
             let found = find::search(s.conn(), &q, s.scope.copies)?;
             let head = format!("{}{}", found.summary(pattern), s.header.left_out());
             if let Some(by) = by {
@@ -368,6 +380,9 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
             if let Some(t) = tool {
                 narrow.push_str(&format!(" --tool {}", shell_word(t)));
             }
+            if let Some(o) = op {
+                narrow.push_str(&format!(" --op {}", shell_word(o)));
+            }
             let more = |sid: &str| format!("ccm session find {sid} {}{narrow}", shell_word(pattern));
             let entries = found.entries(if *count { 0 } else { *max }, Zone::Local, &more);
             let mut command = format!("ccm sessions find {}{}{narrow}", shell_word(pattern), scope.flags());
@@ -379,7 +394,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
             deliver(&paged(&head, &entries, after.as_deref(), out, "sessions", &command)?, out)
         }
         SessionsOp::Prompts { scope, out, show, after } => {
-            let s = open(root, scope)?;
+            let s = open(roots, scope)?;
             let (entries, counts) = prompts::entries(s.conn(), &show.options()?)?;
             let plural = |n: usize, one: &str| format!("{} {one}{}", commas(n), if n == 1 { "" } else { "s" });
             let mut head = plural(counts.prompts, "prompt");
@@ -390,7 +405,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
             let command = format!("ccm sessions prompts{}{}", scope.flags(), show.flags());
             deliver(&paged(&head, &entries, after.as_deref(), out, "prompts", &command)?, out)
         }
-        SessionsOp::Sql { query, scope, out, table: t } => table(&open(root, scope)?, query, t, out),
+        SessionsOp::Sql { query, scope, out, table: t } => table(&open(roots, scope)?, query, t, out),
         SessionsOp::Schema => {
             print!("{}", report::SCHEMA);
             Ok(())
@@ -410,11 +425,11 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
                 println!("{}", r.sql);
                 return Ok(());
             }
-            table(&open(root, scope)?, r.sql, t, out)
+            table(&open(roots, scope)?, r.sql, t, out)
         }
         SessionsOp::Cache { rebuild, drop, errors } => {
             let dir = cache_dir()?;
-            let path = store::db_path(root, &dir);
+            let path = store::db_path(roots, &dir);
             if *drop || *rebuild {
                 Store::delete(&path)?;
                 if *drop {
@@ -423,7 +438,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
                 }
             }
             let started = Instant::now();
-            let mut st = Store::open(root, &dir)?;
+            let mut st = Store::open(roots, &dir)?;
             let synced = st.sync()?;
             let info = st.info()?;
             if *errors {
@@ -435,9 +450,13 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
                 }
                 return Ok(());
             }
+            let root = |r: &Option<PathBuf>| r.as_ref().map_or_else(|| "(not read)".to_string(), |p| p.display().to_string());
             println!("file      {}", info.path.display());
+            println!("claude    {}", root(&roots.claude));
+            println!("agy       {}", root(&roots.agy));
             println!("size      {:.1} MB", info.bytes as f64 / 1e6);
-            println!("sessions  {} ({} failed to load)", commas(info.sessions), info.errors.len());
+            let by: Vec<String> = info.providers.iter().map(|(p, n)| format!("{} {p}", commas(*n))).collect();
+            println!("sessions  {} ({}) · {} failed to load", commas(info.sessions), by.join(" · "), info.errors.len());
             println!("version   {}", store::VERSION);
             if synced.read + synced.removed > 0 {
                 println!(
@@ -452,7 +471,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
         SessionsOp::Pack { scope, view, dir, target, detail, show, json } => {
             let view = pack::View::parse(view, detail)?;
             let target = parse_tokens(target)?.context("--target needs a token count, e.g. 50k")?;
-            let s = open(root, scope)?;
+            let s = open(roots, scope)?;
             let (blocks, unread) = match view {
                 pack::View::Prompts => (pack::prompt_blocks(prompts::entries(s.conn(), &show.options()?)?.0), 0),
                 _ => pack::rendered_blocks(s.conn(), view, s.scope.copies, Zone::Local)?,
@@ -474,7 +493,7 @@ pub fn run(root: &Path, op: &SessionsOp) -> Result<()> {
         SessionsOp::Check { file, fix } => {
             let text = std::fs::read_to_string(file).with_context(|| format!("could not read {}", file.display()))?;
             // A quote is checked where it is, whatever the scope and whether or not the turn is a copy.
-            let s = Sessions::open(root, &cache_dir()?, Scope { copies: true, ..Scope::default() })?;
+            let s = Sessions::open(roots, &cache_dir()?, Scope { copies: true, ..Scope::default() })?;
             let checked = check::check(s.conn(), &text)?;
             print!("{}", checked.report);
             if *fix && checked.fixed != text {

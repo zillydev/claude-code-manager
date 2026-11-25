@@ -16,6 +16,8 @@ use crate::rows::iso;
 pub struct Scope {
     /// Keep sessions whose `cwd` contains this, whatever its case.
     pub project: Option<String>,
+    /// Keep the sessions one CLI recorded: `claude` or `agy`.
+    pub provider: Option<String>,
     /// UTC timestamps, as the views print them. Turns, calls and events are kept by their own.
     pub since: Option<String>,
     pub until: Option<String>,
@@ -103,6 +105,8 @@ fn short_ids(ids: &[&str]) -> HashMap<String, String> {
         .collect()
 }
 
+const PROVIDERS: &[&str] = &["claude", "agy"];
+
 const VIEWS: &[&str] = &["failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns", "sessions", "x_window"];
 
 /// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`,
@@ -118,6 +122,9 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     let by_key: HashMap<i64, &Stored> = stored.iter().map(|s| (s.key, s)).collect();
     let sids = short_ids(&stored.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
 
+    if let Some(p) = scope.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
+        bail!("--provider must be claude or agy, got '{p}'");
+    }
     for prefix in &scope.sessions {
         let p = prefix.to_ascii_lowercase();
         if !stored.iter().any(|s| s.id.starts_with(&p)) {
@@ -210,6 +217,9 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
             " and (instr(lower(coalesce(s.cwd, '')), {text}) > 0 or (s.cwd is null and instr(lower(s.dir), {encoded}) > 0))"
         ));
     }
+    if let Some(provider) = &scope.provider {
+        filters.push_str(&format!(" and s.provider = {}", quote(provider)));
+    }
     if !scope.sessions.is_empty() {
         let any: Vec<String> = scope.sessions.iter().map(|p| format!("s.id like {}", quote(&format!("{}%", p.to_ascii_lowercase().replace(['%', '_'], ""))))).collect();
         filters.push_str(&format!(" and ({})", any.join(" or ")));
@@ -229,21 +239,22 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {turn_window};
 
          create temp view sessions as
-         select x.sid, s.id, s.project, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
+         select x.sid, s.id, s.provider, s.project, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
                 s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, s.in_tok, s.out_tok, s.cache_write,
                 s.cache_read, s.read_chars, x.forked_from, s.versions, s.error
          from x_sessions x cross join s_sessions s on s.key = x.session where x.in_scope;
 
          create temp view turns as
-         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.project, t.kind, t.text, t.chars, (cp.n is not null) as copy,
-                t.reply_n, t.model, t.effort, t.skill, t.version, t.calls, t.failed, t.in_tok, t.out_tok, t.cache_write, t.cache_read
+         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, s.project, t.kind, t.text, t.chars, (cp.n is not null) as copy,
+                t.reply_n, t.model, t.effort, t.skill, t.version, t.interrupted, t.calls, t.failed, t.in_tok, t.out_tok, t.cache_write,
+                t.cache_read
          from x_sessions x cross join s_turns t on t.session = x.session
          join s_sessions s on s.key = t.session
          left join x_copy cp on cp.session = t.session and cp.n = t.n
          where x.in_scope {turn_window} {not_copy};
 
          create temp view prompts as
-         select x.sid, t.n, {turn_at} as at, t.ts, s.project, t.kind, t.source, t.after_interrupt, t.text, t.chars,
+         select x.sid, t.n, {turn_at} as at, t.ts, s.provider, s.project, t.kind, t.source, t.after_interrupt, t.text, t.chars,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = t.session and a.n = t.prev_a) as reply_to,
                 (select c.tool || ' ' || c.summary from s_calls c where c.session = t.session and c.n = t.lc_n and c.k = t.lc_k) as last_call
          from x_sessions x cross join s_turns t on t.session = x.session
@@ -252,7 +263,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope and t.kind in ('user', 'command', 'bash') {turn_window} {not_copy};
 
          create temp view replies as
-         select x.sid, r.n, {turn_at} as at, t.ts, s.project, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
+         select x.sid, r.n, {turn_at} as at, t.ts, s.provider, s.project, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = r.session and a.n = r.closing_n) as closing
          from x_sessions x cross join s_replies r on r.session = x.session
          join s_turns t on t.session = r.session and t.n = r.n
@@ -261,7 +272,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {turn_window} {not_copy};
 
          create temp view calls as
-         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.project, c.tool, c.summary, c.input, c.input_chars,
+         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, s.project, c.tool, c.op, c.summary, c.input, c.input_chars,
                 c.program, c.programs, c.path, c.is_error, c.rejected, c.signature, c.result_head, c.result_tail,
                 c.result_chars, c.result_lines, c.duration_ms, c.meta, t.skill, t.model
          from x_sessions x cross join s_calls c on c.session = x.session
@@ -271,7 +282,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {call_window} {not_copy};
 
          create temp view questions as
-         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.project, q.header, q.question, q.options,
+         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.provider, s.project, q.header, q.question, q.options,
                 q.answer, q.rejected, q.wait_ms
          from x_sessions x cross join s_questions q on q.session = x.session
          join s_turns t on t.session = q.session and t.n = q.n
@@ -280,14 +291,15 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {question_window} {not_copy};
 
          create temp view events as
-         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.project, e.type, e.data
+         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.provider, s.project, e.type, e.data
          from x_sessions x cross join s_events e on e.session = x.session
          join s_sessions s on s.key = e.session
          left join s_turns t on t.session = e.session and t.n = e.n
          left join x_copy cp on cp.session = e.session and cp.n = coalesce(e.n, 1)
          where x.in_scope {event_window} {not_copy};
 
-         create temp view commands as select *, json_extract(input, '$.command') as command from calls where tool = 'Bash';
+         create temp view commands as
+         select *, coalesce(json_extract(input, '$.command'), json_extract(input, '$.CommandLine')) as command from calls where op = 'shell';
          create temp view failures as select * from calls where is_error = 1 and rejected = 0;",
         turn_window = window("t.ts"),
         call_window = window("c.ts"),
@@ -302,6 +314,8 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Header {
     pub sessions: usize,
+    /// Sessions that loaded, by the CLI that recorded them, when the scope holds more than one.
+    pub providers: Vec<(String, usize)>,
     pub prompts: usize,
     pub calls: usize,
     pub failed: usize,
@@ -318,6 +332,11 @@ pub fn header(conn: &Connection) -> Result<Header> {
         [],
         |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, unreadable: n(r, 4)?, ..Header::default() }),
     )?;
+    let mut q = conn.prepare("select provider, count(*) from sessions where error is null group by provider order by provider = 'agy', provider")?;
+    h.providers = q.query_map([], |r| Ok((r.get::<_, String>(0)?, n(r, 1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if h.providers.len() < 2 {
+        h.providers.clear();
+    }
     h.prompts = conn.query_row("select count(*) from prompts", [], |r| n(r, 0))?;
     (h.calls, h.failed) = conn.query_row("select count(*), sum(is_error = 1 and rejected = 0) from calls", [], |r| Ok((n(r, 0)?, n(r, 1)?)))?;
     Ok(h)
@@ -348,8 +367,10 @@ impl Header {
     }
 
     pub fn text(&self, copies: bool) -> String {
+        let by: Vec<String> = self.providers.iter().map(|(p, n)| format!("{} {p}", commas(*n))).collect();
+        let by = if by.is_empty() { String::new() } else { format!(" ({})", by.join(" · ")) };
         let mut line = format!(
-            "{} · {} · {}, {} failed",
+            "{}{by} · {} · {}, {} failed",
             plural(self.sessions, "session", "sessions"),
             plural(self.prompts, "prompt", "prompts"),
             plural(self.calls, "call", "calls"),
@@ -368,6 +389,7 @@ impl Header {
 pub struct InScope {
     pub key: i64,
     pub sid: String,
+    pub provider: String,
     pub path: String,
     pub project: Option<String>,
 }
@@ -375,10 +397,12 @@ pub struct InScope {
 /// The sessions in scope that loaded, oldest first.
 pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
     let mut q = conn.prepare(
-        "select x.session, x.sid, s.path, s.project from x_sessions x join s_sessions s on s.key = x.session
+        "select x.session, x.sid, s.provider, s.path, s.project from x_sessions x join s_sessions s on s.key = x.session
          where x.in_scope and s.error is null order by s.started, x.sid",
     )?;
-    let rows = q.query_map([], |r| Ok(InScope { key: r.get(0)?, sid: r.get(1)?, path: r.get(2)?, project: r.get(3)? }))?;
+    let rows = q.query_map([], |r| {
+        Ok(InScope { key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, project: r.get(4)? })
+    })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

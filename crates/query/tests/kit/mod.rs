@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
-use claude_code_manager_core::store::paths::encode_project_dir;
+use claude_code_manager_core::store::paths::{encode_project_dir, Roots};
 use claude_code_manager_query::{Scope, Sessions};
 
 /// uuid whose first group is `tag` repeated, so tests can write ids by hand.
@@ -157,7 +157,7 @@ impl Lines {
     }
 }
 
-/// A Claude root in the temp directory with its own store; removed when dropped.
+/// A Claude root in the temp directory, an Antigravity root inside it at `agy/`, and their store; removed when dropped.
 pub struct Root {
     pub dir: PathBuf,
 }
@@ -185,8 +185,16 @@ impl Root {
         self.dir.join("cache")
     }
 
+    pub fn agy(&self) -> PathBuf {
+        self.dir.join("agy")
+    }
+
+    pub fn roots(&self) -> Roots {
+        Roots { claude: Some(self.dir.clone()), agy: Some(self.agy()) }
+    }
+
     pub fn open(&self, scope: Scope) -> Sessions {
-        Sessions::open(&self.dir, &self.cache(), scope).unwrap()
+        Sessions::open(&self.roots(), &self.cache(), scope).unwrap()
     }
 
     pub fn all(&self) -> Sessions {

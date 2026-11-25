@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use regex::{Regex, RegexBuilder};
 
 use super::view::{emit_lines, Opts};
-use super::{input_text, one_line, Doc, Kind, Part, Slice};
+use super::{input_text, one_line, op, Doc, Kind, Op, Part, Slice};
 
 /// Which parts of the conversation a search looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,11 @@ pub struct Fields {
 
 impl Fields {
     pub const ALL: Fields = Fields { prose: true, calls: true, results: true };
+
+    /// `--op`: what a call does, whichever CLI's tool made it.
+    pub fn op(s: &str) -> Result<Op> {
+        Op::parse(s).with_context(|| format!("--op takes shell, read, edit, write, ask or agent, got '{s}'"))
+    }
 
     /// Parse a comma-separated list of `prose`, `calls`, `results`.
     pub fn parse(s: &str) -> Result<Fields> {
@@ -43,6 +48,8 @@ pub struct Query {
     pub user_side: Option<bool>,
     /// Keep only calls whose tool name contains this, ignoring case. Drops prose.
     pub tool: Option<String>,
+    /// Keep only calls that do this, whichever CLI's tool made them. Drops prose.
+    pub op: Option<Op>,
     /// Hit lines printed at most.
     pub max: usize,
 }
@@ -104,14 +111,14 @@ pub fn hits(doc: &Doc, slices: &[Slice], q: &Query) -> Vec<Hit> {
         }
         for part in &turn.parts[s.lo..s.hi] {
             match part {
-                Part::Text(text) if q.fields.prose && tool.is_none() => {
+                Part::Text(text) if q.fields.prose && tool.is_none() && q.op.is_none() => {
                     if let Some((count, snip, _)) = probe(&q.re, text) {
                         let line = format!("#{} {} prose   {snip}", turn.n, turn.addr());
                         hits.push(Hit { line, count, field: "prose", turn: turn.n });
                     }
                 }
                 Part::Call(c) => {
-                    if tool.as_deref().is_some_and(|t| !c.name.to_lowercase().contains(t)) {
+                    if tool.as_deref().is_some_and(|t| !c.name.to_lowercase().contains(t)) || q.op.is_some_and(|o| op(&c.name) != Some(o)) {
                         continue;
                     }
                     let addr = format!("{}.{}", turn.addr(), c.k);
@@ -160,7 +167,7 @@ pub fn find(doc: &Doc, slices: &[Slice], q: &Query, o: &Opts) -> String {
     );
     if hits.len() > q.max {
         head.push_str(&format!(
-            " · first {} of {} places shown: narrow with --in, --tool, --role or --from/--to, or raise --max",
+            " · first {} of {} places shown: narrow with --in, --tool, --op, --role or --from/--to, or raise --max",
             q.max,
             hits.len()
         ));
@@ -187,7 +194,7 @@ mod tests {
     }
 
     fn query(p: &str) -> Query {
-        Query { re: pattern(p, false, false).unwrap(), fields: Fields::ALL, user_side: None, tool: None, max: DEFAULT_MAX }
+        Query { re: pattern(p, false, false).unwrap(), fields: Fields::ALL, user_side: None, tool: None, op: None, max: DEFAULT_MAX }
     }
 
     fn run(doc: &Doc, q: &Query) -> String {
@@ -222,6 +229,11 @@ mod tests {
         let edit = run(&doc, &q);
         assert!(edit.contains("#2 b1b1b1b1.3 call    Edit: /work/app/src/lib.rs"), "{edit}");
         assert_eq!(edit.lines().count(), 2);
+
+        let mut q = query("lib");
+        q.op = Some(Op::Read);
+        let read = run(&doc, &q);
+        assert!(read.contains("call    Read: /work/app/src/lib.rs") && !read.contains("Edit:"), "{read}");
     }
 
     #[test]

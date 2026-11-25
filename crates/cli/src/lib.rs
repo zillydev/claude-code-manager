@@ -148,6 +148,9 @@ enum SessionOp {
         /// Only calls to tools whose name contains this.
         #[arg(long, value_name = "NAME")]
         tool: Option<String>,
+        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask or agent.
+        #[arg(long, value_name = "OP")]
+        op: Option<String>,
         /// Match the pattern literally.
         #[arg(short = 'F', long)]
         fixed: bool,
@@ -304,7 +307,7 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
             let addr = t.doc.resolve(id)?;
             deliver(&view::show(&t.doc, addr, &filter, &t.opts(plain.0, plain.1, Some(out))?)?, out)?;
         }
-        SessionOp::Find { session, pattern, range, out, fields, role, tool, fixed, case_sensitive, max } => {
+        SessionOp::Find { session, pattern, range, out, fields, role, tool, op, fixed, case_sensitive, max } => {
             let t = Target::open(roots, session, Some(range))?;
             let user_side = match role.as_deref() {
                 None => None,
@@ -317,6 +320,7 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
                 fields: find::Fields::parse(fields)?,
                 user_side,
                 tool: tool.clone(),
+                op: op.as_deref().map(find::Fields::op).transpose()?,
                 max: *max,
             };
             deliver(&find::find(&t.doc, &t.slices, &q, &t.opts(plain.0, plain.1, Some(out))?), out)?;
@@ -363,10 +367,7 @@ pub fn run() -> Result<()> {
 
     match &cli.command {
         Some(Command::Session { op }) => return session(&roots, op),
-        Some(Command::Sessions { op }) => {
-            let root = roots.claude.as_deref().context("ccm sessions reads Claude Code sessions, and no Claude root is known: pass --root")?;
-            return sessions::run(root, op);
-        }
+        Some(Command::Sessions { op }) => return sessions::run(&roots, op),
         None => {}
     }
 

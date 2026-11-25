@@ -19,6 +19,7 @@ use super::display;
 use super::event::{Event, MessageContent, UserBlock};
 use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn};
 use super::Session;
+use crate::store::agy::transcript::{Loaded, Reading};
 use crate::store::{paths, Provider};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,10 +194,7 @@ impl Doc {
         // An Agy session named by one of its exports is that session all the same.
         let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
         match Provider::from_path(&path) {
-            Provider::Agy => {
-                let (rendered, file_bytes) = crate::store::agy::transcript::open_for_reader(&path)?;
-                Ok(Doc::from_rendered(rendered, DocMeta { path, file_bytes, recaps: HashSet::new(), abandoned: 0 }))
-            }
+            Provider::Agy => Ok(Doc::from_reading(crate::store::agy::transcript::read(&path)?).0),
             Provider::Claude => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
         }
     }
@@ -217,6 +215,20 @@ impl Doc {
             abandoned: abandoned(session),
         };
         Doc::from_rendered(render_session(session), meta)
+    }
+
+    /// An Antigravity session's `Doc`, what it was read from, and each of its turns' step indices.
+    pub fn from_reading(reading: Reading) -> (Doc, Loaded, Vec<Vec<u64>>) {
+        let Reading { loaded, rendered, turn_steps } = reading;
+        let steps: Vec<Vec<u64>> = rendered
+            .turns
+            .iter()
+            .zip(turn_steps)
+            .filter(|(t, _)| !matches!(t, RenderedTurn::Compaction { .. }))
+            .map(|(_, s)| s)
+            .collect();
+        let meta = DocMeta { path: loaded.files.db.clone(), file_bytes: loaded.file_bytes(), recaps: HashSet::new(), abandoned: 0 };
+        (Doc::from_rendered(rendered, meta), loaded, steps)
     }
 
     /// The reader's view of a rendered session, whichever provider it came from.

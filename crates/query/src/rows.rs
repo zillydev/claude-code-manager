@@ -7,8 +7,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
 use claude_code_manager_core::session::reader::view::{self, Detail, Opts, Zone};
-use claude_code_manager_core::session::reader::{call_summary, input_text, Call, Doc, Kind, Part, Turn};
+use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, op, Call, Doc, Kind, Op, Part, Turn};
 use claude_code_manager_core::session::Session;
+use claude_code_manager_core::store::agy::transcript::Reading;
 use claude_code_manager_core::store::paths;
 
 use crate::derive;
@@ -36,6 +37,8 @@ pub struct TurnRow {
     pub version: Option<String>,
     pub source: Option<String>,
     pub after_interrupt: Option<bool>,
+    /// The user stopped the agent here: Claude Code's marker turn, or a turn holding a canceled Antigravity step.
+    pub interrupted: bool,
     pub calls: usize,
     pub failed: usize,
     /// input, output, cache write, cache read; `None` for a turn that is not the assistant's.
@@ -54,6 +57,7 @@ pub struct CallRow {
     pub k: usize,
     pub ts: Option<String>,
     pub tool: String,
+    pub op: Option<&'static str>,
     pub summary: String,
     pub input: String,
     pub input_chars: usize,
@@ -171,8 +175,8 @@ fn closing(turn: &Turn) -> (Option<usize>, bool) {
 }
 
 fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
-    let field = |k: &str| c.input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
-    let programs = (c.name == "Bash").then(|| derive::programs(field("command").unwrap_or_default()));
+    let kind = op(&c.name);
+    let programs = (kind == Some(Op::Shell)).then(|| derive::programs(&input_text(&c.name, &c.input)));
     let failed = c.result.as_ref().is_some_and(|r| r.is_error);
     let rejected = facts.and_then(|f| f.rejected).unwrap_or_else(|| c.result.as_ref().is_some_and(|r| derive::rejected(&r.text)));
     let caps = c.result.as_ref().map(|r| derive::result_caps(&r.text, failed));
@@ -184,12 +188,13 @@ fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
         k: c.k,
         ts: called.map(iso),
         tool: c.name.clone(),
+        op: kind.map(Op::as_str),
         summary: call_summary(&c.name, &c.input),
         input: derive::cap_strings(&c.input, INPUT_CAP).to_string(),
         input_chars: input_text(&c.name, &c.input).chars().count(),
         program: programs.as_deref().and_then(derive::program).map(str::to_string),
         programs: programs.as_ref().map(|p| json!(p).to_string()),
-        path: field("file_path").or_else(|| field("notebook_path")).or_else(|| field("path")).map(str::to_string),
+        path: call_path(&c.input).map(str::to_string),
         is_error: c.result.as_ref().map(|r| r.is_error),
         rejected,
         signature: c.result.as_ref().filter(|_| failed && !rejected).and_then(|r| derive::signature(&r.text)),
@@ -208,8 +213,14 @@ fn question_rows(call: &CallRow, input: &Value, answers: Option<&[Option<String>
         .iter()
         .enumerate()
         .map(|(i, q)| {
-            let labels: Vec<&Value> =
-                q.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.get("label")).collect();
+            // Antigravity writes each option as a bare string, which is its label.
+            let labels: Vec<&Value> = q
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|o| if o.is_string() { Some(o) } else { o.get("label") })
+                .collect();
             QuestionRow {
                 n: call.n,
                 k: call.k,
@@ -250,7 +261,7 @@ fn link_replies(turns: &mut [TurnRow], closings: &[(Option<usize>, bool)], last_
             (open, last_a, last_call, interrupted) = (true, None, None, false);
             continue;
         }
-        if t.kind == "interrupt" {
+        if t.interrupted && t.kind != "assistant" {
             interrupted = true;
         }
         if !open {
@@ -270,22 +281,38 @@ fn link_replies(turns: &mut [TurnRow], closings: &[(Option<usize>, bool)], last_
             if let Some(k) = last_calls[i] {
                 last_call = Some((t.n, k));
             }
-            interrupted = false;
+            interrupted = t.interrupted;
         }
     }
     replies
 }
 
-/// Every row of a Claude Code session. `dir_name` is its project directory's name.
-pub fn claude(session: &Session, dir_name: &str) -> SessionRows {
-    let doc = Doc::from_session(session);
-    let facts = facts::claude(session, &doc, dir_name);
-    build(&doc, facts)
+/// A session as read off disk, before its rows are built.
+pub enum Source<'a> {
+    /// A Claude Code transcript, and the name of its project directory.
+    Claude { session: &'a Session, dir: &'a str },
+    Agy(Box<Reading>),
+}
+
+/// Every row of a session, whichever CLI wrote it.
+pub fn of(source: Source<'_>) -> SessionRows {
+    match source {
+        Source::Claude { session, dir } => {
+            let doc = Doc::from_session(session);
+            let facts = facts::claude(session, &doc, dir);
+            build(&doc, facts)
+        }
+        Source::Agy(reading) => {
+            let (doc, loaded, turn_steps) = Doc::from_reading(*reading);
+            let facts = facts::agy(&loaded, &doc, &turn_steps);
+            build(&doc, facts)
+        }
+    }
 }
 
 /// Every row of one session, from its `Doc` and what its provider records beyond it.
 pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
-    let Facts { cwd, branch, stamp, versions, turns: turn_facts, calls: call_facts, events: event_rows, tokens: extra } = facts;
+    let Facts { cwd, branch, stamp, versions, turns: turn_facts, calls: call_facts, events: event_rows, tokens: extra, own_id } = facts;
     let mut turn_rows: Vec<TurnRow> = Vec::with_capacity(doc.turns.len());
     let mut call_rows: Vec<CallRow> = Vec::new();
     let mut question_rows_all: Vec<QuestionRow> = Vec::new();
@@ -305,7 +332,7 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
                 let row = call_row(turn, c, f);
                 calls += 1;
                 failed += usize::from(row.is_error == Some(true) && !row.rejected);
-                if c.name == "AskUserQuestion" {
+                if row.op == Some(Op::Ask.as_str()) {
                     question_rows_all.extend(question_rows(&row, &c.input, f.and_then(|f| f.answers.as_deref())));
                 }
                 call_rows.push(row);
@@ -319,8 +346,11 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
             }
         }
         let tool_ids: Vec<&str> = turn.calls().map(|c| c.id.as_str()).collect();
-        let key_text = tf.key_text.as_deref().unwrap_or(&text);
-        let key = tf.key_ts.and_then(|t| t.timestamp_nanos_opt()).map(|ns| derive::content_key(ns, kind, key_text, &tool_ids));
+        let key_text = match own_id.as_deref() {
+            Some(id) if text.contains(id) => std::borrow::Cow::Owned(text.replace(id, "\u{1}")),
+            _ => std::borrow::Cow::Borrowed(text.as_str()),
+        };
+        let key = tf.key_ts.and_then(|t| t.timestamp_nanos_opt()).map(|ns| derive::content_key(ns, kind, &key_text, &tool_ids));
         closings.push(if turn.kind == Kind::Assistant { closing(turn) } else { (None, false) });
         last_calls.push((turn.kind == Kind::Assistant).then(|| turn.call_count()).filter(|n| *n > 0));
         turn_rows.push(TurnRow {
@@ -338,6 +368,7 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
             version: tf.version.clone(),
             source: tf.source.clone(),
             after_interrupt: None,
+            interrupted: tf.interrupted,
             calls,
             failed,
             tokens: tf.tokens,
