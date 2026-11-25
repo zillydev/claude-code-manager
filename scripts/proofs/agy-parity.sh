@@ -4,6 +4,7 @@
 # fixture: scripts/fork-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
 set -euo pipefail
+source scripts/proofs/lib/expect.sh
 
 # Session ids as scripts/agy-fixture.sh derives them, and each step's message id as the app derives it from those.
 session() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("a6f1c0de-7b1d-4c5e-9d2a-0a0a0a0a0a0a"), "session-" + sys.argv[1]))' "$1"; }
@@ -172,9 +173,7 @@ scripts/ui wait 'text=Confirm permanent delete' --timeout 5
 scripts/ui click 'text=Confirm permanent delete'
 scripts/ui wait "$(row B)" --gone --timeout 10
 [[ ! -e "$PROOF_AGY_SANDBOX/conversations/$(session B).db" && ! -e "$PROOF_AGY_SANDBOX/brain/$(session B)" ]]
-stayed=0
-scripts/ui wait "$(row B)" --timeout 8 || stayed=$?
-[[ $stayed == 1 ]]
+expect_exit 1 scripts/ui wait "$(row B)" --timeout 8
 
 # A selection of both tools' sessions counts the ones deleted for good.
 scripts/ui click "$(row Z)"

@@ -47,6 +47,7 @@ import { useOpenSessions } from "../hooks/useOpenSessions";
 import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Selection } from "../lib/selection";
 import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
+import { sessionRowMarks } from "../lib/sessionRow";
 
 interface Props {
   sessions: SessionSummary[];
@@ -624,7 +625,7 @@ export default function Sidebar({
             return (
             <div
               key={s.id}
-              data-session-id={s.id}
+              {...sessionRowMarks(s.id, activeId)}
               onContextMenu={(e) => {
                 setConfirmDelete(false);
                 rowMenu.open(e, s);

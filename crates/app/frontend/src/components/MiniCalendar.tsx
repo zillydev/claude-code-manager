@@ -70,11 +70,10 @@ export default function MiniCalendar({ onPick }: { onPick: (value: string) => vo
           <span key={d}>{d}</span>
         ))}
       </div>
-      <div className="grid grid-cols-7">
+      <div className="grid grid-cols-7" data-clock>
         {cells.map((d) => (
           <button
             key={d.toISOString()}
-            data-clock={isToday(d) ? "" : undefined}
             onClick={() => pick(d)}
             className={`py-0.5 rounded text-center hover:bg-[var(--color-accent)] hover:text-[var(--color-bg)] ${
               isToday(d)

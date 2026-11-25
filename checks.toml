@@ -45,3 +45,12 @@ message = """
 Filter a saved query or a view on op ('shell', 'read', 'edit', 'write', 'ask', 'agent'), not on a tool's name:
 tool is each CLI's own spelling (Bash, run_command), so tool = 'Bash' leaves Antigravity sessions out.
 """
+
+[[rule]]
+id = "bare-negation"
+pattern = '''^\s*!\s'''
+include = ["scripts/**"]
+message = """
+set -e ignores a negated command, so `! cmd` checks nothing. Assert the exit status instead:
+`if cmd; then echo '…' >&2; exit 1; fi`, or `expect_exit 1 cmd` from `scripts/proofs/lib/expect.sh`.
+"""

@@ -2,6 +2,7 @@
 # Proof: the sidebar dot runs while Claude works, goes unread for a reply, reads once opened.
 # fixture: scripts/status-fixture.sh
 set -euo pipefail
+source scripts/proofs/lib/expect.sh
 
 # Lines and cards carry a time S seconds from now: opening a session marks it seen up to now,
 # and Claude's answer lands after that.
@@ -32,6 +33,4 @@ scripts/ui wait "$(row reply) $unread" --timeout $tick
 scripts/ui click "$(row reply)"
 scripts/ui wait "$(row reply) $unread" --gone --timeout 5
 scripts/ui click "$(row working)"
-stayed=0
-scripts/ui wait "$(row reply) $unread" --timeout $tick || stayed=$?
-[[ $stayed == 1 ]]
+expect_exit 1 scripts/ui wait "$(row reply) $unread" --timeout $tick
