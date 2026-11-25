@@ -328,12 +328,13 @@ def main():
     p.add_argument("--guided", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("windows")
-    sp = sub.add_parser("snap")
-    sp.add_argument("path", nargs="?")
-    sp.add_argument("--width", type=float)
-    sp.add_argument("--element")
-    sp.add_argument("--pad", type=float, default=0)
-    sp.add_argument("--still", action="store_true")
+    sp = sub.add_parser("snap", help="a PNG of the webview")
+    sp.add_argument("path", nargs="?", help="where to write it (default: <state>/snap-NNN.png)")
+    sp.add_argument("--width", type=float, help="the snap's width in points")
+    sp.add_argument("--element", help="only this target's box, scrolled into view first")
+    sp.add_argument("--pad", type=float, default=0, help="CSS px around --element's box")
+    sp.add_argument("--still", action="store_true", help="for this snap only: the hover moved off the page, animations, "
+                    "transitions and the caret stopped, and clock-drawn [data-clock] elements hidden")
     sp = sub.add_parser("js")
     sp.add_argument("code")
     sp.add_argument("--body", action="store_true")
@@ -375,14 +376,34 @@ def main():
     sp.add_argument("--for", dest="for_ms", type=float)
     sp.add_argument("--strip", type=int, default=0)
     sp.add_argument("--out")
-    sp = sub.add_parser("check")
-    sp.add_argument("name", choices=["covered", "still", "pinned"])
-    sp.add_argument("--controls")
-    sp.add_argument("--mark", nargs="+", default=[])
-    sp.add_argument("--scroller")
-    sp.add_argument("--during")
-    sp.add_argument("--until")
-    sp.add_argument("--timeout", type=float, default=10)
+    sp = sub.add_parser(
+        "check",
+        help="a check of the page: covered, still or pinned",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="""Each check prints one line per fault, naming the elements and the pixels.
+Exit 0: no fault ("ok"). Exit 1: a fault (the last line names the frames log for still and pinned).
+Exit 2: it could not run: no copy, --during failed, --until did not hold within --timeout, or a run it
+cannot judge (marks that matched nothing, fewer than two frames, frames dropped, no row in view).
+
+  covered  visible text drawn under a button or link that is, or sits in, a fixed, absolute or sticky box
+           below its scroller (dialogs excepted)
+  still    while --during runs and until --until holds: a marked row above the one that changes moves in
+           its scroller's content, or a live block settles into its row at another top or height
+  pinned   while --during runs and until --until holds: a reader at the bottom is not at the bottom at
+           the end, or a reader scrolled away sees the row at the top of its view move""",
+    )
+    sp.add_argument("name", choices=["covered", "still", "pinned"], help="the check to run")
+    sp.add_argument("--controls", metavar="SEL", help="covered: more elements to count as controls, positioned or not")
+    sp.add_argument("--mark", nargs="+", default=[], metavar="SEL",
+                    help="still (required) and pinned: the rows to follow (pinned's default: [data-seg-id], "
+                    "[data-chat-block], [data-chat-prompt])")
+    sp.add_argument("--scroller", metavar="SEL",
+                    help="still and pinned: the scroller the rows are in (default: the first mark's scroll container)")
+    sp.add_argument("--during", metavar="CMD", help="still and pinned (required): the shell command whose effect is judged")
+    sp.add_argument("--until", metavar="EXPR",
+                    help="still and pinned (required): a page expression; the run ends on the first frame after "
+                    "--during returns where it holds")
+    sp.add_argument("--timeout", type=float, default=10, metavar="S", help="seconds --until may take (default 10)")
     sp = sub.add_parser("type")
     sp.add_argument("text")
     sp = sub.add_parser("key")
