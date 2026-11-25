@@ -30,12 +30,26 @@ function coveredFaults(texts, controls, topControlAt) {
   return faults;
 }
 
+/** Whether a control floats over the page: it or an ancestor up to its scroller (`positions`, its own first) is
+ * positioned out of the flow, as the transcript's scroll buttons are inside an absolute wrapper. */
+function floats(positions) {
+  return positions.some((p) => p === "fixed" || p === "absolute" || p === "sticky");
+}
+
+/** Throws (scripts/ui exits 2) on a log no judgement can be made from. */
+function judgeable(log, needRows) {
+  if (log.dropped) throw new Error(`the frames log dropped ${log.dropped} frames: shorten the run`);
+  if (log.frames.length < 2) throw new Error("the run recorded fewer than two frames");
+  if (needRows && !log.frames.some((f) => f.boxes.length)) throw new Error(`${log.marks.join(", ")} marked nothing`);
+}
+
 /** A box's top in its scroller's content, so scrolling does not read as moving. */
 const contentY = (box, frame) => box.y - frame.scroll.y + frame.scroll.top;
 
 /** Rows above the one that changes keep their place, and a live block settles where it stood: it pairs with the
  * first settled row after its turn's prompt of the block's kind (when it names one) whose text begins with its own. */
 function stillFaults(log, tol = TOLERANCE) {
+  judgeable(log, true);
   const faults = [];
   const moved = new Set();
   const frames = log.frames;
@@ -77,6 +91,7 @@ function stillFaults(log, tol = TOLERANCE) {
     const y0 = contentY(live, f0);
     const prompts = f0.boxes.filter((b) => (b.kind === "user-text" || b.kind === "live-prompt") && contentY(b, f0) <= y0);
     const after = prompts.length ? Math.max(...prompts.map((b) => contentY(b, f0))) : -Infinity;
+    let paired = false;
     for (const f1 of frames.slice(i + 1)) {
       const row = f1.boxes
         .filter((b) => !b.kind.startsWith("live-") && b.kind !== "user-text" && contentY(b, f1) >= after - tol)
@@ -87,16 +102,18 @@ function stillFaults(log, tol = TOLERANCE) {
       const what = `live block ${quote(live.key)} settled as ${row.kind} ${quote(row.key)}`;
       if (Math.abs(dy) > tol) faults.push(`${what} ${Math.round(Math.abs(dy))}px ${dy > 0 ? "lower" : "higher"} at ${f1.t}ms`);
       if (Math.abs(row.h - live.h) > tol) faults.push(`${what}: its height ${Math.round(live.h)}px became ${Math.round(row.h)}px at ${f1.t}ms`);
+      paired = true;
       break;
     }
+    if (!paired) faults.push(`live block ${quote(live.key)} went away with no row to settle into at ${frames[i + 1].t}ms`);
   }
   return faults;
 }
 
 /** A reader at the bottom is still there at the end; a reader scrolled away sees the row at the top of its view stay put. */
 function pinnedFaults(log, tol = TOLERANCE) {
+  judgeable(log, false);
   const frames = log.frames;
-  if (frames.length < 2) return [];
   const first = frames[0];
   const gap = (f) => f.scroll.height - f.scroll.client - f.scroll.top;
   if (gap(first) <= tol) {
@@ -104,7 +121,7 @@ function pinnedFaults(log, tol = TOLERANCE) {
     return gap(last) > tol ? [`the reader at the bottom is ${Math.round(gap(last))}px from it at ${last.t}ms`] : [];
   }
   const top = first.boxes.filter((b) => b.y + b.h > first.scroll.y + tol).sort((a, b) => a.y - b.y)[0];
-  if (!top) return [];
+  if (!top) throw new Error(`the reader is scrolled away and ${log.marks.join(", ")} found no row in view to follow`);
   for (const f of frames.slice(1)) {
     const b = f.boxes.find((x) => x.id === top.id) ?? f.boxes.find((x) => x.key === top.key && x.kind === top.kind);
     if (!b) return [`${top.kind} ${quote(top.key)} at the top of the view went away at ${f.t}ms`];
@@ -121,8 +138,16 @@ function describe(el) {
 /** The page's visible text, clipped to each scroller's visible box, and the controls drawn over the page. */
 function coveredInPage(controlsSel) {
   const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const positions = (el) => {
+    const out = [];
+    for (let at = el; at && at !== document.body; at = at.parentElement) {
+      out.push(getComputedStyle(at).position);
+      if (at !== el && /(auto|scroll)/.test(getComputedStyle(at).overflowY)) break;
+    }
+    return out;
+  };
   const controls = [...document.querySelectorAll("button, a[href], [role=button]")]
-    .filter((el) => shown(el) && ["fixed", "absolute", "sticky"].includes(getComputedStyle(el).position))
+    .filter((el) => shown(el) && floats(positions(el)))
     .concat(controlsSel ? [...document.querySelectorAll(controlsSel)].filter(shown) : []);
   const unique = [...new Set(controls)];
   const boxOf = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
@@ -156,4 +181,4 @@ function coveredInPage(controlsSel) {
   return coveredFaults(texts, unique.map((el) => ({ name: describe(el), rect: boxOf(el.getBoundingClientRect()) })), topControlAt);
 }
 
-export { coveredFaults, stillFaults, pinnedFaults, coveredInPage };
+export { coveredFaults, stillFaults, pinnedFaults, floats, coveredInPage };

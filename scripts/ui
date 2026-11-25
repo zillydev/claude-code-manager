@@ -271,9 +271,20 @@ def file_payload(paths):
     return out
 
 
+def until_held(w, timeout):
+    """Waits on the page's frame loop, which judges --until on every frame, in waits the bridge's timeout allows."""
+    deadline = time.time() + timeout
+    while True:
+        left = deadline - time.time()
+        if js(w, f"return await window.__cmFrames.done({max(0, min(left, 10)) * 1000:.0f});"):
+            return True
+        if left <= 10:
+            return False
+
+
 def record_frames(w, a, marks):
     """Starts the frame log, runs what the caller does in between, and returns (log, whether --until held)."""
-    page(w, f"framesStart({json.dumps({'marks': marks, 'scroller': a.scroller})})")
+    page(w, f"framesStart({json.dumps({'marks': marks, 'scroller': a.scroller, 'until': a.until})})")
     held = True
     try:
         if getattr(a, "during", None):
@@ -281,7 +292,7 @@ def record_frames(w, a, marks):
             if r.returncode != 0:
                 die(2, f"--during exited {r.returncode}: {a.during}")
         if a.until:
-            held = poll(w, a.until, a.timeout)
+            held = until_held(w, a.timeout)
         else:
             time.sleep(a.for_ms / 1000)
     finally:
@@ -461,8 +472,10 @@ def main():
         before = js(w, "window.__cmScrollEls = null;" + SCROLL_SIG_JS % (x, y) + "return sig();")
         request({"cmd": "scroll", "window": w, "x": x, "y": y, "dy": a.by})
         after = js(w, SCROLL_SETTLE_JS % (x, y, json.dumps(before)))
-        moved = [round(float(n) - float(o)) for n, o in zip(after.split(","), before.split(","))]
-        print(f"scrolled {next((m for m in moved if m), 0)}px")
+        moved = next((m for m in (round(float(n) - float(o)) for n, o in zip(after.split(","), before.split(","))) if m), 0)
+        if not moved:
+            die(1, "nothing under the target scrolled")
+        print(f"scrolled {moved}px")
     elif a.cmd == "drag":
         src = point(w, [a.source])
         dst = point(w, [a.dest], scroll=False)
@@ -471,6 +484,10 @@ def main():
     elif a.cmd == "compose":
         x, y = point(w, [a.target])
         request({"cmd": "click", "window": w, "x": x, "y": y, "count": 1, "button": "left", "mods": []})
+        # Typing goes on from the end of what the field holds, wherever the click put the caret.
+        js(w, """const el = document.activeElement;
+if (el && typeof el.selectionStart === "number") el.setSelectionRange(el.value.length, el.value.length);
+else if (el?.isContentEditable) getSelection().selectAllChildren(el), getSelection().collapseToEnd();""")
         steps = a.steps or [a.text[: i + 1] for i in range(len(a.text))]
         request({"cmd": "compose", "window": w, "steps": steps, "text": a.text})
         print(f"composed {a.text!r} in {len(steps)} steps")
@@ -492,16 +509,16 @@ def main():
             # Snaps spread across the run, taken between polls; the log is what proofs read.
             span = (a.for_ms / 1000) if a.for_ms else a.timeout
             a.during = None
-            page(w, f"framesStart({json.dumps({'marks': a.mark, 'scroller': a.scroller})})")
+            page(w, f"framesStart({json.dumps({'marks': a.mark, 'scroller': a.scroller, 'until': a.until})})")
             start, held = time.time(), a.until is None
             while len(shots) < a.strip:
                 shots.append(request({"cmd": "snap", "window": w, "path": os.path.abspath(next_snap())})["path"])
-                if a.until and js(w, f"return !!({a.until}\n);"):
+                if a.until and js(w, "return window.__cmFrames.met !== null;"):
                     held = True
                     break
                 time.sleep(max(0, start + span * len(shots) / a.strip - time.time()))
             if a.until and not held:
-                held = poll(w, a.until, max(0, start + a.timeout - time.time()))
+                held = until_held(w, max(0, start + a.timeout - time.time()))
             log = page(w, "framesStop()")
         else:
             log, held = record_frames(w, a, a.mark)

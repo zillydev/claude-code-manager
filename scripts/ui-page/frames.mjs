@@ -12,11 +12,15 @@ function rowKindOf(el) {
 
 /** The first 80 characters of an element's text, leaving out what is drawn from the wall clock. */
 function rowKey(el) {
-  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.parentElement?.closest("[data-clock]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
-  });
   let text = "";
-  while (walk.nextNode() && text.length < 400) text += walk.currentNode.data;
+  const walk = (node) => {
+    for (const child of node.childNodes) {
+      if (text.length > 400) return;
+      if (child.nodeType === 3) text += child.data;
+      else if (child.nodeType === 1 && !child.hasAttribute("data-clock")) walk(child);
+    }
+  };
+  walk(el);
   return text.replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
@@ -49,7 +53,8 @@ function findScroller(sel, marks) {
 
 const round = (v) => Math.round(v * 10) / 10;
 
-function framesStart({ marks = [], scroller = null, max = 3000 } = {}) {
+/** Starts the log. `until`, a page expression, is judged on every frame; `done(ms)` resolves once it held. */
+function framesStart({ marks = [], scroller = null, until = null, max = 3000 } = {}) {
   window.__cmFrames?.stop();
   const sc = findScroller(scroller, marks);
   const ids = new WeakMap();
@@ -58,7 +63,15 @@ function framesStart({ marks = [], scroller = null, max = 3000 } = {}) {
     if (!ids.has(el)) ids.set(el, nextId++);
     return ids.get(el);
   };
-  const rec = { marks, frames: [], running: true, t0: null, last: null, dropped: 0 };
+  const holds = until ? new Function(`return !!(${until});`) : null;
+  const rec = { marks, frames: [], running: true, t0: null, last: null, dropped: 0, met: null, waiters: [] };
+  rec.done = (ms) =>
+    rec.met !== null || !holds
+      ? Promise.resolve(rec.met !== null)
+      : new Promise((resolve) => {
+          const waiter = { resolve, timer: setTimeout(() => resolve(false), ms) };
+          rec.waiters.push(waiter);
+        });
   const tick = (now) => {
     if (!rec.running) return;
     if (rec.t0 === null) rec.t0 = now;
@@ -80,6 +93,13 @@ function framesStart({ marks = [], scroller = null, max = 3000 } = {}) {
       }
     });
     rec.frames.push(frame);
+    if (holds && rec.met === null && holds()) {
+      rec.met = frame.t;
+      for (const w of rec.waiters.splice(0)) {
+        clearTimeout(w.timer);
+        w.resolve(true);
+      }
+    }
     if (rec.frames.length > max) {
       rec.frames.shift();
       rec.dropped++;
@@ -89,7 +109,7 @@ function framesStart({ marks = [], scroller = null, max = 3000 } = {}) {
   };
   rec.stop = () => {
     rec.running = false;
-    return { marks: rec.marks, dropped: rec.dropped, frames: rec.frames };
+    return { marks: rec.marks, dropped: rec.dropped, until: rec.met, frames: rec.frames };
   };
   window.__cmFrames = rec;
   requestAnimationFrame(tick);
