@@ -18,23 +18,25 @@ logged_in() {
     "$out" 2>/dev/null
 }
 
-# mkdir is atomic: one caller at a time holds $1 until unlock or its exit. A lock older than a minute
-# outlived the process that took it.
+# mkdir is atomic: one caller at a time holds $1 until unlock or its exit. The holder's pid is kept inside, so a
+# lock whose holder died is broken at once; one with no pid yet is a holder between mkdir and writing it.
 lock() {
-  local dir="$1" tries=0
+  local dir="$1" tries=0 pid
   until mkdir "$dir" 2>/dev/null; do
-    if [[ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$dir" 2>/dev/null || true; fi
+    pid="$(cat "$dir/pid" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$dir"; continue; fi
     if ((++tries > 200)); then
-      echo "could not take the lock $dir" >&2
+      echo "could not take the lock $dir (held by ${pid:-a process starting})" >&2
       return 1
     fi
     sleep 0.05
   done
+  echo "$$" >"$dir/pid"
   # shellcheck disable=SC2064
-  trap "rmdir '$dir' 2>/dev/null || true" EXIT
+  trap "rm -rf '$dir'" EXIT
 }
 
 unlock() {
-  rmdir "$1" 2>/dev/null || true
+  rm -rf "$1"
   trap - EXIT
 }

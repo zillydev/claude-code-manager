@@ -75,6 +75,8 @@ flags_that_contradict_or_reach_a_login_are_refused() {
   [[ "$(exit_of "$APP" start --sandbox "$SB")" == 3 ]] || fail "the agents' sandbox"
   [[ "$(exit_of "$APP" start --sandbox "$base/guided/claude")" == 3 ]] || fail "the guided sandbox"
   [[ "$(exit_of "$APP" start --sandbox "$base")" == 3 ]] || fail "around both"
+  [[ "$(exit_of "$APP" start --agy-sandbox "$base/guided/agy")" == 3 ]] || fail "the guided Agy root"
+  [[ "$(exit_of "$APP" start --agy-home "$base/guided")" == 3 ]] || fail "a home on the guided sandbox"
   ln -s "$SB" "$HOME/link"
   [[ "$(exit_of "$APP" start --sandbox "$HOME/link")" == 3 ]] || fail "a link to the agents' sandbox"
   [[ ! -e "$HOLDER" ]] || fail "claimed while refusing"
@@ -98,6 +100,18 @@ a_failed_lane_start_gives_the_claim_back() {
   [[ "$(exit_of "$APP" restart --real-claude)" == 1 ]] || fail "the stub build did not fail"
   [[ ! -e "$HOLDER" ]] || fail "the claim outlived the failed start: $(cat "$HOLDER")"
   echo "ok a_failed_lane_start_gives_the_claim_back"
+}
+
+a_failed_restart_keeps_a_running_lane_copys_claim() {
+  fixture
+  mkdir -p "$STATE"
+  sleeper
+  echo "$SLEEPER" >"$STATE/app.pid"
+  echo "$SB" >"$STATE/claude-sandbox"
+  printf '%s\n999999\nnever\n' "$CO" >"$HOLDER"
+  [[ "$(exit_of "$APP" restart --real-claude)" == 1 ]] || fail "the stub build did not fail"
+  [[ "$(sed -n 1p "$HOLDER" 2>/dev/null)" == "$CO" ]] || fail "released while the lane copy runs"
+  echo "ok a_failed_restart_keeps_a_running_lane_copys_claim"
 }
 
 a_running_copy_takes_no_new_flags() {
@@ -181,7 +195,8 @@ list_names_a_running_copy_and_the_holders() {
 
 for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
   list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
-  stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_running_copy_takes_no_new_flags; do
+  stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
+  a_running_copy_takes_no_new_flags; do
   (trap cleanup EXIT; "$t")
 done
 echo "all ok"

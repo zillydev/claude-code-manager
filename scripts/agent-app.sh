@@ -68,8 +68,8 @@ claim_lane() {
     export CM_TAP_BIN="$real"
   fi
   "$LANE" claim --pid $$
-  # A start that fails before the copy runs gives the claim back.
-  trap '[[ -n "${LANE_UP:-}" ]] || "$LANE" release 2>/dev/null || true' EXIT
+  # A start that fails before a copy runs gives the claim back; a lane copy still running keeps it.
+  trap '[[ -n "${LANE_UP:-}" ]] || alive app || "$LANE" release 2>/dev/null || true' EXIT
   if ! "$LANE" status | grep -qx 'login=yes'; then
     log "the agents' sandbox ($("$LANE" path)) is not logged in; the user logs it in once"
     exit 2
@@ -94,12 +94,13 @@ check_claude_bin() {
 # A directory flag as an absolute path: the copy's children resolve a relative one against their own cwd.
 absolute() { mkdir -p "$1" && (cd "$1" && pwd -P); }
 
-# The guided and agents' sandboxes hold the user's logins: only the lane runs on one.
+# The guided and agents' sandboxes hold the user's logins and sessions: only the lane, or the user's guided
+# window, runs on one. $1 is the flag, $2 its directory.
 check_sandbox() {
   local base="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager" root
   for root in "$base/agents" "$base/guided"; do
-    if python3 -I -c 'import os, sys; a, b = (os.path.realpath(p) for p in sys.argv[1:]); sys.exit(0 if a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep) else 1)' "$SANDBOX" "$root"; then
-      log "--sandbox $SANDBOX overlaps $root, which only the real-claude lane (--real-claude) or the user's guided window runs on"
+    if python3 -I -c 'import os, sys; a, b = (os.path.realpath(p) for p in sys.argv[1:]); sys.exit(0 if a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep) else 1)' "$2" "$root"; then
+      log "$1 $2 overlaps $root, which only the real-claude lane (--real-claude) or the user's guided window runs on"
       exit 3
     fi
   done
@@ -250,7 +251,7 @@ start() {
   local scrub=() v
   for v in $(compgen -e); do
     if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* || "$v" == CM_LANE_* ]]; then scrub+=(-u "$v"); fi
-    if [[ "$v" == CM_TAP_* && -z "$TAP" ]]; then scrub+=(-u "$v"); fi
+    if [[ "$v" == CM_TAP_* && ( -z "$TAP" || "$v" != CM_TAP_BIN ) ]]; then scrub+=(-u "$v"); fi
   done
   # Set after the scrub, which would otherwise remove them. A sandbox for one provider puts the
   # other on an empty root: a sandboxed copy never shows real sessions.
@@ -389,9 +390,9 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
   [[ -z "$TAP" || -n "$REAL_CLAUDE" ]] || { echo "--tap goes with --real-claude" >&2; exit 3; }
   [[ -z "$REAL_CLAUDE" || -z "$SANDBOX" ]] || { echo "--real-claude runs on the agents' sandbox; drop --sandbox" >&2; exit 3; }
   if [[ -z "$REAL_CLAUDE" ]]; then check_claude_bin; fi
-  if [[ -n "$SANDBOX" ]]; then check_sandbox; SANDBOX="$(absolute "$SANDBOX")"; fi
-  if [[ -n "$AGY_SANDBOX" ]]; then AGY_SANDBOX="$(absolute "$AGY_SANDBOX")"; fi
-  if [[ -n "$AGY_HOME" ]]; then AGY_HOME="$(absolute "$AGY_HOME")"; fi
+  if [[ -n "$SANDBOX" ]]; then check_sandbox --sandbox "$SANDBOX"; SANDBOX="$(absolute "$SANDBOX")"; fi
+  if [[ -n "$AGY_SANDBOX" ]]; then check_sandbox --agy-sandbox "$AGY_SANDBOX"; AGY_SANDBOX="$(absolute "$AGY_SANDBOX")"; fi
+  if [[ -n "$AGY_HOME" ]]; then check_sandbox --agy-home "$AGY_HOME"; AGY_HOME="$(absolute "$AGY_HOME")"; fi
 fi
 
 case "$cmd" in
