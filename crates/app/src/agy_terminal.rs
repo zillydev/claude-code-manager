@@ -22,7 +22,7 @@ const AGY_FALLBACK_DIRS: &[&str] = &["~/.local/bin", "/opt/homebrew/bin", "/usr/
 /// The `--mode` values `agy` takes; anything else in the config leaves the flag off.
 const MODES: &[&str] = &["auto", "accept-edits", "plan"];
 
-pub(crate) fn home_dir() -> Option<PathBuf> {
+fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
@@ -91,7 +91,7 @@ pub fn home_for(agy_home: Option<&str>, agy_root: Option<&str>, sandboxed_copy: 
 pub fn spawn_home() -> Result<Option<PathBuf>, String> {
     let var = |k: &str| std::env::var(k).ok();
     let copy = crate::agent_bridge::mode() != crate::agent_bridge::Mode::Off;
-    home_for(var("CCM_AGY_HOME").as_deref(), var("CCM_AGY_ROOT").as_deref(), copy, home_dir().as_deref())
+    home_for(var("CCM_AGY_HOME").as_deref(), var("CCM_AGY_ROOT").as_deref(), copy, crate::agent_bridge::real_home().as_deref())
 }
 
 /// The store the `agy` this app starts writes into.

@@ -57,30 +57,72 @@ pub fn enabled() -> bool {
     mode() == Mode::Agent
 }
 
+/// The account's home directory from the user database. `$HOME` can be pointed anywhere, so the real store is
+/// never found from it.
+pub fn real_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes only into `pwd` and `buf`, and `found` points at `pwd` or is null.
+    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) };
+    if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null pw_dir is a NUL-terminated string inside `buf`, which outlives this borrow.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }.to_bytes();
+    (!dir.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
+}
+
+fn real_root(provider: Provider) -> Option<PathBuf> {
+    match provider {
+        Provider::Claude => paths::claude_root_from(None, real_home()),
+        Provider::Agy => paths::agy_root_from(None, real_home()),
+    }
+}
+
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The Claude config dir every `claude` the copy starts must run on: `Ok(None)` outside the copy, the sandbox root in
+/// it, or why `CLAUDE_CONFIG_DIR` is not one.
+pub fn claude_sandbox() -> Result<Option<PathBuf>, String> {
+    if !enabled() {
+        return Ok(None);
+    }
+    sandbox_root(env_dir("CLAUDE_CONFIG_DIR"), real_root(Provider::Claude).as_deref()).map(Some)
+}
+
 /// For commands that write a provider's session store: the agent copy's config dir is throwaway, but the store is
 /// the user's real one unless a sandbox root was set for it.
 pub fn refuse_in_agent_for(provider: Provider, target: &Path, what: &str) -> Result<(), String> {
     if !enabled() {
         return Ok(());
     }
-    let (var, real) = match provider {
-        Provider::Claude => ("CLAUDE_CONFIG_DIR", paths::claude_root_from(None, crate::agy_terminal::home_dir())),
-        Provider::Agy => ("CCM_AGY_ROOT", paths::agy_root_from(None, crate::agy_terminal::home_dir())),
+    let var = match provider {
+        Provider::Claude => "CLAUDE_CONFIG_DIR",
+        Provider::Agy => "CCM_AGY_ROOT",
     };
-    sandboxed(std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from), real.as_deref(), target)
-        .map_err(|why| format!("The agent copy of the app can't {what}: {why}"))
+    sandboxed(env_dir(var), real_root(provider).as_deref(), target).map_err(|why| format!("The agent copy of the app can't {what}: {why}"))
 }
 
-/// Whether a write to `target` stays inside the sandbox root `active`, away from the real root.
-fn sandboxed(active: Option<PathBuf>, real: Option<&Path>, target: &Path) -> Result<(), String> {
+/// `active` resolved, when it is set and neither is, holds nor sits inside the real root.
+fn sandbox_root(active: Option<PathBuf>, real: Option<&Path>) -> Result<PathBuf, String> {
     let real = real.map(canonicalize_with_ancestor).ok_or("there is no home directory to tell the real store by")?;
     let shown = real.display();
     let active = active.map(|a| canonicalize_with_ancestor(&a)).ok_or_else(|| format!("it would change the real {shown}"))?;
     if active.starts_with(&real) || real.starts_with(&active) {
         return Err(format!("its sandbox root overlaps the real {shown}"));
     }
+    Ok(active)
+}
+
+/// Whether a write to `target` stays inside the sandbox root `active`, away from the real root.
+fn sandboxed(active: Option<PathBuf>, real: Option<&Path>, target: &Path) -> Result<(), String> {
+    let active = sandbox_root(active, real)?;
     let target = canonicalize_with_ancestor(target);
-    if !target.starts_with(&active) || target == active || target.starts_with(&real) {
+    if !target.starts_with(&active) || target == active {
         return Err(format!("{} is outside its sandbox root {}", target.display(), active.display()));
     }
     Ok(())
@@ -129,7 +171,9 @@ fn record_effect(log: &std::sync::Mutex<Vec<(String, String)>>, kind: &str, deta
 mod tests {
     use std::ffi::OsString;
 
-    use super::{canonicalize_with_ancestor, mode_from, record_effect, sandboxed, window_title, Mode};
+    use std::path::Path;
+
+    use super::{canonicalize_with_ancestor, claude_sandbox, mode_from, real_home, record_effect, sandbox_root, sandboxed, window_title, Mode};
 
     fn set() -> Option<OsString> {
         Some("1".into())
@@ -186,6 +230,71 @@ mod tests {
             assert!(sandboxed(Some(link.clone()), Some(&real), &link.join("x")).is_err(), "a link to the real root");
         }
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn a_sandbox_is_set_and_apart_from_the_real_root() {
+        let tmp = std::env::temp_dir().join(format!("ccm-sandbox-{}", uuid::Uuid::new_v4()));
+        let (real, sandbox) = (tmp.join("home/.claude"), tmp.join("sandbox"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&sandbox).unwrap();
+
+        assert_eq!(sandbox_root(Some(sandbox.clone()), Some(&real)), Ok(sandbox.canonicalize().unwrap()));
+        let err = sandbox_root(None, Some(&real)).unwrap_err();
+        assert!(err.contains("would change the real"), "no sandbox: {err}");
+        assert!(sandbox_root(Some(real.clone()), Some(&real)).is_err(), "the real root as sandbox");
+        assert!(sandbox_root(Some(real.join("sub")), Some(&real)).is_err(), "inside the real root");
+        assert!(sandbox_root(Some(tmp.join("home")), Some(&real)).is_err(), "around the real root");
+        assert!(sandbox_root(Some(sandbox.join("../home/.claude")), Some(&real)).is_err(), "a `..` to the real root");
+        assert!(sandbox_root(Some(sandbox.clone()), None).is_err(), "no home to compare with");
+        #[cfg(unix)]
+        {
+            let link = tmp.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(sandbox_root(Some(link), Some(&real)).is_err(), "a link to the real root");
+            let real_link = tmp.join("real-link");
+            std::os::unix::fs::symlink(&real, &real_link).unwrap();
+            assert!(sandbox_root(Some(real.clone()), Some(&real_link)).is_err(), "the real root reached through a link");
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn outside_the_copy_there_is_no_sandbox_to_judge() {
+        if std::env::var_os("CM_AGENT").is_none() {
+            assert_eq!(claude_sandbox(), Ok(None));
+        }
+    }
+
+    /// Re-run as a child with `$HOME` pointed elsewhere: the real root is still found, so the copy still refuses it.
+    #[test]
+    fn the_real_root_is_found_from_the_account_not_home() {
+        const CHILD: &str = "CCM_TEST_REAL_HOME_CHILD";
+        let elsewhere = Path::new("/nonexistent-ccm-home");
+        if std::env::var_os(CHILD).is_some() {
+            let home = real_home().expect("the account has a home");
+            assert_ne!(home, elsewhere);
+            let err = claude_sandbox().unwrap_err();
+            assert!(err.contains("overlaps the real"), "{err}");
+            let target = home.join(".claude/projects/x.jsonl");
+            assert!(super::refuse_in_agent_for(claude_code_manager_core::store::Provider::Claude, &target, "write").is_err());
+            assert!(crate::agy_terminal::spawn_home().is_err(), "agy under the real home");
+            println!("real_home={}", home.display());
+            return;
+        }
+        let home = real_home().expect("the account has a home");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "agent_bridge::tests::the_real_root_is_found_from_the_account_not_home", "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", elsewhere)
+            .env("CM_AGENT", "1")
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CCM_AGY_HOME", &home)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains(&format!("real_home={}", home.display())), "{stdout}");
     }
 
     #[test]

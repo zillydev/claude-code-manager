@@ -108,9 +108,43 @@ fn claude_args(session_id: &str, fresh: bool) -> Vec<String> {
     vec!["--dangerously-skip-permissions".into(), flag.into(), session_id.into()]
 }
 
-/// The full argv for a Claude Code session's terminal: resolved entrypoint + `claude_args`.
+/// What the agent copy says where a Claude Code terminal would have started without a stand-in.
+const NO_STAND_IN: &str =
+    "The agent copy starts Claude Code only with CM_CLAUDE_BIN and a sandbox, or in the real-claude lane (scripts/agent-app.sh --real-claude)";
+
+/// The program the agent copy's terminal runs in place of claude, when `CM_CLAUDE_BIN` names one. Ignored outside
+/// the agent copy.
+pub fn agent_stand_in(agent: bool, bin: Option<&str>) -> Option<String> {
+    let bin = bin.map(str::trim).filter(|b| !b.is_empty())?;
+    agent.then(|| bin.to_string())
+}
+
+/// What the copy may start as Claude Code: only `CM_CLAUDE_BIN`, only on a sandbox (`claude_sandbox()`). `Ok(None)`
+/// outside the copy, where claude resolves as usual. Pure.
+pub fn copy_claude_program(agent: bool, bin: Option<&str>, sandbox: Result<Option<PathBuf>, String>) -> Result<Option<String>, String> {
+    match agent_stand_in(agent, bin) {
+        Some(program) => match sandbox {
+            Ok(Some(_)) => Ok(Some(program)),
+            Ok(None) => Err(format!("The agent copy can't start {program}: it has no Claude sandbox")),
+            Err(why) => Err(format!("The agent copy can't start {program}: {why}")),
+        },
+        None if agent => Err(NO_STAND_IN.into()),
+        None => Ok(None),
+    }
+}
+
+/// What a Claude Code terminal starts: in the agent copy its stand-in on a sandbox, else claude.
+fn terminal_entry() -> Result<Entrypoint, String> {
+    let bin = std::env::var("CM_CLAUDE_BIN").ok();
+    match copy_claude_program(crate::agent_bridge::enabled(), bin.as_deref(), crate::agent_bridge::claude_sandbox())? {
+        Some(program) => Ok(Entrypoint { program, path: None }),
+        None => resolve_entrypoint(),
+    }
+}
+
+/// The full argv for a Claude Code session's terminal: its entrypoint + `claude_args`.
 pub fn terminal_argv(session_id: &str, fresh: bool) -> Result<(Vec<String>, Option<String>), String> {
-    let entry = resolve_entrypoint()?;
+    let entry = terminal_entry()?;
     let mut v = vec![entry.program];
     v.extend(claude_args(session_id, fresh));
     Ok((v, entry.path))
@@ -807,6 +841,24 @@ mod tests {
         assert!(session_env(&cfg).is_empty());
         cfg.sessions.even_more_dangerously_skip_permissions = true;
         assert_eq!(session_env(&cfg), vec![("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")]);
+    }
+
+    #[test]
+    fn the_copy_starts_claude_code_only_with_a_stand_in_and_a_sandbox() {
+        let root = || Ok(Some(PathBuf::from("/sandbox")));
+        let refused = || Err("its sandbox root overlaps the real /Users/x/.claude".to_string());
+        assert_eq!(copy_claude_program(false, None, refused()), Ok(None), "outside the copy: claude as usual");
+        assert_eq!(copy_claude_program(false, Some("/bin/x"), refused()), Ok(None), "outside the copy CM_CLAUDE_BIN is ignored");
+        assert_eq!(copy_claude_program(true, Some(" /bin/x "), root()), Ok(Some("/bin/x".into())));
+        assert_eq!(copy_claude_program(true, None, root()), Err(NO_STAND_IN.to_string()));
+        assert_eq!(copy_claude_program(true, Some("  "), root()), Err(NO_STAND_IN.to_string()));
+        let err = copy_claude_program(true, Some("/bin/x"), refused()).unwrap_err();
+        assert!(err.contains("/bin/x") && err.contains("overlaps the real"), "{err}");
+        assert!(copy_claude_program(true, Some("/bin/x"), Ok(None)).is_err(), "a copy with no sandbox");
+        assert_eq!(
+            NO_STAND_IN,
+            "The agent copy starts Claude Code only with CM_CLAUDE_BIN and a sandbox, or in the real-claude lane (scripts/agent-app.sh --real-claude)"
+        );
     }
 
     #[test]
