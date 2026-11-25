@@ -28,7 +28,7 @@ pub struct Config {
     pub sessions: Sessions,
 }
 
-/// How the app starts `claude` in its terminal tab.
+/// How the app starts `claude` and `agy` in its terminal tab.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sessions {
@@ -36,6 +36,32 @@ pub struct Sessions {
     /// the shell profile that usually sets it, and Claude Code ignores it in a settings `env` block.
     #[serde(default)]
     pub even_more_dangerously_skip_permissions: bool,
+    #[serde(default)]
+    pub agy: AgySettings,
+}
+
+/// The flags every `agy` the app starts gets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySettings {
+    /// `--mode`: "auto" | "accept-edits" | "plan"; anything else omits the flag, leaving agy's own saved mode.
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+    /// `--dangerously-skip-permissions`.
+    #[serde(default = "default_true")]
+    pub auto_approve: bool,
+    /// `--sandbox`.
+    #[serde(default)]
+    pub sandbox: bool,
+    /// The `agy` to run instead of the one found on PATH; a leading `~/` is the home directory.
+    #[serde(default)]
+    pub binary_path: String,
+}
+
+impl Default for AgySettings {
+    fn default() -> Self {
+        AgySettings { execution_mode: default_execution_mode(), auto_approve: true, sandbox: false, binary_path: String::new() }
+    }
 }
 
 /// How much of a transcript a window shows. Only the id is stored; the modes live in the frontend.
@@ -88,6 +114,9 @@ pub struct Ui {
     /// the same encoding the sidebar's filter uses.
     #[serde(default)]
     pub default_project: String,
+    /// The CLI `+ New` starts: "claude" | "agy", the last one picked.
+    #[serde(default = "default_provider")]
+    pub default_new_provider: String,
 }
 
 fn default_version() -> u32 {
@@ -113,6 +142,12 @@ fn default_sidebar_width() -> u32 {
 }
 fn default_tab() -> String {
     "manager".to_string()
+}
+fn default_execution_mode() -> String {
+    "default".to_string()
+}
+fn default_provider() -> String {
+    "claude".to_string()
 }
 fn default_mode() -> String {
     "default".to_string()
@@ -155,6 +190,7 @@ impl Default for Ui {
             sidebar_collapsed: false,
             default_tab: default_tab(),
             default_project: String::new(),
+            default_new_provider: default_provider(),
         }
     }
 }
@@ -246,6 +282,17 @@ pub fn save(cfg: &Config) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn agy_settings_default_field_by_field() {
+        let c: super::Config = serde_json::from_str(r#"{"sessions":{"agy":{"sandbox":true}}}"#).unwrap();
+        let agy = &c.sessions.agy;
+        assert_eq!((agy.execution_mode.as_str(), agy.auto_approve, agy.sandbox), ("default", true, true));
+        assert_eq!(c.ui.default_new_provider, "claude");
+        let back = serde_json::to_value(&c).unwrap();
+        assert_eq!(back["sessions"]["agy"]["autoApprove"], serde_json::json!(true));
+        assert_eq!(back["ui"]["defaultNewProvider"], serde_json::json!("claude"));
+    }
 
     #[test]
     fn default_project_is_empty_and_round_trips() {

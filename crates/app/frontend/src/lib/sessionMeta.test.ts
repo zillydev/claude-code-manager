@@ -9,6 +9,8 @@ import {
   setAliasIn,
   setNoteIn,
   setSessionTagsIn,
+  migrateSessionIn,
+  dropSessionIn,
   upsertTagIn,
   removeTagIn,
   addSessionTagIn,
@@ -435,5 +437,29 @@ describe("bookmarkToggles", () => {
   it("clears every bookmark a merged turn holds, never adding one beside them", () => {
     expect(bookmarkToggles("a", ["a", "b", "c"], ["c"])).toEqual(["c"]);
     expect(bookmarkToggles("a", ["a", "b", "c"], ["b", "a", "z"])).toEqual(["a", "b"]);
+  });
+});
+
+describe("migrateSessionIn", () => {
+  const meta = (sessions: SessionMeta["sessions"]): SessionMeta => ({ version: 1, tags: [], sessions });
+
+  it("moves a pending tab's entry to its conversation", () => {
+    const m = migrateSessionIn(meta({ "pending:n": { tags: ["wip"] } }), "pending:n", "conv");
+    expect(m.sessions).toEqual({ conv: { tags: ["wip"] } });
+  });
+
+  it("only adds tags to a conversation that already has an entry", () => {
+    const m = migrateSessionIn(
+      meta({ "pending:n": { tags: ["wip"], alias: "x" }, conv: { tags: ["old"], alias: "mine", bookmarks: ["b"] } }),
+      "pending:n",
+      "conv",
+    );
+    expect(m.sessions).toEqual({ conv: { tags: ["old", "wip"], alias: "mine", bookmarks: ["b"] } });
+  });
+
+  it("drops an entry and leaves meta alone when there is none", () => {
+    const base = meta({ "pending:n": { tags: ["wip"] } });
+    expect(dropSessionIn(base, "pending:n").sessions).toEqual({});
+    expect(migrateSessionIn(base, "pending:other", "conv")).toBe(base);
   });
 });

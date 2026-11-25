@@ -9,6 +9,9 @@ export const providerOf = (s: { provider?: Provider }): Provider => s.provider ?
 /** The short name, as a sentence's subject: "Claude is working". */
 export const providerName = (p: Provider) => (p === "agy" ? "Agy" : "Claude");
 
+/** The command a terminal runs: "Starting agy…". */
+export const providerCliName = (p: Provider) => (p === "agy" ? "agy" : "claude");
+
 /** The product's name, for tooltips and menus. */
 export const providerFullName = (p: Provider) => (p === "agy" ? "Antigravity CLI" : "Claude Code");
 

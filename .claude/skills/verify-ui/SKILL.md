@@ -22,6 +22,7 @@ It reads the user's real `~/.claude` and Agy (`~/.gemini/antigravity-cli`) sessi
 | `scripts/agent-app.sh start` | once; a no-op when already running |
 | `scripts/agent-app.sh restart` | after any Rust change (frontend changes hot-reload) |
 | `scripts/agent-app.sh restart --sandbox DIR --agy-sandbox DIR` (also `start`; either flag alone works) | run on a sandbox Claude config dir (`CLAUDE_CONFIG_DIR`) and a sandbox Agy root (`CCM_AGY_ROOT`), e.g. from `scripts/guided.sh`, instead of the real `~/.claude` and `~/.gemini/antigravity-cli`. With one flag the other provider gets an empty root, so a sandboxed copy never shows real sessions |
+| `… --agy-home HOME` | the home the copy may start `agy` under (`CCM_AGY_HOME`); without it the terminal refuses `agy`, which writes to `$HOME`. Put the Agy sandbox at `HOME/.gemini/antigravity-cli` so what it writes is what the copy lists |
 | `scripts/agent-app.sh stop` | when done |
 | `scripts/agent-app.sh logs [n]` | backend stderr, panics |
 | `scripts/agent-app.sh paths` | the copy's state and config dirs |
@@ -91,11 +92,11 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 ```
 
 - `scripts/prove [name …]` (all of them by default, `make proofs`) gives each proof a new, empty Claude config dir and Agy root, runs each fixture command on its own (`# fixture:` on the config dir, `# agy-fixture:` on the Agy root, as `<cmd> <dir>`; without its line a root stays empty), and restarts the copy with `--sandbox` and `--agy-sandbox` on them. A proof never sees the real `~/.claude` or the real Agy root. It fails a proof that exits non-zero (the log names the line and command that failed) or that leaves a console error or warning in any open window, so a proof needn't check a second window's console itself. It saves a final screenshot and log per proof under the copy's state dir (`proofs/`), copies a failed run's pair to `proofs/failed/<name>-<UTC time>.*` so a rerun can't overwrite the evidence of a flake, prints PASS/FAIL per proof, and stops the copy, so finish any interactive session first.
-- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does) and `PROOF_AGY_SANDBOX` (that Agy root).
+- The proof gets `PROOF_SANDBOX` (that config dir: append session lines there, as `scripts/status-fixture.sh KEY KIND` does), `PROOF_AGY_SANDBOX` (that Agy root) and `PROOF_AGY_HOME` (the home holding it, which the copy starts `agy` under).
 - Fixtures: `scripts/fork-fixture.sh` (a fork family with long sessions), `scripts/status-fixture.sh` (sessions a proof brings to life line by line), `scripts/agy-fixture.sh` (an Agy root: a session with every step shape, a fork of it, a plain one, an empty one, and a subagent conversation and a Desktop App row that must stay hidden). Write a new one, or extend one, rather than building state by clicking.
 - Assert what the user would see after real clicks and keys: `scripts/ui wait 'text=…' --timeout 5` or a CSS selector, `scripts/ui until '<expr>'` for a state that settles a frame later, `scripts/ui js` with a `[[ … ]]` test for the rest. A poller-driven change (status dots) needs up to one 3 s tick: wait with `--timeout 8`, and assert something stays away with `! scripts/ui wait … --timeout 8`.
 - Never sleep. A proof that cannot be made reliable is a harness gap: fix `scripts/ui` or the bridge. When ordering matters, say it in the data (`scripts/status-fixture.sh … reply 2` stamps a line two seconds on) instead of waiting for the clock.
-- Don't open the terminal tab in a proof: it would start the real `claude` through your `claude-tracked` wrapper.
+- Don't open a Claude Code session's terminal tab in a proof: it would start the real `claude` through your `claude-tracked` wrapper. An Agy one is fine with Settings' binary set to `scripts/fake-agy`, which stands in for `agy` under `PROOF_AGY_HOME` (the proof's Agy root is that home's `.gemini/antigravity-cli`): it makes a conversation on the first line typed and logs it as `agy` does (`scripts/proofs/agy-terminal.sh`).
 - One proof per user-facing feature, linked from its `FEATURES.md` entry (`Proof: scripts/proofs/<feature>.sh`). A bug fix adds the case that would have caught it to the feature's proof, and you show it fails without the fix: plant the bug, `scripts/prove <name>` fails, restore.
 
 ## Hand off to the user

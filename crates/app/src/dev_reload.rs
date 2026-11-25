@@ -216,8 +216,17 @@ pub fn dev_take_view(window: WebviewWindow, state: State<'_, DevReloadState>) ->
 #[tauri::command]
 pub fn dev_set_view(window: WebviewWindow, view: Value, state: State<'_, DevReloadState>) {
     if available() {
-        state.views.lock().unwrap().insert(window.label().to_string(), view);
+        state.views.lock().unwrap().insert(window.label().to_string(), restorable(view));
     }
+}
+
+/// A pending `agy` tab has no conversation to reopen after the relaunch, only a process the relaunch ends.
+fn restorable(mut view: Value) -> Value {
+    let pending = view.pointer("/target/sessionId").and_then(Value::as_str).is_some_and(crate::terminal::is_pending);
+    if pending {
+        view["target"] = Value::Null;
+    }
+    view
 }
 
 fn write_restore(path: &Path, windows: &[WindowRestore], now: i64) -> std::io::Result<()> {
@@ -255,6 +264,14 @@ fn error_excerpt(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_tab_is_not_restored() {
+        let v = serde_json::json!({ "target": { "sessionId": "pending:abc" }, "sidebarTab": "sessions" });
+        assert_eq!(restorable(v), serde_json::json!({ "target": null, "sidebarTab": "sessions" }));
+        let kept = serde_json::json!({ "target": { "sessionId": "1111" }, "sidebarTab": "find" });
+        assert_eq!(restorable(kept.clone()), kept);
+    }
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

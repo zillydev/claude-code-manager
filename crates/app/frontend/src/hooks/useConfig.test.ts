@@ -13,4 +13,10 @@ describe("mergeConfig", () => {
     const base = { ...DEFAULT_CONFIG, appearance: { defaultMode: "inputs" } };
     expect(mergeConfig(base, { ui: { detailsOpen: false } }).appearance.defaultMode).toBe("inputs");
   });
+
+  it("changes one agy flag and keeps its siblings", () => {
+    const next = mergeConfig(DEFAULT_CONFIG, { sessions: { agy: { sandbox: true } } });
+    expect(next.sessions.agy).toEqual({ ...DEFAULT_CONFIG.sessions.agy, sandbox: true });
+    expect(next.sessions.evenMoreDangerouslySkipPermissions).toBe(false);
+  });
 });

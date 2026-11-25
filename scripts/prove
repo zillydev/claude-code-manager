@@ -55,7 +55,9 @@ for proof in "${proofs[@]}"; do
   log="$out/$name.log"
   shot="$out/$name.png"
   sandbox="$out/$name/claude"
-  agy_sandbox="$out/$name/agy"
+  # The Agy root sits where an agy run under that home writes, so a proof's terminal can start one.
+  agy_home="$out/$name/home"
+  agy_sandbox="$agy_home/.gemini/antigravity-cli"
   rm -rf "$out/$name" "$log" "$shot"
   mkdir -p "$sandbox" "$agy_sandbox"
   : >"$log"
@@ -75,7 +77,7 @@ for proof in "${proofs[@]}"; do
     failed=1
     continue
   fi
-  if ! scripts/agent-app.sh restart --sandbox "$sandbox" --agy-sandbox "$agy_sandbox" >>"$log" 2>&1; then
+  if ! scripts/agent-app.sh restart --sandbox "$sandbox" --agy-sandbox "$agy_sandbox" --agy-home "$agy_home" >>"$log" 2>&1; then
     keep
     report+=("FAIL  $name  the agent copy did not start  log: $log")
     failed=1
@@ -85,7 +87,7 @@ for proof in "${proofs[@]}"; do
   status=PASS
   why=""
   # The ERR trap names the line and command that failed: a bare [[ … ]] prints nothing of its own.
-  if ! PROOF_SANDBOX="$sandbox" PROOF_AGY_SANDBOX="$agy_sandbox" bash -c 'set -E; trap '\''echo "proof: line $LINENO failed: $BASH_COMMAND" >&2'\'' ERR; source "$1"' prove "$proof" >>"$log" 2>&1; then
+  if ! PROOF_SANDBOX="$sandbox" PROOF_AGY_SANDBOX="$agy_sandbox" PROOF_AGY_HOME="$agy_home" bash -c 'set -E; trap '\''echo "proof: line $LINENO failed: $BASH_COMMAND" >&2'\'' ERR; source "$1"' prove "$proof" >>"$log" 2>&1; then
     status=FAIL
     why="the proof failed"
   fi

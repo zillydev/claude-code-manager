@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
 # with its own Vite server and throwaway config dir. One per checkout:
-# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR]|status|logs|paths
+# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR]|status|logs|paths
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,6 +17,7 @@ export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
 
 SANDBOX=""
 AGY_SANDBOX=""
+AGY_HOME=""
 
 log() { printf '\033[1;35m[agent-app]\033[0m %s\n' "$*" >&2; }
 
@@ -125,6 +126,8 @@ start() {
     mkdir -p "$claude_root" "$agy_root"
     sandbox_env=(CLAUDE_CONFIG_DIR="$claude_root" CCM_AGY_ROOT="$agy_root")
   fi
+  # The only home this copy may start agy under: without one it refuses, since agy writes to $HOME.
+  if [[ -n "$AGY_HOME" ]]; then sandbox_env+=(CCM_AGY_HOME="$AGY_HOME"); fi
   env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"
@@ -151,6 +154,7 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
     case "$1" in
       --sandbox) [[ -n "${2:-}" ]] || { echo "--sandbox needs a directory" >&2; exit 3; }; SANDBOX="$2"; shift 2 ;;
       --agy-sandbox) [[ -n "${2:-}" ]] || { echo "--agy-sandbox needs a directory" >&2; exit 3; }; AGY_SANDBOX="$2"; shift 2 ;;
+      --agy-home) [[ -n "${2:-}" ]] || { echo "--agy-home needs a directory" >&2; exit 3; }; AGY_HOME="$2"; shift 2 ;;
       *) echo "unknown option: $1" >&2; exit 3 ;;
     esac
   done
@@ -165,5 +169,5 @@ case "$cmd" in
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR]|status|logs [n]|paths" >&2; exit 3 ;;
+  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR]|status|logs [n]|paths" >&2; exit 3 ;;
 esac

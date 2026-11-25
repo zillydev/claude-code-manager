@@ -26,4 +26,11 @@ describe("workingSessions", () => {
     expect(workingSessions(["gone"], sessions, activity)).toEqual([]);
     expect(workingSessions(["unhosted"], sessions, activity)).toEqual([]);
   });
+
+  it("stands in a pending row for a session mid-way through its first turn", () => {
+    const pending = { cwd: "/w/app", filePath: "", projectLabel: "app", provider: "agy" as const };
+    const live = new Map([["pending:n", act({ indicator: "running", pending })]]);
+    const [s] = workingSessions(["pending:n"], sessions, live);
+    expect([s.id, s.provider, s.project_label]).toEqual(["pending:n", "agy", "app"]);
+  });
 });

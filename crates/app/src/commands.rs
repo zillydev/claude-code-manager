@@ -220,11 +220,13 @@ pub async fn open_session(
     // setup below stays on the command thread (it touches Tauri state).
     let fp_parse = file_path.clone();
     let branch = branch_uuid.clone();
-    let (rendered, from) =
-        tauri::async_runtime::spawn_blocking(move || -> Result<(RenderedSession, Option<TailFrom>), String> {
+    let (rendered, follow) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<(RenderedSession, Follow), String> {
             if is_agy(&fp_parse) {
-                let rendered = store::agy::transcript::open(std::path::Path::new(&fp_parse), project_label);
-                return rendered.map(|r| (r, None)).map_err(|e| e.to_string());
+                let rendered = store::agy::transcript::open(std::path::Path::new(&fp_parse), project_label)
+                    .map_err(|e| e.to_string())?;
+                let tail = store::agy::tail::Tail::new(std::path::Path::new(&fp_parse), rendered.clone());
+                return Ok((rendered, Follow::Agy(Box::new(tail))));
             }
             let mut session = store::open_session(fp_parse.into(), project_label)
                 .map_err(|e| e.to_string())?;
@@ -241,7 +243,7 @@ pub async fn open_session(
                 has_custom: summary::latest_custom_title(&session.events).is_some(),
                 tree_messages: tree_messages(&session, &rendered),
             };
-            Ok((rendered, Some(from)))
+            Ok((rendered, Follow::Claude(from)))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -265,30 +267,74 @@ pub async fn open_session(
     if branch_uuid.is_some() {
         return Ok(rendered);
     }
-    // An Agy session is shown as it was when opened: nothing tails its files.
-    let Some(from) = from else { return Ok(rendered) };
 
+    // Watcher failure is non-fatal; live tail just won't work.
     let (tx, rx) = channel::<()>();
-    let fp = file_path.clone();
-
-    match watcher::watch_file(std::path::Path::new(&file_path), tx) {
-        Ok(w) => {
-            guard.watchers.insert(label.clone(), w);
-
-            // Spawn a thread that reads from rx, debounces, tails the file,
-            // renders new events, and emits them to the originating window.
-            let app_clone = app.clone();
-            let seen = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
-            std::thread::spawn(move || {
-                tail_loop(rx, &fp, from, seen, app_clone, label);
-            });
+    let path = std::path::Path::new(&file_path);
+    let app_clone = app.clone();
+    match follow {
+        Follow::Claude(from) => {
+            if let Ok(w) = watcher::watch_file(path, tx) {
+                guard.watchers.insert(label.clone(), w);
+                let seen = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
+                let fp = file_path.clone();
+                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, app_clone, label));
+            }
         }
-        Err(_) => {
-            // Watcher failure is non-fatal; live tail just won't work.
+        Follow::Agy(tail) => {
+            if let Ok((w, logs)) = watcher::watch_agy_session(path, tx) {
+                guard.watchers.insert(label.clone(), w);
+                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, app_clone, label));
+            }
         }
     }
 
     Ok(rendered)
+}
+
+/// How an opened session is followed once shown.
+enum Follow {
+    Claude(TailFrom),
+    Agy(Box<store::agy::tail::Tail>),
+}
+
+/// Debounce: a turn arrives as a burst of writes, and one read after it settles sees them all.
+const TAIL_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// Wait for the next change, swallowing the burst it starts; false once the watcher is gone.
+fn next_change(rx: &std::sync::mpsc::Receiver<()>) -> bool {
+    if rx.recv().is_err() {
+        return false;
+    }
+    std::thread::sleep(TAIL_DEBOUNCE);
+    while rx.try_recv().is_ok() {}
+    true
+}
+
+fn agy_tail_loop(
+    rx: std::sync::mpsc::Receiver<()>,
+    mut tail: store::agy::tail::Tail,
+    mut logs: watcher::AgyLogs,
+    app: AppHandle,
+    label: String,
+) {
+    while next_change(&rx) {
+        // The first step makes `logs/`: from then on its export's own writes wake the tail too.
+        logs.watch();
+        let Ok(d) = tail.step() else { continue };
+        if let Some((stats, event_count)) = d.stats {
+            let _ = app.emit_to(label.as_str(), "session-stats", &LiveStats { stats, event_count });
+        }
+        if let Some(title) = d.title {
+            let _ = app.emit_to(label.as_str(), "session-title", &title);
+        }
+        if !d.results.is_empty() {
+            let _ = app.emit_to(label.as_str(), "session-tool-results", &d.results);
+        }
+        if !d.turns.is_empty() {
+            let _ = app.emit_to(label.as_str(), "session-updated", &d.turns);
+        }
+    }
 }
 
 #[tauri::command]
@@ -323,20 +369,10 @@ fn tail_loop(
     app: AppHandle,
     label: String,
 ) {
-    let debounce = std::time::Duration::from_millis(80);
     let TailFrom { mut offset, mut has_custom, mut tree_messages } = from;
     let path = std::path::PathBuf::from(file_path);
 
-    loop {
-        // Block until a file-change notification arrives. If the channel
-        // disconnects (watcher dropped), we exit the thread.
-        if rx.recv().is_err() {
-            break;
-        }
-        // Debounce: drain any queued notifications.
-        std::thread::sleep(debounce);
-        while rx.try_recv().is_ok() {}
-
+    while next_change(&rx) {
         // Parse new content.
         let Ok(outcome) = parse_tail(&path, offset) else {
             continue;
@@ -482,72 +518,179 @@ pub async fn agent_efforts(file_path: String) -> Result<std::collections::HashMa
 
 #[derive(Serialize)]
 pub struct TerminalOpenResult {
-    /// "started" | "reused" | "busy".
+    /// "started" | "reused" | "busy" | "external_lock" | "closing".
     pub status: String,
+    /// The PTY the window now talks to, when "started" or "reused".
+    pub pty_key: Option<String>,
     /// Owner window label when `busy`, so the frontend can offer "switch to it".
     pub owner: Option<String>,
 }
 
-/// Open the terminal for a session in this window. One `claude` PTY per session
-/// app-wide: reuse if this window already owns it, refuse ("busy") if another
-/// window does, else spawn. Blocking a cross-window open prevents two
-/// `claude --resume` processes from corrupting the same `.jsonl`.
+impl TerminalOpenResult {
+    fn of(status: &str, pty_key: Option<&str>, owner: Option<&str>) -> Self {
+        TerminalOpenResult { status: status.into(), pty_key: pty_key.map(str::to_string), owner: owner.map(str::to_string) }
+    }
+}
+
+/// Where and how a terminal starts, worked out before taking the pool's lock.
+struct Plan {
+    cwd: String,
+    fresh: bool,
+}
+
+fn plan_claude(session_id: &str, file_path: &str, new_cwd: Option<String>) -> Result<Plan, String> {
+    // `new_cwd` Some → a session created here, spawned in that dir. None → resume
+    // an existing session, cwd from its first cwd event.
+    let file_exists = new_cwd.is_some() && session_file_exists(std::path::Path::new(file_path), session_id);
+    match launch_plan(new_cwd, file_exists) {
+        (Some(cwd), fresh) => Ok(Plan { cwd, fresh }),
+        (None, _) => {
+            let lines = read_raw(std::path::Path::new(file_path)).map_err(|e| e.to_string())?;
+            let cwd = first_cwd(&lines).ok_or("could not determine the session's working directory")?;
+            Ok(Plan { cwd, fresh: false })
+        }
+    }
+}
+
+/// A pending tab starts a conversation in the directory it was made for; any other resumes one.
+fn plan_agy(session_id: &str, file_path: &str, new_cwd: Option<String>) -> Result<Plan, String> {
+    if terminal::is_pending(session_id) {
+        let cwd = new_cwd.ok_or("a new agy session needs a directory")?;
+        return Ok(Plan { cwd, fresh: true });
+    }
+    let db = std::path::Path::new(file_path);
+    if !db.is_file() {
+        return Err(format!("no agy session at {file_path}"));
+    }
+    let cwd = store::agy::read_cwd(db)
+        .or(new_cwd)
+        .ok_or("could not determine the session's working directory")?;
+    Ok(Plan { cwd, fresh: false })
+}
+
+/// How a window may take a session's terminal right now; `None` when it may spawn one.
+fn taken(guard: &TerminalState, session_id: &str, label: &str) -> Option<TerminalOpenResult> {
+    if guard.is_tearing_down(session_id) {
+        return Some(TerminalOpenResult::of("closing", None, None));
+    }
+    match terminal::open_decision(guard.owner(session_id), label) {
+        terminal::OpenDecision::Reuse => Some(TerminalOpenResult::of("reused", guard.key_of(session_id), None)),
+        terminal::OpenDecision::Busy => Some(TerminalOpenResult::of("busy", None, guard.owner(session_id))),
+        terminal::OpenDecision::Spawn => None,
+    }
+}
+
+/// Before calling a held conversation someone else's: it may be our own pending tab's, not bound yet.
+fn bind_own_pending(app: &AppHandle, session_id: &str, cwd: &str, root: Option<&std::path::Path>) {
+    crate::agy_terminal::bind_pending_in(app, cwd, root);
+    let Ok(id) = uuid::Uuid::parse_str(session_id) else { return };
+    let state = app.state::<Mutex<TerminalState>>();
+    let Ok(pending) = state.lock().map(|g| if g.key_of(session_id).is_some() { Vec::new() } else { g.pending_agy_in(cwd) }) else {
+        return;
+    };
+    // The one tab started in its directory before the conversation existed is the one that made it.
+    let born = std::fs::metadata(paths::agy_conversations_dir(root.unwrap_or(std::path::Path::new(""))).join(format!("{id}.db")))
+        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64);
+    if let ([(key, _, started)], Some(born)) = (pending.as_slice(), born) {
+        if *started <= born {
+            crate::agy_terminal::bind(app, key, id, root);
+        }
+    }
+}
+
+/// Open a session's terminal in this window, one PTY per session app-wide: reuse, refuse ("busy", or for `agy`
+/// held outside the app "external_lock" unless `force`), or spawn under the `pty_key` the window already listens on.
 #[tauri::command]
-pub fn terminal_open(
+#[allow(clippy::too_many_arguments)]
+pub async fn terminal_open(
     session_id: String,
     file_path: String,
     rows: u16,
     cols: u16,
     new_cwd: Option<String>,
+    provider: Option<Provider>,
+    pty_key: Option<String>,
+    force: Option<bool>,
     window: tauri::WebviewWindow,
     app: AppHandle,
 ) -> Result<TerminalOpenResult, String> {
-    if is_agy(&file_path) {
-        return Err(agy_unsupported("Opening a terminal for"));
-    }
     let label = window.label().to_string();
-    // Resolve cwd/fresh BEFORE locking (file read, no pool access).
-    // `new_cwd` Some → a session created here, spawned in that dir. None → resume
-    // an existing session, cwd from its first cwd event.
-    let file_exists =
-        new_cwd.is_some() && session_file_exists(std::path::Path::new(&file_path), &session_id);
-    let (cwd, fresh) = match launch_plan(new_cwd, file_exists) {
-        (Some(c), fresh) => (c, fresh),
-        (None, _) => {
-            let lines = read_raw(std::path::Path::new(&file_path)).map_err(|e| e.to_string())?;
-            let cwd = first_cwd(&lines)
-                .ok_or("could not determine the session's working directory")?;
-            (cwd, false)
-        }
+    let provider = provider.or_else(|| Provider::try_from_path(std::path::Path::new(&file_path))).unwrap_or_default();
+    let pty_key = pty_key.filter(|k| !k.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let sid = session_id.clone();
+    let fp = file_path.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || match provider {
+        Provider::Claude => plan_claude(&sid, &fp, new_cwd),
+        Provider::Agy => plan_agy(&sid, &fp, new_cwd),
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let home = match provider {
+        Provider::Agy => crate::agy_terminal::spawn_home()?,
+        Provider::Claude => None,
     };
+    let agy_root = crate::agy_terminal::write_root(home.as_deref());
 
     let state = app.state::<Mutex<TerminalState>>();
-    let mut guard = state.lock().map_err(|e| e.to_string())?;
-    match terminal::open_decision(guard.owner(&session_id), &label) {
-        terminal::OpenDecision::Reuse => {
-            Ok(TerminalOpenResult { status: "reused".into(), owner: None })
-        }
-        terminal::OpenDecision::Busy => {
-            let owner = guard.owner(&session_id).map(str::to_string);
-            Ok(TerminalOpenResult { status: "busy".into(), owner })
-        }
-        terminal::OpenDecision::Spawn => {
-            // Spawn under the lock so two windows racing the same fresh session
-            // can't both spawn (the owner is recorded before the lock releases).
-            let handle = terminal::spawn_terminal(
-                app.clone(),
-                label.clone(),
-                session_id.clone(),
-                cwd,
-                rows,
-                cols,
-                fresh,
-            )
-            .map_err(|e| format!("failed to start terminal: {e}"))?;
-            guard.insert(&session_id, handle);
-            Ok(TerminalOpenResult { status: "started".into(), owner: None })
+    if let Some(r) = taken(&*state.lock().map_err(|e| e.to_string())?, &session_id, &label) {
+        return Ok(r);
+    }
+    if provider == Provider::Agy && !plan.fresh && !force.unwrap_or(false) {
+        let held = store::agy::SessionFiles::from_db(std::path::Path::new(&file_path))
+            .is_some_and(|f| store::agy::presence::is_locked(&f.presence_lock()));
+        if held {
+            bind_own_pending(&app, &session_id, &plan.cwd, agy_root.as_deref());
+            let guard = state.lock().map_err(|e| e.to_string())?;
+            return Ok(taken(&guard, &session_id, &label).unwrap_or_else(|| TerminalOpenResult::of("external_lock", None, None)));
         }
     }
+
+    let log_file = match provider {
+        Provider::Agy if plan.fresh => Some(crate::agy_terminal::new_log_file(&pty_key).map_err(|e| format!("failed to start terminal: {e}"))?),
+        _ => None,
+    };
+    let launch = match provider {
+        Provider::Claude => terminal::claude_launch(&session_id, plan.fresh),
+        Provider::Agy => {
+            let conversation = (!plan.fresh).then_some(session_id.as_str());
+            crate::agy_terminal::launch(conversation, log_file.clone(), home.as_deref())
+        }
+    };
+    let launch = launch.inspect_err(|_| {
+        if let Some(l) = &log_file {
+            let _ = std::fs::remove_file(l);
+        }
+    })?;
+    let cwd = plan.cwd.clone();
+
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    // Re-checked under the lock: two windows racing one session must not both spawn.
+    if let Some(r) = taken(&guard, &session_id, &label) {
+        return Ok(r);
+    }
+    let spec = terminal::Spawn { label, pty_key: pty_key.clone(), session_id, provider, cwd: plan.cwd, rows, cols, launch };
+    let handle = terminal::spawn_terminal(app.clone(), spec).map_err(|e| format!("failed to start terminal: {e}"))?;
+    if provider == Provider::Agy && plan.fresh {
+        let (log_file, first_enter, stop) = handle.bind_inputs();
+        crate::agy_terminal::BindWatch {
+            app: app.clone(),
+            pty_key: pty_key.clone(),
+            log_file,
+            root: agy_root,
+            cwd,
+            started_at: handle.started_at(),
+            first_enter,
+            stop,
+        }
+        .spawn();
+    }
+    guard.insert(handle);
+    drop(guard);
+    terminal::wake_poller(&app);
+    Ok(TerminalOpenResult::of("started", Some(&pty_key), None))
 }
 
 /// `(known cwd, fresh)` for a terminal spawn. Fresh (`--session-id`) only while
@@ -676,21 +819,31 @@ pub fn session_activity(app: AppHandle) -> Result<Vec<SessionActivity>, String> 
 #[derive(Serialize)]
 pub struct NewSessionResult {
     pub session_id: String,
+    /// Empty for `agy`, which names its file only once the first prompt makes the conversation.
     pub file_path: String,
+    pub provider: Provider,
 }
 
 /// Allocate a new session id + its file path under a chosen working directory.
 /// Does NOT spawn — the terminal owns the spawn (`terminal_open` with `new_cwd`),
-/// so no output is lost to a reconnect. `claude --session-id` creates the file.
+/// so no output is lost to a reconnect. `claude --session-id` creates the file;
+/// `agy` takes no id, so its tab runs under `pending:<nonce>` until it binds.
 #[tauri::command]
-pub fn new_session(cwd: String) -> Result<NewSessionResult, String> {
+pub fn new_session(cwd: String, provider: Option<Provider>) -> Result<NewSessionResult, String> {
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("not a directory: {cwd}"));
     }
-    let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
     let id = uuid::Uuid::new_v4();
-    let file_path = paths::session_file_path(&root, &cwd, id).to_string_lossy().to_string();
-    Ok(NewSessionResult { session_id: id.to_string(), file_path })
+    match provider.unwrap_or_default() {
+        Provider::Agy => {
+            Ok(NewSessionResult { session_id: format!("pending:{id}"), file_path: String::new(), provider: Provider::Agy })
+        }
+        Provider::Claude => {
+            let root = paths::default_claude_root().ok_or("could not locate ~/.claude")?;
+            let file_path = paths::session_file_path(&root, &cwd, id).to_string_lossy().to_string();
+            Ok(NewSessionResult { session_id: id.to_string(), file_path, provider: Provider::Claude })
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -750,35 +903,42 @@ pub async fn resolve_branch_messages(refs: Vec<BranchRef>) -> Result<Vec<BranchS
 }
 
 #[tauri::command]
-pub fn terminal_input(session_id: String, data: String, app: AppHandle) -> Result<(), String> {
+pub fn terminal_input(pty_key: String, data: String, app: AppHandle) -> Result<(), String> {
     app.state::<Mutex<TerminalState>>()
         .lock()
         .map_err(|e| e.to_string())?
-        .write(&session_id, data.as_bytes())
+        .write(&pty_key, data.as_bytes())
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn terminal_resize(
-    session_id: String,
-    rows: u16,
-    cols: u16,
-    app: AppHandle,
-) -> Result<(), String> {
+pub fn terminal_resize(pty_key: String, rows: u16, cols: u16, app: AppHandle) -> Result<(), String> {
     app.state::<Mutex<TerminalState>>()
         .lock()
         .map_err(|e| e.to_string())?
-        .resize(&session_id, rows, cols);
+        .resize(&pty_key, rows, cols);
     Ok(())
 }
 
+/// Stop a terminal, by its key or by the session it runs, and return once its process is reaped: a caller
+/// about to delete the session must not race a CLI still writing it.
 #[tauri::command]
-pub fn terminal_close(session_id: String, app: AppHandle) -> Result<(), String> {
-    app.state::<Mutex<TerminalState>>()
-        .lock()
-        .map_err(|e| e.to_string())?
-        .close(&session_id);
-    Ok(())
+pub async fn terminal_close(pty_key: Option<String>, session_id: Option<String>, app: AppHandle) -> Result<(), String> {
+    let handle = {
+        let state = app.state::<Mutex<TerminalState>>();
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        let Some(key) = guard.resolve(pty_key.as_deref(), session_id.as_deref()) else { return Ok(()) };
+        guard.take_for_close(&key)
+    };
+    let Some(handle) = handle else { return Ok(()) };
+    let barrier = app.state::<terminal::TeardownBarrier>().inner().clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _in_flight = barrier.enter();
+        terminal::teardown(vec![handle], Some(&app2), std::time::Instant::now() + terminal::AGY_GRACE);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Focus a window by label — used by the "switch to it" button when a session

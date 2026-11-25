@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Stands in for agy in a proof's terminal: what the app relies on, without a model. Run under the proof's home,
+# it starts a conversation on the first line typed (a copy of agy-fixture's B), or `/resume <id>` one, logged as agy 1.5.16 does.
+set -euo pipefail
+exec python3 -I -B -c '
+import fcntl, json, os, shutil, signal, sys, uuid
+from datetime import datetime, timezone
+
+args = sys.argv[1:]
+flag = lambda name: args[args.index(name) + 1] if name in args else None
+root = os.path.join(os.environ["HOME"], ".gemini", "antigravity-cli")
+template = str(uuid.uuid5(uuid.UUID("a6f1c0de-7b1d-4c5e-9d2a-0a0a0a0a0a0a"), "session-B"))
+held = []
+
+def logs(cid):
+    return os.path.join(root, "brain", cid, ".system_generated", "logs")
+
+def hold(cid):
+    # agy holds this lock for as long as it has the conversation open.
+    os.makedirs(os.path.join(root, "presence"), exist_ok=True)
+    f = open(os.path.join(root, "presence", cid + ".lock"), "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    held.append(f)
+
+def streaming(cid):
+    if flag("--log-file"):
+        with open(flag("--log-file"), "a") as log:
+            log.write(f"I1125 04:22:24.369742       1 conversation_manager.go:1282] Streaming conversation {cid}\n")
+
+def start():
+    cid = str(uuid.uuid4())
+    conversations = os.path.join(root, "conversations")
+    for ext in (".db", ".db-wal"):
+        if os.path.exists(os.path.join(conversations, template + ext)):
+            shutil.copyfile(os.path.join(conversations, template + ext), os.path.join(conversations, cid + ext))
+    os.makedirs(logs(cid))
+    shutil.copyfile(os.path.join(logs(template), "transcript_full.jsonl"), os.path.join(logs(cid), "transcript_full.jsonl"))
+    hold(cid)
+    streaming(cid)
+    return cid
+
+def reply(cid, text):
+    path = os.path.join(logs(cid), "transcript_full.jsonl")
+    with open(path) as f:
+        idx = max(json.loads(l)["step_index"] for l in f if l.strip()) + 1
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    steps = [
+        {"step_index": idx, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": now,
+         "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"},
+        {"step_index": idx + 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": now,
+         "content": f"echo: {text}", "model": "gemini-4-neon-high", "input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 2},
+    ]
+    with open(path, "a") as f:
+        f.write("".join(json.dumps(s) + "\n" for s in steps))
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+cid = flag("--conversation")
+if cid:
+    hold(cid)
+print("fake agy " + " ".join(a for a in args if not a.startswith("/")), flush=True)
+for line in sys.stdin:
+    text = line.strip()
+    if not text:
+        continue
+    if text.startswith("/resume "):
+        # agy switches this process to that conversation, and logs it as it does a new one.
+        cid = text.split()[1]
+        streaming(cid)
+        print(f"resumed {cid}", flush=True)
+        continue
+    cid = cid or start()
+    reply(cid, text)
+    print(f"replied in {cid}", flush=True)
+' "$@"

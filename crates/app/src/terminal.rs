@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -11,8 +13,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::program_status::{self, Osc, ProgramStatus};
 use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
+use claude_code_manager_core::store::Provider;
 
-/// Where a session's `claude` will be started from: the program to run and the
+/// Where a session's CLI will be started from: the program to run and the
 /// PATH to run it with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entrypoint {
@@ -30,12 +33,15 @@ const CLAUDE_FALLBACK_DIRS: &[&str] =
 /// `name`. Pure — the PATH string is passed in, so this is testable without
 /// touching the environment.
 fn which_in(path: &str, name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     path.split(':').filter(|d| !d.is_empty()).find_map(|dir| {
         let p = std::path::Path::new(dir).join(name);
-        let md = std::fs::metadata(&p).ok()?;
-        (md.is_file() && md.permissions().mode() & 0o111 != 0).then_some(p)
+        is_executable(&p).then_some(p)
     })
+}
+
+pub(crate) fn is_executable(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|md| md.is_file() && md.permissions().mode() & 0o111 != 0)
 }
 
 /// Resolve how to start claude, and with what PATH: the user's `claude-tracked` wrapper when present, else [`find_claude`].
@@ -56,48 +62,42 @@ fn resolve_entrypoint() -> Result<Entrypoint, String> {
 }
 
 /// The real `claude` executable and the PATH it needs, never the `claude-tracked` wrapper.
+pub(crate) fn find_claude() -> Result<Entrypoint, String> {
+    find_program("claude", CLAUDE_FALLBACK_DIRS).ok_or_else(|| {
+        format!(
+            "couldn't find the `claude` executable.\r\n\
+             Looked on your login-shell PATH, your interactive shell PATH, and in {}.\r\n\
+             If claude is installed elsewhere, add its directory to PATH in ~/.zprofile \
+             (a GUI app can't see ~/.zshrc), then relaunch the app.",
+            CLAUDE_FALLBACK_DIRS.join(", ")
+        )
+    })
+}
+
+/// A CLI's executable and the PATH it needs.
 ///
 /// A GUI app inherits launchd's minimal PATH, so ccm asks a LOGIN shell for the
 /// real one (see [`login_path`]). That misses a common case: `zsh -lc` reads
-/// `.zprofile` but NOT `.zshrc`, and `.zshrc` is exactly where Claude Code's
-/// native installer, nvm, fnm and asdf put their PATH. A user whose `claude`
-/// lives in `~/.local/bin` exported from `.zshrc` therefore had the terminal
-/// fail with "no such file", despite `claude` working fine in their terminal.
+/// `.zprofile` but NOT `.zshrc`, and `.zshrc` is exactly where native
+/// installers, nvm, fnm and asdf put their PATH.
 ///
 /// So: try the login PATH, then an INTERACTIVE login shell's PATH (which does
 /// read `.zshrc`), then the standard install directories. Whichever wins also
-/// supplies the child's PATH, so claude's own subprocesses resolve too.
-pub(crate) fn find_claude() -> Result<Entrypoint, String> {
-    if let Some(path) = login_path() {
-        if which_in(&path, "claude").is_some() {
-            return Ok(Entrypoint { program: "claude".into(), path: Some(path) });
-        }
-    }
-    if let Some(path) = interactive_path() {
-        if which_in(&path, "claude").is_some() {
-            return Ok(Entrypoint { program: "claude".into(), path: Some(path) });
+/// supplies the child's PATH, so the CLI's own subprocesses resolve too.
+pub(crate) fn find_program(name: &str, fallback_dirs: &[&str]) -> Option<Entrypoint> {
+    for path in [login_path(), interactive_path()].into_iter().flatten() {
+        if which_in(&path, name).is_some() {
+            return Some(Entrypoint { program: name.into(), path: Some(path) });
         }
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    for dir in CLAUDE_FALLBACK_DIRS {
+    fallback_dirs.iter().find_map(|dir| {
         let dir = dir.replacen('~', &home, 1);
-        if let Some(found) = which_in(&dir, "claude") {
-            // Put its directory on PATH too, so anything claude shells out to
-            // from the same install resolves.
-            let base = login_path().unwrap_or_else(|| "/usr/bin:/bin".into());
-            return Ok(Entrypoint {
-                program: found.to_string_lossy().into_owned(),
-                path: Some(format!("{dir}:{base}")),
-            });
-        }
-    }
-    Err(format!(
-        "couldn't find the `claude` executable.\r\n\
-         Looked on your login-shell PATH, your interactive shell PATH, and in {}.\r\n\
-         If claude is installed elsewhere, add its directory to PATH in ~/.zprofile \
-         (a GUI app can't see ~/.zshrc), then relaunch the app.",
-        CLAUDE_FALLBACK_DIRS.join(", ")
-    ))
+        let found = which_in(&dir, name)?;
+        // Put its directory on PATH too, so anything it shells out to from the same install resolves.
+        let base = login_path().unwrap_or_else(|| "/usr/bin:/bin".into());
+        Some(Entrypoint { program: found.to_string_lossy().into_owned(), path: Some(format!("{dir}:{base}")) })
+    })
 }
 
 /// The args after the claude entrypoint: bypass-permissions (matching the user's
@@ -108,12 +108,29 @@ fn claude_args(session_id: &str, fresh: bool) -> Vec<String> {
     vec!["--dangerously-skip-permissions".into(), flag.into(), session_id.into()]
 }
 
-/// The full argv for a session's terminal: resolved entrypoint + `claude_args`.
+/// The full argv for a Claude Code session's terminal: resolved entrypoint + `claude_args`.
 pub fn terminal_argv(session_id: &str, fresh: bool) -> Result<(Vec<String>, Option<String>), String> {
     let entry = resolve_entrypoint()?;
     let mut v = vec![entry.program];
     v.extend(claude_args(session_id, fresh));
     Ok((v, entry.path))
+}
+
+/// What to run in a terminal: its argv, PATH and the environment it changes.
+pub struct Launch {
+    pub argv: Vec<String>,
+    pub path: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+    /// The `--log-file` a fresh `agy` writes, which says which conversation it started.
+    pub log_file: Option<PathBuf>,
+}
+
+/// `claude --session-id` (fresh) or `--resume` for `session_id`.
+pub fn claude_launch(session_id: &str, fresh: bool) -> Result<Launch, String> {
+    let (argv, path) = terminal_argv(session_id, fresh)?;
+    let env = session_env(&crate::config::load()).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    Ok(Launch { argv, path, env, env_remove: Vec::new(), log_file: None })
 }
 
 /// The user's real login PATH. A GUI app launched from Finder/Dock inherits
@@ -144,7 +161,7 @@ pub(crate) fn login_path() -> Option<String> {
 
 /// The PATH an INTERACTIVE login shell sees — the one that includes whatever
 /// `.zshrc`/`.bashrc` adds (nvm, fnm, asdf, Claude Code's native installer).
-/// Only consulted when the login PATH has no `claude`, because an interactive
+/// Only consulted when the login PATH has no match, because an interactive
 /// rc can print prompts or block; a 3s deadline caps that. Cached.
 fn interactive_path() -> Option<String> {
     static CACHE: OnceLock<Option<String>> = OnceLock::new();
@@ -198,25 +215,44 @@ pub fn open_decision(existing_owner: Option<&str>, requester: &str) -> OpenDecis
     }
 }
 
+/// The id a `+ New` agy terminal runs under until `agy` names its conversation on the first prompt.
+pub fn is_pending(session_id: &str) -> bool {
+    session_id.starts_with("pending:")
+}
+
 /// A live PTY: master (resize), writer (input), child (kill), and the window
-/// label that owns it (one PTY per session, app-wide).
+/// label that owns it. Keyed by `pty_key`, which never changes; the session it
+/// runs can (a pending `agy` binds to its conversation).
 pub struct PtyHandle {
+    pty_key: String,
+    session_id: String,
+    /// The reader's copy of `session_id`, for the exit it reports. Lock order: `TerminalState` first.
+    shared_session_id: Arc<Mutex<String>>,
+    /// The `pending:<nonce>` it was started under, so a close by that id still finds it after the bind.
+    pending_id: Option<String>,
+    provider: Provider,
+    /// A fresh `agy`'s `--log-file`, removed once the process is reaped.
+    log_file: Option<PathBuf>,
+    /// Stops the bind watch of a pending `agy`.
+    bind_stop: Arc<AtomicBool>,
     master: Box<dyn MasterPty + Send>,
     /// Shared with the reader, which answers claude's terminal probes on it.
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     owner: String,
-    /// Epoch seconds claude last produced output that was its own doing (a
+    /// Epoch seconds the CLI last produced output that was its own doing (a
     /// `BUSY_MIN_BYTES` burst not caused by user input). Stamped by the reader.
     last_busy: Arc<AtomicI64>,
     /// Epoch seconds of the user's last keystroke or resize on this PTY, so the
-    /// reader can tell an echo repaint from claude actually saying something.
+    /// reader can tell an echo repaint from the CLI actually saying something.
     last_input: Arc<AtomicI64>,
     /// Epoch seconds of the user's last Esc / Ctrl-C — the keystroke Claude
     /// Code defines as "stop". Esc before the first token leaves no trace in
     /// the session file; this is the only witness.
     last_interrupt: Arc<AtomicI64>,
-    /// Claude's own state report (`OSC 7501`), once it has sent one.
+    /// Epoch seconds of the first Enter, after which a pending `agy` has a conversation to bind to.
+    first_enter: Arc<AtomicI64>,
+    /// The CLI's own state report (`OSC 7501`), once it has sent one.
     program: Arc<Mutex<Option<ProgramStatus>>>,
     cwd: String,
     /// Epoch seconds of the spawn.
@@ -226,12 +262,13 @@ pub struct PtyHandle {
 /// One session ccm is running, for the poller.
 pub struct Hosted {
     pub session_id: String,
+    pub provider: Provider,
     pub owner: String,
-    /// Epoch seconds of the last substantial burst of claude-authored output.
+    /// Epoch seconds of the last substantial burst of CLI-authored output.
     pub last_busy_at: i64,
     /// Epoch seconds of the user's last interrupt keystroke (0 if none).
     pub last_interrupt_at: i64,
-    /// What claude last said it is doing, when its version reports it.
+    /// What the CLI last said it is doing, when its version reports it.
     pub program: Option<ProgramStatus>,
     pub cwd: String,
     pub started_at: i64,
@@ -301,38 +338,67 @@ pub fn now_secs() -> i64 {
 /// Killing the whole group drops the tree at once; `wait()` reaps the leader so
 /// it can't linger as a zombie either.
 fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
-    #[cfg(unix)]
-    if let Some(pid) = child.process_id() {
-        // Group leader ⇒ pgid == pid, so `kill(-pid)` signals the whole group.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-    }
+    signal_group(child.as_ref(), libc::SIGKILL);
     // Also signal the leader directly (covers non-unix / a missing pid) and reap
     // so no zombie is left behind.
     let _ = child.kill();
     let _ = child.wait();
 }
 
+fn signal_group(child: &(dyn Child + Send + Sync), signal: libc::c_int) {
+    #[cfg(unix)]
+    if let Some(pid) = child.process_id() {
+        // Group leader ⇒ pgid == pid, so `kill(-pid)` signals the whole group.
+        unsafe {
+            libc::kill(-(pid as i32), signal);
+        }
+    }
+}
+
+/// How binding a PTY to the conversation it turned out to run went.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Rekey {
+    Bound { old: String, owner: String },
+    /// Another PTY already runs the conversation this one turned out to be.
+    Conflict { old: String, owner: String, existing_owner: String },
+    Unchanged,
+}
+
 #[derive(Default)]
 pub struct TerminalState {
     ptys: HashMap<String, PtyHandle>,
-    /// When each recently torn-down PTY went away: its claude is gone, whatever the file's age says.
+    /// Current session id → its PTY's key, one to one.
+    session_to_pty: HashMap<String, String>,
+    /// Sessions whose PTY is being stopped and not yet reaped: neither free to reopen nor running.
+    tearing_down: BTreeSet<String>,
+    /// When each recently torn-down PTY went away: its CLI is gone, whatever the file's age says.
     exited: HashMap<String, i64>,
 }
 
 impl TerminalState {
-    pub fn owner(&self, session_id: &str) -> Option<&str> {
-        self.ptys.get(session_id).map(|h| h.owner.as_str())
+    fn handle(&self, session_id: &str) -> Option<&PtyHandle> {
+        self.ptys.get(self.session_to_pty.get(session_id)?)
     }
-    /// Every live PTY as `(session id, owning window label)` — the app's own
-    /// answer to "where is this session running", used to attribute published
-    /// status entries to a macOS window.
+    pub fn owner(&self, session_id: &str) -> Option<&str> {
+        self.handle(session_id).map(|h| h.owner.as_str())
+    }
+    pub fn key_of(&self, session_id: &str) -> Option<&str> {
+        self.session_to_pty.get(session_id).map(String::as_str)
+    }
+    pub fn is_tearing_down(&self, session_id: &str) -> bool {
+        self.tearing_down.contains(session_id)
+    }
+    pub fn tearing_down(&self) -> BTreeSet<String> {
+        self.tearing_down.clone()
+    }
+    /// Every live PTY — the app's own answer to "where is this session running", used to attribute
+    /// published status entries to a macOS window.
     pub fn hosted(&self) -> Vec<Hosted> {
         self.ptys
-            .iter()
-            .map(|(id, h)| Hosted {
-                session_id: id.clone(),
+            .values()
+            .map(|h| Hosted {
+                session_id: h.session_id.clone(),
+                provider: h.provider,
                 owner: h.owner.clone(),
                 last_busy_at: h.last_busy.load(Ordering::Relaxed),
                 last_interrupt_at: h.last_interrupt.load(Ordering::Relaxed),
@@ -342,9 +408,18 @@ impl TerminalState {
             })
             .collect()
     }
-    pub fn insert(&mut self, session_id: &str, handle: PtyHandle) {
-        self.exited.remove(session_id);
-        self.ptys.insert(session_id.to_string(), handle);
+    /// Pending `agy` PTYs started in `cwd`: `(key, log file, spawn time)`.
+    pub fn pending_agy_in(&self, cwd: &str) -> Vec<(String, Option<PathBuf>, i64)> {
+        self.ptys
+            .values()
+            .filter(|h| h.provider == Provider::Agy && is_pending(&h.session_id) && h.cwd == cwd)
+            .map(|h| (h.pty_key.clone(), h.log_file.clone(), h.started_at))
+            .collect()
+    }
+    pub fn insert(&mut self, handle: PtyHandle) {
+        self.exited.remove(&handle.session_id);
+        self.session_to_pty.insert(handle.session_id.clone(), handle.pty_key.clone());
+        self.ptys.insert(handle.pty_key.clone(), handle);
     }
     /// Sessions whose PTY went away within `RUNNING_STALE_SECS`, with when. Older exits are
     /// dropped: by then the staleness backstop alone stops them reading as running.
@@ -352,16 +427,54 @@ impl TerminalState {
         self.exited.retain(|_, at| now - *at < RUNNING_STALE_SECS);
         self.exited.iter().map(|(id, at)| (id.clone(), *at)).collect()
     }
-    fn gone(&mut self, session_id: &str) -> Option<PtyHandle> {
-        let h = self.ptys.remove(session_id)?;
-        self.exited.insert(session_id.to_string(), now_secs());
+    /// The PTY a close names: by key, else by the session it runs, else by the pending id it started under.
+    pub fn resolve(&self, pty_key: Option<&str>, session_id: Option<&str>) -> Option<String> {
+        if let Some(k) = pty_key.filter(|k| self.ptys.contains_key(*k)) {
+            return Some(k.to_string());
+        }
+        let sid = session_id?;
+        self.session_to_pty.get(sid).cloned().or_else(|| {
+            self.ptys.values().find(|h| h.pending_id.as_deref() == Some(sid)).map(|h| h.pty_key.clone())
+        })
+    }
+    /// Take a PTY out of the pool for stopping: its session is tearing down until [`Self::released`].
+    fn take(&mut self, pty_key: &str) -> Option<PtyHandle> {
+        let h = self.ptys.remove(pty_key)?;
+        h.bind_stop.store(true, Ordering::Relaxed);
+        if self.session_to_pty.get(&h.session_id).map(String::as_str) == Some(pty_key) {
+            self.session_to_pty.remove(&h.session_id);
+        }
+        if !is_pending(&h.session_id) {
+            self.exited.insert(h.session_id.clone(), now_secs());
+        }
+        self.tearing_down.insert(h.session_id.clone());
         Some(h)
     }
-    pub fn write(&mut self, session_id: &str, data: &[u8]) -> std::io::Result<()> {
-        if let Some(h) = self.ptys.get_mut(session_id) {
-            h.last_input.store(now_secs(), Ordering::Relaxed);
+    pub fn take_for_close(&mut self, pty_key: &str) -> Option<PtyHandle> {
+        self.take(pty_key)
+    }
+    /// Every PTY a window owns (window-close cleanup).
+    pub fn take_window(&mut self, label: &str) -> Vec<PtyHandle> {
+        let keys: Vec<String> = self.ptys.values().filter(|h| h.owner == label).map(|h| h.pty_key.clone()).collect();
+        keys.iter().filter_map(|k| self.take(k)).collect()
+    }
+    /// Every PTY (app exit).
+    pub fn take_all(&mut self) -> Vec<PtyHandle> {
+        let keys: Vec<String> = self.ptys.keys().cloned().collect();
+        keys.iter().filter_map(|k| self.take(k)).collect()
+    }
+    fn released(&mut self, session_id: &str) {
+        self.tearing_down.remove(session_id);
+    }
+    pub fn write(&mut self, pty_key: &str, data: &[u8]) -> std::io::Result<()> {
+        if let Some(h) = self.ptys.get_mut(pty_key) {
+            let now = now_secs();
+            h.last_input.store(now, Ordering::Relaxed);
             if is_interrupt_keystroke(data) {
-                h.last_interrupt.store(now_secs(), Ordering::Relaxed);
+                h.last_interrupt.store(now, Ordering::Relaxed);
+            }
+            if data.contains(&b'\r') {
+                let _ = h.first_enter.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
             }
             let mut w = h.writer.lock().map_err(|e| std::io::Error::other(e.to_string()))?;
             w.write_all(data)?;
@@ -369,45 +482,154 @@ impl TerminalState {
         }
         Ok(())
     }
-    pub fn resize(&self, session_id: &str, rows: u16, cols: u16) {
-        if let Some(h) = self.ptys.get(session_id) {
+    pub fn resize(&self, pty_key: &str, rows: u16, cols: u16) {
+        if let Some(h) = self.ptys.get(pty_key) {
             // A resize triggers a full repaint; that burst is the user's doing.
             h.last_input.store(now_secs(), Ordering::Relaxed);
             let _ = h.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
     }
-    pub fn close(&mut self, session_id: &str) {
-        if let Some(mut h) = self.gone(session_id) {
-            kill_tree(&mut h.child);
+    /// Point PTY `pty_key` at session `new_id`, unless another PTY already runs that session.
+    pub fn rekey(&mut self, pty_key: &str, new_id: &str) -> Rekey {
+        let Some(h) = self.ptys.get(pty_key) else { return Rekey::Unchanged };
+        if h.session_id == new_id {
+            return Rekey::Unchanged;
         }
-    }
-    /// Kill+drop every PTY owned by a window (window-close cleanup).
-    pub fn close_window(&mut self, label: &str) {
-        let ids: Vec<String> = self
-            .ptys
-            .iter()
-            .filter(|(_, h)| h.owner == label)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            if let Some(mut h) = self.gone(&id) {
-                kill_tree(&mut h.child);
-            }
+        if let Some(other) = self.session_to_pty.get(new_id).filter(|k| k.as_str() != pty_key) {
+            let existing_owner = self.ptys.get(other).map(|o| o.owner.clone()).unwrap_or_default();
+            return Rekey::Conflict { old: h.session_id.clone(), owner: h.owner.clone(), existing_owner };
         }
-    }
-    /// Kill every terminal (used as an app-exit backstop).
-    pub fn close_all(&mut self) {
-        for (_id, mut h) in self.ptys.drain() {
-            kill_tree(&mut h.child);
+        let Some(h) = self.ptys.get_mut(pty_key) else { return Rekey::Unchanged };
+        let old = std::mem::replace(&mut h.session_id, new_id.to_string());
+        if let Ok(mut shared) = h.shared_session_id.lock() {
+            new_id.clone_into(&mut shared);
         }
-    }
-    fn remove_key(&mut self, session_id: &str) {
-        self.gone(session_id);
+        let owner = h.owner.clone();
+        self.session_to_pty.remove(&old);
+        self.session_to_pty.insert(new_id.to_string(), pty_key.to_string());
+        self.exited.remove(new_id);
+        Rekey::Bound { old, owner }
     }
 }
 
-/// Environment the user chose in Settings for every session the app starts. Only adds: a variable inherited
-/// from a terminal launch stays as it was when the setting is off.
+/// Wakes the poller ahead of its 3 s tick: a spawn, a bind, a state report or an exit changes a row now.
+pub struct PollerWake(Mutex<Sender<()>>);
+
+impl PollerWake {
+    pub fn new() -> (PollerWake, Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (PollerWake(Mutex::new(tx)), rx)
+    }
+
+    /// Block until a wake or `tick`, then let a burst of wakes settle into one poll.
+    pub fn wait(rx: &Receiver<()>, tick: Duration) {
+        match rx.recv_timeout(tick) {
+            Ok(()) => {
+                std::thread::sleep(Duration::from_millis(50));
+                while rx.try_recv().is_ok() {}
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(tick),
+        }
+    }
+}
+
+pub fn wake_poller(app: &AppHandle) {
+    if let Some(w) = app.try_state::<PollerWake>() {
+        if let Ok(tx) = w.0.lock() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Counts teardowns in flight, so quitting waits for a window's that started just before.
+#[derive(Default, Clone)]
+pub struct TeardownBarrier(Arc<(Mutex<usize>, Condvar)>);
+
+pub struct TeardownGuard(TeardownBarrier);
+
+impl Drop for TeardownGuard {
+    fn drop(&mut self) {
+        let (count, cv) = &*self.0 .0;
+        if let Ok(mut n) = count.lock() {
+            *n = n.saturating_sub(1);
+        }
+        cv.notify_all();
+    }
+}
+
+impl TeardownBarrier {
+    pub fn enter(&self) -> TeardownGuard {
+        if let Ok(mut n) = self.0 .0.lock() {
+            *n += 1;
+        }
+        TeardownGuard(self.clone())
+    }
+
+    /// Wait for every teardown in flight to finish, or for `deadline`.
+    pub fn wait_until(&self, deadline: Instant) {
+        let (count, cv) = &*self.0;
+        let Ok(mut n) = count.lock() else { return };
+        while *n > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            match cv.wait_timeout(n, left) {
+                Ok((g, _)) => n = g,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// How long an interactive close gives `agy` to exit on `SIGTERM` (measured at ~2.2 s) before `SIGKILL`.
+pub const AGY_GRACE: Duration = Duration::from_secs(3);
+
+/// Stop and reap `handles`: Claude Code at once, `agy` on `SIGTERM` by `deadline` (a clean exit resets its run
+/// state) and killed after. Masters stay open meanwhile so no child blocks writing; reaped ones are released.
+pub fn teardown(handles: Vec<PtyHandle>, app: Option<&AppHandle>, deadline: Instant) {
+    let mut handles = handles;
+    for h in &mut handles {
+        match h.provider {
+            Provider::Claude => kill_tree(&mut h.child),
+            Provider::Agy => signal_group(h.child.as_ref(), libc::SIGTERM),
+        }
+    }
+    loop {
+        let running = handles
+            .iter_mut()
+            .filter(|h| h.provider == Provider::Agy)
+            .filter_map(|h| h.child.try_wait().ok())
+            .filter(Option::is_none)
+            .count();
+        if running == 0 || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mut h in handles {
+        // Stragglers, and anything the leader left behind in its group.
+        if h.provider == Provider::Agy {
+            kill_tree(&mut h.child);
+        }
+        if let Some(log) = &h.log_file {
+            let _ = std::fs::remove_file(log);
+        }
+        let Some(app) = app else { continue };
+        if let Some(state) = app.try_state::<Mutex<TerminalState>>() {
+            if let Ok(mut g) = state.lock() {
+                g.released(&h.session_id);
+            }
+        }
+        // Broadcast to ALL windows: one blocked on "open in another window" retries its open now.
+        let _ = app.emit("terminal-released", json!({ "ptyKey": h.pty_key, "sessionId": h.session_id }));
+        wake_poller(app);
+    }
+}
+
+/// Environment the user chose in Settings for every Claude Code session the app starts. Only adds: a variable
+/// inherited from a terminal launch stays as it was when the setting is off.
 fn session_env(cfg: &crate::config::Config) -> Vec<(&'static str, &'static str)> {
     let mut env = Vec::new();
     if cfg.sessions.even_more_dangerously_skip_permissions {
@@ -416,32 +638,35 @@ fn session_env(cfg: &crate::config::Config) -> Vec<(&'static str, &'static str)>
     env
 }
 
-/// Spawn `claude` under a PTY in `cwd` (`fresh` → `--session-id` a new session,
-/// else `--resume`); stream its output to the window as base64 `terminal-output`
-/// events; emit `terminal-exit` on EOF.
-pub fn spawn_terminal(
-    app: AppHandle,
-    label: String,
-    session_id: String,
-    cwd: String,
-    rows: u16,
-    cols: u16,
-    fresh: bool,
-) -> std::io::Result<PtyHandle> {
+/// One terminal to start: which window, under what key, for which session, and what to run.
+pub struct Spawn {
+    pub label: String,
+    pub pty_key: String,
+    pub session_id: String,
+    pub provider: Provider,
+    pub cwd: String,
+    pub rows: u16,
+    pub cols: u16,
+    pub launch: Launch,
+}
+
+/// Spawn a CLI under a PTY; stream its output to the window as base64 `terminal-output` events; emit
+/// `terminal-exit` on EOF, and release the session if the process ended on its own.
+pub fn spawn_terminal(app: AppHandle, spec: Spawn) -> std::io::Result<PtyHandle> {
+    let Spawn { label, pty_key, session_id, provider, cwd, rows, cols, launch } = spec;
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    let (argv, path) = terminal_argv(&session_id, fresh).map_err(std::io::Error::other)?;
-    let mut cmd = CommandBuilder::new(&argv[0]);
-    for a in &argv[1..] {
+    let mut cmd = CommandBuilder::new(&launch.argv[0]);
+    for a in &launch.argv[1..] {
         cmd.arg(a);
     }
     cmd.cwd(&cwd);
-    // Repair PATH for Finder/Dock launches (see `resolve_entrypoint`); overrides
+    // Repair PATH for Finder/Dock launches (see `find_program`); overrides
     // only PATH, leaving HOME and the rest of the inherited env intact.
-    if let Some(path) = path {
+    if let Some(path) = &launch.path {
         cmd.env("PATH", path);
     }
     // Pin TERM/COLORTERM to the frontend emulator (xterm.js). A Finder/Dock launch
@@ -449,7 +674,10 @@ pub fn spawn_terminal(
     // terminfo is universally present and xterm.js renders 24-bit truecolor.
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    for (k, v) in session_env(&crate::config::load()) {
+    for k in &launch.env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &launch.env {
         cmd.env(k, v);
     }
 
@@ -464,8 +692,7 @@ pub fn spawn_terminal(
     let writer = Arc::new(Mutex::new(writer));
 
     let owner = label.clone();
-    let cleanup_id = session_id.clone();
-    // The TUI repaints both when claude talks and when the user pokes it, so
+    // The TUI repaints both when the CLI talks and when the user pokes it, so
     // work = a loud burst NOT attributable to recent input (see BusyWindow).
     let last_busy = Arc::new(AtomicI64::new(0));
     // Spawn counts as input: the boot paint answers the user opening the tab.
@@ -476,6 +703,9 @@ pub fn spawn_terminal(
     let program = Arc::new(Mutex::new(None));
     let reported = Arc::clone(&program);
     let replies = Arc::clone(&writer);
+    let shared_session_id = Arc::new(Mutex::new(session_id.clone()));
+    let exiting_id = Arc::clone(&shared_session_id);
+    let key = pty_key.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut window = BusyWindow::new(now_secs());
@@ -500,38 +730,36 @@ pub fn spawn_terminal(
                                 if let Ok(mut p) = reported.lock() {
                                     program_status::apply(&mut p, &r, now);
                                 }
+                                wake_poller(&app);
                             }
                         }
                     }
                     let data = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
-                    let _ = app.emit_to(
-                        label.as_str(),
-                        "terminal-output",
-                        json!({ "sessionId": session_id, "data": data }),
-                    );
+                    let _ = app.emit_to(label.as_str(), "terminal-output", json!({ "ptyKey": key, "data": data }));
                 }
             }
         }
-        let _ = app.emit_to(
-            label.as_str(),
-            "terminal-exit",
-            json!({ "sessionId": session_id }),
-        );
-        if let Some(state) = app.try_state::<std::sync::Mutex<TerminalState>>() {
-            if let Ok(mut g) = state.lock() {
-                g.remove_key(&cleanup_id);
-            }
+        let sid = exiting_id.lock().map(|s| s.clone()).unwrap_or_default();
+        let _ = app.emit_to(label.as_str(), "terminal-exit", json!({ "ptyKey": key, "sessionId": sid }));
+        // Still pooled: the CLI exited on its own, so nothing else will reap it. A PTY a close took out of
+        // the pool is reaped and released by that close.
+        let own_exit = app
+            .try_state::<Mutex<TerminalState>>()
+            .and_then(|s| s.lock().ok().and_then(|mut g| g.take(&key)));
+        if let Some(h) = own_exit {
+            teardown(vec![h], Some(&app), Instant::now());
         }
-        // Broadcast to ALL windows that this session's PTY is gone. A window
-        // blocked on "open in another window" listens for this and retries its
-        // open now that the session is free (the map entry is already removed
-        // above, so the retry spawns). Fires for every teardown path — explicit
-        // close, window-close, app-exit, and claude self-exit — since all kill
-        // the child, ending the read loop here.
-        let _ = app.emit("terminal-released", json!({ "sessionId": session_id }));
     });
 
+    let pending_id = is_pending(&session_id).then(|| session_id.clone());
     Ok(PtyHandle {
+        pty_key,
+        session_id,
+        shared_session_id,
+        pending_id,
+        provider,
+        log_file: launch.log_file,
+        bind_stop: Arc::new(AtomicBool::new(false)),
         master: pair.master,
         writer,
         child,
@@ -539,10 +767,21 @@ pub fn spawn_terminal(
         last_busy,
         last_input,
         last_interrupt,
+        first_enter: Arc::new(AtomicI64::new(0)),
         program,
         cwd,
         started_at,
     })
+}
+
+impl PtyHandle {
+    /// What a pending `agy`'s bind watch reads: its log, its first Enter, and when to stop.
+    pub fn bind_inputs(&self) -> (Option<PathBuf>, Arc<AtomicI64>, Arc<AtomicBool>) {
+        (self.log_file.clone(), Arc::clone(&self.first_enter), Arc::clone(&self.bind_stop))
+    }
+    pub fn started_at(&self) -> i64 {
+        self.started_at
+    }
 }
 
 #[cfg(test)]
@@ -730,13 +969,109 @@ mod tests {
         const { assert!(INPUT_ECHO_SECS < BUSY_QUIET_SECS) }
     }
 
+    /// A pooled PTY running `script` under `sh`, as `spawn_terminal` would host it.
+    fn hosted_sh(key: &str, session_id: &str, provider: Provider, script: &str) -> PtyHandle {
+        let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.args(["-c", script]);
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
+        PtyHandle {
+            pty_key: key.into(),
+            session_id: session_id.into(),
+            shared_session_id: Arc::new(Mutex::new(session_id.into())),
+            pending_id: is_pending(session_id).then(|| session_id.to_string()),
+            provider,
+            log_file: None,
+            bind_stop: Arc::new(AtomicBool::new(false)),
+            master: pair.master,
+            writer,
+            child,
+            owner: "main".into(),
+            last_busy: Arc::new(AtomicI64::new(0)),
+            last_input: Arc::new(AtomicI64::new(0)),
+            last_interrupt: Arc::new(AtomicI64::new(0)),
+            first_enter: Arc::new(AtomicI64::new(0)),
+            program: Arc::new(Mutex::new(None)),
+            cwd: "/work".into(),
+            started_at: 0,
+        }
+    }
+
+    const IDLE: &str = "sleep 300";
+
+    #[test]
+    fn a_pending_tab_binds_to_its_conversation_and_keeps_its_key() {
+        let mut t = TerminalState::default();
+        t.insert(hosted_sh("k1", "pending:n", Provider::Agy, IDLE));
+        assert_eq!(t.rekey("k1", "conv"), Rekey::Bound { old: "pending:n".into(), owner: "main".into() });
+        assert_eq!(t.owner("conv"), Some("main"));
+        assert_eq!(t.owner("pending:n"), None, "the pending id no longer names a running session");
+        assert_eq!(t.key_of("conv"), Some("k1"));
+        assert_eq!(t.resolve(None, Some("pending:n")).as_deref(), Some("k1"), "a close by the old id still finds it");
+        assert_eq!(t.ptys["k1"].shared_session_id.lock().unwrap().as_str(), "conv", "its exit names the conversation");
+        assert_eq!(t.rekey("k1", "conv"), Rekey::Unchanged);
+        teardown(t.take_all(), None, Instant::now());
+    }
+
+    #[test]
+    fn a_tab_resuming_a_hosted_conversation_is_a_conflict_not_a_steal() {
+        let mut t = TerminalState::default();
+        t.insert(hosted_sh("k1", "conv", Provider::Agy, IDLE));
+        let mut other = hosted_sh("k2", "pending:n", Provider::Agy, IDLE);
+        other.owner = "win-2".into();
+        t.insert(other);
+        assert_eq!(
+            t.rekey("k2", "conv"),
+            Rekey::Conflict { old: "pending:n".into(), owner: "win-2".into(), existing_owner: "main".into() }
+        );
+        assert_eq!(t.key_of("conv"), Some("k1"), "the hosting tab keeps it");
+        assert_eq!(t.key_of("pending:n"), Some("k2"));
+        teardown(t.take_all(), None, Instant::now());
+    }
+
+    #[test]
+    fn a_closing_session_is_neither_hosted_nor_free_until_reaped() {
+        let mut t = TerminalState::default();
+        t.insert(hosted_sh("k1", "conv", Provider::Agy, IDLE));
+        t.insert(hosted_sh("k2", "pending:n", Provider::Agy, IDLE));
+        let h = t.take_for_close("k1").unwrap();
+        assert!(t.is_tearing_down("conv") && t.owner("conv").is_none());
+        assert!(t.exits(now_secs()).contains_key("conv"));
+        t.released("conv");
+        assert!(!t.is_tearing_down("conv"));
+        let p = t.take_for_close("k2").unwrap();
+        assert!(!t.exits(now_secs()).contains_key("pending:n"), "a pending id never ran a session");
+        teardown(vec![h, p], None, Instant::now());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_gets_its_grace_and_a_process_that_ignores_it_is_killed() {
+        // Traps TERM and exits cleanly, as `agy` does; the second ignores it.
+        let graceful = hosted_sh("g", "a", Provider::Agy, "trap 'exit 0' TERM; sleep 300 & wait");
+        let stubborn = hosted_sh("s", "b", Provider::Agy, "trap '' TERM; sleep 300 & wait");
+        let claude = hosted_sh("c", "c", Provider::Claude, IDLE);
+        let pids: Vec<i32> = [&graceful, &stubborn, &claude].iter().map(|h| h.child.process_id().unwrap() as i32).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        teardown(vec![graceful, stubborn, claude], None, Instant::now() + Duration::from_millis(800));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(750), "the grace runs while one still holds out: {took:?}");
+        assert!(took < Duration::from_secs(3), "then it is killed: {took:?}");
+        for pid in pids {
+            assert_eq!(unsafe { libc::kill(-pid, 0) }, -1, "group {pid} is gone");
+        }
+    }
+
     #[test]
     fn exits_are_kept_until_the_backstop_covers_them() {
         let mut t = TerminalState::default();
         t.exited.insert("a".into(), 1000);
         t.exited.insert("b".into(), 1000 - RUNNING_STALE_SECS);
         assert_eq!(t.exits(1000), BTreeMap::from([("a".to_string(), 1000)]));
-        t.remove_key("never-hosted");
+        assert!(t.take("never-hosted").is_none());
         assert!(!t.exited.contains_key("never-hosted"), "only a PTY that existed can exit");
     }
 

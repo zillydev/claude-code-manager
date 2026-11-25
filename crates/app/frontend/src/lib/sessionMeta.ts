@@ -229,6 +229,26 @@ export function setNoteIn(meta: SessionMeta, id: string, note: string | null): S
   return withEntry(meta, id, (e) => ({ ...e, note: v }));
 }
 
+/** Move what a pending tab was given to the conversation it bound to. A conversation that already has an
+ *  entry (a pending tab that resumed it) keeps its own alias, note and bookmarks and gains the tags. */
+export function migrateSessionIn(meta: SessionMeta, oldId: string, newId: string): SessionMeta {
+  const from = meta.sessions[oldId];
+  if (!from) return meta;
+  const sessions = { ...meta.sessions };
+  delete sessions[oldId];
+  const into = sessions[newId];
+  sessions[newId] = into ? { ...into, tags: [...new Set([...(into.tags ?? []), ...(from.tags ?? [])])] } : from;
+  return { ...meta, sessions };
+}
+
+/** Forget a session's entry: a pending tab that closed before it had a conversation. */
+export function dropSessionIn(meta: SessionMeta, id: string): SessionMeta {
+  if (!(id in meta.sessions)) return meta;
+  const sessions = { ...meta.sessions };
+  delete sessions[id];
+  return { ...meta, sessions };
+}
+
 export function setSessionTagsIn(meta: SessionMeta, id: string, names: string[]): SessionMeta {
   return withEntry(meta, id, (e) => ({ ...e, tags: names }));
 }

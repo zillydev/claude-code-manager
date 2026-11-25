@@ -195,7 +195,7 @@ export default function SessionFilters({
           trigger={projectLabel}
           title="Filter by project"
           // Narrower beside the Zed button, which would otherwise push the row onto two lines.
-          triggerClassName={triggerClass(project !== "", `truncate ${projectCwd ? "max-w-28" : "max-w-40"}`)}
+          triggerClassName={triggerClass(project !== "", `truncate ${projectCwd ? "max-w-[5.5rem]" : "max-w-40"}`)}
         >
           {(close) => (
             <FilterMenu

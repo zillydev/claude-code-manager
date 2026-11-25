@@ -21,6 +21,8 @@ import {
   toggleBookmarkIn,
   addSessionTagIn,
   reconcileMeta,
+  migrateSessionIn,
+  dropSessionIn,
   type SessionMeta,
 } from "../lib/sessionMeta";
 
@@ -38,6 +40,9 @@ interface SessionMetaCtx {
   removeTag: (name: string) => void;
   /** Archive/unarchive a tag: it leaves the choosers but stays on sessions. */
   setTagArchived: (name: string, archived: boolean) => void;
+  /** A pending agy tab bound to `newId`: its tags follow (see migrateSessionIn). */
+  migrateSession: (oldId: string, newId: string) => void;
+  dropSession: (id: string) => void;
 }
 
 const Ctx = createContext<SessionMetaCtx>({
@@ -51,6 +56,8 @@ const Ctx = createContext<SessionMetaCtx>({
   renameTag: () => {},
   removeTag: () => {},
   setTagArchived: () => {},
+  migrateSession: () => {},
+  dropSession: () => {},
 });
 
 export function useSessionMeta() {
@@ -123,6 +130,8 @@ export function SessionMetaProvider({ children }: { children: ReactNode }) {
     renameTag: (oldName, newName) => apply((m) => renameTagIn(m, oldName, newName)),
     removeTag: (name) => apply((m) => removeTagIn(m, name)),
     setTagArchived: (name, archived) => apply((m) => setTagArchivedIn(m, name, archived)),
+    migrateSession: (oldId, newId) => apply((m) => migrateSessionIn(m, oldId, newId)),
+    dropSession: (id) => apply((m) => dropSessionIn(m, id)),
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
