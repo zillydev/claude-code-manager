@@ -184,9 +184,8 @@ pub enum RenderedTurn {
         timestamp: Option<DateTime<Utc>>,
         text: String,
     },
-    /// A boundary between two conversation trees in the same file (an
-    /// auto-compaction point). `messages_before` counts the user/assistant turns
-    /// in the segment immediately above this divider.
+    /// Where a compaction starts a new conversation tree in the same file.
+    /// `messages_before` counts the user/assistant turns since the previous divider.
     #[serde(rename = "compaction")]
     Compaction { messages_before: usize },
 }
@@ -681,8 +680,8 @@ fn render_turns_with_results(
 }
 
 /// Render a fully-parsed session into a flattened, frontend-ready structure.
-/// Renders every conversation tree in the file (one extra per auto-compaction),
-/// oldest first, with a `Compaction` divider between trees. Only the active
+/// Renders every conversation tree in the file, oldest first, with a `Compaction`
+/// divider before each tree a compaction started. Only the active
 /// (last) segment is editable; stats/title/indices come from the active path.
 /// `session.leaf` selects which branch of its tree renders — the file's own tip
 /// unless a caller asked for a rewound one.
@@ -700,13 +699,14 @@ pub fn render_session(session: &Session) -> RenderedSession {
     let results = collect_tool_results(&all);
 
     let mut turns: Vec<RenderedTurn> = Vec::new();
-    let mut prev_seg_msgs = 0usize;
+    let mut since_divider = 0usize;
     for (s, seg) in segs.iter().enumerate() {
-        if s > 0 {
-            turns.push(RenderedTurn::Compaction { messages_before: prev_seg_msgs });
+        if s > 0 && seg.first().is_some_and(|e| starts_compaction(e)) {
+            turns.push(RenderedTurn::Compaction { messages_before: since_divider });
+            since_divider = 0;
         }
         let seg_turns = render_turns_with_results(seg, s == active_idx && !viewing_branch, &results);
-        prev_seg_msgs = seg_turns
+        since_divider += seg_turns
             .iter()
             .filter(|t| matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }))
             .count();
@@ -729,9 +729,9 @@ pub fn render_session(session: &Session) -> RenderedSession {
     }
 }
 
-/// Turns for lines just appended to a shown file; only a null-parent line starts a tree and gets a divider.
-/// `tree_messages` is the user/assistant turn count of the current tree (`None` before one), kept current.
-pub fn render_appended(appended: &[Event], tree_messages: &mut Option<usize>) -> Vec<RenderedTurn> {
+/// Turns for lines just appended to a shown file; a null-parent line starts a tree, and a compaction's gets a divider.
+/// `messages_since_compaction` is the user/assistant turn count since the last divider (`None` before any tree).
+pub fn render_appended(appended: &[Event], messages_since_compaction: &mut Option<usize>) -> Vec<RenderedTurn> {
     let mut bounds: Vec<usize> = vec![0];
     bounds.extend((1..appended.len()).filter(|&i| starts_tree(&appended[i])));
     bounds.push(appended.len());
@@ -740,11 +740,11 @@ pub fn render_appended(appended: &[Event], tree_messages: &mut Option<usize>) ->
     let last = bounds.len() - 2;
     for (k, w) in bounds.windows(2).enumerate() {
         let piece = &appended[w[0]..w[1]];
-        if piece.first().is_some_and(starts_tree) {
-            if let Some(n) = *tree_messages {
+        if piece.first().is_some_and(starts_compaction) {
+            if let Some(n) = *messages_since_compaction {
                 turns.push(RenderedTurn::Compaction { messages_before: n });
             }
-            *tree_messages = Some(0);
+            *messages_since_compaction = Some(0);
         }
         let Some(leaf) = appended_leaf(piece) else { continue };
         let path = super::tree::current_path(piece, leaf);
@@ -755,14 +755,14 @@ pub fn render_appended(appended: &[Event], tree_messages: &mut Option<usize>) ->
             .iter()
             .filter(|t| matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }))
             .count();
-        *tree_messages = Some(tree_messages.unwrap_or(0) + n);
+        *messages_since_compaction = Some(messages_since_compaction.unwrap_or(0) + n);
         turns.extend(piece_turns);
     }
     turns
 }
 
-/// The `tree_messages` that [`render_appended`] starts from once `session` has rendered as `rendered`.
-pub fn tree_messages(session: &Session, rendered: &RenderedSession) -> Option<usize> {
+/// The `messages_since_compaction` that [`render_appended`] starts from once `session` has rendered as `rendered`.
+pub fn messages_since_compaction(session: &Session, rendered: &RenderedSession) -> Option<usize> {
     session.events.iter().any(|e| e.uuid().is_some()).then(|| {
         rendered
             .turns
@@ -774,9 +774,20 @@ pub fn tree_messages(session: &Session, rendered: &RenderedSession) -> Option<us
     })
 }
 
-/// A line that begins a new conversation tree, as an auto-compaction writes.
+/// A line that begins a new conversation tree: a compaction, or a prompt sent after
+/// interrupting one that had no reply yet (Claude Code drops that prompt from history).
 fn starts_tree(e: &Event) -> bool {
     e.uuid().is_some() && e.parent_uuid().is_none()
+}
+
+/// The root a compaction writes: Claude Code's `compact_boundary` marker, or its summary.
+fn starts_compaction(e: &Event) -> bool {
+    starts_tree(e)
+        && match e {
+            Event::System(s) => s.subtype.as_deref() == Some("compact_boundary"),
+            Event::User(u) => u.is_compact_summary.unwrap_or(false),
+            _ => false,
+        }
 }
 
 /// The tip of the path `piece` extends: its last childless line that is not a pure tool result, since parallel
@@ -820,7 +831,7 @@ pub fn compute_stats(path: &[&Event]) -> SessionStats {
 }
 
 /// `stats` once `appended` — lines just written to the end of the file — has landed. Appends extend the
-/// active path, except a null-parent message, which is a new tree (an auto-compaction) the stats restart at.
+/// active path, except a null-parent message, which is a new tree the stats restart at.
 pub fn extend_stats(stats: &mut SessionStats, appended: &[Event]) {
     let restart = appended.iter().rposition(starts_tree);
     if restart.is_some() {
@@ -1648,11 +1659,13 @@ mod render_tests {
         let b = "00000000-0000-0000-0000-0000000000b2";
         let c = "00000000-0000-0000-0000-0000000000c3";
         let d = "00000000-0000-0000-0000-0000000000d4";
-        // pre-compaction tree a->b ; active tree (new root) c->d.
+        let cb = "00000000-0000-0000-0000-0000000000cb";
+        // pre-compaction tree a->b ; active tree (compaction root) cb->c->d.
         let r = render_session(&sess(vec![
             uev(a, None, "old1"),
             uev(b, Some(a), "old2"),
-            uev(c, None, "new1"),
+            boundary(cb),
+            uev(c, Some(cb), "new1"),
             uev(d, Some(c), "new2"),
         ]));
         let mut it = r.turns.iter();
@@ -1687,6 +1700,27 @@ mod render_tests {
             other => panic!("expected active User, got {other:?}"),
         }
         assert!(it.next().is_none());
+    }
+
+    #[test]
+    fn a_prompt_resent_after_an_unanswered_interrupt_gets_no_divider() {
+        let (a, b, c) = (
+            "00000000-0000-0000-0000-0000000000a1",
+            "00000000-0000-0000-0000-0000000000b2",
+            "00000000-0000-0000-0000-0000000000c3",
+        );
+        // Esc before any reply: Claude Code drops the prompt, so the next one is a new root.
+        let r = render_session(&sess(vec![uev(a, None, "asked"), uev(b, None, "asked again"), aev(c, Some(b), "answer")]));
+        assert_eq!(dividers(&r.turns), Vec::<usize>::new());
+        let users: Vec<(&str, bool)> = r
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::User { text, editable, .. } => Some((text.as_str(), *editable)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, vec![("asked", false), ("asked again", true)]);
     }
 
     #[test]
@@ -1802,6 +1836,14 @@ mod render_tests {
         .unwrap()
     }
 
+    /// The root line Claude Code writes when it compacts.
+    fn boundary(uuid: &str) -> Event {
+        serde_json::from_str(&format!(
+            r#"{{"type":"system","subtype":"compact_boundary","uuid":"{uuid}","parentUuid":null,"logicalParentUuid":"{CALL_A}","compactMetadata":{{"trigger":"auto","preTokens":956000}}}}"#
+        ))
+        .unwrap()
+    }
+
     fn dividers(turns: &[RenderedTurn]) -> Vec<usize> {
         turns
             .iter()
@@ -1844,9 +1886,6 @@ mod render_tests {
             attach(env, Some(rb)),
             aev(text, Some(env), "Confirmed one thing"),
         ];
-        // A stand-alone render of the slice sees two roots: the spurious divider.
-        assert_eq!(dividers(&render_session(&sess(batch.clone())).turns), vec![0]);
-
         let mut tree = Some(5);
         let turns = render_appended(&batch, &mut tree);
         assert_eq!(dividers(&turns), Vec::<usize>::new());
@@ -1872,24 +1911,39 @@ mod render_tests {
 
     #[test]
     fn appended_compaction_root_opening_a_batch_gets_a_divider() {
-        let (s, a) = ("00000000-0000-0000-0000-0000000000d1", "00000000-0000-0000-0000-0000000000d2");
+        let (cb, s, a) = (
+            "00000000-0000-0000-0000-0000000000d0",
+            "00000000-0000-0000-0000-0000000000d1",
+            "00000000-0000-0000-0000-0000000000d2",
+        );
         let mut tree = Some(7);
-        let turns = render_appended(&[uev(s, None, "summary"), aev(a, Some(s), "resumed")], &mut tree);
+        let turns =
+            render_appended(&[boundary(cb), uev(s, Some(cb), "summary"), aev(a, Some(s), "resumed")], &mut tree);
         assert!(matches!(turns.first(), Some(RenderedTurn::Compaction { messages_before: 7 })));
         assert_eq!(dividers(&turns), vec![7]);
         assert_eq!(tree, Some(2));
     }
 
     #[test]
+    fn appended_prompt_after_an_unanswered_interrupt_gets_no_divider() {
+        let (u, a) = ("00000000-0000-0000-0000-0000000000d8", "00000000-0000-0000-0000-0000000000d9");
+        let mut tree = Some(1);
+        let turns = render_appended(&[uev(u, None, "asked again"), aev(a, Some(u), "answer")], &mut tree);
+        assert_eq!(dividers(&turns), Vec::<usize>::new());
+        assert_eq!(tree, Some(3));
+    }
+
+    #[test]
     fn appended_compaction_root_mid_batch_counts_the_whole_tree_above() {
-        let (a, s, b) = (
+        let (a, cb, s, b) = (
             "00000000-0000-0000-0000-0000000000d3",
+            "00000000-0000-0000-0000-0000000000dc",
             "00000000-0000-0000-0000-0000000000d4",
             "00000000-0000-0000-0000-0000000000d5",
         );
         let mut tree = Some(3);
-        let turns =
-            render_appended(&[aev(a, Some(CALL_A), "last words"), uev(s, None, "summary"), aev(b, Some(s), "go")], &mut tree);
+        let batch = [aev(a, Some(CALL_A), "last words"), boundary(cb), uev(s, Some(cb), "summary"), aev(b, Some(s), "go")];
+        let turns = render_appended(&batch, &mut tree);
         assert!(matches!(
             &turns[..],
             [
@@ -1994,16 +2048,20 @@ mod render_tests {
     }
 
     #[test]
-    fn tree_messages_counts_the_active_tree_only() {
-        let (a, b, c) = (
+    fn messages_since_compaction_counts_from_the_last_divider() {
+        let (a, b, cb, c) = (
             "00000000-0000-0000-0000-0000000000a1",
             "00000000-0000-0000-0000-0000000000b2",
+            "00000000-0000-0000-0000-0000000000cb",
             "00000000-0000-0000-0000-0000000000c3",
         );
-        let s = sess(vec![uev(a, None, "old"), aev(b, Some(a), "old"), uev(c, None, "new")]);
-        assert_eq!(tree_messages(&s, &render_session(&s)), Some(1));
+        let s = sess(vec![uev(a, None, "old"), aev(b, Some(a), "old"), boundary(cb), uev(c, Some(cb), "new")]);
+        assert_eq!(messages_since_compaction(&s, &render_session(&s)), Some(1));
+        // An unanswered, interrupted prompt's tree is no divider: its turns still count.
+        let s = sess(vec![uev(a, None, "asked"), uev(c, None, "asked again")]);
+        assert_eq!(messages_since_compaction(&s, &render_session(&s)), Some(2));
         let empty = sess(vec![]);
-        assert_eq!(tree_messages(&empty, &render_session(&empty)), None);
+        assert_eq!(messages_since_compaction(&empty, &render_session(&empty)), None);
     }
 
     #[test]

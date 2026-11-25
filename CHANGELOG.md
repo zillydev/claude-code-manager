@@ -38,6 +38,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Interrupting a prompt before Claude replied no longer shows a "context compacted" divider.** If you press Esc before any reply and send a prompt again, Claude Code starts the conversation over in the same file. The transcript drew that as a compaction. Only a real compaction draws the divider now, and the divider's count includes the messages from every tree since the last one.
 - **Switching sessions could show the previous session's newest turn in the one you opened.** If the session you left was still being written, its last few lines could land at the bottom of the next session's transcript, and its model, token counts, duration and title could replace the next session's in the header. A window now shows updates only from the session it has open.
 
 - **A Terminal tab could stick on "Starting claude…" while its claude was running.** When the tab came back to a claude that was already running, the tab waited for claude to draw, but claude had nothing new to draw. The tab now asks it to redraw, so its screen shows again.

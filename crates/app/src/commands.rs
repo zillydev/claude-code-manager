@@ -9,7 +9,7 @@ use claude_code_manager_core::session::edit::CommitResult;
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{
-    extend_stats, render_appended, render_session, tool_result_updates, tree_messages,
+    extend_stats, render_appended, render_session, tool_result_updates, messages_since_compaction,
     RenderedImage, RenderedSession, RenderedTurn, SessionStats, ToolResultUpdate,
 };
 use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
@@ -236,7 +236,7 @@ pub async fn open_session(
             let from = TailFrom {
                 offset: session.bytes_read,
                 has_custom: summary::latest_custom_title(&session.events).is_some(),
-                tree_messages: tree_messages(&session, &rendered),
+                messages_since_compaction: messages_since_compaction(&session, &rendered),
             };
             Ok((rendered, Follow::Claude(from)))
         })
@@ -382,7 +382,7 @@ struct LiveStats {
 struct TailFrom {
     offset: u64,
     has_custom: bool,
-    tree_messages: Option<usize>,
+    messages_since_compaction: Option<usize>,
 }
 
 fn tail_loop(
@@ -392,7 +392,7 @@ fn tail_loop(
     mut live: LiveStats,
     mut send: impl FnMut(TailUpdate) -> bool,
 ) {
-    let TailFrom { mut offset, mut has_custom, mut tree_messages } = from;
+    let TailFrom { mut offset, mut has_custom, mut messages_since_compaction } = from;
     let path = std::path::PathBuf::from(file_path);
 
     while next_change(&rx) {
@@ -420,7 +420,7 @@ fn tail_loop(
             }
         }
 
-        let new_turns = render_appended(&outcome.events, &mut tree_messages);
+        let new_turns = render_appended(&outcome.events, &mut messages_since_compaction);
 
         // Back-fill results for tool calls rendered in an EARLIER batch: a slow
         // tool's result arrives minutes after its call, in its own tail read, so
@@ -1088,7 +1088,7 @@ mod tests {
             state.lock().unwrap().begin("main");
         }
         let mut heard = Vec::new();
-        let from = TailFrom { offset: 0, has_custom: false, tree_messages: None };
+        let from = TailFrom { offset: 0, has_custom: false, messages_since_compaction: None };
         let live = LiveStats { stats: compute_stats(&[]), event_count: 0 };
         tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
             while_current(&state, "main", seq, || {
