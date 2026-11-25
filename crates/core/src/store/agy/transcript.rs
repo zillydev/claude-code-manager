@@ -237,7 +237,7 @@ struct Notice<'a> {
 }
 
 /// A system step's text, out of the wrapper `agy` writes around it.
-fn system_body(content: &str) -> &str {
+pub fn system_body(content: &str) -> &str {
     // The body sits between two lines that are the tag alone; the sentence above them names it too.
     const OPEN: &str = "\n<SYSTEM_MESSAGE>\n";
     let inner = match (content.find(OPEN), content.rfind("\n</SYSTEM_MESSAGE>")) {

@@ -43,6 +43,8 @@ pub struct Step {
     pub execution: Uuid,
     /// The conversation and step it was first written as; `None` is this one.
     pub origin: Option<(Uuid, u64)>,
+    /// A prompt sent into the reply under way.
+    pub injected: bool,
 }
 
 pub struct Fixture {
@@ -121,6 +123,7 @@ impl Fixture {
             error: None,
             execution: self.execution,
             origin: None,
+            injected: false,
         });
         self
     }
@@ -177,6 +180,23 @@ impl Fixture {
         self.result(&format!("Encountered error in step execution: {error}"));
         self.status("ERROR").line(|l| l["error"] = json!(error));
         self.step(|s| s.error = Some(error.to_string()))
+    }
+
+    /// The next command's result as `agy` 1.5.16 leaves it when the user declines it at the permission prompt.
+    pub fn declined_result(&mut self, command: &str) -> &mut Self {
+        self.failed_result(&format!("permission check failed for unsandboxed \"{command}\": user denied permission to run command:\n{command}\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."))
+    }
+
+    /// What a hook injected, as the system step `agy` writes for it.
+    pub fn hook_injection(&mut self, event: &str, text: &str) -> &mut Self {
+        self.system(&format!("The following system message was injected by a {event} hook:\n{text}")).line(|l| l["source"] = json!("SYSTEM_SDK"))
+    }
+
+    /// A message a background task or subagent sends: a system step that starts a run of its own.
+    pub fn notice(&mut self, sender: &str, body: &str) -> &mut Self {
+        self.execution = Uuid::new_v4();
+        let at = self.exported_at(self.next()).format("%Y-%m-%dT%H:%M:%SZ");
+        self.system(&format!("[Message] timestamp={at} sender={sender} priority=MESSAGE_PRIORITY_HIGH content={body}"))
     }
 
     /// The next call's result as Esc leaves it: canceled in the database, absent from the export.
@@ -238,6 +258,9 @@ impl Fixture {
         }
         fields.push(bytes(12, execution.as_bytes()));
         fields.push(bytes(20, &provenance));
+        if step.injected {
+            fields.push(varint(33, 1));
+        }
         encode(&fields)
     }
 

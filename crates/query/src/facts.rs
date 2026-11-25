@@ -11,8 +11,10 @@ use claude_code_manager_core::session::event::{AssistantEvent, Block, Event, Mes
 use claude_code_manager_core::session::reader::{call_path, op, tool, Doc, Kind, Op, Turn};
 use claude_code_manager_core::session::render::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
-use claude_code_manager_core::store::agy::transcript::{backgrounded, spawned_conversation, Loaded, Pairing, CANCELED_TEXT};
-use claude_code_manager_core::store::agy::{split_model_effort, DbStep, Progress, StepKind, StepLine};
+use claude_code_manager_core::store::agy::transcript::{
+    backgrounded, spawned_conversation, system_body, Loaded, Pairing, CANCELED_TEXT,
+};
+use claude_code_manager_core::store::agy::{split_model_effort, strip_step_timestamps, DbStep, Progress, StepKind, StepLine};
 use claude_code_manager_core::store::paths;
 
 use crate::derive;
@@ -397,6 +399,11 @@ impl AgyStep<'_> {
     }
 }
 
+/// What `agy` writes when the user declines a call at the permission prompt; the reason they type is their next prompt.
+const DECLINED: &str = "user denied permission to ";
+/// The first line of a system step a hook injected: `… injected by a <event> hook:`.
+const HOOK_INJECTED: &str = "The following system message was injected by a ";
+
 fn skill_read(path: &str) -> Option<&str> {
     let dir = path.strip_suffix("/SKILL.md")?;
     let (parent, name) = dir.rsplit_once('/')?;
@@ -449,15 +456,18 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
             key_ts: db_time.or_else(|| head.and_then(|s| s.created())),
             key_content: db_time.is_none(),
             marker: turn.kind == Kind::ApiError && turn.prose() == CANCELED_TEXT,
-            interrupted: of().any(|s| s.progress() == Progress::Canceled),
+            // Declining a call stops the reply as Esc does.
+            interrupted: of().any(|s| s.progress() == Progress::Canceled)
+                || turn.calls().any(|c| c.result.as_ref().is_some_and(|r| r.is_error && r.text.contains(DECLINED))),
             model: model.map(|(m, _)| m.to_string()).filter(|m| !m.is_empty()),
             effort: model.and_then(|(_, e)| e).map(str::to_string),
             skill: turn_skill,
             version: None,
-            source: head
-                .and_then(|s| s.line)
-                .filter(|_| turn.kind.is_user_side())
-                .and_then(|l| (l.source == "USER_EXPLICIT").then(|| "typed".to_string())),
+            source: head.filter(|_| turn.kind.is_user_side()).and_then(|s| match s.line?.source.as_str() {
+                _ if s.row.is_some_and(|r| r.injected) => Some("queued".to_string()),
+                "USER_EXPLICIT" => Some("typed".to_string()),
+                _ => None,
+            }),
             tokens: (turn.kind == Kind::Assistant).then(|| {
                 let mut sum = [Some(0); 4];
                 for l in planners() {
@@ -484,13 +494,18 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         if s.progress() == Progress::Canceled {
             f.rejected = Some(true);
         }
-        if background.contains(result) {
+        // The export's line says so the moment the command goes on in the background; a task notice, once it ends.
+        let went_on = s.line.is_some_and(|l| strip_step_timestamps(&l.content).starts_with("Tool is running as a background task"));
+        if went_on || background.contains(result) {
             f.meta.insert("isAsync".to_string(), json!(true));
         }
     }
     for c in doc.turns.iter().flat_map(Turn::calls) {
         let Some(result) = &c.result else { continue };
         let f = calls.entry(c.id.clone()).or_default();
+        if result.is_error && result.text.contains(DECLINED) {
+            f.rejected = Some(true);
+        }
         match op(&c.name) {
             Some(Op::Agent) => {
                 if let Some(child) = spawned_conversation(&result.text) {
@@ -529,8 +544,10 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
             None => runs.push((run.clone(), vec![*idx])),
         }
     }
+    let triggers: HashSet<usize> = doc.turns.iter().filter(|t| t.kind.is_user_side() || t.kind == Kind::Task).map(|t| t.n).collect();
     for (_, idxs) in &runs {
-        let Some(trigger) = idxs.iter().find(|i| step(i).kind() == Some(StepKind::UserInput)) else { continue };
+        // A run starts at a prompt, or at the notice a background task or subagent sent.
+        let Some(trigger) = idxs.iter().find(|i| turn_of.get(i).is_some_and(|n| triggers.contains(n))) else { continue };
         let first = idxs.iter().filter_map(|i| step(i).created()).min();
         let last = idxs.iter().filter_map(|i| step(i).row.and_then(|r| r.completed_at).or_else(|| step(i).created())).max();
         let (Some(first), Some(last)) = (first, last) else { continue };
@@ -542,6 +559,13 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
     for (idx, s) in &steps {
         let Some(line) = s.line else { continue };
         match line.step_kind() {
+            StepKind::SystemMessage if line.source == "SYSTEM_SDK" => {
+                let body = system_body(&line.content);
+                let Some((event, text)) = body.strip_prefix(HOOK_INJECTED).and_then(|r| r.split_once(" hook:")) else { continue };
+                let data = json!({ "hookName": event, "hookEvent": event, "outcome": "success", "stdout": text.trim() });
+                let data = derive::cap_strings(&data, EVENT_CAP).to_string();
+                events.push(EventRow { n: turn_of.get(idx).copied().or_else(|| before(*idx)), ts: s.created().map(iso), kind: "hook", data });
+            }
             StepKind::Planner => context = Some(line.input_tokens + line.cache_read_tokens),
             StepKind::Checkpoint => {
                 add(&mut extra, usage(line));

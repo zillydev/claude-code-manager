@@ -148,7 +148,7 @@ order by day desc, out_tok desc, project, model",
     },
     Report {
         name: "hooks",
-        answers: "hook blocks and errors by hook, as Claude Code records them",
+        answers: "hook blocks and errors by hook",
         sql: r"select hook, event, sum(blocked) as blocked, sum(errors) as errors, sum(runs) as runs,
        substr(max(ts), 1, 10) as last_seen, max(example) as example
 from (
@@ -169,6 +169,10 @@ from (
          case when coalesce(json_array_length(data, '$.hookErrors'), 0) > 0 or json_extract(data, '$.preventedContinuation') then at end
   from events
   where type = 'stop_hook'
+  union all
+  select null, 'PreToolUse', 1, 0, 0, ts, at
+  from failures
+  where result_head like '%tool call denied by pre-tool hook%'
 )
 group by hook, event
 order by blocked desc, errors desc, runs desc, hook, event",

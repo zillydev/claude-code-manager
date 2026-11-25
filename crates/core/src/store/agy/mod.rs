@@ -243,6 +243,8 @@ pub struct DbStep {
     pub execution: Option<String>,
     /// The conversation and step the step was first written as (`metadata.20`); a fork's copy keeps its source's.
     pub origin: Option<(Uuid, u64)>,
+    /// A prompt sent into the reply under way (alt+m) rather than queued for after it (`metadata.33`).
+    pub injected: bool,
 }
 
 impl DbStep {
@@ -300,6 +302,7 @@ fn step_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, DbStep)> {
             .as_ref()
             .and_then(|m| m.message(20))
             .and_then(|o| Some((Uuid::parse_str(o.str(4)?).ok()?, o.varint(2).unwrap_or(0)))),
+        injected: meta.as_ref().and_then(|m| m.varint(33)) == Some(1),
     };
     Ok((idx, step))
 }

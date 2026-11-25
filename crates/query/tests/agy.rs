@@ -82,7 +82,7 @@ fn agy_twin(root: &Root, id: Uuid) -> SessionFiles {
         .planner("Fixed.", &[])
         .user("/model")
         .user("now run the whole suite")
-        // Esc before anything came back: the database keeps the canceled step, the export does not.
+        // Esc mid-reply: the database keeps the canceled step and the text it had, the export does not.
         .planner("", &[])
         .step(|s| {
             s.status = 6;
@@ -365,4 +365,84 @@ fn a_sync_keeps_up_with_how_agy_writes() {
     assert_eq!(q(&root.open(Scope { sessions: vec![AGY.into()], ..Scope::default() }), "select title from sessions"), "title\nBuild It\n");
     std::fs::remove_file(&forked.new_path).unwrap();
     synced_matches_a_rebuild(&root, &mut store, "deleted");
+}
+
+/// What the probes recorded `agy` 1.5.16 writing: a declined command, a command gone to the background, a subagent's
+/// report, hooks, and a prompt sent into a reply under way.
+#[test]
+fn what_agy_writes_for_declines_background_work_hooks_and_injected_prompts() {
+    let root = Root::new();
+    let mut f = fixture(&root, agy_id(), "/work/app");
+    f.hook_injection("SessionStart", "HOOK-SESSIONSTART: hello")
+        .user("run the shell command: ls")
+        .planner("", &[("run_command", json!({ "CommandLine": "ls", "WaitMsBeforeAsync": 500 }))])
+        .declined_result("ls")
+        .user("no thanks, just say hi instead")
+        .planner("hi", &[])
+        .user("run whoami")
+        .planner("", &[("run_command", json!({ "CommandLine": "whoami" }))])
+        .failed_result("tool call denied by pre-tool hook: HOOK-DENY: whoami is blocked by policy")
+        .planner("The hook blocked it.", &[])
+        .user("sleep, then ask a subagent the date")
+        .planner("", &[("run_command", json!({ "CommandLine": "sleep 20; echo done", "WaitMsBeforeAsync": 1000 }))])
+        .result("Tool is running as a background task with task id: x/task-14\nTask Description: sleep 20; echo done")
+        .line(|l| l["status"] = json!("RUNNING"))
+        .step(|s| s.status = 2)
+        .planner("", &[("invoke_subagent", json!({ "Prompt": "tell me the date", "Role": "Date Checker", "TypeName": "self" }))])
+        .result("Created the following subagent:\n{ \"conversationId\": \"b907a51f-4665-4103-8df3-f26cca27ea10\" }")
+        .planner("Started both.", &[])
+        .user("say banana")
+        .step(|s| s.injected = true)
+        .planner("banana", &[]);
+    let sender = "b907a51f-4665-4103-8df3-f26cca27ea10";
+    f.notice(sender, "Today's date is Wed Nov 25.").planner("It is Wed Nov 25.", &[]);
+    f.write();
+
+    let s = root.all();
+    insta::assert_snapshot!(q(&s, "select at, op, is_error, rejected, meta, signature from calls order by n, k"), @r#"
+        at                   op     is_error  rejected  meta                                                signature
+        aaaaaaaa 3460c6fe.1  shell  1         1
+        aaaaaaaa 8eba0ce2.1  shell  1         0                                                             Encountered error in step execution: tool call denied by pre-tool hook: HOOK-DE…
+        aaaaaaaa f1938fe6.1  shell  0         0         {"isAsync":true}
+        aaaaaaaa f1938fe6.2  agent  0         0         {"agentId":"b907a51f-4665-4103-8df3-f26cca27ea10"}
+"#);
+    insta::assert_snapshot!(q(&s, "select n, kind, interrupted from turns where kind <> 'assistant' or interrupted order by n"), @r"
+        n   kind       interrupted
+        1   system     0
+        2   user       0
+        3   assistant  1
+        4   user       0
+        6   user       0
+        8   user       0
+        10  user       0
+        12  task       0
+");
+    insta::assert_snapshot!(q(&s, "select n, source, after_interrupt, text from prompts order by n"), @r"
+        n   source  after_interrupt  text
+        2   typed   0                run the shell command: ls
+        4   typed   1                no thanks, just say hi instead
+        6   typed   0                run whoami
+        8   typed   0                sleep, then ask a subagent the date
+        10  queued  0                say banana
+");
+    insta::assert_snapshot!(q(&s, "select n, trigger, duration_ms is not null as timed from replies order by n"), @r"
+        n   trigger  timed
+        2   prompt   1
+        4   prompt   1
+        6   prompt   1
+        8   prompt   1
+        10  prompt   1
+        12  task     1
+");
+    let hooks = report::find("hooks").unwrap().sql;
+    insta::assert_snapshot!(q(&s, &format!("select hook, event, blocked, errors, runs from ({hooks})")), @r"
+        hook  event         blocked  errors  runs
+              PreToolUse    1        0       0
+              SessionStart  0        0       1
+");
+    let stops = report::find("stops").unwrap().sql;
+    insta::assert_snapshot!(q(&s, &format!("select stop, running, typed_next from ({stops})")), @r"
+        stop      running         typed_next
+        declined  run_command ls  no thanks, just say hi instead
+");
 }

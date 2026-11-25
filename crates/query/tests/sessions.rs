@@ -29,7 +29,7 @@ fn fnv(text: &str) -> String {
 
 #[test]
 fn the_rows_stored_from_the_fixture_are_pinned_to_the_store_version() {
-    let root = corpus();
+    let root = mixed_corpus();
     let s = root.all();
     let hash = fnv(&format!("{}{}", store::SCHEMA, dump(s.conn())));
     assert_eq!(
