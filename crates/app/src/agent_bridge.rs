@@ -123,9 +123,15 @@ fn sandbox_root(active: Option<PathBuf>, real: Option<&Path>) -> Result<PathBuf,
     if within(&active, &real) || within(&real, &active) {
         return Err(format!("its sandbox root overlaps the real {shown}"));
     }
-    for entry in std::fs::read_dir(&active).into_iter().flatten().flatten() {
-        if entry.path().canonicalize().is_ok_and(|p| within(&p, &real)) {
-            return Err(format!("its sandbox's {} leads into the real {shown}", entry.file_name().to_string_lossy()));
+    // Two levels down covers what the CLI writes through (`projects/<project>`, `settings.json`, `todos/…`).
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    for top in entries(&active) {
+        let below = if top.is_symlink() { Vec::new() } else { entries(&top) };
+        for path in std::iter::once(top).chain(below) {
+            if path.canonicalize().is_ok_and(|p| within(&p, &real)) {
+                let name = path.strip_prefix(&active).unwrap_or(&path).display().to_string();
+                return Err(format!("its sandbox's {name} leads into the real {shown}"));
+            }
         }
     }
     Ok(active)
@@ -230,6 +236,14 @@ pub fn record_clipboard(entry: serde_json::Value) {
 
 static CLIPBOARD: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
 
+/// The window `scripts/ui focus` last focused: every agent-copy window answers `isKeyWindow`, so AppKit's own
+/// answer cannot pick one.
+pub fn focused_label() -> Option<String> {
+    FOCUSED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+static FOCUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 fn record_effect(log: &std::sync::Mutex<Vec<(String, String)>>, kind: &str, detail: &str) {
     let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
     log.push((kind.to_string(), detail.to_string()));
@@ -330,6 +344,12 @@ mod tests {
             std::os::unix::fs::symlink(real.join("projects"), linked.join("projects")).unwrap();
             let err = sandbox_root(Some(linked), Some(&real)).unwrap_err();
             assert!(err.contains("projects leads into the real"), "an entry linked into the real root: {err}");
+            let deeper = tmp.join("deeper");
+            std::fs::create_dir_all(real.join("projects/-work")).unwrap();
+            std::fs::create_dir_all(deeper.join("projects")).unwrap();
+            std::os::unix::fs::symlink(real.join("projects/-work"), deeper.join("projects/-work")).unwrap();
+            let err = sandbox_root(Some(deeper), Some(&real)).unwrap_err();
+            assert!(err.contains("projects/-work leads into the real"), "a project linked into the real root: {err}");
             let link = tmp.join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert!(sandbox_root(Some(link), Some(&real)).is_err(), "a link to the real root");
@@ -467,7 +487,7 @@ mod imp {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
-    use super::{window_title, Mode, CLIPBOARD, EFFECTS};
+    use super::{window_title, Mode, CLIPBOARD, EFFECTS, FOCUSED};
 
     /// Console capture: `window.__cmAgentLog` holds the page's console errors and warnings,
     /// uncaught errors and rejections, for `scripts/ui logs`.
@@ -518,34 +538,50 @@ mod imp {
         Clipboard.prototype.readText = refuse;
         Clipboard.prototype.read = refuse;
       }
+      // [] means "the default locale" as undefined does; local getters (getHours) keep the machine's zone, since
+      // pinning them would take the Date constructor and setters too.
+      const locale = (l) => (l == null || (Array.isArray(l) && l.length === 0) ? "en-US" : l);
       const pin = (options) => ({ ...options, timeZone: options?.timeZone ?? "UTC" });
       const DTF = Intl.DateTimeFormat;
-      const Pinned = function DateTimeFormat(locales, options) { return new DTF(locales ?? "en-US", pin(options)); };
+      const Pinned = function DateTimeFormat(locales, options) { return new DTF(locale(locales), pin(options)); };
       Pinned.prototype = DTF.prototype;
       Pinned.supportedLocalesOf = DTF.supportedLocalesOf.bind(DTF);
       Intl.DateTimeFormat = Pinned;
       for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
         const orig = Date.prototype[name];
-        Date.prototype[name] = function (locales, options) { return orig.call(this, locales ?? "en-US", pin(options)); };
+        Date.prototype[name] = function (locales, options) { return orig.call(this, locale(locales), pin(options)); };
       }
+      // The page reads as active for hover; whether it has focus is what `scripts/ui focus` last said.
+      Document.prototype.hasFocus = function () { try { return sessionStorage.getItem("cmAgentFocused") === "1"; } catch { return false; } };
+      // Copy and cut record what they would have put on the pasteboard; cut then deletes, as it does.
+      const exec = Document.prototype.execCommand;
+      window.__cmAgentCutCopy = (kind, via) => {
+        const el = document.activeElement;
+        const field = el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && typeof el.selectionStart === "number"));
+        const selected = field ? el.value.slice(el.selectionStart, el.selectionEnd) : String(window.getSelection() ?? "");
+        const dt = new DataTransfer();
+        const target = el && el !== document.body ? el : (window.getSelection()?.anchorNode?.parentElement ?? document.body);
+        const plain = target.dispatchEvent(new ClipboardEvent(kind, { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+        const types = plain ? (selected ? ["text/plain"] : []) : [...dt.types];
+        const text = plain ? selected : dt.getData("text/plain");
+        const entry = { at: Date.now(), via, types, text, bytes: bytes(text) };
+        record(entry);
+        if (kind === "cut" && plain && selected && (field || el?.isContentEditable)) exec.call(document, "delete");
+        return entry;
+      };
+      Document.prototype.execCommand = function (command, ...rest) {
+        const c = String(command).toLowerCase();
+        if (c === "copy" || c === "cut") {
+          window.__cmAgentCutCopy(c, `execCommand ${c}`);
+          return true;
+        }
+        if (c === "paste") return false;
+        return exec.call(this, command, ...rest);
+      };
+      // A real drag session would end at the user's pointer: the copy never starts one.
+      addEventListener("dragstart", (e) => { if (e.isTrusted) e.preventDefault(); }, true);
     })();"#;
 
-    /// ⌘C or ⌘X in the agent copy: the page hears its `copy` or `cut` event, and what it would have put on the
-    /// pasteboard (its own data, else the selection) is recorded instead.
-    const RECORD_CUT_COPY: &str = r#"
-      const kind = %KIND%;
-      const el = document.activeElement;
-      const field = el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && typeof el.selectionStart === "number"));
-      const selected = field ? el.value.slice(el.selectionStart, el.selectionEnd) : String(window.getSelection() ?? "");
-      const dt = new DataTransfer();
-      const target = el && el !== document.body ? el : (window.getSelection()?.anchorNode?.parentElement ?? document.body);
-      const plain = target.dispatchEvent(new ClipboardEvent(kind, { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
-      const types = plain ? (selected ? ["text/plain"] : []) : [...dt.types];
-      const text = plain ? selected : dt.getData("text/plain");
-      const entry = { at: Date.now(), via: kind === "copy" ? "⌘C" : "⌘X", types, text, bytes: new TextEncoder().encode(text).length };
-      (window.__cmAgentClipboard ??= []).push(entry);
-      return entry;
-    "#;
 
     const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -719,9 +755,7 @@ mod imp {
             let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
             if !wv.is_null() {
                 let _: Bool = msg_send![ns_window, makeFirstResponder: wv];
-                // Made active once, here: WebKit then hit-tests at the real pointer, which must not come mid-proof.
-                answer_key(ns_window);
-                let _: () = msg_send![wv, viewDidMoveToWindow];
+                activate_once(ns_window, wv);
                 // Private WebKit switch; keeps the page "visible" even when covered.
                 let s: Sel = sel!(_setWindowOcclusionDetectionEnabled:);
                 let responds: Bool = msg_send![wv, respondsToSelector: s];
@@ -832,8 +866,8 @@ mod imp {
                 }
                 let reply = menu_equivalent(&win, chars, flags)?;
                 match reply["refused"].as_str() {
-                    Some("copy:") => eval(&win, RECORD_CUT_COPY.replace("%KIND%", "\"copy\"")),
-                    Some("cut:") => eval(&win, RECORD_CUT_COPY.replace("%KIND%", "\"cut\"")),
+                    Some("copy:") => eval(&win, "return window.__cmAgentCutCopy('copy', '⌘C')".into()),
+                    Some("cut:") => eval(&win, "return window.__cmAgentCutCopy('cut', '⌘X')".into()),
                     Some(_) => Err("the agent copy never reads the system pasteboard: paste with scripts/ui paste".into()),
                     None => Ok(reply),
                 }
@@ -853,8 +887,18 @@ mod imp {
             "native" => native(&win),
             // The ghost never takes real focus, so send the event Tauri sends when the OS gives it.
             "focus" => {
-                let event = if req["focused"].as_bool().unwrap_or(true) { "tauri://focus" } else { "tauri://blur" };
+                let focused = req["focused"].as_bool().unwrap_or(true);
+                let event = if focused { "tauri://focus" } else { "tauri://blur" };
                 let label = win.label().to_string();
+                {
+                    let mut at = FOCUSED.lock().unwrap_or_else(|e| e.into_inner());
+                    if focused {
+                        *at = Some(label.clone());
+                    } else if at.as_deref() == Some(label.as_str()) {
+                        *at = None;
+                    }
+                }
+                eval(&win, format!("try {{ sessionStorage.setItem('cmAgentFocused', '{}'); }} catch {{}}", if focused { 1 } else { 0 }))?;
                 win.emit_filter(event, (), |t| match t {
                     EventTarget::Window { label: l } | EventTarget::WebviewWindow { label: l } => *l == label,
                     _ => false,
@@ -1181,6 +1225,29 @@ mod imp {
                 objc2::ffi::method_setImplementation(method as *mut _, imp);
             }
         });
+    }
+
+    /// Makes a window's page active, once: WebKit then hit-tests at the user's real pointer, so a move into the strip
+    /// under the title bar follows at once and no page starts hovered by it.
+    unsafe fn activate_once(ns_window: *mut AnyObject, wv: *mut AnyObject) {
+        static DONE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        {
+            let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+            if done.contains(&(ns_window as usize)) {
+                return;
+            }
+            done.push(ns_window as usize);
+        }
+        answer_key(ns_window);
+        let _: () = msg_send![wv, viewDidMoveToWindow];
+        let insets: Insets = msg_send![wv, safeAreaInsets];
+        let responds: Bool = msg_send![wv, respondsToSelector: sel!(_simulateMouseMove:)];
+        if insets.top >= 2.0 && responds.as_bool() {
+            for x in [3.0, 1.0] {
+                let at = window_point(wv, x, -insets.top / 2.0);
+                let _: () = msg_send![wv, _simulateMouseMove: mouse_event(ns_window, 5, at, 0)];
+            }
+        }
     }
 
     /// `points` as simulated pointer moves: WebKit's own test hook, which updates `:hover` and sends trusted enter
