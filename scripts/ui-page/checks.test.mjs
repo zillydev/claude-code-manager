@@ -52,7 +52,7 @@ test("still: a live block settles into its row in place", () => {
 });
 
 test("still: a live block naming its kind pairs only with a row of that kind", () => {
-  const live = box(9, 40, 60, { kind: "live-block", block: "tool-name", key: "Bash" });
+  const live = box(9, 40, 60, { kind: "live-block", block: "tool", key: "Bash" });
   const text = box(3, 80, 60, { kind: "assistant-text", key: "Bash it" });
   const tool = box(4, 40, 60, { kind: "tool-name", key: "Bash" });
   assert.deepEqual(stillFaults({ marks: ["r"], frames: [frame(0, [live]), frame(16, [text, tool])] }), []);
@@ -122,7 +122,7 @@ test("still: a live block pairs only after its own turn's prompt", () => {
 });
 
 test("still: a live block naming its kind skips a row of another kind where it stood", () => {
-  const live = box(9, 40, 60, { kind: "live-block", block: "tool-name", key: "Bash" });
+  const live = box(9, 40, 60, { kind: "live-block", block: "tool", key: "Bash" });
   const text = box(3, 40, 60, { kind: "assistant-text", key: "Bash it" });
   const tool = box(4, 80, 60, { kind: "tool-name", key: "Bash" });
   const faults = stillFaults({ marks: ["r"], frames: [frame(0, [live]), frame(16, [text, tool])] });
@@ -164,4 +164,31 @@ test("a row's key leaves out text drawn from the wall clock", () => {
   const el = (attrs, ...childNodes) => ({ nodeType: 1, hasAttribute: (k) => k in attrs, childNodes });
   const row = el({}, text("Question 3 "), el({ "data-clock": "" }, text("5s ago")), el({}, text("  done")));
   assert.equal(rowKey(row), "Question 3 done");
+});
+
+/** A live block of `block` that settles at `settledY` as `kind`, beside an unrelated row of another kind at 40. */
+const settles = (block, kind, liveKey, settledKey, settledY) => {
+  const live = box(9, 40, 60, { kind: "live-block", block, key: liveKey });
+  const decoy = box(5, 40, 60, { kind: kind === "assistant-text" ? "narration" : "assistant-text", key: settledKey });
+  const row = box(3, settledY, 60, { kind, key: settledKey });
+  return stillFaults({ marks: ["r"], frames: [frame(0, [live]), frame(16, [decoy, row])] });
+};
+
+test("still: a live text block settles as assistant-text", () => {
+  assert.match(settles("text", "assistant-text", "Echo: hel", "Echo: hello", 52)[0], /settled as assistant-text "Echo: hello" 12px lower/);
+  assert.deepEqual(settles("text", "assistant-text", "Echo: hel", "Echo: hello", 40), []);
+});
+
+test("still: a live thinking block settles as the transcript's thinking summary", () => {
+  assert.match(settles("thinking", "thinking-summary", "Weighing", "Weighing it", 52)[0], /settled as thinking-summary/);
+  assert.deepEqual(settles("thinking", "thinking-summary", "Weighing", "Weighing it", 40), []);
+});
+
+test("still: a live tool block settles as its tool-name, whose text its own begins with", () => {
+  assert.match(settles("tool", "tool-name", "Bash: ls -la", "Bash:", 52)[0], /settled as tool-name "Bash:" 12px lower/);
+  assert.deepEqual(settles("tool", "tool-name", "Bash: ls -la", "Bash:", 40), []);
+});
+
+test("still: a live block of a kind the check does not know pairs with a row of any kind", () => {
+  assert.deepEqual(settles("chart", "tool-name", "Plot", "Plot it", 90), [], "the other kind's row where it stood");
 });

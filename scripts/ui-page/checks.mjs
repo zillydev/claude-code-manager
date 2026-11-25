@@ -48,11 +48,18 @@ function judgeable(log, needRows) {
   if (needRows && !log.frames.some((f) => f.boxes.length)) throw new Error(`${log.marks.join(", ")} marked nothing`);
 }
 
+/** The row kinds a live block of each `data-chat-block` kind settles as; a kind not named here pairs with any. */
+const SETTLES_AS = { text: ["assistant-text"], thinking: ["thinking-summary"], tool: ["tool-name"] };
+const settlesAs = (live, row) => !SETTLES_AS[live.block] || SETTLES_AS[live.block].includes(row.kind);
+// A settled row's text begins with the live block's (text still streaming), or the live block's with the row's (a
+// tool's live line carries its input after the name).
+const sameText = (live, row) => live.key && row.key && (row.key.startsWith(live.key) || live.key.startsWith(row.key));
+
 /** A box's top in its scroller's content, so scrolling does not read as moving. */
 const contentY = (box, frame) => box.y - frame.scroll.y + frame.scroll.top;
 
 /** Rows above the one that changes keep their place, and a live block settles where it stood: it pairs with the
- * first settled row after its turn's prompt of the block's kind (when it names one) whose text begins with its own. */
+ * first settled row after its turn's prompt that it settles as (`SETTLES_AS`) and whose text matches its own. */
 function stillFaults(log, tol = TOLERANCE) {
   judgeable(log, true);
   const faults = [];
@@ -100,7 +107,7 @@ function stillFaults(log, tol = TOLERANCE) {
     for (const f1 of frames.slice(i + 1)) {
       const row = f1.boxes
         .filter((b) => !b.kind.startsWith("live-") && b.kind !== "user-text" && contentY(b, f1) >= after - tol)
-        .filter((b) => (!live.block || b.kind === live.block) && live.key && b.key.startsWith(live.key))
+        .filter((b) => settlesAs(live, b) && sameText(live, b))
         .sort((a, b) => contentY(a, f1) - contentY(b, f1))[0];
       if (!row) continue;
       const dy = contentY(row, f1) - y0;
