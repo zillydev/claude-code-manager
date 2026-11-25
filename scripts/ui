@@ -9,8 +9,9 @@ checked did not hold, 2 when it could not run.
   ui [--guided] windows             --guided targets the guided dev app (make dev-guided)
   ui snap [PATH] [--width PT] [--element TARGET [--pad N]] [--still]
                                     PNG of the webview (default: <state>/snap-NNN.png); --element: only that
-                                    element's box, scrolled into view; --still: animations, transitions and the
-                                    caret stopped and clock-drawn [data-clock] elements hidden, for this snap only
+                                    element's box, scrolled into view; --still: the hover moved off the page,
+                                    animations, transitions and the caret stopped and clock-drawn [data-clock]
+                                    elements hidden, for this snap only
   ui js EXPR | ui js --body 'stmts; return x'
   ui click TARGET [--double|--right] [--mods cmd,shift]  --right opens the page's own menu (not in an editable field)
   ui hover TARGET [--js]            a real hover (CSS :hover, trusted mouseenter); --js: JS-synthesized events instead
@@ -430,6 +431,8 @@ def main():
             x0, y0 = max(0, b["left"] - a.pad), max(0, b["top"] - a.pad)
             req["rect"] = [x0, y0, b["left"] + b["w"] + a.pad - x0, b["top"] + b["h"] + a.pad - y0]
         if a.still:
+            # A hover left by an earlier click or move would show hover-only controls in one run and not the next.
+            request({"cmd": "unhover", "window": w})
             js(w, "const s = document.createElement('style'); s.id = '__cm-still'; s.textContent = %s; document.head.append(s);"
                " await new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)));" % json.dumps(STILL_CSS))
         try:

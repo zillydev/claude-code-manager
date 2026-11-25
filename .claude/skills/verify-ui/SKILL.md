@@ -78,7 +78,7 @@ scripts/ui drop TARGET --file a.png   # dragenter, dragover, drop carrying the f
 scripts/ui clipboard [--clear]        # what the page copied: Copy buttons, execCommand, ⌘C, ⌘X (which also cuts), Copy as image (⌘V is refused: use paste)
 scripts/ui pasteboard                 # the system pasteboard's change count: compare it across your own steps only, since a copy the user makes meanwhile moves it too
 scripts/ui snap --element 'TARGET' [--pad 8]   # just that element's box
-scripts/ui snap --still               # animations, transitions and the caret stopped, clock-drawn [data-clock] hidden
+scripts/ui snap --still               # hover moved off, animations and the caret stopped, [data-clock] hidden
 scripts/ui frames --mark '[data-seg-id]' --until 'EXPR' --timeout 5 [--strip 6]   # boxes and scroll every frame: prints the log's path
 scripts/ui check covered [--controls SEL]   # visible text under a button or link that is, or sits in, a fixed, absolute or sticky box (up to its scroller)
 scripts/ui check still --mark '[data-seg-id]' --during 'CMD' --until 'EXPR' --timeout 10   # rows above a change stay put; a live block settles in place
