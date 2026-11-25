@@ -11,7 +11,7 @@ This is the outer loop on top of the project's harness: use the app the way its 
 
 ## Before you start
 
-- The harness is in the project's `CLAUDE.md` (definition of done): a hidden agent copy and its driver (`scripts/agent-app.sh` and `scripts/ui` on the Tauri kit). With no hidden copy, stop and say so. Never explore in a window the user sees or on their data.
+- The harness is in the project's `AGENTS.md` (definition of done): a hidden agent copy and its driver (`scripts/agent-app.sh` and `scripts/ui` on the Tauri kit). With no hidden copy, stop and say so. Never explore in a window the user sees or on their data.
 - Explore `main` as it is: `git worktree add --detach worktrees/explore-<date> main`, and start that worktree's own agent copy. Other sessions may be in the main tree.
 - `FEATURES.md` is the map. Each entry says what the feature does, how a user reaches it (`Reach:`) and which proof shows it works (`Proof:`). An entry without a `Reach:` line is reached however its text suggests; note the gap in the report.
 
@@ -37,4 +37,4 @@ This is the outer loop on top of the project's harness: use the app the way its 
 
 ## Finish
 
-Stop the agent copy, remove the worktree (`git worktree remove`), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `CLAUDE.md` lists as out of the agent copy's reach).
+Stop the agent copy, remove the worktree (`git worktree remove`), and report: the proofs' results, the items filed per area with their screenshot paths, harness gaps, suggestions, and what could not be explored (native menus, drag and drop, anything the project's `AGENTS.md` lists as out of the agent copy's reach).

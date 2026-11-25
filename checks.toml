@@ -1,5 +1,5 @@
 # What agents are held to here: `proj check`, run by `make lint` and the pre-commit hook.
-# A correction a pattern can catch becomes a [[rule]] (see workbench/checks/*.toml), not a CLAUDE.md line.
+# A correction a pattern can catch becomes a [[rule]] (see workbench/checks/*.toml), not an AGENTS.md line.
 packs = ["react"]
 
 [allow]
