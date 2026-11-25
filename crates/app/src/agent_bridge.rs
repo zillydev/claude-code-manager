@@ -126,7 +126,8 @@ fn sandbox_root(active: Option<PathBuf>, real: Option<&Path>) -> Result<PathBuf,
     // Two levels down covers what the CLI writes through (`projects/<project>`, `settings.json`, `todos/…`).
     let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     for top in entries(&active) {
-        let below = if top.is_symlink() { Vec::new() } else { entries(&top) };
+        // Through the link too: a linked `projects` is written through as a real one is.
+        let below = entries(&top);
         for path in std::iter::once(top).chain(below) {
             if path.canonicalize().is_ok_and(|p| within(&p, &real)) {
                 let name = path.strip_prefix(&active).unwrap_or(&path).display().to_string();
@@ -350,6 +351,13 @@ mod tests {
             std::os::unix::fs::symlink(real.join("projects/-work"), deeper.join("projects/-work")).unwrap();
             let err = sandbox_root(Some(deeper), Some(&real)).unwrap_err();
             assert!(err.contains("projects/-work leads into the real"), "a project linked into the real root: {err}");
+            let (via, elsewhere) = (tmp.join("via"), tmp.join("elsewhere"));
+            std::fs::create_dir_all(&via).unwrap();
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(real.join("projects/-work"), elsewhere.join("-work")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, via.join("projects")).unwrap();
+            let err = sandbox_root(Some(via), Some(&real)).unwrap_err();
+            assert!(err.contains("projects/-work leads into the real"), "through a linked projects dir: {err}");
             let link = tmp.join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert!(sandbox_root(Some(link), Some(&real)).is_err(), "a link to the real root");
@@ -739,7 +747,8 @@ mod imp {
     /// otherwise occlude it and stop rAF), and out of the ⌘` cycle.
     fn ghost(win: &WebviewWindow) {
         let _ = win.set_title(window_title(Mode::Agent));
-        let _ = win.with_webview(|pw| unsafe {
+        let label = win.label().to_string();
+        let _ = win.with_webview(move |pw| unsafe {
             let ns_window = pw.ns_window() as *mut AnyObject;
             let wv = pw.inner() as *mut AnyObject;
             if ns_window.is_null() {
@@ -755,7 +764,7 @@ mod imp {
             let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
             if !wv.is_null() {
                 let _: Bool = msg_send![ns_window, makeFirstResponder: wv];
-                activate_once(ns_window, wv);
+                activate_once(&label, ns_window, wv);
                 // Private WebKit switch; keeps the page "visible" even when covered.
                 let s: Sel = sel!(_setWindowOcclusionDetectionEnabled:);
                 let responds: Bool = msg_send![wv, respondsToSelector: s];
@@ -898,6 +907,20 @@ mod imp {
                         *at = None;
                     }
                 }
+                // One window has focus at a time: focusing this one blurs the rest, as AppKit would.
+                if focused {
+                    for (other, w) in app.webview_windows() {
+                        if other == label {
+                            continue;
+                        }
+                        eval(&w, "try { sessionStorage.setItem('cmAgentFocused', '0'); } catch {}".into())?;
+                        w.emit_filter("tauri://blur", (), |t| match t {
+                            EventTarget::Window { label: l } | EventTarget::WebviewWindow { label: l } => *l == other,
+                            _ => false,
+                        })
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
                 eval(&win, format!("try {{ sessionStorage.setItem('cmAgentFocused', '{}'); }} catch {{}}", if focused { 1 } else { 0 }))?;
                 win.emit_filter(event, (), |t| match t {
                     EventTarget::Window { label: l } | EventTarget::WebviewWindow { label: l } => *l == label,
@@ -1005,7 +1028,7 @@ mod imp {
         let wrapped = format!(
             "try {{ const __v = await (async () => {{ {js}\n}})(); \
              return JSON.stringify({{ ok: true, value: __v === undefined ? null : __v }}); }} \
-             catch (e) {{ return JSON.stringify({{ ok: false, error: String((e && e.stack) || e) }}); }}"
+             catch (e) {{ return JSON.stringify({{ ok: false, error: String(e) + (e && e.stack ? \"\\n\" + e.stack : \"\") }}); }}"
         );
         on_main(win, move |_, wv, tx| unsafe {
             let source = nsstring(&wrapped);
@@ -1227,26 +1250,25 @@ mod imp {
         });
     }
 
-    /// Makes a window's page active, once: WebKit then hit-tests at the user's real pointer, so a move into the strip
-    /// under the title bar follows at once and no page starts hovered by it.
-    unsafe fn activate_once(ns_window: *mut AnyObject, wv: *mut AnyObject) {
-        static DONE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-        {
-            let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-            if done.contains(&(ns_window as usize)) {
-                return;
-            }
-            done.push(ns_window as usize);
+    /// Makes a window's page active once (by label, retried until the title bar's strip is laid out); WebKit then
+    /// hit-tests at the user's real pointer, so a move into that strip follows at once.
+    unsafe fn activate_once(label: &str, ns_window: *mut AnyObject, wv: *mut AnyObject) {
+        static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if done.iter().any(|l| l == label) {
+            return;
         }
-        answer_key(ns_window);
-        let _: () = msg_send![wv, viewDidMoveToWindow];
         let insets: Insets = msg_send![wv, safeAreaInsets];
         let responds: Bool = msg_send![wv, respondsToSelector: sel!(_simulateMouseMove:)];
-        if insets.top >= 2.0 && responds.as_bool() {
-            for x in [3.0, 1.0] {
-                let at = window_point(wv, x, -insets.top / 2.0);
-                let _: () = msg_send![wv, _simulateMouseMove: mouse_event(ns_window, 5, at, 0)];
-            }
+        if insets.top < 2.0 || !responds.as_bool() {
+            return;
+        }
+        done.push(label.to_string());
+        answer_key(ns_window);
+        let _: () = msg_send![wv, viewDidMoveToWindow];
+        for x in [3.0, 1.0] {
+            let at = window_point(wv, x, -insets.top / 2.0);
+            let _: () = msg_send![wv, _simulateMouseMove: mouse_event(ns_window, 5, at, 0)];
         }
     }
 
