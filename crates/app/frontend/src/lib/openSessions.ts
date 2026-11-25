@@ -22,7 +22,8 @@ export function heldPending(
   return next;
 }
 
-function pendingSummary(id: string, p: PendingSession, at: number): SessionSummary {
+/** A session list row for a hosted session discovery cannot list yet. */
+export function pendingSummary(id: string, p: PendingSession, at: number): SessionSummary {
   return {
     id,
     provider: p.provider ?? "claude",

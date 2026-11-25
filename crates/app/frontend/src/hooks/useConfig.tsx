@@ -13,18 +13,18 @@ import { subscribe } from "../lib/unlisten";
 import { DEFAULT_CONFIG, prefersDark, resolveThemeKey, type Config } from "../lib/config";
 import { applyConfig } from "../lib/applyConfig";
 
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
+export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
-export function mergeConfig(base: Config, p: DeepPartial<Config>): Config {
-  return {
-    ...base,
-    ...p,
-    typography: { ...base.typography, ...(p.typography ?? {}) },
-    ui: { ...base.ui, ...(p.ui ?? {}) },
-    appearance: { ...base.appearance, ...(p.appearance ?? {}) },
-    integrations: { ...base.integrations, ...(p.integrations ?? {}) },
-    sessions: { ...base.sessions, ...(p.sessions ?? {}) },
-  };
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** `p` over `base` at every depth, so a change to one nested key keeps its siblings. */
+export function mergeConfig<T>(base: T, p: DeepPartial<T>): T {
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(p as Record<string, unknown>)) {
+    if (v === undefined) continue;
+    out[k] = isRecord(v) && isRecord(out[k]) ? mergeConfig(out[k], v) : v;
+  }
+  return out as T;
 }
 
 interface ConfigCtx {

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSessions, useTranscript } from "./hooks/useSessions";
 import Sidebar from "./components/Sidebar";
 import Transcript from "./components/Transcript";
-import TerminalPane from "./components/TerminalPane";
+import TerminalPane, { type TerminalPaneHandle } from "./components/TerminalPane";
 import TabToggle from "./components/TabToggle";
 import LineageBanner from "./components/LineageBanner";
 import LineageTree from "./components/LineageTree";
@@ -16,7 +16,7 @@ import { subscribe } from "./lib/unlisten";
 import { workingSessions } from "./lib/closeGuard";
 import { missingNotice, resolveLink } from "./lib/sessionLink";
 import { tabOnOpen, type SessionTab } from "./lib/sessionTab";
-import type { SessionSummary } from "./types";
+import type { Provider, SessionSummary } from "./types";
 import { ChevronsRight } from "lucide-react";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useActivity } from "./hooks/useActivity";
@@ -25,6 +25,9 @@ import { useConfig } from "./hooks/useConfig";
 import { useWindowView } from "./hooks/useWindowView";
 import { nextMode } from "./lib/appearance";
 import type { ForkRef } from "./types";
+import { useSessionMeta } from "./hooks/useSessionMeta";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { providerName, providerOf } from "./lib/provider";
 
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 600;
@@ -89,6 +92,7 @@ export default function App() {
     filePath: string;
     projectLabel: string;
     cwd?: string;
+    provider: Provider;
     /** Message uuid to scroll the transcript to on open (e.g. a fork point). */
     /** Scroll request as an EVENT: `n` bumps on every jump, so clicking the
      *  same bookmark/result again re-scrolls even though the uuid is equal. */
@@ -158,7 +162,7 @@ export default function App() {
   // `scrollToMessage` optionally scrolls the transcript to a specific message
   // (e.g. a fork point opened from the lineage tree).
   const openSession = useCallback(
-    (s: { id: string; file_path: string; project_label: string; newCwd?: string }, scrollToMessage?: string, term?: string) => {
+    (s: { id: string; file_path: string; project_label: string; newCwd?: string; provider?: Provider }, scrollToMessage?: string, term?: string) => {
       setTarget((prev) => {
         // A different session returns to the tab it was left on, but never to a Terminal that would spawn a fresh
         // `claude --resume` the user didn't ask for.
@@ -170,6 +174,7 @@ export default function App() {
           filePath: s.file_path,
           projectLabel: s.project_label,
           cwd: s.newCwd,
+          provider: providerOf(s),
           scrollToMessage: scrollToMessage
             ? { uuid: scrollToMessage, n: (prev?.scrollToMessage?.n ?? 0) + 1, term }
             : undefined,
@@ -196,7 +201,7 @@ export default function App() {
   const jumpToMessage = useCallback(
     (uuid: string) => {
       const t = targetRef.current;
-      if (t) openSession({ id: t.sessionId, file_path: t.filePath, project_label: t.projectLabel }, uuid);
+      if (t) openSession({ id: t.sessionId, file_path: t.filePath, project_label: t.projectLabel, provider: t.provider }, uuid);
     },
     [openSession],
   );
@@ -286,16 +291,59 @@ export default function App() {
   // Create a new session in `cwd`: a fresh `claude --session-id` in the terminal.
   // Returns the new session's id so the caller can attach metadata to it (the
   // sidebar tags it with any active tag filter).
-  const newSession = useCallback(async (cwd: string): Promise<string> => {
-    const res = await invoke<{ session_id: string; file_path: string }>("new_session", { cwd });
+  const newSession = useCallback(async (cwd: string, provider: Provider): Promise<string> => {
+    const res = await invoke<{ session_id: string; file_path: string }>("new_session", { cwd, provider });
     setTarget({
       sessionId: res.session_id,
       filePath: res.file_path,
       projectLabel: basename(cwd),
       cwd,
+      provider,
     });
     setActiveTab("terminal");
     return res.session_id;
+  }, []);
+
+  // A pending agy tab bound to the conversation its first prompt made. Handled here alone, in one commit with
+  // the terminal pane's rekey, so the pane never sees the new id without its view and starts a second agy.
+  const paneRef = useRef<TerminalPaneHandle>(null);
+  const { migrateSession, dropSession } = useSessionMeta();
+  const metaOpsRef = useRef({ migrateSession, dropSession, refresh });
+  metaOpsRef.current = { migrateSession, dropSession, refresh };
+  const [here] = useState(() => getCurrentWebviewWindow().label);
+  useEffect(() => {
+    const sub = subscribe<{ oldId: string; newId: string; filePath: string | null; owner: string }>(
+      "terminal-session-bound",
+      ({ payload: { oldId, newId, filePath, owner } }) => {
+        paneRef.current?.rekey(oldId, newId, filePath ?? "");
+        const tab = lastTab.current.get(oldId);
+        if (tab) lastTab.current.set(newId, tab);
+        const move = <T,>(m: Record<string, T>) => {
+          if (!(oldId in m)) return m;
+          const { [oldId]: v, ...rest } = m;
+          return { ...rest, [newId]: v };
+        };
+        setTerminalStatus(move);
+        setLastViewed(move);
+        setTarget((t) => (t?.sessionId === oldId ? { ...t, sessionId: newId, filePath: filePath ?? "" } : t));
+        metaOpsRef.current.refresh();
+        // Every window hears this; the one hosting the tab writes the metadata, once.
+        if (owner === here) metaOpsRef.current.migrateSession(oldId, newId);
+      },
+    );
+    return sub.off;
+  }, [here, setLastViewed]);
+  // The tab a pending terminal duplicated: shown on its Terminal, where the user was.
+  const switchToTerminal = useCallback(
+    (id: string) => {
+      lastTab.current.set(id, "terminal");
+      openSessionById(id, "link");
+    },
+    [openSessionById],
+  );
+  // A pending tab closed before it bound: the tags its row was given have nothing to follow.
+  const onTerminalsDropped = useCallback((ids: string[]) => {
+    for (const id of ids) if (id.startsWith("pending:")) metaOpsRef.current.dropSession(id);
   }, []);
 
   // Load `target` into the Manager. An existing session's file is there immediately;
@@ -308,6 +356,11 @@ export default function App() {
   // scroll effect handles the jump; this one must only care WHICH session.
   useEffect(() => {
     if (!target) {
+      close();
+      return;
+    }
+    // A pending agy tab has no file to wait for: its bind names one.
+    if (!target.filePath) {
       close();
       return;
     }
@@ -446,17 +499,19 @@ export default function App() {
   useEffect(() => {
     if (!devRestore.available) return;
     const view = {
-      target: target && {
+      // A pending tab's process ends with the relaunch, and there is no conversation to reopen.
+      target: target && !target.sessionId.startsWith("pending:") && {
         sessionId: target.sessionId,
         filePath: target.filePath,
         projectLabel: target.projectLabel,
         cwd: target.cwd,
+        provider: target.provider,
       },
       sidebarTab,
     };
     invoke("dev_set_view", { view }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a scroll jump isn't view state
-  }, [devRestore.available, target?.sessionId, target?.filePath, target?.projectLabel, target?.cwd, sidebarTab]);
+  }, [devRestore.available, target?.sessionId, target?.filePath, target?.projectLabel, target?.cwd, target?.provider, sidebarTab]);
 
   useEffect(() => {
     if (configLoaded && devRestore.checked && !didInitTab.current) {
@@ -618,6 +673,7 @@ export default function App() {
                         onSelect={setActiveTab}
                         terminalLive={terminalLive}
                         onClose={closeTerminal}
+                        provider={target?.provider}
                       />
                     }
                   />
@@ -627,7 +683,9 @@ export default function App() {
           })()
         ) : target ? (
           <div className="flex flex-col items-center justify-center h-full gap-2 text-[var(--color-text-dim)]">
-            <div>New session in {target.cwd ? basename(target.cwd) : target.projectLabel}.</div>
+            <div>
+              New {providerName(target.provider)} session in {target.cwd ? basename(target.cwd) : target.projectLabel}.
+            </div>
             <button
               onClick={() => setActiveTab("terminal")}
               className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-sm"
@@ -648,7 +706,7 @@ export default function App() {
               {/* Slim header mirrors the transcript's: session title + the toggle. */}
               <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
                 <SessionHeading
-                  provider={transcript?.provider ?? sessions.find((s) => s.id === target?.sessionId)?.provider}
+                  provider={transcript?.provider ?? target?.provider}
                   project={transcript?.project_label ?? target?.projectLabel}
                   title={transcript?.title}
                 />
@@ -658,17 +716,22 @@ export default function App() {
                     onSelect={setActiveTab}
                     terminalLive={terminalLive}
                     onClose={closeTerminal}
+                    provider={target?.provider}
                   />
                 </div>
               </div>
               <div className="flex-1 overflow-hidden">
                 <TerminalPane
+                  ref={paneRef}
                   sessionId={target?.sessionId ?? null}
                   filePath={target?.filePath ?? null}
                   cwd={target?.cwd}
+                  provider={target?.provider ?? "claude"}
                   tabActive={activeTab === "terminal"}
                   onStatus={onTerminalStatus}
                   onTakeOver={requestTakeOver}
+                  onOpenSessionId={switchToTerminal}
+                  onDropped={onTerminalsDropped}
                 />
               </div>
             </div>

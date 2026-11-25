@@ -1,5 +1,6 @@
 mod activity;
 mod agent_bridge;
+mod agy_terminal;
 mod clipboard_image;
 mod close_guard;
 mod commands;
@@ -102,6 +103,7 @@ pub fn run() {
     if bridge {
         agent_bridge::prepare(&mut context, mode);
     }
+    let (poller_wake, poller_rx) = terminal::PollerWake::new();
     let mut builder = tauri::Builder::default();
     if bridge {
         builder = builder.plugin(agent_bridge::plugin(mode));
@@ -112,6 +114,8 @@ pub fn run() {
         .manage(Mutex::new(session_link::LinkState::default()))
         .manage(Mutex::new(commands::WatcherState::default()))
         .manage(Mutex::new(terminal::TerminalState::default()))
+        .manage(poller_wake)
+        .manage(terminal::TeardownBarrier::default())
         .manage(shared::Shared::new())
         .manage(dev_reload::DevReloadState::default())
         .manage(update_check::UpdateState::default())
@@ -136,9 +140,12 @@ pub fn run() {
             if let Some(name) = app.config().product_name.as_deref() {
                 dock_name::set_dev_dock_name(name);
             }
+            // Before any window loads its metadata: a tab still pending when the app last stopped never bound.
+            session_meta::drop_pending();
+            agy_terminal::sweep_logs();
             dev_reload::restore_windows(app.handle());
             update_check::start(app.handle());
-            // One app-wide poller: every 3s it refreshes the shared activity scan
+            // One app-wide poller: every 3s, or sooner when a terminal changes, it refreshes the shared activity scan
             // and (only when the project dir's signature changes) re-discovers,
             // then broadcasts to ALL windows. Replaces each window polling on its
             // own, so N windows cost the same as one. Idle when no windows exist.
@@ -146,7 +153,7 @@ pub fn run() {
             // Last published status, so the file is rewritten only on change.
             let mut last_status: Option<status_file::StatusFile> = None;
             std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(3));
+                terminal::PollerWake::wait(&poller_rx, Duration::from_secs(3));
                 if handle.webview_windows().is_empty() {
                     continue;
                 }
@@ -157,10 +164,10 @@ pub fn run() {
                 // Which sessions ccm is running itself. Known here (the poller
                 // owns no state but can reach both pools), and nowhere else:
                 // the activity scan only sees files, not processes.
-                let (hosted_now, exits) = handle
+                let (hosted_now, exits, closing) = handle
                     .state::<Mutex<terminal::TerminalState>>()
                     .lock()
-                    .map(|mut g| (g.hosted(), g.exits(now)))
+                    .map(|mut g| (g.hosted(), g.exits(now), g.tearing_down()))
                     .unwrap_or_default();
 
                 let cache = handle.state::<shared::Shared>();
@@ -173,6 +180,7 @@ pub fn run() {
                         &roots,
                     );
                 }
+                activity::stamp_closing(&mut outcome.activity, &closing);
                 cache.set_activity(outcome.activity);
                 let sessions = cache.sessions(&roots).unwrap_or_default();
                 let rows = cache.derive(&sessions, now);
@@ -237,10 +245,17 @@ pub fn run() {
                         guard.forget_window(win.label());
                     }
                 }
-                if let Some(ts) = win.try_state::<Mutex<terminal::TerminalState>>() {
-                    if let Ok(mut guard) = ts.lock() {
-                        guard.close_window(win.label());
-                    }
+                let handles = win
+                    .try_state::<Mutex<terminal::TerminalState>>()
+                    .and_then(|ts| ts.lock().ok().map(|mut g| g.take_window(win.label())))
+                    .unwrap_or_default();
+                if !handles.is_empty() {
+                    let app = win.app_handle().clone();
+                    let in_flight = app.state::<terminal::TeardownBarrier>().enter();
+                    std::thread::spawn(move || {
+                        let _in_flight = in_flight;
+                        terminal::teardown(handles, Some(&app), std::time::Instant::now() + terminal::AGY_GRACE);
+                    });
                 }
             }
         })
@@ -270,6 +285,7 @@ pub fn run() {
             commands::terminal_input,
             commands::terminal_resize,
             commands::terminal_close,
+            agy_terminal::check_agy_binary,
             zed::open_in_zed,
             clipboard_image::copy_image_png,
             close_guard::confirm_close,
@@ -283,16 +299,16 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            // Backstop: when the app exits by any path Tauri runs its loop for
-            // (Cmd-Q, menu Quit, last window closed, bundled .app), kill every
-            // terminal PTY so no claude child is orphaned. (Per-window Destroyed
-            // cleanup still handles closing a single window.)
+            // Backstop for every exit path Tauri runs its loop for: no CLI is orphaned, and a window's teardown
+            // already under way is waited for, all within one quit deadline.
             if let tauri::RunEvent::Exit = event {
-                if let Some(state) = app_handle.try_state::<Mutex<terminal::TerminalState>>() {
-                    if let Ok(mut guard) = state.lock() {
-                        guard.close_all();
-                    }
-                }
+                let quit_deadline = std::time::Instant::now() + Duration::from_millis(3500);
+                let handles = app_handle
+                    .try_state::<Mutex<terminal::TerminalState>>()
+                    .and_then(|s| s.lock().ok().map(|mut g| g.take_all()))
+                    .unwrap_or_default();
+                terminal::teardown(handles, None, quit_deadline);
+                app_handle.state::<terminal::TeardownBarrier>().wait_until(quit_deadline);
                 // A status file outliving the app is worse than none: consumers
                 // would keep believing a snapshot that can no longer change.
                 status_file::unpublish(&status_file::status_path());

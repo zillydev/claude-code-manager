@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribe } from "../lib/unlisten";
 import type { SessionSummary, RenderedSession } from "../types";
-import { patchToolResults } from "../lib/toolResults";
+import { appendTurns, patchToolResults } from "../lib/toolResults";
 import { createTranscriptLoader } from "../lib/transcriptLoader";
 
 export function useSessions() {
@@ -64,7 +64,7 @@ export function useTranscript() {
       },
       {
         loaded: setTranscript,
-        appended: (turns) => setTranscript((prev) => (prev ? { ...prev, turns: [...prev.turns, ...turns] } : prev)),
+        appended: (turns) => setTranscript((prev) => (prev ? { ...prev, turns: appendTurns(prev.turns, turns) } : prev)),
         // A slow tool's result lands in a later tail batch than its call; patch it in by tool_use_id.
         toolResults: (updates) =>
           setTranscript((prev) => {

@@ -7,6 +7,10 @@ import { useConfig } from "../hooks/useConfig";
 import { resolveFont } from "../lib/config";
 import { terminalTheme } from "../lib/terminalTheme";
 import { subscribe } from "../lib/unlisten";
+import { debounce } from "../lib/time";
+import { providerCliName } from "../lib/provider";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { Provider } from "../types";
 
 function b64ToBytes(b64: string): Uint8Array {
   const s = atob(b64);
@@ -15,61 +19,104 @@ function b64ToBytes(b64: string): Uint8Array {
   return a;
 }
 
+type OpenStatus = "started" | "reused" | "busy" | "external_lock" | "closing";
+
+/** Why this view is not showing a terminal it runs. */
+type Blocked =
+  | { kind: "busy"; owner: string | null }
+  /** A process outside the app holds this agy session. */
+  | { kind: "external" }
+  /** Its terminal is still stopping; it reopens once released. */
+  | { kind: "closing" };
+
+/** The tab turned out to run a conversation another tab already runs. */
+type Conflict = { conflictId: string; existingOwner: string };
+
 export default function TerminalView({
   sessionId,
   filePath,
   active,
   cwd,
+  provider,
   onStatus,
   onTakeOver,
+  onOpenSessionId,
 }: {
   sessionId: string;
   filePath: string;
   active: boolean;
   cwd?: string;
+  provider: Provider;
   onStatus?: (s: "live" | "exited" | "busy") => void;
   /** Stop this session's terminal wherever it runs, so this window can take it. */
   onTakeOver?: () => void;
+  onOpenSessionId?: (sessionId: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const [exited, setExited] = useState(false);
   const [started, setStarted] = useState(false);
-  const [blocked, setBlocked] = useState<{ owner: string | null } | null>(null);
+  const [blocked, setBlocked] = useState<Blocked | null>(null);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
   const blockedRef = useRef(false);
   blockedRef.current = blocked !== null;
   // Latest onStatus without re-subscribing the terminal-exit listener/effects.
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
+  // The session can change under a mounted view (a pending agy tab binds to its conversation); the xterm and
+  // its PTY must not, so everything that outlives a render reads these instead of the props.
+  const target = useRef({ sessionId, filePath, cwd, provider });
+  target.current = { sessionId, filePath, cwd, provider };
+  // The PTY this view talks to. Minted before each open, so output sent before the reply is already ours.
+  const ptyKeyRef = useRef<string>("");
 
-  // (Re)attempt to take the session's PTY: spawn if free, show the blocked
-  // overlay if another window owns it. Shared by first activation, Restart, and
-  // the "terminal-released" retry (when the owning window closes/exits).
-  const openPty = useCallback(() => {
+  // (Re)attempt to take the session's PTY: spawn if free, show why not otherwise. Shared by first activation,
+  // Restart, "Check again" / "Open anyway", and the "terminal-released" retry.
+  const openPty = useCallback(async (force = false) => {
     const t = termRef.current;
     if (!t) return;
-    invoke<{ status: string; owner: string | null }>("terminal_open", {
-      sessionId,
-      filePath,
-      rows: t.rows,
-      cols: t.cols,
-      newCwd: cwd ?? null,
-    })
-      .then((res) => {
-        if (res.status === "busy") {
-          setBlocked({ owner: res.owner });
-          onStatusRef.current?.("busy");
-        } else {
-          setBlocked(null);
-          setExited(false);
-          onStatusRef.current?.("live");
-        }
-      })
-      .catch((err) => t.write(`\r\n\x1b[31m[failed to start: ${err}]\x1b[0m\r\n`));
-  }, [sessionId, filePath, cwd]);
+    const proposed = crypto.randomUUID();
+    ptyKeyRef.current = proposed;
+    const { sessionId: sid, filePath: fp, cwd: c, provider: p } = target.current;
+    try {
+      const res = await invoke<{ status: OpenStatus; pty_key: string | null; owner: string | null }>("terminal_open", {
+        sessionId: sid,
+        filePath: fp,
+        rows: t.rows,
+        cols: t.cols,
+        newCwd: c ?? null,
+        provider: p,
+        ptyKey: proposed,
+        force,
+      });
+      if (res.status === "started" || res.status === "reused") {
+        ptyKeyRef.current = res.pty_key ?? proposed;
+        setBlocked(null);
+        setExited(false);
+        onStatusRef.current?.("live");
+        return;
+      }
+      ptyKeyRef.current = "";
+      setBlocked(res.status === "busy" ? { kind: "busy", owner: res.owner } : res.status === "external_lock" ? { kind: "external" } : { kind: "closing" });
+      if (res.status === "busy") onStatusRef.current?.("busy");
+    } catch (err) {
+      ptyKeyRef.current = "";
+      t.write(`\r\n\x1b[31m[failed to start: ${err}]\x1b[0m\r\n`);
+    }
+  }, []);
   const openPtyRef = useRef(openPty);
   openPtyRef.current = openPty;
+  const input = (data: string) => {
+    if (ptyKeyRef.current) invoke("terminal_input", { ptyKey: ptyKeyRef.current, data }).catch(() => {});
+  };
+  const resize = (t: Terminal) => {
+    if (ptyKeyRef.current) invoke("terminal_resize", { ptyKey: ptyKeyRef.current, rows: t.rows, cols: t.cols }).catch(() => {});
+  };
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const resizeRef = useRef(resize);
+  resizeRef.current = resize;
   // Configurable mono font. Read via a ref at terminal creation (so a font change
   // doesn't recreate/kill the terminal); a separate effect updates it live.
   const { config, resolvedTheme } = useConfig();
@@ -82,7 +129,7 @@ export default function TerminalView({
   const themeRef = useRef(theme);
   themeRef.current = theme;
   // Resolves once the terminal-output/exit listeners are attached. terminal_open
-  // (which spawns claude) awaits this so claude's first paint can't be emitted
+  // (which spawns the CLI) awaits this so its first paint can't be emitted
   // before we're listening — otherwise it's lost and the pane sticks on "Starting".
   const listenersReady = useRef<Promise<void> | null>(null);
   const listenersReadyResolve = useRef<(() => void) | null>(null);
@@ -100,18 +147,18 @@ export default function TerminalView({
 
     // macOS line-editing keys: xterm doesn't forward Cmd-modified keys to the
     // PTY (and the webview may grab ⌘←/⌫ as browser nav), so map them to the
-    // readline control sequences claude/shells understand. Returning false tells
+    // readline control sequences the CLIs and shells understand. Returning false tells
     // xterm not to process the event (we sent it ourselves).
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       // Shift+Enter → insert a newline, not submit. xterm.js encodes a bare CR
       // for both Enter and Shift+Enter (the Shift is only disambiguated under the
       // kitty/modifyOtherKeys protocols, which this embed doesn't negotiate), so
-      // claude can't tell them apart and submits. Emit ESC+CR — the Meta/Option+
-      // Enter sequence that is claude's built-in newline binding (no /terminal-setup).
+      // the CLI can't tell them apart and submits. Emit ESC+CR — the Meta/Option+
+      // Enter sequence both claude and agy take as a newline.
       if (e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        invoke("terminal_input", { sessionId, data: "\x1b\r" }).catch(() => {});
+        inputRef.current("\x1b\r");
         return false;
       }
       if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
@@ -125,7 +172,7 @@ export default function TerminalView({
                 : null;
         if (seq) {
           e.preventDefault();
-          invoke("terminal_input", { sessionId, data: seq }).catch(() => {});
+          inputRef.current(seq);
           return false;
         }
       }
@@ -144,35 +191,42 @@ export default function TerminalView({
     });
 
     const subs = [
-      subscribe<{ sessionId: string; data: string }>(
+      subscribe<{ ptyKey: string; data: string }>(
         "terminal-output",
         (e) => {
-          if (e.payload.sessionId === sessionId) {
+          if (e.payload.ptyKey === ptyKeyRef.current) {
             term.write(b64ToBytes(e.payload.data));
             setStarted(true);
           }
         },
         "window",
       ),
-      subscribe<{ sessionId: string }>(
+      subscribe<{ ptyKey: string }>(
         "terminal-exit",
         (e) => {
-          if (e.payload.sessionId === sessionId) {
+          if (e.payload.ptyKey === ptyKeyRef.current) {
             term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
             setExited(true);
+            setConflict(null);
             onStatusRef.current?.("exited");
           }
         },
         "window",
       ),
-      // The owning window closed/exited this session's PTY — it's free now.
-      // If we're blocked on it, retry the open to take it over.
+      // The session's PTY is gone, whoever owned it. If we're blocked on it, retry the open to take it over.
       subscribe<{ sessionId: string }>(
         "terminal-released",
         (e) => {
-          if (e.payload.sessionId === sessionId && blockedRef.current) {
-            openPtyRef.current();
+          if (e.payload.sessionId === target.current.sessionId && blockedRef.current) {
+            void openPtyRef.current();
           }
+        },
+        "window",
+      ),
+      subscribe<{ ptyKey: string; conflictId: string; existingOwner: string }>(
+        "terminal-bind-conflict",
+        (e) => {
+          if (e.payload.ptyKey === ptyKeyRef.current) setConflict(e.payload);
         },
         "window",
       ),
@@ -184,26 +238,25 @@ export default function TerminalView({
 
     const onData = term.onData((d) => {
       if (blockedRef.current) return;
-      invoke("terminal_input", { sessionId, data: d }).catch(() => {});
+      inputRef.current(d);
     });
 
-    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    // A window drag fires this dozens of times — resize once it settles so the CLI gets a single clean
+    // SIGWINCH to repaint at the final size.
+    const settle = debounce(120, () => {
+      try {
+        fit.fit();
+        resizeRef.current(term);
+      } catch {
+        /* ignore */
+      }
+    });
     const ro = new ResizeObserver(() => {
       // Skip while hidden (display:none → 0-size) so we never fit to a tiny size.
       if (host.clientWidth === 0 || host.clientHeight === 0) return;
-      // A blocked window must not resize the owner's PTY (pool is session-keyed).
+      // A blocked window must not resize the owner's PTY.
       if (blockedRef.current) return;
-      // Debounce: a window drag fires this dozens of times — resize once it
-      // settles so claude gets a single clean SIGWINCH to repaint at the final size.
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        try {
-          fit.fit();
-          invoke("terminal_resize", { sessionId, rows: term.rows, cols: term.cols }).catch(() => {});
-        } catch {
-          /* ignore */
-        }
-      }, 120);
+      settle();
     });
     ro.observe(host);
 
@@ -211,10 +264,10 @@ export default function TerminalView({
       subs.forEach((s) => s.off());
       onData.dispose();
       ro.disconnect();
-      clearTimeout(resizeTimer);
+      settle.cancel();
       term.dispose();
     };
-  }, [sessionId, filePath]);
+  }, []);
 
   // Apply a mono-font change to the live terminal (cell size changes → refit + resize).
   useEffect(() => {
@@ -223,11 +276,11 @@ export default function TerminalView({
     t.options.fontFamily = monoFont;
     try {
       fitRef.current?.fit();
-      invoke("terminal_resize", { sessionId, rows: t.rows, cols: t.cols }).catch(() => {});
+      resizeRef.current(t);
     } catch {
       /* ignore */
     }
-  }, [monoFont, sessionId]);
+  }, [monoFont]);
 
   // Apply a theme change to the live terminal. No refit: colours don't change
   // cell size. Keyed on the RESOLVED theme so an OS light/dark flip lands too.
@@ -240,7 +293,8 @@ export default function TerminalView({
   const openedRef = useRef(false);
   // On first activation (pane visible): open the xterm into the now-laid-out
   // host, fit, and spawn the PTY at the correct size. On later activations just
-  // refit. Always resize afterward to sync an existing PTY (e.g. after reload).
+  // refit. Always resize afterward: for a reused PTY that repaint also recovers
+  // whatever it sent while the open was in flight.
   useEffect(() => {
     if (!active) return;
     const t = termRef.current;
@@ -257,9 +311,9 @@ export default function TerminalView({
           /* ignore */
         }
         // Wait until the output/exit listeners are attached before spawning, so
-        // claude's first paint is never emitted into the void.
+        // the CLI's first paint is never emitted into the void.
         await listenersReady.current;
-        openPtyRef.current();
+        await openPtyRef.current();
       } else {
         try {
           f.fit();
@@ -267,31 +321,57 @@ export default function TerminalView({
           /* ignore */
         }
       }
-      // Sync the PTY to the current fit (covers reconnecting to an existing PTY).
-      invoke("terminal_resize", { sessionId, rows: t.rows, cols: t.cols }).catch(() => {});
+      resizeRef.current(t);
       t.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [active, sessionId, filePath]);
+  }, [active]);
 
   const restart = () => {
     const t = termRef.current;
     if (!t) return;
     t.clear();
     setStarted(false);
-    openPty();
+    void openPty();
   };
 
+  const cli = providerCliName(provider);
+  const conflictElsewhere = conflict && conflict.existingOwner !== getCurrentWebviewWindow().label;
   return (
-    <div className="relative h-full w-full" style={{ display: active ? "block" : "none" }}>
-      <div ref={hostRef} className="h-full w-full" />
+    <div className="relative h-full w-full flex-col" style={{ display: active ? "flex" : "none" }}>
+      {/* In the flow above the xterm, which refits below it, so the banner hides none of its lines. */}
+      {conflict && (
+        <div className="shrink-0 flex items-center gap-3 px-3 py-2 text-xs bg-[var(--color-surface)] border-b border-[var(--color-error)] text-[var(--color-text)]">
+          <span className="flex-1">
+            This tab resumed a conversation another tab already runs. Two {cli} processes writing one session can lose
+            its steps.
+          </span>
+          <button
+            onClick={() => invoke("terminal_close", { ptyKey: ptyKeyRef.current }).catch(() => {})}
+            className="px-2 py-1 rounded bg-[var(--color-accent)] text-white"
+          >
+            Close this tab
+          </button>
+          <button
+            onClick={() =>
+              conflictElsewhere
+                ? invoke("focus_window", { label: conflict.existingOwner }).catch(() => {})
+                : onOpenSessionId?.(conflict.conflictId)
+            }
+            className="px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-accent)]"
+          >
+            Switch to existing tab
+          </button>
+        </div>
+      )}
+      <div ref={hostRef} className="flex-1 min-h-0 w-full" />
       {!started && !exited && !blocked && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[var(--color-text-dim)] pointer-events-none">
           <Spinner size="md" />
-          <span className="text-sm">Starting claude…</span>
+          <span className="text-sm">Starting {cli}…</span>
         </div>
       )}
-      {blocked && (
+      {blocked?.kind === "busy" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-[var(--color-text-dim)]">
           <span className="text-sm">This session is already open in another window.</span>
           <div className="flex items-center gap-2">
@@ -312,6 +392,35 @@ export default function TerminalView({
               Open here instead
             </button>
           </div>
+        </div>
+      )}
+      {blocked?.kind === "external" && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-[var(--color-text-dim)]">
+          <span className="text-sm">An agy outside this app has this session open.</span>
+          <span className="text-xs max-w-sm">
+            Two agy processes on one conversation can each lose the other's steps. Close it there, or open it here
+            anyway.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void openPty(false)}
+              className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
+            >
+              Check again
+            </button>
+            <button
+              onClick={() => void openPty(true)}
+              className="px-3 py-1 rounded border border-[var(--color-border)] text-xs hover:text-[var(--color-text)] hover:border-[var(--color-accent)]"
+            >
+              Open anyway
+            </button>
+          </div>
+        </div>
+      )}
+      {blocked?.kind === "closing" && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[var(--color-text-dim)] pointer-events-none">
+          <Spinner size="md" />
+          <span className="text-sm">Waiting for the last {cli} to exit…</span>
         </div>
       )}
       {exited && (

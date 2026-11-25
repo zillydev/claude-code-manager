@@ -1,5 +1,7 @@
 import { X } from "lucide-react";
 import { hoverRevealClass } from "./Dropdown";
+import { providerCliName } from "../lib/provider";
+import type { Provider } from "../types";
 /** The Manager ↔ Terminal switch. Lives in the session header (right cluster on
  *  Manager, slim header on Terminal) rather than its own bar, to save a row.
  *  The Terminal button carries a live-terminal dot and a hover-✕ to close it. */
@@ -8,6 +10,7 @@ export default function TabToggle({
   onSelect,
   terminalLive = false,
   onClose,
+  provider = "claude",
 }: {
   activeTab: "manager" | "terminal";
   onSelect: (t: "manager" | "terminal") => void;
@@ -16,7 +19,10 @@ export default function TabToggle({
   terminalLive?: boolean;
   /** Close (kill) the current session's terminal; enables the hover-✕. */
   onClose?: () => void;
+  /** The CLI the terminal runs, as the tooltips name it. */
+  provider?: Provider;
 }) {
+  const cli = providerCliName(provider);
   const btn = (active: boolean) =>
     "px-3 py-1 text-sm rounded " +
     (active
@@ -38,7 +44,7 @@ export default function TabToggle({
             {terminalLive && (
               <span
                 className="inline-block w-1.5 h-1.5 rounded-full bg-green-500"
-                title="A claude terminal is running for this session"
+                title={`A ${cli} terminal is running for this session`}
               />
             )}
             Terminal
@@ -50,7 +56,7 @@ export default function TabToggle({
               e.stopPropagation();
               onClose!();
             }}
-            title="Close terminal session (stops claude)"
+            title={`Close terminal session (stops ${cli})`}
             className={
               `absolute right-1.5 ${hoverRevealClass} flex items-center px-0.5 ` +
               (activeTab === "terminal"

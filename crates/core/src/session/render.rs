@@ -962,6 +962,9 @@ pub struct ToolResultUpdate {
     pub images: Vec<RenderedImage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_changes: Option<FileChanges>,
+    /// Overwrites a result the call already shows: an `agy` command backgrounded at `RUNNING` that has since finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
 }
 
 /// Extract every tool_result in `events` (a tail batch), keyed for back-fill.
@@ -975,6 +978,7 @@ pub fn tool_result_updates(events: &[Event]) -> Vec<ToolResultUpdate> {
             is_error: e.is_error,
             images: e.images,
             file_changes: e.file_changes,
+            replace: false,
         })
         .collect()
 }

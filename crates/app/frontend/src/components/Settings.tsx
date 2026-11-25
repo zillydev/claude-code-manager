@@ -4,7 +4,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useConfig } from "../hooks/useConfig";
 import { useWindowView } from "../hooks/useWindowView";
-import { THEME_LIST, UI_FONTS, MONO_FONTS } from "../lib/config";
+import { THEME_LIST, UI_FONTS, MONO_FONTS, type AgySettings } from "../lib/config";
+import { checkAgyBinary, type AgyBinary } from "../lib/agyBinary";
 import { DEFAULT_MODE, MODES, modeById } from "../lib/appearance";
 import { useSessions } from "../hooks/useSessions";
 import { useUpdateAvailable } from "../hooks/useUpdateAvailable";
@@ -253,6 +254,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
         </Section>
 
         <Section title="Sessions">
+          <SubHeader>Claude Code</SubHeader>
           <CheckRow
             label="Skip even protected permission prompts"
             checked={config.sessions.evenMoreDangerouslySkipPermissions}
@@ -265,6 +267,8 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             as some <code>rm</code> commands. Set it here because an app opened from the Dock or Finder
             never reads your shell profile. Applies to sessions started after the change.
           </div>
+          <SubHeader>Antigravity (agy)</SubHeader>
+          <AgySection />
         </Section>
 
         <Section title="Integrations">
@@ -318,6 +322,10 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+function SubHeader({ children }: { children: ReactNode }) {
+  return <div className="text-xs font-medium text-[var(--color-text)] pt-1">{children}</div>;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -456,5 +464,100 @@ function LinkButton({ href, children }: { href: string; children: ReactNode }) {
     >
       {children}
     </button>
+  );
+}
+
+const AGY_MODES: [AgySettings["executionMode"], string][] = [
+  ["default", "Saved"],
+  ["auto", "Auto"],
+  ["accept-edits", "Accept edits"],
+  ["plan", "Plan"],
+];
+
+/** Settings → Sessions → Antigravity (agy): the flags every `agy` the app starts gets. */
+function AgySection() {
+  const { config, setConfig } = useConfig();
+  const agy = config.sessions.agy;
+  const set = (p: Partial<AgySettings>) => setConfig({ sessions: { agy: p } });
+  // Typed into locally and saved on blur or Enter, so a half-typed path never reaches a launch.
+  const [draft, setDraft] = useState(agy.binaryPath);
+  useEffect(() => setDraft(agy.binaryPath), [agy.binaryPath]);
+  const [binary, setBinary] = useState<AgyBinary | null>(null);
+  useEffect(() => {
+    let live = true;
+    checkAgyBinary(agy.binaryPath).then((b) => live && setBinary(b)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [agy.binaryPath]);
+  const commit = () => {
+    if (draft.trim() !== agy.binaryPath) set({ binaryPath: draft.trim() });
+  };
+
+  return (
+    <>
+      <Row label="Execution mode">
+        <div className="flex rounded border border-[var(--color-border)] overflow-hidden text-xs">
+          {AGY_MODES.map(([val, label]) => (
+            <button
+              key={val}
+              onClick={() => set({ executionMode: val })}
+              className={`px-2 py-1 ${
+                agy.executionMode === val
+                  ? "bg-[var(--color-accent)] text-white"
+                  : "text-[var(--color-text-dim)] hover:text-[var(--color-text)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <CheckRow label="Auto-approve tool permissions" checked={agy.autoApprove} onChange={(v) => set({ autoApprove: v })} />
+      <CheckRow label="Terminal sandbox" checked={agy.sandbox} onChange={(v) => set({ sandbox: v })} />
+      <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+        <code>--mode</code>, <code>--dangerously-skip-permissions</code> and <code>--sandbox</code>. Saved leaves the
+        mode to the one chosen in agy's own <code>/config</code>. Plan mode still waits for you to review its plan with
+        permissions skipped: the flag only answers tool prompts. Applies to sessions started after the change.
+      </div>
+      <Row label="Binary">
+        <input
+          type="text"
+          value={draft}
+          placeholder={binary?.overridden ? "" : (binary?.path ?? "agy")}
+          spellCheck={false}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit();
+            if (e.key === "Escape") {
+              // Reverts the field; the dialog stays open.
+              e.stopPropagation();
+              setDraft(agy.binaryPath);
+            }
+          }}
+          className="text-xs bg-[var(--color-bg)] text-[var(--color-text)] border border-[var(--color-border)] rounded px-1.5 py-1 w-52 outline-none focus:border-[var(--color-accent)]"
+        />
+      </Row>
+      <div className="flex items-center justify-between gap-2 text-[10px] leading-relaxed">
+        {binary?.error ? (
+          <span className="text-[var(--color-error)]">{binary.error}</span>
+        ) : binary?.path ? (
+          <span className="text-[var(--color-text-dim)] truncate" title={binary.path}>
+            {binary.overridden ? `✓ Using ${binary.path}` : `Auto-detected: ${binary.path}`}
+          </span>
+        ) : (
+          <span className="text-[var(--color-text-dim)]">Looking for agy…</span>
+        )}
+        {agy.binaryPath && (
+          <button
+            onClick={() => set({ binaryPath: "" })}
+            className="shrink-0 text-[var(--color-text-dim)] hover:text-[var(--color-accent)]"
+          >
+            Reset
+          </button>
+        )}
+      </div>
+    </>
   );
 }

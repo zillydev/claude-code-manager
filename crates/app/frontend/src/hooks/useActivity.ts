@@ -45,6 +45,15 @@ const toMap = (rows: Activity[]): Map<string, LiveActivity> =>
     ]),
   );
 
+export function rekeyActivity(m: Map<string, LiveActivity>, oldId: string, newId: string): Map<string, LiveActivity> {
+  const row = m.get(oldId);
+  if (!row) return m;
+  const next = new Map(m);
+  next.delete(oldId);
+  next.set(newId, row);
+  return next;
+}
+
 /**
  * Live per-session activity, pushed by the single backend poller (one scan
  * app-wide). Pulls once on mount for instant dots, then updates on each
@@ -56,10 +65,12 @@ export function useActivity(): Map<string, LiveActivity> {
     invoke<Activity[]>("session_activity")
       .then((rows) => setMap(toMap(rows)))
       .catch(() => {});
-    const un = subscribe<Activity[]>("activity-updated", (e) => setMap(toMap(e.payload)));
-    return () => {
-      un.off();
-    };
+    const subs = [
+      subscribe<Activity[]>("activity-updated", (e) => setMap(toMap(e.payload))),
+      // A pending agy tab's row answers to its conversation now, before the next poll says so.
+      subscribe<{ oldId: string; newId: string }>("terminal-session-bound", (e) => setMap((m) => rekeyActivity(m, e.payload.oldId, e.payload.newId))),
+    ];
+    return () => subs.forEach((s) => s.off());
   }, []);
   return map;
 }

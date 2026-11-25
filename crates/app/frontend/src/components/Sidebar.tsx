@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
-import type { SessionSummary, SortField, SortDir, DateRange } from "../types";
+import type { Provider, SessionSummary, SortField, SortDir, DateRange } from "../types";
 import Spinner from "./Spinner";
 import {
   SquareTerminal,
@@ -9,6 +9,7 @@ import {
   Ellipsis,
   FolderOpen,
   Search,
+  ChevronDown,
   Settings as SettingsIcon,
   StickyNote,
   X,
@@ -17,7 +18,8 @@ import Dropdown, { menuItemClass, ConfirmMenuItem, hoverRevealClass } from "./Dr
 import ContextMenu, { useContextMenu } from "./ContextMenu";
 import SessionFilters, { type ProviderFilter } from "./SessionFilters";
 import ProviderIcon from "./ProviderIcon";
-import { providerName } from "../lib/provider";
+import { providerFullName, providerName } from "../lib/provider";
+import { checkAgyBinary, type AgyBinary } from "../lib/agyBinary";
 import TagChip from "./TagChip";
 import TagEditor from "./TagEditor";
 import NoteEditor from "./NoteEditor";
@@ -60,7 +62,7 @@ interface Props {
   /** Deletes these sessions (one, from a row's menus, or a ⌘/⇧-click selection). */
   onDelete: (sessions: SessionSummary[]) => void | Promise<void>;
   /** Creates the session and resolves with its new id (so we can tag it). */
-  onNewSession: (cwd: string) => Promise<string>;
+  onNewSession: (cwd: string, provider: Provider) => Promise<string>;
   onViewTree: (s: SessionSummary) => void;
   onOpenSettings: () => void;
   /** Which sidebar pane is showing (Obsidian-style icon tabs). */
@@ -88,7 +90,17 @@ export default function Sidebar({
   findActivate,
 }: Props) {
   const { meta, setAlias, setSessionTags } = useSessionMeta();
-  const { config, loaded: configLoaded } = useConfig();
+  const { config, setConfig, loaded: configLoaded } = useConfig();
+  // The CLI `+ New` starts: the last one picked from its menu.
+  const newProvider: Provider = config.ui.defaultNewProvider === "agy" ? "agy" : "claude";
+  const [agyBinary, setAgyBinary] = useState<AgyBinary | null>(null);
+  const agyPath = config.sessions.agy.binaryPath;
+  const checkAgy = () => {
+    checkAgyBinary(agyPath)
+      .then(setAgyBinary)
+      .catch(() => {});
+  };
+  const agyMissing = !!agyBinary && !agyBinary.path;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draftAlias, setDraftAlias] = useState("");
   const [tagsFor, setTagsFor] = useState<SessionSummary | null>(null);
@@ -235,7 +247,7 @@ export default function Sidebar({
     if (!c) return;
     setCreating(true);
     try {
-      const id = await onNewSession(c);
+      const id = await onNewSession(c, newProvider);
       // Inherit the active tag filter. Without this a session created while
       // filtering is instantly invisible — it carries no tags, so it can't match
       // the filter you're looking at. Safe before claude writes the file: the
@@ -441,15 +453,69 @@ export default function Sidebar({
 
         {/* Filters row */}
         <div className="relative flex gap-1 flex-wrap items-center">
-          <button
-            onClick={() => setNewOpen((o) => !o)}
-            className="shrink-0 whitespace-nowrap text-xs px-2 py-1 rounded bg-[var(--color-accent)] text-white"
-            title="New session"
-          >
-            + New
-          </button>
+          <div className="inline-flex shrink-0 whitespace-nowrap rounded overflow-hidden bg-[var(--color-accent)] text-white text-xs">
+            <button
+              onClick={() => {
+                if (!newOpen && newProvider === "agy") checkAgy();
+                setNewOpen((o) => !o);
+              }}
+              className="px-1.5 py-1 hover:bg-white/10"
+              title={`New ${providerFullName(newProvider)} session`}
+            >
+              + {providerName(newProvider)}
+            </button>
+            <span className="w-px bg-white/25" />
+            <Dropdown
+              fullWidth
+              trigger={<ChevronDown size={11} />}
+              title="Start a session with…"
+              triggerClassName="h-full flex items-center px-0.5 py-1 hover:bg-white/10"
+              onOpenChange={(o) => o && checkAgy()}
+            >
+              {(close) => (
+                <div className="text-[var(--color-text)]">
+                  {(["claude", "agy"] as const).map((p) => (
+                    <button
+                      key={p}
+                      role="menuitem"
+                      className={menuItemClass}
+                      onClick={() => {
+                        close();
+                        if (p !== newProvider) setConfig({ ui: { defaultNewProvider: p } });
+                        setNewErr(null);
+                        setNewOpen(true);
+                      }}
+                    >
+                      New {providerName(p)} session…
+                      {p === "agy" && agyMissing && <span className="text-[var(--color-text-dim)]"> (not found)</span>}
+                    </button>
+                  ))}
+                  {agyMissing && (
+                    <button
+                      role="menuitem"
+                      className={`${menuItemClass} text-[var(--color-text-dim)]`}
+                      onClick={() => {
+                        close();
+                        onOpenSettings();
+                      }}
+                    >
+                      Settings…
+                    </button>
+                  )}
+                </div>
+              )}
+            </Dropdown>
+          </div>
           {newOpen && (
             <div className="absolute top-full left-0 right-0 mt-1 z-30 p-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg space-y-2">
+              {newProvider === "agy" && agyMissing && (
+                <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+                  agy isn't installed where the app looks.{" "}
+                  <button onClick={onOpenSettings} className="text-[var(--color-accent)] hover:underline">
+                    Settings…
+                  </button>
+                </div>
+              )}
               {selectedCwd && (
                 <button
                   onClick={() => createSession(selectedCwd)}
@@ -457,7 +523,7 @@ export default function Sidebar({
                   className="w-full text-left text-xs px-2 py-1 rounded bg-[var(--color-bg)] border border-[var(--color-border)] hover:border-[var(--color-accent)] truncate disabled:opacity-50"
                   title={selectedCwd}
                 >
-                  New in {shortenPath(selectedCwd)}
+                  New {providerName(newProvider)} in {shortenPath(selectedCwd)}
                 </button>
               )}
               <div className="flex gap-1">

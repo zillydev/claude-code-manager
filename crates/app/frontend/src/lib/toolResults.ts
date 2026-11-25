@@ -11,12 +11,14 @@ export interface ToolResultUpdate {
   is_error: boolean;
   images?: RenderedImage[];
   file_changes?: FileChanges;
+  /** Overwrites the result the call shows: an agy command backgrounded at RUNNING that has since finished. */
+  replace?: boolean;
 }
 
 /**
  * Attach `updates` to any tool_call block that matches by id and has no result
  * yet. Blocks already carrying a result (same-batch pairing) are left alone, so
- * a re-delivered result can never overwrite one. Returns the SAME array when
+ * a re-delivered result can never overwrite one, unless the update says `replace`. Returns the SAME array when
  * nothing matched, so callers can skip a pointless re-render.
  */
 export function patchToolResults(
@@ -30,9 +32,9 @@ export function patchToolResults(
     if (t.type !== "assistant") return t;
     let turnChanged = false;
     const blocks = t.blocks.map((b) => {
-      if (b.type === "tool_call" && !b.result) {
+      if (b.type === "tool_call") {
         const u = byId.get(b.id);
-        if (u) {
+        if (u && (!b.result || u.replace)) {
           turnChanged = true;
           return {
             ...b,
@@ -49,4 +51,31 @@ export function patchToolResults(
     return t;
   });
   return changed ? next : turns;
+}
+
+/**
+ * Append live-tailed turns. An assistant turn carrying the shown last turn's `uuid` continues it (an agy reply
+ * going on after its tool ran), as a full open would have merged it; a compaction freezes every turn before it.
+ */
+export function appendTurns(turns: RenderedTurn[], incoming: RenderedTurn[]): RenderedTurn[] {
+  if (incoming.length === 0) return turns;
+  let out = [...turns];
+  for (const t of incoming) {
+    const last = out[out.length - 1];
+    if (t.type === "assistant" && last?.type === "assistant" && last.uuid === t.uuid) {
+      const seen = new Set(last.uuids);
+      out[out.length - 1] = {
+        ...last,
+        blocks: [...last.blocks, ...t.blocks],
+        uuids: [...last.uuids, ...t.uuids.filter((u) => !seen.has(u))],
+        fork_uuid: t.fork_uuid,
+      };
+      continue;
+    }
+    if (t.type === "compaction") {
+      out = out.map((x) => ((x.type === "user" || x.type === "assistant") && x.editable ? { ...x, editable: false } : x));
+    }
+    out.push(t);
+  }
+  return out;
 }

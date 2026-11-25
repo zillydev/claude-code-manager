@@ -4,6 +4,7 @@
 pub mod discover;
 pub mod presence;
 pub mod proto;
+pub mod tail;
 pub mod transcript;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -352,6 +353,13 @@ pub fn read_meta(conn: &Connection) -> rusqlite::Result<DbMeta> {
         }
     }
     Ok(meta)
+}
+
+/// The directory a session works in, from its database, else its summary row.
+pub fn read_cwd(db: &Path) -> Option<String> {
+    let files = SessionFiles::from_db(db)?;
+    let from_db = open_db_ro(db).and_then(|c| read_meta(&c)).ok().and_then(|m| m.cwd);
+    from_db.or_else(|| summaries(&files.root).ok()?.rows.get(&files.id)?.workspace.clone())
 }
 
 /// The first step at or after which the conversation has a subagent, which is where `agy` stops

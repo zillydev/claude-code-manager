@@ -32,7 +32,7 @@ pub struct Tag {
     pub archived: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -100,9 +100,38 @@ pub fn save(meta: &SessionMeta) -> std::io::Result<()> {
     save_to(&meta_path(), meta)
 }
 
+/// Remove `pending:*` entries: tags given to `+ New` agy tabs that closed before they bound. Run once at
+/// startup, never in `load`, which every new window calls while another's pending tab is still live.
+pub fn drop_pending() {
+    let path = meta_path();
+    if !path.exists() {
+        return;
+    }
+    let mut meta = load_from(&path);
+    if without_pending(&mut meta) {
+        let _ = save_to(&path, &meta);
+    }
+}
+
+fn without_pending(meta: &mut SessionMeta) -> bool {
+    let before = meta.sessions.len();
+    meta.sessions.retain(|id, _| !id.starts_with("pending:"));
+    meta.sessions.len() != before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pending_entries_are_dropped() {
+        let mut meta = SessionMeta::default();
+        meta.sessions.insert("pending:abc".into(), SessionEntry::default());
+        meta.sessions.insert("11111111-2222-4333-8444-555555555555".into(), SessionEntry::default());
+        assert!(without_pending(&mut meta));
+        assert_eq!(meta.sessions.keys().collect::<Vec<_>>(), ["11111111-2222-4333-8444-555555555555"]);
+        assert!(!without_pending(&mut meta), "nothing left to drop");
+    }
 
     fn tmp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("cm-meta-test-{name}")).join("session-meta.json")

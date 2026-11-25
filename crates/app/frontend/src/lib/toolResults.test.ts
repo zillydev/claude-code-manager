@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { patchToolResults, type ToolResultUpdate } from "./toolResults";
+import { appendTurns, patchToolResults, type ToolResultUpdate } from "./toolResults";
 import type { RenderedTurn } from "../types";
 
 const toolCall = (id: string, result: { text: string; is_error: boolean } | null) => ({
@@ -73,5 +73,36 @@ describe("patchToolResults", () => {
     const next = patchToolResults([untouched, target], [up("toolu_slow")]);
     expect(next[0]).toBe(untouched); // same reference → memoized Turn skips
     expect(next[1]).not.toBe(target);
+  });
+});
+
+describe("replace", () => {
+  it("overwrites a shown result only when the update says so", () => {
+    const turns = [asstTurn([toolCall("t1", { text: "RUNNING", is_error: false })])];
+    const done: ToolResultUpdate = { tool_use_id: "t1", text: "built", is_error: false };
+    expect(patchToolResults(turns, [done])).toBe(turns);
+    const [t] = patchToolResults(turns, [{ ...done, replace: true }]) as AssistantTurn[];
+    expect(t.blocks[0]).toMatchObject({ result: { text: "built" } });
+  });
+});
+
+describe("appendTurns", () => {
+  const user: RenderedTurn = { type: "user", timestamp: null, text: "hi", uuid: "p", edit_index: 0, fork_index: 0, edit_uuid: "p", fork_uuid: "p", uuids: ["p"], editable: true };
+
+  it("continues the last assistant turn when the new one carries its uuid", () => {
+    const shown = [user, asstTurn([toolCall("t1", null)])];
+    const more = { ...(asstTurn([{ type: "text", text: "done" }]) as AssistantTurn), uuids: ["u1", "u2"], fork_uuid: "u2" };
+    const out = appendTurns(shown, [more]);
+    expect(out).toHaveLength(2);
+    const last = out[1] as AssistantTurn;
+    expect(last.blocks.map((b) => b.type)).toEqual(["tool_call", "text"]);
+    expect([last.uuids, last.fork_uuid]).toEqual([["u1", "u2"], "u2"]);
+  });
+
+  it("appends any other turn, and a compaction freezes what came before", () => {
+    const out = appendTurns([user], [{ type: "compaction", messages_before: 1 }, { ...user, uuid: "q" }]);
+    expect(out.map((t) => t.type)).toEqual(["user", "compaction", "user"]);
+    expect((out[0] as typeof user).editable).toBe(false);
+    expect((out[2] as typeof user).editable).toBe(true);
   });
 });

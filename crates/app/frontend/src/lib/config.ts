@@ -17,6 +17,8 @@ export interface Config {
     defaultTab: "manager" | "terminal";
     /** Launch-only sidebar project filter: "" | `name:<n>` | `dir:<cwd>`. */
     defaultProject: string;
+    /** The CLI `+ New` starts, the last one picked. */
+    defaultNewProvider: "claude" | "agy";
   };
   appearance: {
     /** The appearance mode a new window starts in (see lib/appearance.ts). */
@@ -29,7 +31,20 @@ export interface Config {
   sessions: {
     /** Start the app's sessions with CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1. */
     evenMoreDangerouslySkipPermissions: boolean;
+    agy: AgySettings;
   };
+}
+
+/** The flags every `agy` the app starts gets. */
+export interface AgySettings {
+  /** `--mode`; "default" leaves it off, so agy keeps the mode saved in its own settings. */
+  executionMode: "default" | "auto" | "accept-edits" | "plan";
+  /** `--dangerously-skip-permissions`. */
+  autoApprove: boolean;
+  /** `--sandbox`. */
+  sandbox: boolean;
+  /** The `agy` to run instead of the one on PATH; `~/` is the home directory. */
+  binaryPath: string;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -42,10 +57,14 @@ export const DEFAULT_CONFIG: Config = {
     sidebarCollapsed: false,
     defaultTab: "manager",
     defaultProject: "",
+    defaultNewProvider: "claude",
   },
   appearance: { defaultMode: "default" },
   integrations: { publishStatus: false },
-  sessions: { evenMoreDangerouslySkipPermissions: false },
+  sessions: {
+    evenMoreDangerouslySkipPermissions: false,
+    agy: { executionMode: "default", autoApprove: true, sandbox: false, binaryPath: "" },
+  },
 };
 
 /** The 16 `--color-*` variables for each preset theme. */

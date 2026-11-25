@@ -82,21 +82,38 @@ pub fn stamp_hosted(
         stamp(&mut row, h, exits.get(id).copied());
         if row.state.file == FileTurn::Empty {
             let Some(h) = h else { continue };
-            // A session with no file yet is one ccm started, and it only starts Claude Code's.
-            let file_path = match (s, &roots.claude, uuid::Uuid::parse_str(id)) {
-                (Some(s), ..) => s.file_path.clone(),
-                (None, Some(root), Ok(u)) => paths::session_file_path(root, &h.cwd, u),
-                (None, ..) => continue,
-            };
+            let Some(file_path) = s.map(|s| s.file_path.clone()).or_else(|| pending_path(h, roots)) else { continue };
             row.last_event_at = h.started_at;
             row.pending = Some(PendingSession {
                 cwd: h.cwd.clone(),
                 file_path: file_path.to_string_lossy().into_owned(),
                 project_label: paths::label_from_cwd(&h.cwd),
-                provider: s.map_or(Provider::Claude, |s| s.provider),
+                provider: h.provider,
             });
         }
         activity.push(row);
+    }
+}
+
+/// Where a hosted session discovery has not listed yet will be: Claude Code's file is named by the id it was
+/// started under; an `agy` tab still pending has none (empty), one just bound has its database.
+fn pending_path(h: &Hosted, roots: &Roots) -> Option<std::path::PathBuf> {
+    if crate::terminal::is_pending(&h.session_id) {
+        return Some(std::path::PathBuf::new());
+    }
+    let id = uuid::Uuid::parse_str(&h.session_id).ok()?;
+    match h.provider {
+        Provider::Claude => Some(paths::session_file_path(roots.claude.as_ref()?, &h.cwd, id)),
+        Provider::Agy => Some(paths::agy_conversations_dir(roots.agy.as_ref()?).join(format!("{id}.db"))),
+    }
+}
+
+/// Sessions whose terminal is stopping: whatever their lock says for the next moments, nothing of ours runs them.
+pub fn stamp_closing(activity: &mut [SessionActivity], closing: &std::collections::BTreeSet<String>) {
+    for a in activity.iter_mut().filter(|a| closing.contains(&a.id)) {
+        if a.state.external.is_some() {
+            a.state.external = Some(ExternalState::Free);
+        }
     }
 }
 
@@ -144,6 +161,7 @@ mod tests {
     fn hosted(id: &str) -> Hosted {
         Hosted {
             session_id: id.into(),
+            provider: Provider::Claude,
             owner: "main".into(),
             last_busy_at: NOW - 1,
             last_interrupt_at: 0,
@@ -291,6 +309,36 @@ mod tests {
         let agy_only = Roots { claude: None, agy: Some("/agy".into()) };
         stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), Vec::new, &agy_only);
         assert!(activity.is_empty());
+    }
+
+    #[test]
+    fn an_agy_tab_still_pending_gets_a_row_with_no_file() {
+        let mut h = hosted("pending:abc");
+        h.provider = Provider::Agy;
+        let rows = run(&[h], vec![]);
+        let p = rows[0].pending.as_ref().expect("a pending row");
+        assert_eq!((p.file_path.as_str(), p.provider), ("", Provider::Agy));
+    }
+
+    #[test]
+    fn an_agy_tab_just_bound_is_pending_at_its_database() {
+        let mut h = hosted(ID);
+        h.provider = Provider::Agy;
+        let mut activity = Vec::new();
+        let both = Roots { claude: Some("/root".into()), agy: Some("/agy".into()) };
+        stamp_hosted(&mut activity, &[h], &BTreeMap::new(), Vec::new, &both);
+        assert_eq!(activity[0].pending.as_ref().unwrap().file_path, format!("/agy/conversations/{ID}.db"));
+    }
+
+    #[test]
+    fn a_closing_agy_session_is_held_by_no_process() {
+        let mut row = SessionActivity::from_file(ID.into(), FileTurn::Claude { at: NOW - 1 });
+        row.state.external = Some(ExternalState::Running);
+        let claude = SessionActivity::from_file("c".into(), FileTurn::Claude { at: NOW - 1 });
+        let mut rows = [row, claude];
+        stamp_closing(&mut rows, &[ID.to_string(), "c".to_string()].into());
+        assert_eq!(rows[0].state.external, Some(ExternalState::Free), "its lock outlives the close by a moment");
+        assert_eq!(rows[1].state.external, None, "Claude Code has no lock to read");
     }
 
     #[test]
