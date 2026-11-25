@@ -49,14 +49,14 @@ pub struct Facts {
     /// Usage no turn carries (an Antigravity checkpoint's), added to the session's totals; a slot
     /// the provider does not report is `None`, and so is the session's total for it.
     pub tokens: [Option<u64>; 4],
-    /// Blanked in the text a content key hashes: a fork rewrites its source's id to its own.
-    pub own_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TurnFacts {
     /// The content key's timestamp at full precision.
     pub key_ts: Option<DateTime<Utc>>,
+    /// The key hashes the turn's text and calls too, as a timestamp that may repeat does not tell turns apart.
+    pub key_content: bool,
     /// The turn is only an interrupt marker: its kind is `interrupt`.
     pub marker: bool,
     pub interrupted: bool,
@@ -338,6 +338,7 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
             };
             TurnFacts {
                 key_ts: turn.ts,
+                key_content: true,
                 marker,
                 interrupted: marker,
                 model: first_assistant(&assistants, |a| a.message.model.clone()),
@@ -367,7 +368,6 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
         calls: call_facts(&session.events, doc),
         events: event_rows(session, doc),
         tokens: [Some(0); 4],
-        own_id: None,
     }
 }
 
@@ -442,8 +442,12 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         }
         let model = planners().map(|l| l.model.as_str()).find(|m| !m.is_empty()).map(split_model_effort);
         let head = of().next();
+        // A fork copies a step with its creation time to the nanosecond, so that time names the turn it starts in any
+        // session, even where the fork cut the turn short. Only the export's time, cut to the second, may repeat.
+        let db_time = head.and_then(|s| s.row).and_then(|r| r.created_at);
         turns.push(TurnFacts {
-            key_ts: head.and_then(|s| s.created()),
+            key_ts: db_time.or_else(|| head.and_then(|s| s.created())),
+            key_content: db_time.is_none(),
             marker: turn.kind == Kind::ApiError && turn.prose() == CANCELED_TEXT,
             interrupted: of().any(|s| s.progress() == Progress::Canceled),
             model: model.map(|(m, _)| m.to_string()).filter(|m| !m.is_empty()),
@@ -559,6 +563,5 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         calls,
         events,
         tokens: extra,
-        own_id: Some(loaded.files.id.to_string()),
     }
 }

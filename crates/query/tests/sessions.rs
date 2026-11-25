@@ -8,51 +8,15 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use claude_code_manager_core::session::reader::find as reader_find;
+use claude_code_manager_core::store::agy::testkit::Fixture;
+use claude_code_manager_core::store::agy::{agy_step_uuid, fork};
 use claude_code_manager_query::out::{self, Entry, Zone};
 use claude_code_manager_query::store::{self, Store};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, rows, sql, Scope, Sessions};
 use kit::*;
 
-fn q(s: &Sessions, query: &str) -> String {
-    sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap().text(80, None)
-}
-
-fn one(s: &Sessions, query: &str) -> i64 {
-    s.conn().query_row(query, [], |r| r.get::<_, Option<i64>>(0)).unwrap().unwrap_or(0)
-}
-
 fn with_copies() -> Scope {
     Scope { copies: true, ..Scope::default() }
-}
-
-/// Every stored row, by session id, without what differs from one machine or run to the next.
-fn dump(conn: &Connection) -> String {
-    let mut out = String::new();
-    let sessions = "select id, dir, cwd, project, branch, title, started, ended, turns, prompts, calls, failed, compactions, abandoned,
-                    subagents, workflows, in_tok, out_tok, cache_write, cache_read, read_chars, stamp, versions, error
-                    from s_sessions order by id";
-    let child = |table: &str, order: &str| format!("select s.id, t.* from {table} t join s_sessions s on s.key = t.session order by s.id, {order}");
-    let tables = [
-        ("s_sessions", sessions.to_string(), None),
-        ("s_turns", child("s_turns", "t.n"), Some(1)),
-        ("s_calls", child("s_calls", "t.n, t.k"), Some(1)),
-        ("s_replies", child("s_replies", "t.n"), Some(1)),
-        ("s_questions", child("s_questions", "t.n, t.k, t.q"), Some(1)),
-        ("s_events", child("s_events", "t.ts, t.type, t.data"), Some(1)),
-    ];
-    for (name, query, skip) in tables {
-        out.push_str(&format!("== {name}\n"));
-        let mut stmt = conn.prepare(&query).unwrap();
-        let columns = stmt.column_count();
-        let mut rows = stmt.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            let cells: Vec<String> =
-                (0..columns).filter(|i| Some(*i) != skip).map(|i| format!("{:?}", row.get::<_, rusqlite::types::Value>(i).unwrap())).collect();
-            out.push_str(&cells.join("|"));
-            out.push('\n');
-        }
-    }
-    out
 }
 
 fn fnv(text: &str) -> String {
@@ -766,6 +730,11 @@ enum Op {
     Append(u8, u8),
     Delete(u8),
     Fork(u8, u8, bool),
+    AgyNew(u8),
+    AgyAppend(u8, u8),
+    AgyDelete(u8),
+    /// agy's database copied and cut by the app's fork.
+    AgyFork(u8, u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -774,7 +743,23 @@ fn op() -> impl Strategy<Value = Op> {
         (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::Append(s, n)),
         any::<u8>().prop_map(Op::Delete),
         (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(s, n, stamp)| Op::Fork(s, n, stamp)),
+        any::<u8>().prop_map(Op::AgyNew),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyAppend(s, n)),
+        any::<u8>().prop_map(Op::AgyDelete),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyFork(s, n)),
     ]
+}
+
+/// One prompt and its reply as agy writes them: a command that passes or fails, then text.
+fn agy_exchange(f: &mut Fixture, tag: usize, variant: u8) {
+    f.user(&format!("prompt {tag} {variant}"))
+        .planner("working", &[("run_command", json!({ "CommandLine": format!("make step-{variant}") }))]);
+    if variant.is_multiple_of(3) {
+        f.failed_result("make: *** no rule");
+    } else {
+        f.result("ok");
+    }
+    f.planner(&format!("done {tag}"), &[]);
 }
 
 fn exchange(l: &mut Lines, tag: usize, variant: u8) {
@@ -794,6 +779,9 @@ proptest! {
     fn syncing_gives_the_rows_of_a_build_from_nothing(ops in proptest::collection::vec(op(), 1..9)) {
         let root = Root::new();
         let mut sessions: Vec<(String, Lines)> = Vec::new();
+        let mut agy: Vec<Fixture> = Vec::new();
+        // Forks the app made: deleted, never appended to.
+        let mut agy_forks: Vec<std::path::PathBuf> = Vec::new();
         let mut made = 0usize;
         let mut store = Store::open(&root.roots(), &root.cache()).unwrap();
         for (step, op) in ops.iter().enumerate() {
@@ -824,6 +812,39 @@ proptest! {
                     sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), fork));
                     made += 1;
                 }
+                Op::AgyNew(v) => {
+                    let id = uuid::Uuid::parse_str(&format!("{:08x}-0000-0000-0000-00000000000a", 0x2000_0000 + made)).unwrap();
+                    let mut f = Fixture::new(&root.agy(), id, if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
+                    f.start += chrono::Duration::minutes(made as i64);
+                    agy_exchange(&mut f, step * 10, *v);
+                    agy.push(f);
+                    made += 1;
+                }
+                Op::AgyAppend(s, v) => {
+                    let Some(i) = pick(*s, agy.len()) else { continue };
+                    agy_exchange(&mut agy[i], step * 10 + 1, *v);
+                }
+                Op::AgyDelete(s) => {
+                    let forks = agy_forks.len();
+                    let Some(i) = pick(*s, agy.len() + forks) else { continue };
+                    if i < forks {
+                        std::fs::remove_file(agy_forks.remove(i)).unwrap();
+                    } else {
+                        std::fs::remove_file(agy.remove(i - forks).files().db).unwrap();
+                    }
+                }
+                Op::AgyFork(s, n) => {
+                    let Some(i) = pick(*s, agy.len()) else { continue };
+                    let f = &mut agy[i];
+                    let files = f.write();
+                    std::fs::remove_file(files.presence_lock()).ok();
+                    let cut = *n as u64 % f.next();
+                    let forked = fork::fork(&files.db, agy_step_uuid(f.cid, cut)).unwrap();
+                    agy_forks.push(forked.new_path.into());
+                }
+            }
+            for f in &mut agy {
+                f.write();
             }
             for (id, lines) in &sessions {
                 root.write(id, lines);
@@ -845,12 +866,13 @@ proptest! {
         until in prop_oneof![Just(None), Just(Some("2026-03-01T10:15:00.250Z")), Just(Some("2026-03-05T09:07:00.500Z")), Just(Some("2026-02-01T00:00:00.000Z"))],
         only in prop_oneof![Just(vec![]), Just(vec!["aaaaaaaa"]), Just(vec!["bbbb", "cccccccc-0000"])],
         copies in any::<bool>(),
+        provider in prop_oneof![Just(None), Just(Some("claude")), Just(Some("agy"))],
     ) {
-        let root = corpus();
+        let root = mixed_corpus();
         let everything = root.open(with_copies());
         let scope = Scope {
             project: project.map(str::to_string),
-            provider: None,
+            provider: provider.map(str::to_string),
             since: since.map(str::to_string),
             until: until.map(str::to_string),
             sessions: only.iter().map(|s| s.to_string()).collect(),
@@ -861,13 +883,17 @@ proptest! {
             t.rows.iter().map(|r| r.iter().map(|v| format!("{v:?}")).collect()).collect()
         };
         // From the unscoped views: which sessions pass the filters, and which turns are copies.
-        let passes = |sid: &str, cwd: &str| {
-            project.is_none_or(|p| cwd.to_lowercase().contains(&p.to_lowercase())) && (only.is_empty() || only.iter().any(|o| format!("{sid}-0000").starts_with(o)))
-        };
         let inside = |ts: &str| since.is_none_or(|s| ts >= s) && until.is_none_or(|u| ts <= u);
         let text = |v: &str| v.trim_start_matches("Text(\"").trim_end_matches("\")").to_string();
         let cwd_of: std::collections::HashMap<String, String> =
             rows(&everything, "select sid, cwd from sessions").into_iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
+        let provider_of: std::collections::HashMap<String, String> =
+            rows(&everything, "select sid, provider from sessions").into_iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
+        let passes = |sid: &str, cwd: &str| {
+            project.is_none_or(|p| cwd.to_lowercase().contains(&p.to_lowercase()))
+                && (only.is_empty() || only.iter().any(|o| format!("{sid}-0000").starts_with(o)))
+                && provider.is_none_or(|p| provider_of[sid] == p)
+        };
         let copy: BTreeSet<(String, String)> =
             rows(&everything, "select sid, n from turns where copy").into_iter().map(|r| (text(&r[0]), r[1].clone())).collect();
         let visible = |sid: &str, n: &str, ts: &str| passes(sid, &cwd_of[sid]) && inside(ts) && (copies || !copy.contains(&(sid.to_string(), n.to_string())));

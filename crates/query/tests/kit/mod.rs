@@ -8,7 +8,9 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
 use claude_code_manager_core::store::paths::{encode_project_dir, Roots};
-use claude_code_manager_query::{Scope, Sessions};
+use rusqlite::Connection;
+
+use claude_code_manager_query::{sql, Scope, Sessions};
 
 /// uuid whose first group is `tag` repeated, so tests can write ids by hand.
 pub fn uid(tag: &str) -> String {
@@ -301,3 +303,60 @@ pub fn corpus() -> Root {
     root.write(C, &session_c());
     root
 }
+
+/// The corpus, and an Antigravity session in A's project and span of time.
+pub fn mixed_corpus() -> Root {
+    let root = corpus();
+    let id = uuid::Uuid::parse_str("dddddddd-0000-0000-0000-000000000004").unwrap();
+    let mut f = claude_code_manager_core::store::agy::testkit::Fixture::new(&root.agy(), id, "/work/app");
+    f.start = "2026-03-01T10:03:00Z".parse().unwrap();
+    f.user("merge")
+        .planner("", &[("run_command", json!({ "CommandLine": "git merge main" }))])
+        .failed_result("merge conflict in lib.rs")
+        .planner("Conflict in lib.rs.", &[])
+        .user("take theirs")
+        .planner("", &[("ask_question", json!({ "questions": [{ "question": "Which side?", "options": ["Theirs", "Ours"] }] }))])
+        .result("A1: Theirs")
+        .planner("Took theirs.", &[]);
+    f.write();
+    root
+}
+
+pub fn q(s: &Sessions, query: &str) -> String {
+    sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap().text(80, None)
+}
+
+pub fn one(s: &Sessions, query: &str) -> i64 {
+    s.conn().query_row(query, [], |r| r.get::<_, Option<i64>>(0)).unwrap().unwrap_or(0)
+}
+
+/// Every stored row, by session id, without what differs from one machine or run to the next.
+pub fn dump(conn: &Connection) -> String {
+    let mut out = String::new();
+    let sessions = "select id, dir, cwd, project, branch, title, started, ended, turns, prompts, calls, failed, compactions, abandoned,
+                    subagents, workflows, in_tok, out_tok, cache_write, cache_read, read_chars, stamp, versions, error
+                    from s_sessions order by id";
+    let child = |table: &str, order: &str| format!("select s.id, t.* from {table} t join s_sessions s on s.key = t.session order by s.id, {order}");
+    let tables = [
+        ("s_sessions", sessions.to_string(), None),
+        ("s_turns", child("s_turns", "t.n"), Some(1)),
+        ("s_calls", child("s_calls", "t.n, t.k"), Some(1)),
+        ("s_replies", child("s_replies", "t.n"), Some(1)),
+        ("s_questions", child("s_questions", "t.n, t.k, t.q"), Some(1)),
+        ("s_events", child("s_events", "t.ts, t.type, t.data"), Some(1)),
+    ];
+    for (name, query, skip) in tables {
+        out.push_str(&format!("== {name}\n"));
+        let mut stmt = conn.prepare(&query).unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<String> =
+                (0..columns).filter(|i| Some(*i) != skip).map(|i| format!("{:?}", row.get::<_, rusqlite::types::Value>(i).unwrap())).collect();
+            out.push_str(&cells.join("|"));
+            out.push('\n');
+        }
+    }
+    out
+}
+

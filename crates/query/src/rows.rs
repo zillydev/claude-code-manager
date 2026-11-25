@@ -312,7 +312,7 @@ pub fn of(source: Source<'_>) -> SessionRows {
 
 /// Every row of one session, from its `Doc` and what its provider records beyond it.
 pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
-    let Facts { cwd, branch, stamp, versions, turns: turn_facts, calls: call_facts, events: event_rows, tokens: extra, own_id } = facts;
+    let Facts { cwd, branch, stamp, versions, turns: turn_facts, calls: call_facts, events: event_rows, tokens: extra } = facts;
     let mut turn_rows: Vec<TurnRow> = Vec::with_capacity(doc.turns.len());
     let mut call_rows: Vec<CallRow> = Vec::new();
     let mut question_rows_all: Vec<QuestionRow> = Vec::new();
@@ -346,11 +346,8 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
             }
         }
         let tool_ids: Vec<&str> = turn.calls().map(|c| c.id.as_str()).collect();
-        let key_text = match own_id.as_deref() {
-            Some(id) if text.contains(id) => std::borrow::Cow::Owned(text.replace(id, "\u{1}")),
-            _ => std::borrow::Cow::Borrowed(text.as_str()),
-        };
-        let key = tf.key_ts.and_then(|t| t.timestamp_nanos_opt()).map(|ns| derive::content_key(ns, kind, &key_text, &tool_ids));
+        let (key_text, key_ids) = if tf.key_content { (text.as_str(), &tool_ids[..]) } else { ("", &[][..]) };
+        let key = tf.key_ts.and_then(|t| t.timestamp_nanos_opt()).map(|ns| derive::content_key(ns, kind, key_text, key_ids));
         closings.push(if turn.kind == Kind::Assistant { closing(turn) } else { (None, false) });
         last_calls.push((turn.kind == Kind::Assistant).then(|| turn.call_count()).filter(|n| *n > 0));
         turn_rows.push(TurnRow {
