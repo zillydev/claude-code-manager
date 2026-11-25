@@ -26,3 +26,13 @@ message = """
 Reveal hover-only controls with hoverRevealClass from src/components/Dropdown.tsx. A hand-written
 `invisible group-hover:visible` also hides any Dropdown menu opened inside it once the pointer leaves the row.
 """
+
+[[rule]]
+id = "background-stdin-feeder"
+pattern = '''<\s*<\(\s*(tail\s+-f|yes|sleep|cat)\b'''
+include = ["scripts/**"]
+message = """
+Keep a background process alive with a wait of its own (Python's signal.pause(), a read on a FIFO the script
+holds open), not stdin from a process substitution: nothing waits for <(tail -f /dev/null), so killing the reader
+leaves the feeder and its subshell running after the script exits.
+"""
