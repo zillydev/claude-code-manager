@@ -185,13 +185,13 @@ scripts/ui key Escape
 scripts/ui click 'text=Clear'
 
 # A session an agy process has open is not deleted: the error says so and the session stays open.
-held="$(mktemp -d)/held"
-mkfifo "$held"
-python3 -I -c 'import fcntl, sys; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); sys.stdin.read()' \
-  "$PROOF_AGY_SANDBOX/presence/$(session F).lock" < <(tail -f /dev/null) >"$held" &
+held="$(mktemp -d)"
+mkfifo "$held/fifo"
+python3 -I -c 'import fcntl, signal, sys; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); signal.pause()' \
+  "$PROOF_AGY_SANDBOX/presence/$(session F).lock" >"$held/fifo" &
 holder=$!
-trap 'kill "$holder" 2>/dev/null || true' EXIT
-read -r _ <"$held"
+trap 'kill "$holder" 2>/dev/null || true; rm -rf "$held"' EXIT
+read -r _ <"$held/fifo"
 scripts/ui click "$(row F)"
 scripts/ui wait "$(msg F 3)" --timeout 10
 scripts/ui click --right "$(row F)"

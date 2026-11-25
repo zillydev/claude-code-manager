@@ -25,7 +25,8 @@ new_agy() {
   scripts/ui wait 'text=fake agy --dangerously-skip-permissions --mode plan --log-file' --timeout 10
 }
 outside=""
-trap 'kill "$outside" 2>/dev/null || true' EXIT
+fifos="$(mktemp -d)"
+trap 'kill "$outside" 2>/dev/null || true; rm -rf "$fifos"' EXIT
 
 scripts/ui focus
 scripts/ui wait "$(row "$(session A)")" --timeout 10
@@ -71,9 +72,11 @@ scripts/ui wait "text=fake agy --conversation $bound --dangerously-skip-permissi
 
 # An agy outside the app holds B: its terminal waits for it, and opens once it lets go.
 b="$(session B)"
-# Its banner comes once it holds the session's lock.
-exec {held}< <(sleep 300 | HOME="$PROOF_AGY_HOME" "$fake" --conversation "$b")
+# Its banner comes once it holds the session's lock. Its stdin is a FIFO this script holds open, so it waits there.
+mkfifo "$fifos/stdin"
+exec {held}< <(HOME="$PROOF_AGY_HOME" "$fake" --conversation "$b" <"$fifos/stdin")
 outside=$!
+exec {keep}>"$fifos/stdin"
 read -r -u "$held" _
 scripts/ui click "$(row "$b")"
 scripts/ui key cmd+e
@@ -81,6 +84,7 @@ scripts/ui wait 'text=An agy outside this app has this session open.' --timeout 
 pkill -f "conversation $b"
 # Its output ends when it exits, and its lock with it.
 cat <&"$held" >/dev/null
+exec {keep}>&-
 scripts/ui click 'text=Check again'
 scripts/ui wait "text=fake agy --conversation $b" --timeout 10
 
