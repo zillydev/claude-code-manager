@@ -1271,7 +1271,7 @@ function TurnActions({
               role="menuitem"
               className={menuItemClass}
               disabled={busy}
-              title="Create a new session ending at this message — a verbatim copy of the file up to here, keeping pre-compaction history"
+              title="Create a new session ending at this message, with the history up to here (pre-compaction included)"
               onClick={() => {
                 close();
                 onFork();

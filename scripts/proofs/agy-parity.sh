@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: Antigravity CLI sessions list beside Claude Code's under their own glyph and filter, open as transcripts with readable tool cards and their fork lineage, and turn up in global find.
+# Proof: Antigravity CLI sessions list beside Claude Code's under their own glyph and filter, open as transcripts with readable tool cards and their fork lineage, turn up in global find, fork from any step, and delete for good.
 
 # fixture: scripts/fork-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -7,7 +7,8 @@ set -euo pipefail
 
 # Session ids as scripts/agy-fixture.sh derives them, and each step's message id as the app derives it from those.
 session() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("a6f1c0de-7b1d-4c5e-9d2a-0a0a0a0a0a0a"), "session-" + sys.argv[1]))' "$1"; }
-step() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("6167795f-7374-6570-5f6e-735f63636d31"), sys.argv[1] + ":" + sys.argv[2]))' "$(session "$1")" "$2"; }
+stepid() { python3 -I -c 'import sys, uuid; print(uuid.uuid5(uuid.UUID("6167795f-7374-6570-5f6e-735f63636d31"), sys.argv[1] + ":" + sys.argv[2]))' "$1" "$2"; }
+step() { stepid "$(session "$1")" "$2"; }
 row() { printf '[data-session-id="%s"]' "$(session "$1")"; }
 msg() { printf '[data-msg-uuids~="%s"]' "$(step "$1" "$2")"; }
 row_text() { scripts/ui js "document.querySelector('$(row "$1")').innerText"; }
@@ -141,3 +142,71 @@ scripts/ui -w win-1 until "(() => {
   const r = el.getBoundingClientRect();
   return r.top >= 0 && r.bottom <= innerHeight;
 })()" --timeout 10
+
+# The reply after A's subagent reported forks: the fork opens on its own copy of A, named as A's child, with the
+# subagent's work as history under a new id, so the fork can't message A's subagent.
+scripts/ui key cmd+1
+scripts/ui click "$(row A)"
+scripts/ui wait "$(msg A 14)" --timeout 10
+scripts/ui click --right "$(msg A 14)"
+scripts/ui click 'text=Fork from here'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session A)'" --timeout 10
+fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
+[[ -f "$PROOF_AGY_SANDBOX/conversations/$fork.db" && -d "$PROOF_AGY_SANDBOX/brain/$fork" ]]
+scripts/ui wait "[data-msg-uuids~=\"$(stepid "$fork" 14)\"]" --timeout 10
+scripts/ui click 'text=invoke_subagent:'
+scripts/ui wait 'text=launched in background · agent' --timeout 5
+scripts/ui wait 'text=Agent Researcher finished' --timeout 5
+[[ "$(scripts/ui js "document.body.innerText.includes('$(session SUB)')")" == false ]]
+[[ "$(scripts/ui js "document.querySelectorAll('$(row SUB)').length")" == 0 ]]
+scripts/ui wait 'text=FORKED FROM HERE' --timeout 5
+scripts/ui wait "[data-session-id=\"$fork\"]" --timeout 10
+[[ "$(scripts/ui js "document.querySelector('[data-session-id=\"$fork\"]').innerText")" == *"from Fix Parser Hang On Empty Input"* ]]
+scripts/ui until "document.querySelector('$(row A)').innerText.includes('⑂ 2')" --timeout 8
+
+# Deleting an Agy session asks for a permanent delete, removes its files and stays gone past the next poll.
+scripts/ui click --right "$(row B)"
+scripts/ui click 'text=Delete'
+scripts/ui wait 'text=Confirm permanent delete' --timeout 5
+[[ "$(scripts/ui js "[...document.querySelectorAll('button[role=menuitem]')].find((b) => b.innerText === 'Confirm permanent delete').title")" == *"cannot be undone"* ]]
+scripts/ui click 'text=Confirm permanent delete'
+scripts/ui wait "$(row B)" --gone --timeout 10
+[[ ! -e "$PROOF_AGY_SANDBOX/conversations/$(session B).db" && ! -e "$PROOF_AGY_SANDBOX/brain/$(session B)" ]]
+! scripts/ui wait "$(row B)" --timeout 8
+
+# A selection of both tools' sessions counts the ones deleted for good.
+scripts/ui click "$(row Z)"
+claude_row="$(scripts/ui js "document.querySelector('[data-session-id] [data-provider=\"claude\"]').closest('[data-session-id]').dataset.sessionId")"
+scripts/ui click --mods cmd "[data-session-id=\"$claude_row\"]"
+scripts/ui wait 'text=2 selected' --timeout 5
+scripts/ui click --right "$(row Z)"
+scripts/ui wait 'text=Delete 2 (1 permanent)' --timeout 5
+scripts/ui key Escape
+scripts/ui click 'text=Clear'
+
+# A session an agy process has open is not deleted: the error says so and the session stays open.
+held="$(mktemp -d)/held"
+mkfifo "$held"
+python3 -I -c 'import fcntl, sys; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); sys.stdin.read()' \
+  "$PROOF_AGY_SANDBOX/presence/$(session F).lock" < <(tail -f /dev/null) >"$held" &
+holder=$!
+trap 'kill "$holder" 2>/dev/null || true' EXIT
+read -r _ <"$held"
+scripts/ui click "$(row F)"
+scripts/ui wait "$(msg F 3)" --timeout 10
+scripts/ui click --right "$(row F)"
+scripts/ui click 'text=Delete'
+scripts/ui click 'text=Confirm permanent delete'
+scripts/ui wait "text=Cannot delete session $(session F): it is currently open in an external Antigravity CLI process. Close it first." --timeout 10
+[[ -f "$PROOF_AGY_SANDBOX/conversations/$(session F).db" ]]
+scripts/ui wait "$(msg F 3)" --timeout 5
+kill "$holder"
+scripts/ui click 'text=dismiss'
+
+# Deleting the open session closes it.
+scripts/ui click "$(row Z)"
+scripts/ui click --right "$(row Z)"
+scripts/ui click 'text=Delete'
+scripts/ui click 'text=Confirm permanent delete'
+scripts/ui wait "$(row Z)" --gone --timeout 10
+scripts/ui wait 'text=Select a session to view' --timeout 5

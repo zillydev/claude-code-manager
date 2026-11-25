@@ -241,7 +241,7 @@ export function migrateSessionIn(meta: SessionMeta, oldId: string, newId: string
   return { ...meta, sessions };
 }
 
-/** Forget a session's entry: a pending tab that closed before it had a conversation. */
+/** Forget a session's entry: a pending tab that closed before it had a conversation, or a session deleted for good. */
 export function dropSessionIn(meta: SessionMeta, id: string): SessionMeta {
   if (!(id in meta.sessions)) return meta;
   const sessions = { ...meta.sessions };

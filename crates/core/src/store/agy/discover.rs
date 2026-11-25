@@ -2,7 +2,7 @@
 //! knows of it. One `agy` has not summarised yet (a fresh fork, one with no steps) is listed from its own files.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -214,6 +214,18 @@ fn summary_of(files: &SessionFiles, facts: &Facts, row: Option<&SummaryRow>, mti
     }
 }
 
+/// The conversations `sessions` started as subagents, named by the manifests `agy` writes into the spawner's
+/// `brain/` as it starts one. They mark a subagent before its summary row does, and its own database never does.
+fn spawned(sessions: &[SessionFiles]) -> HashSet<Uuid> {
+    let manifests = sessions.iter().filter_map(|s| std::fs::read_dir(s.subagents_dir()).ok()).flatten().flatten();
+    manifests
+        .filter_map(|e| {
+            let path = e.path();
+            (path.extension()? == "json").then(|| Uuid::parse_str(path.file_stem()?.to_str()?).ok()).flatten()
+        })
+        .collect()
+}
+
 pub(crate) fn discover(root: &Path) -> Result<Found> {
     let dir = paths::agy_conversations_dir(root);
     let sessions = sessions_in(root).map_err(|e| anyhow!("could not read {}: {}", dir.display(), e))?;
@@ -222,9 +234,10 @@ pub(crate) fn discover(root: &Path) -> Result<Found> {
         found.warnings.push(e);
         Arc::default()
     });
+    let subagents = spawned(&sessions);
     for files in sessions {
-        // The summaries database already says these are not sessions to list: no need to open them.
-        if known.excluded.contains(&files.id) {
+        // Neither a subagent nor what the summaries database rules out is a session to list: no need to open them.
+        if known.excluded.contains(&files.id) || subagents.contains(&files.id) {
             continue;
         }
         let sig = FileSig::of(&files);
@@ -262,8 +275,10 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
     let known = summaries(root).unwrap_or_default();
     let now = SystemTime::now();
     let mut out = Vec::new();
-    for files in sessions_in(root).unwrap_or_default() {
-        if known.excluded.contains(&files.id) {
+    let sessions = sessions_in(root).unwrap_or_default();
+    let subagents = spawned(&sessions);
+    for files in sessions {
+        if known.excluded.contains(&files.id) || subagents.contains(&files.id) {
             continue;
         }
         let sig = FileSig::of(&files);
@@ -379,6 +394,12 @@ mod tests {
         let mut fresh = Fixture::new(&root, by_parent_ref, "/work/app");
         fresh.parents = vec![(cli, 3, 1)];
         fresh.user("subagent prompt").write();
+        // As agy 1.5.16 starts one: no row yet, no parent in its database, only the spawner's manifest names it.
+        let unlinked = Uuid::new_v4();
+        let spawner = Fixture::new(&root, cli, "/work/app").files();
+        std::fs::create_dir_all(spawner.subagents_dir()).unwrap();
+        std::fs::write(spawner.subagents_dir().join(format!("{unlinked}.json")), "{}").unwrap();
+        Fixture::new(&root, unlinked, "/work/app").system("[Message] sender=parent content=go").write();
         write_summaries(
             &root,
             &[

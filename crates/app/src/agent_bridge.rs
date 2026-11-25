@@ -5,7 +5,7 @@
 //! - `{"cmd":"windows"}`
 //! - `{"cmd":"snap","window":"main","path":"/tmp/x.png","width":800}` (width in points, optional)
 //! - `{"cmd":"eval","window":"main","js":"<async function body>"}`
-//! - `{"cmd":"click","window":"main","x":10,"y":20,"count":1,"button":"left"}` (CSS px from the top left; "right" opens the page's own menu)
+//! - `{"cmd":"click","window":"main","x":10,"y":20,"count":1,"button":"left","mods":["cmd"]}` (CSS px from the top left; "right" opens the page's own menu)
 //! - `{"cmd":"hover","window":"main","x":10,"y":20}`
 //! - `{"cmd":"key","window":"main","key":"Enter","mods":["cmd"]}`
 //! - `{"cmd":"type","window":"main","text":"hello"}`
@@ -15,6 +15,10 @@
 //! - `{"cmd":"effects","clear":false}` (what `outside_effect` recorded instead of doing)
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use claude_code_manager_core::store::paths;
+use claude_code_manager_core::store::Provider;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -53,10 +57,52 @@ pub fn enabled() -> bool {
     mode() == Mode::Agent
 }
 
-/// For commands that write the user's real `~/.claude`: the agent copy's config dir is
-/// throwaway, but its `~/.claude` is not.
-pub fn refuse_in_agent(what: &str) -> Result<(), String> {
-    refusal(enabled(), what)
+/// For commands that write a provider's session store: the agent copy's config dir is throwaway, but the store is
+/// the user's real one unless a sandbox root was set for it.
+pub fn refuse_in_agent_for(provider: Provider, target: &Path, what: &str) -> Result<(), String> {
+    if !enabled() {
+        return Ok(());
+    }
+    let (var, real) = match provider {
+        Provider::Claude => ("CLAUDE_CONFIG_DIR", paths::claude_root_from(None, crate::agy_terminal::home_dir())),
+        Provider::Agy => ("CCM_AGY_ROOT", paths::agy_root_from(None, crate::agy_terminal::home_dir())),
+    };
+    sandboxed(std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from), real.as_deref(), target)
+        .map_err(|why| format!("The agent copy of the app can't {what}: {why}"))
+}
+
+/// Whether a write to `target` stays inside the sandbox root `active`, away from the real root.
+fn sandboxed(active: Option<PathBuf>, real: Option<&Path>, target: &Path) -> Result<(), String> {
+    let real = real.map(canonicalize_with_ancestor).ok_or("there is no home directory to tell the real store by")?;
+    let shown = real.display();
+    let active = active.map(|a| canonicalize_with_ancestor(&a)).ok_or_else(|| format!("it would change the real {shown}"))?;
+    if active.starts_with(&real) || real.starts_with(&active) {
+        return Err(format!("its sandbox root overlaps the real {shown}"));
+    }
+    let target = canonicalize_with_ancestor(target);
+    if !target.starts_with(&active) || target == active || target.starts_with(&real) {
+        return Err(format!("{} is outside its sandbox root {}", target.display(), active.display()));
+    }
+    Ok(())
+}
+
+/// `path` with its nearest existing ancestor resolved (symlinks, `..`) and the rest appended, so a path that does not
+/// exist yet compares the same way as one that does.
+fn canonicalize_with_ancestor(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return rest.iter().rev().fold(real, |p, c| p.join(c));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// For an action that reaches another app on the user's screen: the agent copy records it for
@@ -79,19 +125,11 @@ fn record_effect(log: &std::sync::Mutex<Vec<(String, String)>>, kind: &str, deta
     }
 }
 
-fn refusal(agent: bool, what: &str) -> Result<(), String> {
-    if agent {
-        Err(format!("The agent copy of the app can't {what}: it would change the real ~/.claude."))
-    } else {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
 
-    use super::{mode_from, record_effect, refusal, window_title, Mode};
+    use super::{canonicalize_with_ancestor, mode_from, record_effect, sandboxed, window_title, Mode};
 
     fn set() -> Option<OsString> {
         Some("1".into())
@@ -122,10 +160,39 @@ mod tests {
     }
 
     #[test]
-    fn refuses_only_in_the_agent_copy() {
-        assert!(refusal(false, "delete a session").is_ok());
-        let err = refusal(true, "delete a session").unwrap_err();
-        assert!(err.contains("can't delete a session"), "{err}");
+    fn a_store_write_is_allowed_only_inside_a_separate_sandbox_root() {
+        let tmp = std::env::temp_dir().join(format!("ccm-sandbox-{}", uuid::Uuid::new_v4()));
+        let (real, sandbox) = (tmp.join("home/.claude"), tmp.join("sandbox"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let inside = sandbox.join("projects/-work/new.jsonl");
+
+        assert!(sandboxed(Some(sandbox.clone()), Some(&real), &inside).is_ok(), "a file not created yet");
+        let err = sandboxed(None, Some(&real), &inside).unwrap_err();
+        assert!(err.contains("would change the real"), "{err}");
+        assert!(sandboxed(Some(real.clone()), Some(&real), &real.join("x.jsonl")).is_err(), "the real root as sandbox");
+        assert!(sandboxed(Some(real.join("sub")), Some(&real), &real.join("sub/x")).is_err(), "inside the real root");
+        assert!(sandboxed(Some(tmp.join("home")), Some(&real), &tmp.join("home/x")).is_err(), "around the real root");
+        assert!(sandboxed(Some(sandbox.clone()), Some(&real), &real.join("x.jsonl")).is_err(), "a target outside");
+        assert!(sandboxed(Some(sandbox.clone()), Some(&real), &sandbox).is_err(), "the root itself");
+        let escape = sandbox.join("projects/../../home/.claude/x.jsonl");
+        assert!(sandboxed(Some(sandbox.clone()), Some(&real), &escape).is_err(), "a `..` out of it");
+        assert!(sandboxed(Some(sandbox.clone()), None, &inside).is_err(), "no home to compare with");
+
+        #[cfg(unix)]
+        {
+            let link = tmp.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(sandboxed(Some(link.clone()), Some(&real), &link.join("x")).is_err(), "a link to the real root");
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn a_missing_path_resolves_through_its_nearest_ancestor() {
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        let missing = tmp.join("ccm-no-such-dir/a/b.db");
+        assert_eq!(canonicalize_with_ancestor(&missing), missing);
     }
 }
 
@@ -392,9 +459,11 @@ mod imp {
             "click" => {
                 let count = req["count"].as_u64().unwrap_or(1).max(1) as isize;
                 let right = req["button"].as_str() == Some("right");
-                mouse(&win, num("x")?, num("y")?, Some(count), right)
+                let mods: Vec<&str> =
+                    req["mods"].as_array().map(|a| a.iter().filter_map(|m| m.as_str()).collect()).unwrap_or_default();
+                mouse(&win, num("x")?, num("y")?, Some(count), right, modifier_flags(&mods)?)
             }
-            "hover" => mouse(&win, num("x")?, num("y")?, None, false),
+            "hover" => mouse(&win, num("x")?, num("y")?, None, false, 0),
             "key" => {
                 let key = req["key"].as_str().ok_or("missing key")?;
                 let mods: Vec<&str> =
@@ -614,7 +683,7 @@ mod imp {
     }
 
     /// `count` None moves the pointer only (hover); Some(n) clicks with clickCount n.
-    fn mouse(win: &WebviewWindow, x: f64, y: f64, count: Option<isize>, right: bool) -> Result<Value, String> {
+    fn mouse(win: &WebviewWindow, x: f64, y: f64, count: Option<isize>, right: bool, flags: usize) -> Result<Value, String> {
         on_main(win, move |ns_window, wv, tx| unsafe {
             let at = window_point(wv, x, y);
             let number: isize = msg_send![ns_window, windowNumber];
@@ -623,7 +692,7 @@ mod imp {
                     AnyClass::get(c"NSEvent").unwrap(),
                     mouseEventWithType: kind,
                     location: at,
-                    modifierFlags: 0usize,
+                    modifierFlags: flags,
                     timestamp: uptime(),
                     windowNumber: number,
                     context: std::ptr::null::<AnyObject>(),

@@ -1,7 +1,10 @@
 //! Antigravity CLI (`agy`) sessions: a SQLite database per conversation under `<agy_root>/conversations/`, with a
-//! JSONL export of its steps under `brain/<uuid>/`. Everything here is read-only.
+//! JSONL export of its steps under `brain/<uuid>/`. Everything here only reads them, apart from [`fork`] and
+//! [`delete`], which write only the fork's files and remove only the deleted session's.
 
+pub mod delete;
 pub mod discover;
+pub mod fork;
 pub mod presence;
 pub mod proto;
 pub mod tail;
@@ -362,16 +365,9 @@ pub fn read_cwd(db: &Path) -> Option<String> {
     from_db.or_else(|| summaries(&files.root).ok()?.rows.get(&files.id)?.workspace.clone())
 }
 
-/// The first step at or after which the conversation has a subagent, which is where `agy` stops
-/// allowing a fork.
-pub fn first_subagent_step(conn: &Connection) -> rusqlite::Result<Option<u64>> {
-    let first: Option<i64> = conn.query_row(
-        "SELECT MIN(idx) FROM steps WHERE has_subtrajectory != 0 OR step_type IN (?1, ?2)",
-        [BROWSER_SUBAGENT, INVOKE_SUBAGENT],
-        |r| r.get(0),
-    )?;
-    Ok(first.and_then(|i| u64::try_from(i).ok()))
-}
+/// The tool a planner calls to start a subagent. `agy` 1.5.16 answers it with a plain `GENERIC` step, which names
+/// the new conversation (`"conversationId"`).
+pub const SPAWN_TOOL: &str = "invoke_subagent";
 
 /// The newest step of the conversation, reduced to what decides whose move it is.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -167,6 +167,21 @@ impl<'a> Message<'a> {
         out
     }
 
+    /// Set field `number`'s first occurrence to `value`, or append the field when the message has none.
+    pub fn set(&mut self, number: u32, value: Value<'a>) {
+        match self.fields.iter_mut().find(|f| f.number == number) {
+            Some(f) => f.value = value,
+            None => self.fields.push(Field { number, value }),
+        }
+    }
+
+    /// Replace every occurrence of a repeated field `number` with one `value`, where the first one was.
+    pub fn replace_repeated(&mut self, number: u32, value: Value<'a>) {
+        let at = self.fields.iter().position(|f| f.number == number).unwrap_or(self.fields.len());
+        self.fields.retain(|f| f.number != number);
+        self.fields.insert(at, Field { number, value });
+    }
+
     /// Field `number` as a `google.protobuf.Timestamp` (`1` seconds, `2` nanoseconds).
     pub fn timestamp(&self, number: u32) -> Option<DateTime<Utc>> {
         let ts = self.message(number)?;

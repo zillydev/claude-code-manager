@@ -108,9 +108,6 @@ pub enum RenderedTurn {
         /// turns are view-only; their indices are segment-local and must not be
         /// used by the backend.
         editable: bool,
-        /// Why this turn can't be forked at; absent when it can.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fork_disabled_reason: Option<String>,
     },
     #[serde(rename = "assistant")]
     Assistant {
@@ -134,8 +131,6 @@ pub enum RenderedTurn {
         /// Lets the UI locate this turn by any of them, not just head/fork.
         uuids: Vec<String>,
         editable: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fork_disabled_reason: Option<String>,
     },
     #[serde(rename = "system")]
     System {
@@ -493,7 +488,6 @@ fn render_turns_with_results(
                     uuids: vec![uuid.clone()],
                     fork_uuid: uuid,
                     editable,
-                    fork_disabled_reason: None,
                 });
                 i += 1;
             }
@@ -591,7 +585,6 @@ fn render_turns_with_results(
                     fork_uuid,
                     uuids,
                     editable,
-                    fork_disabled_reason: None,
                 });
             }
             Event::Attachment(at) => {
@@ -655,7 +648,6 @@ fn render_turns_with_results(
                             fork_uuid: uuid.clone(),
                             uuids: vec![uuid],
                             editable: false,
-                            fork_disabled_reason: None,
                         });
                     }
                 }

@@ -7,15 +7,18 @@ import { stopWording, type StopKind } from "../lib/stopPrompt";
 import { workingHeading } from "../lib/provider";
 import ProviderIcon from "./ProviderIcon";
 
-/** Asks before a window close, a quit, or taking a terminal stops sessions a CLI is still working in. */
+/** Asks before a window close, a quit, taking a terminal or a delete stops sessions a CLI is still working in.
+ *  A delete's `deleteTargets` are all the sessions it deletes, which its wording describes. */
 export default function ConfirmStopDialog({
   kind,
   sessions,
+  deleteTargets,
   onCancel,
   onConfirm,
 }: {
   kind: StopKind;
   sessions: SessionSummary[];
+  deleteTargets?: SessionSummary[];
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -29,7 +32,7 @@ export default function ConfirmStopDialog({
   }, [onCancel]);
 
   const n = sessions.length;
-  const { action, confirm, after } = stopWording(kind);
+  const { action, confirm, after } = stopWording(kind, deleteTargets);
   const backdrop = useBackdropDismiss(onCancel);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" {...backdrop}>

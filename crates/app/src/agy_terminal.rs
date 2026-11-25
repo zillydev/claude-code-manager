@@ -22,7 +22,7 @@ const AGY_FALLBACK_DIRS: &[&str] = &["~/.local/bin", "/opt/homebrew/bin", "/usr/
 /// The `--mode` values `agy` takes; anything else in the config leaves the flag off.
 const MODES: &[&str] = &["auto", "accept-edits", "plan"];
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
