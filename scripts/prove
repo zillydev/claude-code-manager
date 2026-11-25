@@ -98,6 +98,8 @@ for proof in "${proofs[@]}"; do
     why="${why:+$why; }console errors"
   fi
   scripts/ui snap "$shot" >/dev/null 2>&1 || true
+  # The contract's cleanup hook: what the proof's stand-ins left in its sandbox.
+  if [[ -x scripts/sandbox-cleanup ]]; then scripts/sandbox-cleanup "$sandbox" >>"$log" 2>&1 || true; fi
   if [[ "$status" == FAIL ]]; then
     failed=1
     keep

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
 # with its own Vite server and throwaway config dir. One per checkout:
-# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR]|status|logs|paths
+# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +18,9 @@ export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
 SANDBOX=""
 AGY_SANDBOX=""
 AGY_HOME=""
+REAL_CLAUDE=""
+TAP=""
+LANE="$ROOT/scripts/real-claude.sh"
 
 log() { printf '\033[1;35m[agent-app]\033[0m %s\n' "$*" >&2; }
 
@@ -32,6 +35,58 @@ stop() {
     rm -f "$STATE/$name.pid"
   done
   rm -f "$SOCK"
+  # The contract's cleanup hook: whatever the copy's stand-ins left in its Claude sandbox.
+  if [[ -f "$STATE/claude-sandbox" ]]; then
+    if [[ -x "$ROOT/scripts/sandbox-cleanup" ]]; then "$ROOT/scripts/sandbox-cleanup" "$(cat "$STATE/claude-sandbox")" || true; fi
+    rm -f "$STATE/claude-sandbox"
+  fi
+}
+
+release_lane() { "$LANE" release 2>/dev/null || true; }
+
+# The real `claude` on PATH, never the claude-tracked wrapper, which would tie the lane's sessions to the user's windows.
+real_claude() {
+  local c wrapper
+  wrapper="$(realpath "$HOME/.local/bin/claude-tracked" 2>/dev/null || true)"
+  while IFS= read -r c; do
+    [[ "$(realpath "$c")" == "$wrapper" ]] || { printf '%s\n' "$c"; return 0; }
+  done < <(type -ap claude)
+  return 1
+}
+
+# The lane: the agents' sandbox, claimed and logged in, and the real `claude` (or the tap) as CM_CLAUDE_BIN.
+claim_lane() {
+  [[ -z "${LANE_CLAIMED:-}" ]] || return 0
+  local bin
+  if [[ -n "$TAP" ]]; then
+    bin="$ROOT/scripts/claude-tap"
+    [[ -x "$bin" ]] || { log "--tap needs scripts/claude-tap in this checkout"; exit 3; }
+  else
+    bin="$(real_claude)" || { log "no claude on PATH for --real-claude"; exit 3; }
+  fi
+  "$LANE" claim --pid $$
+  if ! "$LANE" status | grep -qx 'login=yes'; then
+    release_lane
+    log "the agents' sandbox ($("$LANE" path)) is not logged in; the user logs it in once"
+    exit 2
+  fi
+  SANDBOX="$("$LANE" path)"
+  export CM_CLAUDE_BIN="$bin"
+  LANE_CLAIMED=1
+}
+
+# Outside the lane the copy may start only this checkout's stand-in or tap, and only on a sandbox (agent_bridge.rs).
+check_claude_bin() {
+  local bin="${CM_CLAUDE_BIN:-}" allowed
+  [[ -n "$bin" ]] || return 0
+  for allowed in "$ROOT/scripts/fake-claude" "$ROOT/scripts/claude-tap"; do
+    if [[ -e "$bin" && -e "$allowed" && "$(realpath "$bin")" == "$(realpath "$allowed")" ]]; then
+      export CM_CLAUDE_BIN="$allowed"
+      return 0
+    fi
+  done
+  log "CM_CLAUDE_BIN=$bin is not this checkout's scripts/fake-claude or scripts/claude-tap; the real claude runs only with --real-claude"
+  exit 3
 }
 
 free_port() {
@@ -88,6 +143,7 @@ start() {
     return 0
   fi
   stop
+  if [[ -n "$REAL_CLAUDE" ]]; then claim_lane; else release_lane; fi
   mkdir -p "$STATE"
   rm -rf "$CONFIG_DIR"
   mkdir -p "$CONFIG_DIR"
@@ -125,6 +181,7 @@ start() {
     if [[ -z "$agy_root" ]]; then agy_root="$STATE/empty-agy"; rm -rf "$agy_root"; fi
     mkdir -p "$claude_root" "$agy_root"
     sandbox_env=(CLAUDE_CONFIG_DIR="$claude_root" CCM_AGY_ROOT="$agy_root")
+    printf '%s\n' "$claude_root" >"$STATE/claude-sandbox"
   fi
   # The only home this copy may start agy under: without one it refuses, since agy writes to $HOME.
   if [[ -n "$AGY_HOME" ]]; then sandbox_env+=(CCM_AGY_HOME="$AGY_HOME"); fi
@@ -155,19 +212,25 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
       --sandbox) [[ -n "${2:-}" ]] || { echo "--sandbox needs a directory" >&2; exit 3; }; SANDBOX="$2"; shift 2 ;;
       --agy-sandbox) [[ -n "${2:-}" ]] || { echo "--agy-sandbox needs a directory" >&2; exit 3; }; AGY_SANDBOX="$2"; shift 2 ;;
       --agy-home) [[ -n "${2:-}" ]] || { echo "--agy-home needs a directory" >&2; exit 3; }; AGY_HOME="$2"; shift 2 ;;
+      --real-claude) REAL_CLAUDE=1; shift ;;
+      --tap) TAP=1; shift ;;
       *) echo "unknown option: $1" >&2; exit 3 ;;
     esac
   done
+  [[ -z "$TAP" || -n "$REAL_CLAUDE" ]] || { echo "--tap goes with --real-claude" >&2; exit 3; }
+  [[ -z "$REAL_CLAUDE" || -z "$SANDBOX" ]] || { echo "--real-claude runs on the agents' sandbox; drop --sandbox" >&2; exit 3; }
+  if [[ -z "$REAL_CLAUDE" ]]; then check_claude_bin; fi
 fi
 
 case "$cmd" in
   start) start ;;
-  stop) stop ;;
-  restart) build; stop; start ;;
+  stop) stop; release_lane ;;
+  # Claimed before the running copy stops, so a lane held elsewhere leaves it running.
+  restart) if [[ -n "$REAL_CLAUDE" ]]; then claim_lane; fi; build; stop; start ;;
   status)
     if alive app; then echo "running (vite :$(cat "$STATE/port"), state $STATE)"; else echo "stopped"; exit 1; fi
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR]|status|logs [n]|paths" >&2; exit 3 ;;
+  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths" >&2; exit 3 ;;
 esac

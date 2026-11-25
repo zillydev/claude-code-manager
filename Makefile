@@ -60,6 +60,7 @@ lint:
 test: lint
 	cargo test
 	bash scripts/tests/guided_test.sh
+	bash scripts/tests/real_claude_test.sh
 	npm --prefix crates/app/frontend test
 	cd crates/app/frontend && npx tsc --noEmit
 
