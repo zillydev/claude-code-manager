@@ -42,7 +42,7 @@ ccm session read <s> -o <file>            # larger: writes it all, then Read the
 |---|---|
 | What the user asked for, in order | `prompts <s>` — also lists their answers to the assistant's questions, marked `answer` |
 | The shape of the session: each prompt, and each reply's tools, size and closing text | `outline <s>` |
-| Where something is mentioned | `find <s> '<regex>'` — a Rust regex, case-insensitive unless `-s`; `-F` matches literally. Add `--in prose`, `--in calls` or `--in results`, `--tool Bash` (`--tool run_command` in an Antigravity CLI session, whose tools have their own names), `--role user` to narrow. One line per piece of text that matched; `×N` means N matches in it, and `L<n>` on a result hit is the line to pass to `show --lines` |
+| Where something is mentioned | `find <s> '<regex>'` — a Rust regex, case-insensitive unless `-s`; `-F` matches literally. Add `--in prose`, `--in calls` or `--in results`, `--op shell` (also `read`, `edit`, `write`, `ask`, `agent`: what a call does, whichever CLI's tool made it), `--tool <name>` (a tool's own name, such as `Bash` or Antigravity's `run_command`), `--role user` to narrow. One line per piece of text that matched; `×N` means N matches in it, and `L<n>` on a result hit is the line to pass to `show --lines` |
 | The conversation around a hit | `read <s> --from <addr> --to <addr>` — a few turns at a time: one reply can hold dozens of calls and use the whole budget, and `outline` shows each reply's size before you read it |
 | One tool call's whole input and output | `show <s> <turn>.<k>` — for a long result add `--grep '<regex>' -C 2` or `--lines a-b` |
 | Which files were read, edited, written | `files <s>` |
@@ -54,14 +54,14 @@ For what the user wanted, decided or confirmed, the evidence is in user turns (`
 
 **3. It is too large, and the question needs all of it** (a summary, "what went wrong", "what did we decide", a handoff). Use the workflow below.
 
-**4. The question spans many sessions** (what keeps failing, what the user keeps asking for or correcting, how something was handled before, everything in one project or one week). Do not loop the commands above over session files: a third of what the files hold is history a fork or resume copied from another session, so a loop counts things twice. Read `across-sessions.md`, beside this file, and use `ccm sessions`.
+**4. The question spans many sessions** (what keeps failing, what the user keeps asking for or correcting, how something was handled before, everything in one project or one week), of either CLI. Do not loop the commands above over session files: a third of what the files hold is history a fork or resume copied from another session, so a loop counts things twice. Read `across-sessions.md`, beside this file, and use `ccm sessions`.
 
 ## Rules of the output
 
 - Every command stops at a token budget (default 6K) and ends with the exact command that continues. Follow it, or pass `-o <file>` to write everything and Read the file. Raise it with `--budget 20k` only when you will use the text.
 - Anything cut says how much and how to get it: `…[+2.1K tok · ccm session show <s> 8fa93966.4]`.
 - Sizes are estimates (characters ÷ 4).
-- A `recap` turn is the summary a compaction wrote. It repeats earlier turns, so `read` prints it as one line and `find` skips it; `show` it when you want the session's own summary of what came before.
+- A `recap` turn is the summary a compaction (an Antigravity CLI checkpoint) wrote. It repeats earlier turns, so `read` prints it as one line and `find` skips it; `show` it when you want the session's own summary of what came before.
 - Not read: subagent transcripts, workflow runs and rewound branches. `info` says how many there are. A subagent's brief is its `Agent` call (`invoke_subagent` in an Antigravity CLI session). For background work (an `Agent` or `Workflow` call whose result is only a launch receipt) the report is not that result: it is a later `task` turn, whose one call holds it (`show <s> <task turn>.1`).
 
 ## A span that does not fit: the workflow

@@ -1,6 +1,6 @@
 export const meta = {
   name: 'session-digest',
-  description: 'Answer a question about a long Claude Code session by reading it in chunks and merging the notes',
+  description: 'Answer a question about a long Claude Code or Antigravity CLI session by reading it in chunks and merging the notes',
   whenToUse: 'A question that needs a whole session or range that is too large for one context. args: {plan: <output of `ccm session chunks <s> --json`>, question, bin, dir}',
   phases: [
     { title: 'Read', detail: 'one reader per chunk, medium effort', model: 'sonnet' },
@@ -64,7 +64,9 @@ const ANSWER = {
   required: ['file', 'summary', 'gaps'],
 }
 
-const readPrompt = c => `You are reading one part of a recorded Claude Code session (a conversation between a user and a coding agent) so that a question about the whole session can be answered. Other readers have the other parts. You report only what your part contains.
+const cli = { claude: 'Claude Code', agy: 'the Antigravity CLI' }[plan.provider] || 'a coding-agent CLI'
+
+const readPrompt = c => `You are reading one part of a recorded coding-agent session (a conversation between a user and a coding agent, recorded by ${cli}) so that a question about the whole session can be answered. Other readers have the other parts. You report only what your part contains.
 
 Question: ${ask}
 
@@ -108,7 +110,7 @@ const packed = plan.chunks
 
 phase('Answer')
 const result = await agent(
-  `A recorded Claude Code session${plan.title ? ` ("${plan.title}")` : ''} was too long to read in one piece, so ${plan.chunks.length} readers each read one consecutive chunk and took notes. Their notes follow, in session order. Answer the question from them.
+  `A recorded coding-agent session (recorded by ${cli})${plan.title ? ` ("${plan.title}")` : ''} was too long to read in one piece, so ${plan.chunks.length} readers each read one consecutive chunk and took notes. Their notes follow, in session order. Answer the question from them.
 
 Question: ${ask}
 

@@ -34,7 +34,7 @@ A question that needs judgment rather than counting ("what do my corrections hav
 ## Decisions
 
 - **Home:** a `sessions` command group beside `session`. Singular reads one conversation; plural asks across them. `ccm --print` goes, and `make print` runs `sessions list` in its place.
-- **Claude Code sessions only.** The store reads `projects/*/*.jsonl` under the Claude root. An Antigravity CLI session is read one at a time with `ccm session`.
+- **Both CLIs' sessions.** The store reads `projects/*/*.jsonl` under the Claude root and the Antigravity CLI sessions under the Antigravity root; how an Antigravity session becomes rows is `2026-11-25-agy-cross-session-design.md`.
 - **Rows are stored per session and checked per file.** A SQLite file in the cache directory holds each session's rows. Every command first compares every transcript's size and modification time with what was stored and re-reads the ones that changed, so nothing is answered from a session whose file has moved on. Checking 1,354 files takes a few milliseconds, re-reading the largest session (89 MB) 0.12 s, building everything 2.3 to 2.8 s.
 - **Nothing that depends on two sessions is stored.** Which turn is a copy, which session a fork came from and the short ids are worked out when a command runs (0.4 s for everything), so a session's stored rows depend only on that session's file.
 - **Scope is a filter.** `--project`, `--since`, `--until` and `--session` narrow the views every command reads. The store always holds every session, so a copy is recognised whatever the scope.
@@ -303,6 +303,5 @@ These are release-build numbers. `crates/query`, `rusqlite`, `libsqlite3-sys`, `
 ## Later
 
 - **Subagent and workflow transcripts.** 5,430 transcripts of subagents and workflow agents hold 145,784 tool calls, 39% of all calls as stored, and 32M output tokens. Until they are loaded, every header says how many were not read. They come in as sessions with a `spawned_by`, which is not `forked_from`: a subagent copies no history. They are addressed by the reader's planned `agent:<id>`.
-- **Antigravity CLI sessions.** They render through the same `Doc`, so their turns and calls could be rows; the harness facts (durations, hooks, compactions) have no counterpart to read yet.
 - **The app uses the store.** Discovery parses every file at startup (5.7 s here) and global find scans raw lines with its own matching rules; both become queries.
 - **Branch scope.** A session changes branch as it goes, so a `--branch` flag needs the branch of each turn, not of the session.

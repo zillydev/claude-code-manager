@@ -420,7 +420,7 @@ fn every_report_runs_on_the_fixture() {
         ");
     assert_eq!(run("silent"), "error  n  sessions  programs  last_seen  examples\n(no rows)\n");
     assert_eq!(report::REPORTS.len(), 12);
-    assert!(report::SCHEMA.chars().count() / 4 < 900, "the schema is meant to cost about 700 tokens");
+    assert!(report::SCHEMA.chars().count() / 4 < 900, "the schema is meant to cost under 900 tokens");
 }
 
 #[test]
