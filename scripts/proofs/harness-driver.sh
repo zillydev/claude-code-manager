@@ -46,7 +46,10 @@ PY
 
 # Drag: across a prompt's text, a selection follows the pointer.
 scripts/ui js 'getSelection().removeAllRanges()'
-ends="$(scripts/ui js --body 'const el = [...document.querySelectorAll("[data-seg-id$=user-text]")].find((e) => { const r = e.getBoundingClientRect(); return r.top > 120 && r.bottom < innerHeight - 80; }); const r = el.getBoundingClientRect(); return [Math.round(r.left + 6), Math.round(r.top + r.height / 2), Math.round(r.right - 6)].join(" ")')"
+# A prompt whose two ends are on top where the drag lands: the details panel and the composer sit over the scroller.
+ends="$(scripts/ui js --body 'const ends = (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left + 6), Math.round(r.top + r.height / 2), Math.round(r.right - 6)]; };
+  const el = [...document.querySelectorAll("[data-seg-id$=user-text]")].find((e) => { const [x0, y, x1] = ends(e); return [x0, x1].every((x) => e.contains(document.elementFromPoint(x, y))); });
+  return ends(el).join(" ")')"
 read -r x0 y x1 <<<"$ends"
 scripts/ui drag "$x0,$y" "$x1,$y" --steps 6
 [[ "$(scripts/ui js 'String(getSelection())')" == Question*"of the build work"* ]]
