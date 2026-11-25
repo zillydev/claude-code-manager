@@ -5,7 +5,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$/i;
 // claude-in-chrome's wording next to the screenshot it returns; the file itself is a temp that is soon deleted.
 const SAVED_RE = /(?:^|\n)\s*Screenshot saved to:\s*(\S+)/g;
 
-function decode(p: string): string {
+export function decode(p: string): string {
   try {
     return decodeURIComponent(p);
   } catch {

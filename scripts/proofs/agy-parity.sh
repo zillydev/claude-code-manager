@@ -63,6 +63,10 @@ prompt="$(scripts/ui js "document.querySelector('$(msg A 0)').innerText")"
 [[ "$(scripts/ui js "document.body.innerText.includes('cache-w')")" == false ]]
 [[ "$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title")" == "Copy: agy --conversation $(session A)" ]]
 
+# agy's link to a file reads as its path from the workspace and its lines, as agy's CLI shows it, and opens nothing.
+scripts/ui wait 'text=src/parser.rs:2-4' --timeout 5
+[[ "$(scripts/ui js "[...document.querySelectorAll('a')].some((a) => a.textContent === 'parser.rs')")" == false ]]
+
 # agy's edit reads as a diff and its command as a shell snippet, not as JSON.
 scripts/ui click 'text=edit_file:'
 scripts/ui wait 'text=+     if input.is_empty() {' --timeout 5

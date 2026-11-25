@@ -47,6 +47,7 @@ import { useOpenSessions } from "../hooks/useOpenSessions";
 import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Selection } from "../lib/selection";
 import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
+import { shortenHome } from "../lib/fileLink";
 
 interface Props {
   sessions: SessionSummary[];
@@ -524,7 +525,7 @@ export default function Sidebar({
                   className="w-full text-left text-xs px-2 py-1 rounded bg-[var(--color-bg)] border border-[var(--color-border)] hover:border-[var(--color-accent)] truncate disabled:opacity-50"
                   title={selectedCwd}
                 >
-                  New {providerName(newProvider)} in {shortenPath(selectedCwd)}
+                  New {providerName(newProvider)} in {shortenHome(selectedCwd)}
                 </button>
               )}
               <div className="flex gap-1">
@@ -563,7 +564,6 @@ export default function Sidebar({
             setTagFilter={setTagFilter}
             meta={meta}
             onManageTags={() => setManageTags(true)}
-            shortenPath={shortenPath}
           />
         </div>
       </div>
@@ -1075,10 +1075,6 @@ function compactTokens(n: number): string {
   if (n < 1000) return `${n} tok`;
   if (n < 1_000_000) return `${Math.floor(n / 1000)}k tok`;
   return `${(n / 1_000_000).toFixed(1)}M tok`;
-}
-
-function shortenPath(p: string): string {
-  return p.replace(/^\/Users\/[^/]+/, "~");
 }
 
 /** The Open tab's tooltip with its numbers. */

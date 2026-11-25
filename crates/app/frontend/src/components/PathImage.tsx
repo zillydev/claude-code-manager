@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, ImageOff } from "lucide-react";
 import InlineImage from "./InlineImage";
 import { codeImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, type ImageLoader } from "../lib/imagePaths";
+import { fileLinkLabel } from "../lib/fileLink";
+import { ExternalLink } from "./markdown";
 import type { RenderedImage, RenderedTurn } from "../types";
 
 interface ImagePathCtx {
@@ -143,8 +145,16 @@ function ListItem({ node, children, ...rest }: ComponentProps<"li"> & ExtraProps
   );
 }
 
-export const MD_IMAGE_COMPONENTS = { img: PathImage, p: Paragraph, li: ListItem };
+/** A `file://` link reads as its path and lines, like agy's CLI shows it, and opens nothing; other links open outside. */
+function FileLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
+  const { cwd } = useContext(ImagePathContext);
+  const label = fileLinkLabel(href, cwd);
+  if (label === null) return <ExternalLink href={href}>{children}</ExternalLink>;
+  return <span className="font-mono text-[0.9em] text-[var(--color-accent)]">{label}</span>;
+}
 
-/** react-markdown drops `file:` URLs as unsafe; an image's is safe since only `read_image_file` resolves it. */
-export const mdUrlTransform: UrlTransform = (url, key, node) =>
-  key === "src" && node.tagName === "img" && url.startsWith("file://") ? url : defaultUrlTransform(url);
+export const MD_PATH_COMPONENTS = { a: FileLink, img: PathImage, p: Paragraph, li: ListItem };
+
+/** react-markdown drops `file:` URLs as unsafe; these are safe here since `MD_PATH_COMPONENTS` never emits one as a
+ *  live link and only `read_image_file` resolves an image's. */
+export const mdUrlTransform: UrlTransform = (url) => (url.startsWith("file://") ? url : defaultUrlTransform(url));

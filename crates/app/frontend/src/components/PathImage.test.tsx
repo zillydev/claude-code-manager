@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
-import { ImagePathContext, MD_IMAGE_COMPONENTS, mdUrlTransform } from "./PathImage";
+import { ImagePathContext, MD_PATH_COMPONENTS, mdUrlTransform } from "./PathImage";
 import type { ImageLoader } from "../lib/imagePaths";
 import type { RenderedImage } from "../types";
 
@@ -10,7 +10,7 @@ const shot: RenderedImage = { media_type: "image/png", data: "QUJD" };
 function render(md: string, saved = new Map<string, RenderedImage>(), cwd: string | null = "/repo", load: ImageLoader | null = null) {
   return renderToStaticMarkup(
     <ImagePathContext.Provider value={{ saved, cwd, load }}>
-      <Markdown components={MD_IMAGE_COMPONENTS} urlTransform={mdUrlTransform}>
+      <Markdown components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>
         {md}
       </Markdown>
     </ImagePathContext.Provider>,
@@ -50,7 +50,13 @@ describe("markdown image of a local path", () => {
 
   it("reads a file:// image source as its path", () => {
     expect(render("![a](file:///var/f/s-1.png)", new Map([["/var/f/s-1.png", shot]]))).toContain("data:image/png;base64,QUJD");
-    expect(render("[x](file:///etc/passwd)")).toContain('href=""');
+  });
+
+  it("shows a file:// link as its path from the cwd and its lines, with no link to follow", () => {
+    const html = render("see [SKILL.md](file:///repo/skills/a/SKILL.md#L67-L88) and [x](file:///etc/passwd)");
+    expect(html).toContain("skills/a/SKILL.md:67-88");
+    expect(html).toContain("/etc/passwd");
+    expect(html).not.toContain("<a");
   });
 
   it("keeps remote images as plain img", () => {
