@@ -8,7 +8,9 @@ export interface SessionSummary {
   project_label: string;
   cwd: string | null;
   git_branch: string | null;
+  /// What the session is called: its rename, else its CLI's generated title, else its latest prompt.
   title: string;
+  latest_prompt: string | null;
   mtime: { secs_since_epoch: number; nanos_since_epoch: number };
   /// Timestamp of the last real conversation turn; null if the session has no
   /// turns yet. Drives the sidebar running/unread indicators.
@@ -49,10 +51,14 @@ export interface RenderedSession {
   id: string;
   source_path: string;
   title: string;
+  latest_prompt: string | null;
   event_count: number;
   stats: SessionStats;
   turns: RenderedTurn[];
 }
+
+/** The open session's header lines, as the live tail sends them (`session-heading`). */
+export type Heading = Pick<RenderedSession, "title" | "latest_prompt">;
 
 export interface SessionStats {
   cwd: string | null;

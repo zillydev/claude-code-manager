@@ -190,6 +190,7 @@ mod tests {
             cwd: Some("/work".into()),
             git_branch: None,
             title: title.into(),
+            latest_prompt: None,
             mtime: UNIX_EPOCH + Duration::from_secs(last as u64),
             last_event_at: Some(UNIX_EPOCH + Duration::from_secs(last as u64)),
             awaiting_input: awaiting,

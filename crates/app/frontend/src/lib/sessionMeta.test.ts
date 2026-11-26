@@ -25,6 +25,7 @@ import {
   sessionTitle,
   forkLabel,
   matchesSessionName,
+  sessionLines,
   tagSuggestions,
   type SessionMeta,
 } from "./sessionMeta";
@@ -98,25 +99,41 @@ describe("tagSuggestions", () => {
 });
 
 describe("matchesSessionName", () => {
-  // base: sessions.abc has alias "auth"; claude's own title is passed in.
+  // base: sessions.abc has alias "auth".
+  const row = (id: string, title: string, latest_prompt: string | null = null) => ({ id, title, latest_prompt });
   it("matches the local alias", () => {
-    expect(matchesSessionName(base, "abc", "claude auto name", "AUT")).toBe(true);
+    expect(matchesSessionName(base, row("abc", "claude auto name"), "AUT")).toBe(true);
   });
-  it("still matches claude's title when an alias is set", () => {
-    // The row shows claude's name dim beneath the alias, so it must stay findable.
-    expect(matchesSessionName(base, "abc", "refactor login", "refactor")).toBe(true);
+  it("still matches the title an alias hides", () => {
+    expect(matchesSessionName(base, row("abc", "refactor login"), "refactor")).toBe(true);
   });
-  it("matches claude's title when there is no alias", () => {
-    expect(matchesSessionName(base, "nope", "refactor login", "login")).toBe(true);
+  it("matches the title when there is no alias", () => {
+    expect(matchesSessionName(base, row("nope", "refactor login"), "login")).toBe(true);
+  });
+  it("matches the latest prompt shown under the name", () => {
+    expect(matchesSessionName(base, row("nope", "Login refactor", "now fix the tests"), "fix the")).toBe(true);
   });
   it("does not match an unrelated query", () => {
-    expect(matchesSessionName(base, "abc", "refactor login", "zzz")).toBe(false);
+    expect(matchesSessionName(base, row("abc", "refactor login", "and more"), "zzz")).toBe(false);
   });
-  it("does not match across the alias/title boundary", () => {
-    expect(matchesSessionName(base, "abc", "refactor", "authrefactor")).toBe(false);
+  it("does not match across the boundary between names", () => {
+    expect(matchesSessionName(base, row("abc", "refactor"), "authrefactor")).toBe(false);
+    expect(matchesSessionName(base, row("nope", "refactor", "go"), "refactorgo")).toBe(false);
   });
   it("an empty query matches everything", () => {
-    expect(matchesSessionName(base, "abc", "anything", "   ")).toBe(true);
+    expect(matchesSessionName(base, row("abc", "anything"), "   ")).toBe(true);
+  });
+});
+
+describe("sessionLines", () => {
+  const row = (id: string, title: string, latest_prompt: string | null) => ({ id, title, latest_prompt });
+  it("names the session and keeps its latest prompt beneath unless that is the name", () => {
+    expect(sessionLines(base, row("nope", "Login refactor", "now fix the tests"))).toEqual({ name: "Login refactor", prompt: "now fix the tests" });
+    expect(sessionLines(base, row("nope", "fix the tests", "fix the tests"))).toEqual({ name: "fix the tests", prompt: null });
+    expect(sessionLines(base, row("nope", "Login refactor", null))).toEqual({ name: "Login refactor", prompt: null });
+  });
+  it("names an aliased session by its alias", () => {
+    expect(sessionLines(base, row("abc", "fix the tests", "fix the tests"))).toEqual({ name: "auth", prompt: "fix the tests" });
   });
 });
 

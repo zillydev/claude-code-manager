@@ -36,6 +36,7 @@ import {
   matchesSessionName,
   matchesTagFilter,
   pruneTagFilter,
+  sessionLines,
   sessionTitle,
   tagColor,
 } from "../lib/sessionMeta";
@@ -289,7 +290,7 @@ export default function Sidebar({
         const q = textFilter.toLowerCase();
         const localMatch =
           s.project_label.toLowerCase().includes(q) ||
-          matchesSessionName(meta, s.id, s.title, textFilter);
+          matchesSessionName(meta, s, textFilter);
         if (!localMatch) return false;
       }
       return true;
@@ -621,6 +622,7 @@ export default function Sidebar({
         ) : (
           sorted.map((s) => {
             const entry = meta.sessions[s.id];
+            const { name, prompt } = sessionLines(meta, s);
             const renaming = renamingId === s.id;
             const act = activity.get(s.id);
             const indicator = act?.indicator ?? "idle";
@@ -735,28 +737,14 @@ export default function Sidebar({
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
                     </span>
                   </div>
-                  {entry?.alias ? (
-                    <>
-                      <div
-                        className={`text-sm text-[var(--color-text)] truncate mt-0.5 ${
-                          unread ? "font-semibold" : ""
-                        }`}
-                      >
-                        {entry.alias}
-                      </div>
-                      <div className="text-[11px] text-[var(--color-text-dim)] truncate">
-                        {s.title}
-                      </div>
-                    </>
-                  ) : (
-                    <div
-                      className={`text-sm text-[var(--color-text)] truncate mt-0.5 ${
-                        unread ? "font-semibold" : ""
-                      }`}
-                    >
-                      {s.title}
-                    </div>
-                  )}
+                  <div
+                    className={`text-sm text-[var(--color-text)] truncate mt-0.5 ${
+                      unread ? "font-semibold" : ""
+                    }`}
+                  >
+                    {name}
+                  </div>
+                  {prompt && <div className="text-[11px] text-[var(--color-text-dim)] truncate">› {prompt}</div>}
                   <div className="flex items-center gap-2 text-[10px] text-[var(--color-text-dim)] mt-0.5">
                     <span>{compactTokens(s.total_tokens)}</span>
                     {s.git_branch && (

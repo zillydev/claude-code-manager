@@ -6,6 +6,7 @@ use uuid::Uuid;
 use super::display::extract_tag;
 use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
+use super::render::Heading;
 
 /// One row of the sessions list.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -15,7 +16,9 @@ pub struct SessionSummary {
     pub project_label: String,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
+    /// What the session is called: its `/rename`, else its CLI's generated title, else its latest prompt.
     pub title: String,
+    pub latest_prompt: Option<String>,
     pub mtime: SystemTime,
     /// Timestamp of the last real conversation turn (see `Event::is_activity_turn`).
     /// Drives the sidebar running/unread indicators; `None` for a session with no
@@ -127,7 +130,7 @@ pub fn summarize(
         }
     }
 
-    let title = session_title(events).map(truncate_title).unwrap_or_else(|| "(untitled)".to_string());
+    let heading = Naming::of(events).heading();
     // A fork copies its parent's renames too, so only lines after the boundary describe the fork.
     let (fork_boundary, fork_label) = match boundary {
         Some((at, uuid)) => {
@@ -144,7 +147,8 @@ pub fn summarize(
         project_label,
         cwd,
         git_branch,
-        title,
+        title: truncate_title(heading.title),
+        latest_prompt: heading.latest_prompt.map(truncate_title),
         mtime,
         last_event_at,
         awaiting_input,
@@ -160,16 +164,51 @@ pub fn summarize(
     }
 }
 
-/// A session's title, untruncated: its latest `/rename`, else the latest prompt in the conversation,
-/// else Claude Code's `last-prompt` record — which it flushes lazily, so it can lag the real one.
-pub fn session_title(events: &[Event]) -> Option<String> {
-    let recorded = || {
-        events.iter().rev().find_map(|ev| match ev {
-            Event::LastPrompt(lp) => lp.last_prompt.as_deref().and_then(prompt_text),
-            _ => None,
-        })
-    };
-    latest_custom_title(events).or_else(|| latest_prompt(events)).or_else(recorded).map(strip_command_markup)
+/// What a Claude Code session is called, and what it last asked: the title is its latest `/rename`, else Claude
+/// Code's `ai-title`, else its latest prompt.
+#[derive(Debug, Clone, Default)]
+pub struct Naming {
+    rename: Option<String>,
+    ai_title: Option<String>,
+    prompt: Option<String>,
+}
+
+impl Naming {
+    /// A whole session's naming. With no prompt among its lines, the prompt is Claude Code's `last-prompt` record,
+    /// which it flushes lazily, so it can lag the real one.
+    pub fn of(events: &[Event]) -> Naming {
+        let mut naming = Naming::default();
+        naming.extend(events);
+        if naming.prompt.is_none() {
+            naming.prompt = events.iter().rev().find_map(|ev| match ev {
+                Event::LastPrompt(lp) => lp.last_prompt.as_deref().and_then(prompt_text),
+                _ => None,
+            });
+        }
+        naming
+    }
+
+    /// Takes in lines appended after the ones already seen. A `last-prompt` record never counts here: the tail
+    /// already saw the prompt it lags.
+    pub fn extend(&mut self, batch: &[Event]) {
+        let named = |t: &str| Some(t.to_string()).filter(|t| !t.trim().is_empty());
+        for ev in batch {
+            match ev {
+                Event::CustomTitle(t) => self.rename = named(&t.custom_title).or(self.rename.take()),
+                Event::AiTitle(t) => self.ai_title = named(&t.ai_title).or(self.ai_title.take()),
+                ev => self.prompt = prompt_of(ev).or(self.prompt.take()),
+            }
+        }
+    }
+
+    /// Untruncated; a session with nothing to go by is `(untitled)`.
+    pub fn heading(&self) -> Heading {
+        let title = self.rename.as_ref().or(self.ai_title.as_ref()).or(self.prompt.as_ref());
+        Heading {
+            title: title.cloned().map_or_else(|| "(untitled)".to_string(), strip_command_markup),
+            latest_prompt: self.prompt.clone().map(strip_command_markup),
+        }
+    }
 }
 
 /// The most recent `/rename` in these events.
@@ -178,23 +217,6 @@ pub fn latest_custom_title(events: &[Event]) -> Option<String> {
         Event::CustomTitle(t) => Some(t.custom_title.clone()),
         _ => None,
     })
-}
-
-/// The most recent prompt in these events — see [`prompt_of`].
-pub fn latest_prompt(events: &[Event]) -> Option<String> {
-    events.iter().rev().find_map(prompt_of)
-}
-
-/// The title after `batch` is appended to a session that has (`has_custom`) or lacks a `/rename`; `None`
-/// when unchanged. A lagging `last-prompt` record never counts — the tail already saw the prompt itself.
-pub fn title_after_append(has_custom: bool, batch: &[Event]) -> Option<String> {
-    if let Some(t) = latest_custom_title(batch) {
-        return Some(t);
-    }
-    if has_custom {
-        return None;
-    }
-    latest_prompt(batch).map(strip_command_markup)
 }
 
 /// The prompt a line carries, in the form Claude Code's `lastPrompt` uses; `None` for a line that
@@ -279,12 +301,13 @@ fn strip_command_markup(s: String) -> String {
     }
 }
 
+/// Every run of whitespace, line breaks included, as one space.
+pub(crate) fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(crate) fn truncate_title(s: String) -> String {
-    let collapsed: String = s
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-        .collect();
-    let collapsed = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = one_line(&s);
     if collapsed.chars().count() <= TITLE_MAX_CHARS {
         collapsed
     } else {
@@ -482,19 +505,14 @@ mod tests {
     }
 
     #[test]
-    fn ai_title_ignored() {
+    fn the_ai_title_names_the_session_and_the_latest_prompt_stays_beside_it() {
         let events = vec![
+            user("an opening question", false),
             Event::AiTitle(AiTitleEvent { ai_title: "ai-one".into() }),
-            user("a user message", false),
+            user("a follow-up", false),
         ];
-        let s = summarize(
-            &events,
-            uuid::Uuid::new_v4(),
-            PathBuf::from("/x.jsonl"),
-            "proj".into(),
-            UNIX_EPOCH,
-        );
-        assert_eq!(s.title, "a user message");
+        let s = summarize(&events, uuid::Uuid::new_v4(), PathBuf::from("/x.jsonl"), "proj".into(), UNIX_EPOCH);
+        assert_eq!((s.title.as_str(), s.latest_prompt.as_deref()), ("ai-one", Some("a follow-up")));
     }
 
     #[test]
@@ -950,16 +968,26 @@ mod tests {
     }
 
     #[test]
-    fn appended_lines_change_the_title_only_as_the_full_rule_would() {
+    fn appended_lines_change_the_heading_only_as_the_full_rule_would() {
         let prompt = r#"{"type":"user","message":{"role":"user","content":"a newer prompt"}}"#;
+        let ai = r#"{"type":"ai-title","aiTitle":"Generated name"}"#;
         let rename = r#"{"type":"custom-title","customTitle":"renamed"}"#;
         let record = r#"{"type":"last-prompt","leafUuid":"00000000-0000-0000-0000-000000000001","lastPrompt":"an older prompt"}"#;
+        let after = |opened: &[&str], batches: &[&[&str]]| {
+            let mut naming = Naming::of(&lines(opened));
+            batches.iter().for_each(|b| naming.extend(&lines(b)));
+            let h = naming.heading();
+            (h.title, h.latest_prompt)
+        };
+        let both = |t: &str, p: &str| (t.to_string(), Some(p.to_string()));
 
-        assert_eq!(title_after_append(false, &lines(&[prompt])), Some("a newer prompt".into()));
-        assert_eq!(title_after_append(true, &lines(&[prompt])), None, "a custom title outranks it");
-        assert_eq!(title_after_append(true, &lines(&[rename])), Some("renamed".into()), "a new /rename wins");
-        assert_eq!(title_after_append(false, &lines(&[prompt, rename])), Some("renamed".into()));
-        assert_eq!(title_after_append(false, &lines(&[record])), None, "a lagging record never replaces a real prompt");
+        assert_eq!(after(&[PROMPT_A], &[&[prompt]]), both("a newer prompt", "a newer prompt"));
+        assert_eq!(after(&[PROMPT_A], &[&[ai]]), both("Generated name", "first question"), "the ai-title lands after its prompt");
+        assert_eq!(after(&[PROMPT_A, ai], &[&[prompt]]), both("Generated name", "a newer prompt"));
+        assert_eq!(after(&[PROMPT_A, rename], &[&[ai, prompt]]), both("renamed", "a newer prompt"), "a /rename outranks it");
+        assert_eq!(after(&[PROMPT_A, ai], &[&[rename]]), both("renamed", "first question"));
+        assert_eq!(after(&[PROMPT_A], &[&[record]]), both("first question", "first question"), "a lagging record never counts");
+        assert_eq!(after(&[PROMPT_A], &[&[r#"{"type":"ai-title","aiTitle":"  "}"#]]), both("first question", "first question"));
     }
 
     #[test]

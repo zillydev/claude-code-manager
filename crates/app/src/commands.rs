@@ -10,7 +10,7 @@ use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{
     extend_stats, render_appended, render_session, tool_result_updates, messages_since_compaction,
-    RenderedImage, RenderedSession, RenderedTurn, SessionStats, ToolResultUpdate,
+    Heading, RenderedImage, RenderedSession, RenderedTurn, SessionStats, ToolResultUpdate,
 };
 use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
 use claude_code_manager_core::session::summary::{self, SessionSummary};
@@ -235,7 +235,7 @@ pub async fn open_session(
             let rendered = render_session(&session);
             let from = TailFrom {
                 offset: session.bytes_read,
-                has_custom: summary::latest_custom_title(&session.events).is_some(),
+                naming: summary::Naming::of(&session.events),
                 messages_since_compaction: messages_since_compaction(&session, &rendered),
             };
             Ok((rendered, Follow::Claude(from)))
@@ -309,7 +309,7 @@ fn next_change(rx: &std::sync::mpsc::Receiver<()>) -> bool {
 /// One live-tail update to the open transcript.
 enum TailUpdate {
     Stats(LiveStats),
-    Title(String),
+    Heading(Heading),
     ToolResults(Vec<ToolResultUpdate>),
     Turns(Vec<RenderedTurn>),
 }
@@ -321,7 +321,7 @@ fn send_tail(app: &AppHandle, label: &str, seq: u64, update: TailUpdate) -> bool
     while_current(&state, label, seq, || {
         let _ = match update {
             TailUpdate::Stats(live) => app.emit_to(label, "session-stats", &live),
-            TailUpdate::Title(title) => app.emit_to(label, "session-title", &title),
+            TailUpdate::Heading(heading) => app.emit_to(label, "session-heading", &heading),
             TailUpdate::ToolResults(updates) => app.emit_to(label, "session-tool-results", &updates),
             TailUpdate::Turns(turns) => app.emit_to(label, "session-updated", &turns),
         };
@@ -351,7 +351,7 @@ fn agy_tail_loop(
         let Ok(d) = tail.step() else { continue };
         let updates = [
             d.stats.map(|(stats, event_count)| TailUpdate::Stats(LiveStats { stats, event_count })),
-            d.title.map(TailUpdate::Title),
+            d.heading.map(TailUpdate::Heading),
             (!d.results.is_empty()).then_some(TailUpdate::ToolResults(d.results)),
             (!d.turns.is_empty()).then_some(TailUpdate::Turns(d.turns)),
         ];
@@ -381,7 +381,7 @@ struct LiveStats {
 /// What the opening render already covered, for the live tail to carry on from.
 struct TailFrom {
     offset: u64,
-    has_custom: bool,
+    naming: summary::Naming,
     messages_since_compaction: Option<usize>,
 }
 
@@ -392,7 +392,7 @@ fn tail_loop(
     mut live: LiveStats,
     mut send: impl FnMut(TailUpdate) -> bool,
 ) {
-    let TailFrom { mut offset, mut has_custom, mut messages_since_compaction } = from;
+    let TailFrom { mut offset, mut naming, mut messages_since_compaction } = from;
     let path = std::path::PathBuf::from(file_path);
 
     while next_change(&rx) {
@@ -412,12 +412,12 @@ fn tail_loop(
             return;
         }
 
-        // The open transcript's title follows new prompts and renames, as the sidebar's does.
-        if let Some(title) = summary::title_after_append(has_custom, &outcome.events) {
-            has_custom |= summary::latest_custom_title(&outcome.events).is_some();
-            if !send(TailUpdate::Title(title)) {
-                return;
-            }
+        // The open transcript's heading follows new prompts, titles and renames, as the sidebar's does.
+        let before = naming.heading();
+        naming.extend(&outcome.events);
+        let after = naming.heading();
+        if after != before && !send(TailUpdate::Heading(after)) {
+            return;
         }
 
         let new_turns = render_appended(&outcome.events, &mut messages_since_compaction);
@@ -1088,13 +1088,13 @@ mod tests {
             state.lock().unwrap().begin("main");
         }
         let mut heard = Vec::new();
-        let from = TailFrom { offset: 0, has_custom: false, messages_since_compaction: None };
+        let from = TailFrom { offset: 0, naming: Default::default(), messages_since_compaction: None };
         let live = LiveStats { stats: compute_stats(&[]), event_count: 0 };
         tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
             while_current(&state, "main", seq, || {
                 heard.push(match u {
                     TailUpdate::Stats(_) => "stats",
-                    TailUpdate::Title(_) => "title",
+                    TailUpdate::Heading(_) => "heading",
                     TailUpdate::ToolResults(_) => "results",
                     TailUpdate::Turns(_) => "turns",
                 })
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn the_open_session_hears_its_new_lines() {
-        assert_eq!(tail_after_change("live", false), ["stats", "title", "turns"]);
+        assert_eq!(tail_after_change("live", false), ["stats", "heading", "turns"]);
     }
 
     #[test]

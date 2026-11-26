@@ -14,10 +14,24 @@ pub struct RenderedSession {
     pub id: String,
     pub source_path: String,
     pub title: String,
+    pub latest_prompt: Option<String>,
     pub event_count: usize,
     pub stats: SessionStats,
     pub turns: Vec<RenderedTurn>,
     pub provider: Provider,
+}
+
+impl RenderedSession {
+    pub fn heading(&self) -> Heading {
+        Heading { title: self.title.clone(), latest_prompt: self.latest_prompt.clone() }
+    }
+}
+
+/// A session header's lines: what the session is called, and what it last asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Heading {
+    pub title: String,
+    pub latest_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -717,11 +731,13 @@ pub fn render_session(session: &Session) -> RenderedSession {
     let active_path = segs.get(active_idx).unwrap_or(&empty);
     let stats = compute_stats(active_path);
 
+    let Heading { title, latest_prompt } = super::summary::Naming::of(&session.events).heading();
     RenderedSession {
         project_label: session.project_label.clone(),
         id: session.id.to_string(),
         source_path: session.file_path.to_string_lossy().into_owned(),
-        title: session_title(session),
+        title,
+        latest_prompt,
         event_count: session.events.len(),
         stats,
         turns,
@@ -938,10 +954,6 @@ impl SessionStats {
             .collect();
         self.models.sort_by_key(|m| std::cmp::Reverse(m.turn_count));
     }
-}
-
-fn session_title(session: &Session) -> String {
-    super::summary::session_title(&session.events).unwrap_or_else(|| "(untitled)".to_string())
 }
 
 struct ToolResultEntry {

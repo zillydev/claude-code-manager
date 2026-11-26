@@ -1,7 +1,7 @@
 import type { Provider } from "../types";
 import ProviderIcon from "./ProviderIcon";
 
-/** Left side of a session header row: the CLI's glyph, project, title, optional raw-title subtitle. The title gives way first. */
+/** Left side of a session header row: the CLI's glyph, project, title, optional subtitle. The subtitle gives way first. */
 export function SessionHeading({
   provider,
   project,
@@ -17,24 +17,28 @@ export function SessionHeading({
     <>
       {/* The header rows space their parts 12px apart; the glyph sits half that from the project it marks. */}
       {project && provider && <ProviderIcon provider={provider} className="-mr-1.5 text-[var(--color-accent)]" />}
-      {project && (
-        <span
-          className="shrink-0 max-w-[16rem] truncate font-medium text-[var(--color-accent)]"
-          title={project}
-        >
-          {project}
-        </span>
-      )}
-      {title && (
-        <span className="min-w-0 truncate font-medium text-[var(--color-text)]" title={title}>
-          {title}
-        </span>
-      )}
-      {subtitle && (
-        <span className="min-w-0 truncate text-xs text-[var(--color-text-dim)]" title={subtitle}>
-          {subtitle}
-        </span>
-      )}
+      {/* The smaller subtitle shares the title's baseline, which the row's centring would lift it off; a 1px lift
+          keeps it from reading as sunk, as smaller text on a shared baseline does. */}
+      <span className="flex min-w-0 items-baseline gap-3">
+        {project && (
+          <span
+            className="shrink-0 max-w-[16rem] truncate font-medium text-[var(--color-accent)]"
+            title={project}
+          >
+            {project}
+          </span>
+        )}
+        {title && (
+          <span className="min-w-0 truncate font-medium text-[var(--color-text)]" title={title}>
+            {title}
+          </span>
+        )}
+        {subtitle && (
+          <span className="relative -top-px min-w-0 flex-[1_1_0%] truncate text-xs text-[var(--color-text-dim)]" title={subtitle}>
+            {subtitle}
+          </span>
+        )}
+      </span>
     </>
   );
 }

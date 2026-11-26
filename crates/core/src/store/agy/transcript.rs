@@ -721,11 +721,13 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
     let meta = loaded.db.as_ref().map(|d| &d.meta);
     let cwd = meta.and_then(|m| m.cwd.clone()).or_else(|| summary.as_ref().and_then(|s| s.workspace.clone()));
     let annotation = annotation_title(&files.annotation());
+    let prompt = latest_prompt(&loaded.lines);
     let session = RenderedSession {
         project_label,
         id: files.id.to_string(),
         source_path: files.db.to_string_lossy().into_owned(),
-        title: pick_title(summary.as_ref().map(|s| s.title.as_str()), annotation.as_deref(), latest_prompt(&loaded.lines)),
+        title: pick_title(summary.as_ref().map(|s| s.title.as_str()), annotation.as_deref(), prompt),
+        latest_prompt: prompt.map(crate::session::summary::one_line),
         event_count: steps.len(),
         stats: stats(loaded, cwd, meta.and_then(|m| m.git_branch.clone())),
         turns: b.turns,

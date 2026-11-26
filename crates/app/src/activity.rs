@@ -179,6 +179,7 @@ mod tests {
             cwd: Some("/work/mono".into()),
             git_branch: None,
             title: "t".into(),
+            latest_prompt: None,
             mtime: UNIX_EPOCH,
             last_event_at: last.map(|t| UNIX_EPOCH + Duration::from_secs(t as u64)),
             awaiting_input: false,

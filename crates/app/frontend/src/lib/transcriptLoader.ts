@@ -1,4 +1,4 @@
-import type { LiveStats, RenderedSession, RenderedTurn } from "../types";
+import type { Heading, LiveStats, RenderedSession, RenderedTurn } from "../types";
 import type { ToolResultUpdate } from "./toolResults";
 
 type Unlisten = () => void;
@@ -13,7 +13,7 @@ export interface LoaderSink {
   loaded: (session: RenderedSession) => void;
   appended: (turns: RenderedTurn[]) => void;
   toolResults: (updates: ToolResultUpdate[]) => void;
-  retitled: (title: string) => void;
+  retitled: (heading: Heading) => void;
   stats: (update: LiveStats) => void;
 }
 
@@ -49,7 +49,7 @@ export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
     const subscriptions: [string, (payload: never) => void][] = [
       ["session-updated", sink.appended],
       ["session-tool-results", sink.toolResults],
-      ["session-title", sink.retitled],
+      ["session-heading", sink.retitled],
       ["session-stats", sink.stats],
     ];
     for (const [event, handler] of subscriptions) {

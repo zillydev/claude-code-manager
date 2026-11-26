@@ -13,7 +13,7 @@ import type {
 import ToolCall, { AskAnswer, PROSE_BOX } from "./ToolCall";
 import { askReply, isAskTool } from "../lib/askQuestion";
 import { resumeCommand } from "../lib/provider";
-import { bookmarkToggles } from "../lib/sessionMeta";
+import { bookmarkToggles, sessionLines } from "../lib/sessionMeta";
 import { ImageStrip } from "./InlineImage";
 import { ImagePathContext, MD_PATH_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
 import { AnsiText } from "./AnsiText";
@@ -108,6 +108,7 @@ export default function Transcript({
   // Local alias/note for this session (claude-code-manager metadata, not the .jsonl).
   const { meta, setSessionTags, toggleBookmark } = useSessionMeta();
   const metaEntry = meta.sessions[session.id];
+  const { name, prompt } = sessionLines(meta, session);
   const bottomRef = useRef<HTMLDivElement>(null);
   const turnsRef = useRef<HTMLDivElement>(null);
   // Tail-follow state: whether the user is currently pinned to the bottom.
@@ -564,8 +565,8 @@ export default function Transcript({
         <SessionHeading
           provider={session.provider}
           project={session.project_label}
-          title={metaEntry?.alias ?? session.title}
-          subtitle={metaEntry?.alias ? session.title : undefined}
+          title={name}
+          subtitle={prompt ? `› ${prompt}` : undefined}
         />
         <div className="ml-auto flex gap-2 items-center shrink-0">
           {onViewTree && (

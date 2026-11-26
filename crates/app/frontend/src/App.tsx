@@ -26,6 +26,7 @@ import { useWindowView } from "./hooks/useWindowView";
 import { nextMode } from "./lib/appearance";
 import type { ForkRef } from "./types";
 import { useSessionMeta } from "./hooks/useSessionMeta";
+import { sessionLines } from "./lib/sessionMeta";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { providerName, providerOf } from "./lib/provider";
 
@@ -310,7 +311,8 @@ export default function App() {
   // A pending agy tab bound to the conversation its first prompt made. Handled here alone, in one commit with
   // the terminal pane's rekey, so the pane never sees the new id without its view and starts a second agy.
   const paneRef = useRef<TerminalPaneHandle>(null);
-  const { migrateSession, dropSession } = useSessionMeta();
+  const { meta, migrateSession, dropSession } = useSessionMeta();
+  const heading = transcript ? sessionLines(meta, transcript) : null;
   const metaOpsRef = useRef({ migrateSession, dropSession, refresh });
   metaOpsRef.current = { migrateSession, dropSession, refresh };
   const [here] = useState(() => getCurrentWebviewWindow().label);
@@ -722,7 +724,8 @@ export default function App() {
                 <SessionHeading
                   provider={transcript?.provider ?? target?.provider}
                   project={transcript?.project_label ?? target?.projectLabel}
-                  title={transcript?.title}
+                  title={heading?.name}
+                  subtitle={heading?.prompt ? `› ${heading.prompt}` : undefined}
                 />
                 <div className="ml-auto shrink-0">
                   <TabToggle

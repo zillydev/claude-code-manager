@@ -32,6 +32,7 @@ export function pendingSummary(id: string, p: PendingSession, at: number): Sessi
     cwd: p.cwd,
     git_branch: null,
     title: "New session",
+    latest_prompt: null,
     mtime: { secs_since_epoch: at, nanos_since_epoch: 0 },
     last_event_at: null,
     awaiting_input: true,

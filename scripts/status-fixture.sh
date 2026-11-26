@@ -3,7 +3,7 @@
 # life by appending lines, as a running claude would.
 usage="usage: $0 CLAUDE_CONFIG_DIR             write the sessions, print KEY ID
        $0 CLAUDE_CONFIG_DIR id KEY      print KEY's session id
-       $0 CLAUDE_CONFIG_DIR KEY KIND [S]  append a prompt|reply line, stamped now or S seconds on
+       $0 CLAUDE_CONFIG_DIR KEY KIND [S]  append a prompt|followup|reply|title line, stamped now or S seconds on
 keys: working (never opened), reply (answered after you looked)"
 set -euo pipefail
 [[ $# -ge 1 && "$1" != -* ]] || { echo "$usage" >&2; exit 1; }
@@ -22,19 +22,22 @@ path = lambda k: os.path.join(proj, sid[k] + ".jsonl")
 
 def last_uuid(k):
     with open(path(k)) as f:
-        return json.loads(f.read().splitlines()[-1])["uuid"]
+        return [json.loads(l) for l in f.read().splitlines() if '"uuid"' in l][-1]["uuid"]
 
 def line(k, kind, at, parent):
     base = {"uuid": str(uuid.uuid4()), "parentUuid": parent, "sessionId": sid[k], "cwd": cwd,
             "timestamp": at.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "isSidechain": False}
     assistant = lambda stop, content: {"type": "assistant", "message": {
         "role": "assistant", "model": "claude-opus-4-8", "stop_reason": stop, "content": content}}
-    if kind == "prompt":
-        base |= {"type": "user", "message": {"role": "user", "content": f"{k}: run the build"}}
+    if kind in ("prompt", "followup"):
+        text = "run the build" if kind == "prompt" else "now ship it"
+        base |= {"type": "user", "message": {"role": "user", "content": f"{k}: {text}"}}
+    elif kind == "title":
+        base = {"type": "ai-title", "aiTitle": f"Build check ({k})", "sessionId": sid[k]}
     elif kind == "reply":
         base |= assistant("end_turn", [{"type": "text", "text": "The build passes."}])
     else:
-        sys.exit(f"unknown kind {kind!r}: prompt|reply")
+        sys.exit(f"unknown kind {kind!r}: prompt|followup|reply|title")
     with open(path(k), "a") as f:
         f.write(json.dumps(base) + "\n")
 

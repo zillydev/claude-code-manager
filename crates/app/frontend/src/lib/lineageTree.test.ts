@@ -9,6 +9,7 @@ const mk = (over: Partial<SessionSummary> & { id: string }): SessionSummary => (
   cwd: null,
   git_branch: null,
   title: over.id,
+  latest_prompt: null,
   mtime: { secs_since_epoch: 0, nanos_since_epoch: 0 },
   last_event_at: null,
   awaiting_input: false,

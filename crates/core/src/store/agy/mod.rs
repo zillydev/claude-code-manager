@@ -638,15 +638,13 @@ fn unescape_textproto(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A session's title: its `/rename`, else its latest prompt.
+/// A session's title on one line, untruncated: the summary row's, which is `agy`'s generated title or a `/rename`, else the
+/// rename's annotation, else its latest prompt.
 pub fn pick_title(summary_title: Option<&str>, annotation: Option<&str>, latest_prompt: Option<&str>) -> String {
     fn named(t: Option<&str>) -> Option<&str> {
         t.map(str::trim).filter(|t| !t.is_empty())
     }
-    match named(summary_title).or(named(annotation)).or(named(latest_prompt)) {
-        Some(t) => crate::session::summary::truncate_title(t.to_string()),
-        None => "(untitled)".to_string(),
-    }
+    crate::session::summary::one_line(named(summary_title).or(named(annotation)).or(named(latest_prompt)).unwrap_or("(untitled)"))
 }
 
 /// A conversation's row in `conversation_summaries.db`.
@@ -819,7 +817,7 @@ mod tests {
         assert_eq!(pick_title(Some("  "), Some("Annotated"), Some("prompt")), "Annotated");
         assert_eq!(pick_title(None, None, Some("the\nprompt")), "the prompt");
         assert_eq!(pick_title(None, None, None), "(untitled)");
-        assert_eq!(pick_title(None, None, Some(&"x".repeat(200))).chars().count(), 60);
+        assert_eq!(pick_title(None, None, Some(&"x".repeat(200))).chars().count(), 200, "the header shows it whole");
     }
 
     fn last(kind: StepKind, progress: Progress, tools: &[&str]) -> bool {

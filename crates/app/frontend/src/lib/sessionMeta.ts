@@ -72,25 +72,26 @@ export function forkLabel(
   return meta.sessions[session.id]?.alias?.trim() || session.fork_label || "(no prompt yet)";
 }
 
-/**
- * Whether `query` matches a name the session is shown under — its local alias
- * (if set) OR claude's auto-title. A renamed row displays BOTH (alias prominent,
- * claude's name dim beneath), so search must find either: matching only the
- * effective title (`sessionTitle`) would hide a session from its own visible
- * claude name. An empty query matches everything.
- */
+/** What a session is shown as: its name (see `sessionTitle`), and beneath it its latest prompt unless that is the name. */
+export function sessionLines(
+  meta: SessionMeta,
+  session: Pick<SessionSummary, "id" | "title" | "latest_prompt">,
+): { name: string; prompt: string | null } {
+  const name = sessionTitle(meta, session.id, session.title);
+  return { name, prompt: session.latest_prompt && session.latest_prompt !== name ? session.latest_prompt : null };
+}
+
+/** Whether `query` matches the session's alias, its latest prompt, or the title an alias hides; an empty one matches all. */
 export function matchesSessionName(
   meta: SessionMeta,
-  id: string,
-  claudeTitle: string,
+  session: Pick<SessionSummary, "id" | "title" | "latest_prompt">,
   query: string,
 ): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  const alias = meta.sessions[id]?.alias?.trim();
-  // "\n" joins the two names so a query can't match across their boundary.
-  const hay = (alias ? `${alias}\n${claudeTitle}` : claudeTitle).toLowerCase();
-  return hay.includes(q);
+  const alias = meta.sessions[session.id]?.alias?.trim();
+  // "\n" joins the names so a query can't match across their boundary.
+  return [alias, session.title, session.latest_prompt].filter(Boolean).join("\n").toLowerCase().includes(q);
 }
 
 /** Sidebar tag filter: empty selection matches all; else ANY-of semantics. */

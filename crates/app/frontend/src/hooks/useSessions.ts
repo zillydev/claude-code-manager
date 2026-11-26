@@ -72,8 +72,8 @@ export function useTranscript() {
             const turns = patchToolResults(prev.turns, updates);
             return turns === prev.turns ? prev : { ...prev, turns };
           }),
-        // A new prompt or /rename retitles the session while it is open.
-        retitled: (title) => setTranscript((prev) => (prev && prev.title !== title ? { ...prev, title } : prev)),
+        // A new prompt, generated title or /rename retitles the session while it is open.
+        retitled: (heading) => setTranscript((prev) => (prev ? { ...prev, ...heading } : prev)),
         // The header's tokens, duration and event count, recounted by the tail as the file grows.
         stats: ({ stats, event_count }) => setTranscript((prev) => (prev ? { ...prev, stats, event_count } : prev)),
       },

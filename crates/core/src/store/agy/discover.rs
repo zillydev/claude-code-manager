@@ -198,7 +198,12 @@ fn summary_of(files: &SessionFiles, facts: &Facts, row: Option<&SummaryRow>, mti
         project_label: cwd.as_deref().map_or_else(|| "(unknown)".to_string(), paths::label_from_cwd),
         cwd,
         git_branch: facts.meta.git_branch.clone(),
-        title: pick_title(row.map(|r| r.title.as_str()), facts.annotation.as_deref(), facts.latest_prompt.as_deref()),
+        title: truncate_title(pick_title(
+            row.map(|r| r.title.as_str()),
+            facts.annotation.as_deref(),
+            facts.latest_prompt.as_deref(),
+        )),
+        latest_prompt: facts.latest_prompt.clone().map(truncate_title),
         mtime,
         last_event_at: facts.last_event_at,
         awaiting_input: facts.awaiting_input,

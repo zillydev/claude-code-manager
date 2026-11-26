@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::transcript;
-use crate::session::render::{RenderedBlock, RenderedSession, RenderedTurn, SessionStats, ToolCallResult, ToolResultUpdate};
+use crate::session::render::{Heading, RenderedBlock, RenderedSession, RenderedTurn, SessionStats, ToolCallResult, ToolResultUpdate};
 
 /// What a wake found since the last one.
 #[derive(Debug, Default)]
@@ -15,7 +15,7 @@ pub struct Delta {
     /// the steps added to it since: its blocks and uuids extend that turn.
     pub turns: Vec<RenderedTurn>,
     pub results: Vec<ToolResultUpdate>,
-    pub title: Option<String>,
+    pub heading: Option<Heading>,
     /// The header's figures and step count, when either changed.
     pub stats: Option<(SessionStats, usize)>,
 }
@@ -35,11 +35,11 @@ impl Tail {
     pub fn step(&mut self) -> Result<Delta> {
         let next = transcript::open(&self.db, self.project_label.clone())?;
         let (turns, results) = diff(&self.shown.turns, &next.turns);
-        let title = (next.title != self.shown.title).then(|| next.title.clone());
+        let heading = (next.heading() != self.shown.heading()).then(|| next.heading());
         let stats = (next.stats != self.shown.stats || next.event_count != self.shown.event_count)
             .then(|| (next.stats.clone(), next.event_count));
         self.shown = next;
-        Ok(Delta { turns, results, title, stats })
+        Ok(Delta { turns, results, heading, stats })
     }
 }
 
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_changes_only_the_title() {
+    fn a_rename_changes_only_the_heading() {
         let root = temp_root("tail-title");
         let cid = Uuid::new_v4();
         let mut s = Fixture::new(&root, cid, "/work/app");
@@ -204,7 +204,8 @@ mod tests {
         std::fs::create_dir_all(root.join("annotations")).unwrap();
         std::fs::write(root.join("annotations").join(format!("{cid}.pbtxt")), "title:\"Renamed\"\n").unwrap();
         let d = t.step().unwrap();
-        assert_eq!(d.title.as_deref(), Some("Renamed"));
+        let h = d.heading.expect("a new heading");
+        assert_eq!((h.title.as_str(), h.latest_prompt.as_deref()), ("Renamed", Some("hi")));
         assert!(d.turns.is_empty() && d.stats.is_none());
     }
 }
