@@ -73,7 +73,7 @@ scripts/ui unhover                    # the hover off every element (exit 2 if i
 scripts/ui scroll 'text=Question 3' --by 400   # native wheel at the target, ≤120 px a tick; returns once it held for two frames (exit 1 if nothing moved)
 scripts/ui drag 900,300 1150,300 --steps 6     # down, drags, up: selects text, moves a splitter
 scripts/ui compose 'input[placeholder^="Filter"]' '日本' --steps に にほ   # input-method typing at the end of the field's text: composition events, then the text
-scripts/ui paste TARGET --text 'hi' --file a.png   # a paste event carrying them; uncancelled text goes into an editable target
+scripts/ui paste TARGET --text 'hi' --file a.png   # a paste event carrying them; uncancelled text goes into an editable target as ⌘V puts it (a native insert: the field scrolls to the caret)
 scripts/ui drop TARGET --file a.png   # dragenter, dragover, drop carrying the files; prints whether the page accepted it
 scripts/ui clipboard [--clear]        # what the page copied: Copy buttons, execCommand, ⌘C, ⌘X (which also cuts), Copy as image (⌘V is refused: use paste)
 scripts/ui pasteboard                 # the system pasteboard's change count: compare it across your own steps only, since a copy the user makes meanwhile moves it too

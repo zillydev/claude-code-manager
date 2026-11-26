@@ -20,7 +20,7 @@ checked did not hold, 2 when it could not run.
                                     scroll position has held for two frames, printing how far it moved
   ui drag FROM TO [--steps N]       mouse down at FROM, N drags, up at TO (each a target or X,Y)
   ui compose TARGET TEXT [--steps S ...]  input-method typing: marked text per step (default: TEXT's prefixes), then TEXT
-  ui paste TARGET [--text T] [--file PATH ...]   a paste event carrying them; uncancelled text goes into an editable target
+  ui paste TARGET [--text T] [--file PATH ...]   a paste event carrying them; uncancelled text goes into an editable target as ⌘V puts it (native insert, caret scrolled into view)
   ui drop TARGET --file PATH ...    dragenter, dragover and drop on the target carrying the files
   ui clipboard [--clear]            what the page copied (Copy, ⌘C, ⌘X, Copy as image): the copy never writes or
                                     reads the system pasteboard
@@ -241,9 +241,9 @@ const at = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
 if (kind === "paste") {
   el.focus?.();
   const plain = el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
-  let inserted = false;
-  if (plain && text && (el.isContentEditable || el.matches("input, textarea"))) inserted = document.execCommand("insertText", false, text);
-  return { cancelled: !plain, inserted, files: dt.files.length };
+  // An uncancelled paste's text is inserted natively, as ⌘V inserts it: a script's insert never scrolls to the caret.
+  const insert = plain && !!text && (el.isContentEditable || el.matches("input, textarea")) && document.activeElement === el;
+  return { cancelled: !plain, insert, files: dt.files.length };
 }
 let accepted = false;
 for (const type of ["dragenter", "dragover", "drop"]) {
@@ -522,6 +522,12 @@ else if (el?.isContentEditable) getSelection().selectAllChildren(el), getSelecti
         r = js(w, PASTE_JS % json.dumps([a.target, text, file_payload(a.file), a.cmd]))
         if r is None:
             die(2, f"nothing matches {a.target!r}")
+        if a.cmd == "paste":
+            if r.pop("insert"):
+                request({"cmd": "compose", "window": w, "steps": [], "text": text})
+                r["inserted"] = True
+            else:
+                r["inserted"] = False
         print(json.dumps(r))
     elif a.cmd == "clipboard":
         print(json.dumps(request({"cmd": "clipboard", "window": w, "clear": a.clear})["clipboard"], indent=2, ensure_ascii=False))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: the driver's verbs act as a user does: wheel, drag, hover and unhover, compose, paste, drop, Copy and ⌘C (never the system pasteboard), element snaps, frames.
+# Proof: the driver's verbs act as a user does: wheel, drag, hover and unhover, compose, paste (scrolled to its caret, as ⌘V leaves it), drop, Copy and ⌘C (never the system pasteboard), element snaps, frames.
 # fixture: scripts/fork-fixture.sh
 set -euo pipefail
 
@@ -113,3 +113,12 @@ import json, sys
 entries = [(e["via"], e["text"]) for e in json.loads(sys.argv[1])]
 assert entries == [("writeText", f"claude-code-manager://session/{sys.argv[2]}"), ("⌘C", "copied"), ("⌘X", "ed")], entries
 PY
+
+# A pasted text lands as ⌘V's does, so a short textarea shows its end: the caret's line is scrolled into view.
+scripts/ui js --body 'const t = document.createElement("textarea"); t.id = "paste-probe";
+  t.style.cssText = "position: fixed; left: 400px; top: 100px; width: 300px; height: 120px; z-index: 99"; document.body.appendChild(t); return 1'
+long="$(seq -f 'line %g' 40)"
+scripts/ui paste '#paste-probe' --text "$long" >/dev/null
+scripts/ui until '(() => { const t = document.querySelector("#paste-probe");
+  return t.value.endsWith("line 40") && t.selectionStart === t.value.length && t.scrollTop > 0 && t.scrollTop + t.clientHeight >= t.scrollHeight - 1; })()' --timeout 5
+scripts/ui js 'document.querySelector("#paste-probe").remove()'
