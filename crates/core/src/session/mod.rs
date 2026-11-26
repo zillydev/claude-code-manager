@@ -1,6 +1,5 @@
 pub mod clone;
 pub mod display;
-pub mod edit;
 pub mod event;
 pub mod file_changes;
 pub mod parse;

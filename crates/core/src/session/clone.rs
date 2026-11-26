@@ -1,14 +1,5 @@
-//! Verbatim copy-on-edit ("fork v2").
-//!
-//! [`edit::commit`](super::edit::commit) builds a fork by reconstructing the
-//! fork point's ancestor chain, flattening it, regenerating every uuid, and
-//! trimming to claude's live context segment. That produces a small, clean file
-//! — at the cost of discarding everything off the chain (abandoned rewind
-//! branches, pre-compaction segments) and of trusting a heuristic to decide
-//! what claude still holds.
-//!
-//! This module takes the opposite bet: copy the source file's lines UP TO the
-//! fork point in FILE order, byte-for-byte, and change only what session
+//! Copy-on-edit fork of a Claude Code session: copy the source file's lines UP
+//! TO the fork point in FILE order, byte-for-byte, and change only what session
 //! identity requires. Nothing is flattened, dropped, trimmed, or re-uuid'd, so
 //! the copy carries exactly the history the source had at that point.
 //!
@@ -23,8 +14,8 @@
 //!    occurrence) and the branch point (last occurrence). It is needed because
 //!    uuid-overlap lineage inference explicitly rejects a candidate sharing the
 //!    descendant's head, and a prefix copy always shares its source's head.
-//! 3. A fresh **`last-prompt`** trailer (and an optional `custom-title`) is
-//!    appended so the copy's leaf and title resolve against itself.
+//! 3. A fresh **`last-prompt`** trailer is appended so the copy's leaf
+//!    resolves against itself.
 //! 4. A **synthesized `tool_result`** is appended ONLY when the copy would
 //!    otherwise end on an unanswered `tool_use`. Mid-conversation the source
 //!    already tolerates such a call, but as the FINAL message the API rejects
@@ -37,12 +28,28 @@
 use std::path::Path;
 
 use anyhow::{bail, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::edit::{last_user_text, CommitResult};
 use super::raw::RawLine;
 use crate::store::paths;
+
+/// A problem a fork found and repaired, which the result banner lists.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Violation {
+    pub kind: String,
+    pub detail: String,
+}
+
+/// The session a fork wrote, for either CLI.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommitResult {
+    pub new_session_id: String,
+    pub new_path: String,
+    pub repairs: Vec<Violation>,
+    pub provider: crate::store::Provider,
+}
 
 #[derive(Debug, Clone)]
 pub struct CloneOpts {
@@ -79,8 +86,7 @@ fn tool_use_ids(v: &Value) -> Vec<String> {
 
 /// The `tool_use` ids still awaiting a result at the END of `values`.
 ///
-/// Mirrors [`edit::validate`](super::edit::validate)'s state machine, including
-/// its `message.id` grouping: claude writes each content block of ONE assistant
+/// Groups lines by `message.id`: claude writes each content block of ONE assistant
 /// message as its own line, so a line sharing the previous line's id continues
 /// that message rather than abandoning its calls. Only the trailing open set
 /// matters here — an unanswered call in the middle is something the source
@@ -234,10 +240,33 @@ pub fn clone_prefix(
         // reported so the UI can say why the file is not a literal copy.
         repairs: unanswered
             .into_iter()
-            .map(|detail| super::edit::Violation { kind: "closed_trailing_tool_use".into(), detail })
+            .map(|detail| Violation { kind: "closed_trailing_tool_use".into(), detail })
             .collect(),
         provider: crate::store::Provider::Claude,
     })
+}
+
+/// Best-effort "last user message text" for the last-prompt bookmark.
+fn last_user_text(values: &[Value]) -> String {
+    for v in values.iter().rev() {
+        if v.get("type").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let content = v.pointer("/message/content");
+        if let Some(s) = content.and_then(Value::as_str) {
+            return s.to_string();
+        }
+        if let Some(arr) = content.and_then(Value::as_array) {
+            for b in arr {
+                if b.get("type").and_then(Value::as_str) == Some("text") {
+                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                        return t.to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 #[cfg(test)]
@@ -282,8 +311,8 @@ mod tests {
 
     #[test]
     fn clone_keeps_uuids_parents_and_off_path_lines() {
-        // b2 is an ABANDONED branch (c3 also parents to a1). commit() would drop
-        // it; a verbatim copy keeps it, exactly as the source had it, and keeps
+        // b2 is an ABANDONED branch (c3 also parents to a1). A verbatim copy keeps
+        // it, exactly as the source had it, and keeps
         // every uuid/parentUuid untouched.
         let body = format!(
             concat!(

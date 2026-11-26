@@ -4,8 +4,7 @@ use std::sync::Mutex;
 
 use crate::terminal::{self, TerminalState};
 
-use claude_code_manager_core::session::clone::{clone_prefix, CloneOpts};
-use claude_code_manager_core::session::edit::CommitResult;
+use claude_code_manager_core::session::clone::{clone_prefix, CloneOpts, CommitResult};
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{

@@ -56,7 +56,7 @@ pub struct UserEvent {
     #[serde(default, rename = "gitBranch")]
     pub git_branch: Option<String>,
     /// Claude Code provenance: the source session/message this line was forked
-    /// from (also written by claude-code-manager's own copy-on-edit; see `edit::commit`).
+    /// from (also written by claude-code-manager's own forks; see `clone::clone_prefix`).
     #[serde(default, rename = "forkedFrom")]
     pub forked_from: Option<ForkedFrom>,
     /// The assistant message an INTERRUPT (Esc / "for tool use") cut short.

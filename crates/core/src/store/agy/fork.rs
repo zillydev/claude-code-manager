@@ -16,7 +16,7 @@ use super::{
     agy_step_uuid, presence, read_steps, sidecar, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK,
     SPAWN_TOOL,
 };
-use crate::session::edit::CommitResult;
+use crate::session::clone::CommitResult;
 use crate::store::Provider;
 
 /// Refuse while an `agy` process has the session open: it would go on writing a database we are reading or removing.
