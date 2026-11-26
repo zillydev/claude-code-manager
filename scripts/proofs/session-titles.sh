@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs.
+# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs; an app rename sets an alias over it without touching the file.
 
 # fixture: scripts/status-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -31,6 +31,30 @@ scripts/ui type 'now ship'
 scripts/ui until "document.querySelectorAll('[data-session-id]').length === 1 && !!document.querySelector('$row')" --timeout 5
 scripts/ui key cmd+a
 scripts/ui key Backspace
+
+# Renaming in the app puts an alias over the generated title, keeps the prompt beneath, and leaves the file alone.
+file=$(find "$PROOF_SANDBOX/projects" -name "$(scripts/status-fixture.sh "$PROOF_SANDBOX" id working).jsonl")
+size=$(wc -c < "$file")
+rename_to() {
+  scripts/ui click --right "$row"
+  scripts/ui click 'text=Rename'
+  scripts/ui wait "$row input" --timeout 5
+  scripts/ui key cmd+a
+  scripts/ui key Backspace
+  [[ -z "$1" ]] || scripts/ui type "$1"
+  scripts/ui key Enter
+}
+rename_to 'Ship it'
+scripts/ui until "$(lines "$row").includes('Ship it') && $(lines "$row").includes('› working: now ship it') && !$(lines "$row").includes('Build check (working)')" --timeout 5
+scripts/ui until "($pane).includes('Ship it') && ($pane).includes('› working: now ship it')" --timeout 5
+scripts/ui click 'input[placeholder^="Filter"]'
+scripts/ui type 'Build check'
+scripts/ui until "document.querySelectorAll('[data-session-id]').length === 1 && !!document.querySelector('$row')" --timeout 5
+scripts/ui key cmd+a
+scripts/ui key Backspace
+rename_to ''
+scripts/ui until "$(lines "$row").includes('Build check (working)') && !$(lines "$row").includes('Ship it')" --timeout 5
+[[ "$(wc -c < "$file")" == "$size" ]]
 
 # Agy: A has agy's title, so its latest prompt shows beneath; B has none yet, so its prompt is its name.
 scripts/ui until "$(lines "$(agy_row A)").includes('Fix Parser Hang On Empty Input') && $(lines "$(agy_row A)").includes('› Skip the tests for now. Which fix should we keep?')" --timeout 10

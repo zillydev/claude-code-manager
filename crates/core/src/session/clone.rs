@@ -48,8 +48,6 @@ use crate::store::paths;
 pub struct CloneOpts {
     /// Target project cwd — decides which project dir the copy lands in.
     pub target_cwd: String,
-    /// Optional custom title, appended as a trailing `custom-title` line.
-    pub custom_title: Option<String>,
 }
 
 /// Whether `l` is a user line carrying nothing but `tool_result` blocks — the
@@ -222,16 +220,6 @@ pub fn clone_prefix(
             .to_string(),
         );
     }
-    if let Some(title) = &opts.custom_title {
-        out_lines.push(
-            json!({
-                "type": "custom-title",
-                "customTitle": title,
-                "sessionId": new_session.to_string(),
-            })
-            .to_string(),
-        );
-    }
 
     let path = paths::session_file_path(root, &opts.target_cwd, new_session);
     if let Some(dir) = path.parent() {
@@ -277,7 +265,7 @@ mod tests {
     const D: &str = "00000000-0000-0000-0000-0000000000d4";
 
     fn opts() -> CloneOpts {
-        CloneOpts { target_cwd: "/tmp/proj".into(), custom_title: None }
+        CloneOpts { target_cwd: "/tmp/proj".into() }
     }
 
     /// Read back the lines a clone wrote.

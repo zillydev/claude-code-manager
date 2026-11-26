@@ -467,18 +467,14 @@ pub async fn delete_session(file_path: String) -> Result<(), String> {
 }
 
 /// Fork a session after the message `fork_uuid`, by uuid rather than a live-tail index, which can be batch-local.
-/// See [`clone_prefix`] and [`store::agy::fork::fork`]; an Agy fork can't be given a title, so one is refused.
+/// See [`clone_prefix`] and [`store::agy::fork::fork`].
 #[tauri::command]
 pub async fn fork_session(
     file_path: String,
     fork_uuid: String,
-    custom_title: Option<String>,
 ) -> Result<CommitResult, String> {
     let path = PathBuf::from(&file_path);
     let provider = Provider::try_from_path(&path).ok_or("no session file to fork")?;
-    if provider == Provider::Agy && custom_title.is_some() {
-        return Err("An Antigravity CLI fork cannot be given a title.".to_string());
-    }
     crate::agent_bridge::refuse_in_agent_for(provider, &path, "fork a session")?;
     let cut = uuid::Uuid::parse_str(&fork_uuid).map_err(|e| format!("invalid fork uuid: {e}"))?;
     // Both copy and rewrite a potentially large session: off the main thread.
@@ -490,7 +486,7 @@ pub async fn fork_session(
                 // Launch cwd (first cwd in file order) so the copy lands in the same
                 // project dir as the source and stays resumable.
                 let cwd = first_cwd(&lines).unwrap_or_else(|| ".".to_string());
-                let opts = CloneOpts { target_cwd: cwd, custom_title };
+                let opts = CloneOpts { target_cwd: cwd };
                 clone_prefix(&root, &lines, cut, &opts).map_err(|e| e.to_string())
             }
             Provider::Agy => store::agy::fork::fork(&path, cut).map_err(|e| format!("{e:#}")),

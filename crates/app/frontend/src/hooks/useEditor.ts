@@ -17,11 +17,7 @@ export function useEditor() {
       setPending({ kind: "fork", uuid: forkUuid });
       setError(null);
       try {
-        const res = await invoke<CommitResult>("fork_session", {
-          filePath,
-          forkUuid,
-          customTitle: null,
-        });
+        const res = await invoke<CommitResult>("fork_session", { filePath, forkUuid });
         setResult(res);
         return res;
       } catch (e) {

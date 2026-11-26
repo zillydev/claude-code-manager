@@ -9,7 +9,7 @@ A tool to browse, search, edit, and resume Claude Code session `.jsonl` files. A
 - **Cargo workspace:** `crates/core` (lib — parsing/render/store; deliberately front-end agnostic so another UI can be added later), `crates/app` (Tauri 2 + React/TS/Vite/Tailwind — the interface), `crates/cli` (the `claude-code-manager` binary, also installed as `ccm`: read-only `session` commands, driven by the `session-read` skill).
 - Operates on `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` — one JSON object per line, linked into a tree by `parentUuid`.
 - Reads Antigravity CLI sessions from `~/.gemini/antigravity-cli` (`$CCM_AGY_ROOT`): a SQLite database per session under `conversations/`, with a JSONL export of its steps under `brain/<uuid>/`. `core`'s `store` dispatches on the session file's path, so every command that takes one serves both tools.
-- **Copy-on-edit safety:** every fork/edit writes a NEW session file and a Claude Code delete moves the file to the trash; originals are never mutated (sole exception: rename, which appends a `custom-title` line in place). Deleting an Antigravity CLI session is permanent, since `agy` keeps no trash.
+- **Copy-on-edit safety:** every fork/edit writes a NEW session file and a Claude Code delete moves the file to the trash; originals are never mutated; renaming a session sets a local alias in `session-meta.json` and leaves its file alone. Deleting an Antigravity CLI session is permanent, since `agy` keeps no trash.
 - Run: `make dev` (`scripts/dev.sh`: Vite + debug app, relaunchable) · `make build` · `make test` · `make print` (`ccm sessions list`: a smoke test of the CLI, core and the cross-session store).
 
 ## Browsing & viewing

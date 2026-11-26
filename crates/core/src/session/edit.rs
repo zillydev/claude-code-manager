@@ -1,4 +1,3 @@
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::Result;
@@ -32,8 +31,6 @@ pub struct CommitOpts {
     pub target_cwd: String,
     /// Git branch to stamp; pass through from the source if unknown.
     pub git_branch: Option<String>,
-    /// Optional custom title written as a trailing `custom-title` line.
-    pub custom_title: Option<String>,
 }
 
 /// Message-bearing line types we keep in a flattened session.
@@ -199,14 +196,6 @@ pub fn commit(root: &Path, path_lines: &[&RawLine], opts: &CommitOpts) -> Result
         });
         out_lines.push(lp.to_string());
     }
-    if let Some(title) = &opts.custom_title {
-        let ct = json!({
-            "type": "custom-title",
-            "customTitle": title,
-            "sessionId": new_session.to_string(),
-        });
-        out_lines.push(ct.to_string());
-    }
 
     // 5. Write.
     let path = paths::session_file_path(root, &opts.target_cwd, new_session);
@@ -338,53 +327,6 @@ pub fn set_message_text(line: &mut RawLine, text: &str) {
     }
 }
 
-/// Rename a session in place by appending a `custom-title` event — exactly what
-/// Claude Code's `/rename` writes. The most-recent custom-title wins (see
-/// `summary::Naming`), so the appended title becomes
-/// the displayed one in both claude-code-manager and `claude --resume`.
-///
-/// This is the one place we mutate the original file: a custom-title is pure
-/// metadata (never conversation content), and a rename must keep the same session
-/// id, so copy-on-edit does not apply. The line is appended (no rewrite); the file
-/// is first padded with a newline if it does not already end with one.
-pub fn append_custom_title(path: &Path, title: &str) -> Result<()> {
-    let title = title.trim();
-    if title.is_empty() {
-        anyhow::bail!("refusing to set an empty session title");
-    }
-    let session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let line = json!({
-        "type": "custom-title",
-        "customTitle": title,
-        "sessionId": session_id,
-    })
-    .to_string();
-
-    // Append mode; ensure the existing content ends with a newline first so the
-    // new line is its own jsonl record.
-    let needs_newline = match std::fs::metadata(path) {
-        Ok(m) if m.len() > 0 => {
-            let mut f = std::fs::File::open(path)?;
-            f.seek(SeekFrom::End(-1))?;
-            let mut last = [0u8; 1];
-            f.read_exact(&mut last)?;
-            last[0] != b'\n'
-        }
-        _ => false,
-    };
-
-    let mut out = std::fs::OpenOptions::new().append(true).open(path)?;
-    if needs_newline {
-        out.write_all(b"\n")?;
-    }
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,7 +407,7 @@ mod tests {
         let lines = read_raw(&src).unwrap();
         let path = active_path(&lines);
         let root = std::env::temp_dir().join(format!("cm-root-ts-{}", std::process::id()));
-        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None, custom_title: None };
+        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None };
         let res = commit(&root, &path, &opts).unwrap();
 
         let written = read_raw(std::path::Path::new(&res.new_path)).unwrap();
@@ -501,7 +443,6 @@ mod tests {
         let opts = CommitOpts {
             target_cwd: "/tmp/proj".into(),
             git_branch: Some("main".into()),
-            custom_title: None,
         };
         let res = commit(&root, &path, &opts).unwrap();
 
@@ -534,7 +475,7 @@ mod tests {
         let lines = read_raw(&src).unwrap();
         let path = active_path(&lines);
         let root = std::env::temp_dir().join(format!("cm-root-ff-{}", std::process::id()));
-        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None, custom_title: None };
+        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None };
         let res = commit(&root, &path, &opts).unwrap();
 
         let written = read_raw(std::path::Path::new(&res.new_path)).unwrap();
@@ -564,7 +505,7 @@ mod tests {
         let lines = read_raw(&src).unwrap();
         let path = active_path(&lines);
         let root = std::env::temp_dir().join(format!("cm-root2-{}", std::process::id()));
-        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None, custom_title: None };
+        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None };
         let res = commit(&root, &path, &opts).unwrap();
         assert!(res.repairs.iter().any(|r| r.kind == "dangling_tool_use"));
         let written = read_raw(std::path::Path::new(&res.new_path)).unwrap();
@@ -593,7 +534,7 @@ mod tests {
         let lines = read_raw(&src).unwrap();
         let path = active_path(&lines);
         let root = std::env::temp_dir().join(format!("cm-root3-{}", std::process::id()));
-        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None, custom_title: None };
+        let opts = CommitOpts { target_cwd: "/tmp/p".into(), git_branch: None };
         let res = commit(&root, &path, &opts).unwrap();
 
         // Two orphan violations reported.
@@ -616,52 +557,6 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    #[test]
-    fn append_custom_title_becomes_the_displayed_title() {
-        // Append a new title onto a session that already has an older one; the
-        // most-recent custom-title must win when summarized.
-        let body = concat!(
-            r#"{"type":"custom-title","customTitle":"old name","sessionId":"x"}"#, "\n",
-            r#"{"type":"user","uuid":"00000000-0000-0000-0000-0000000000a1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#, "\n",
-        );
-        let src = write_tmp("rename", body);
 
-        append_custom_title(&src, "  Renamed Session  ").unwrap();
 
-        let events = crate::session::parse::parse_file(&src).unwrap().events;
-        let s = crate::session::summary::summarize(
-            &events,
-            uuid::Uuid::nil(),
-            src.clone(),
-            "proj".into(),
-            std::time::UNIX_EPOCH,
-        );
-        assert_eq!(s.title, "Renamed Session"); // trimmed, last-wins
-        std::fs::remove_file(&src).ok();
-    }
-
-    #[test]
-    fn append_custom_title_rejects_empty() {
-        let src = write_tmp("rename-empty", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n");
-        let before = std::fs::read_to_string(&src).unwrap();
-        assert!(append_custom_title(&src, "   ").is_err());
-        // The file is untouched on rejection.
-        assert_eq!(std::fs::read_to_string(&src).unwrap(), before);
-        std::fs::remove_file(&src).ok();
-    }
-
-    #[test]
-    fn append_custom_title_pads_missing_trailing_newline() {
-        // A source file with no trailing newline must not get its last line fused
-        // with the appended one.
-        let src = write_tmp("rename-nonl", r#"{"type":"user","message":{"role":"user","content":"hi"}}"#);
-        append_custom_title(&src, "Title").unwrap();
-        let lines = read_raw(&src).unwrap();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(
-            lines[1].value.get("customTitle").and_then(|v| v.as_str()),
-            Some("Title")
-        );
-        std::fs::remove_file(&src).ok();
-    }
 }
