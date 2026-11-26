@@ -14,7 +14,8 @@ export function SessionHeading({
   subtitle?: string;
 }) {
   return (
-    <>
+    // Sized from the room the buttons leave, down to the glyph and a few letters; under that the row wraps them below.
+    <span className="flex min-w-16 flex-[1_1_0%] items-center gap-3 overflow-hidden">
       {/* The header rows space their parts 12px apart; the glyph sits half that from the project it marks. */}
       {project && provider && <ProviderIcon provider={provider} className="-mr-1.5 text-[var(--color-accent)]" />}
       {/* The smaller subtitle shares the title's baseline, which the row's centring would lift it off; a 1px lift
@@ -39,6 +40,6 @@ export function SessionHeading({
           </span>
         )}
       </span>
-    </>
+    </span>
   );
 }

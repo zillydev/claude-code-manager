@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs; an app rename sets an alias over it without touching the file.
+# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs; an app rename sets an alias over it without touching the file, and its header fits a narrow window.
 
 # fixture: scripts/status-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -61,3 +61,18 @@ scripts/ui until "$(lines "$(agy_row A)").includes('Fix Parser Hang On Empty Inp
 scripts/ui until "!$(lines "$(agy_row B)").some(l => l.startsWith('›'))" --timeout 5
 scripts/ui click "$(agy_row A)"
 scripts/ui until "($pane).includes('› Skip the tests for now. Which fix should we keep?')" --timeout 10
+
+# A narrow window: the header's buttons stay inside it and off the project's name, wrapping under the heading.
+scripts/ui resize 600 500
+header_fits='(() => {
+  const h = [...document.querySelectorAll("button")].find((b) => b.offsetParent && b.innerText.trim() === "Terminal")?.closest(".border-b");
+  const name = h?.querySelector("span[title]")?.getBoundingClientRect();
+  if (!h || !name) return false;
+  const hb = h.getBoundingClientRect();
+  return [...h.querySelectorAll("button")].filter((b) => b.offsetParent).every((b) => {
+    const r = b.getBoundingClientRect();
+    const covers = r.left < name.right && name.left < r.right && r.top < name.bottom && name.top < r.bottom;
+    return r.left >= hb.left && r.right <= hb.right + 0.5 && !covers;
+  });
+})()'
+scripts/ui until "$header_fits" --timeout 5

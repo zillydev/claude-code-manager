@@ -720,7 +720,7 @@ export default function App() {
           <div className="h-full" style={{ display: activeTab === "terminal" ? "block" : "none" }}>
             <div className="flex flex-col h-full">
               {/* Slim header mirrors the transcript's: session title + the toggle. */}
-              <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
                 <SessionHeading
                   provider={transcript?.provider ?? target?.provider}
                   project={transcript?.project_label ?? target?.projectLabel}

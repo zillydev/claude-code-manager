@@ -561,14 +561,14 @@ export default function Transcript({
     <SessionNamesContext.Provider value={names}>
     <div className="relative flex flex-col h-full">
       {/* Header bar */}
-      <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
         <SessionHeading
           provider={session.provider}
           project={session.project_label}
           title={name}
           subtitle={prompt ? `› ${prompt}` : undefined}
         />
-        <div className="ml-auto flex gap-2 items-center shrink-0">
+        <div className="ml-auto flex flex-wrap justify-end gap-2 items-center">
           {onViewTree && (
             <button
               onClick={onViewTree}
