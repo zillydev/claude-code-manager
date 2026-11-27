@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -343,7 +343,8 @@ pub fn read_meta(conn: &Connection) -> rusqlite::Result<DbMeta> {
     let mut meta = DbMeta::default();
     let blob: Option<Vec<u8>> = conn
         .query_row("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'", [], |r| r.get(0))
-        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })?;
+        .optional()?
+        .flatten();
     if let Some(m) = blob.as_deref().and_then(Message::parse) {
         let workspace = m.message(1);
         let uri = workspace.as_ref().and_then(|w| w.str(1)).filter(|u| !u.is_empty()).or_else(|| m.str(7));
@@ -353,6 +354,9 @@ pub fn read_meta(conn: &Connection) -> rusqlite::Result<DbMeta> {
             .and_then(|w| w.str(4))
             .filter(|b| !b.is_empty() && *b != "HEAD")
             .map(str::to_string);
+    }
+    if meta.cwd.is_none() {
+        meta.cwd = executor_workspace(conn)?;
     }
     let mut stmt = conn.prepare("SELECT data FROM parent_references ORDER BY idx DESC")?;
     let refs = stmt.query_map([], |r| r.get::<_, Option<Vec<u8>>>(0))?;
@@ -370,6 +374,17 @@ pub fn read_meta(conn: &Connection) -> rusqlite::Result<DbMeta> {
         }
     }
     Ok(meta)
+}
+
+/// The workspace the newest executor ran in (its config, field 10, names it at 12). `agy` 1.5.18 can leave the
+/// metadata blob empty and the summary row without a workspace, but each executor still records one.
+fn executor_workspace(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    let data: Option<Vec<u8>> = conn
+        .query_row("SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1", [], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let config = data.as_deref().and_then(Message::parse).and_then(|m| m.message(10));
+    Ok(config.and_then(|c| c.str(12)).and_then(proto::uri_to_path))
 }
 
 /// The directory a session works in, from its database, else its summary row.

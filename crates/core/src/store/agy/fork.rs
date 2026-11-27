@@ -227,23 +227,28 @@ fn subagents(conn: &Connection, steps: &BTreeMap<u64, DbStep>, src: &SessionFile
 /// Give the copy its own trajectory and conversation ids, and a creation time of now. Returns the source's
 /// trajectory id and type, which the fork's parent reference names.
 fn rewrite_identity(conn: &Connection, src: Uuid, new: Uuid) -> Result<(String, u64)> {
-    let (trajectory, kind): (String, i64) = conn
-        .query_row(
-            "SELECT trajectory_id, trajectory_type FROM trajectory_meta WHERE cascade_id = ?1",
-            [src.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
+    // `agy` 1.5.18 adds a trajectory each time it resumes a session; every one of them names the session, and the
+    // first is the one a fork's parent reference points at.
+    let mut stmt =
+        conn.prepare("SELECT trajectory_id, trajectory_type FROM trajectory_meta WHERE cascade_id = ?1 ORDER BY rowid")?;
+    let trajectories: Vec<(String, i64)> =
+        stmt.query_map([src.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let (trajectory, kind) = trajectories
+        .first()
+        .cloned()
         .ok_or_else(|| anyhow!("Cannot fork: the session's database does not name it (trajectory_meta)"))?;
-    conn.execute(
-        "UPDATE trajectory_meta SET trajectory_id = ?1, cascade_id = ?2 WHERE trajectory_id = ?3",
-        params![Uuid::new_v4().to_string(), new.to_string(), trajectory],
-    )?;
+    for (id, _) in &trajectories {
+        conn.execute(
+            "UPDATE trajectory_meta SET trajectory_id = ?1, cascade_id = ?2 WHERE trajectory_id = ?3",
+            params![Uuid::new_v4().to_string(), new.to_string(), id],
+        )?;
+    }
 
     let blob: Option<Vec<u8>> = conn
         .query_row("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'", [], |r| r.get(0))
         .optional()?
-        .flatten();
+        .flatten()
+        .filter(|b: &Vec<u8>| !b.is_empty());
     if let Some(blob) = blob {
         let created = proto::encode_timestamp(Utc::now());
         let meta_id = Uuid::new_v4().to_string();
@@ -542,6 +547,39 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".ccm-fork-"))
             .collect()
+    }
+
+    #[test]
+    fn a_session_agy_resumed_and_blanked_forks_under_its_own_name_and_workspace() {
+        let root = temp_root("fork-resumed");
+        let src = session(&root);
+        // `agy` 1.5.18's shape: an empty metadata blob, a trajectory added on resume, the workspace left only in
+        // each executor's config.
+        let conn = Connection::open(&src.db).unwrap();
+        conn.execute("UPDATE trajectory_metadata_blob SET data = x''", []).unwrap();
+        conn.execute("INSERT INTO trajectory_meta VALUES (?1, ?2, 0, 0)", params![Uuid::new_v4().to_string(), src.id.to_string()])
+            .unwrap();
+        let config = proto::encode(&[bytes(12, proto::path_to_uri("/work/app").as_bytes())]);
+        for (idx, data) in blobs(&src.db, "executor_metadata").into_iter().enumerate() {
+            let data = [data, proto::encode(&[bytes(10, &config)])].concat();
+            conn.execute("UPDATE executor_metadata SET data = ?1 WHERE idx = ?2", params![data, idx as i64]).unwrap();
+        }
+        drop(conn);
+        assert_eq!(read_meta(&open_db_ro(&src.db).unwrap()).unwrap().cwd.as_deref(), Some("/work/app"));
+
+        let r = fork(&src.db, agy_step_uuid(src.id, 4)).unwrap();
+        let new = SessionFiles::from_db(Path::new(&r.new_path)).unwrap();
+        let conn = open_db_ro(&new.db).unwrap();
+        let mut stmt = conn.prepare("SELECT cascade_id FROM trajectory_meta").unwrap();
+        let cascades: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(cascades, vec![new.id.to_string(); 2], "no trajectory of the fork names its parent");
+        let blob: Vec<u8> = conn.query_row("SELECT data FROM trajectory_metadata_blob", [], |r| r.get(0)).unwrap();
+        assert!(blob.is_empty(), "an empty blob is not filled in");
+        assert_eq!(read_meta(&conn).unwrap().cwd.as_deref(), Some("/work/app"));
+
+        let found = discover::discover(&root).unwrap();
+        let labels: Vec<_> = found.sessions.iter().map(|s| (s.id, s.project_label.as_str())).collect();
+        assert!(labels.contains(&(src.id, "app")) && labels.contains(&(new.id, "app")), "{labels:?}");
     }
 
     #[test]

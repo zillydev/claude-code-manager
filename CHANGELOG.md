@@ -40,6 +40,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **An `agy` session resumed by Antigravity CLI 1.5.18 keeps its project, and forks cleanly.** 1.5.18 clears a resumed session's stored workspace, so the sidebar showed it under "(unknown)". It now reads the workspace from elsewhere in the session. A fork of such a session no longer carries a leftover id that still names the original session.
 - **A session's header fits a narrow window.** With the sidebar open in a narrow window, the header's buttons ran off its right edge and over the project's name. They now move to a row under the session's name when there isn't room beside it.
 - **Interrupting a prompt before Claude replied no longer shows a "context compacted" divider.** If you press Esc before any reply and send a prompt again, Claude Code starts the conversation over in the same file. The transcript drew that as a compaction. Only a real compaction draws the divider now, and the divider's count includes the messages from every tree since the last one.
 - **Switching sessions could show the previous session's newest turn in the one you opened.** If the session you left was still being written, its last few lines could land at the bottom of the next session's transcript, and its model, token counts, duration and title could replace the next session's in the header. A window now shows updates only from the session it has open.

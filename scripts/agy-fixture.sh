@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Writes an Antigravity CLI root as agy 1.5.15 leaves one, for testing Agy sessions without the real root.
+# Writes an Antigravity CLI root as agy 1.5.15 leaves one, and one conversation as 1.5.18 leaves a resumed one, for
+# testing Agy sessions without the real root.
 # Usage: scripts/agy-fixture.sh AGY_ROOT [CWD]   (prints "LABEL id" per conversation; no arguments lists them)
 set -euo pipefail
 CONVERSATIONS='  A        15 steps: a pasted image, an edit, a command cancelled with Esc (in the db only, so the transcript
@@ -7,6 +8,7 @@ CONVERSATIONS='  A        15 steps: a pasted image, an edit, a command cancelled
   B        prompt, one read_file, reply; no summary row and no title annotation
   F        fork of A at its edit result (step 2), then a prompt of its own
   Z        no steps yet
+  R        resumed by agy 1.5.18: an empty metadata blob, a second trajectory, a summary row naming no workspace
   SUB      A'"'"'s subagent conversation, which is never a session of its own
   DESKTOP  a Desktop App summary row with no conversation db, likewise'
 [[ $# -ge 1 ]] || { printf 'usage: %s AGY_ROOT [CWD]\n%s\n' "$0" "$CONVERSATIONS" >&2; exit 1; }
@@ -65,7 +67,7 @@ def uid(key):
     return str(uuid.uuid5(NS, key))
 
 
-sid = {label: uid("session-" + label) for label in ("A", "B", "F", "Z", "SUB", "DESKTOP")}
+sid = {label: uid("session-" + label) for label in ("A", "B", "F", "Z", "R", "SUB", "DESKTOP")}
 
 
 def at(minutes, seconds=0):
@@ -145,6 +147,8 @@ class Conversation:
         self.label, self.id, self.created = label, sid[label], created
         self.trajectory, self.meta, self.executor = uid("trajectory-" + label), uid("meta-" + label), uid("executor-" + label)
         self.rows, self.lines, self.gens, self.parents, self.notes = [], [], [], [], []
+        # Resumed by agy 1.5.18, which names the workspace only in each executor's config.
+        self.resumed = False
         # Calls the newest planner step still waits on, oldest first.
         self.open = []
         self.last = created
@@ -239,15 +243,17 @@ class Conversation:
         return self.system(t, f"[Message] timestamp={iso(t)} sender={sender} priority=MESSAGE_PRIORITY_HIGH content={text}")
 
     def metadata_blob(self):
+        if self.resumed:
+            return b""
         return msg((1, WORKSPACE), (2, stamp(self.created)), (3, self.meta), (6, self.id), (7, URI), (15, OPAQUE), (18, PROJECT))
 
     def summary_blob(self, title, modified, last_input):
-        steps = len(self.rows)
+        steps, workspace = len(self.rows), None if self.resumed else WORKSPACE
         return msg(
             (1, title or None), (2, steps or None), (3, stamp(modified) if steps else None), (4, self.trajectory), (5, 1),
-            (7, stamp(self.created)), (9, WORKSPACE), (10, stamp(last_input) if last_input else None),
+            (7, stamp(self.created)), (9, workspace), (10, stamp(last_input) if last_input else None),
             (15, msg((1, title)) if title else b""), (16, 0 if steps else None),
-            (17, msg((1, WORKSPACE), (2, stamp(self.created)), (3, self.meta), (6, self.id), (7, URI), (18, PROJECT))),
+            (17, None if self.resumed else msg((1, WORKSPACE), (2, stamp(self.created)), (3, self.meta), (6, self.id), (7, URI), (18, PROJECT))),
             (22, 4), (28, 4 if steps else None),
         )
 
@@ -256,12 +262,14 @@ class Conversation:
 
         def fill(con):
             con.execute("INSERT INTO trajectory_meta VALUES (?, ?, 4, 17)", (self.trajectory, self.id))
+            if self.resumed:
+                con.execute("INSERT INTO trajectory_meta VALUES (?, ?, 0, 0)", (uid("resumed-" + self.label), self.id))
             con.executemany("INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload) VALUES (?, ?, ?, ?, ?, ?)", self.rows)
             for i, steps in enumerate(self.gens):
                 data = msg((2, packed(steps)), (4, self.executor), (8, OPAQUE), (1, msg((1, 1532))))
                 con.execute("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)", (i, data))
             if self.rows:
-                data = msg((1, 4), (2, len(self.gens)), (3, len(self.rows) - 1), (9, self.executor), (10, msg((1, msg((1, 1532))))), (11, OPAQUE))
+                data = msg((1, 4), (2, len(self.gens)), (3, len(self.rows) - 1), (9, self.executor), (10, msg((1, msg((1, 1532))), (12, URI))), (11, OPAQUE))
                 con.execute("INSERT INTO executor_metadata VALUES (0, ?)", (data,))
             con.executemany("INSERT INTO parent_references VALUES (?, ?)", list(enumerate(self.parents)))
             con.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (self.metadata_blob(),))
@@ -385,7 +393,14 @@ sub.parents = [msg((1, a.trajectory), (2, SPAWN), (3, 4), (4, 127), (5, 1), (6, 
 sub.user(at(132, 3), "Survey streaming parser crates and report the trade-offs.")
 sub.planner(at(137, 29), (3000, 0, 400), content=report, model="gemini-4-neon-low")
 
-for conversation in (a, b, f, z, sub):
+# ---- R: started by 1.5.17, then resumed by 1.5.18 ----
+r = Conversation("R", at(180))
+r.resumed = True
+r_prompt = "Plan the lexer rewrite before we touch the parser again"
+r.user(at(180, 5), r_prompt)
+r.planner(at(180, 9), (6000, 0, 80), content="Split tokenising out of `parse` first, so the parser only ever sees whole tokens.")
+
+for conversation in (a, b, f, z, r, sub):
     conversation.write()
 
 write(image, png())
@@ -393,7 +408,7 @@ write(output, finished)
 manifest = {"conversationId": sub.id, "subagentDescriptor": {"role": "Researcher", "typeName": "research"}, "spawnStepIndex": SPAWN}
 write(a.brain(".system_generated", "subagents", sub.id + ".json"), compact(manifest))
 write(os.path.join(root, "annotations", a.id + ".pbtxt"), 'title:"Fix Parser Hang On Empty Input"')
-for conversation in (a, b, f, z):
+for conversation in (a, b, f, z, r):
     write(os.path.join(root, "presence", conversation.id + ".lock"), b"")
 
 # ---- What agy keeps about every conversation at once ----
@@ -402,9 +417,10 @@ listed = [
     (a, "Fix Parser Hang On Empty Input", a.last + timedelta(seconds=5), at(130), "", 0, ""),
     (f, "Try A Streaming Parser", f.last + timedelta(seconds=5), at(125, 10), "", 0, ""),
     (z, "", None, None, "", 0, ""),
+    (r, "Plan The Lexer Rewrite", r.last + timedelta(seconds=5), at(180, 5), "", 0, ""),
     (sub, "Survey Streaming Parser Crates", sub.last + timedelta(seconds=1), at(132, 3), a.id, 1, "Researcher"),
 ]
-prompts = {a.id: a_prompt, f.id: f_prompt, sub.id: "Survey streaming parser crates and report the trade-offs."}
+prompts = {a.id: a_prompt, f.id: f_prompt, r.id: r_prompt, sub.id: "Survey streaming parser crates and report the trade-offs."}
 
 
 def fill_summaries(con):
@@ -421,7 +437,9 @@ def fill_summaries(con):
         steps = len(c.rows)
         times = (sql_time(modified) if modified else ZERO_TIME, sql_time(prompted) if prompted else ZERO_TIME)
         raw = c.summary_blob(title, modified, prompted)
-        con.execute(insert, (c.id, title, title, steps, times[0], uris, IDLE, PROJECT, agent, parent, depth, times[1], "antigravity-cli", raw))
+        # 1.5.18 overwrites a resumed conversation's row without its workspace or project.
+        where, project = ("", "") if c.resumed else (uris, PROJECT)
+        con.execute(insert, (c.id, title, title, steps, times[0], where, IDLE, project, agent, parent, depth, times[1], "antigravity-cli", raw))
         if parent:
             con.execute("INSERT INTO conversation_parents VALUES (?, ?)", (c.id, parent))
         if fts and steps:
@@ -454,6 +472,6 @@ write(os.path.join(root, "cache", "last_conversations.json"), json.dumps({cwd: a
 typed = [(at(0, 5), b_prompt), (at(120), a_prompt), (at(125, 10), f_prompt), (at(130), "Skip the tests for now. Which fix should we keep?")]
 write(os.path.join(root, "history.jsonl"), "".join(compact({"display": text, "timestamp": int(t.timestamp() * 1000), "workspace": cwd}) + "\n" for t, text in typed))
 
-for label in ("A", "B", "F", "Z", "SUB", "DESKTOP"):
+for label in ("A", "B", "F", "Z", "R", "SUB", "DESKTOP"):
     print(label, sid[label])
 PY

@@ -26,7 +26,7 @@ scripts/ui focus
 scripts/ui wait "$(row A)" --timeout 10
 
 # The sessions agy started in a terminal are listed beside Claude Code's; its subagent's conversation and the Desktop App's are not.
-for s in B F Z; do scripts/ui wait "$(row "$s")" --timeout 5; done
+for s in B F Z R; do scripts/ui wait "$(row "$s")" --timeout 5; done
 scripts/ui wait 'text=C: try a streaming parser instead' --timeout 5
 [[ "$(scripts/ui js "document.querySelectorAll('$(row SUB), $(row DESKTOP)').length")" == 0 ]]
 
@@ -36,13 +36,16 @@ scripts/ui wait 'text=C: try a streaming parser instead' --timeout 5
 [[ "$(row_text F)" == *"⮌ from Fix Parser Hang On Empty Input"* ]]
 [[ "$(row_text Z)" == *"(untitled)"* ]]
 
+# agy 1.5.18 blanks a resumed session's metadata and summary workspace; its project comes from its executor's.
+[[ "$(row_text R)" == *"agy-fixture"* && "$(row_text R)" != *"(unknown)"* ]]
+
 # Every row carries its CLI's glyph, and the provider filter narrows the list and the project menu to one CLI's.
 count() { scripts/ui js "document.querySelectorAll('$1').length"; }
-[[ "$(count '[data-session-id] [data-provider="agy"]')" == 4 && "$(count '[data-session-id] [data-provider="claude"]')" == 5 ]]
+[[ "$(count '[data-session-id] [data-provider="agy"]')" == 5 && "$(count '[data-session-id] [data-provider="claude"]')" == 5 ]]
 [[ "$(scripts/ui js "document.querySelector('$(row A) [data-provider]').title")" == "Antigravity CLI" ]]
 scripts/ui click 'button[title="Provider: All providers"]'
 scripts/ui click 'text=Antigravity (agy)'
-scripts/ui wait 'text=4/9 sessions' --timeout 5
+scripts/ui wait 'text=5/10 sessions' --timeout 5
 [[ "$(count '[data-session-id] [data-provider="claude"]')" == 0 ]]
 scripts/ui click 'button[title="Filter by project"]'
 scripts/ui wait '[role="menu"]' --timeout 5
@@ -50,7 +53,7 @@ menu="$(scripts/ui js "document.querySelector('[role=\"menu\"]').innerText")"
 [[ "$menu" == *agy-fixture* && "$menu" != *fork-fixture* ]]
 scripts/ui key Escape
 scripts/ui click 'button[title="Clear all filters"]'
-scripts/ui wait 'text=9/9 sessions' --timeout 5
+scripts/ui wait 'text=10/10 sessions' --timeout 5
 
 # A's prompt shows without agy's envelope, and its reply is one turn over the planner step and both results.
 scripts/ui click "$(row A)"
@@ -168,6 +171,18 @@ scripts/ui wait 'text=FORKED FROM HERE' --timeout 5
 scripts/ui wait "[data-session-id=\"$fork\"]" --timeout 10
 [[ "$(scripts/ui js "document.querySelector('[data-session-id=\"$fork\"]').innerText")" == *"from Fix Parser Hang On Empty Input"* ]]
 scripts/ui until "document.querySelector('$(row A)').innerText.includes('⑂ 2')" --timeout 8
+
+# R's fork takes all of R's trajectories as its own, so it is R's child under R's project.
+scripts/ui click "$(row R)"
+scripts/ui wait "$(msg R 1)" --timeout 10
+scripts/ui click --right "$(msg R 1)"
+scripts/ui click 'text=Fork from here'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session R)'" --timeout 10
+r_fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
+[[ "$(sqlite3 "$PROOF_AGY_SANDBOX/conversations/$r_fork.db" "SELECT COUNT(*) FROM trajectory_meta WHERE cascade_id = '$(session R)'")" == 0 ]]
+scripts/ui wait "[data-session-id=\"$r_fork\"]" --timeout 10
+r_fork_row="$(scripts/ui js "document.querySelector('[data-session-id=\"$r_fork\"]').innerText")"
+[[ "$r_fork_row" == *"from Plan The Lexer Rewrite"* && "$r_fork_row" == *"agy-fixture"* ]]
 
 # Deleting an Agy session asks for a permanent delete, removes its files and stays gone past the next poll.
 scripts/ui click --right "$(row B)"
