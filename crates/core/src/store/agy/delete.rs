@@ -5,19 +5,21 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 
-use super::fork::refuse_if_open;
 use super::proto::{self, Message, Value};
-use super::{sidecar, SessionFiles};
+use super::{presence, sidecar, SessionFiles};
 
 /// Delete the session at `db`. The session is gone once this returns `Ok`; the strings are the cross-session
 /// indexes that could not be cleared of it, which `agy` rebuilds from `conversations/` on its next start.
 pub fn delete(db: &Path) -> Result<Vec<String>> {
     let files = SessionFiles::from_db(db)
         .ok_or_else(|| anyhow!("{} is not an Antigravity CLI session (conversations/<uuid>.db)", db.display()))?;
-    refuse_if_open(&files, "delete")?;
+    // Its files would go out from under the process still writing them.
+    if presence::is_locked(&files.presence_lock()) {
+        bail!("Cannot delete session {}: it is currently open in an external Antigravity CLI process. Close it first.", files.id);
+    }
 
     // The database first: discovery starts from it, so once it is gone nothing lists the session.
     remove(&files.db).with_context(|| format!("could not delete {}", files.db.display()))?;

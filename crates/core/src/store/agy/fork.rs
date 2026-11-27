@@ -1,5 +1,6 @@
 //! Fork an `agy` session at any step: a new conversation of the source's steps up to the cut, linked to its parent
 //! by a `parent_references` row the way `agy`'s own `/fork` links one. Subagents it started come along as history.
+//! A session `agy` has open forks too: the copy is a snapshot SQLite takes, and the source is only read.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,45 +8,31 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::proto::{self, Field, Message, Value};
 use super::transcript::read_manifests;
 use super::{
-    agy_step_uuid, presence, read_steps, sidecar, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK,
+    agy_step_uuid, open_db_ro, read_steps, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK,
     SPAWN_TOOL,
 };
 use crate::session::clone::CommitResult;
 use crate::store::Provider;
 
-/// Refuse while an `agy` process has the session open: it would go on writing a database we are reading or removing.
-pub(crate) fn refuse_if_open(files: &SessionFiles, doing: &str) -> Result<()> {
-    if presence::is_locked(&files.presence_lock()) {
-        bail!("Cannot {doing} session {}: it is currently open in an external Antigravity CLI process. Close it first.", files.id);
-    }
-    Ok(())
-}
-
 /// Fork the session at `src_db` after the step whose id is `cut`. Returns the new session.
 pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     let src = SessionFiles::from_db(src_db)
         .ok_or_else(|| anyhow!("{} is not an Antigravity CLI session (conversations/<uuid>.db)", src_db.display()))?;
-    refuse_if_open(&src, "fork")?;
     if !src.db.is_file() {
         bail!("no session at {}", src.db.display());
     }
     let new = src.sibling(Uuid::new_v4());
     let mut staging = Staging::new(&src, &new)?;
 
-    // The source is closed, so its database and WAL are at rest: a copy of both is the whole session.
     let db = staging.db();
-    fs::copy(&src.db, &db).with_context(|| format!("could not copy {}", src.db.display()))?;
-    if src.wal().is_file() {
-        fs::copy(src.wal(), sidecar(&db, "-wal")).context("could not copy the session's WAL")?;
-    }
-    // An `agy` started while we copied may have torn the copy.
-    refuse_if_open(&src, "fork")?;
+    snapshot(&src.db, &db)?;
 
     let mut conn = Connection::open(&db).context("could not open the fork's database")?;
     check_schema(&conn)?;
@@ -87,6 +74,19 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
         repairs: Vec::new(),
         provider: Provider::Agy,
     })
+}
+
+/// Copy the database at `src` to `to` as of one committed state, through SQLite: a running `agy` may be appending
+/// to its WAL or checkpointing it, which a copy of the files could catch halfway.
+fn snapshot(src: &Path, to: &Path) -> Result<()> {
+    let from = open_db_ro(src).with_context(|| format!("could not open {}", src.display()))?;
+    let mut dst = Connection::open(to).context("could not create the fork's database")?;
+    // All pages in one step, under one read transaction.
+    let step = Backup::new(&from, &mut dst)?.step(-1)?;
+    match step {
+        StepResult::Done => Ok(()),
+        _ => bail!("Cannot fork: the session's database was busy; try again."),
+    }
 }
 
 /// The fork's files while they are built, removed unless [`Staging::place`] moved them into place.
@@ -470,7 +470,7 @@ fn export_prefix(buf: &[u8], k: u64, swaps: &Swaps) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
-    use super::super::{discover, open_db_ro, read_meta, transcript};
+    use super::super::{discover, read_meta, sidecar, transcript};
     use super::*;
     use rusqlite::Connection;
     use serde_json::json;
@@ -799,17 +799,28 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_open_session_is_not_forked() {
+    fn an_open_session_forks_as_of_its_last_commit() {
         use std::os::unix::io::AsRawFd;
         let root = temp_root("fork-open");
         let src = session(&root);
         let holder = std::fs::File::open(src.presence_lock()).unwrap();
         // SAFETY: the descriptor is open for the call.
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
-        let err = fork(&src.db, agy_step_uuid(src.id, 1)).unwrap_err();
-        assert!(err.to_string().contains("open in an external Antigravity CLI process"), "{err}");
+        // As a running `agy` leaves it: a commit only its WAL holds, and a write still in progress.
+        let writer = Connection::open(&src.db).unwrap();
+        writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        writer.execute("UPDATE steps SET status = 99 WHERE idx = 0", []).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE; UPDATE steps SET status = 77 WHERE idx = 1;").unwrap();
+
+        let r = fork(&src.db, agy_step_uuid(src.id, 4)).unwrap();
+        let conn = open_db_ro(Path::new(&r.new_path)).unwrap();
+        let status = |idx: i64| conn.query_row("SELECT status FROM steps WHERE idx = ?1", [idx], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(status(0), 99, "the committed write is in the fork");
+        assert_ne!(status(1), 77, "the uncommitted one is not");
+        assert_eq!(step_ids(Path::new(&r.new_path)), vec![0, 1, 2, 3, 4, 5]);
         assert!(leftovers(&root).is_empty());
-        drop(holder);
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop((writer, holder));
         std::fs::remove_dir_all(&root).ok();
     }
 

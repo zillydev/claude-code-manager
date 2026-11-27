@@ -17,7 +17,7 @@ anyhow = "1"
 base64 = "0.22"
 regex = "1"
 # bundled: one SQLite everywhere, with FTS5
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 
 [features]
 # agy::testkit: builds Antigravity CLI roots for other crates' tests.

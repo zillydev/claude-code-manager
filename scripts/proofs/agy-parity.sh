@@ -204,7 +204,7 @@ scripts/ui wait 'text=Delete 2 (1 permanent)' --timeout 5
 scripts/ui key Escape
 scripts/ui click 'text=Clear'
 
-# A session an agy process has open is not deleted: the error says so and the session stays open.
+# A session an agy process has open is not deleted: the error says so and the session stays open. It still forks.
 held="$(mktemp -d)"
 mkfifo "$held/fifo"
 python3 -I -c 'import fcntl, signal, sys; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); signal.pause()' \
@@ -220,8 +220,14 @@ scripts/ui click 'text=Confirm permanent delete'
 scripts/ui wait "text=Cannot delete session $(session F): it is currently open in an external Antigravity CLI process. Close it first." --timeout 10
 [[ -f "$PROOF_AGY_SANDBOX/conversations/$(session F).db" ]]
 scripts/ui wait "$(msg F 3)" --timeout 5
-kill "$holder"
 scripts/ui click 'text=dismiss'
+scripts/ui click --right "$(msg F 4)"
+scripts/ui click 'text=Fork from here'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session F)'" --timeout 10
+f_fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
+[[ "$(sqlite3 "$PROOF_AGY_SANDBOX/conversations/$f_fork.db" "SELECT COUNT(*) FROM steps")" == 5 ]]
+scripts/ui wait "[data-session-id=\"$f_fork\"]" --timeout 10
+kill "$holder"
 
 # Deleting the open session closes it.
 scripts/ui click "$(row Z)"
