@@ -65,6 +65,7 @@ agy_fixture() {
   ids="$("$SCRIPTS/agy-fixture.sh" "$REAL_AGY" "/Users/x/agy proj")"
   AGY_A="$(sed -n 's/^A //p' <<<"$ids")"
   AGY_B="$(sed -n 's/^B //p' <<<"$ids")"
+  AGY_R="$(sed -n 's/^R //p' <<<"$ids")"
   AGY_SUB="$(sed -n 's/^SUB //p' <<<"$ids")"
   # B as agy leaves a db it closed cleanly: nothing beside it. A keeps its empty -wal.
   rm "$REAL_AGY/conversations/$AGY_B.db-wal" "$REAL_AGY/conversations/$AGY_B.db-shm"
@@ -280,6 +281,9 @@ assert [agy_pb.parse(v) for n, _, v in now if n == 1] == [[(1, 2, uri)]], now
 assert [v for n, _, v in now if n == 7] == [uri], now
 rest = lambda fields: [f for f in fields if f[0] not in (1, 7)]
 assert rest(now) == rest(was) and {2, 3, 6, 15, 18} <= {n for n, _, _ in now}, now
+con = sqlite3.connect(f"file:{sandbox}/conversations/{sid}.db?mode=ro&immutable=1", uri=True)
+assert [agy_pb.executor_workspace_uri(d) for (d,) in con.execute("SELECT data FROM executor_metadata")] == [uri.decode()]
+con.close()
 assert os.listdir(f"{sandbox}/conversations") == [sid + ".db"], os.listdir(f"{sandbox}/conversations")
 
 old, new = f"{real}/brain/{sid}", f"{sandbox}/brain/{sid}"
@@ -307,6 +311,18 @@ con = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro&immutable=1", uri=True)
 (blob,) = con.execute("SELECT data FROM trajectory_metadata_blob").fetchone()
 assert agy_pb.workspace_uri(blob) == agy_pb.file_uri(sys.argv[3]) and agy_pb.uri_path(agy_pb.workspace_uri(blob)) == sys.argv[3]
 assert con.execute("SELECT count(*) FROM steps").fetchone() == (4,)
+PY
+  # R as agy 1.5.18 leaves a resumed session: an empty blob, so the workspace is read from its executor.
+  out="$("$GUIDED" copy "$AGY_R")" || fail "copy of a session agy 1.5.18 resumed failed"
+  python3 -I -B - "$SCRIPTS" "$out" "$SB/scratch/agy proj" <<'PY' || fail "R's executor still names the real workspace"
+import sqlite3, sys
+
+sys.path.insert(0, sys.argv[1])
+import agy_pb
+
+con = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro&immutable=1", uri=True)
+assert con.execute("SELECT data FROM trajectory_metadata_blob").fetchone() == (b"",)
+assert [agy_pb.executor_workspace_uri(d) for (d,) in con.execute("SELECT data FROM executor_metadata")] == [agy_pb.file_uri(sys.argv[3])]
 PY
   [[ ! -e "$SB/agy/annotations/$AGY_B.pbtxt" ]] || fail "an annotation appeared for a session without one"
   [[ "$(agy_listing)" == "$before" ]] || fail "copying changed the real agy root"

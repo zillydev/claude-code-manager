@@ -162,8 +162,18 @@ def snapshot(path):
 
 source, row = snapshot(src)
 blob = row[0] if row and row[0] else None
+
+def recorded_workspace():
+    """The metadata blob's workspace, else the newest executor's: agy 1.5.18 empties a resumed session's blob."""
+    if blob and (uri := agy_pb.workspace_uri(blob)):
+        return uri
+    for (data,) in source.execute("SELECT data FROM executor_metadata ORDER BY idx DESC"):
+        if data and (uri := agy_pb.executor_workspace_uri(data)):
+            return uri
+    return None
+
 if not cwd:
-    uri = agy_pb.workspace_uri(blob) if blob else None
+    uri = recorded_workspace()
     if not uri:
         sys.exit(f"session {sid} records no workspace; pass --cwd")
     cwd = os.path.join(scratch, agy_pb.uri_path(uri).rstrip("/").rsplit("/", 1)[-1] or "root")
@@ -179,6 +189,9 @@ source.backup(copied)
 source.close()
 if blob:
     copied.execute("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'", (agy_pb.rewrite_workspace(blob, cwd),))
+for idx, data in copied.execute("SELECT idx, data FROM executor_metadata").fetchall():
+    if data:
+        copied.execute("UPDATE executor_metadata SET data = ? WHERE idx = ?", (agy_pb.rewrite_executor_workspace(data, cwd), idx))
 copied.commit()
 copied.close()
 

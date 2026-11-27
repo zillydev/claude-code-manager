@@ -122,3 +122,24 @@ def rewrite_workspace(blob, cwd):
             value = uri
         out.append((number, wire, value))
     return serialize(out)
+
+
+def executor_workspace_uri(data):
+    """The workspace an `executor_metadata` row names: its config's (field 10) field 12; None without one."""
+    for number, wire, value in parse(data):
+        if number == 10 and wire == 2:
+            for inner, inner_wire, uri in parse(value):
+                if inner == 12 and inner_wire == 2 and uri:
+                    return uri.decode()
+    return None
+
+
+def rewrite_executor_workspace(data, cwd):
+    """An `executor_metadata` row for the same session in `cwd`: field 12 of its 10 and 17, which name the workspace."""
+    uri = file_uri(cwd).encode()
+    out = []
+    for number, wire, value in parse(data):
+        if number in (10, 17) and wire == 2:
+            value = serialize([(n, w, uri if (n, w) == (12, 2) else v) for n, w, v in parse(value)])
+        out.append((number, wire, value))
+    return serialize(out)
