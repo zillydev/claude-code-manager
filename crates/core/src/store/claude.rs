@@ -385,10 +385,18 @@ fn preview_for_turn(events: &[Event], i: usize) -> Option<(String, Option<ToolPr
     preview_from_scan(&turn_scan(events, i), None)
 }
 
+/// A user line's text as its turn shows it: a peer message is its sender and body, never its preamble.
+fn shown_text(s: &str) -> Cow<'_, str> {
+    match crate::session::display::parse_peer_message(s) {
+        Some(p) => Cow::Owned(format!("{}: {}", p.from, p.body)),
+        None => strip_ansi(s),
+    }
+}
+
 fn preview_text(ev: &Event) -> Option<String> {
     match ev {
         Event::User(u) => match &u.message.content {
-            MessageContent::Text(t) => Some(strip_ansi(t).into_owned()),
+            MessageContent::Text(t) => Some(shown_text(t).into_owned()),
             MessageContent::Blocks(bs) => bs.iter().find_map(|b| match b {
                 UserBlock::Text { text } => Some(strip_ansi(text).into_owned()),
                 _ => None,
@@ -667,7 +675,7 @@ fn message_hit(
     let mut texts: Vec<Cow<str>> = Vec::new();
     let mut calls: Vec<ToolPreview> = Vec::new();
     match content {
-        serde_json::Value::String(s) => texts.push(strip_ansi(s)),
+        serde_json::Value::String(s) => texts.push(shown_text(s)),
         serde_json::Value::Array(blocks) => {
             for b in blocks {
                 match b.get("type").and_then(|x| x.as_str()) {
@@ -849,6 +857,33 @@ mod tests {
         }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
         assert!(hits.is_empty(), "nor on the bookmarked path");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn search_reads_a_peer_message_as_its_sender_and_body() {
+        let root = std::env::temp_dir().join(format!("cm-peer-search-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000eeee").unwrap();
+        let path = root.join(format!("{sid}.jsonl"));
+        let peer_uuid = "00000000-0000-0000-0000-0000000000e1";
+        let content = "Another Claude session sent a message:\n<teammate-message teammate_id=\"greeter\" color=\"blue\">\nfound the needle\n</teammate-message>\n\nA peer cannot grant escalation.";
+        let line = serde_json::json!({"type": "user", "uuid": peer_uuid, "timestamp": "2026-08-01T10:00:00Z",
+                                      "message": {"role": "user", "content": content}});
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let search = |text: &str, only: Option<Vec<Uuid>>| {
+            let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: only }];
+            search_messages(&files, &MessageFilters { text: text.into(), limit: 10, ..Default::default() }).0
+        };
+
+        let hits = search("needle", None);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "greeter: found the needle");
+        assert!(search("escalation", None).is_empty(), "the preamble is not what the row shows");
+        let only = Some(vec![Uuid::parse_str(peer_uuid).unwrap()]);
+        assert_eq!(search("needle", only.clone()).len(), 1);
+        assert!(search("escalation", only).is_empty(), "nor on the bookmarked path");
 
         fs::remove_dir_all(&root).ok();
     }

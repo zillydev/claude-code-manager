@@ -435,7 +435,7 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
     for (turn, idxs) in doc.turns.iter().zip(turn_steps.iter().chain(std::iter::repeat(&Vec::new()))) {
         let of = || idxs.iter().map(step);
         let planners = || of().filter(|s| s.kind() == Some(StepKind::Planner)).filter_map(|s| s.line);
-        if turn.kind.is_user_side() || turn.kind == Kind::Task {
+        if turn.kind.is_user_side() || turn.kind.is_notice() {
             skill = None;
         }
         let read_skills: Vec<&str> = turn
@@ -544,9 +544,9 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
             None => runs.push((run.clone(), vec![*idx])),
         }
     }
-    let triggers: HashSet<usize> = doc.turns.iter().filter(|t| t.kind.is_user_side() || t.kind == Kind::Task).map(|t| t.n).collect();
+    let triggers: HashSet<usize> = doc.turns.iter().filter(|t| t.kind.is_user_side() || t.kind.is_notice()).map(|t| t.n).collect();
     for (_, idxs) in &runs {
-        // A run starts at a prompt, or at the notice a background task or subagent sent.
+        // A run starts at a prompt, or at the notice a background task, subagent or peer sent.
         let Some(trigger) = idxs.iter().find(|i| turn_of.get(i).is_some_and(|n| triggers.contains(n))) else { continue };
         let first = idxs.iter().filter_map(|i| step(i).created()).min();
         let last = idxs.iter().filter_map(|i| step(i).row.and_then(|r| r.completed_at).or_else(|| step(i).created())).max();

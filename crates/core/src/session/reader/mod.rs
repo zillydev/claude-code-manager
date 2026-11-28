@@ -32,6 +32,8 @@ pub enum Kind {
     Bash,
     /// A background task's notice, with its report as the turn's one call.
     Task,
+    /// A message from a teammate, a subagent or another session: `sender (kind · tag): body`.
+    Peer,
     /// The "continued from a previous conversation" turn a compaction writes.
     Recap,
     ApiError,
@@ -47,11 +49,17 @@ impl Kind {
             Kind::Command => "command",
             Kind::Bash => "bash",
             Kind::Task => "task",
+            Kind::Peer => "peer",
             Kind::Recap => "recap",
             Kind::ApiError => "error",
             Kind::System => "system",
             Kind::Summary => "summary",
         }
+    }
+
+    /// Whether the turn is a notice that starts a reply without the user: a task's or a peer's.
+    pub fn is_notice(self) -> bool {
+        matches!(self, Kind::Task | Kind::Peer)
     }
 
     /// Whether the turn is something the user did.
@@ -280,6 +288,11 @@ impl Doc {
                     };
                     let uuids = if uuid.is_empty() { Vec::new() } else { vec![uuid] };
                     (Kind::Task, timestamp, uuids, vec![Part::Call(call)])
+                }
+                RenderedTurn::PeerMessage { timestamp, uuid, kind, from, tag, body, .. } => {
+                    let about = tag.map_or(kind.label().to_string(), |t| format!("{} · {t}", kind.label()));
+                    let uuids = if uuid.is_empty() { Vec::new() } else { vec![uuid] };
+                    (Kind::Peer, timestamp, uuids, vec![Part::Text(format!("{from} ({about}): {body}"))])
                 }
                 RenderedTurn::ApiError { timestamp, text } => {
                     (Kind::ApiError, timestamp, Vec::new(), vec![Part::Text(text)])

@@ -26,14 +26,15 @@ export interface FindMatch {
   end: number;
 }
 
-/** Tool and task text, searched from the model (renderer's exact transforms) only when find includes tools: a
- *  collapsed body may not be in the DOM. Everything else is DOM-sourced. */
+/** Text a collapsed body may keep out of the DOM, searched from the model (renderer's exact transforms): tool and
+ *  task text only when find includes tools, a peer message's body always. Everything else is DOM-sourced. */
 export const MODEL_FIELDS: ReadonlySet<SegField> = new Set<SegField>([
   "tool-summary",
   "tool-input",
   "tool-result",
   "tool-changes",
   "task-result",
+  "peer-body",
 ]);
 
 export function parseSegId(segId: string): {
@@ -62,6 +63,8 @@ const FIELD_RANK: Record<SegField, number> = {
   "tool-changes": 4,
   "task-summary": 0,
   "task-result": 1,
+  "peer-from": 0,
+  "peer-body": 1,
 };
 
 /** Document order: turn → block → field → offset. */
@@ -117,11 +120,12 @@ export function taskResultText(summary: string, result: string): string {
 /** Matches inside collapsed bodies, read from the model. `turns` must be the
  *  array the transcript actually renders (mode-filtered), since turnIndex
  *  addresses `data-seg-id`s minted from that same array. A hidden tool call
- *  stays in its turn, so `toolCalls` is what keeps it out. */
+ *  stays in its turn, so `toolCalls` is what keeps it out; `tools` off leaves only peer messages. */
 export function modelMatches(
   turns: RenderedTurn[],
   find: (t: string) => Span[],
   toolCalls: AppearanceMode["toolCalls"] = "shown",
+  tools = true,
 ): FindMatch[] {
   const out: FindMatch[] = [];
   const push = (turnIndex: number, blockIndex: number | null, field: SegField, text: string) => {
@@ -130,7 +134,11 @@ export function modelMatches(
     }
   };
   turns.forEach((turn, ti) => {
-    if (turn.type === "task_notification") {
+    if (turn.type === "peer_message") {
+      if (turn.body) push(ti, null, "peer-body", markdownText(turn.body));
+    } else if (!tools) {
+      return;
+    } else if (turn.type === "task_notification") {
       if (turn.result) push(ti, null, "task-result", taskResultText(turn.summary, turn.result));
     } else if (turn.type === "assistant") {
       turn.blocks.forEach((b, bi) => {
@@ -160,7 +168,7 @@ export function isAnswered(b: Extract<RenderedBlock, { type: "tool_call" }>): bo
 }
 
 /** Which collapsible must be open for this match to be visible: `"ti:bi"` for
- *  a tool call's body, `"ti:task"` for a task notification's result,
+ *  a tool call's body, `"ti:task"` for a task notification's result, `"ti:peer"` for a peer message's body,
  *  `"ti:summary"` for a compaction summary (which a mode may clamp), null for
  *  always-visible text. Transcript turns these into `forceExpand` props. */
 export function revealKey(m: FindMatch): string | null {
@@ -168,6 +176,7 @@ export function revealKey(m: FindMatch): string | null {
     return `${m.turnIndex}:${m.blockIndex}`;
   }
   if (m.field === "task-result") return `${m.turnIndex}:task`;
+  if (m.field === "peer-body") return `${m.turnIndex}:peer`;
   if (m.field === "summary") return `${m.turnIndex}:summary`;
   if (m.field === "thinking-summary") return `${m.turnIndex}:${m.blockIndex}`;
   return null;
@@ -180,6 +189,7 @@ export function standInSegId(m: FindMatch): string | null {
     return makeSegId(m.turnIndex, m.blockIndex, "tool-name");
   }
   if (m.field === "task-result") return makeSegId(m.turnIndex, null, "task-summary");
+  if (m.field === "peer-body") return makeSegId(m.turnIndex, null, "peer-from");
   return null;
 }
 

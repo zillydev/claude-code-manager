@@ -1006,6 +1006,7 @@ mod tests {
                 RenderedTurn::Bash { .. } => "bash",
                 RenderedTurn::Summary { .. } => "summary",
                 RenderedTurn::TaskNotification { .. } => "task",
+                RenderedTurn::PeerMessage { .. } => "peer",
                 RenderedTurn::ApiError { .. } => "error",
                 RenderedTurn::Compaction { .. } => "compaction",
             })

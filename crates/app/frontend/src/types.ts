@@ -138,6 +138,20 @@ export type RenderedTurn =
     }
   | { type: "summary"; timestamp: string | null; content: string }
   | {
+      /** A message another Claude session sent this one: a teammate, a subagent (`from` is its agent id) or
+       *  another local session. */
+      type: "peer_message";
+      timestamp: string | null;
+      uuid: string;
+      kind: "teammate" | "subagent" | "session";
+      from: string;
+      /** A teammate's team colour name (`blue`, `green`, …). */
+      color: string | null;
+      /** What a structured notice is (`idle`, `shutdown request`). */
+      tag: string | null;
+      body: string;
+    }
+  | {
       type: "task_notification";
       timestamp: string | null;
       uuid: string;

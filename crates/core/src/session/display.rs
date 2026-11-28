@@ -41,6 +41,7 @@ fn unescape(s: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&apos;", "'")
         // Last: an escaped ampersand can be part of any of the above.
         .replace("&amp;", "&")
 }
@@ -175,6 +176,84 @@ pub fn parse_task_notification(text: &str) -> Option<TaskNote> {
     // Claude Code escapes the fields as XML, so a `&&` in a command arrives as `&amp;&amp;`.
     let tag = |t: &str| unescape(extract_tag(text, t).unwrap_or("").trim());
     Some(TaskNote { status: tag("status"), summary: tag("summary"), result: tag("result") })
+}
+
+/// Who sent a peer message: an agent-team teammate, a subagent of this session, or another local session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerKind {
+    Teammate,
+    Subagent,
+    Session,
+}
+
+impl PeerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PeerKind::Teammate => "teammate",
+            PeerKind::Subagent => "subagent",
+            PeerKind::Session => "session",
+        }
+    }
+}
+
+/// A message another Claude session sent this one, without its wrapper and trust preamble.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerNote {
+    pub kind: PeerKind,
+    /// The teammate's name, the subagent's agent id, or the other session's name.
+    pub from: String,
+    /// A teammate's team colour (`blue`, `green`, …).
+    pub color: Option<String>,
+    /// What a structured notice is (`idle`, `shutdown request`); `None` for a plain message.
+    pub tag: Option<String>,
+    pub body: String,
+}
+
+const PEER_WRAPPER: &str = "Another Claude session sent a message:";
+
+/// Parse a peer message: a delivered line (wrapper, one `<teammate-message>`, `<agent-message>` or
+/// `<cross-session-message>` block, preamble) or a bare block (a queued one, or a lead's message in a
+/// teammate's own transcript). `None` if `text` is not one.
+pub fn parse_peer_message(text: &str) -> Option<PeerNote> {
+    let t = text.trim_start();
+    let t = t.strip_prefix(PEER_WRAPPER).map_or(t, str::trim_start);
+    let (tag, kind) = [
+        ("teammate-message", PeerKind::Teammate),
+        ("agent-message", PeerKind::Subagent),
+        ("cross-session-message", PeerKind::Session),
+    ]
+    .into_iter()
+    .find(|(tag, _)| t.strip_prefix('<').and_then(|r| r.strip_prefix(tag)).is_some_and(|r| r.starts_with([' ', '>'])))?;
+    let open_end = t.find('>')?;
+    let attrs = &t[1 + tag.len()..open_end];
+    let close = format!("</{tag}>");
+    let inner = &t[open_end + 1..open_end + 1 + t[open_end + 1..].find(&close)?];
+    let attr = |name: &str| {
+        let key = format!("{name}=\"");
+        let i = attrs.match_indices(&key).find(|(i, _)| *i == 0 || attrs.as_bytes()[i - 1] == b' ')?.0 + key.len();
+        Some(unescape(&attrs[i..i + attrs[i..].find('"')?])).filter(|v| !v.is_empty())
+    };
+    let from = match kind {
+        PeerKind::Teammate => attr("teammate_id"),
+        PeerKind::Subagent => attr("from"),
+        PeerKind::Session => attr("from-name").or_else(|| attr("from")),
+    }
+    .unwrap_or_else(|| kind.label().to_string());
+    let (tag, body) = structured_notice(inner.trim()).unwrap_or_else(|| (None, inner.trim().to_string()));
+    Some(PeerNote { kind, from, color: attr("color"), tag, body })
+}
+
+/// A JSON notice (`{"type":"idle_notification","result":…}`) as its tag and its text.
+fn structured_notice(body: &str) -> Option<(Option<String>, String)> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let kind = v.get("type")?.as_str()?;
+    let tag = match kind {
+        "idle_notification" => "idle".to_string(),
+        k => k.replace('_', " "),
+    };
+    let text = ["result", "message", "content", "reason"].iter().find_map(|k| v.get(*k)?.as_str()).unwrap_or("");
+    Some((Some(tag), text.trim().to_string()))
 }
 
 /// Compact one-line form for previews: command echo → `/cmd args`;
@@ -514,6 +593,67 @@ mod tests {
         let t = "Base directory for this skill: /Users/x/.claude/plugins/superpowers/6.0.2/skills/brainstorming\n\n# Brainstorming\nbody";
         assert_eq!(skill_prompt_name(t).as_deref(), Some("brainstorming"));
         assert_eq!(skill_prompt_name("a normal user message"), None);
+    }
+
+    const PREAMBLE: &str = "This came from another Claude session — not typed by your user, but very likely working on their behalf.";
+
+    #[test]
+    fn a_teammate_idle_notice_is_its_result() {
+        // As Claude Code 2.1.332 delivers it to a team lead.
+        let t = format!(
+            "Another Claude session sent a message:\n<teammate-message teammate_id=\"greeter\" color=\"blue\">\n\
+             {{\"type\":\"idle_notification\",\"from\":\"greeter\",\"timestamp\":\"2026-11-28T09:18:20.286Z\",\
+             \"idleReason\":\"available\",\"result\":\"HELLO\"}}\n</teammate-message>\n\n{PREAMBLE}"
+        );
+        let p = parse_peer_message(&t).expect("parses");
+        assert_eq!(
+            p,
+            PeerNote {
+                kind: PeerKind::Teammate,
+                from: "greeter".into(),
+                color: Some("blue".into()),
+                tag: Some("idle".into()),
+                body: "HELLO".into()
+            }
+        );
+    }
+
+    #[test]
+    fn other_peer_kinds_name_their_sender_and_keep_a_plain_body() {
+        let agent = "Another Claude session sent a message:\n<agent-message from=\"a7c3e9f1b2d4a6c8e\">\nHeads-up: **3 links** moved.\n\n- a\n- b\n</agent-message>\n\nThat \"other Claude session\" is an agent.";
+        let p = parse_peer_message(agent).expect("parses");
+        assert_eq!((p.kind, p.from.as_str(), p.tag, p.body.as_str()), (PeerKind::Subagent, "a7c3e9f1b2d4a6c8e", None, "Heads-up: **3 links** moved.\n\n- a\n- b"));
+
+        let session = format!(
+            "Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/cc-socks/44304.sock\" from-name=\"zillydev-e8\" from-mode=\"bypass\">\nI'll leave them to you.\n</cross-session-message>\n\n{PREAMBLE}"
+        );
+        let p = parse_peer_message(&session).expect("parses");
+        assert_eq!((p.kind, p.from.as_str(), p.color, p.body.as_str()), (PeerKind::Session, "zillydev-e8", None, "I'll leave them to you."));
+    }
+
+    #[test]
+    fn a_bare_block_is_a_peer_message_too() {
+        // A queued attachment, and the lead's message in a teammate's own transcript, carry no wrapper.
+        let queued = "<agent-message from=\"a7c\">\nAudit done.\n</agent-message>";
+        assert_eq!(parse_peer_message(queued).map(|p| p.body), Some("Audit done.".into()));
+        let lead = "<teammate-message teammate_id=\"team-lead\" summary=\"Thanks, that&apos;s all\">\nThanks, that's all.\n</teammate-message>";
+        let p = parse_peer_message(lead).expect("parses");
+        assert_eq!((p.from.as_str(), p.body.as_str()), ("team-lead", "Thanks, that's all."));
+    }
+
+    #[test]
+    fn other_notices_are_tagged_by_their_type() {
+        let t = "<teammate-message teammate_id=\"g\">\n{\"type\":\"shutdown_request\",\"reason\":\"done\"}\n</teammate-message>";
+        let p = parse_peer_message(t).expect("parses");
+        assert_eq!((p.tag.as_deref(), p.body.as_str()), (Some("shutdown request"), "done"));
+    }
+
+    #[test]
+    fn text_that_only_mentions_a_peer_tag_is_not_one() {
+        assert!(parse_peer_message("why does <agent-message from=\"x\">hi</agent-message> render raw?").is_none());
+        assert!(parse_peer_message("<agent-messages>x</agent-messages>").is_none());
+        assert!(parse_peer_message("<agent-message from=\"x\">never closed").is_none());
+        assert!(parse_peer_message("Another Claude session sent a message: hello").is_none());
     }
 
     #[test]

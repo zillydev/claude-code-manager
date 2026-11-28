@@ -167,7 +167,7 @@ export function useFind(
     setError(null);
     const container = containerRef.current;
     const dom = container ? domMatches(container, m.find) : [];
-    const model = opts.tools ? modelMatches(turns, m.find, mode.toolCalls) : [];
+    const model = modelMatches(turns, m.find, mode.toolCalls, opts.tools);
     const all = [...dom, ...model].sort(compareMatches);
     setMatches((prev) => (sameMatches(prev, all) ? prev : all));
     const fresh = lastSearch.current?.query !== searchedQuery || lastSearch.current?.opts !== opts;

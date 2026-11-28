@@ -37,6 +37,7 @@ import { AgentEffortsContext, SessionNamesContext, useAgentEfforts } from "../ho
 import { proseTask } from "../lib/agentCall";
 import { sessionNames } from "../lib/sessionNames";
 import { PlainMarkdown } from "./markdown";
+import { PeerMessageRow } from "./PeerMessage";
 import { taskResultText } from "../lib/findMatches";
 import { taskReportMarkdown } from "../lib/taskReport";
 import { useSessionMeta } from "../hooks/useSessionMeta";
@@ -701,9 +702,12 @@ export default function Transcript({
           const forkPending =
             editor.pending?.kind === "fork" && editor.pending.uuid === forkUuid;
           const row = rows.get(i);
+          // A peer message continues the reply it answers: it stacks under it like a tool row, not like a new turn.
+          const prev = visibleTurns[i - 1]?.type;
+          const stacked = turn.type === "peer_message" && (prev === "peer_message" || prev === "assistant");
           return (
             <Fragment key={turnKeyList[i]}>
-              <div onContextMenu={(e) => turnMenu.open(e, turn)}>
+              <div onContextMenu={(e) => turnMenu.open(e, turn)} className={stacked ? "-mt-3" : undefined}>
                 <Turn
                   turn={turn}
                   turnIndex={i}
@@ -1009,7 +1013,7 @@ const Turn = memo(function Turn({
   forkPending: boolean;
   imageCopy: ImageCopy | null;
   onCopyImage: (uuid: string) => void;
-  /** Find's reveal-on-navigate set — `"ti:bi"` / `"ti:task"` / `"ti:summary"` keys, see revealKey(). */
+  /** Find's reveal-on-navigate set — `"ti:bi"` / `"ti:task"` / `"ti:peer"` / `"ti:summary"` keys, see revealKey(). */
   revealedKeys: ReadonlySet<string>;
   mode: AppearanceMode;
   modeSeq: number;
@@ -1181,6 +1185,17 @@ const Turn = memo(function Turn({
           mode={mode}
           modeSeq={modeSeq}
           forceExpand={revealedKeys.has(`${turnIndex}:summary`)}
+        />
+      );
+
+    case "peer_message":
+      return (
+        <PeerMessageRow
+          turn={turn}
+          turnIndex={turnIndex}
+          ts={ts}
+          tsTitle={tsTitle}
+          forceExpand={revealedKeys.has(`${turnIndex}:peer`)}
         />
       );
 

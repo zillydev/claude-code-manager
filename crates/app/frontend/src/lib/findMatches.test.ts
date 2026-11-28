@@ -14,6 +14,7 @@ import {
 import { compileMatcher } from "./findMatcher";
 import { makeSegId } from "./segments";
 import { fileChangesText } from "./fileChanges";
+import { markdownText } from "../components/markdown";
 import type { RenderedTurn } from "../types";
 
 function find(q: string) {
@@ -66,6 +67,23 @@ describe("modelMatches", () => {
     expect(modelMatches(turns, find("needle"), "shown")).toEqual(modelMatches(turns, find("needle")));
   });
 
+  it("always searches a peer message's body, as its markdown renders, even without tools", () => {
+    const peer: RenderedTurn[] = [
+      ...turns,
+      {
+        type: "peer_message", timestamp: null, uuid: "p1", kind: "subagent", from: "a7c", color: null, tag: null,
+        body: "Heads-up: **3 links** moved.\n\n- the needle",
+      },
+    ];
+    const body = markdownText("Heads-up: **3 links** moved.\n\n- the needle");
+    const withTools = modelMatches(peer, find("needle"));
+    expect(withTools.map((m) => m.field)).toEqual(["tool-input", "tool-result", "task-result", "peer-body"]);
+    const [m] = modelMatches(peer, find("needle"), "shown", false);
+    expect(m).toMatchObject({ segId: makeSegId(3, null, "peer-body") });
+    expect(body.slice(m.start, m.end)).toBe("needle");
+    expect(modelMatches(peer, find("3 links"), "shown", false)).toHaveLength(1);
+  });
+
   it("leaves an answered question to the DOM, since its bubble is always on screen", () => {
     const ask: RenderedTurn[] = [
       {
@@ -84,8 +102,10 @@ describe("modelMatches", () => {
     expect(modelMatches(ask, find("needle")).map((m) => [m.blockIndex, m.field])).toEqual([[1, "tool-input"]]);
   });
 
-  it("MODEL_FIELDS names exactly the tool and task text that find searches only with tools on", () => {
-    expect([...MODEL_FIELDS].sort()).toEqual(["task-result", "tool-changes", "tool-input", "tool-result", "tool-summary"]);
+  it("MODEL_FIELDS names exactly the collapsible text find reads from the model", () => {
+    expect([...MODEL_FIELDS].sort()).toEqual([
+      "peer-body", "task-result", "tool-changes", "tool-input", "tool-result", "tool-summary",
+    ]);
   });
 
   it("searches an Agent's description and a message's summary in the header, which their bodies leave out", () => {
@@ -182,6 +202,7 @@ describe("ordering + keys", () => {
     expect(revealKey(mk(4, 2, "tool-result", 0))).toBe("4:2");
     expect(revealKey(mk(4, 2, "tool-changes", 0))).toBe("4:2");
     expect(revealKey(mk(9, null, "task-result", 0))).toBe("9:task");
+    expect(revealKey(mk(6, null, "peer-body", 0))).toBe("6:peer");
     expect(revealKey(mk(3, null, "summary", 0))).toBe("3:summary");
     expect(revealKey(mk(5, 1, "thinking-summary", 0))).toBe("5:1");
     expect(revealKey(mk(9, null, "user-text", 0))).toBeNull();
@@ -193,6 +214,7 @@ describe("ordering + keys", () => {
     expect(standInSegId(mk(4, 2, "tool-result", 0))).toBe("4:2:tool-name");
     expect(standInSegId(mk(4, 2, "tool-changes", 0))).toBe("4:2:tool-name");
     expect(standInSegId(mk(9, null, "task-result", 0))).toBe("9:-:task-summary");
+    expect(standInSegId(mk(6, null, "peer-body", 0))).toBe("6:-:peer-from");
     expect(standInSegId(mk(9, null, "user-text", 0))).toBeNull();
   });
 

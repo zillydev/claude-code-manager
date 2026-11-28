@@ -15,7 +15,9 @@ export type SegField =
   | "tool-result"
   | "tool-changes"
   | "task-summary"
-  | "task-result";
+  | "task-result"
+  | "peer-from"
+  | "peer-body";
 
 /** Stable id for an addressable text segment of a rendered turn. Emitted as
  *  `data-seg-id` on transcript nodes so features can locate a segment's DOM. */

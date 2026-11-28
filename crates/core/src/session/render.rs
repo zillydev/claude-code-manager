@@ -189,6 +189,18 @@ pub enum RenderedTurn {
         summary: String,
         result: String,
     },
+    /// A message another Claude session sent this one (a teammate, a subagent, another local session),
+    /// which Claude Code writes as a user line. Display-only.
+    #[serde(rename = "peer_message")]
+    PeerMessage {
+        timestamp: Option<DateTime<Utc>>,
+        uuid: String,
+        kind: crate::session::display::PeerKind,
+        from: String,
+        color: Option<String>,
+        tag: Option<String>,
+        body: String,
+    },
     /// Claude Code's record of an API failure ("Prompt is too long", "API
     /// Error: 529 Overloaded"). Written as a synthetic assistant line, which
     /// the transcript otherwise skips — but this one explains why a session
@@ -212,7 +224,9 @@ impl RenderedTurn {
             | RenderedTurn::Assistant { uuids, .. }
             | RenderedTurn::Command { uuids, .. }
             | RenderedTurn::Bash { uuids, .. } => uuids,
-            RenderedTurn::TaskNotification { uuid, .. } => std::slice::from_ref(uuid),
+            RenderedTurn::TaskNotification { uuid, .. } | RenderedTurn::PeerMessage { uuid, .. } => {
+                std::slice::from_ref(uuid)
+            }
             RenderedTurn::System { .. }
             | RenderedTurn::Summary { .. }
             | RenderedTurn::ApiError { .. }
@@ -229,6 +243,7 @@ impl RenderedTurn {
             | RenderedTurn::Bash { timestamp, .. }
             | RenderedTurn::Summary { timestamp, .. }
             | RenderedTurn::TaskNotification { timestamp, .. }
+            | RenderedTurn::PeerMessage { timestamp, .. }
             | RenderedTurn::ApiError { timestamp, .. } => *timestamp,
             RenderedTurn::Compaction { .. } => None,
         }
@@ -488,6 +503,11 @@ fn render_turns_with_results(
                     i += 1;
                     continue;
                 }
+                if let Some(p) = crate::session::display::parse_peer_message(&text) {
+                    turns.push(peer_turn(ev.timestamp(), ev.uuid().map(|u| u.to_string()).unwrap_or_default(), p));
+                    i += 1;
+                    continue;
+                }
                 let idx = msg_index[i].expect("user event has a message index");
                 let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
                 turns.push(RenderedTurn::User {
@@ -647,7 +667,10 @@ fn render_turns_with_results(
                         }
                         _ => None,
                     };
-                    if let Some(prompt) = text {
+                    if let Some(p) = text.as_deref().and_then(crate::session::display::parse_peer_message) {
+                        let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
+                        turns.push(peer_turn(at.timestamp, uuid, p));
+                    } else if let Some(prompt) = text {
                         let prompt = prompt.as_str();
                         let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
                         turns.push(RenderedTurn::User {
@@ -691,6 +714,10 @@ fn render_turns_with_results(
     }
 
     turns
+}
+
+fn peer_turn(timestamp: Option<DateTime<Utc>>, uuid: String, p: crate::session::display::PeerNote) -> RenderedTurn {
+    RenderedTurn::PeerMessage { timestamp, uuid, kind: p.kind, from: p.from, color: p.color, tag: p.tag, body: p.body }
 }
 
 /// Render a fully-parsed session into a flattened, frontend-ready structure.
@@ -1797,6 +1824,44 @@ mod render_tests {
             }
             other => panic!("expected TaskNotification, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_peer_message_is_its_own_turn_whether_delivered_or_queued() {
+        let a = "00000000-0000-0000-0000-0000000000a1";
+        let b = "00000000-0000-0000-0000-0000000000b2";
+        let c = "00000000-0000-0000-0000-0000000000c3";
+        let delivered = "Another Claude session sent a message:\n<teammate-message teammate_id=\"greeter\" color=\"blue\">\n\
+            {\"type\":\"idle_notification\",\"result\":\"HELLO\"}\n</teammate-message>\n\nThis came from another Claude session.";
+        let queued = Event::Attachment(crate::session::event::AttachmentEvent {
+            uuid: Some(c.parse().unwrap()),
+            parent_uuid: Some(b.parse().unwrap()),
+            timestamp: Some(Utc::now()),
+            attachment: serde_json::json!({
+                "type": "queued_command",
+                "prompt": "<agent-message from=\"a7c\">\nAudit done.\n</agent-message>"
+            }),
+        });
+        let r = render_session(&sess(vec![uev(a, None, "start"), uev(b, Some(a), delivered), queued]));
+        let peers: Vec<_> = r
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::PeerMessage { uuid, kind, from, color, tag, body, .. } => {
+                    Some((uuid.as_str(), *kind, from.as_str(), color.as_deref(), tag.as_deref(), body.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        use crate::session::display::PeerKind;
+        assert_eq!(
+            peers,
+            vec![
+                (b, PeerKind::Teammate, "greeter", Some("blue"), Some("idle"), "HELLO"),
+                (c, PeerKind::Subagent, "a7c", None, None, "Audit done."),
+            ]
+        );
+        assert_eq!(r.turns.iter().filter(|t| matches!(t, RenderedTurn::User { .. })).count(), 1, "only the typed prompt");
     }
 
     #[test]

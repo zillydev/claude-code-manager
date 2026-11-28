@@ -261,7 +261,7 @@ fn typed_prompt_of(ev: &Event) -> Option<String> {
     }
     let text = u.message.content.text();
     let t = text.trim();
-    if t.is_empty() || t.starts_with('<') || t.starts_with("[Request interrupted") {
+    if t.is_empty() || t.starts_with('<') || t.starts_with("[Request interrupted") || is_peer(t) {
         return None;
     }
     Some(t.to_string())
@@ -278,10 +278,15 @@ fn prompt_text(raw: &str) -> Option<String> {
     if let Some(super::display::BashBlock::Input(cmd)) = super::display::bash_block(t) {
         return Some(format!("! {cmd}"));
     }
-    if t.starts_with('<') {
-        return None; // task notifications, command and bash output
+    if t.starts_with('<') || is_peer(t) {
+        return None; // task notifications, peer messages, command and bash output
     }
     Some(t.to_string())
+}
+
+/// Another Claude session's message, which Claude Code writes as a user line.
+fn is_peer(t: &str) -> bool {
+    super::display::parse_peer_message(t).is_some()
 }
 
 /// Slash-command echoes are wrapped in tags like
@@ -952,6 +957,9 @@ mod tests {
             r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"subagent prompt"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"out"}]}}"#,
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>y</task-id>\n</task-notification>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Another Claude session sent a message:\n<teammate-message teammate_id=\"greeter\" color=\"blue\">\n{\"type\":\"idle_notification\",\"result\":\"HELLO\"}\n</teammate-message>\n\nThis came from another Claude session."}}"#,
+            r#"{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/s.sock\" from-name=\"e8\">\nhi\n</cross-session-message>"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<agent-message from=\"a1\">\ndone\n</agent-message>"}}"#,
         ];
         for line in not_prompts {
             assert_eq!(title_of(&lines(&[PROMPT_A, line])), "first question", "for {line}");
@@ -1034,6 +1042,7 @@ mod tests {
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"typed while it worked"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"T1","content":"ok"},{"type":"text","text":"beside a result"}]}}"#,
             r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"inserted by the system"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message from=\"a1\">\nreport\n</agent-message>\n\nThat other Claude session is an agent."}}"#,
         ];
         let first = typed("the real question");
         let mut raw = vec![STAMP];
