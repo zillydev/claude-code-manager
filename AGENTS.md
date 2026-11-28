@@ -9,7 +9,7 @@ Before handing a change to the user for verification:
 3. Report what you exercised, the proofs you added and the `make proofs` result, and attach the final screenshot paths; list only what the agent app cannot check.
 4. Hand off to the user in the guided dev window per the `verify-ui` skill ("Hand off to the user"): sandbox, prepared sessions, one step per message. Skip it for backend-only changes; for real-data-only changes give plain `make dev` steps instead.
 
-Never run `make dev` or `make dev-guided`, or otherwise launch the user's own window; the `CM_AGENT` copy is the only instance you start.
+Never run `make dev` or `make dev-guided`, or otherwise launch the user's own window; the `CM_AGENT` copy is the only instance you start. Dev-loop (`⌘⇧R` rebuild, Vite watch) and memory/allocator notes live in `docs/notes/dev-and-memory.md`.
 
 ## Checks
 
