@@ -151,10 +151,10 @@ pub fn scan_activity(roots: &Roots, recent_secs: u64) -> Vec<ActivitySample> {
     out
 }
 
-/// Order-independent, change-sensitive hash of a set of `(path, mtime_secs)`.
+/// Order-independent, change-sensitive hash of a set of `(path, stat)`.
 /// Used to detect when the session set or any file changed (cheap re-discovery
 /// trigger for the shared poller).
-pub fn signature_of(mut entries: Vec<(String, u64)>) -> u64 {
+pub fn signature_of<K: Ord + std::hash::Hash>(mut entries: Vec<(String, K)>) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     entries.sort();
@@ -464,14 +464,14 @@ mod tests {
 
     #[test]
     fn signature_of_is_order_independent_and_change_sensitive() {
-        let a = signature_of(vec![("/p/x.jsonl".into(), 10), ("/p/y.jsonl".into(), 20)]);
-        let b = signature_of(vec![("/p/y.jsonl".into(), 20), ("/p/x.jsonl".into(), 10)]);
+        let a = signature_of(vec![("/p/x.jsonl".into(), 10u64), ("/p/y.jsonl".into(), 20)]);
+        let b = signature_of(vec![("/p/y.jsonl".into(), 20u64), ("/p/x.jsonl".into(), 10)]);
         assert_eq!(a, b, "same entries, any order → same signature");
 
-        let c = signature_of(vec![("/p/x.jsonl".into(), 11), ("/p/y.jsonl".into(), 20)]);
+        let c = signature_of(vec![("/p/x.jsonl".into(), 11u64), ("/p/y.jsonl".into(), 20)]);
         assert_ne!(a, c, "a changed mtime → different signature");
 
-        let d = signature_of(vec![("/p/x.jsonl".into(), 10)]);
+        let d = signature_of(vec![("/p/x.jsonl".into(), 10u64)]);
         assert_ne!(a, d, "a removed entry → different signature");
     }
 

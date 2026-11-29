@@ -36,14 +36,17 @@ fixture() {
   APP="$CO/scripts/agent-app.sh"
   SB="$HOME/.config/claude-code-manager/agents/claude"
   HOLDER="$HOME/.config/claude-code-manager/agents/holder"
+  AGY_HOME="$HOME/.config/claude-code-manager/agents/agy-home"
+  AGY_HOLDER="$HOME/.config/claude-code-manager/agents/agy-holder"
   STATE="/tmp/ccm-agent-$(printf %s "$CO" | shasum | cut -c1-8)"
   TMPS+=("$STATE")
-  mkdir -p "$CO/scripts" "$CO/target" "$CO/crates/app/frontend/node_modules/.bin" "$SB" "$HOME/bin"
-  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$CO/scripts/"
+  mkdir -p "$CO/scripts" "$CO/target" "$CO/crates/app/frontend/node_modules/.bin" "$SB" "$AGY_HOME/.gemini/antigravity-cli" "$HOME/bin"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/real-agy.sh" "$SCRIPTS/lane-lib.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$CO/scripts/"
   printf '#!/bin/sh\n' >"$CO/crates/app/frontend/node_modules/.bin/vite"
   printf '#!/bin/sh\necho "{\\"loggedIn\\": true}"\n' >"$HOME/bin/claude"
+  printf '#!/bin/sh\necho "Available models:"\n' >"$HOME/bin/agy"
   printf '#!/bin/sh\nexit 1\n' >"$HOME/bin/cargo"
-  chmod +x "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/bin/claude" "$HOME/bin/cargo"
+  chmod +x "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/bin/claude" "$HOME/bin/agy" "$HOME/bin/cargo"
   PATH="$HOME/bin:$BASE_PATH"
 }
 
@@ -72,6 +75,9 @@ flags_that_contradict_or_reach_a_login_are_refused() {
   local base="$HOME/.config/claude-code-manager"
   [[ "$(exit_of "$APP" start --tap)" == 3 ]] || fail "--tap alone"
   [[ "$(exit_of "$APP" start --real-claude --sandbox "$HOME/sb")" == 3 ]] || fail "--real-claude with --sandbox"
+  [[ "$(exit_of "$APP" start --real-agy --agy-sandbox "$HOME/agy")" == 3 ]] || fail "--real-agy with --agy-sandbox"
+  [[ "$(exit_of "$APP" start --real-agy --agy-home "$HOME/h")" == 3 ]] || fail "--real-agy with --agy-home"
+  [[ "$(exit_of "$APP" start --agy-home "$AGY_HOME")" == 3 ]] || fail "the agents' agy home"
   [[ "$(exit_of "$APP" start --sandbox "$SB")" == 3 ]] || fail "the agents' sandbox"
   [[ "$(exit_of "$APP" start --sandbox "$base/guided/claude")" == 3 ]] || fail "the guided sandbox"
   [[ "$(exit_of "$APP" start --sandbox "$base")" == 3 ]] || fail "around both"
@@ -79,7 +85,7 @@ flags_that_contradict_or_reach_a_login_are_refused() {
   [[ "$(exit_of "$APP" start --agy-home "$base/guided")" == 3 ]] || fail "a home on the guided sandbox"
   ln -s "$SB" "$HOME/link"
   [[ "$(exit_of "$APP" start --sandbox "$HOME/link")" == 3 ]] || fail "a link to the agents' sandbox"
-  [[ ! -e "$HOLDER" ]] || fail "claimed while refusing"
+  [[ ! -e "$HOLDER" && ! -e "$AGY_HOLDER" ]] || fail "claimed while refusing"
   echo "ok flags_that_contradict_or_reach_a_login_are_refused"
 }
 
@@ -102,6 +108,16 @@ a_failed_lane_start_gives_the_claim_back() {
   echo "ok a_failed_lane_start_gives_the_claim_back"
 }
 
+a_failed_agy_lane_start_gives_both_claims_back() {
+  fixture
+  [[ "$(exit_of "$APP" restart --real-claude --real-agy)" == 1 ]] || fail "the stub build did not fail"
+  [[ ! -e "$HOLDER" && ! -e "$AGY_HOLDER" ]] || fail "a claim outlived the failed start"
+  printf '#!/bin/sh\necho "Error: Please sign in to view available models."\n' >"$HOME/bin/agy"
+  [[ "$(exit_of "$APP" restart --real-agy)" == 2 ]] || fail "a signed-out agy home was taken"
+  [[ ! -e "$AGY_HOLDER" ]] || fail "the claim outlived the refusal"
+  echo "ok a_failed_agy_lane_start_gives_both_claims_back"
+}
+
 a_failed_restart_keeps_a_running_lane_copys_claim() {
   fixture
   mkdir -p "$STATE"
@@ -121,6 +137,7 @@ a_running_copy_takes_no_new_flags() {
   echo "$SLEEPER" >"$STATE/app.pid"
   [[ "$(exit_of "$APP" start --sandbox "$HOME/sb")" == 3 ]] || fail "a sandbox for a running copy"
   [[ "$(exit_of "$APP" start --real-claude)" == 3 ]] || fail "the lane for a running copy"
+  [[ "$(exit_of "$APP" start --real-agy)" == 3 ]] || fail "the agy lane for a running copy"
   [[ "$(exit_of "$APP" start)" == 0 ]] || fail "a plain start"
   [[ "$(exit_of "$APP" start --keep-state)" == 0 ]] || fail "a start keeping state"
   [[ ! -e "$HOLDER" ]] || fail "claimed for a running copy"
@@ -135,7 +152,7 @@ repo_fixture() {
   git init -q "$HOME/repo"
   git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
   mkdir -p "$HOME/repo/scripts" "$HOME/repo/crates/app/frontend/node_modules/.bin"
-  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$HOME/repo/scripts/"
+  cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/real-agy.sh" "$SCRIPTS/lane-lib.sh" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/guided.sh" "$HOME/repo/scripts/"
   cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/crates/app/frontend/node_modules/.bin/"
   TMPS+=("/tmp/ccm-agent-$(printf %s "$HOME/repo" | shasum | cut -c1-8)")
   cat >"$HOME/bin/cargo" <<'STUB'
@@ -150,7 +167,7 @@ STUB
   for w in a b me; do
     git -C "$HOME/repo" worktree add -q --detach "$HOME/repo/wt-$w"
     mkdir -p "$HOME/repo/wt-$w/scripts" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin"
-    cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/sandbox-lib.sh" "$HOME/repo/wt-$w/scripts/"
+    cp "$SCRIPTS/agent-app.sh" "$SCRIPTS/real-claude.sh" "$SCRIPTS/real-agy.sh" "$SCRIPTS/lane-lib.sh" "$SCRIPTS/sandbox-lib.sh" "$HOME/repo/wt-$w/scripts/"
     cp "$CO/crates/app/frontend/node_modules/.bin/vite" "$HOME/repo/wt-$w/crates/app/frontend/node_modules/.bin/"
   done
   for w in b a; do
@@ -301,7 +318,8 @@ c.sendall(b"{\"ok\": true}\n")' "$STATE/config/agent.sock" "$HOME/quit-request" 
 for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
   the_main_checkout_sees_its_worktrees_paths a_failed_clean_leaves_no_clone a_copys_own_worktree_is_never_a_donor \
   list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
-  stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
+  stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_agy_lane_start_gives_both_claims_back \
+  a_failed_restart_keeps_a_running_lane_copys_claim \
   a_running_copy_takes_no_new_flags a_fresh_start_drops_the_last_state_and_keep_state_keeps_it \
   stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")

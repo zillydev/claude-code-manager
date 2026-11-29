@@ -64,7 +64,7 @@ held_by() { printf '%s\n%s\n%s\n' "$1" "$2" "$(started "$2")" >"$HOLDER"; }
 worktree() {
   local dir="$HOME/wt-$1"
   mkdir -p "$dir/scripts"
-  cp "$LANE" "$SCRIPTS/sandbox-lib.sh" "$dir/scripts/"
+  cp "$LANE" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/lane-lib.sh" "$dir/scripts/"
   printf '%s\n' "$dir"
 }
 

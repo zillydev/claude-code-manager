@@ -58,6 +58,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A new Antigravity session's first reply shows in the Manager view as it arrives.** A session started with `+ Agy` could stay empty ("(untitled)") through its whole first turn until something else changed, most often the first time `agy` ran in a fresh home.
+- **The end of a Claude Code turn no longer goes missing from the sidebar and a parent's fork list.** When Claude Code wrote a turn's last lines within the second the app last looked, they could stay unseen until the next write: a fork kept showing "(no prompt yet)" under its parent after its first prompt.
 - **A session's title no longer disappears in a narrow window.** Where the session pane is about 400 px wide, the header's buttons kept their row beside the project name and squeezed the title to nothing; they now move under the heading first, so the title keeps its words, and a long project name takes at most half the heading.
 - **Buttons, menu items and tabs show the pointing-hand cursor again**, as a sign they take a click.
 - **Filled buttons read clearly in the dark theme.** White text on the light blue fill (`+ Claude`, the active Manager/Terminal tab, Save buttons) was hard to read; the fill is now a deeper blue. The labels in a session's Details read more clearly in the light theme.

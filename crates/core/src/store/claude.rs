@@ -222,11 +222,12 @@ pub(super) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<(Uuid, SystemT
     out
 }
 
-/// Stat-walk `projects/*/*.jsonl` and hash `(path, mtime)` — a cheap probe to
-/// detect any add/remove/modify across all sessions without parsing.
+/// Stat-walk `projects/*/*.jsonl` and hash `(path, mtime, size)` — a cheap probe to
+/// detect any add/remove/modify across all sessions without parsing. Whole seconds would miss
+/// claude's last lines of a turn when discovery ran earlier in the same second.
 pub(super) fn signature(root: &Path) -> u64 {
     let projects = paths::projects_dir(root);
-    let mut entries: Vec<(String, u64)> = Vec::new();
+    let mut entries: Vec<(String, (u128, u64))> = Vec::new();
     if let Ok(read_dir) = fs::read_dir(&projects) {
         for entry in read_dir.flatten() {
             let path = entry.path();
@@ -239,14 +240,11 @@ pub(super) fn signature(root: &Path) -> u64 {
                     if cp.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                         continue;
                     }
-                    let mtime = child
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    entries.push((cp.to_string_lossy().into_owned(), mtime));
+                    let stat = child.metadata().ok().map(|m| {
+                        let since = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                        (since.map_or(0, |d| d.as_nanos()), m.len())
+                    });
+                    entries.push((cp.to_string_lossy().into_owned(), stat.unwrap_or_default()));
                 }
             }
         }
@@ -744,6 +742,28 @@ mod tests {
     /// Discovery of a Claude root on its own, through the same entry point the app uses.
     fn discover(root: &Path) -> Result<Discovery> {
         crate::store::discover(&Roots { claude: Some(root.to_path_buf()), agy: None })
+    }
+
+    /// claude writes a turn's last lines within the second its first ones landed in: a poll between them must
+    /// still see the rest.
+    #[test]
+    fn signature_sees_a_write_within_the_same_second() {
+        let root = std::env::temp_dir().join(format!("cm-sig-{}", std::process::id()));
+        let dir = root.join("projects").join("-p");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("00000000-0000-0000-0000-00000000beef.jsonl");
+        let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let write = |text: &str, at: std::time::Duration| {
+            fs::write(&path, text).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(second + at).unwrap();
+            signature(&root)
+        };
+        let first = write("{}\n", std::time::Duration::from_millis(100));
+        let later = write("{}\n{}\n", std::time::Duration::from_millis(700));
+        assert_ne!(first, later, "a later write in the same second");
+        let same_time = write("{}\n{}\n{}\n", std::time::Duration::from_millis(700));
+        assert_ne!(later, same_time, "a longer file at the same mtime");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

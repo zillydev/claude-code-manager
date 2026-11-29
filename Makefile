@@ -1,4 +1,4 @@
-.PHONY: dev dev-guided agent agent-stop build app install lint test claude-version proofs print clean
+.PHONY: dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real print clean
 
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
@@ -64,6 +64,7 @@ test: lint
 	bash scripts/tests/fake_claude_test.sh
 	bash scripts/tests/fidelity_test.sh
 	bash scripts/tests/real_claude_test.sh
+	bash scripts/tests/real_agy_test.sh
 	bash scripts/tests/agent_app_test.sh
 	bash scripts/tests/spec_hygiene_test.sh
 	bash scripts/tests/land_test.sh
@@ -80,6 +81,11 @@ claude-version:
 # Replay every scripts/proofs/*.sh on a fresh agent copy over its own fixture sandbox.
 proofs:
 	scripts/prove
+
+# The installed claude and agy in the hidden copy on the agents' lanes (scripts/smoke-real.sh): real model turns,
+# so never part of `test` or `proofs`. `scripts/smoke-real.sh claude` or `agy` runs one.
+smoke-real:
+	scripts/smoke-real.sh
 
 # Print session list (quick smoke test of the CLI, core and the cross-session store)
 print:
