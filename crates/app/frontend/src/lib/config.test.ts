@@ -3,9 +3,9 @@ import { THEMES, resolveFont, themePalette, DEFAULT_CONFIG, type Config } from "
 import { applyConfig } from "./applyConfig";
 
 describe("themes", () => {
-  it("every theme defines the same vars (16 color + 6 syntax)", () => {
+  it("every theme defines the same vars (17 color + 6 syntax)", () => {
     const keys = Object.keys(THEMES["github-dark"]).sort();
-    expect(keys).toHaveLength(22);
+    expect(keys).toHaveLength(23);
     for (const [name, palette] of Object.entries(THEMES)) {
       expect(Object.keys(palette).sort(), `theme ${name}`).toEqual(keys);
     }

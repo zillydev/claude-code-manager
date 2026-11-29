@@ -14,16 +14,17 @@ export function SessionHeading({
   subtitle?: string;
 }) {
   return (
-    // Sized from the room the buttons leave, down to the glyph and a few letters; under that the row wraps them below.
-    <span className="flex min-w-16 flex-[1_1_0%] items-center gap-3 overflow-hidden">
+    // Sized from the room the buttons leave, down to 16rem (the project and a few words of title); under that the row
+    // wraps the buttons below, and the heading takes the whole row.
+    <span className="flex min-w-[min(100%,16rem)] flex-[1_1_0%] items-center gap-3 overflow-hidden">
       {/* The header rows space their parts 12px apart; the glyph sits half that from the project it marks. */}
       {project && provider && <ProviderIcon provider={provider} className="-mr-1.5 text-[var(--color-accent)]" />}
       {/* The smaller subtitle shares the title's baseline, which the row's centring would lift it off; a 1px lift
           keeps it from reading as sunk, as smaller text on a shared baseline does. */}
-      <span className="flex min-w-0 items-baseline gap-3">
+      <span className="flex min-w-0 flex-1 items-baseline gap-3">
         {project && (
           <span
-            className="shrink-0 max-w-[16rem] truncate font-medium text-[var(--color-accent)]"
+            className="shrink-0 max-w-[min(16rem,50%)] truncate font-medium text-[var(--color-accent)]"
             title={project}
           >
             {project}
@@ -39,6 +40,7 @@ export function SessionHeading({
         {subtitle && (
           <span
             dir="auto"
+            data-yields
             className="relative -top-px min-w-0 flex-[1_1_0%] truncate text-left text-xs text-[var(--color-text-dim)]"
             title={subtitle}
           >

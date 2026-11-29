@@ -4,7 +4,7 @@ import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 export type ButtonKind = "primary" | "secondary" | "ghost";
 
 const KIND: Record<ButtonKind, string> = {
-  primary: "bg-[var(--color-accent)] text-white hover:brightness-110",
+  primary: "bg-[var(--color-accent-emphasis)] text-white hover:brightness-110",
   secondary:
     "border border-[var(--color-border)] text-[var(--color-text-dim)] hover:text-[var(--color-text)] hover:border-[var(--color-accent)]",
   ghost: "text-[var(--color-text-dim)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]",

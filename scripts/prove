@@ -30,13 +30,25 @@ out="$state/proofs"
 kept="$out/failed"
 mkdir -p "$out" "$kept"
 
+windows() { scripts/ui windows | python3 -I -c 'import json, sys; print("\n".join(w["label"] for w in json.load(sys.stdin)))'; }
+
 # Every open window's console, so a proof that opens a second window needn't check its own.
 console_errors() {
-  local labels label errs all=""
-  labels="$(scripts/ui windows | python3 -I -c 'import json, sys; print("\n".join(w["label"] for w in json.load(sys.stdin)))')"
-  for label in $labels; do
+  local label errs all=""
+  for label in $(windows); do
     errs="$(scripts/ui -w "$label" logs 2>&1 || true)"
     [[ "$errs" == "(no console errors or warnings)" ]] || all+="[$label]"$'\n'"$errs"$'\n'
+  done
+  printf '%s' "$all"
+}
+
+# Checks every proof's last screen passes in every open window (verify-ui, "Checks on every proof").
+ui_faults() {
+  local label check out all=""
+  for label in $(windows); do
+    for check in interactive layout; do
+      out="$(scripts/ui -w "$label" check "$check" 2>&1)" || all+="[$label] check $check:"$'\n'"$out"$'\n'
+    done
   done
   printf '%s' "$all"
 }
@@ -102,6 +114,12 @@ for proof in "${proofs[@]}"; do
     printf '\nconsole:\n%s\n' "$errors" >>"$log"
     status=FAIL
     why="${why:+$why; }console errors"
+  fi
+  faults="$(ui_faults)"
+  if [[ -n "$faults" ]]; then
+    printf '\nchecks:\n%s\n' "$faults" >>"$log"
+    status=FAIL
+    why="${why:+$why; }check faults"
   fi
   scripts/ui snap "$shot" >/dev/null 2>&1 || true
   # The contract's cleanup hook: what the proof's stand-ins left in its sandbox.

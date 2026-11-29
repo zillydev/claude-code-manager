@@ -124,10 +124,10 @@ describe("ErrorNotice", () => {
     const { host, button } = mount(handle({ failure: turn({ error: "rate_limit", status: 429, limit: "five_hour", resetsAt }) }));
     expect(host.textContent).toContain("You've used your 5-hour limit. It resets at 11:30 AM.");
     expect(host.querySelector("[data-chat-failure-reset]")?.getAttribute("data-chat-failure-reset")).toBe(String(resetsAt));
-    expect(button("retry")?.className).not.toContain("bg-[var(--color-accent)]");
+    expect(button("retry")?.className).not.toContain("bg-[var(--color-accent-emphasis)]");
     act(() => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain("Your 5-hour limit reset at 11:30 AM.");
-    expect(button("retry")?.className).toContain("bg-[var(--color-accent)]");
+    expect(button("retry")?.className).toContain("bg-[var(--color-accent-emphasis)]");
   });
 });
 

@@ -768,7 +768,7 @@ export default function App() {
               </div>
               <button
                 onClick={() => setActiveTab("terminal")}
-                className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-sm"
+                className="px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white text-sm"
               >
                 Open Terminal to begin
               </button>

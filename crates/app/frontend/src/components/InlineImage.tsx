@@ -6,7 +6,7 @@ import type { RenderedImage } from "../types";
 
 /** An image carried by a message or tool result, rendered from its base64
  *  data (no file I/O — the bytes are already in the session payload).
- *  Thumbnail in the flow; click opens a Discord-style lightbox: dimmed
+ *  Thumbnail in the flow, never smaller than a 32px target; click opens a Discord-style lightbox: dimmed
  *  backdrop, image centred at up to ~90% of the viewport. Backdrop click or
  *  Esc closes. `fixed` positioning escapes the tool-result scroller, and the
  *  house-modal z-50/backdrop treatment matches Settings/LineageTree. */
@@ -27,7 +27,7 @@ export default function InlineImage({ image, alt, className = "max-h-64" }: { im
         alt={alt}
         onClick={() => setOpen(true)}
         title="Click to view"
-        className={`block ${className} max-w-full rounded border border-[var(--color-border)] cursor-zoom-in`}
+        className={`block ${className} min-h-8 min-w-8 max-w-full object-contain rounded border border-[var(--color-border)] cursor-zoom-in`}
       />
       {/* Portalled: a markdown image sits inside a <p>, which can't hold this div. */}
       {open &&

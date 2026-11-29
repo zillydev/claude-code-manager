@@ -370,7 +370,8 @@ start() {
   if [[ -n "$AGY_HOME" ]]; then sandbox_env+=(CCM_AGY_HOME="$AGY_HOME"); fi
   # The lane's sessions run only under this state dir (agent_bridge::refuse_lane_cwd).
   if [[ -n "$REAL_CLAUDE" ]]; then sandbox_env+=(CM_LANE_ROOT="$STATE"); fi
-  env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CM_DATA_STORE="$store" \
+  # The backend's zone matches the page's (agent_bridge pins it there: TZ never reaches the WebContent process).
+  env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" TZ=UTC CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CM_DATA_STORE="$store" \
     CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"

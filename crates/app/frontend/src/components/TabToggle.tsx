@@ -26,7 +26,7 @@ export default function TabToggle({
   const btn = (active: boolean) =>
     "px-3 py-1 text-sm rounded " +
     (active
-      ? "bg-[var(--color-accent)] text-white"
+      ? "bg-[var(--color-accent-emphasis)] text-white"
       : "text-[var(--color-text-dim)] hover:text-[var(--color-text)]");
   const showClose = terminalLive && !!onClose;
   return (

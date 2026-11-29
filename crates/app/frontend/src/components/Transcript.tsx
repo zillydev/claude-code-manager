@@ -1082,7 +1082,7 @@ function StatsPanel({
   return (
     <div className="px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] text-xs shrink-0">
       <div className="grid gap-y-1 items-baseline" style={{ gridTemplateColumns: "auto 1fr" }}>
-        <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">session</span>
+        <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">session</span>
         <span className="flex items-center gap-2 min-w-0">
           <span className="text-[var(--color-text)] font-mono truncate">{sessionId}</span>
           <button
@@ -1095,19 +1095,19 @@ function StatsPanel({
         </span>
         {stats.cwd && (
           <>
-            <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">cwd</span>
+            <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">cwd</span>
             <span className="text-[var(--color-text)] font-mono">{shortenHome(stats.cwd)}</span>
           </>
         )}
         {stats.git_branch && (
           <>
-            <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">branch</span>
+            <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">branch</span>
             <span className="text-[var(--color-accent)] font-mono">{stats.git_branch}</span>
           </>
         )}
         {stats.models.length > 0 && (
           <>
-            <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">model</span>
+            <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">model</span>
             <span className="flex flex-wrap gap-x-3">
               {stats.models.map((m) => {
                 const efforts = effortSummary(m);
@@ -1124,7 +1124,7 @@ function StatsPanel({
         )}
         {context !== null && (
           <>
-            <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">context</span>
+            <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">context</span>
             <span>
               <span className="text-[var(--color-text)]">{compact(context)} tokens</span>
               <span className="text-[var(--color-text-dim)] ml-3">current window size</span>
@@ -1132,7 +1132,7 @@ function StatsPanel({
           </>
         )}
         <>
-          <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">lifetime</span>
+          <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">lifetime</span>
           <span>
             <span className="text-[var(--color-text)]">{compact(totalTokens)} processed</span>
             <span className="text-[var(--color-text-dim)] ml-3">
@@ -1141,7 +1141,7 @@ function StatsPanel({
           </span>
         </>
         <>
-          <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">duration</span>
+          <span className="text-[var(--color-text-dim)] opacity-80 pr-3 text-right">duration</span>
           <span className="text-[var(--color-text)]">
             {stats.duration_secs != null ? formatDuration(stats.duration_secs) : "—"}
             <span className="text-[var(--color-text-dim)] ml-3">{eventCount} events</span>

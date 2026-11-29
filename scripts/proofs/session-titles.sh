@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs, a prompt starting with a tag included; an app rename sets an alias over it without touching the file; a right-to-left name and prompt keep their start in view in the row and the header; and its header fits a narrow window.
+# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs, a prompt starting with a tag included; an app rename sets an alias over it without touching the file; a right-to-left name and prompt keep their start in view in the row and the header; and its header fits a narrow window with its title still in view.
 
 # fixture: scripts/status-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -107,8 +107,13 @@ scripts/ui until "$(lines "$(agy_row F)").some(l => l.endsWith('from Parser work
 rename_to '' "$(agy_row A)"
 scripts/ui until "$(lines "$(agy_row F)").some(l => l.endsWith('from Fix Parser Hang On Empty Input'))" --timeout 5
 
-# A narrow window: the header's buttons stay inside it and off the project's name, wrapping under the heading.
+# A narrow window: the header's buttons stay inside it and off the project's name, wrapping under the heading, with
+# Details shown (its toggle among them).
 scripts/ui resize 600 500
+scripts/ui click "$(claude_row working)"
+scripts/ui until "($pane).includes('Build check (working)')" --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui wait '[data-details-popover]' --timeout 5
 header_fits='(() => {
   const h = [...document.querySelectorAll("button")].find((b) => b.offsetParent && b.innerText.trim() === "Terminal")?.closest(".border-b");
   const name = h?.querySelector("span[title]")?.getBoundingClientRect();
@@ -121,6 +126,14 @@ header_fits='(() => {
   });
 })()'
 scripts/ui until "$header_fits" --timeout 5
+# ...and the title keeps a few words in view: the buttons wrap under the heading before it shrinks below them.
+title_room='(() => {
+  const h = [...document.querySelectorAll("button")].find((b) => b.offsetParent && b.innerText.trim() === "Terminal")?.closest(".border-b");
+  const title = h?.querySelector("span[dir=auto][title]");
+  return !!title && title.getBoundingClientRect().width >= 96;
+})()'
+scripts/ui until "$title_room" --timeout 5
+scripts/ui check layout
 # The title is judged where the header truncates it but still has room to show it: at 600x500 it can shrink to nothing.
 scripts/ui resize 1000 520
 scripts/ui click "$rtl"

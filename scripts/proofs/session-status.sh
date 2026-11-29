@@ -16,13 +16,15 @@ tick=8
 
 scripts/ui focus
 scripts/ui wait "$(row working)" --timeout 10
+# A view on record before anything is opened (a web store another run wrote) makes "never opened" untrue below.
+[[ "$(scripts/ui js "localStorage.getItem('cm:lastViewed') ?? '{}'")" == "{}" ]]
 
-# Claude works in a session never opened here: the dot runs, then goes without claiming it unread.
+# Claude works in a session never opened here: the dot runs, then goes without claiming it unread, for a whole tick.
 fx working prompt
 scripts/ui wait "$(row working) $running" --timeout $tick
 fx working reply
 scripts/ui wait "$(row working) $running" --gone --timeout $tick
-[[ "$(scripts/ui js "document.querySelectorAll('$(row working) $unread').length")" == 0 ]]
+expect_exit 1 scripts/ui wait "$(row working) $unread" --timeout $tick
 
 # A reply after you last looked is unread until you open the session, and stays read when you leave.
 scripts/ui click "$(row reply)"

@@ -105,7 +105,7 @@ export default function TagManager({ onClose }: { onClose: () => void }) {
           <button
             onClick={addTag}
             disabled={!newName.trim()}
-            className="text-xs px-3 py-1 rounded bg-[var(--color-accent)] text-white disabled:opacity-40"
+            className="text-xs px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white disabled:opacity-40"
           >
             Add
           </button>

@@ -70,6 +70,11 @@ scripts/ui type 'before:2026-13-45 Question'
 scripts/ui key Enter
 scripts/ui wait 'text=before: expects yyyy-mm-dd or yyyy-mm-ddThh:mm, got "2026-13-45"' --timeout 5
 [[ "$(scripts/ui js '/before: \d/.test(document.querySelector("input[placeholder=\"Search all sessions…\"]").closest(".border-b").innerText)')" == false ]]
+# A date's chip names the day typed: the copy's Date and its formatters share one zone (UTC), east of UTC too.
+scripts/ui key cmd+a
+scripts/ui type 'after:2026-02-28 Question'
+scripts/ui key Enter
+scripts/ui wait 'text=after: 2/28/2026' --timeout 5
 
 # A hit found while the session shows its Terminal tab lands once the transcript is shown again.
 scripts/ui key cmd+e

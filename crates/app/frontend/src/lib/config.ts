@@ -74,7 +74,7 @@ export const DEFAULT_CONFIG: Config = {
   },
 };
 
-/** The 16 `--color-*` variables for each preset theme. */
+/** The `--color-*` variables for each preset theme; `--color-accent-emphasis` fills a control white text sits on. */
 export const THEMES: Record<string, Record<string, string>> = {
   "github-dark": {
     "--color-bg": "#0d1117",
@@ -84,6 +84,7 @@ export const THEMES: Record<string, Record<string, string>> = {
     "--color-text": "#c9d1d9",
     "--color-text-dim": "#8b949e",
     "--color-accent": "#58a6ff",
+    "--color-accent-emphasis": "#1f6feb",
     "--color-user": "#79c0ff",
     "--color-assistant": "#7ee787",
     "--color-system": "#d29922",
@@ -108,6 +109,7 @@ export const THEMES: Record<string, Record<string, string>> = {
     "--color-text": "#1f2328",
     "--color-text-dim": "#656d76",
     "--color-accent": "#0969da",
+    "--color-accent-emphasis": "#0969da",
     "--color-user": "#0550ae",
     "--color-assistant": "#1a7f37",
     "--color-system": "#9a6700",

@@ -383,7 +383,7 @@ function Toggle2({
           onClick={() => onChange(val)}
           className={`px-2 py-1 ${
             value === val
-              ? "bg-[var(--color-accent)] text-white"
+              ? "bg-[var(--color-accent-emphasis)] text-white"
               : "text-[var(--color-text-dim)] hover:text-[var(--color-text)]"
           }`}
         >
@@ -533,7 +533,7 @@ function AgySection() {
               onClick={() => set({ executionMode: val })}
               className={`px-2 py-1 ${
                 agy.executionMode === val
-                  ? "bg-[var(--color-accent)] text-white"
+                  ? "bg-[var(--color-accent-emphasis)] text-white"
                   : "text-[var(--color-text-dim)] hover:text-[var(--color-text)]"
               }`}
             >

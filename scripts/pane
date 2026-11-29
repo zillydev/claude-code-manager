@@ -9,8 +9,8 @@
 
 It restarts this checkout's copy with the chat pane on and a fresh sandbox (the stand-in, its clock, scripts/proofs/lib/states-fixture.sh and
 scripts/agy-fixture.sh) and reaches each state with scripts/chat-states.sh at the widest size. It captures widest to
-narrowest: <state>.png (snap --still) and <state>.rows.json in <W>x<H>/, `scripts/ui check covered` and, with a live
-tool block drawn, chat_check_no_raw_json, judged against known-faults. --modes all captures each state again as
+narrowest: <state>.png (snap --still) and <state>.rows.json in <W>x<H>/, `scripts/ui check covered`, `contrast` and
+`hover-stable` and, with a live tool block drawn, chat_check_no_raw_json, judged against known-faults. --modes all captures each state again as
 <state>+compact (Density Compact) and <state>+wide (Reading column Wide), each set in Settings and set back after
 the state's captures. Then it writes sheet-<W>-<page>.png, nine states a page, and stops the copy. A walk lives in
 screenshots/pane/<key>.<selection>/: the key names the tree of crates/, Cargo.toml and Cargo.lock and a digest of
@@ -188,7 +188,8 @@ class Walk:
 
     def checks(self, label, size):
         state, mode, _ = pl.fault_key(label)
-        out = [self.check("covered", [os.path.join(ROOT, "scripts", "ui"), "check", "covered"], state, mode, size)]
+        ui = os.path.join(ROOT, "scripts", "ui")
+        out = [self.check(name, [ui, "check", name], state, mode, size) for name in ("covered", "contrast", "hover-stable")]
         # Without a live tool block the check has nothing to judge (exit 2): it runs where one is drawn.
         if self.page("paneToolBlocks().length"):
             out.append(self.check("chat_check_no_raw_json", ["python3", os.path.join(LIB, "pane_lib.py"), "raw-json"],

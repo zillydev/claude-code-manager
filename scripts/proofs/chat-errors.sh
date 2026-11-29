@@ -13,7 +13,7 @@ focused() { scripts/ui until "!!document.activeElement?.matches($(_cs_js "$1"))"
 xterm_focused() { focused '.xterm-helper-textarea'; }
 notice_says() { scripts/ui until "$(_cs_failure "$1" "$2")" --timeout 10; }
 notice_matches() { [[ "$(q 'document.querySelector("[data-chat-failure] > span").firstChild.textContent')" =~ $1 ]]; }
-actions() { q '[...document.querySelectorAll("[data-chat-failure-action]")].map((b) => b.dataset.chatFailureAction + (b.className.includes("bg-[var(--color-accent)]") ? "*" : "")).join(",")'; }
+actions() { q '[...document.querySelectorAll("[data-chat-failure-action]")].map((b) => b.dataset.chatFailureAction + (b.className.includes("bg-[var(--color-accent-emphasis)]") ? "*" : "")).join(",")'; }
 no_failure() { expect_exit 1 scripts/ui wait '[data-chat-failure]' --timeout "${1:-3}"; }
 type_draft() { scripts/ui click "$box"; scripts/ui type "$1"; }
 clear_box() { scripts/ui click "$box"; scripts/ui key cmd+a; scripts/ui key Backspace; }

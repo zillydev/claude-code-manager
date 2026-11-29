@@ -464,7 +464,7 @@ export default function Sidebar({
 
         {/* Filters row */}
         <div className="relative flex gap-1 flex-wrap items-center">
-          <div className="inline-flex shrink-0 whitespace-nowrap rounded overflow-hidden bg-[var(--color-accent)] text-white text-xs">
+          <div className="inline-flex shrink-0 whitespace-nowrap rounded overflow-hidden bg-[var(--color-accent-emphasis)] text-white text-xs">
             <button
               onClick={() => {
                 if (!newOpen && newProvider === "agy") checkAgy();
@@ -557,7 +557,7 @@ export default function Sidebar({
                 <button
                   onClick={() => createSession(newPath)}
                   disabled={!newPath.trim() || creating}
-                  className="text-xs px-2 py-1 rounded bg-[var(--color-accent)] text-white disabled:opacity-40 inline-flex items-center gap-1.5"
+                  className="text-xs px-2 py-1 rounded bg-[var(--color-accent-emphasis)] text-white disabled:opacity-40 inline-flex items-center gap-1.5"
                 >
                   {creating && <Spinner />}
                   Create

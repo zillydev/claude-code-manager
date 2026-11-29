@@ -32,6 +32,8 @@ checked did not hold, 2 when it could not run.
   ui check covered [--controls SEL]
   ui check still --mark SEL ... --during CMD --until EXPR --timeout S [--scroller SEL]
   ui check pinned [--mark SEL ...] --during CMD --until EXPR --timeout S [--scroller SEL]
+  ui check interactive | layout | contrast
+  ui check hover-stable [--selector SEL]
                                     one line per fault and exit 1; see the verify-ui skill
   ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, alt+2 types ™ ...)
   ui text [SELECTOR]                visible text, trimmed
@@ -310,6 +312,27 @@ def write_log(log, path=None):
     return path
 
 
+IN_PAGE = {"interactive": "interactiveInPage()", "layout": "layoutInPage()", "contrast": "contrastInPage()"}
+
+
+def hover_stable(w, selector):
+    """Hovers each row for real, sampling every row's height and the pills while it is hovered."""
+    before = page(w, f"hoverRowsInPage({json.dumps(selector)})")
+    if not before["rows"]:
+        die(2, f"no rows to hover: {selector or 'the default rows'} matched nothing in view")
+    samples = []
+    try:
+        for i, r in enumerate(before["rows"]):
+            # A simulated move counts only when it goes somewhere new: arrive from just beside the row.
+            beside = r["left"] - 3 if r["left"] >= 3 else r["left"] + r["w"] + 3
+            request({"cmd": "simhover", "window": w, "points": [[beside, r["y"]], [r["x"], r["y"]]]})
+            samples.append(page(w, f"hoverSample({i})"))
+    finally:
+        request({"cmd": "unhover", "window": w})
+    return js(w, page_code() + f"\nreturn hoverStableFaults(JSON.parse({json.dumps(json.dumps(before))}), "
+              f"JSON.parse({json.dumps(json.dumps(samples))}));")
+
+
 def guided_sock():
     try:
         r = subprocess.run([os.path.join(ROOT, "scripts", "guided.sh"), "paths"], capture_output=True, text=True)
@@ -378,7 +401,7 @@ def main():
     sp.add_argument("--out")
     sp = sub.add_parser(
         "check",
-        help="a check of the page: covered, still or pinned",
+        help="a check of the page: covered, still, pinned, interactive, layout, contrast or hover-stable",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="""Each check prints one line per fault, naming the elements and the pixels.
 Exit 0: no fault ("ok"). Exit 1: a fault (the last line names the frames log for still and pinned).
@@ -390,9 +413,20 @@ cannot judge (marks that matched nothing, fewer than two frames, frames dropped,
   still    while --during runs and until --until holds: a marked row above the one that changes moves in
            its scroller's content, or a live block settles into its row at another top or height
   pinned   while --during runs and until --until holds: a reader at the bottom is not at the bottom at
-           the end, or a reader scrolled away sees the row at the top of its view move""",
+           the end, or a reader scrolled away sees the row at the top of its view move
+  interactive  a visible, enabled control (button, link, role=button|menuitem|option|tab, a clickable row) with
+           a hit box under 8px, no cursor: pointer (fields exempt), or something else under its centre: a
+           click there would land on another element (content under a menu or dialog is covered on purpose)
+  layout   the page, or a scroller not meant to scroll sideways, scrolls sideways; text squeezed under 1px
+           or cut by its ellipsis to under two characters; text clipped at a box's edge with no ellipsis
+  contrast text under 3:1 against what is drawn under it (backgrounds composited), or body-size text in the
+           theme's own text colour under 4.5:1 (WCAG AA)
+  hover-stable  hovers each row (--selector, default sidebar sessions and menu items) for real: a row whose
+           height changes by more than 1px, or two neighbouring rows drawn as pills that touch""",
     )
-    sp.add_argument("name", choices=["covered", "still", "pinned"], help="the check to run")
+    sp.add_argument("name", choices=["covered", "still", "pinned", "interactive", "layout", "contrast", "hover-stable"],
+                    help="the check to run")
+    sp.add_argument("--selector", metavar="SEL", help="hover-stable: the rows to hover")
     sp.add_argument("--controls", metavar="SEL", help="covered: more elements to count as controls, positioned or not")
     sp.add_argument("--mark", nargs="+", default=[], metavar="SEL",
                     help="still (required) and pinned: the rows to follow (pinned's default: [data-seg-id], "
@@ -563,6 +597,10 @@ else if (el?.isContentEditable) getSelection().selectAllChildren(el), getSelecti
     elif a.cmd == "check":
         if a.name == "covered":
             faults = page(w, f"coveredInPage({json.dumps(a.controls)})")
+        elif a.name in IN_PAGE:
+            faults = page(w, IN_PAGE[a.name])
+        elif a.name == "hover-stable":
+            faults = hover_stable(w, a.selector)
         else:
             if not (a.during and a.until):
                 die(2, f"check {a.name} needs --during CMD --until EXPR --timeout S")

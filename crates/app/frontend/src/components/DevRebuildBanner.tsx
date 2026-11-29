@@ -16,7 +16,7 @@ export default function DevRebuildBanner() {
             <span className="text-xs text-[var(--color-text-dim)]">still running the previous build</span>
             <button
               onClick={retry}
-              className="ml-auto px-2 py-0.5 rounded bg-[var(--color-accent)] text-white text-xs"
+              className="ml-auto px-2 py-0.5 rounded bg-[var(--color-accent-emphasis)] text-white text-xs"
             >
               Retry
             </button>

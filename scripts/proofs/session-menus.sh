@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session row's and a message's ⋯ menu stay on screen with the pointer off their row, and a row's right-click menu offers the same actions.
+# Proof: a session row's and a message's ⋯ menu stay on screen with the pointer off their row, a row's right-click menu offers the same actions, and the rows and menu items keep their height under a real pointer.
 # fixture: scripts/fork-fixture.sh
 set -euo pipefail
 
@@ -30,3 +30,6 @@ scripts/ui wait "$(msg B-u1)" --timeout 10
 scripts/ui js "document.querySelector('$(msg B-u1) button[title=\"Message actions\"]').click()"
 scripts/ui until "$(shown "'$(msg B-u1) [role=menu]'")" --timeout 5
 scripts/ui wait 'text=Fork from here' --timeout 5
+# The sidebar's rows and the open menu's items keep their height under a real pointer.
+scripts/ui check hover-stable
+scripts/ui until "$(shown "'$(msg B-u1) [role=menu]'")" --timeout 5

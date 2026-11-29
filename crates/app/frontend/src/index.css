@@ -9,6 +9,7 @@
   --color-text: #c9d1d9;
   --color-text-dim: #8b949e;
   --color-accent: #58a6ff;
+  --color-accent-emphasis: #1f6feb;
   --color-user: #79c0ff;
   --color-assistant: #7ee787;
   --color-system: #d29922;
@@ -25,6 +26,15 @@ html, body, #root {
   color: var(--color-text);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif);
   font-size: 14px;
+}
+
+/* Tailwind 4's preflight gives buttons the default cursor; every control here shows it takes a click
+   (`scripts/ui check interactive`). In the base layer, so a utility like cursor-grab still wins. */
+@layer base {
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]), [role="menuitem"], [role="menuitemradio"],
+  [role="menuitemcheckbox"], [role="option"], [role="tab"], summary {
+    cursor: pointer;
+  }
 }
 
 /* Spacing density: "compact" shrinks Tailwind's spacing scale globally — every

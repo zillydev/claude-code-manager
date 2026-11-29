@@ -84,7 +84,7 @@ export default function NoteEditor({
           <button
             onClick={save}
             title="Save (⌘↵)"
-            className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded bg-[var(--color-accent)] text-white"
+            className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white"
           >
             Save
             {/* Icons, not ⌘↵ text: the two glyphs come from different fonts and don't share a baseline. */}

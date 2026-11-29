@@ -472,5 +472,7 @@ scripts/ui wait '[data-model-row="claude-haiku-4-5-20251001"][data-active]' --ti
 # shellcheck disable=SC2046
 hover_rows $(row_sels)
 [[ "$(q "document.querySelector('$menu').innerText.includes('Haiku 4.5 has no effort setting')")" == true ]]
+# Every row under a real pointer keeps its height, and no two highlighted or ticked rows touch.
+scripts/ui check hover-stable --selector "$menu [data-model-row], $menu [data-model-more]"
 scripts/ui key Escape
 menu_gone

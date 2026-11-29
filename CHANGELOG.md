@@ -58,6 +58,10 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A session's title no longer disappears in a narrow window.** Where the session pane is about 400 px wide, the header's buttons kept their row beside the project name and squeezed the title to nothing; they now move under the heading first, so the title keeps its words, and a long project name takes at most half the heading.
+- **Buttons, menu items and tabs show the pointing-hand cursor again**, as a sign they take a click.
+- **Filled buttons read clearly in the dark theme.** White text on the light blue fill (`+ Claude`, the active Manager/Terminal tab, Save buttons) was hard to read; the fill is now a deeper blue. The labels in a session's Details read more clearly in the light theme.
+- **A very small image in a transcript can be clicked to view.** It is shown at least 32 px across instead of at its own few pixels.
 - **A right-to-left session name keeps its first words in view in the sidebar and the session header.** An Arabic or Hebrew title or latest prompt too long for its sidebar row or the header was cut at its beginning, hiding what you typed first. It is now cut at its end, as the language reads.
 - **A long tag can be taken off a session in its Tags… editor.** A tag name wider than the editor pushed its × out of the chip, where it could not be seen or clicked, and its suggestion chip ran past the editor's edge. A long name now ends in "…" (hover a chip for the whole name) and the × stays beside it, in the editor and on sidebar rows.
 - **A new bookmark shows its snippet and time in the ⚑ tab straight away.** Bookmarking a second message in a session the ⚑ tab had already listed showed "(message not found)" until the app was reloaded.

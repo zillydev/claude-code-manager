@@ -543,7 +543,8 @@ mod imp {
     })();"#;
 
     /// The agent copy only: the page's clipboard writes go to `window.__cmAgentClipboard` for `scripts/ui clipboard`
-    /// and reads are refused, and dates format in UTC and en-US unless a call names its own, so screens match.
+    /// and reads are refused, and the page's dates are in UTC (and format in en-US unless a call names its own
+    /// locale or zone), so screens match.
     const AGENT_SCRIPT: &str = r#"(() => {
       if (window.__cmAgentClipboard) return;
       const log = (window.__cmAgentClipboard = []);
@@ -569,8 +570,42 @@ mod imp {
         Clipboard.prototype.readText = refuse;
         Clipboard.prototype.read = refuse;
       }
-      // [] means "the default locale" as undefined does; local getters (getHours) keep the machine's zone, since
-      // pinning them would take the Date constructor and setters too.
+      // The page's zone is UTC throughout: the WebContent process is launchd's child, so the app's TZ never reaches
+      // it, and a formatter in one zone beside local getters in another shows dates a day off east of UTC.
+      const D = Date, P = D.prototype, machineOffset = P.getTimezoneOffset;
+      const offsetIn = /(Z|[+-]\d\d:?\d\d|\b(GMT|UTC)\b)\s*(\(.*\))?$|^\d{4}(-\d\d){0,2}$/i;
+      const parse = (s) => {
+        const t = D.parse(s);
+        return Number.isNaN(t) || offsetIn.test(String(s).trim()) ? t : t - machineOffset.call(new D(t)) * 60000;
+      };
+      const UTCDate = function Date(...a) {
+        if (!new.target) return new UTCDate().toString();
+        if (a.length >= 2) return new D(D.UTC(...a));
+        if (a.length === 1 && typeof a[0] === "string") return new D(parse(a[0]));
+        return new D(...a);
+      };
+      Object.setPrototypeOf(UTCDate, D);
+      Object.assign(UTCDate, { prototype: P, now: D.now, UTC: D.UTC, parse });
+      P.constructor = UTCDate;
+      globalThis.Date = UTCDate;
+      for (const part of ["FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds"]) {
+        P["get" + part] = P["getUTC" + part];
+        if (part !== "Day") P["set" + part] = P["setUTC" + part];
+      }
+      P.getTimezoneOffset = function () { return Number.isNaN(this.getTime()) ? NaN : 0; };
+      const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const two = (n) => String(n).padStart(2, "0");
+      P.toDateString = function () {
+        if (Number.isNaN(this.getTime())) return "Invalid Date";
+        return `${DAYS[this.getUTCDay()]} ${MONTHS[this.getUTCMonth()]} ${two(this.getUTCDate())} ${String(this.getUTCFullYear()).padStart(4, "0")}`;
+      };
+      P.toTimeString = function () {
+        if (Number.isNaN(this.getTime())) return "Invalid Date";
+        return `${two(this.getUTCHours())}:${two(this.getUTCMinutes())}:${two(this.getUTCSeconds())} GMT+0000 (Coordinated Universal Time)`;
+      };
+      P.toString = function () { return Number.isNaN(this.getTime()) ? "Invalid Date" : `${this.toDateString()} ${this.toTimeString()}`; };
+      // [] means "the default locale" as undefined does.
       const locale = (l) => (l == null || (Array.isArray(l) && l.length === 0) ? "en-US" : l);
       const pin = (options) => ({ ...options, timeZone: options?.timeZone ?? "UTC" });
       const DTF = Intl.DateTimeFormat;

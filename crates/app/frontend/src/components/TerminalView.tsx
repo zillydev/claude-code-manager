@@ -392,7 +392,7 @@ export default function TerminalView({
           </span>
           <button
             onClick={() => invoke("terminal_close", { ptyKey: ptyKeyRef.current }).catch(() => {})}
-            className="px-2 py-1 rounded bg-[var(--color-accent)] text-white"
+            className="px-2 py-1 rounded bg-[var(--color-accent-emphasis)] text-white"
           >
             Close this tab
           </button>
@@ -425,7 +425,7 @@ export default function TerminalView({
               <button
                 data-terminal-switch
                 onClick={() => invoke("focus_window", { label: blocked.owner }).catch(() => {})}
-                className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
+                className="px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white text-xs"
               >
                 Switch to it
               </button>
@@ -452,7 +452,7 @@ export default function TerminalView({
           <div className="flex items-center gap-2">
             <button
               onClick={() => void openPty(false)}
-              className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
+              className="px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white text-xs"
             >
               Check again
             </button>
@@ -475,7 +475,7 @@ export default function TerminalView({
         <button
           data-terminal-restart
           onClick={restart}
-          className="absolute top-2 right-2 px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
+          className="absolute top-2 right-2 px-3 py-1 rounded bg-[var(--color-accent-emphasis)] text-white text-xs"
         >
           Restart
         </button>
