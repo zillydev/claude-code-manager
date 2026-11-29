@@ -1,0 +1,16 @@
+{
+  "description": "A 300-line Write, its input streamed",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Write tool, in a single call, to create numbers.txt containing the numbers 1 to 300, one per line. Then say done."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "description": "errors-server's failed first answer (500 api_error, retries capped at 0), then \"continue\" as Retry sends it: what Claude answers to Retry",
+  "env": {
+    "CLAUDE_CODE_MAX_RETRIES": "0"
+  },
+  "api": [
+    {
+      "status": 500,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "api_error",
+          "message": "Internal server error"
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: server"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "continue"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

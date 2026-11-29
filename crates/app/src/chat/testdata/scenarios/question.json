@@ -1,0 +1,10 @@
+{
+  "description": "A question answered: AskUserQuestion with two options, the first chosen, then the reply naming it",
+  "steps": [
+    {"send": "prompt", "text": "Remember the word: marzipan. Then use AskUserQuestion to ask me: tea or coffee?"},
+    {"wait": {"type": "control_request", "request.subtype": "can_use_tool", "request.tool_name": "AskUserQuestion"},
+     "send": "answer", "answers": [0]},
+    {"wait": {"type": "result"}},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}
+  ]
+}

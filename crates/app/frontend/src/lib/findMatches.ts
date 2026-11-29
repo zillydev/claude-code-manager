@@ -54,6 +54,7 @@ const FIELD_RANK: Record<SegField, number> = {
   "thinking-summary": 0,
   system: 0,
   command: 0,
+  "command-output": 1,
   summary: 0,
   "tool-name": 0,
   "ask-answer": 0,

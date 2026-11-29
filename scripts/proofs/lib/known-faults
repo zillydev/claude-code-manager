@@ -1,0 +1,11 @@
+# Faults the pane has today: STATE[+MODE][@WxH] CHECK PIECE [kept] `NEEDLE` WHAT, a line without +MODE (compact, wide)
+# holding in every mode and one without @WxH at every size. A fault line of CHECK holding NEEDLE is that fault, any
+# other is new (chat_expect, scripts/pane); a listed fault that no longer shows fails until its piece removes the line,
+# except a `kept` one, which the user chose: it passes shown or gone.
+long-streaming-scrolled@700x600 covered foundations kept `button[title="Scroll to top"]` the scroll-to-top button floats over the text a scrolled-up reader reads
+long-streaming-scrolled@1000x520 covered foundations kept `button[title="Scroll to top"]` the scroll-to-top button floats over the text a scrolled-up reader reads
+long-streaming-scrolled@700x600 covered foundations kept `button[title="Scroll to latest"]` the scroll-to-latest button floats over the text a scrolled-up reader reads
+long-streaming-scrolled@1000x520 covered foundations kept `button[title="Scroll to latest"]` the scroll-to-latest button floats over the text a scrolled-up reader reads
+long-streaming-scrolled+wide@1400x900 covered foundations kept `button[title="Scroll to latest"]` with Wide the scroll-to-latest button has no room beside the column and floats over the text
+long-streaming-scrolled+wide@2000x1100 covered foundations kept `button[title="Scroll to latest"]` with Wide the scroll-to-latest button has no room beside the column and floats over the text
+details-open covered foundations kept `button[title="Copy: ` the Details popover is drawn over the transcript, so its buttons sit over the turns under it

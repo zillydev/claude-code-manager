@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Proof: only a compaction draws the "context compacted" divider; a prompt re-sent after an unanswered interrupt (a new root) draws none, opened or tailed.
+# Proof: only a compaction draws the "Conversation compacted" divider; a prompt re-sent after an unanswered interrupt (a new root) draws none, opened or tailed.
 # fixture: scripts/compaction-fixture.sh
 set -euo pipefail
 
 sid() { python3 -I -c "import uuid; print(uuid.uuid5(uuid.UUID('5d1c0a3e-7b42-4e6f-9a18-c0c0c0c0c0c0'), '$1'))"; }
-dividers='[...document.querySelectorAll("span")].filter(s => /context compacted/i.test(s.textContent)).map(s => s.textContent.trim())'
+dividers='[...document.querySelectorAll("span")].filter(s => /Conversation compacted/.test(s.textContent)).map(s => s.textContent.trim())'
 scripts/ui focus
 
 scripts/ui click "[data-session-id=\"$(sid compacted)\"]"
 scripts/ui wait 'text=Migration finished.' --timeout 10
-[[ "$(scripts/ui js "JSON.stringify($dividers)")" == '["context compacted · 2 messages above"]' ]]
+[[ "$(scripts/ui js "JSON.stringify($dividers)")" == '["Conversation compacted · 2 messages above"]' ]]
 
 interrupted=$(sid interrupted)
 scripts/ui click "[data-session-id=\"$interrupted\"]"

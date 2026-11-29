@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import type { SessionSummary } from "../types";
 import { useSessionMeta } from "../hooks/useSessionMeta";
@@ -23,13 +23,7 @@ export default function ConfirmStopDialog({
   onConfirm: () => void;
 }) {
   const { meta } = useSessionMeta();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(onCancel);
 
   const n = sessions.length;
   const { action, confirm, after } = stopWording(kind, deleteTargets);

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { appendTurns, patchToolResults, type ToolResultUpdate } from "./toolResults";
+import seams from "../../../../core/src/session/testdata/turn-seams.json";
 import type { RenderedTurn } from "../types";
 
 const toolCall = (id: string, result: { text: string; is_error: boolean } | null) => ({
@@ -89,10 +90,10 @@ describe("replace", () => {
 describe("appendTurns", () => {
   const user: RenderedTurn = { type: "user", timestamp: null, text: "hi", uuid: "p", edit_index: 0, fork_index: 0, edit_uuid: "p", fork_uuid: "p", uuids: ["p"], editable: true };
 
-  it("continues the last assistant turn when the new one carries its uuid", () => {
+  it("continues the last assistant turn in an agy session when the new one carries its uuid", () => {
     const shown = [user, asstTurn([toolCall("t1", null)])];
     const more = { ...(asstTurn([{ type: "text", text: "done" }]) as AssistantTurn), uuids: ["u1", "u2"], fork_uuid: "u2" };
-    const out = appendTurns(shown, [more]);
+    const out = appendTurns(shown, [more], "agy");
     expect(out).toHaveLength(2);
     const last = out[1] as AssistantTurn;
     expect(last.blocks.map((b) => b.type)).toEqual(["tool_call", "text"]);
@@ -100,9 +101,36 @@ describe("appendTurns", () => {
   });
 
   it("appends any other turn, and a compaction freezes what came before", () => {
-    const out = appendTurns([user], [{ type: "compaction", messages_before: 1 }, { ...user, uuid: "q" }]);
+    const out = appendTurns([user], [{ type: "compaction", messages_before: 1 }, { ...user, uuid: "q" }], "claude");
     expect(out.map((t) => t.type)).toEqual(["user", "compaction", "user"]);
     expect((out[0] as typeof user).editable).toBe(false);
     expect((out[2] as typeof user).editable).toBe(true);
+  });
+
+  it("keeps an agy reply whose head differs apart", () => {
+    const a = asstTurn([toolCall("t1", null)]);
+    const b = { ...(asstTurn([{ type: "text", text: "done" }]) as AssistantTurn), uuid: "u9", uuids: ["u9"] };
+    expect(appendTurns([user, a], [b], "agy")).toHaveLength(3);
+  });
+
+  it("joins every recording split into two tail batches at every line into its whole render", () => {
+    type Split = { first: RenderedTurn[]; second: RenderedTurn[]; results: ToolResultUpdate[] };
+    const table = seams as unknown as Record<string, { whole: RenderedTurn[]; splits: Split[] }>;
+    const shown = (turns: RenderedTurn[]) =>
+      turns.map((t) => {
+        const { edit_index, fork_index, fork_uuid, uuids, editable, ...rest } = t as Record<string, unknown>;
+        void [edit_index, fork_index, fork_uuid, uuids, editable];
+        return rest;
+      });
+    let merged = 0;
+    for (const [name, { whole, splits }] of Object.entries(table)) {
+      for (const [i, { first, second, results }] of splits.entries()) {
+        const joined = patchToolResults(appendTurns(first, second, "claude"), results);
+        expect([name, i, shown(joined)]).toEqual([name, i, shown(whole)]);
+        if (first[first.length - 1]?.type === "assistant" && second[0]?.type === "assistant") merged++;
+      }
+    }
+    expect(Object.keys(table).length).toBeGreaterThan(20);
+    expect(merged).toBeGreaterThan(20);
   });
 });

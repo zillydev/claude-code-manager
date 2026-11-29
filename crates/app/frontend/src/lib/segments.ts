@@ -7,6 +7,7 @@ export type SegField =
   | "thinking-summary"
   | "system"
   | "command"
+  | "command-output"
   | "summary"
   | "tool-name"
   | "tool-summary"

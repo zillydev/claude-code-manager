@@ -1,0 +1,19 @@
+{
+  "description": "One Read call",
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Read tool on notes.txt, then tell me its first word."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

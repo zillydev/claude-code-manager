@@ -1,0 +1,19 @@
+{
+  "description": "A reply of several messages: a sentence, a Read, an Edit, a Bash call and a closing sentence, with its thinking summarized",
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "steps": [
+    {
+      "send": "request",
+      "request": {"subtype": "set_max_thinking_tokens", "max_thinking_tokens": 4000, "thinking_display": "summarized"}
+    },
+    {
+      "send": "prompt",
+      "text": "Think briefly first. Then say one sentence about your plan. Then Read notes.txt, then use Edit to replace alpha with omega in it, then run `wc -l notes.txt` with Bash, then say done in one sentence."
+    },
+    {
+      "wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}
+    }
+  ]
+}

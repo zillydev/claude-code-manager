@@ -73,6 +73,14 @@ describe("turnKeys", () => {
     expect(turnKeys([user("a"), user("b")])).toEqual(["a", "b"]);
     expect(turnKeys([user("b")])).toEqual(["b"]);
   });
+  it("keys a prompt by the uuid ccm sent it under and a reply by its first message, as their live forms are keyed", () => {
+    const queued = { ...user("file"), sent_as: "sent" } as RenderedTurn;
+    const reply = { type: "assistant", uuid: "line", uuids: ["line"], message_ids: ["msg_1", "msg_2"], blocks: [] } as unknown as RenderedTurn;
+    const live = { type: "assistant", uuid: "", uuids: [], message_ids: ["msg_1"], blocks: [] } as unknown as RenderedTurn;
+    expect(turnKeys([queued, reply])).toEqual(["sent", "msg:msg_1"]);
+    expect(turnKeys([live])).toEqual(["msg:msg_1"]);
+    expect(turnKeys([{ type: "interrupted", timestamp: null, uuids: ["i"] }])).toEqual(["i"]);
+  });
   it("falls back to the index for turns without a uuid, and never repeats a key", () => {
     expect(turnKeys([command(), user("a"), user("a")])).toEqual(["#0", "a", "a#2"]);
   });

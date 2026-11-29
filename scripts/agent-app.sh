@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
 # with its own Vite server, WebKit data store and throwaway config dir. One per checkout:
-# start|stop|restart [--keep-state] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths|list|donor
+# start|stop|restart [--keep-state] [--config JSON] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths|list|donor
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +16,8 @@ SOCK="$CONFIG_DIR/agent.sock"
 export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
 
 KEEP_STATE=""
+# config.json the copy starts on; serde fills what it leaves out (e.g. {"sessions":{"chatPaneEnabled":true}}).
+CONFIG_JSON=""
 SANDBOX=""
 AGY_SANDBOX=""
 AGY_HOME=""
@@ -301,7 +303,7 @@ build() {
 start() {
   if alive app; then
     # --keep-state asks nothing of a running copy.
-    if [[ -n "$SANDBOX$AGY_SANDBOX$AGY_HOME$REAL_CLAUDE" ]]; then
+    if [[ -n "$SANDBOX$AGY_SANDBOX$AGY_HOME$REAL_CLAUDE$CONFIG_JSON" ]]; then
       log "already running: its sandbox and lane are set at start (scripts/agent-app.sh restart $FLAGS)"
       exit 3
     fi
@@ -317,6 +319,7 @@ start() {
   local store
   if [[ -z "$KEEP_STATE" ]]; then store="$(web_store "$STATE/store" --new)"; else store="$(web_store "$STATE/store")"; fi
   mkdir -p "$CONFIG_DIR"
+  if [[ -n "$CONFIG_JSON" ]]; then printf '%s\n' "$CONFIG_JSON" >"$CONFIG_DIR/config.json"; fi
 
   build
 
@@ -482,6 +485,8 @@ if [[ "$cmd" == start || "$cmd" == restart ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --keep-state) KEEP_STATE=1; shift ;;
+      # The app reads a config it cannot parse as all defaults, so a typo would start the copy on the wrong settings.
+      --config) python3 -I -c 'import json, sys; sys.exit(not isinstance(json.loads(sys.argv[1]), dict))' "${2:-}" 2>/dev/null || { echo "--config needs a JSON object" >&2; exit 3; }; CONFIG_JSON="$2"; shift 2 ;;
       --sandbox) [[ -n "${2:-}" ]] || { echo "--sandbox needs a directory" >&2; exit 3; }; SANDBOX="$2"; shift 2 ;;
       --agy-sandbox) [[ -n "${2:-}" ]] || { echo "--agy-sandbox needs a directory" >&2; exit 3; }; AGY_SANDBOX="$2"; shift 2 ;;
       --agy-home) [[ -n "${2:-}" ]] || { echo "--agy-home needs a directory" >&2; exit 3; }; AGY_HOME="$2"; shift 2 ;;
@@ -510,5 +515,5 @@ case "$cmd" in
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
   list) list_copies ;;
   donor) donor ;;
-  *) echo "usage: $0 start|stop|restart [--keep-state] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;
+  *) echo "usage: $0 start|stop|restart [--keep-state] [--config JSON] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;
 esac

@@ -45,6 +45,7 @@ import { showsUnread } from "../lib/sessionStatus";
 import { sessionLink } from "../lib/sessionLink";
 import { openBadge } from "../lib/openSessions";
 import { useOpenSessions } from "../hooks/useOpenSessions";
+import { useEscape } from "../lib/escStack";
 import { extendTo, nearestSurvivor, noSelection, pruneTo, toggleRow, type Selection } from "../lib/selection";
 import { deleteLabels } from "../lib/stopPrompt";
 import type { LiveActivity } from "../hooks/useActivity";
@@ -132,6 +133,7 @@ export default function Sidebar({
   // One project/directory filter: "" | "name:<basename>" | "dir:<cwd>".
   const [filter, setFilter] = useState<string>("");
   const [newOpen, setNewOpen] = useState(false);
+  useEscape(() => setNewOpen(false), newOpen);
   const [newPath, setNewPath] = useState("");
   const [newErr, setNewErr] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<DateRange>("all");
@@ -167,6 +169,8 @@ export default function Sidebar({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   // Rows picked with ⌘/⇧-click, for acting on several at once; the first click starts from the open session.
   const [selection, setSelection] = useState<Selection>(noSelection);
+  // Esc clears a pick from wherever the keyboard is: a ⌘/⇧-click leaves focus where it was.
+  useEscape(() => setSelection(noSelection), selection.ids.size > 0);
   // Two-step, like a row's Delete: the bar's first click arms it.
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -541,6 +545,7 @@ export default function Sidebar({
               <div className="flex gap-1">
                 <input
                   type="text"
+                  autoFocus
                   value={newPath}
                   onChange={(e) => setNewPath(e.target.value)}
                   onKeyDown={(e) => {
@@ -607,12 +612,6 @@ export default function Sidebar({
       <div
         ref={listRef}
         className="flex-1 overflow-y-auto"
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && selection.ids.size > 0) {
-            e.stopPropagation();
-            setSelection(noSelection);
-          }
-        }}
       >
         {loading && sessions.length === 0 ? (
           <div className="p-4 flex items-center gap-2 text-[var(--color-text-dim)] text-sm">
@@ -1065,7 +1064,7 @@ export default function Sidebar({
   );
 }
 
-function relativeTime(epochSecs: number): string {
+export function relativeTime(epochSecs: number): string {
   const now = Math.floor(Date.now() / 1000);
   const diff = now - epochSecs;
   if (diff < 60) return `${diff}s`;

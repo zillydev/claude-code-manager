@@ -1,0 +1,28 @@
+{
+  "description": "One AskUserQuestion with two questions",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use AskUserQuestion once, with two questions in the same call: tea or coffee, and morning or evening."
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool",
+        "request.tool_name": "AskUserQuestion"
+      },
+      "send": "answer",
+      "answers": [
+        0,
+        1
+      ]
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

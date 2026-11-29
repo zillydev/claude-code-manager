@@ -3,7 +3,7 @@
 // "(no result)". The backend emits the batch's tool_results as
 // `session-tool-results`; this patches them into the transcript by id.
 
-import type { FileChanges, RenderedImage, RenderedTurn } from "../types";
+import type { FileChanges, Provider, RenderedImage, RenderedTurn } from "../types";
 
 export interface ToolResultUpdate {
   tool_use_id: string;
@@ -53,15 +53,41 @@ export function patchToolResults(
   return changed ? next : turns;
 }
 
+type AssistantTurn = Extract<RenderedTurn, { type: "assistant" }>;
+
+const hasText = (t: AssistantTurn) => t.blocks.some((b) => b.type === "text");
+
+/** `next` taken into the reply `prev`, by the whole render's rule (`render.rs`' `push_turn`). */
+function continueReply(prev: AssistantTurn, next: AssistantTurn): AssistantTurn {
+  const edit = !hasText(prev) && hasText(next);
+  return {
+    ...prev,
+    blocks: [...prev.blocks, ...next.blocks],
+    uuids: [...prev.uuids, ...next.uuids],
+    message_ids: [...(prev.message_ids ?? []), ...(next.message_ids ?? [])],
+    fork_uuid: next.fork_uuid,
+    fork_index: next.fork_index,
+    edit_uuid: edit ? next.edit_uuid : prev.edit_uuid,
+    edit_index: edit ? next.edit_index : prev.edit_index,
+    model: prev.model ?? next.model,
+    effort: prev.effort ?? next.effort,
+  };
+}
+
 /**
- * Append live-tailed turns. An assistant turn carrying the shown last turn's `uuid` continues it (an agy reply
- * going on after its tool ran), as a full open would have merged it; a compaction freezes every turn before it.
+ * Append live-tailed turns. In a Claude Code session an assistant turn after an assistant turn is the same reply, as
+ * the whole render keeps it; in an agy session one carrying the shown last turn's `uuid` continues it (a reply going
+ * on after its tool ran). A command's output joins its command just before it. A compaction freezes every turn before it.
  */
-export function appendTurns(turns: RenderedTurn[], incoming: RenderedTurn[]): RenderedTurn[] {
+export function appendTurns(turns: RenderedTurn[], incoming: RenderedTurn[], provider: Provider): RenderedTurn[] {
   if (incoming.length === 0) return turns;
   let out = [...turns];
   for (const t of incoming) {
     const last = out[out.length - 1];
+    if (t.type === "assistant" && last?.type === "assistant" && provider === "claude") {
+      out[out.length - 1] = continueReply(last, t);
+      continue;
+    }
     if (t.type === "assistant" && last?.type === "assistant" && last.uuid === t.uuid) {
       const seen = new Set(last.uuids);
       out[out.length - 1] = {
@@ -70,6 +96,10 @@ export function appendTurns(turns: RenderedTurn[], incoming: RenderedTurn[]): Re
         uuids: [...last.uuids, ...t.uuids.filter((u) => !seen.has(u))],
         fork_uuid: t.fork_uuid,
       };
+      continue;
+    }
+    if (t.type === "command_output" && last?.type === "command" && last.output === undefined && last.uuids[0] === t.parent) {
+      out[out.length - 1] = { ...last, output: t.text, uuids: [...last.uuids, ...t.uuids] };
       continue;
     }
     if (t.type === "compaction") {

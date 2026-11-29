@@ -316,7 +316,7 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
                     _ => None,
                 })
                 .collect();
-            let marker = turn.kind == Kind::User && turn.prose().starts_with("[Request interrupted by user");
+            let marker = turn.kind == Kind::Interrupt;
             let tokens = (turn.kind == Kind::Assistant).then(|| {
                 let mut sum = [0u64; 4];
                 for u in assistants.iter().filter_map(|a| usage.take(a)) {

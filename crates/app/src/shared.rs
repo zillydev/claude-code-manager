@@ -46,11 +46,13 @@ impl Shared {
 
     /// Cached sessions; computes once under `compute` on a cold cache.
     pub fn sessions(&self, roots: &Roots) -> Result<Vec<SessionSummary>, String> {
-        if let Some(s) = self.data.lock().unwrap().sessions.clone() {
+        let cached = self.data.lock().unwrap().sessions.clone();
+        if let Some(s) = cached {
             return Ok(s);
         }
         let _c = self.compute.lock().unwrap();
-        if let Some(s) = self.data.lock().unwrap().sessions.clone() {
+        let filled = self.data.lock().unwrap().sessions.clone();
+        if let Some(s) = filled {
             return Ok(s); // another caller filled it while we waited
         }
         self.discover_into(roots)

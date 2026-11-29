@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::display::{BashBlock, UserText};
 use super::event::{Block, Event, MessageContent, UserBlock};
+use super::local_command;
 use super::file_changes::FileChanges;
 use super::Session;
 use crate::store::Provider;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedSession {
@@ -119,6 +121,13 @@ pub enum RenderedTurn {
         /// locate the turn by ANY message uuid it contains — needed because a
         /// fork/copy branch point can be a merged-away assistant event.
         uuids: Vec<String>,
+        /// The uuid its sender gave the prompt, when the line carries another: a prompt queued
+        /// mid-turn is stored as an attachment with its own uuid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_as: Option<String>,
+        /// The earlier prompts Claude took together with this one: one line under the last one's uuid.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        merged_uuids: Vec<String>,
         /// True only on the active (post-compaction) segment. Pre-compaction
         /// turns are view-only; their indices are segment-local and must not be
         /// used by the backend.
@@ -145,6 +154,9 @@ pub enum RenderedTurn {
         /// Every merged assistant event's uuid (head + all merged-in events).
         /// Lets the UI locate this turn by any of them, not just head/fork.
         uuids: Vec<String>,
+        /// Each merged line's API message id, one per line in order: a message's n-th line is its n-th block.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        message_ids: Vec<String>,
         editable: bool,
     },
     #[serde(rename = "system")]
@@ -162,6 +174,18 @@ pub enum RenderedTurn {
         /// The event uuid behind it. Display-only turns still need one: search
         /// hits point at message uuids, and the UI locates a turn by them.
         #[serde(default)]
+        uuids: Vec<String>,
+        /// What a local command printed, from its `<local-command-stdout>` line, whose uuid is in `uuids`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// A command's output whose command line was not on the rendered path (a tail batch starting with it): the join
+    /// ([`push_turn`]) puts it into the `Command` turn whose first uuid is `parent`. One left over draws nothing.
+    #[serde(rename = "command_output")]
+    CommandOutput {
+        timestamp: Option<DateTime<Utc>>,
+        parent: String,
+        text: String,
         uuids: Vec<String>,
     },
     /// A `!` bash-mode block: the command the user ran and, when the next
@@ -211,6 +235,15 @@ pub enum RenderedTurn {
         timestamp: Option<DateTime<Utc>>,
         text: String,
     },
+    /// Claude Code's `[Request interrupted by user…]` line: the user stopped the reply before it, not their words.
+    #[serde(rename = "interrupted")]
+    Interrupted {
+        timestamp: Option<DateTime<Utc>>,
+        uuids: Vec<String>,
+        /// The marker as written, for readers of the render that print it; the window draws its own words.
+        #[serde(skip)]
+        text: String,
+    },
     /// Where a compaction starts a new conversation tree in the same file.
     /// `messages_before` counts the user/assistant turns since the previous divider.
     #[serde(rename = "compaction")]
@@ -224,7 +257,9 @@ impl RenderedTurn {
             RenderedTurn::User { uuids, .. }
             | RenderedTurn::Assistant { uuids, .. }
             | RenderedTurn::Command { uuids, .. }
-            | RenderedTurn::Bash { uuids, .. } => uuids,
+            | RenderedTurn::CommandOutput { uuids, .. }
+            | RenderedTurn::Bash { uuids, .. }
+            | RenderedTurn::Interrupted { uuids, .. } => uuids,
             RenderedTurn::TaskNotification { uuid, .. } | RenderedTurn::PeerMessage { uuid, .. } => {
                 std::slice::from_ref(uuid)
             }
@@ -241,11 +276,13 @@ impl RenderedTurn {
             | RenderedTurn::Assistant { timestamp, .. }
             | RenderedTurn::System { timestamp, .. }
             | RenderedTurn::Command { timestamp, .. }
+            | RenderedTurn::CommandOutput { timestamp, .. }
             | RenderedTurn::Bash { timestamp, .. }
             | RenderedTurn::Summary { timestamp, .. }
             | RenderedTurn::TaskNotification { timestamp, .. }
             | RenderedTurn::PeerMessage { timestamp, .. }
-            | RenderedTurn::ApiError { timestamp, .. } => *timestamp,
+            | RenderedTurn::ApiError { timestamp, .. }
+            | RenderedTurn::Interrupted { timestamp, .. } => *timestamp,
             RenderedTurn::Compaction { .. } => None,
         }
     }
@@ -336,6 +373,74 @@ impl RenderedImage {
     }
 }
 
+/// Appends `t`, merging an assistant turn into an assistant turn just before it: the one rule for a reply. A command's
+/// output goes into its command's turn just before it.
+pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
+    let t = match (turns.last_mut(), t) {
+        (Some(RenderedTurn::Command { uuids, output: output @ None, .. }), RenderedTurn::CommandOutput { parent, text, uuids: u2, .. })
+            if uuids.first() == Some(&parent) =>
+        {
+            *output = Some(text);
+            uuids.extend(u2);
+            return;
+        }
+        (_, t) => t,
+    };
+    if !matches!((turns.last(), &t), (Some(RenderedTurn::Assistant { .. }), RenderedTurn::Assistant { .. })) {
+        turns.push(t);
+        return;
+    }
+    let last = turns.last_mut();
+    let (
+        Some(RenderedTurn::Assistant {
+            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, ..
+        }),
+        RenderedTurn::Assistant {
+            model: m2,
+            effort: e2,
+            blocks: b2,
+            edit_index: ei2,
+            fork_index: fi2,
+            edit_uuid: eu2,
+            fork_uuid: fu2,
+            uuids: u2,
+            message_ids: ids2,
+            ..
+        },
+    ) = (last, t)
+    else {
+        unreachable!("both are assistant turns")
+    };
+    let has_text = |bs: &[RenderedBlock]| bs.iter().any(|b| matches!(b, RenderedBlock::Text { .. }));
+    if !has_text(blocks) && has_text(&b2) {
+        *edit_index = ei2;
+        *edit_uuid = eu2;
+    }
+    blocks.extend(b2);
+    uuids.extend(u2);
+    message_ids.extend(ids2);
+    *fork_index = fi2;
+    *fork_uuid = fu2;
+    if model.is_none() {
+        *model = m2;
+    }
+    if effort.is_none() {
+        *effort = e2;
+    }
+}
+
+/// A `<local-command-stdout>` line: its command's output when the turn before is that command, kept for the join when
+/// its command line is off this path (a tail batch starting with it), otherwise drawn nowhere.
+fn push_output(turns: &mut Vec<RenderedTurn>, ev: &Event, text: String, on_path: &HashSet<Uuid>) {
+    let Some(parent) = ev.parent_uuid() else { return };
+    let under = matches!(turns.last(), Some(RenderedTurn::Command { uuids, output: None, .. }) if uuids.first() == Some(&parent.to_string()));
+    if !under && on_path.contains(&parent) {
+        return;
+    }
+    let uuids = ev.uuid().map(|u| u.to_string()).into_iter().collect();
+    push_turn(turns, RenderedTurn::CommandOutput { timestamp: ev.timestamp(), parent: parent.to_string(), text, uuids });
+}
+
 /// Render one conversation path (a single tree's active path) into turns.
 /// `editable` marks whether these turns belong to the active segment.
 #[cfg(test)]
@@ -366,6 +471,7 @@ fn render_turns_with_results(
     }
 
     let mut turns: Vec<RenderedTurn> = Vec::new();
+    let on_path: HashSet<Uuid> = path.iter().filter_map(|e| e.uuid()).collect();
 
     // Per-event message index over ALL user/assistant events on this path.
     let msg_index: Vec<Option<usize>> = {
@@ -418,6 +524,26 @@ fn render_turns_with_results(
     while i < path.len() {
         let ev = path[i];
         if suppressed.contains(&i) {
+            // The turn RENDERS the tool_result inline with the call it answers, so the result is part of the turn:
+            // carry the fork cutoff over it. Cutting at the last *assistant* event instead ends the fork on an
+            // unanswered tool_use, which the API rejects when the copy is resumed.
+            if let (Some(RenderedTurn::Assistant { uuids, fork_uuid, fork_index, .. }), Some(u)) = (turns.last_mut(), ev.uuid()) {
+                uuids.push(u.to_string());
+                *fork_uuid = u.to_string();
+                if let Some(m) = msg_index[i] {
+                    *fork_index = m;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let printed = match ev {
+            Event::User(u) if !u.is_meta.unwrap_or(false) => local_command::output(&u.message.content.text()).map(str::to_string),
+            Event::System(s) if s.subtype.as_deref() == Some("local_command") => local_command::output(&s.content).map(str::to_string),
+            _ => None,
+        };
+        if let Some(text) = printed {
+            push_output(&mut turns, ev, text, &on_path);
             i += 1;
             continue;
         }
@@ -425,6 +551,18 @@ fn render_turns_with_results(
             Event::User(u) => {
                 // The text half of `hidden_from_transcript` is `UserText::Hidden` below.
                 if u.is_meta.unwrap_or(false) {
+                    i += 1;
+                    continue;
+                }
+                if u.is_interrupt() {
+                    push_turn(
+                        &mut turns,
+                        RenderedTurn::Interrupted {
+                            timestamp: ev.timestamp(),
+                            uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
+                            text: u.message.content.text(),
+                        },
+                    );
                     i += 1;
                     continue;
                 }
@@ -442,11 +580,15 @@ fn render_turns_with_results(
                 let consumed = match crate::session::display::classify_user_text(&text) {
                     UserText::Hidden => 1,
                     UserText::Command(command) => {
-                        turns.push(RenderedTurn::Command {
-                            timestamp: ev.timestamp(),
-                            command,
-                            uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
-                        });
+                        push_turn(
+                            &mut turns,
+                            RenderedTurn::Command {
+                                timestamp: ev.timestamp(),
+                                command,
+                                uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
+                                output: None,
+                            },
+                        );
                         1
                     }
                     // `!` bash-mode: the command and its output arrive as two consecutive user messages, merged
@@ -471,17 +613,20 @@ fn render_turns_with_results(
                                 }
                             }
                         }
-                        turns.push(RenderedTurn::Bash { timestamp: ev.timestamp(), command, stdout, stderr, uuids });
+                        push_turn(&mut turns, RenderedTurn::Bash { timestamp: ev.timestamp(), command, stdout, stderr, uuids });
                         consumed
                     }
                     UserText::Task(tn) => {
-                        turns.push(RenderedTurn::TaskNotification {
-                            timestamp: ev.timestamp(),
-                            uuid: ev.uuid().map(|u| u.to_string()).unwrap_or_default(),
-                            status: tn.status,
-                            summary: tn.summary,
-                            result: tn.result,
-                        });
+                        push_turn(
+                            &mut turns,
+                            RenderedTurn::TaskNotification {
+                                timestamp: ev.timestamp(),
+                                uuid: ev.uuid().map(|u| u.to_string()).unwrap_or_default(),
+                                status: tn.status,
+                                summary: tn.summary,
+                                result: tn.result,
+                            },
+                        );
                         1
                     }
                     UserText::Peer(p) => {
@@ -496,18 +641,23 @@ fn render_turns_with_results(
                 }
                 let idx = msg_index[i].expect("user event has a message index");
                 let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
-                turns.push(RenderedTurn::User {
-                    timestamp: ev.timestamp(),
-                    text,
-                    images,
-                    uuid: uuid.clone(),
-                    edit_index: idx,
-                    fork_index: idx,
-                    edit_uuid: uuid.clone(),
-                    uuids: vec![uuid.clone()],
-                    fork_uuid: uuid,
-                    editable,
-                });
+                push_turn(
+                    &mut turns,
+                    RenderedTurn::User {
+                        timestamp: ev.timestamp(),
+                        text,
+                        images,
+                        uuid: uuid.clone(),
+                        edit_index: idx,
+                        fork_index: idx,
+                        edit_uuid: uuid.clone(),
+                        uuids: vec![uuid.clone()],
+                        sent_as: None,
+                        merged_uuids: u.merged_send_uuids.clone(),
+                        fork_uuid: uuid,
+                        editable,
+                    },
+                );
                 i += 1;
             }
             Event::Assistant(a) => {
@@ -516,95 +666,37 @@ fn render_turns_with_results(
                     // except an API failure, which is the reason the session
                     // stopped and is otherwise invisible in the transcript.
                     if a.is_api_error {
-                        turns.push(RenderedTurn::ApiError {
-                            timestamp: ev.timestamp(),
-                            text: assistant_text(a),
-                        });
+                        push_turn(
+                            &mut turns,
+                            RenderedTurn::ApiError {
+                                timestamp: ev.timestamp(),
+                                text: assistant_text(a),
+                            },
+                        );
                     }
                     i += 1;
                     continue;
                 }
-                let timestamp = ev.timestamp();
-                let head_uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
-                let mut model = a.message.model.clone();
-                let mut effort = a.turn_effort().map(str::to_string);
-                let mut blocks = render_assistant_blocks(a);
-                let first_msg_i = msg_index[i].expect("assistant event has a message index");
-                let mut last_msg_i = first_msg_i;
-                // Track the cutoff/edit-target uuids alongside the indices.
-                let mut fork_uuid = head_uuid.clone();
-                // Every merged event's uuid, so the UI can find this turn by any.
-                let mut uuids = vec![head_uuid.clone()];
-                let block_has_text =
-                    |bs: &[RenderedBlock]| bs.iter().any(|b| matches!(b, RenderedBlock::Text { .. }));
-                let has_text_first = block_has_text(&blocks);
-                let mut edit_msg_i = if has_text_first { Some(first_msg_i) } else { None };
-                let mut edit_uuid: Option<String> = if has_text_first { Some(head_uuid.clone()) } else { None };
+                let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
+                let idx = msg_index[i].expect("assistant event has a message index");
+                push_turn(
+                    &mut turns,
+                    RenderedTurn::Assistant {
+                        timestamp: ev.timestamp(),
+                        model: a.message.model.clone(),
+                        effort: a.turn_effort().map(str::to_string),
+                        blocks: render_assistant_blocks(a),
+                        uuid: uuid.clone(),
+                        edit_index: idx,
+                        fork_index: idx,
+                        edit_uuid: uuid.clone(),
+                        fork_uuid: uuid.clone(),
+                        uuids: vec![uuid],
+                        message_ids: a.message.id.clone().into_iter().collect(),
+                        editable,
+                    },
+                );
                 i += 1;
-                while i < path.len() {
-                    if suppressed.contains(&i) {
-                        // This turn RENDERS the tool_result inline with the call
-                        // it answers, so the result is part of the turn: carry the
-                        // fork cutoff over it. Cutting at the last *assistant*
-                        // event instead ends the fork on an unanswered tool_use,
-                        // which the API rejects when the copy is resumed.
-                        if let Some(u) = path[i].uuid() {
-                            let u = u.to_string();
-                            uuids.push(u.clone());
-                            fork_uuid = u;
-                            if let Some(m) = msg_index[i] {
-                                last_msg_i = m;
-                            }
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    if let Event::Assistant(next_a) = path[i] {
-                        if next_a.message.model.as_deref() == Some("<synthetic>") {
-                            // An API failure ends the reply: break so it lands
-                            // AFTER this turn as its own line (the outer loop
-                            // renders it), instead of being merged away.
-                            if next_a.is_api_error {
-                                break;
-                            }
-                            i += 1;
-                            continue;
-                        }
-                        let next_blocks = render_assistant_blocks(next_a);
-                        let this_msg_i = msg_index[i].expect("assistant event has a message index");
-                        let this_uuid = path[i].uuid().map(|u| u.to_string()).unwrap_or_default();
-                        if edit_msg_i.is_none() && block_has_text(&next_blocks) {
-                            edit_msg_i = Some(this_msg_i);
-                            edit_uuid = Some(this_uuid.clone());
-                        }
-                        blocks.extend(next_blocks);
-                        if model.is_none() {
-                            model = next_a.message.model.clone();
-                        }
-                        if effort.is_none() {
-                            effort = next_a.turn_effort().map(str::to_string);
-                        }
-                        last_msg_i = this_msg_i;
-                        uuids.push(this_uuid.clone());
-                        fork_uuid = this_uuid;
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                turns.push(RenderedTurn::Assistant {
-                    timestamp,
-                    model,
-                    effort,
-                    blocks,
-                    uuid: head_uuid.clone(),
-                    edit_index: edit_msg_i.unwrap_or(first_msg_i),
-                    fork_index: last_msg_i,
-                    edit_uuid: edit_uuid.unwrap_or(head_uuid),
-                    fork_uuid,
-                    uuids,
-                    editable,
-                });
             }
             Event::Attachment(at) => {
                 // A message typed while the agent was running: Claude Code
@@ -624,13 +716,16 @@ fn render_turns_with_results(
                         .and_then(|p| p.as_str())
                         .and_then(crate::session::display::parse_task_notification);
                     if let Some(tn) = note {
-                        turns.push(RenderedTurn::TaskNotification {
-                            timestamp: at.timestamp,
-                            uuid: at.uuid.map(|u| u.to_string()).unwrap_or_default(),
-                            status: tn.status,
-                            summary: tn.summary,
-                            result: tn.result,
-                        });
+                        push_turn(
+                            &mut turns,
+                            RenderedTurn::TaskNotification {
+                                timestamp: at.timestamp,
+                                uuid: at.uuid.map(|u| u.to_string()).unwrap_or_default(),
+                                status: tn.status,
+                                summary: tn.summary,
+                                result: tn.result,
+                            },
+                        );
                         i += 1;
                         continue;
                     }
@@ -659,38 +754,47 @@ fn render_turns_with_results(
                     } else if let Some(prompt) = text {
                         let prompt = prompt.as_str();
                         let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
-                        turns.push(RenderedTurn::User {
-                            timestamp: at.timestamp,
-                            text: prompt.to_string(),
-                            images: Vec::new(),
-                            uuid: uuid.clone(),
-                            edit_index: 0,
-                            fork_index: 0,
-                            edit_uuid: uuid.clone(),
-                            fork_uuid: uuid.clone(),
-                            uuids: vec![uuid],
-                            editable: false,
-                        });
+                        push_turn(
+                            &mut turns,
+                            RenderedTurn::User {
+                                timestamp: at.timestamp,
+                                text: prompt.to_string(),
+                                images: Vec::new(),
+                                uuid: uuid.clone(),
+                                edit_index: 0,
+                                fork_index: 0,
+                                edit_uuid: uuid.clone(),
+                                fork_uuid: uuid.clone(),
+                                sent_as: att.get("source_uuid").and_then(|v| v.as_str()).map(str::to_string),
+                                merged_uuids: Vec::new(),
+                                uuids: vec![uuid],
+                                editable: false,
+                            },
+                        );
                     }
                 }
                 i += 1;
             }
             Event::System(s) => {
-                if s.subtype.as_deref() == Some("local_command")
-                    && s.content.contains("<command-name>")
-                {
-                    turns.push(RenderedTurn::System {
-                        timestamp: ev.timestamp(),
-                        content: s.content.clone(),
-                    });
+                // The TUI's echo of a command, or the bare `/name` of one Claude answered `unavailable_headless`.
+                if let Some(command) = (s.subtype.as_deref() == Some("local_command")).then(|| local_command::command(&s.content)).flatten() {
+                    push_turn(
+                        &mut turns,
+                        RenderedTurn::Command {
+                            timestamp: ev.timestamp(),
+                            command,
+                            uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
+                            output: None,
+                        },
+                    );
                 }
                 i += 1;
             }
             Event::Summary(s) => {
-                turns.push(RenderedTurn::Summary {
-                    timestamp: ev.timestamp(),
-                    content: s.summary.clone().unwrap_or_default(),
-                });
+                push_turn(
+                    &mut turns,
+                    RenderedTurn::Summary { timestamp: ev.timestamp(), content: s.summary.clone().unwrap_or_default() },
+                );
                 i += 1;
             }
             _ => {
@@ -732,12 +836,11 @@ pub fn render_session(session: &Session) -> RenderedSession {
             turns.push(RenderedTurn::Compaction { messages_before: since_divider });
             since_divider = 0;
         }
-        let seg_turns = render_turns_with_results(seg, s == active_idx && !viewing_branch, &results);
-        since_divider += seg_turns
-            .iter()
-            .filter(|t| matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }))
-            .count();
-        turns.extend(seg_turns);
+        let before = turns.len();
+        for t in render_turns_with_results(seg, s == active_idx && !viewing_branch, &results) {
+            push_turn(&mut turns, t);
+        }
+        since_divider += turns[before.min(turns.len())..].iter().filter(|t| is_message(t)).count();
     }
 
     let empty: Vec<&Event> = Vec::new();
@@ -758,9 +861,18 @@ pub fn render_session(session: &Session) -> RenderedSession {
     }
 }
 
+/// Where the tail stands after the turns it has sent: the user and assistant turns since the last divider (`None`
+/// before any tree), and whether the last one was an assistant turn, which an incoming one continues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TailSeam {
+    pub since_compaction: Option<usize>,
+    pub last_assistant: bool,
+}
+
 /// Turns for lines just appended to a shown file; a null-parent line starts a tree, and a compaction's gets a divider.
-/// `messages_since_compaction` is the user/assistant turn count since the last divider (`None` before any tree).
-pub fn render_appended(appended: &[Event], messages_since_compaction: &mut Option<usize>) -> Vec<RenderedTurn> {
+/// An assistant turn first in the batch continues the shown one when `seam` says it was an assistant turn, as the
+/// window's `appendTurns` merges it, so it is not counted again.
+pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedTurn> {
     let mut bounds: Vec<usize> = vec![0];
     bounds.extend((1..appended.len()).filter(|&i| starts_tree(&appended[i])));
     bounds.push(appended.len());
@@ -770,37 +882,54 @@ pub fn render_appended(appended: &[Event], messages_since_compaction: &mut Optio
     for (k, w) in bounds.windows(2).enumerate() {
         let piece = &appended[w[0]..w[1]];
         if piece.first().is_some_and(starts_compaction) {
-            if let Some(n) = *messages_since_compaction {
+            if let Some(n) = seam.since_compaction {
                 turns.push(RenderedTurn::Compaction { messages_before: n });
             }
-            *messages_since_compaction = Some(0);
+            *seam = TailSeam { since_compaction: Some(0), last_assistant: false };
         }
         let Some(leaf) = appended_leaf(piece) else { continue };
         let path = super::tree::current_path(piece, leaf);
         // Results come from the whole piece: a parallel call's result is a sibling off the path.
         let all: Vec<&Event> = piece.iter().collect();
-        let piece_turns = render_turns_with_results(&path, k == last, &collect_tool_results(&all));
-        let n = piece_turns
-            .iter()
-            .filter(|t| matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }))
-            .count();
-        *messages_since_compaction = Some(messages_since_compaction.unwrap_or(0) + n);
-        turns.extend(piece_turns);
+        let mut n = 0;
+        for t in render_turns_with_results(&path, k == last, &collect_tool_results(&all)) {
+            let continues = matches!(t, RenderedTurn::Assistant { .. })
+                && match turns.last() {
+                    Some(prev) => matches!(prev, RenderedTurn::Assistant { .. }),
+                    None => seam.last_assistant,
+                };
+            if is_message(&t) && !continues {
+                n += 1;
+            }
+            push_turn(&mut turns, t);
+        }
+        seam.since_compaction = Some(seam.since_compaction.unwrap_or(0) + n);
+    }
+    if let Some(t) = turns.last() {
+        seam.last_assistant = matches!(t, RenderedTurn::Assistant { .. });
     }
     turns
 }
 
-/// The `messages_since_compaction` that [`render_appended`] starts from once `session` has rendered as `rendered`.
-pub fn messages_since_compaction(session: &Session, rendered: &RenderedSession) -> Option<usize> {
-    session.events.iter().any(|e| e.uuid().is_some()).then(|| {
-        rendered
-            .turns
-            .iter()
-            .rev()
-            .take_while(|t| !matches!(t, RenderedTurn::Compaction { .. }))
-            .filter(|t| matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. }))
-            .count()
-    })
+/// The `TailSeam` that [`render_appended`] starts from once `session` has rendered as `rendered`.
+pub fn tail_seam(session: &Session, rendered: &RenderedSession) -> TailSeam {
+    TailSeam {
+        since_compaction: session.events.iter().any(|e| e.uuid().is_some()).then(|| {
+            rendered
+                .turns
+                .iter()
+                .rev()
+                .take_while(|t| !matches!(t, RenderedTurn::Compaction { .. }))
+                .filter(|t| is_message(t))
+                .count()
+        }),
+        last_assistant: matches!(rendered.turns.last(), Some(RenderedTurn::Assistant { .. })),
+    }
+}
+
+/// A turn a compaction's "N messages above" counts.
+fn is_message(t: &RenderedTurn) -> bool {
+    matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. })
 }
 
 /// A line that begins a new conversation tree: a compaction, or a prompt sent after
@@ -1108,6 +1237,7 @@ mod render_tests {
             forked_from: None,
             interrupted_message_id: None,
             prompt_source: None,
+            merged_send_uuids: Vec::new(),
             version: None,
         })
     }
@@ -1189,6 +1319,7 @@ mod render_tests {
             forked_from: None,
             interrupted_message_id: None,
             prompt_source: None,
+            merged_send_uuids: Vec::new(),
             version: None,
         })
     }
@@ -1425,6 +1556,7 @@ mod render_tests {
                 attachment: serde_json::json!({
                     "type": "queued_command",
                     "prompt": prompt,
+                    "source_uuid": "00000000-0000-0000-0000-00000000005e",
                     "origin": { "kind": "human" }
                 }),
             })
@@ -1447,6 +1579,15 @@ mod render_tests {
             })
             .collect();
         assert_eq!(users, vec!["start", "queued while running"]);
+        let sent: Vec<Option<&str>> = r
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::User { sent_as, .. } => Some(sent_as.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![None, Some("00000000-0000-0000-0000-00000000005e")], "a queued prompt keeps its sender's uuid");
         let notices: Vec<(&str, &str, &str, &str)> = r
             .turns
             .iter()
@@ -1556,6 +1697,7 @@ mod render_tests {
             forked_from: None,
             interrupted_message_id: None,
             prompt_source: None,
+            merged_send_uuids: Vec::new(),
             version: None,
         });
         let r = render_session(&sess(vec![
@@ -1891,6 +2033,11 @@ mod render_tests {
         assert_eq!(text, "I'm switching to the repo now.");
     }
 
+    /// Where a tail stands after a batch that ended on a turn other than Claude's.
+    fn seam(since_compaction: Option<usize>) -> TailSeam {
+        TailSeam { since_compaction, last_assistant: false }
+    }
+
     fn attach(uuid: &str, parent: Option<&str>) -> Event {
         let parent = parent.map_or("null".to_string(), |p| format!("\"{p}\""));
         serde_json::from_str(&format!(
@@ -1949,11 +2096,11 @@ mod render_tests {
             attach(env, Some(rb)),
             aev(text, Some(env), "Confirmed one thing"),
         ];
-        let mut tree = Some(5);
+        let mut tree = seam(Some(5));
         let turns = render_appended(&batch, &mut tree);
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert!(matches!(&turns[..], [RenderedTurn::Assistant { .. }]));
-        assert_eq!(tree, Some(6));
+        assert_eq!(tree.since_compaction, Some(6));
     }
 
     #[test]
@@ -1966,10 +2113,10 @@ mod render_tests {
             trev(&r[2], Some(CALL_C), "toolu_c", "c", false),
             aev(text, Some(&r[2]), "Possible finding"),
         ];
-        let mut tree = Some(2);
+        let mut tree = seam(Some(2));
         let turns = render_appended(&batch, &mut tree);
         assert_eq!(dividers(&turns), Vec::<usize>::new());
-        assert_eq!(tree, Some(3));
+        assert_eq!(tree.since_compaction, Some(3));
     }
 
     #[test]
@@ -1979,21 +2126,21 @@ mod render_tests {
             "00000000-0000-0000-0000-0000000000d1",
             "00000000-0000-0000-0000-0000000000d2",
         );
-        let mut tree = Some(7);
+        let mut tree = seam(Some(7));
         let turns =
             render_appended(&[boundary(cb), uev(s, Some(cb), "summary"), aev(a, Some(s), "resumed")], &mut tree);
         assert!(matches!(turns.first(), Some(RenderedTurn::Compaction { messages_before: 7 })));
         assert_eq!(dividers(&turns), vec![7]);
-        assert_eq!(tree, Some(2));
+        assert_eq!(tree.since_compaction, Some(2));
     }
 
     #[test]
     fn appended_prompt_after_an_unanswered_interrupt_gets_no_divider() {
         let (u, a) = ("00000000-0000-0000-0000-0000000000d8", "00000000-0000-0000-0000-0000000000d9");
-        let mut tree = Some(1);
+        let mut tree = seam(Some(1));
         let turns = render_appended(&[uev(u, None, "asked again"), aev(a, Some(u), "answer")], &mut tree);
         assert_eq!(dividers(&turns), Vec::<usize>::new());
-        assert_eq!(tree, Some(3));
+        assert_eq!(tree.since_compaction, Some(3));
     }
 
     #[test]
@@ -2004,7 +2151,7 @@ mod render_tests {
             "00000000-0000-0000-0000-0000000000d4",
             "00000000-0000-0000-0000-0000000000d5",
         );
-        let mut tree = Some(3);
+        let mut tree = seam(Some(3));
         let batch = [aev(a, Some(CALL_A), "last words"), boundary(cb), uev(s, Some(cb), "summary"), aev(b, Some(s), "go")];
         let turns = render_appended(&batch, &mut tree);
         assert!(matches!(
@@ -2016,17 +2163,17 @@ mod render_tests {
                 RenderedTurn::Assistant { .. },
             ]
         ));
-        assert_eq!(tree, Some(2));
+        assert_eq!(tree.since_compaction, Some(2));
     }
 
     #[test]
     fn first_tree_of_an_empty_file_gets_no_divider() {
         let (u, a) = ("00000000-0000-0000-0000-0000000000d6", "00000000-0000-0000-0000-0000000000d7");
-        let mut tree = None;
+        let mut tree = seam(None);
         let turns = render_appended(&[uev(u, None, "hello"), aev(a, Some(u), "hi")], &mut tree);
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert_eq!(turns.len(), 2);
-        assert_eq!(tree, Some(2));
+        assert_eq!(tree.since_compaction, Some(2));
     }
 
     #[test]
@@ -2038,7 +2185,7 @@ mod render_tests {
             atool(CALL_B, Some(CALL_A), "toolu_b"),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut Some(0));
+        let turns = render_appended(&batch, &mut seam(Some(0)));
         assert_eq!(tool_calls(&turns), vec![("toolu_a".into(), true), ("toolu_b".into(), false)]);
 
         // The same when both calls' parent was written in an earlier batch.
@@ -2046,7 +2193,7 @@ mod render_tests {
             atool(CALL_B, Some(CALL_A), "toolu_b"),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut Some(0));
+        let turns = render_appended(&batch, &mut seam(Some(0)));
         assert_eq!(tool_calls(&turns), vec![("toolu_b".into(), false)]);
     }
 
@@ -2060,7 +2207,7 @@ mod render_tests {
         );
         // A and B were written in an earlier batch, so each parent has one child here.
         let batch = vec![atool(CALL_C, Some(call_b), "toolu_c"), trev(ra, Some(CALL_A), "toolu_a", "out a", false)];
-        let turns = render_appended(&batch, &mut Some(0));
+        let turns = render_appended(&batch, &mut seam(Some(0)));
         assert_eq!(tool_calls(&turns), vec![("toolu_c".into(), false)]);
 
         // Only results are childless: the one continuing an in-batch call still carries it.
@@ -2069,7 +2216,7 @@ mod render_tests {
             trev(rc, Some(CALL_C), "toolu_c", "out c", false),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut Some(0));
+        let turns = render_appended(&batch, &mut seam(Some(0)));
         assert_eq!(tool_calls(&turns), vec![("toolu_c".into(), true)]);
 
         // Two in-batch calls whose results land in reverse order.
@@ -2079,7 +2226,7 @@ mod render_tests {
             trev(rc, Some(CALL_C), "toolu_c", "out c", false),
             trev(rb, Some(call_b), "toolu_b", "out b", false),
         ];
-        let turns = render_appended(&batch, &mut Some(0));
+        let turns = render_appended(&batch, &mut seam(Some(0)));
         assert_eq!(tool_calls(&turns), vec![("toolu_b".into(), true), ("toolu_c".into(), true)]);
     }
 
@@ -2111,7 +2258,7 @@ mod render_tests {
     }
 
     #[test]
-    fn messages_since_compaction_counts_from_the_last_divider() {
+    fn the_tail_seam_counts_from_the_last_divider() {
         let (a, b, cb, c) = (
             "00000000-0000-0000-0000-0000000000a1",
             "00000000-0000-0000-0000-0000000000b2",
@@ -2119,12 +2266,440 @@ mod render_tests {
             "00000000-0000-0000-0000-0000000000c3",
         );
         let s = sess(vec![uev(a, None, "old"), aev(b, Some(a), "old"), boundary(cb), uev(c, Some(cb), "new")]);
-        assert_eq!(messages_since_compaction(&s, &render_session(&s)), Some(1));
+        assert_eq!(tail_seam(&s, &render_session(&s)).since_compaction, Some(1));
         // An unanswered, interrupted prompt's tree is no divider: its turns still count.
         let s = sess(vec![uev(a, None, "asked"), uev(c, None, "asked again")]);
-        assert_eq!(messages_since_compaction(&s, &render_session(&s)), Some(2));
+        assert_eq!(tail_seam(&s, &render_session(&s)).since_compaction, Some(2));
         let empty = sess(vec![]);
-        assert_eq!(messages_since_compaction(&empty, &render_session(&empty)), None);
+        assert_eq!(tail_seam(&empty, &render_session(&empty)), TailSeam::default());
+    }
+
+    fn with_message_id(mut ev: Event, id: &str) -> Event {
+        if let Event::Assistant(a) = &mut ev {
+            a.message.id = Some(id.into());
+        }
+        ev
+    }
+
+    fn assistant_turns(turns: &[RenderedTurn]) -> usize {
+        turns.iter().filter(|t| matches!(t, RenderedTurn::Assistant { .. })).count()
+    }
+
+    #[test]
+    fn a_line_that_draws_nothing_does_not_end_a_reply() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000001{n:02x}");
+        let r = render_session(&sess(vec![
+            uev(&id(1), None, "go"),
+            aev(&id(2), Some(&id(1)), "plan"),
+            atool(&id(3), Some(&id(2)), "toolu_1"),
+            trev(&id(4), Some(&id(3)), "toolu_1", "ok", false),
+            attach(&id(5), Some(&id(4))),
+            uev(&id(6), Some(&id(5)), "<local-command-stdout>hidden</local-command-stdout>"),
+            aev(&id(7), Some(&id(6)), "done"),
+        ]));
+        assert_eq!(assistant_turns(&r.turns), 1, "{:#?}", r.turns);
+        let RenderedTurn::Assistant { blocks, uuids, fork_uuid, uuid, .. } = &r.turns[1] else { panic!() };
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(uuid, &id(2));
+        assert_eq!(uuids, &[id(2), id(3), id(4), id(7)], "the tool result is the reply's line too");
+        assert_eq!(fork_uuid, &id(7));
+    }
+
+    #[test]
+    fn a_turn_that_draws_ends_a_reply() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000002{n:02x}");
+        let r = render_session(&sess(vec![
+            uev(&id(1), None, "go"),
+            aev(&id(2), Some(&id(1)), "one"),
+            uev(&id(3), Some(&id(2)), "next"),
+            aev(&id(4), Some(&id(3)), "two"),
+        ]));
+        assert_eq!(assistant_turns(&r.turns), 2);
+    }
+
+    #[test]
+    fn push_turn_merges_a_reply_by_one_rule() {
+        let turn = |uuid: &str, blocks: Vec<RenderedBlock>, model: Option<&str>, effort: Option<&str>, idx: usize| {
+            RenderedTurn::Assistant {
+                timestamp: Some(chrono::DateTime::from_timestamp(idx as i64, 0).unwrap()),
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+                blocks,
+                uuid: uuid.into(),
+                edit_index: idx,
+                fork_index: idx,
+                edit_uuid: uuid.into(),
+                fork_uuid: uuid.into(),
+                uuids: vec![uuid.into()],
+                message_ids: vec![format!("m{idx}")],
+                editable: idx == 1,
+            }
+        };
+        let thinking = RenderedBlock::Thinking { thinking: String::new() };
+        let text = RenderedBlock::Text { text: "hi".into() };
+        let mut turns = Vec::new();
+        push_turn(&mut turns, turn("a", vec![thinking], None, None, 1));
+        push_turn(&mut turns, turn("b", vec![text.clone()], Some("opus"), Some("high"), 2));
+        push_turn(&mut turns, turn("c", vec![text], Some("haiku"), Some("low"), 3));
+        let [RenderedTurn::Assistant {
+            timestamp, model, effort, blocks, uuid, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, editable,
+        }] = &turns[..]
+        else {
+            panic!("{turns:#?}")
+        };
+        assert_eq!((uuid.as_str(), timestamp.unwrap().timestamp(), *editable), ("a", 1, true), "the head's");
+        assert_eq!((model.as_deref(), effort.as_deref()), (Some("opus"), Some("high")), "the first set");
+        assert_eq!((edit_uuid.as_str(), *edit_index), ("b", 2), "the first line with text");
+        assert_eq!((fork_uuid.as_str(), *fork_index), ("c", 3), "the last line");
+        assert_eq!(uuids, &["a", "b", "c"]);
+        assert_eq!(message_ids, &["m1", "m2", "m3"]);
+        assert_eq!(blocks.len(), 3);
+        // Any other turn between two replies keeps them apart.
+        push_turn(&mut turns, RenderedTurn::Interrupted { timestamp: None, uuids: vec!["i".into()], text: String::new() });
+        push_turn(&mut turns, turn("d", vec![], None, None, 4));
+        assert_eq!(assistant_turns(&turns), 2);
+    }
+
+    #[test]
+    fn an_interrupt_marker_is_its_own_turn_and_no_message() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000003{n:02x}");
+        let s = sess(vec![
+            uev(&id(1), None, "go"),
+            aev(&id(2), Some(&id(1)), "half a"),
+            uev(&id(3), Some(&id(2)), "[Request interrupted by user]"),
+            uev(&id(4), Some(&id(3)), "go on"),
+            aev(&id(5), Some(&id(4)), "more"),
+            uev(&id(6), Some(&id(5)), "[Request interrupted by user for tool use]"),
+        ]);
+        let r = render_session(&s);
+        let kinds: Vec<String> =
+            r.turns.iter().map(|t| serde_json::to_value(t).unwrap()["type"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["user", "assistant", "interrupted", "user", "assistant", "interrupted"]);
+        assert_eq!(r.turns[2].uuids(), &[id(3)], "a jump to it lands");
+        let json = serde_json::to_value(&r.turns[2]).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["timestamp", "type", "uuids"]);
+        assert_eq!(tail_seam(&s, &r).since_compaction, Some(4), "a marker is not a message");
+    }
+
+    #[test]
+    fn each_line_s_message_id_is_kept_in_order() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000004{n:02x}");
+        let r = render_session(&sess(vec![
+            uev(&id(1), None, "go"),
+            with_message_id(aev(&id(2), Some(&id(1)), "a"), "msg_1"),
+            with_message_id(atool(&id(3), Some(&id(2)), "toolu_4"), "msg_1"),
+            trev(&id(4), Some(&id(3)), "toolu_4", "ok", false),
+            with_message_id(aev(&id(5), Some(&id(4)), "b"), "msg_2"),
+        ]));
+        let RenderedTurn::Assistant { message_ids, .. } = &r.turns[1] else { panic!() };
+        assert_eq!(message_ids, &["msg_1", "msg_1", "msg_2"]);
+        assert_eq!(serde_json::to_value(&r.turns[1]).unwrap()["message_ids"], serde_json::json!(["msg_1", "msg_1", "msg_2"]));
+        let plain = render_session(&sess(vec![uev(&id(1), None, "go"), aev(&id(2), Some(&id(1)), "a")]));
+        assert!(serde_json::to_value(&plain.turns[1]).unwrap().get("message_ids").is_none(), "skipped when empty");
+    }
+
+    #[test]
+    fn prompts_claude_took_together_name_the_earlier_ones() {
+        let line: Event = serde_json::from_str(
+            r#"{"type":"user","uuid":"00000000-0000-0000-0000-000000000501","parentUuid":null,"message":{"role":"user","content":"a\nb"},"mergedSendUuids":["00000000-0000-0000-0000-000000000500"]}"#,
+        )
+        .unwrap();
+        let r = render_session(&sess(vec![line]));
+        let RenderedTurn::User { merged_uuids, uuid, .. } = &r.turns[0] else { panic!() };
+        assert_eq!(uuid, "00000000-0000-0000-0000-000000000501");
+        assert_eq!(merged_uuids, &["00000000-0000-0000-0000-000000000500"]);
+        let plain = render_session(&sess(vec![uev("00000000-0000-0000-0000-000000000502", None, "x")]));
+        assert!(serde_json::to_value(&plain.turns[0]).unwrap().get("merged_uuids").is_none());
+    }
+
+    #[test]
+    fn a_tailed_reply_that_goes_on_is_counted_once() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000006{n:02x}");
+        let lines = vec![
+            uev(&id(1), None, "go"),
+            atool(&id(2), Some(&id(1)), "toolu_6"),
+            trev(&id(3), Some(&id(2)), "toolu_6", "ok", false),
+            attach(&id(4), Some(&id(3))),
+            aev(&id(5), Some(&id(4)), "done"),
+            boundary(&id(6)),
+            uev(&id(7), Some(&id(6)), "after"),
+        ];
+        let whole = render_session(&sess(lines.clone()));
+        let mut seam = TailSeam::default();
+        let mut joined = render_appended(&lines[..3], &mut seam);
+        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true });
+        for t in render_appended(&lines[3..], &mut seam) {
+            push_turn(&mut joined, t);
+        }
+        assert_eq!(dividers(&joined), dividers(&whole.turns));
+        assert_eq!(dividers(&joined), vec![2]);
+        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false });
+    }
+
+    /// What a turn shows once the window has joined the tail's batches: everything but the batch-local addresses
+    /// (indices, the lines a fork or a jump resolves by, whether it can be edited).
+    fn shown(turns: &[RenderedTurn]) -> Vec<serde_json::Value> {
+        turns
+            .iter()
+            .map(|t| {
+                let mut v = serde_json::to_value(t).unwrap();
+                if let Some(o) = v.as_object_mut() {
+                    for k in ["edit_index", "fork_index", "fork_uuid", "uuids", "editable"] {
+                        o.remove(k);
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// The window's React key for a turn (`lib/jumpTarget.ts`' `turnKeys`).
+    fn key(t: &RenderedTurn) -> Option<String> {
+        match t {
+            RenderedTurn::User { sent_as: Some(s), .. } => Some(s.clone()),
+            RenderedTurn::Assistant { message_ids, .. } if !message_ids.is_empty() => Some(format!("msg:{}", message_ids[0])),
+            _ => t.uuids().first().cloned(),
+        }
+    }
+
+    /// The batches joined as the window joins them: `appendTurns` (`push_turn` at the seam) and the back-filled results.
+    fn joined(first: &[RenderedTurn], second: &[RenderedTurn], results: &[ToolResultUpdate]) -> Vec<RenderedTurn> {
+        let mut out = first.to_vec();
+        for t in second.iter().cloned() {
+            push_turn(&mut out, t);
+        }
+        for t in &mut out {
+            let RenderedTurn::Assistant { blocks, .. } = t else { continue };
+            for b in blocks {
+                let RenderedBlock::ToolCall { id, result: result @ None, .. } = b else { continue };
+                if let Some(u) = results.iter().find(|u| &u.tool_use_id == id) {
+                    *result = Some(ToolCallResult {
+                        text: u.text.clone(),
+                        is_error: u.is_error,
+                        images: u.images.clone(),
+                        file_changes: u.file_changes.clone().map(Box::new),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Every split of `events` into two tail batches joins to the whole render, and the whole render holds no two
+    /// assistant turns side by side. Returns the distinct splits for the frontend's table.
+    fn seams_hold(name: &str, events: &[Event], final_path_only: bool) -> Vec<serde_json::Value> {
+        let whole = render_session(&sess(events.to_vec()));
+        for w in whole.turns.windows(2) {
+            assert!(
+                !matches!(w, [RenderedTurn::Assistant { .. }, RenderedTurn::Assistant { .. }]),
+                "{name}: two assistant turns side by side"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut splits = Vec::new();
+        // A tail that read a prompt the file later rewound away keeps drawing it until a reopen: in a real session those
+        // splits are the tail's, not the reply rule's, so only splits whose first batch stays on the final path count.
+        let path: std::collections::HashSet<uuid::Uuid> = crate::session::tree::resolve_leaf(events)
+            .map(|leaf| crate::session::tree::current_path(events, leaf).iter().filter_map(|e| e.uuid()).collect())
+            .unwrap_or_default();
+        let rewound = |e: &Event| {
+            matches!(e, Event::User(_) | Event::Assistant(_))
+                && !is_tool_results_only(e)
+                && e.uuid().is_some_and(|u| !path.contains(&u))
+        };
+        let first_off = if final_path_only { events.iter().position(rewound).unwrap_or(events.len()) } else { events.len() };
+        for at in 0..=first_off {
+            let mut seam = TailSeam::default();
+            let first = render_appended(&events[..at], &mut seam);
+            let second = render_appended(&events[at..], &mut seam);
+            let mut results = tool_result_updates(&events[at..]);
+            results.sort_by(|a, b| a.tool_use_id.cmp(&b.tool_use_id));
+            let got = joined(&first, &second, &results);
+            let (a, b) = (shown(&got), shown(&whole.turns));
+            if a != b {
+                let i = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)).unwrap_or(0);
+                let keys = |v: Option<&serde_json::Value>| {
+                    v.and_then(|v| v.as_object()).map(|o| o.iter().map(|(k, v)| format!("{k}={:.80}", v.to_string())).collect::<Vec<_>>())
+                };
+                panic!(
+                    "{name}: split at line {at}: {} turns joined, {} whole; turn {i} joined {:?}\n whole {:?}",
+                    a.len(),
+                    b.len(),
+                    keys(a.get(i)),
+                    keys(b.get(i))
+                );
+            }
+            let keys: Vec<_> = got.iter().map(key).collect();
+            assert_eq!(keys, whole.turns.iter().map(key).collect::<Vec<_>>(), "{name}: keys, split at line {at}");
+            let split = serde_json::json!({ "first": first, "second": second, "results": results });
+            if seen.insert(split.to_string()) {
+                splits.push(split);
+            }
+        }
+        splits
+    }
+
+    fn file_lines(text: &str) -> Vec<Event> {
+        text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str::<Event>(l).ok()).collect()
+    }
+
+    /// A recording's session file: the `file` lines of its first path, the session's own (`sessions/` holds bare ones).
+    fn recorded_file(name: &str) -> Vec<Event> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/chat/testdata");
+        let mut main: Option<String> = None;
+        let mut text = String::new();
+        for line in std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap().lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let Some(f) = v["file"].as_str() else { continue };
+            let path = v["path"].as_str().unwrap_or_default();
+            // A subagent's file lives in a folder beside the session's.
+            if path.contains('/') || main.get_or_insert_with(|| path.to_string()) != path {
+                continue;
+            }
+            text.push_str(f);
+            text.push('\n');
+        }
+        file_lines(&text)
+    }
+
+    /// Each command turn's command and output.
+    fn commands(turns: &[RenderedTurn]) -> Vec<(String, Option<String>)> {
+        turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::Command { command, output, .. } => Some((command.clone(), output.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn command_lines_in_each_shape_are_command_turns_holding_their_output() {
+        let r = render_session(&sess(recorded_file("local-commands")));
+        let got = commands(&r.turns);
+        let names: Vec<&str> = got.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(names, ["/context", "/effort low", "/model sonnet", "/usage", "/mcp", "/usage", "/login", "/compact"]);
+        assert!(got[0].1.as_deref().unwrap().starts_with("## Context Usage"));
+        assert_eq!(got[6].1.as_deref(), Some("/login isn't available in this environment."), "the bare /login line's");
+        assert_eq!(got[7].1.as_deref(), Some("Compacted"), "/compact's, a user line");
+        let context = r.turns.iter().find(|t| matches!(t, RenderedTurn::Command { .. })).unwrap();
+        assert_eq!(context.uuids().iter().map(|u| &u[..8]).collect::<Vec<_>>(), ["c3744739", "ecfe1c07"], "the command's line, then its output's");
+
+        let r = render_session(&sess(recorded_file("slash-commands")));
+        let got = commands(&r.turns);
+        assert_eq!(got.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["/slash-cmd hello", "/slash-skill tides", "/help", "/context"]);
+        assert_eq!((got[0].1.as_deref(), got[1].1.as_deref()), (None, None), "a prompt command prints nothing");
+        assert!(r.turns.iter().any(|t| matches!(t, RenderedTurn::User { text, .. } if text == "/no-such-command-zz")), "a bare /word prompt");
+
+        let got = commands(&render_session(&sess(recorded_file("slash-terminal-only"))).turns);
+        assert_eq!(got.len(), 59);
+        for (c, out) in &got {
+            assert_eq!(out.as_deref(), Some(format!("{c} isn't available in this environment.").as_str()));
+        }
+
+        let r = render_session(&sess(recorded_file("sessions/slash-tui")));
+        let got = commands(&r.turns);
+        assert_eq!(got.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["/context", "/slash-probe-cmd", "/context"]);
+        assert!(got[0].1.as_deref().unwrap().contains('\u{1b}'), "the TUI's output keeps its colour");
+        assert!(r.turns.iter().all(|t| !matches!(t, RenderedTurn::System { .. } | RenderedTurn::CommandOutput { .. })), "no raw echo, no output left over");
+        assert!(r.turns.iter().any(|t| matches!(t, RenderedTurn::User { text, .. } if text.starts_with("/usr/bin"))), "a path is a prompt");
+    }
+
+    fn sysev(uuid: &str, parent: Option<&str>, content: &str) -> Event {
+        let v = serde_json::json!({ "type": "system", "subtype": "local_command", "uuid": uuid, "parentUuid": parent, "content": content });
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn an_output_belongs_only_to_the_command_its_line_is_parented_to() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000007{n:02x}");
+        let (cmd, out, other, reply) = (id(1), id(2), id(3), id(4));
+        let clear = "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>";
+        let r = render_session(&sess(vec![uev(&cmd, None, clear), sysev(&out, Some(&cmd), "<local-command-stdout></local-command-stdout>")]));
+        assert_eq!(commands(&r.turns), [("/clear".to_string(), Some(String::new()))], "an empty output is kept");
+
+        let r = render_session(&sess(vec![
+            uev(&cmd, None, clear),
+            aev(&other, Some(&cmd), "between"),
+            sysev(&out, Some(&other), "<local-command-stdout>late</local-command-stdout>"),
+            uev(&reply, Some(&out), "<local-command-stdout>orphan</local-command-stdout>"),
+        ]));
+        assert_eq!(commands(&r.turns), [("/clear".to_string(), None)], "only the line right under its command");
+        assert!(r.turns.iter().all(|t| !matches!(t, RenderedTurn::CommandOutput { .. })), "{:?}", r.turns);
+    }
+
+    #[test]
+    fn an_output_in_a_later_tail_batch_joins_its_command() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000008{n:02x}");
+        let (cmd, out) = (id(1), id(2));
+        let mut seam = TailSeam::default();
+        let mut turns = render_appended(&[sysev(&cmd, None, "/login")], &mut seam);
+        let second = render_appended(&[sysev(&out, Some(&cmd), "<local-command-stdout>/login isn't available in this environment.</local-command-stdout>")], &mut seam);
+        assert!(matches!(&second[..], [RenderedTurn::CommandOutput { parent, .. }] if *parent == cmd), "{second:?}");
+        for t in second {
+            push_turn(&mut turns, t);
+        }
+        assert_eq!(commands(&turns), [("/login".to_string(), Some("/login isn't available in this environment.".to_string()))]);
+        assert_eq!(turns[0].uuids(), [cmd, out]);
+    }
+
+    #[test]
+    fn seams_hold_over_every_recording() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/chat/testdata");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".jsonl"))
+            .collect();
+        names.sort();
+        assert!(names.len() > 20, "the recordings are in {}", dir.display());
+        let mut table = serde_json::Map::new();
+        for name in names {
+            let mut main: Option<String> = None;
+            let mut text = String::new();
+            for line in std::fs::read_to_string(dir.join(&name)).unwrap().lines() {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                let (Some(f), Some(path)) = (v["file"].as_str(), v["path"].as_str()) else { continue };
+                // The session's own file; a subagent's lives in a folder beside it.
+                if path.contains('/') || main.get_or_insert_with(|| path.to_string()) != path {
+                    continue;
+                }
+                text.push_str(f);
+                text.push('\n');
+            }
+            let events = file_lines(&text);
+            let splits = seams_hold(&name, &events, false);
+            table.insert(
+                name.trim_end_matches(".jsonl").to_string(),
+                serde_json::json!({ "whole": render_session(&sess(events)).turns, "splits": splits }),
+            );
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/testdata/turn-seams.json");
+        if std::env::var_os("UPDATE_SEAMS").is_some() {
+            std::fs::write(&out, serde_json::to_string(&table).unwrap() + "\n").unwrap();
+        } else {
+            // As values: the workspace's build keeps a map's order and this crate's alone sorts it.
+            let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap_or_default()).unwrap_or_default();
+            assert!(kept == serde_json::Value::Object(table), "{} is stale: regenerate it with UPDATE_SEAMS=1", out.display());
+        }
+    }
+
+    /// The same over real sessions: `CM_CORPUS=<dir> cargo test -p claude-code-manager-core seams -- --ignored`.
+    #[test]
+    #[ignore]
+    fn seams_hold_over_a_corpus() {
+        let dir = std::env::var("CM_CORPUS").expect("CM_CORPUS names a directory of session files");
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().is_some_and(|x| x == "jsonl") {
+                seams_hold(&path.display().to_string(), &file_lines(&std::fs::read_to_string(&path).unwrap()), true);
+                n += 1;
+            }
+        }
+        assert!(n > 0, "no session files in {dir}");
     }
 
     #[test]
@@ -2140,7 +2715,7 @@ mod render_tests {
             aev(a, Some(r), "done"),
         ];
         let json = |turns: &[RenderedTurn]| serde_json::to_value(turns).unwrap();
-        assert_eq!(json(&render_appended(&batch, &mut Some(1))), json(&render_session(&sess(batch)).turns));
+        assert_eq!(json(&render_appended(&batch, &mut seam(Some(1)))), json(&render_session(&sess(batch)).turns));
     }
 }
 

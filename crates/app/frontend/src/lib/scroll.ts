@@ -15,3 +15,9 @@ export interface ScrollMetrics {
 export function isNearBottom(m: ScrollMetrics, threshold = 80): boolean {
   return m.scrollHeight - m.scrollTop - m.clientHeight <= threshold;
 }
+
+/** Whether a reader stays pinned to the bottom after a scroll event. Only their own scrolling unpins them: a smooth
+ *  follow passes through positions far from the bottom, and content that grows mid-animation leaves it short. */
+export function pinnedAfterScroll(pinned: boolean, nearBottom: boolean, byUser: boolean): boolean {
+  return nearBottom || (pinned && !byUser);
+}

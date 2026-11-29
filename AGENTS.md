@@ -26,3 +26,8 @@ Never run `make dev` or `make dev-guided`, or otherwise launch the user's own wi
 - When you correct an agent's mistake here, or the user corrects yours, make it a check before you make it a sentence: a `[[rule]]` in `checks.toml`, a clippy lint or a test, with a message that names the root-cause fix. Prose in this file is for what needs judgment.
 - `.checks-baseline.json` is the ratchet: the timers already in the frontend pass, a new one fails. After removing some, `proj check --update` locks the lower count in. Never raise it to make a check pass.
 - A delay that is itself the requirement (a "Copied" flash, a debounce) goes through `crates/app/frontend/src/lib/time.ts`; anything else waiting on a timer is fixing the wrong thing.
+
+## Chat pane
+
+- Experimental and off by default (Settings → Chat pane, `sessions.chatPaneEnabled`); with it off, no composer renders and no chat host starts. `docs/notes/chat-pane.md` holds its architecture, wire invariants, what is built and what is deferred.
+- A proof that drives chat carries `# config: {"sessions":{"chatPaneEnabled":true}}`; every other proof runs with it off (`verify-ui`, "Proofs").

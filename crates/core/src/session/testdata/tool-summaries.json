@@ -1,0 +1,623 @@
+[
+  {
+    "input": {
+      "questions": [
+        {
+          "header": "Pick",
+          "multiSelect": false,
+          "options": [],
+          "question": "Which option should I take?"
+        }
+      ]
+    },
+    "name": "AskUserQuestion",
+    "summary": "Which option should I take?"
+  },
+  {
+    "input": {
+      "todos": [
+        {
+          "content": "Write the spec",
+          "status": "in_progress"
+        },
+        {
+          "content": "Build it",
+          "status": "pending"
+        }
+      ]
+    },
+    "name": "TodoWrite",
+    "summary": "Write the spec"
+  },
+  {
+    "input": {
+      "questions": [
+        {
+          "question": "Ship it?"
+        }
+      ]
+    },
+    "name": "ask_question",
+    "summary": "Ship it?"
+  },
+  {
+    "input": {
+      "steps": [
+        {
+          "title": "Read the code"
+        }
+      ]
+    },
+    "name": "update_steps",
+    "summary": "Read the code"
+  },
+  {
+    "input": {
+      "Subagents": [
+        {
+          "Prompt": "Review the diff",
+          "Role": "reviewer"
+        }
+      ]
+    },
+    "name": "invoke_subagent",
+    "summary": "reviewer"
+  },
+  {
+    "input": {
+      "Subagents": [
+        {
+          "Prompt": "Review the diff"
+        }
+      ]
+    },
+    "name": "invoke_subagent",
+    "summary": "Review the diff"
+  },
+  {
+    "input": {
+      "Description": "a review"
+    },
+    "name": "invoke_subagent",
+    "summary": "a review"
+  },
+  {
+    "input": {
+      "script": "export const meta = { name: 'build', description: \"Builds the \\\"piece\\\"\" };\nrun()"
+    },
+    "name": "Workflow",
+    "summary": "build · Builds the \\\"piece\\\""
+  },
+  {
+    "input": {
+      "script": "const meta = { name: `only-name` }"
+    },
+    "name": "Workflow",
+    "summary": "only-name"
+  },
+  {
+    "input": {
+      "scriptPath": "/w/flows/review.js"
+    },
+    "name": "Workflow",
+    "summary": "review"
+  },
+  {
+    "input": {
+      "name": "saved-flow"
+    },
+    "name": "Workflow",
+    "summary": "saved-flow"
+  },
+  {
+    "input": {
+      "Description": "Runs the tests"
+    },
+    "name": "run_workflow",
+    "summary": "Runs the tests"
+  },
+  {
+    "input": {
+      "ScriptPath": "/w/flows/deploy.sh"
+    },
+    "name": "run_workflow",
+    "summary": "deploy"
+  },
+  {
+    "input": {
+      "Script": "\n  echo first line\necho second"
+    },
+    "name": "run_workflow",
+    "summary": "echo first line"
+  },
+  {
+    "input": {
+      "skill": "verify-ui"
+    },
+    "name": "Skill",
+    "summary": "verify-ui"
+  },
+  {
+    "input": {
+      "args": "--update",
+      "skill": "pr-workflow"
+    },
+    "name": "Skill",
+    "summary": "pr-workflow · --update"
+  },
+  {
+    "input": {
+      "command": "explore-app"
+    },
+    "name": "Skill",
+    "summary": "explore-app"
+  },
+  {
+    "input": {
+      "status": "completed",
+      "taskId": "7"
+    },
+    "name": "TaskUpdate",
+    "summary": "#7 status completed"
+  },
+  {
+    "input": {
+      "addBlocks": [
+        "3",
+        "4"
+      ],
+      "taskId": "7"
+    },
+    "name": "TaskUpdate",
+    "summary": "#7 addBlocks 3, 4"
+  },
+  {
+    "input": {
+      "taskId": "8"
+    },
+    "name": "TaskUpdate",
+    "summary": "#8"
+  },
+  {
+    "input": {
+      "description": "x",
+      "subject": "Write the proof"
+    },
+    "name": "TaskCreate",
+    "summary": "Write the proof"
+  },
+  {
+    "input": {},
+    "name": "TaskList",
+    "summary": "all tasks"
+  },
+  {
+    "input": {
+      "task_id": "b1"
+    },
+    "name": "TaskStop",
+    "summary": "b1"
+  },
+  {
+    "input": {
+      "taskId": "9"
+    },
+    "name": "TaskGet",
+    "summary": "9"
+  },
+  {
+    "input": {
+      "block": true,
+      "task_id": "b2"
+    },
+    "name": "TaskOutput",
+    "summary": "b2"
+  },
+  {
+    "input": {
+      "Action": "stop",
+      "TaskId": "t1"
+    },
+    "name": "manage_task",
+    "summary": "stop · t1"
+  },
+  {
+    "input": {
+      "Action": "list"
+    },
+    "name": "manage_task",
+    "summary": "list"
+  },
+  {
+    "input": {
+      "CronExpression": "0 9 * * *",
+      "Prompt": "Check the build"
+    },
+    "name": "schedule",
+    "summary": "cron 0 9 * * * · Check the build"
+  },
+  {
+    "input": {
+      "DurationSeconds": 30
+    },
+    "name": "schedule",
+    "summary": "in 30s"
+  },
+  {
+    "input": {
+      "Prompt": "Later"
+    },
+    "name": "schedule",
+    "summary": "Later"
+  },
+  {
+    "input": {
+      "Description": "Fan out",
+      "Prompt": "p"
+    },
+    "name": "swarm",
+    "summary": "Fan out"
+  },
+  {
+    "input": {
+      "Prompt": "Only a prompt"
+    },
+    "name": "swarm",
+    "summary": "Only a prompt"
+  },
+  {
+    "input": {
+      "Pattern": "*.rs",
+      "SearchDirectory": "/w/crates"
+    },
+    "name": "find_by_name",
+    "summary": "*.rs in /w/crates"
+  },
+  {
+    "input": {
+      "Pattern": "*.ts"
+    },
+    "name": "find_by_name",
+    "summary": "*.ts"
+  },
+  {
+    "input": {
+      "ServerName": "docs",
+      "Uri": "docs://a"
+    },
+    "name": "read_resource",
+    "summary": "docs · docs://a"
+  },
+  {
+    "input": {
+      "Uri": "docs://b"
+    },
+    "name": "read_resource",
+    "summary": "docs://b"
+  },
+  {
+    "input": {
+      "ServerName": "docs"
+    },
+    "name": "list_resources",
+    "summary": "docs"
+  },
+  {
+    "input": {
+      "command": "echo hello from bash",
+      "description": "Print a greeting"
+    },
+    "name": "Bash",
+    "summary": "echo hello from bash"
+  },
+  {
+    "input": {
+      "description": "Only a description"
+    },
+    "name": "Bash",
+    "summary": "Only a description"
+  },
+  {
+    "input": {
+      "command": "printf 'a\\nb'\nls -la"
+    },
+    "name": "Bash",
+    "summary": "printf 'a\\nb' ls -la"
+  },
+  {
+    "input": {
+      "command": "for f in file0.txt file1.txt file2.txt file3.txt file4.txt file5.txt file6.txt file7.txt file8.txt file9.txt file10.txt file11.txt file12.txt file13.txt file14.txt file15.txt file16.txt file17.txt file18.txt file19.txt file20.txt file21.txt file22.txt file23.txt file24.txt file25.txt file26.txt file27.txt file28.txt file29.txt file30.txt file31.txt file32.txt file33.txt file34.txt file35.txt file36.txt file37.txt file38.txt file39.txt; do wc -l $f; done"
+    },
+    "name": "Bash",
+    "summary": "for f in file0.txt file1.txt file2.txt file3.txt file4.txt file5.txt file6.txt file7.txt file8.txt file9.txt file10.txt…"
+  },
+  {
+    "input": {
+      "command": "echo hel"
+    },
+    "name": "Bash",
+    "summary": "echo hel"
+  },
+  {
+    "input": {
+      "file_path": "/w/notes.txt"
+    },
+    "name": "Read",
+    "summary": "/w/notes.txt"
+  },
+  {
+    "input": {
+      "file_path": "/Users/someone/projects/level0/level1/level2/level3/level4/level5/level6/level7/level8/level9/level10/level11/level12/level13/level14/level15/level16/level17/level18/level19/notes.txt"
+    },
+    "name": "Read",
+    "summary": "…5/level6/level7/level8/level9/level10/level11/level12/level13/level14/level15/level16/level17/level18/level19/notes.txt"
+  },
+  {
+    "input": {
+      "content": "1\n2\n",
+      "file_path": "/w/numbers.txt"
+    },
+    "name": "Write",
+    "summary": "/w/numbers.txt"
+  },
+  {
+    "input": {
+      "file_path": "/private/tmp/ccm-agent-1d38"
+    },
+    "name": "Write",
+    "summary": "/private/tmp/ccm-agent-1d38"
+  },
+  {
+    "input": {},
+    "name": "Write",
+    "summary": "{}"
+  },
+  {
+    "input": {
+      "file_path": "/w/notes.txt",
+      "new_string": "delta",
+      "old_string": "beta"
+    },
+    "name": "Edit",
+    "summary": "/w/notes.txt"
+  },
+  {
+    "input": {
+      "file_path": "/w/no"
+    },
+    "name": "Edit",
+    "summary": "/w/no"
+  },
+  {
+    "input": {
+      "edits": [],
+      "file_path": "/w/a.rs"
+    },
+    "name": "MultiEdit",
+    "summary": "/w/a.rs"
+  },
+  {
+    "input": {
+      "notebook_path": "/w/n.ipynb"
+    },
+    "name": "NotebookEdit",
+    "summary": "/w/n.ipynb"
+  },
+  {
+    "input": {
+      "path": "/w",
+      "pattern": "fn main"
+    },
+    "name": "Grep",
+    "summary": "fn main"
+  },
+  {
+    "input": {
+      "pattern": "**/*.ts"
+    },
+    "name": "Glob",
+    "summary": "**/*.ts"
+  },
+  {
+    "input": {
+      "prompt": "x",
+      "url": "https://example.com"
+    },
+    "name": "WebFetch",
+    "summary": "https://example.com"
+  },
+  {
+    "input": {
+      "query": "claude code"
+    },
+    "name": "WebSearch",
+    "summary": "claude code"
+  },
+  {
+    "input": {
+      "description": "Explore the repo",
+      "prompt": "p"
+    },
+    "name": "Agent",
+    "summary": "Explore the repo"
+  },
+  {
+    "input": {
+      "prompt": "Only a prompt"
+    },
+    "name": "Task",
+    "summary": "Only a prompt"
+  },
+  {
+    "input": {
+      "message": "m",
+      "summary": "Status",
+      "to": "a"
+    },
+    "name": "SendMessage",
+    "summary": "Status"
+  },
+  {
+    "input": {
+      "content": "Just content"
+    },
+    "name": "SendMessage",
+    "summary": "Just content"
+  },
+  {
+    "input": {
+      "CommandLine": "cargo test",
+      "toolSummary": "t"
+    },
+    "name": "run_command",
+    "summary": "cargo test"
+  },
+  {
+    "input": {
+      "Path": "/w/e.txt"
+    },
+    "name": "edit_file",
+    "summary": "/w/e.txt"
+  },
+  {
+    "input": {
+      "Path": "/w/w.txt"
+    },
+    "name": "write_file",
+    "summary": "/w/w.txt"
+  },
+  {
+    "input": {
+      "Path": "/w/r.txt"
+    },
+    "name": "read_file",
+    "summary": "/w/r.txt"
+  },
+  {
+    "input": {
+      "AbsolutePath": "/w/v.txt"
+    },
+    "name": "view_file",
+    "summary": "/w/v.txt"
+  },
+  {
+    "input": {
+      "Path": "/w/v2.txt"
+    },
+    "name": "view_file",
+    "summary": "/w/v2.txt"
+  },
+  {
+    "input": {
+      "TargetFile": "/w/t.txt"
+    },
+    "name": "replace_file_content",
+    "summary": "/w/t.txt"
+  },
+  {
+    "input": {
+      "TargetFile": "/w/m.txt"
+    },
+    "name": "multi_replace_file_content",
+    "summary": "/w/m.txt"
+  },
+  {
+    "input": {
+      "TargetFile": "/w/wt.txt"
+    },
+    "name": "write_to_file",
+    "summary": "/w/wt.txt"
+  },
+  {
+    "input": {
+      "DirectoryPath": "/w"
+    },
+    "name": "list_dir",
+    "summary": "/w"
+  },
+  {
+    "input": {
+      "Query": "needle"
+    },
+    "name": "grep_search",
+    "summary": "needle"
+  },
+  {
+    "input": {
+      "Pattern": "pat"
+    },
+    "name": "grep_search",
+    "summary": "pat"
+  },
+  {
+    "input": {
+      "query": "q"
+    },
+    "name": "search_web",
+    "summary": "q"
+  },
+  {
+    "input": {
+      "Query": "Q"
+    },
+    "name": "search_web",
+    "summary": "Q"
+  },
+  {
+    "input": {
+      "Url": "https://example.org"
+    },
+    "name": "read_url_content",
+    "summary": "https://example.org"
+  },
+  {
+    "input": {
+      "description": "d",
+      "name": "helper"
+    },
+    "name": "define_subagent",
+    "summary": "helper"
+  },
+  {
+    "input": {
+      "Summary": "S"
+    },
+    "name": "send_message",
+    "summary": "S"
+  },
+  {
+    "input": {
+      "Message": "M"
+    },
+    "name": "post_message",
+    "summary": "M"
+  },
+  {
+    "input": {
+      "query": "unknown tool's query"
+    },
+    "name": "mcp__server__tool",
+    "summary": "unknown tool's query"
+  },
+  {
+    "input": {
+      "path": "/w/p"
+    },
+    "name": "mcp__server__tool",
+    "summary": "/w/p"
+  },
+  {
+    "input": {
+      "count": 3
+    },
+    "name": "mcp__server__tool",
+    "summary": "{\"count\":3}"
+  },
+  {
+    "input": {
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "name": "mcp__server__tool",
+    "summary": "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  }
+]

@@ -67,6 +67,9 @@ pub struct UserEvent {
     /// How the prompt arrived: `typed`, `queued`, `suggestion_accepted`, `sdk` or `system`. Older versions did not record it.
     #[serde(default, rename = "promptSource")]
     pub prompt_source: Option<String>,
+    /// The uuids of the earlier prompts Claude took together with this one, which the line stands for too.
+    #[serde(default, rename = "mergedSendUuids", skip_serializing_if = "Vec::is_empty")]
+    pub merged_send_uuids: Vec<String>,
     /// The Claude Code version that wrote the line.
     #[serde(default)]
     pub version: Option<String>,

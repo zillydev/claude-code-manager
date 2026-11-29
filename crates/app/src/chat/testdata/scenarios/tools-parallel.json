@@ -1,0 +1,21 @@
+{
+  "description": "Three tool calls in one message",
+  "files": {
+    "a.txt": "apple\n",
+    "b.txt": "banana\n",
+    "c.txt": "cherry\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "In a single message, call the Read tool three times in parallel, on a.txt, b.txt and c.txt. Then tell me the three words they hold."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

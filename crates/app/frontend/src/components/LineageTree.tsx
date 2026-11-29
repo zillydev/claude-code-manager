@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { invoke } from "@tauri-apps/api/core";
 import type { SessionSummary } from "../types";
@@ -24,13 +25,7 @@ export default function LineageTree({
     {},
   );
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   useEffect(() => {
     if (!root) return;

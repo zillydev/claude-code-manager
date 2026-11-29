@@ -1,0 +1,159 @@
+{
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "timeout": 180,
+  "description": "A turn that fails (the main-loop requests answered 400 by the local API stand-in) with a prompt queued behind it",
+  "api": [
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "Probe: this request is refused"
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: first",
+      "id": "a"
+    },
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: queued-after-failure",
+      "id": "b"
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "completed"
+      },
+      "timeout": 90,
+      "optional": true
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    }
+  ]
+}

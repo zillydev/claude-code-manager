@@ -234,6 +234,7 @@ mod tests {
             cwd: None, git_branch: None, forked_from: None,
             interrupted_message_id: None,
             prompt_source: None,
+            merged_send_uuids: Vec::new(),
             version: None,
         })
     }

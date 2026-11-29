@@ -1,0 +1,377 @@
+#!/usr/bin/env -S python3 -I
+"""Sanitizes a capture in the recording format into a recording that can be checked in.
+
+  scripts/sanitize [--cwd DIR]... [--config DIR] [--keep-init-lists] CAPTURE [OUT]
+
+Paths become placeholders (home /home/user, each cwd /work, the config dir /config, the temp dir /tmp, Claude's
+/tmp/claude-<uid> /tmp/claude), in place and in their dashed project-dir form; `pid`, `credential_expires_at`, socket
+pids, `mcpsrv_` connector ids and a local API stand-in's port become constants; `email` and `organization` keys are
+removed, and their values become user@example.com and "the organization" wherever else they appear; account and
+organization uuids become a fixed uuid. IANA time zone names (Europe/Kyiv, and links such as Europe/Kiev) become UTC:
+they name a place. A streamed block's deltas are rewritten as one text, since a value can be split across them. The
+meta line keeps only the arguments and variables META_ARGS and META_ENV name. Usage, cost, ids, timestamps and tool
+names are kept, and lines nothing matched stay byte for byte. For size, the session file's api-request-shape and
+api-request-blob lines (no uuid, never read by ccm) are dropped, the big chained attachments (ELIDED) keep only their
+place in the chain, and the initialize answer's commands, agents and models keep 3 entries unless --keep-init-lists. A cwd not given is read from the capture's `cwd`
+fields, the config dir from the meta line's CLAUDE_CONFIG_DIR.
+
+It then checks the result for the user's name and each 4-letter word of it, login, email, organization, hostname and
+home directory, read from the system, from the config dir's signed-in account (.claude.json) and from the capture's
+own `email` and `organization` fields, and exits 1 naming only the kind and the line, never the value.
+SANITIZE_HOME, SANITIZE_NAMES, SANITIZE_EMAILS, SANITIZE_ORGS and SANITIZE_HOSTS (comma-separated) add identities,
+for tests. OUT is written only when it passes; without OUT the result goes to stdout.
+"""
+
+import bisect
+import itertools
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import zoneinfo
+
+STREAMS = ("stdin", "stdout", "stderr", "file")
+PID = 1
+CREDENTIAL_EXPIRES_AT = "2100-01-01T00:00:00.000Z"
+REMOVED_KEYS = ("email", "organization")
+ACCOUNT_IDS = ("accountUuid", "organizationUuid", "account_uuid", "organization_uuid")
+ZERO_UUID = "00000000-0000-4000-8000-000000000000"
+UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+# What a recording's meta line may keep: the chat host's arguments and the variables recordings are made with.
+META_ENV = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
+META_ARGS = {"-p", "--print", "--input-format", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+             "--replay-user-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions",
+             "--session-id", "--resume", "--model", "haiku", "sonnet", "opus", "--permission-mode", "default",
+             "acceptEdits", "plan", "bypassPermissions"}
+
+
+def dashed(path):
+    """Claude Code's project dir name for a cwd."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def variants(path):
+    """A path as given and with links resolved; /var and /private/var name one place on macOS."""
+    out = {path.rstrip("/")}
+    real = os.path.realpath(path)
+    out.add(real)
+    for p in list(out):
+        if p.startswith("/private/"):
+            out.add(p[len("/private"):])
+    return [p for p in out if len(p) > 1]
+
+
+def strip_keys(v, found):
+    if isinstance(v, dict):
+        for k in REMOVED_KEYS:
+            if isinstance(v.get(k), str):
+                found.setdefault(k, set()).add(v.pop(k))
+        for k in ACCOUNT_IDS:
+            if isinstance(v.get(k), str) and v[k]:
+                found.setdefault("id", set()).add(v[k])
+        for x in v.values():
+            strip_keys(x, found)
+    elif isinstance(v, list):
+        for x in v:
+            strip_keys(x, found)
+
+
+def cwds_in(v, out):
+    if isinstance(v, dict):
+        if isinstance(v.get("cwd"), str) and v["cwd"].startswith("/"):
+            out.append(v["cwd"])
+        for x in v.values():
+            cwds_in(x, out)
+    elif isinstance(v, list):
+        for x in v:
+            cwds_in(x, out)
+
+
+def parse(raw):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def time_zones():
+    """Every IANA zone name with an area (Europe/Kyiv, and links such as Europe/Kiev): each names a place.
+    One-word names (Japan, EST) are left, since they are also ordinary words."""
+    names = [n for n in zoneinfo.available_timezones() if "/" in n]
+    if not names:
+        sys.exit("sanitize: no time zone database to find zone names with")
+    alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_/+])" % alternation)
+
+
+DROPPED_FILE_TYPES = {"api-request-shape", "api-request-blob"}
+ELIDED = {"prompt_snapshot", "skill_listing", "deferred_tools_delta", "agent_listing_delta", "mcp_instructions_delta"}
+INIT_LISTS = ("commands", "agents", "models")
+
+
+def trim(records, keep_lists):
+    """The records without what only makes them big: see the module's doc."""
+    inits = set()
+    out = []
+    for rec in records:
+        v = parse(rec.get("stdin") or "")
+        if isinstance(v, dict) and v.get("type") == "control_request" and (v.get("request") or {}).get("subtype") == "initialize":
+            inits.add(v.get("request_id"))
+        v = parse(rec.get("file") or "")
+        if isinstance(v, dict):
+            if v.get("type") in DROPPED_FILE_TYPES and "uuid" not in v and "parentUuid" not in v:
+                continue
+            kind = (v.get("attachment") or {}).get("type") if v.get("type") == "attachment" else None
+            if kind in ELIDED and "uuid" in v:
+                kept = {k: v[k] for k in ("type", "uuid", "parentUuid", "timestamp") if k in v}
+                rec["file"] = json.dumps(kept | {"attachment": {"type": kind, "elided": True}}, separators=(",", ":"))
+        v = parse(rec.get("stdout") or "")
+        if not keep_lists and isinstance(v, dict) and v.get("type") == "control_response":
+            answer = (v.get("response") or {}).get("response")
+            if (v.get("response") or {}).get("request_id") in inits and isinstance(answer, dict):
+                for k in INIT_LISTS:
+                    if isinstance(answer.get(k), list):
+                        answer[k] = answer[k][:3]
+                rec["stdout"] = json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+        out.append(rec)
+    return out
+
+
+DELTA_FIELDS = {"text_delta": "text", "thinking_delta": "thinking", "input_json_delta": "partial_json"}
+
+
+def block_deltas(records):
+    """Each streamed block's deltas, in order: (record index, parsed line, delta, its text field)."""
+    streams, messages = {}, {}
+    for i, rec in enumerate(records):
+        raw = rec.get("stdout")
+        if not isinstance(raw, str) or '"stream_event"' not in raw:
+            continue
+        v = parse(raw)
+        if not isinstance(v, dict) or v.get("type") != "stream_event":
+            continue
+        ev, parent = v.get("event") or {}, v.get("parent_tool_use_id")
+        if ev.get("type") == "message_start":
+            messages[parent] = messages.get(parent, 0) + 1
+        elif ev.get("type") == "content_block_delta":
+            d = ev.get("delta") or {}
+            field = DELTA_FIELDS.get(d.get("type"))
+            if field and isinstance(d.get(field), str):
+                streams.setdefault((parent, messages.get(parent, 0), ev.get("index")), []).append((i, v, d, field))
+    return streams
+
+
+def resplit(pieces, pat, repl):
+    """pat replaced in the pieces' joined text; a match's replacement goes to the piece it starts in."""
+    joined = "".join(pieces)
+    ends = list(itertools.accumulate(len(p) for p in pieces))
+    starts = [e - len(p) for e, p in zip(ends, pieces)]
+    out = [[] for _ in pieces]
+
+    def copy(a, b):
+        for j, (s, e) in enumerate(zip(starts, ends)):
+            if s < b and e > a:
+                out[j].append(joined[max(a, s):min(b, e)])
+
+    pos = 0
+    for m in pat.finditer(joined):
+        copy(pos, m.start())
+        out[bisect.bisect_right(ends, m.start())].append(repl(m))
+        pos = m.end()
+    copy(pos, len(joined))
+    return ["".join(o) for o in out]
+
+
+def signed_in_account(config):
+    """The config dir's signed-in account (its .claude.json oauthAccount), read for the check, never printed."""
+    try:
+        with open(os.path.join(config, ".claude.json")) as f:
+            account = json.load(f).get("oauthAccount")
+    except (OSError, TypeError, ValueError, AttributeError):
+        return {}
+    return account if isinstance(account, dict) else {}
+
+
+def hostnames():
+    names = [socket.gethostname()]
+    for key in ("ComputerName", "LocalHostName"):
+        try:
+            names.append(subprocess.run(["scutil", "--get", key], capture_output=True, text=True, timeout=5).stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    names += [n.removesuffix(".local") for n in names]
+    return [n for n in names if n]
+
+
+def git_config(key):
+    try:
+        r = subprocess.run(["git", "config", "--global", key], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip()
+
+
+def main(argv):
+    cwds, config, rest, keep_lists = [], None, [], False
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--keep-init-lists":
+            keep_lists = True
+            i += 1
+        elif argv[i] == "--cwd":
+            cwds.append(argv[i + 1])
+            i += 2
+        elif argv[i] == "--config":
+            config = argv[i + 1]
+            i += 2
+        elif argv[i].startswith("-"):
+            sys.exit(__doc__.split("\n\n")[1])
+        else:
+            rest.append(argv[i])
+            i += 1
+    if len(rest) not in (1, 2):
+        sys.exit(__doc__.split("\n\n")[1])
+    capture, out_path = rest[0], (rest[1] if len(rest) == 2 else None)
+
+    records = [json.loads(l) for l in open(capture) if l.strip()]
+    account = pwd.getpwuid(os.getuid())
+    homes = [account.pw_dir] + [h for h in os.environ.get("SANITIZE_HOME", "").split(",") if h]
+
+    found = {}
+    base_url = None
+    for rec in records:
+        if "meta" in rec:
+            env = rec["meta"].get("env") or {}
+            config = config or env.get("CLAUDE_CONFIG_DIR")
+            base_url = env.get("ANTHROPIC_BASE_URL")
+            rec["meta"]["env"] = {k: v for k, v in env.items() if k in META_ENV}
+            rec["meta"]["args"] = [a if a in META_ARGS or UUID.fullmatch(a) else "<arg>" for a in rec["meta"].get("args") or []]
+            continue
+        v = parse(next((rec[s] for s in STREAMS if isinstance(rec.get(s), str)), ""))
+        if v is not None:
+            cwds_in(v, cwds)
+            strip_keys(v, found)
+    cwds = list(dict.fromkeys(cwds))
+    # The account's own values also reach text the CLI writes, such as the session file's userEmail context.
+    account_values = [(e, "user@example.com") for e in found.get("email", ())]
+    account_values += [(o, "the organization") for o in found.get("organization", ()) if len(o) >= 3]
+    account_values += [(i, ZERO_UUID) for i in found.get("id", ())]
+    account_pattern = account_values and re.compile(
+        "|".join(re.escape(v) for v, _ in sorted(account_values, key=lambda x: -len(x[0]))), re.I)
+    account_by = {v.lower(): r for v, r in account_values}
+
+    places = []
+    for n, c in enumerate(cwds):
+        places.append((c, "/work" if n == 0 else f"/work-{n + 1}"))
+    if config:
+        places.append((config, "/config"))
+    places.append((tempfile.gettempdir(), "/tmp"))
+    places += [(h, "/home/user") for h in homes]
+    pairs = {}
+    for path, placeholder in places:
+        for p in variants(path):
+            pairs.setdefault(p, placeholder)
+            pairs.setdefault(dashed(p), dashed(placeholder))
+    # Longest first, so a cwd under the home becomes /work and not /home/user/…
+    pattern = re.compile("|".join(re.escape(p) + r"(?![A-Za-z0-9_])" for p in sorted(pairs, key=len, reverse=True)))
+
+    connectors = {}
+    rewrites = [
+        (pattern, lambda m: pairs[m.group(0)]),
+        (time_zones(), lambda m: "UTC"),
+        (re.compile(r"(?:/private)?/tmp/claude-\d+(?![0-9])"), lambda m: "/tmp/claude"),
+        (re.compile(r"(/tmp/cc-socks/)\d+(\.sock)"), lambda m: f"{m.group(1)}1{m.group(2)}"),
+        (re.compile(r"\bmcpsrv_[A-Za-z0-9]+"),
+         lambda m: connectors.setdefault(m.group(0), f"mcpsrv_{len(connectors) + 1:024d}")),
+    ]
+    local_api = re.match(r"https?://(127\.0\.0\.1|localhost):\d+", base_url or "")
+    if local_api:
+        rewrites.append((re.compile(re.escape(local_api.group(0)) + r"(?![0-9])"),
+                         lambda m: f"http://{local_api.group(1)}:0"))
+    if account_pattern:
+        rewrites.append((account_pattern, lambda m: account_by[m.group(0).lower()]))
+
+    def text(s):
+        for pat, repl in rewrites:
+            s = pat.sub(repl, s)
+        s = re.sub(r'("pid"\s*:\s*)\d+', rf"\g<1>{PID}", s)
+        return re.sub(r'("credential_expires_at"\s*:\s*)"[^"]*"', rf'\g<1>"{CREDENTIAL_EXPIRES_AT}"', s)
+
+    def line(raw):
+        if re.search(r'"(?:%s)"\s*:\s*"' % "|".join(REMOVED_KEYS), raw):
+            v = parse(raw)
+            if v is not None:
+                strip_keys(v, found)
+                raw = json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+        return text(raw)
+
+    for rec in records:
+        if "meta" in rec:
+            rec["meta"] = json.loads(text(json.dumps(rec["meta"], ensure_ascii=False)))
+        else:
+            for s in STREAMS:
+                if isinstance(rec.get(s), str):
+                    rec[s] = line(rec[s])
+            if isinstance(rec.get("path"), str):
+                rec["path"] = text(rec["path"])
+
+    records = trim(records, keep_lists)
+
+    # A value can be split across a block's deltas, so each block's deltas are rewritten and checked as one text.
+    streams = block_deltas(records)
+    for items in streams.values():
+        pieces = [d[f] for _, _, d, f in items]
+        for pat, repl in rewrites:
+            pieces = resplit(pieces, pat, repl)
+        for (i, v, d, f), piece in zip(items, pieces):
+            if piece != d[f]:
+                d[f] = piece
+                records[i]["stdout"] = json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+    out = [json.dumps(rec, separators=(",", ":"), ensure_ascii=False) for rec in records]
+
+    needles = {"home directory": set(), "name": set(), "email": set()}
+    for h in homes:
+        for p in variants(h):
+            needles["home directory"] |= {p, dashed(p)}
+    signed_in = signed_in_account(config)
+    names = [account.pw_name, account.pw_gecos.split(",")[0], git_config("user.name"),
+             signed_in.get("fullName"), signed_in.get("displayName")] + os.environ.get("SANITIZE_NAMES", "").split(",")
+    names = [n.strip() for n in names if n and len(n.strip()) >= 3]
+    needles["name"] |= set(names) | {w for n in names for w in re.findall(r"[^\W\d_]{4,}", n) if len(n.split()) > 1}
+    emails = [git_config("user.email"), signed_in.get("emailAddress")] + os.environ.get("SANITIZE_EMAILS", "").split(",")
+    needles["email"] |= {e for e in emails + sorted(found.get("email", ())) if e and "@" in e}
+    orgs = [signed_in.get("organizationName")] + os.environ.get("SANITIZE_ORGS", "").split(",")
+    needles["organization"] = {o for o in orgs + sorted(found.get("organization", ())) if o and len(o) >= 3}
+    needles["hostname"] = {h for h in hostnames() + os.environ.get("SANITIZE_HOSTS", "").split(",") if len(h) >= 3}
+
+    leaks = []
+    for n, l in enumerate(out, 1):
+        low = l.lower()
+        for kind, values in needles.items():
+            if any(v.lower() in low for v in values):
+                stream = next((s for s in STREAMS if s in json.loads(l)), "meta")
+                leaks.append(f"the user's {kind} on line {n} ({stream})")
+    for items in streams.values():
+        joined = "".join(d[f] for _, _, d, f in items).lower()
+        for kind, values in needles.items():
+            if any(v.lower() in joined for v in values):
+                leaks.append(f"the user's {kind} in the deltas from line {items[0][0] + 1}")
+    if leaks:
+        for l in leaks:
+            print(f"sanitize: {l}", file=sys.stderr)
+        sys.exit(f"sanitize: {len(leaks)} left in the result; nothing written")
+
+    result = "\n".join(out) + "\n"
+    if out_path:
+        with open(out_path, "w") as f:
+            f.write(result)
+    else:
+        sys.stdout.write(result)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

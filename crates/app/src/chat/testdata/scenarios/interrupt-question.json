@@ -1,0 +1,38 @@
+{
+  "description": "An AskUserQuestion pending for 5 s, then an interrupt",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use AskUserQuestion to ask me: tea or coffee?"
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool",
+        "request.tool_name": "AskUserQuestion"
+      }
+    },
+    {
+      "wait": {
+        "type": "never"
+      },
+      "optional": true,
+      "timeout": 5
+    },
+    {
+      "send": "interrupt"
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

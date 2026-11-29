@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { onEscape } from "../lib/escStack";
 import { createPortal } from "react-dom";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import type { RenderedImage } from "../types";
@@ -16,14 +17,7 @@ export default function InlineImage({ image, alt, className = "max-h-64" }: { im
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation(); // don't also close a find bar / modal underneath
-        setOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return onEscape(() => setOpen(false));
   }, [open]);
 
   return (

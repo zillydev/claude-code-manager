@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { TAG_PALETTE, nextPaletteColor, type Tag } from "../lib/sessionMeta";
@@ -10,13 +11,7 @@ export default function TagManager({ onClose }: { onClose: () => void }) {
   const { meta, upsertTag, renameTag, removeTag, setTagArchived } = useSessionMeta();
   const [newName, setNewName] = useState("");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   // How many sessions use each tag (shown per row).
   const usage = useMemo(() => {

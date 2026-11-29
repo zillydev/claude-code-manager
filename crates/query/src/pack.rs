@@ -89,7 +89,7 @@ fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Z
     };
     let prompt = |s: &Slice| {
         let turn = &doc.turns[s.turn];
-        turn.kind.is_user_side() && !turn.prose().starts_with("[Request interrupted by user")
+        turn.kind.is_user_side() && turn.kind != Kind::Interrupt
     };
     let mut starts: Vec<usize> = (0..own.len()).filter(|i| *i == 0 || prompt(&own[*i])).collect();
     starts.push(own.len());

@@ -20,3 +20,21 @@ export function debounce<A extends unknown[]>(ms: number, fn: (...args: A) => vo
   call.cancel = () => clearTimeout(id);
   return call;
 }
+
+const tickers = new Set<() => void>();
+let ticking: ReturnType<typeof setInterval> | undefined;
+
+/** Calls `listener` once a second, for a clock on screen; one interval shared by every listener. Returns a stop. */
+export function everySecond(listener: () => void): () => void {
+  tickers.add(listener);
+  ticking ??= setInterval(() => tickers.forEach((l) => l()), 1000);
+  return () => {
+    tickers.delete(listener);
+    if (tickers.size > 0 || ticking === undefined) return;
+    clearInterval(ticking);
+    ticking = undefined;
+  };
+}
+
+/** The wall clock in epoch milliseconds, which the host's activity times are read against. */
+export const nowMs = (): number => Date.now();

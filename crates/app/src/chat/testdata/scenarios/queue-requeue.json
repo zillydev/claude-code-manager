@@ -1,0 +1,209 @@
+{
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "timeout": 120,
+  "description": "requeue_if_interrupted_within_ms on a prompt that becomes its own turn: stopped once at its start, before its model request; then another stopped after its model request began and before the reply, and again if it comes back",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "a"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:b}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: requeued-b"
+        },
+        "origin": {
+          "kind": "human"
+        },
+        "requeue_if_interrupted_within_ms": 10000
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "r1",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:a}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "started"
+      },
+      "timeout": 60,
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "r2",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:b}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "timeout": 60
+    },
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "c"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:d}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: requeued-d"
+        },
+        "origin": {
+          "kind": "human"
+        },
+        "requeue_if_interrupted_within_ms": 10000
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "r3",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:c}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "started"
+      },
+      "timeout": 60
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "status",
+        "status": "requesting"
+      },
+      "timeout": 30,
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "r4",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:d}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "queued"
+      },
+      "optional": true,
+      "timeout": 20
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "started"
+      },
+      "optional": true,
+      "timeout": 20
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "status",
+        "status": "requesting"
+      },
+      "optional": true,
+      "timeout": 20,
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "r5",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:d}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "queued"
+      },
+      "optional": true,
+      "timeout": 20
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    }
+  ]
+}

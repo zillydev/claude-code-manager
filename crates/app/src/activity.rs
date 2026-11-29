@@ -24,6 +24,7 @@ pub struct PendingSession {
 
 fn stamp(a: &mut SessionActivity, h: Option<&Hosted>, exited: Option<i64>) {
     a.hosted = h.is_some();
+    a.host = h.map(|h| h.kind);
     a.owner = h.map(|h| h.owner.clone());
     a.state.terminal = h.map(|h| Terminal {
         started_at: h.started_at,
@@ -163,6 +164,7 @@ mod tests {
             session_id: id.into(),
             provider: Provider::Claude,
             owner: "main".into(),
+            kind: crate::chat::HostKind::Terminal,
             last_busy_at: NOW - 1,
             last_interrupt_at: 0,
             program: None,
@@ -207,6 +209,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
         assert!(r.hosted);
+        assert_eq!(r.host, Some(crate::chat::HostKind::Terminal));
         assert_eq!(r.owner.as_deref(), Some("main"));
         assert_eq!(r.last_event_at, NOW - 5, "dated from the spawn");
         let expected = paths::session_file_path(Path::new("/root"), "/work/mono", uuid::Uuid::parse_str(ID).unwrap());
@@ -265,7 +268,7 @@ mod tests {
         stamp_hosted(&mut activity, &[], &exits, || vec![quiet], &roots());
         let rows = derive(&activity, &[], &BTreeMap::new(), NOW);
         assert_eq!(rows.len(), 2, "the scan skipped the second; it is minted");
-        assert!(rows.iter().all(|r| r.status.indicator == Indicator::Idle && !r.hosted));
+        assert!(rows.iter().all(|r| r.status.indicator == Indicator::Idle && !r.hosted && r.host.is_none()));
     }
 
     #[test]

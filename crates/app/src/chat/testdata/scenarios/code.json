@@ -1,0 +1,16 @@
+{
+  "description": "A reply with a fenced code block",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with only a Python function `add(a, b)` that returns their sum, in a fenced code block, and no other text."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

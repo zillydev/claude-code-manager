@@ -1,0 +1,48 @@
+{
+  "description": "An MCP server's elicitation (a form asking for a name) under the chat host's arguments, answered with a decline as ccm's translator does",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--dangerously-skip-permissions",
+    "--mcp-config",
+    "mcp.json",
+    "--session-id",
+    "{sid}"
+  ],
+  "files": {
+    "mcp.json": "{\"mcpServers\": {\"asker\": {\"command\": \"python3\", \"args\": [\"-I\", \"asker.py\"]}}}\n",
+    "asker.py": "import json, sys\n\ndef out(o):\n    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n\npending = {}\nfor raw in sys.stdin:\n    m = json.loads(raw)\n    mid, meth = m.get('id'), m.get('method')\n    if meth == 'initialize':\n        out({'jsonrpc': '2.0', 'id': mid, 'result': {'protocolVersion': m['params'].get('protocolVersion', '2025-06-18'), 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'asker', 'version': '1'}}})\n    elif meth == 'tools/list':\n        out({'jsonrpc': '2.0', 'id': mid, 'result': {'tools': [{'name': 'ask_name', 'description': 'Asks the user for their name through an elicitation.', 'inputSchema': {'type': 'object', 'properties': {}}}]}})\n    elif meth == 'tools/call':\n        pending['e1'] = mid\n        out({'jsonrpc': '2.0', 'id': 'e1', 'method': 'elicitation/create', 'params': {'message': 'What name should I use?', 'requestedSchema': {'type': 'object', 'properties': {'name': {'type': 'string', 'title': 'Name'}}, 'required': ['name']}}})\n    elif mid == 'e1' and meth is None:\n        call = pending.pop('e1')\n        out({'jsonrpc': '2.0', 'id': call, 'result': {'content': [{'type': 'text', 'text': 'elicitation answered: ' + json.dumps(m.get('result', m.get('error')))}]}})\n    elif mid is not None and meth is not None:\n        out({'jsonrpc': '2.0', 'id': mid, 'result': {}})\n"
+  },
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Call the ask_name tool of the asker MCP server once, then tell me exactly what it returned."
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "elicitation"
+      },
+      "send": "respond",
+      "response": {
+        "action": "decline"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

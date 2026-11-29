@@ -1,0 +1,19 @@
+{
+  "description": "One Edit call (a Read may come first)",
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Edit tool to replace the word beta with delta in notes.txt (read it first if you must), then say done."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

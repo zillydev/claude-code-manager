@@ -1,0 +1,43 @@
+{
+  "description": "Control requests and what initialize reports: setters ahead of the first prompt, every allowed read, refusals, a request mid-tool, a skill reload, a background subagent an interrupt spares, a request withdrawn",
+  "keep_init_lists": true,
+  "initialize": {"perTaskStopAffordance": true},
+  "files": {
+    "skill.md": "---\nname: greet-control\ndescription: Say hello for the control recording\n---\nReply with exactly: hello from the skill\n"
+  },
+  "steps": [
+    {"send": "line", "line": {"type": "control_request", "request_id": "setup-model", "request": {"subtype": "set_model", "model": "sonnet"}}},
+    {"send": "line", "line": {"type": "control_request", "request_id": "setup-effort", "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}}},
+    {"send": "prompt", "text": "Do not run any tool. Reply with exactly: first"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
+    {"send": "request", "request": {"subtype": "get_settings"}},
+    {"send": "request", "request": {"subtype": "set_model", "model": "haiku"}},
+    {"send": "request", "request": {"subtype": "get_usage"}},
+    {"send": "request", "request": {"subtype": "get_context_usage"}},
+    {"send": "request", "request": {"subtype": "get_session_cost"}},
+    {"send": "request", "request": {"subtype": "list_models"}},
+    {"send": "request", "request": {"subtype": "mcp_status"}},
+    {"send": "request", "request": {"subtype": "file_suggestions", "query": "sk"}},
+    {"send": "request", "request": {"subtype": "set_max_thinking_tokens", "max_thinking_tokens": null}},
+    {"send": "request", "request": {"subtype": "stop_task", "task_id": "no-such-task"}},
+    {"send": "request", "request": {"subtype": "no_such_thing"}},
+    {"send": "request", "request": {"subtype": "set_model", "model": "no-such-model-xyz"}},
+    {"send": "prompt", "text": "Run the bash command `sleep 8` and then reply with exactly: slept"},
+    {"wait": {"type": "assistant", "parent_tool_use_id": null, "message.content.0.type": "tool_use"}, "send": "request", "request": {"subtype": "get_usage"}},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
+    {"send": "prompt", "text": "Run the bash command `mkdir -p .claude/skills/greet-control && cp skill.md .claude/skills/greet-control/SKILL.md`, then reply with exactly: copied"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "accept_requests": true},
+    {"send": "line", "line": {"type": "control_request", "request_id": "reload", "request": {"subtype": "reload_skills"}}},
+    {"wait": {"type": "system", "subtype": "commands_changed"}, "timeout": 60},
+    {"wait": {"type": "control_response", "response.request_id": "reload"}, "optional": true, "timeout": 30},
+    {"send": "prompt", "text": "Use the Agent tool with run_in_background set to true to start a general-purpose subagent with the prompt: Run the bash command `sleep 20`, then reply with exactly: agent done. Do not wait for it. Then run the bash command `sleep 60` yourself in the foreground, not in the background."},
+    {"wait": {"type": "system", "subtype": "task_started", "task_type": "local_agent"}, "timeout": 120},
+    {"wait": {"type": "assistant", "parent_tool_use_id": null, "message.content.0.type": "tool_use", "message.content.0.name": "Bash"}, "timeout": 120, "send": "interrupt"},
+    {"wait": {"type": "result"}},
+    {"wait": {"type": "system", "subtype": "task_notification", "status": "completed"}, "timeout": 180},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "optional": true, "timeout": 90},
+    {"send": "line", "line": {"type": "control_request", "request_id": "withdrawn", "request": {"subtype": "get_context_usage"}}},
+    {"send": "line", "line": {"type": "control_cancel_request", "request_id": "withdrawn"}},
+    {"wait": {"type": "control_response", "response.request_id": "withdrawn"}, "timeout": 30}
+  ]
+}

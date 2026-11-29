@@ -417,7 +417,13 @@ pub(super) fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uu
     let mut on_path: HashSet<Uuid> = HashSet::new();
     if let Ok(session) = open_session(path.to_path_buf(), String::new()) {
         for turn in &render_session(&session).turns {
-            if matches!(turn, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. } | RenderedTurn::Command { .. }) {
+            if matches!(
+                turn,
+                RenderedTurn::User { .. }
+                    | RenderedTurn::Assistant { .. }
+                    | RenderedTurn::Command { .. }
+                    | RenderedTurn::Interrupted { .. }
+            ) {
                 on_path.extend(turn.uuids().iter().filter_map(|u| Uuid::parse_str(u).ok()).filter(|u| wanted.contains(u)));
             }
         }
@@ -1182,6 +1188,31 @@ mod tests {
         assert!(long.ends_with('…') && long.chars().count() == 60, "got: {long:?}");
         assert!(!got.contains_key(&Uuid::parse_str("00000000-0000-0000-0000-0000000000ff").unwrap()));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fork_point_at_an_interrupt_marker_reads_as_shown() {
+        use std::collections::HashSet;
+        let root = std::env::temp_dir().join(format!("cm-snip-marker-{}", std::process::id()));
+        let proj = root.join("projects").join("-tmp-proj");
+        fs::create_dir_all(&proj).unwrap();
+        let path = proj.join("00000000-0000-0000-0000-0000000000b0.jsonl");
+        let (u1, u2) = ("00000000-0000-0000-0000-0000000000b1", "00000000-0000-0000-0000-0000000000b2");
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                format_args!(r#"{{"type":"user","uuid":"{u1}","parentUuid":null,"message":{{"role":"user","content":"go"}}}}"#),
+                format_args!(
+                    r#"{{"type":"user","uuid":"{u2}","parentUuid":"{u1}","message":{{"role":"user","content":[{{"type":"text","text":"[Request interrupted by user]"}}]}}}}"#
+                ),
+            ),
+        )
+        .unwrap();
+        let wanted: HashSet<Uuid> = [Uuid::parse_str(u2).unwrap()].into_iter().collect();
+        let got = branch_snippets(&path, &wanted);
+        assert!(got[&Uuid::parse_str(u2).unwrap()].on_path, "{got:?}");
         let _ = fs::remove_dir_all(&root);
     }
 

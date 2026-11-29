@@ -2,6 +2,7 @@ pub mod clone;
 pub mod display;
 pub mod event;
 pub mod file_changes;
+pub mod local_command;
 pub mod parse;
 pub mod raw;
 pub mod reader;

@@ -1,0 +1,42 @@
+{
+  "description": "The first main-loop request answered 500 api_error, retries capped at 0, then a prompt that passes through",
+  "env": {
+    "CLAUDE_CODE_MAX_RETRIES": "0"
+  },
+  "api": [
+    {
+      "status": 500,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "api_error",
+          "message": "Internal server error"
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: server"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: after server"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

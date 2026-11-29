@@ -26,7 +26,7 @@ u="document.querySelector('[data-seg-id\$=\":user-text\"]')"
 [[ "$(scripts/ui js "getComputedStyle($q).fontSize === getComputedStyle($u).fontSize && +getComputedStyle($q).fontWeight >= 500")" == true ]]
 # Right-aligned like the user's own messages: each answer ends where a user bubble ends.
 [[ "$(scripts/ui js "(() => { const r = $u.getBoundingClientRect().right; return $bubbles.every((b) => Math.abs(b.getBoundingClientRect().right - r) < 2) })()")" == true ]]
-# A question still waiting for its answer keeps the tool row.
+# A question with no answer keeps the tool row: no host runs this session, so no card waits on it.
 scripts/ui wait 'text=Bump to which version?' --timeout 5
 
 # Conversation hides tool calls but keeps the answers, and drops the unanswered card.

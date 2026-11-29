@@ -2,13 +2,14 @@ use std::collections::HashMap;
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
 
+use crate::chat::HostKind;
 use crate::terminal::{self, TerminalState};
 
 use claude_code_manager_core::session::clone::{clone_prefix, CloneOpts, CommitResult};
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::session::render::{
-    extend_stats, render_appended, render_session, tool_result_updates, messages_since_compaction,
+    extend_stats, render_appended, render_session, tool_result_updates, tail_seam, TailSeam,
     Heading, RenderedImage, RenderedSession, RenderedTurn, SessionStats, ToolResultUpdate,
 };
 use claude_code_manager_core::session::status::{FileTurn, SessionState, Verdict};
@@ -235,7 +236,7 @@ pub async fn open_session(
             let from = TailFrom {
                 offset: session.bytes_read,
                 naming: summary::Naming::of(&session.events),
-                messages_since_compaction: messages_since_compaction(&session, &rendered),
+                seam: tail_seam(&session, &rendered),
             };
             Ok((rendered, Follow::Claude(from)))
         })
@@ -381,7 +382,7 @@ struct LiveStats {
 struct TailFrom {
     offset: u64,
     naming: summary::Naming,
-    messages_since_compaction: Option<usize>,
+    seam: TailSeam,
 }
 
 fn tail_loop(
@@ -391,7 +392,7 @@ fn tail_loop(
     mut live: LiveStats,
     mut send: impl FnMut(TailUpdate) -> bool,
 ) {
-    let TailFrom { mut offset, mut naming, mut messages_since_compaction } = from;
+    let TailFrom { mut offset, mut naming, mut seam } = from;
     let path = std::path::PathBuf::from(file_path);
 
     while next_change(&rx) {
@@ -419,7 +420,7 @@ fn tail_loop(
             return;
         }
 
-        let new_turns = render_appended(&outcome.events, &mut messages_since_compaction);
+        let new_turns = render_appended(&outcome.events, &mut seam);
 
         // Back-fill results for tool calls rendered in an EARLIER batch: a slow
         // tool's result arrives minutes after its call, in its own tail read, so
@@ -550,21 +551,33 @@ pub struct TerminalOpenResult {
     pub pty_key: Option<String>,
     /// Owner window label when `busy`, so the frontend can offer "switch to it".
     pub owner: Option<String>,
+    /// The busy host's kind, telling "live in chat here" from "open in another window".
+    pub host: Option<HostKind>,
 }
 
 impl TerminalOpenResult {
-    fn of(status: &str, pty_key: Option<&str>, owner: Option<&str>) -> Self {
-        TerminalOpenResult { status: status.into(), pty_key: pty_key.map(str::to_string), owner: owner.map(str::to_string) }
+    fn of(status: &str, pty_key: Option<&str>, owner: Option<&str>, host: Option<HostKind>) -> Self {
+        TerminalOpenResult { status: status.into(), pty_key: pty_key.map(str::to_string), owner: owner.map(str::to_string), host }
     }
 }
 
-/// Where and how a terminal starts, worked out before taking the pool's lock.
-struct Plan {
-    cwd: String,
-    fresh: bool,
+/// Where and how a host starts, worked out before taking the pool's lock.
+pub(crate) struct Plan {
+    pub cwd: String,
+    pub fresh: bool,
 }
 
-fn plan_claude(session_id: &str, file_path: &str, new_cwd: Option<String>) -> Result<Plan, String> {
+/// Rejects an id that is not a UUID: session ids reach the CLI's argv, where one starting with `-` reads as a flag.
+pub(crate) fn valid_id(what: &str, id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| format!("invalid {what}: {id:?}"))
+}
+
+/// The owner and kind of the session's host, for a `busy` answer.
+pub(crate) fn busy_with(pool: &TerminalState, session_id: &str) -> (Option<String>, Option<HostKind>) {
+    pool.occupant(session_id).map_or((None, None), |(o, k)| (Some(o.to_string()), Some(k)))
+}
+
+pub(crate) fn plan_claude(session_id: &str, file_path: &str, new_cwd: Option<String>) -> Result<Plan, String> {
     // `new_cwd` Some → a session created here, spawned in that dir. None → resume
     // an existing session, cwd from its first cwd event.
     let file_exists = new_cwd.is_some() && session_file_exists(std::path::Path::new(file_path), session_id);
@@ -596,12 +609,15 @@ fn plan_agy(session_id: &str, file_path: &str, new_cwd: Option<String>) -> Resul
 
 /// How a window may take a session's terminal right now; `None` when it may spawn one.
 fn taken(guard: &TerminalState, session_id: &str, label: &str) -> Option<TerminalOpenResult> {
-    if guard.is_tearing_down(session_id) {
-        return Some(TerminalOpenResult::of("closing", None, None));
+    if let Some(kind) = guard.closing(session_id) {
+        return Some(TerminalOpenResult::of("closing", None, None, Some(kind)));
     }
-    match terminal::open_decision(guard.owner(session_id), label) {
-        terminal::OpenDecision::Reuse => Some(TerminalOpenResult::of("reused", guard.key_of(session_id), None)),
-        terminal::OpenDecision::Busy => Some(TerminalOpenResult::of("busy", None, guard.owner(session_id))),
+    match terminal::open_decision(guard.occupant(session_id), label, HostKind::Terminal) {
+        terminal::OpenDecision::Reuse => Some(TerminalOpenResult::of("reused", guard.key_of(session_id), None, None)),
+        terminal::OpenDecision::Busy => {
+            let (owner, host) = busy_with(guard, session_id);
+            Some(TerminalOpenResult::of("busy", None, owner.as_deref(), host))
+        }
         terminal::OpenDecision::Spawn => None,
     }
 }
@@ -645,6 +661,9 @@ pub async fn terminal_open(
 ) -> Result<TerminalOpenResult, String> {
     let label = window.label().to_string();
     let provider = provider.or_else(|| Provider::try_from_path(std::path::Path::new(&file_path))).unwrap_or_default();
+    if !terminal::is_pending(&session_id) {
+        valid_id("session id", &session_id)?;
+    }
     let pty_key = pty_key.filter(|k| !k.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let sid = session_id.clone();
     let fp = file_path.clone();
@@ -661,7 +680,8 @@ pub async fn terminal_open(
     let agy_root = crate::agy_terminal::write_root(home.as_deref());
 
     let state = app.state::<Mutex<TerminalState>>();
-    if let Some(r) = taken(&*state.lock().map_err(|e| e.to_string())?, &session_id, &label) {
+    let early = taken(&*state.lock().map_err(|e| e.to_string())?, &session_id, &label);
+    if let Some(r) = early {
         return Ok(r);
     }
     if provider == Provider::Agy && !plan.fresh && !force.unwrap_or(false) {
@@ -670,7 +690,7 @@ pub async fn terminal_open(
         if held {
             bind_own_pending(&app, &session_id, &plan.cwd, agy_root.as_deref());
             let guard = state.lock().map_err(|e| e.to_string())?;
-            return Ok(taken(&guard, &session_id, &label).unwrap_or_else(|| TerminalOpenResult::of("external_lock", None, None)));
+            return Ok(taken(&guard, &session_id, &label).unwrap_or_else(|| TerminalOpenResult::of("external_lock", None, None, None)));
         }
     }
 
@@ -679,7 +699,7 @@ pub async fn terminal_open(
         _ => None,
     };
     let launch = match provider {
-        Provider::Claude => crate::agent_bridge::refuse_lane_cwd(&plan.cwd).and_then(|()| terminal::claude_launch(&session_id, plan.fresh)),
+        Provider::Claude => crate::agent_bridge::refuse_lane_cwd(&plan.cwd).and_then(|()| terminal::terminal_launch(&session_id, plan.fresh)),
         Provider::Agy => {
             let conversation = (!plan.fresh).then_some(session_id.as_str());
             crate::agy_terminal::launch(conversation, log_file.clone(), home.as_deref())
@@ -713,10 +733,10 @@ pub async fn terminal_open(
         }
         .spawn();
     }
-    guard.insert(handle);
+    guard.insert(terminal::Host::Pty(handle));
     drop(guard);
     terminal::wake_poller(&app);
-    Ok(TerminalOpenResult::of("started", Some(&pty_key), None))
+    Ok(TerminalOpenResult::of("started", Some(&pty_key), None, None))
 }
 
 /// `(known cwd, fresh)` for a terminal spawn. Fresh (`--session-id`) only while
@@ -807,9 +827,11 @@ pub struct SessionActivity {
     pub id: String,
     /// The newest turn's time, epoch seconds; the spawn for a hosted session with none yet.
     pub last_event_at: i64,
-    /// ccm is running this session's `claude` process (a live PTY in a terminal tab).
+    /// ccm is running this session's `claude` process (a terminal tab or a chat).
     pub hosted: bool,
-    /// Label of the window whose terminal runs this session (`None` unless `hosted`).
+    /// Which kind of host runs it (`None` unless `hosted`).
+    pub host: Option<HostKind>,
+    /// Label of the window whose terminal or chat runs this session (`None` unless `hosted`).
     pub owner: Option<String>,
     /// Set while the session runs in a terminal but has no conversation yet.
     pub pending: Option<crate::activity::PendingSession>,
@@ -825,6 +847,7 @@ impl SessionActivity {
             id,
             last_event_at: file.last_at().unwrap_or(0),
             hosted: false,
+            host: None,
             owner: None,
             pending: None,
             state: SessionState { file, ..Default::default() },
@@ -954,14 +977,14 @@ pub async fn terminal_close(pty_key: Option<String>, session_id: Option<String>,
         let state = app.state::<Mutex<TerminalState>>();
         let mut guard = state.lock().map_err(|e| e.to_string())?;
         let Some(key) = guard.resolve(pty_key.as_deref(), session_id.as_deref()) else { return Ok(()) };
-        guard.take_for_close(&key)
+        guard.take(&key)
     };
     let Some(handle) = handle else { return Ok(()) };
     let barrier = app.state::<terminal::TeardownBarrier>().inner().clone();
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _in_flight = barrier.enter();
-        terminal::teardown(vec![handle], Some(&app2), std::time::Instant::now() + terminal::AGY_GRACE);
+        terminal::teardown(vec![handle], Some(&app2), std::time::Instant::now() + terminal::CLOSE_GRACE);
     })
     .await
     .map_err(|e| e.to_string())
@@ -977,10 +1000,35 @@ pub fn focus_window(label: String, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The branch checked out in the repository holding `cwd`, or a 7-char sha for a detached HEAD.
+/// Reads `.git/HEAD` rather than spawning git; a worktree's `.git` file points at its own git dir.
+fn branch_of(cwd: &std::path::Path) -> Option<String> {
+    let dot_git = cwd.ancestors().map(|d| d.join(".git")).find(|p| p.exists())?;
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let target = std::path::Path::new(text.trim().strip_prefix("gitdir:")?.trim());
+        dot_git.parent()?.join(target)
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(name) => Some(name.to_string()),
+        None if head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit()) => Some(head[..7].to_string()),
+        None => None,
+    }
+}
+
+#[tauri::command]
+pub fn folder_branch(cwd: String) -> Option<String> {
+    branch_of(std::path::Path::new(&cwd))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{launch_plan, session_file_exists, tail_loop, while_current, LiveStats, TailFrom, TailUpdate, WatcherState};
-    use claude_code_manager_core::session::render::compute_stats;
+    use super::{branch_of, launch_plan, session_file_exists, tail_loop, valid_id, while_current, LiveStats, TailFrom, TailUpdate, WatcherState};
+    use claude_code_manager_core::session::render::{compute_stats, TailSeam};
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc::channel, Mutex};
 
@@ -997,6 +1045,51 @@ mod tests {
         projects.join("-ours").join(format!("{ID}.jsonl"))
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("cm-branch-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn folder_branch_reads_a_plain_repos_branch_from_a_subfolder() {
+        let root = scratch("plain");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/feature/x\n").unwrap();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        assert_eq!(branch_of(&root), Some("feature/x".into()));
+        assert_eq!(branch_of(&root.join("a/b")), Some("feature/x".into()));
+    }
+
+    #[test]
+    fn folder_branch_follows_a_worktrees_gitdir_file() {
+        let root = scratch("worktree");
+        let gitdir = root.join("main/.git/worktrees/w");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/wt\n").unwrap();
+        std::fs::create_dir_all(root.join("w")).unwrap();
+        std::fs::write(root.join("w/.git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        assert_eq!(branch_of(&root.join("w")), Some("wt".into()));
+        // A relative gitdir resolves against the file's directory.
+        std::fs::write(root.join("w/.git"), "gitdir: ../main/.git/worktrees/w\n").unwrap();
+        assert_eq!(branch_of(&root.join("w")), Some("wt".into()));
+    }
+
+    #[test]
+    fn folder_branch_gives_a_short_sha_for_a_detached_head() {
+        let root = scratch("detached");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+        assert_eq!(branch_of(&root), Some("0123456".into()));
+    }
+
+    #[test]
+    fn folder_branch_is_none_outside_a_repo() {
+        let root = scratch("none");
+        assert_eq!(branch_of(&root), None);
+    }
+
     #[test]
     fn a_new_session_spawns_fresh_until_its_file_exists() {
         assert_eq!(launch_plan(Some("/x".into()), false), (Some("/x".into()), true));
@@ -1011,6 +1104,14 @@ mod tests {
     fn an_existing_session_always_resumes() {
         assert_eq!(launch_plan(None, true), (None, false));
         assert_eq!(launch_plan(None, false), (None, false));
+    }
+
+    #[test]
+    fn only_a_uuid_is_a_valid_id() {
+        assert!(valid_id("session id", ID).is_ok());
+        for bad in ["", "--dangerously-skip-permissions", "-p", "abc", "11111111-2222-4333-8444-55555555555"] {
+            assert!(valid_id("session id", bad).is_err(), "{bad:?} accepted");
+        }
     }
 
     #[test]
@@ -1083,7 +1184,7 @@ mod tests {
             state.lock().unwrap().begin("main");
         }
         let mut heard = Vec::new();
-        let from = TailFrom { offset: 0, naming: Default::default(), messages_since_compaction: None };
+        let from = TailFrom { offset: 0, naming: Default::default(), seam: TailSeam::default() };
         let live = LiveStats { stats: compute_stats(&[]), event_count: 0 };
         tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
             while_current(&state, "main", seq, || {

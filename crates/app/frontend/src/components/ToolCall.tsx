@@ -30,14 +30,28 @@ interface Props {
   mode: AppearanceMode;
   /** The window's switch count; clicks made before the last switch no longer apply. */
   modeSeq: number;
+  /** Its input is still arriving: the header counts the lines come so far. */
+  streaming?: boolean;
+  /** Its reply runs and it has no result yet: an opened card shows nothing where the result goes. */
+  pending?: boolean;
+  /** Drawn from the chat stream, not the file yet. */
+  live?: boolean;
 }
 
 type Opened = { input: boolean; output: boolean; changes: boolean };
 const ALL: Opened = { input: true, output: true, changes: true };
 const NONE: Opened = { input: false, output: false, changes: false };
 
-export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mode, modeSeq }: Props) {
+/** Lines of the longest string the input holds so far, as a streaming card's header counts them. */
+export function streamedLines(input: Record<string, unknown>): number {
+  let longest = "";
+  for (const v of Object.values(input)) if (typeof v === "string" && v.length > longest.length) longest = v;
+  return lineCount(longest);
+}
+
+export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mode, modeSeq, streaming, pending, live }: Props) {
   const parts = useMemo(() => toolParts(mode, block), [mode, block]);
+  const streamed = streaming ? streamedLines(block.input_full) : 0;
   const ranAt = useContext(AgentEffortsContext).get(block.id);
   const names = useContext(SessionNamesContext);
   const to = isSendMessageTool(block.name) ? sendMessageTo(block.input_full) : null;
@@ -70,7 +84,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
   );
 
   return (
-    <div className="my-1">
+    <div className="my-1" data-live-block={live || undefined}>
       <button
         onClick={() => setClicks({ seq: modeSeq, opened: anyOpen(own) ? NONE : ALL })}
         className="flex items-baseline text-left w-full hover:bg-[var(--color-surface-hover)] rounded px-2 py-1 transition-colors"
@@ -80,6 +94,8 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
         </span>
         <span
           data-seg-id={makeSegId(turnIndex, blockIndex, "tool-name")}
+          data-chat-live={live || undefined}
+          data-chat-block={live ? "tool" : undefined}
           className="text-[var(--color-tool)] font-semibold text-sm shrink-0 mr-1.5"
         >
           {prettyToolName(block.name)}:
@@ -95,6 +111,11 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
         {isAgentTool(block.name) && <AgentChips chips={agentChips(block.input_full, block.result?.text ?? null, ranAt)} />}
         {to && <AgentChips chips={[`→ ${names.background.get(to) ?? to}`]} />}
         {changes && <ChangesBadge changes={changes} />}
+        {streamed > 1 && (
+          <span data-tool-streaming className="ml-2 shrink-0 text-[11px] text-[var(--color-text-dim)] tabular-nums">
+            {streamed} lines…
+          </span>
+        )}
       </button>
 
       {open && (
@@ -113,7 +134,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
           ) : (
             <PartRow label={`input · ${linesLabel(inputLines)}`} onClick={() => openPart("input")} />
           )}
-          {!opened.output ? (
+          {pending && !block.result ? null : !opened.output ? (
             <PartRow
               label={block.result ? `output · ${linesLabel(outputLines)}` : "output · no result"}
               onClick={() => openPart("output")}
@@ -307,19 +328,26 @@ interface Sizing {
   forceFull?: boolean;
 }
 
-function ToolInput({
+const SCROLL: Height = { kind: "scroll" };
+
+/** A call's input as its card's body draws it: a diff, a script, a question, a prompt or JSON. */
+export function ToolInput({
   name,
   input,
-  resultText,
+  resultText = null,
   segId,
-  ...sizing
+  height = SCROLL,
+  lines = 0,
+  modeSeq = 0,
+  forceFull = false,
 }: {
   name: string;
   input: Record<string, unknown>;
   /** The tool's result, for AskUserQuestion to mark which option was picked. */
-  resultText: string | null;
-  segId: string;
-} & Sizing) {
+  resultText?: string | null;
+  segId?: string;
+} & Partial<Sizing>) {
+  const sizing = { height, lines, modeSeq, forceFull };
   // Edit/Write/MultiEdit render as a diff, the way Claude Code shows them in
   // the terminal; AskUserQuestion as a question card; everything else keeps the
   // JSON view.

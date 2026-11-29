@@ -11,7 +11,7 @@ describe("mergeConfig", () => {
 
   it("keeps the default mode when another section changes", () => {
     const base = { ...DEFAULT_CONFIG, appearance: { defaultMode: "inputs" } };
-    expect(mergeConfig(base, { ui: { detailsOpen: false } }).appearance.defaultMode).toBe("inputs");
+    expect(mergeConfig(base, { ui: { readingColumn: "wide" } }).appearance.defaultMode).toBe("inputs");
   });
 
   it("changes one agy flag and keeps its siblings", () => {

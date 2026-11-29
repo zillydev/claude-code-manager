@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEscape } from "../lib/escStack";
 import { placeMenu } from "../lib/menuPlacement";
 
 /** Open state for one surface's context menu: where it was summoned, plus
@@ -62,13 +63,8 @@ export default function ContextMenu({
     );
   }, [x, y]);
 
+  useEscape(onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
     // Close on a mousedown OUTSIDE the menu. Testing containment (rather than
     // relying on stopPropagation in the menu's own handler) is what makes the
     // items clickable at all: this listener is on the capture phase, so it
@@ -78,13 +74,11 @@ export default function ContextMenu({
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
-    window.addEventListener("keydown", onKey, true);
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("blur", onClose);
     // A scrolling pane would leave the menu stranded over unrelated content.
     window.addEventListener("scroll", onClose, true);
     return () => {
-      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("blur", onClose);
       window.removeEventListener("scroll", onClose, true);

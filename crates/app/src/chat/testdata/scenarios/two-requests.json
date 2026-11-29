@@ -1,0 +1,46 @@
+{
+  "description": "A question and a permission asked for in one message: whether both are pending at once, then both accepted",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--session-id",
+    "{sid}"
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "In one single message, make two tool calls in parallel: AskUserQuestion asking me 'tea or coffee?', and the Bash tool running `touch both.txt`. Make both calls in that same message, before anything else."
+    },
+    {
+      "wait": {
+        "type": "control_request"
+      }
+    },
+    {
+      "wait": {
+        "type": "control_request"
+      },
+      "optional": true,
+      "timeout": 20
+    },
+    {
+      "send": "accept_all"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "accept_requests": true
+    }
+  ]
+}

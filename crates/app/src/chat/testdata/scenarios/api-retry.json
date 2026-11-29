@@ -1,0 +1,28 @@
+{
+  "description": "The first main-loop request answered 529 by the local API stand-in, then retried",
+  "api": [
+    {
+      "status": 529,
+      "body": {
+        "type": "error",
+        "error": {
+          "type": "overloaded_error",
+          "message": "Overloaded"
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: after retry"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

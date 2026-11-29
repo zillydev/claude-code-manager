@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Exports a chat capture the app kept (Settings → Sessions) through scripts/sanitize as a recording fake-claude's
+# replay can play. Usage below.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/capture-export <sid>[.<n>] [--out PATH]
+
+<sid> exports the session's newest capture; <sid>.<n> one an earlier host for it wrote (captures/<sid>.<n>.jsonl).
+The captures are in the app's config dir: $CLAUDE_CODE_MANAGER_CONFIG_DIR, else $XDG_CONFIG_HOME/claude-code-manager,
+else ~/.config/claude-code-manager. Without --out the recording goes to stdout. Exits 1 when there is no such
+capture or sanitize finds personal data it cannot remove (nothing is written then), 2 on a usage error.
+EOF
+  exit 2
+}
+id='' out=''
+while (($#)); do
+  case $1 in
+    --out) [[ $# -ge 2 ]] || usage; out=$2; shift 2 ;;
+    -*) usage ;;
+    *) [[ -z $id ]] || usage; id=$1; shift ;;
+  esac
+done
+[[ $id =~ ^[A-Za-z0-9-]+(\.[0-9]+)?$ ]] || usage
+
+if [[ -n ${CLAUDE_CODE_MANAGER_CONFIG_DIR:-} ]]; then
+  config=$CLAUDE_CODE_MANAGER_CONFIG_DIR
+elif [[ -n ${XDG_CONFIG_HOME:-} ]]; then
+  config=$XDG_CONFIG_HOME/claude-code-manager
+else
+  config=$HOME/.config/claude-code-manager
+fi
+dir=$config/captures
+
+if [[ $id == *.* ]]; then
+  file=$dir/$id.jsonl
+else
+  # A later host for the session takes the first free name, so the newest is found by time, not by number.
+  file=$(ls -t "$dir/$id.jsonl" "$dir/$id".*.jsonl 2>/dev/null | head -n 1 || true)
+fi
+if [[ -z $file || ! -f $file ]]; then
+  echo "capture-export: no capture $id in $dir" >&2
+  exit 1
+fi
+# A crash can cut the last line short, and a crash's capture is the one most wanted.
+if [[ -s $file && $(tail -c 1 "$file" | wc -l) -eq 0 ]]; then
+  whole=$(mktemp)
+  trap 'rm -f "$whole"' EXIT
+  sed '$d' "$file" >"$whole"
+  file=$whole
+  echo "capture-export: dropped the unterminated last line (the app stopped mid-write)" >&2
+fi
+"$ROOT/scripts/sanitize" "$file" ${out:+"$out"}

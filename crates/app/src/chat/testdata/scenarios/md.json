@@ -1,0 +1,16 @@
+{
+  "description": "A reply with a table, a link and a list",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with only these, in order: a markdown table of three fruits and their colours, a link to https://example.com, and a bulleted list of two items. No other text."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

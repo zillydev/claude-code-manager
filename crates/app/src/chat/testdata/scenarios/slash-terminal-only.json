@@ -1,0 +1,654 @@
+{
+  "description": "The commands the TUI has and the chat host refuses: each answers unavailable_headless at once, without a model turn (slash's TERMINAL_ONLY reads this)",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "/access"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/add-dir"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/artifacts"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/autofix-pr"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/background"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/branch"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/brief"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/btw"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/bug"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/cd"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/chrome"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/cloud-plugins"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/copy"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/design-login"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/desktop"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/diff"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/exit"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/export"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/fork"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/help"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/hooks"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/ide"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/keybindings"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/memory"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/mobile"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/passes"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/permissions"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/plan"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/plugin"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/powerup"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/privacy-settings"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/pro-trial-expired"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/project"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/quit"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/rate-limit-options"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/release-notes"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/remote-control"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/remote-env"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/resume"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/rewind"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/scroll-speed"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/session"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/setup-bedrock"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/setup-vertex"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/skills"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/status"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/statusline"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/subtask"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/tasks"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/teleport"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/terminal-setup"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/theme"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/tui"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/ultraplan"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/use-case"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/vim"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/web-setup"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/wellbeing"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/workflows"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

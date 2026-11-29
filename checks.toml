@@ -72,3 +72,22 @@ message = """
 Re-raise the test's own status from its EXIT trap: `(trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")`. On bash 3.2 a
 plain `trap cleanup EXIT` leaves the trap's last status as the subshell's, so a failed test reads as passed.
 """
+
+[[rule]]
+id = "chat-pane-colour"
+pattern = '''#[0-9a-fA-F]{3}\b|#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{8}\b|\btext-white\b'''
+include = [
+  "crates/app/frontend/src/components/Composer.tsx",
+  "crates/app/frontend/src/components/ComposerDock.tsx",
+  "crates/app/frontend/src/components/NewSessionScreen.tsx",
+  "crates/app/frontend/src/components/LiveArea.tsx",
+  "crates/app/frontend/src/components/QuestionCard.tsx",
+  "crates/app/frontend/src/components/PermissionCard.tsx",
+  "crates/app/frontend/src/components/KeysList.tsx",
+  "crates/app/frontend/src/components/atoms/**",
+]
+exclude = ["**/*.test.*", "crates/app/frontend/src/components/atoms/Button.tsx"]
+message = """
+Use atoms/Button for an accent button (it owns the white-on-accent text) and the theme's var(--color-*)
+variables for every other colour. A hex colour or text-white in the chat pane breaks one of the themes.
+"""

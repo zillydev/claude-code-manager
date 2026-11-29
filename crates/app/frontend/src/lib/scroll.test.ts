@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isNearBottom } from "./scroll";
+import { isNearBottom, pinnedAfterScroll } from "./scroll";
 
 describe("isNearBottom", () => {
   it("is true when scrolled to the exact bottom", () => {
@@ -30,5 +30,24 @@ describe("isNearBottom", () => {
   it("treats a non-scrollable (fully visible) container as at-bottom", () => {
     // content shorter than viewport: distance is 0 or negative
     expect(isNearBottom({ scrollHeight: 150, scrollTop: 0, clientHeight: 200 })).toBe(true);
+  });
+});
+
+describe("pinnedAfterScroll", () => {
+  it("pins whoever reaches the bottom", () => {
+    expect(pinnedAfterScroll(false, true, true)).toBe(true);
+    expect(pinnedAfterScroll(false, true, false)).toBe(true);
+  });
+
+  it("keeps a pinned reader pinned through a follow that is still far from the bottom", () => {
+    expect(pinnedAfterScroll(true, false, false)).toBe(true);
+  });
+
+  it("unpins a reader who scrolls away themselves", () => {
+    expect(pinnedAfterScroll(true, false, true)).toBe(false);
+  });
+
+  it("leaves an unpinned reader alone wherever a programmatic scroll puts them", () => {
+    expect(pinnedAfterScroll(false, false, false)).toBe(false);
   });
 });

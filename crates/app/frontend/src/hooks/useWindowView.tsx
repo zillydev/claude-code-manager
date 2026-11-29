@@ -8,27 +8,23 @@ interface WindowViewCtx {
   mode: AppearanceMode;
   /** Bumps on every switch; per-part clicks are kept against it. */
   modeSeq: number;
-  detailsOpen: boolean;
   setMode: (id: string) => void;
-  setDetailsOpen: (v: boolean) => void;
 }
 
 const Ctx = createContext<WindowViewCtx>({
   mode: DEFAULT_MODE,
   modeSeq: 0,
-  detailsOpen: true,
   setMode: () => {},
-  setDetailsOpen: () => {},
 });
 
 export function useWindowView() {
   return useContext(Ctx);
 }
 
-/** This window's appearance mode and Details state. Mounted above Transcript
+/** This window's appearance mode. Mounted above Transcript
  *  so it survives closing and reopening sessions. */
 export function WindowViewProvider({ children }: { children: ReactNode }) {
-  const { config, loaded, setConfig } = useConfig();
+  const { config, loaded } = useConfig();
   const [view, setView] = useState(initialWindowView);
 
   useEffect(() => {
@@ -39,24 +35,13 @@ export function WindowViewProvider({ children }: { children: ReactNode }) {
   const setMode = useCallback((modeId: string) => {
     setView((v) => toggleWindowView(v, { modeId }));
   }, []);
-  // The config write records the last-used value; other windows have already
-  // seeded, so the broadcast doesn't change them.
-  const setDetailsOpen = useCallback(
-    (detailsOpen: boolean) => {
-      setView((v) => toggleWindowView(v, { detailsOpen }));
-      setConfig({ ui: { detailsOpen } });
-    },
-    [setConfig],
-  );
 
   return (
     <Ctx.Provider
       value={{
         mode: modeById(view.modeId),
         modeSeq: view.modeSeq,
-        detailsOpen: view.detailsOpen,
         setMode,
-        setDetailsOpen,
       }}
     >
       {children}

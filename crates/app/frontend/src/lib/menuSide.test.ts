@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { menuSide } from "./menuSide";
+import { menuShift, menuSide } from "./menuSide";
 
 // A 600px-tall list, with a row's ⋯ button somewhere inside it.
 const bounds = { top: 0, bottom: 600 };
@@ -32,5 +32,23 @@ describe("menuSide", () => {
   it("measures from the clipping element, not from zero", () => {
     const list = { top: 200, bottom: 500 };
     expect(menuSide(trigger(420), 120, list)).toEqual({ up: true, maxHeight: null });
+  });
+});
+
+describe("menuShift", () => {
+  // The main pane beside a 320px sidebar in a 700px window.
+  const pane = { left: 320, right: 700 };
+
+  it("leaves a menu that fits where it is", () => {
+    expect(menuShift({ left: 400, right: 626 }, pane)).toBe(0);
+  });
+
+  it("moves a right-aligned menu that would reach under the sidebar back into the pane", () => {
+    expect(menuShift({ left: 251, right: 477 }, pane)).toBe(73);
+  });
+
+  it("moves a menu crossing the right edge left, never past the left edge", () => {
+    expect(menuShift({ left: 500, right: 760 }, pane)).toBe(-64);
+    expect(menuShift({ left: 330, right: 760 }, pane)).toBe(-6);
   });
 });

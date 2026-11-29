@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import TagChip from "./TagChip";
 import { useSessionMeta } from "../hooks/useSessionMeta";
@@ -22,13 +23,7 @@ export default function TagEditor({
   const [showArchived, setShowArchived] = useState(false);
   const current = entryTags(meta.sessions[sessionId]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   // Every registry tag not already on the session (narrowed by the input) — the
   // list scrolls rather than truncating, so no tag is unreachable here.

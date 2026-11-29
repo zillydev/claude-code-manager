@@ -27,12 +27,20 @@ export function turnUuids(t: RenderedTurn): string[] {
   return "uuid" in t ? [t.uuid] : [];
 }
 
-/** React keys for the rendered turns: the first uuid, so a turn keeps its component (and its open/closed state)
- *  when the list shifts around it. Turns without one fall back to their index. */
+/** A turn's React key, from what its live form and its file form both carry: a prompt's uuid (the file's `sent_as`
+ *  when it has one), a reply's first message id, else the first uuid. So a turn keeps its component (and its
+ *  open/closed state) when the list shifts around it and when its stream hands over to the file. */
+export function turnKey(t: RenderedTurn): string | undefined {
+  if (t.type === "user") return t.sent_as ?? t.uuid;
+  if (t.type === "assistant" && t.message_ids?.length) return `msg:${t.message_ids[0]}`;
+  return turnUuids(t)[0];
+}
+
+/** React keys for the rendered turns (`turnKey`); turns without one fall back to their index. */
 export function turnKeys(turns: RenderedTurn[]): string[] {
   const seen = new Set<string>();
   return turns.map((t, i) => {
-    let k = turnUuids(t)[0] ?? `#${i}`;
+    let k = turnKey(t) ?? `#${i}`;
     if (seen.has(k)) k = `${k}#${i}`;
     seen.add(k);
     return k;

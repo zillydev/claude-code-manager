@@ -1,7 +1,8 @@
 import type { ModelUsage } from "../types";
 
+/** A model as the pane names it everywhere (chip, turn headers, Details): no `claude-`, no trailing `-YYYYMMDD`. */
 export function shortModel(model: string): string {
-  return model.replace("claude-", "");
+  return model.replace("claude-", "").replace(/-\d{8}$/, "");
 }
 
 /** The effort breakdown after a model's count in the session header, or null when no line recorded one. */

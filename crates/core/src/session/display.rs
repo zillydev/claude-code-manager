@@ -496,6 +496,26 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
 
+    /// `testdata/tool-summaries.json` is the contract the frontend's `toolSummary` is held to as well: regenerate its
+    /// summaries with `UPDATE_SUMMARIES=1` after a change here.
+    #[test]
+    fn tool_input_summary_gives_each_summary_in_the_shared_table() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/testdata/tool-summaries.json");
+        let mut cases: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let update = std::env::var_os("UPDATE_SUMMARIES").is_some();
+        for c in &mut cases {
+            let got = super::tool_input_summary(c["name"].as_str().unwrap(), &c["input"]);
+            if update {
+                c["summary"] = got.into();
+            } else {
+                assert_eq!(got, c["summary"].as_str().unwrap(), "{} {}", c["name"], c["input"]);
+            }
+        }
+        if update {
+            std::fs::write(&path, serde_json::to_string_pretty(&cases).unwrap() + "\n").unwrap();
+        }
+    }
+
     #[test]
     fn bash_block_reads_input_and_output() {
         assert_eq!(

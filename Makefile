@@ -1,4 +1,4 @@
-.PHONY: dev dev-guided agent agent-stop build app install lint test proofs print clean
+.PHONY: dev dev-guided agent agent-stop build app install lint test claude-version proofs print clean
 
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
@@ -51,22 +51,31 @@ install: app
 	ditto "$(APP_BUNDLE)" "/Applications/$(APP_NAME)"
 	@echo "Installed $(APP_NAME) -> /Applications (quit + reopen if it was running)"
 
-# checks.toml rules against the ratchet baseline plus the comment check (proj check), then clippy.
+# checks.toml rules against the ratchet baseline plus the comment check (proj check), then clippy, which also refuses a
+# lock held through a whole match or if-let: the guard of a scrutinee lives until the block ends.
 lint:
 	$(PROJ) check
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets -- -D warnings -W clippy::significant_drop_in_scrutinee
 
 # Run all tests
 test: lint
 	cargo test
 	bash scripts/tests/guided_test.sh
+	bash scripts/tests/fake_claude_test.sh
+	bash scripts/tests/fidelity_test.sh
 	bash scripts/tests/real_claude_test.sh
 	bash scripts/tests/agent_app_test.sh
 	bash scripts/tests/spec_hygiene_test.sh
 	bash scripts/tests/land_test.sh
 	node --test scripts/ui-page/
+	python3 -B -m unittest discover -s scripts/proofs/lib -p '*_test.py'
 	npm --prefix crates/app/frontend test
 	cd crates/app/frontend && npx tsc --noEmit
+	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the recordings are not from the installed claude"
+
+# Fails when sdk-wire.txt, the stand-in or a recording is for another claude than the installed one.
+claude-version:
+	scripts/sdk-wire.sh --check
 
 # Replay every scripts/proofs/*.sh on a fresh agent copy over its own fixture sandbox.
 proofs:

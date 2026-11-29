@@ -1,0 +1,35 @@
+{
+  "description": "Thinking at the default display, then with thinking_display summarized",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Think carefully, step by step, about whether 391 is prime, then answer yes or no."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_max_thinking_tokens",
+        "max_thinking_tokens": 4000,
+        "thinking_display": "summarized"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Think carefully, step by step, about whether 437 is prime, then answer yes or no."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

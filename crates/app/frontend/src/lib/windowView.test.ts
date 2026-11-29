@@ -10,17 +10,17 @@ const cfg = (ui: Partial<Config["ui"]>, defaultMode = "default"): Config => ({
 
 describe("windowView", () => {
   it("starts from the defaults, unseeded", () => {
-    expect(initialWindowView()).toEqual({ modeId: "default", modeSeq: 0, detailsOpen: true, seeded: false });
+    expect(initialWindowView()).toEqual({ modeId: "default", modeSeq: 0, seeded: false });
   });
 
   it("does not seed before the real config has loaded", () => {
     const v = initialWindowView();
-    expect(seedWindowView(v, cfg({ detailsOpen: false }, "inputs"), false)).toBe(v);
+    expect(seedWindowView(v, cfg({}, "inputs"), false)).toBe(v);
   });
 
-  it("seeds the mode from Settings' default and Details from its last-used value", () => {
-    const v = seedWindowView(initialWindowView(), cfg({ detailsOpen: false }, "conversation"), true);
-    expect(v).toEqual({ modeId: "conversation", modeSeq: 0, detailsOpen: false, seeded: true });
+  it("seeds the mode from Settings' default", () => {
+    const v = seedWindowView(initialWindowView(), cfg({}, "conversation"), true);
+    expect(v).toEqual({ modeId: "conversation", modeSeq: 0, seeded: true });
   });
 
   it("seeds an unknown or retired default mode as Default", () => {
@@ -31,29 +31,17 @@ describe("windowView", () => {
 
   it("ignores a later config change from another window", () => {
     const seeded = seedWindowView(initialWindowView(), cfg({}), true);
-    expect(seedWindowView(seeded, cfg({ detailsOpen: false }, "inputs"), true)).toBe(seeded);
+    expect(seedWindowView(seeded, cfg({}, "inputs"), true)).toBe(seeded);
   });
 
   it("keeps a switch made before the config loads", () => {
     const toggled = toggleWindowView(initialWindowView(), { modeId: "inputs" });
-    const after = seedWindowView(toggled, cfg({ detailsOpen: false }, "everything"), true);
-    expect(after).toEqual({ modeId: "inputs", modeSeq: 1, detailsOpen: true, seeded: true });
+    const after = seedWindowView(toggled, cfg({}, "everything"), true);
+    expect(after).toEqual({ modeId: "inputs", modeSeq: 1, seeded: true });
   });
 
-  it("changes one key and leaves the other alone", () => {
-    const v = initialWindowView();
-    expect(toggleWindowView(v, { modeId: "inputs" })).toEqual({
-      modeId: "inputs",
-      modeSeq: 1,
-      detailsOpen: true,
-      seeded: true,
-    });
-    expect(toggleWindowView(v, { detailsOpen: false })).toEqual({
-      modeId: "default",
-      modeSeq: 0,
-      detailsOpen: false,
-      seeded: true,
-    });
+  it("switches the mode and counts as seeded", () => {
+    expect(toggleWindowView(initialWindowView(), { modeId: "inputs" })).toEqual({ modeId: "inputs", modeSeq: 1, seeded: true });
   });
 
   it("counts every switch, so a switch back to a mode is still a new switch", () => {

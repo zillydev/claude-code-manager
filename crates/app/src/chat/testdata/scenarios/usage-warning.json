@@ -1,0 +1,27 @@
+{
+  "description": "Rate-limit headers of a 5-hour warning on the first main-loop answer",
+  "api": [
+    {
+      "headers": {
+        "anthropic-ratelimit-unified-status": "allowed_warning",
+        "anthropic-ratelimit-unified-5h-status": "allowed_warning",
+        "anthropic-ratelimit-unified-5h-utilization": "0.92",
+        "anthropic-ratelimit-unified-5h-surpassed-threshold": "0.9",
+        "anthropic-ratelimit-unified-representative-claim": "five_hour"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: usage check"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

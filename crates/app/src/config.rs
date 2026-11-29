@@ -6,6 +6,7 @@
 //! we only clamp numeric ranges here; missing fields fall back to defaults.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,13 @@ pub struct Sessions {
     /// the shell profile that usually sets it, and Claude Code ignores it in a settings `env` block.
     #[serde(default)]
     pub even_more_dangerously_skip_permissions: bool,
+    /// Each chat host writes what it sends and receives to `<config-dir>/captures/`, read when the host spawns.
+    #[serde(default)]
+    pub capture_chats: bool,
+    /// Offer the chat pane: Claude Code sessions take prompts from the Manager composer and `+ New` opens on it.
+    /// Off, the Manager view is read-only and no chat host starts.
+    #[serde(default)]
+    pub chat_pane_enabled: bool,
     #[serde(default)]
     pub agy: AgySettings,
 }
@@ -102,8 +110,9 @@ pub struct Ui {
     /// Read only to migrate into `appearance.default_mode`; never written back.
     #[serde(default, skip_serializing)]
     pub compact: bool,
-    #[serde(default = "default_true")]
-    pub details_open: bool,
+    /// The chat pane's reading column: "centred" (56 rem) | "wide" (the pane).
+    #[serde(default = "default_reading_column")]
+    pub reading_column: String,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
     #[serde(default)]
@@ -139,6 +148,9 @@ fn default_true() -> bool {
 }
 fn default_sidebar_width() -> u32 {
     320
+}
+fn default_reading_column() -> String {
+    "centred".to_string()
 }
 fn default_tab() -> String {
     "manager".to_string()
@@ -185,7 +197,7 @@ impl Default for Ui {
     fn default() -> Self {
         Ui {
             compact: false,
-            details_open: true,
+            reading_column: default_reading_column(),
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             default_tab: default_tab(),
@@ -210,8 +222,11 @@ impl Config {
     }
 }
 
+/// `sessions.capture_chats` as this app last loaded or saved it, so saving it off stops running captures at once.
+pub(crate) static CAPTURE_CHATS: AtomicBool = AtomicBool::new(false);
+
 /// Resolve the config directory from the given env values (pure, for testing).
-fn resolve_dir(cm: Option<String>, xdg: Option<String>, home: Option<String>) -> PathBuf {
+pub(crate) fn resolve_dir(cm: Option<String>, xdg: Option<String>, home: Option<String>) -> PathBuf {
     if let Some(d) = cm.filter(|s| !s.is_empty()) {
         return PathBuf::from(d);
     }
@@ -235,10 +250,15 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// What the last chat host on each Claude root reported at `initialize` (`chat::info`).
+pub(crate) fn chat_info_path() -> PathBuf {
+    config_dir().join("chat-info.json")
+}
+
 /// Read + parse + clamp a config file. Returns defaults for a missing or
 /// malformed file (without overwriting it — that's `load`'s job, and only for a
 /// genuinely absent file). Partial JSON merges over defaults (serde field defaults).
-fn load_from(path: &Path) -> Config {
+pub(crate) fn load_from(path: &Path) -> Config {
     match std::fs::read_to_string(path) {
         Ok(s) => match serde_json::from_str::<Config>(&s) {
             Ok(mut cfg) => {
@@ -268,16 +288,21 @@ fn save_to(path: &Path, cfg: &Config) -> std::io::Result<()> {
 /// malformed file is left untouched (defaults returned) so the user can fix it.
 pub fn load() -> Config {
     let path = config_path();
-    if !path.exists() {
+    let cfg = if path.exists() {
+        load_from(&path)
+    } else {
         let cfg = Config::default();
         let _ = save_to(&path, &cfg);
-        return cfg;
-    }
-    load_from(&path)
+        cfg
+    };
+    CAPTURE_CHATS.store(cfg.sessions.capture_chats, Ordering::SeqCst);
+    cfg
 }
 
 pub fn save(cfg: &Config) -> std::io::Result<()> {
-    save_to(&config_path(), cfg)
+    save_to(&config_path(), cfg)?;
+    CAPTURE_CHATS.store(cfg.sessions.capture_chats, Ordering::SeqCst);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -315,6 +340,32 @@ mod tests {
             serde_json::from_str(r#"{"sessions":{"evenMoreDangerouslySkipPermissions":true}}"#).unwrap();
         assert!(c.sessions.even_more_dangerously_skip_permissions);
         assert!(serde_json::to_string(&c).unwrap().contains("\"evenMoreDangerouslySkipPermissions\":true"));
+    }
+
+    #[test]
+    fn capture_chats_defaults_off_and_round_trips() {
+        for json in ["{}", r#"{"sessions":{}}"#] {
+            let c: Config = serde_json::from_str(json).unwrap();
+            assert!(!c.sessions.capture_chats, "opt-in only: {json}");
+        }
+        assert!(!Config::default().sessions.capture_chats);
+
+        let c: Config = serde_json::from_str(r#"{"sessions":{"captureChats":true}}"#).unwrap();
+        assert!(c.sessions.capture_chats);
+        assert!(serde_json::to_string(&c).unwrap().contains("\"captureChats\":true"));
+    }
+
+    #[test]
+    fn chat_pane_defaults_off_and_round_trips() {
+        for json in ["{}", r#"{"sessions":{}}"#] {
+            let c: Config = serde_json::from_str(json).unwrap();
+            assert!(!c.sessions.chat_pane_enabled, "opt-in only: {json}");
+        }
+        assert!(!Config::default().sessions.chat_pane_enabled);
+
+        let c: Config = serde_json::from_str(r#"{"sessions":{"chatPaneEnabled":true}}"#).unwrap();
+        assert!(c.sessions.chat_pane_enabled);
+        assert!(serde_json::to_string(&c).unwrap().contains("\"chatPaneEnabled\":true"));
     }
 
     #[test]
@@ -397,7 +448,7 @@ mod tests {
         assert_eq!(cfg.theme, "light");
         assert_eq!(cfg.typography.font_size, 18); // clamped from 99
         assert_eq!(cfg.typography.density, "comfortable"); // defaulted
-        assert!(cfg.ui.details_open); // defaulted
+        assert_eq!(cfg.ui.reading_column, "centred"); // defaulted
         assert_eq!(cfg.ui.sidebar_width, 320); // defaulted
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

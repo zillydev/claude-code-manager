@@ -1,0 +1,25 @@
+{
+  "description": "An interrupt in the middle of a long text reply: what the stream ends with and what the file keeps",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Write twelve paragraphs about rivers. Use no tools."
+    },
+    {
+      "wait": {"type": "stream_event", "event.delta.type": "text_delta"}
+    },
+    {
+      "wait": {"type": "stream_event", "event.delta.type": "text_delta"}
+    },
+    {
+      "wait": {"type": "stream_event", "event.delta.type": "text_delta"},
+      "send": "interrupt"
+    },
+    {
+      "wait": {"type": "result"}
+    },
+    {
+      "wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}
+    }
+  ]
+}

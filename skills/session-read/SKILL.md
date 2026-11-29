@@ -15,7 +15,7 @@ Never read, grep, or jq raw session files. Claude Code `.jsonl` files are mostly
 Use `ccm` (fallback: `claude-code-manager`; if neither exists, tell the user to run `cargo install --path crates/cli` in a `claude-manager` checkout and stop).
 
 - **`<s>`:** session id, unique 4+ char prefix (8 is typical), or file path (`.jsonl`, `conversations/<id>.db`, or `transcript[_full].jsonl`). Searches `~/.claude` and `~/.gemini/antigravity-cli`; `--root` / `--agy-root` (before `session`) override them and omit the other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT`) is set.
-- **Turn:** printed `#n <kind> <8-char-id>` (`-` if uuid-less). Address by `n` (digits only — **no `#`**) or any unique 4+ hex prefix of a message id.
+- **Turn:** printed `#n <kind> <8-char-id>` (`-` if uuid-less). Address by `n` (digits only — **no `#`**) or any unique 4+ hex prefix of a message id. Cite a turn by its id in anything kept; `#n` is a position in the current rendering. A reply is one turn however many messages and tool calls it holds; a stop is its own `interrupt` turn.
 - **Call:** `<turn>.<k>`, 1-based (`13.4`, `8fa93966.4`).
 - **Range:** `--from <addr> --to <addr>` (inclusive; either end optional; accepts `<turn>` or `<turn>.<k>`). Works on `prompts`, `outline`, `read`, `find`, `chunks`, `files`, and `commands`. Pass both when the user gives two message ids.
 

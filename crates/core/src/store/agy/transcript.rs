@@ -382,6 +382,7 @@ impl Builder {
                         edit_uuid: uuid.clone(),
                         fork_uuid: uuid.clone(),
                         uuids: Vec::new(),
+                        message_ids: Vec::new(),
                         editable: true,
                     }
                 );
@@ -577,7 +578,7 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
                 }
                 let uuid = b.uuid(step.idx);
                 if line.media.is_empty() && text.starts_with('/') && !text.contains('\n') {
-                    b.push(RenderedTurn::Command { timestamp, command: text.to_string(), uuids: vec![uuid] });
+                    b.push(RenderedTurn::Command { timestamp, command: text.to_string(), uuids: vec![uuid], output: None });
                     continue;
                 }
                 let images = if load_images { line.media.iter().filter_map(|m| image_at(files, m)).collect() } else { Vec::new() };
@@ -595,6 +596,8 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
                         fork_uuid: uuid.clone(),
                         uuids: vec![uuid],
                         editable: true,
+                        sent_as: None,
+                        merged_uuids: Vec::new(),
                     }
                 );
             }
@@ -1004,11 +1007,13 @@ mod tests {
                 RenderedTurn::Assistant { .. } => "assistant",
                 RenderedTurn::System { .. } => "system",
                 RenderedTurn::Command { .. } => "command",
+                RenderedTurn::CommandOutput { .. } => "command_output",
                 RenderedTurn::Bash { .. } => "bash",
                 RenderedTurn::Summary { .. } => "summary",
                 RenderedTurn::TaskNotification { .. } => "task",
                 RenderedTurn::PeerMessage { .. } => "peer",
                 RenderedTurn::ApiError { .. } => "error",
+                RenderedTurn::Interrupted { .. } => "interrupted",
                 RenderedTurn::Compaction { .. } => "compaction",
             })
             .collect()

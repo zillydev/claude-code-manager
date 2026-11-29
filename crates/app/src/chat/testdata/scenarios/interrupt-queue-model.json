@@ -1,0 +1,184 @@
+{
+  "description": "An interrupt mid-stream; a turn after it; two prompts queued behind a running tool, one withdrawn by cancel_async_message; set_model and effort; an image prompt; the read-only requests",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 40` and then say done."
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_start"
+      },
+      "send": "interrupt"
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Do not run any tool. Reply with exactly: still here"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 6`, then reply with exactly: first",
+      "id": "first"
+    },
+    {
+      "wait": {
+        "type": "assistant",
+        "message.content.0.type": "tool_use"
+      },
+      "send": "prompt",
+      "text": "Reply with exactly: queued-one",
+      "id": "q1"
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:q1}",
+        "state": "queued"
+      },
+      "send": "prompt",
+      "text": "Reply with exactly: queued-two",
+      "id": "q2"
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:q2}",
+        "state": "queued"
+      },
+      "send": "request",
+      "request": {
+        "subtype": "cancel_async_message",
+        "message_uuid": "{uuid:q2}"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:q1}",
+        "state": "completed"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "sonnet"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "effortLevel": "low"
+        }
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: model check"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "haiku"
+      }
+    },
+    {
+      "send": "prompt",
+      "content": [
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeUlEQVR4nO3PQQkAMAzAwIqof2UTMxF7HINABFzm7H7dcEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFj12qxUDxeFqrFAAAAABJRU5ErkJggg=="
+          }
+        },
+        {
+          "type": "text",
+          "text": "What single colour fills this image? One word."
+        }
+      ]
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_context_usage"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_usage"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "mcp_status"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "file_suggestions",
+        "query": ""
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_session_cost"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    }
+  ]
+}

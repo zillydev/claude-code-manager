@@ -6,7 +6,7 @@ import type { SessionSummary } from "../types";
 const NOW = 1_000_000;
 const session = (id: string): SessionSummary => ({ id, title: id }) as SessionSummary;
 const act = (over: Partial<LiveActivity>): LiveActivity => ({
-  at: NOW - 5, hosted: true, owner: "main", pending: null, indicator: "idle", seenAt: NOW - 5, ...over,
+  at: NOW - 5, hosted: true, host: "terminal", owner: "main", pending: null, indicator: "idle", seenAt: NOW - 5, ...over,
 });
 
 describe("workingSessions", () => {

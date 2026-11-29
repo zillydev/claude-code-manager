@@ -1,0 +1,37 @@
+{
+  "description": "A background Bash task that ends after the turn",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Bash tool with run_in_background set to true to run `sleep 6; echo bg-done`. Do not wait for it: reply 'started' right away."
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "task_notification"
+      },
+      "timeout": 60
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    }
+  ]
+}

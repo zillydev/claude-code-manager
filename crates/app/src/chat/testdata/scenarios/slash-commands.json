@@ -1,0 +1,88 @@
+{
+  "description": "The / menu's facts: what initialize lists for a project skill and a project command, a command with arguments, an unknown command, a terminal-only command, a command typed while a tool runs, and where a skill comes from",
+  "keep_init_lists": true,
+  "files": {
+    ".claude/skills/slash-skill/SKILL.md": "---\nname: slash-skill\ndescription: A project skill for the slash recording\nargument-hint: \"[topic]\"\n---\nReply with exactly: skilled $ARGUMENTS\n",
+    ".claude/commands/slash-cmd.md": "---\ndescription: A project command for the slash recording\nargument-hint: <word>\n---\nReply with exactly: commanded $ARGUMENTS\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "/slash-cmd hello"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/slash-skill tides"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/no-such-command-zz"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/help"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_context_usage"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 6` and then reply with exactly: slept"
+    },
+    {
+      "wait": {
+        "type": "assistant",
+        "parent_tool_use_id": null,
+        "message.content.0.type": "tool_use"
+      },
+      "send": "prompt",
+      "text": "/context"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "timeout": 120
+    },
+    {
+      "wait": {
+        "type": "result"
+      },
+      "optional": true,
+      "timeout": 20
+    }
+  ]
+}

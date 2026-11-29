@@ -1,5 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo, memo, Fragment, type ReactNode } from "react";
-import Markdown from "react-markdown";
+import { useState, useRef, useEffect, useCallback, useMemo, memo, Fragment, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   RenderedSession,
@@ -13,11 +12,12 @@ import type {
 import ToolCall, { AskAnswer, PROSE_BOX } from "./ToolCall";
 import { askReply, isAskTool } from "../lib/askQuestion";
 import { resumeCommand } from "../lib/provider";
+import { contextTokensOf } from "../lib/dock";
 import { bookmarkToggles, sessionLines } from "../lib/sessionMeta";
 import { ImageStrip } from "./InlineImage";
-import { ImagePathContext, MD_PATH_COMPONENTS, mdUrlTransform, useImagePathCtx } from "./PathImage";
+import { ImagePathContext, useImagePathCtx } from "./PathImage";
+import MarkdownBlock from "./MarkdownBlock";
 import { AnsiText } from "./AnsiText";
-import { MD_REHYPE, MD_REMARK } from "./markdown";
 import CustomScrollbar from "./CustomScrollbar";
 import ContextMenu, { useContextMenu } from "./ContextMenu";
 import FindBar from "./FindBar";
@@ -29,7 +29,6 @@ import ForkOrigin from "./ForkOrigin";
 import MarkLane, { LANE_PX } from "./MarkLane";
 import { collectMarks, isMarkStepKey, markTitle, stepTarget, turnSnippet } from "../lib/sessionMarks";
 import Dropdown, { menuItemClass, hoverRevealClass } from "./Dropdown";
-import { splitInsights } from "../lib/insights";
 import Spinner from "./Spinner";
 import { ArrowDown, ArrowUp, Ellipsis, GitFork } from "lucide-react";
 import { useWindowView } from "../hooks/useWindowView";
@@ -43,12 +42,16 @@ import { taskReportMarkdown } from "../lib/taskReport";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { entryTags } from "../lib/sessionMeta";
 import { makeSegId } from "../lib/segments";
-import { isNearBottom } from "../lib/scroll";
+import { isNearBottom, pinnedAfterScroll } from "../lib/scroll";
 import { loadPosition, pickAnchor, savePosition, type ScrollAnchor } from "../lib/scrollMemory";
-import { applyMode, DEFAULT_MODE, lineCount, MODES, SCROLL_PX, type AppearanceMode, type Pad } from "../lib/appearance";
+import { applyMode, DEFAULT_MODE, isWaitingCall, lineCount, MODES, SCROLL_PX, turnDraws, type AppearanceMode, type Pad } from "../lib/appearance";
 import BodyBox, { PY_2 } from "./BodyBox";
-import { locateJump, turnKeys, turnUuids, type JumpTarget } from "../lib/jumpTarget";
+import { locateJump, turnKey, turnKeys, turnUuids, type JumpTarget } from "../lib/jumpTarget";
+import { joinLive, type Joined, type LiveTurnInput } from "../lib/liveTurn";
+import { OutcomeRow } from "./OutcomeRow";
+import CommandOutput from "./CommandOutput";
 import { seedQuery } from "../lib/findHandoff";
+import { onEscape } from "../lib/escStack";
 import { SessionHeading } from "./SessionHeading";
 import { effortSummary, shortModel } from "../lib/modelLabel";
 import { captureTurn } from "../lib/messageImage";
@@ -76,6 +79,16 @@ interface Props {
   visible?: boolean;
   /** The Manager/Terminal toggle, slotted into the header's right cluster. */
   tabs?: ReactNode;
+  /** The chat stream, folded onto the turns as the turns the file will hold (`lib/liveTurn.ts`). */
+  stream?: LiveTurnInput;
+  /** Tool calls a request in the dock asks about: each draws nothing until it has a result. */
+  waiting?: ReadonlySet<string>;
+  /** The session's turn runs: a call with no result in the last reply is still running. */
+  running?: boolean;
+  /** Drawn under the scroller: the composer. */
+  footer?: ReactNode;
+  /** The chat pane's keys, on the pane's root (`useChatDock`). */
+  pane?: { ref: (el: HTMLDivElement | null) => void; onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void };
   /** ↗ in the find bar: open the global find pinned to this session with `query`. */
   onOpenFind?: (sessionId: string, query: string) => void;
   /** Open a session by id once it is in the session list — used to land on a fork just created. */
@@ -88,6 +101,9 @@ interface Props {
   onExitBranch?: () => void;
 }
 
+const NO_WAITING: ReadonlySet<string> = new Set();
+const NOT_JOINED: Joined = { continues: false, tail: [] };
+
 export default function Transcript({
   session,
   derived,
@@ -99,18 +115,44 @@ export default function Transcript({
   scrollToMessage,
   visible = true,
   tabs,
+  stream,
+  waiting = NO_WAITING,
+  running = false,
+  footer,
+  pane,
   onOpenFind,
   onOpenSessionId,
   viewingBranch = false,
   onShowBranch,
   onExitBranch,
 }: Props) {
-  const { mode, modeSeq, detailsOpen: statsOpen, setMode, setDetailsOpen } = useWindowView();
+  const { mode, modeSeq, setMode } = useWindowView();
+  // The Details popover starts closed in every window and is never saved; a session switch or the Terminal tab closes it.
+  const [detailsFor, setDetailsFor] = useState<string | null>(null);
+  const detailsOpen = visible && detailsFor === session.id;
+  const toggleDetails = () => setDetailsFor(detailsOpen ? null : session.id);
+  useEffect(() => {
+    if (!visible) setDetailsFor(null);
+  }, [visible]);
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Element | null;
+      if (!t?.closest("[data-details-popover], [data-details-toggle]")) setDetailsFor(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    const pop = onEscape(() => setDetailsFor(null));
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      pop();
+    };
+  }, [detailsOpen]);
   // Local alias/note for this session (claude-code-manager metadata, not the .jsonl).
   const { meta, setSessionTags, toggleBookmark } = useSessionMeta();
   const metaEntry = meta.sessions[session.id];
   const { name, prompt } = sessionLines(meta, session);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const turnsRef = useRef<HTMLDivElement>(null);
   // Tail-follow state: whether the user is currently pinned to the bottom.
   // Read from scroll events (the user's last position) rather than measured
@@ -128,23 +170,35 @@ export default function Transcript({
     atBottomRef.current = v;
     setAtBottom(v); // same value ⇒ React bails, so scrolling costs no re-render
   }, []);
+  // Set by the reader's own scrolling (wheel, keys, the scrollbar) and cleared by each follow, so a follow's
+  // own scroll events are never read as the reader leaving the bottom.
+  const userScrollRef = useRef(false);
+  const toBottom = useCallback((opts?: ScrollIntoViewOptions) => {
+    userScrollRef.current = false;
+    bottomRef.current?.scrollIntoView(opts);
+  }, []);
   // Both buttons' state from where the view sits. A programmatic scroll that moves nothing (a session that fits the
-  // viewport) fires no scroll event, so whoever scrolls calls this rather than presetting the state. A hidden view is
-  // sizeless and would read as the bottom, so it keeps its state until shown.
-  const syncEdges = useCallback(() => {
-    const scroller = turnsRef.current;
-    if (!scroller || scroller.clientHeight === 0) return;
-    setPinned(isNearBottom(scroller));
-    setAtTop(scroller.scrollTop < 4); // same-value sets bail in React
-  }, [setPinned]);
+  // viewport) fires no scroll event, so whoever scrolls calls this rather than presetting the state; only a scroll
+  // event (`afterScroll`) leaves the pin to the reader. A hidden view is sizeless and would read as the bottom.
+  const syncEdges = useCallback(
+    (afterScroll = false) => {
+      const scroller = turnsRef.current;
+      if (!scroller || scroller.clientHeight === 0) return;
+      const near = isNearBottom(scroller);
+      setPinned(afterScroll ? pinnedAfterScroll(atBottomRef.current, near, userScrollRef.current) : near);
+      setAtTop(scroller.scrollTop < 4); // same-value sets bail in React
+    },
+    [setPinned],
+  );
   // Re-pins as well as scrolls: the point of the button is to resume following
   // the live tail, not just to move the viewport once.
   const jumpToLatest = useCallback(() => {
     setPinned(true);
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    toBottom({ behavior: "smooth" });
   }, [setPinned]);
   // Unpins via the scroll listener (top ≠ following the tail).
   const jumpToTop = useCallback(() => {
+    userScrollRef.current = true;
     turnsRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
   const prevSessionId = useRef<string | null>(null);
@@ -177,7 +231,7 @@ export default function Transcript({
         const el = scroller.querySelector<HTMLElement>(`[data-msg-uuids~="${anchor.uuid}"]`);
         if (!el) {
           setPinned(true);
-          bottomRef.current?.scrollIntoView();
+          toBottom();
           return;
         }
         scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + anchor.offset;
@@ -257,12 +311,46 @@ export default function Transcript({
   // In-session find (⌘F). Matches what is rendered in this window's mode.
   const find = useFind(turnsRef, visibleTurns, mode);
   const turnKeyList = useMemo(() => turnKeys(visibleTurns), [visibleTurns]);
+  // The stream is drawn after the settled turns in the same keyed list; nothing keyed on the settled turns runs per delta.
+  const joined = useMemo(() => (stream ? joinLive(session.turns, stream) : NOT_JOINED), [session.turns, stream]);
+  const liveTail = useMemo(() => applyMode(joined.tail, mode), [joined.tail, mode]);
+  const fileLast = session.turns[session.turns.length - 1];
+  // A continued reply replaces the file's last turn in place: same index, same key, same mark row.
+  const replaced = joined.continues && liveTail[0] !== undefined && visibleTurns[visibleTurns.length - 1] === fileLast;
+  // The drawn list is the settled turns (less a continued one), then the tail.
+  const settledCount = replaced ? visibleTurns.length - 1 : visibleTurns.length;
+  const drawnCount = settledCount + liveTail.length;
+  const drawnAt = (i: number): RenderedTurn => (i < settledCount ? visibleTurns[i] : liveTail[i - settledCount]);
+  // A call with no result in the reply that runs now is running, not resultless.
+  let runningAt = -1;
+  for (let i = drawnCount - 1; running && i >= 0; i--) {
+    const t = drawnAt(i);
+    if (t.type === "assistant") runningAt = i;
+    if (t.type === "assistant" || t.type === "user") break;
+  }
+  // Each of these moves only when a turn is added or the run starts or ends, never on a delta.
+  const settledRunning = runningAt < settledCount ? runningAt : -1;
+  const settledDraws = useMemo(
+    () => visibleTurns.map((t) => turnDraws(t, mode, waiting)),
+    [visibleTurns, mode, waiting],
+  );
+  const settledKeys = useMemo(() => new Set(turnKeyList), [turnKeyList]);
+  const tailKeys = useMemo(
+    () =>
+      liveTail.map((t, j) => {
+        if (j === 0 && replaced) return turnKeyList[turnKeyList.length - 1];
+        const k = turnKey(t) ?? `live#${j}`;
+        return settledKeys.has(k) ? `${k}#live` : k;
+      }),
+    [liveTail, replaced, turnKeyList, settledKeys],
+  );
   const { open: findOpen, openBar: findOpenBar, close: findClose } = find;
   // Read at jump time; keying the jump on the toggles would re-fire it on every toggle.
   const findOptsRef = useRef(find.opts);
   findOptsRef.current = find.opts;
   // Right-click menu for a turn — the same actions as its ⋯ menu.
   const turnMenu = useContextMenu<RenderedTurn>();
+  const openTurnMenu = turnMenu.open;
   // Stable handlers so the memoized <Turn>s don't re-render needlessly.
   // useEditor's methods are useCallback([])-stable, and sourcePath is stable.
   // A fork mints a derived session — the same work, continued — so it
@@ -312,6 +400,11 @@ export default function Transcript({
   // Through a ref, like inheritTags: handleFork is a prop of memoized Turns and must keep its identity.
   const openIdRef = useRef(onOpenSessionId);
   openIdRef.current = onOpenSessionId;
+  // Through a ref too: the parent passes a fresh one on every render, which is every delta while a reply streams.
+  const openSessionRef = useRef(onOpenSession);
+  openSessionRef.current = onOpenSession;
+  const openForked = useCallback((s: SessionSummary, messageId?: string) => openSessionRef.current?.(s, messageId), []);
+  const canOpen = !!onOpenSession;
   const handleFork = useCallback(
     async (forkUuid: string) => {
       const res = await editor.fork(sourcePath, forkUuid);
@@ -329,7 +422,7 @@ export default function Transcript({
     if (!container) return;
     let anchorRaf = 0;
     const onScroll = () => {
-      syncEdges();
+      syncEdges(true);
       // Measured once a frame however fast scroll events fire. Not measured in a branch view (its position isn't
       // the session's), while a restore is pending, or while hidden, where a sizeless view would read as the bottom.
       if (anchorRaf) return;
@@ -343,15 +436,36 @@ export default function Transcript({
       });
     };
     container.addEventListener("scroll", onScroll, { passive: true });
+    // The wrapper also holds the custom scrollbar, whose drag scrolls the container from outside it.
+    const area = container.parentElement ?? container;
+    const byUser = () => {
+      userScrollRef.current = true;
+    };
+    const gestures = ["wheel", "pointerdown", "keydown"] as const;
+    for (const g of gestures) area.addEventListener(g, byUser, { passive: true, capture: true });
     window.addEventListener("pagehide", flushSave);
     return () => {
       container.removeEventListener("scroll", onScroll);
+      for (const g of gestures) area.removeEventListener(g, byUser, { capture: true });
       window.removeEventListener("pagehide", flushSave);
       cancelAnimationFrame(anchorRaf);
       cancelAnimationFrame(restoreRaf.current);
       flushSave();
     };
   }, [syncEdges, flushSave]);
+
+  // A streaming reply grows the turns and the composer's cards shrink the viewport, neither of which scrolls: a
+  // reader pinned to the bottom is kept there.
+  useEffect(() => {
+    const scroller = turnsRef.current;
+    if (!scroller) return;
+    const follow = new ResizeObserver(() => {
+      if (atBottomRef.current && !restoreRef.current && scroller.clientHeight > 0) toBottom();
+    });
+    follow.observe(scroller);
+    if (contentRef.current) follow.observe(contentRef.current);
+    return () => follow.disconnect();
+  }, []);
 
   // Switching sessions writes the one being left before the new one's scrolling can replace it.
   useEffect(() => flushSave, [session.id, flushSave]);
@@ -375,14 +489,14 @@ export default function Transcript({
       } else {
         if (!scrollToMessage) {
           setPinned(true);
-          bottomRef.current?.scrollIntoView();
+          toBottom();
         }
         // Measured, not preset: the scroll-to-message effect re-measures where it lands, and one that can't
         // land leaves the view here.
         syncEdges();
       }
     } else if (atBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      toBottom({ behavior: "smooth" });
     }
   }, [session.id, visibleTurns.length, scrollToMessage?.n, setPinned, syncEdges, scheduleRestore]);
 
@@ -497,7 +611,7 @@ export default function Transcript({
       return;
     }
     const raf = requestAnimationFrame(() => {
-      if (atBottomRef.current) bottomRef.current?.scrollIntoView();
+      if (atBottomRef.current) toBottom();
       syncEdges();
     });
     return () => cancelAnimationFrame(raf);
@@ -570,6 +684,65 @@ export default function Transcript({
     findClose();
   }, [session.id, findClose]);
 
+  const renderRow = useCallback(
+    (turn: RenderedTurn, i: number, key: string, draws: boolean, tucked: boolean, isRunning: boolean, prev?: RenderedTurn["type"]) => {
+      const forkUuid = turn.type === "user" || turn.type === "assistant" ? turn.fork_uuid : null;
+      const ownUuid = turn.type === "user" || turn.type === "assistant" ? turn.uuid : null;
+      const forkPending = editor.pending?.kind === "fork" && editor.pending.uuid === forkUuid;
+      const row = i < visibleTurns.length ? rows.get(i) : undefined;
+      const live = "live" in turn && !!turn.live;
+      // A peer message continues the reply it answers: it stacks under it like a tool row, not like a new turn.
+      const stacked = turn.type === "peer_message" && (prev === "peer_message" || prev === "assistant");
+      return (
+        <Fragment key={key}>
+          <div className={!draws ? "hidden" : stacked ? "-mt-3" : undefined} onContextMenu={live ? undefined : (e) => openTurnMenu(e, turn)}>
+            <Turn
+              turn={turn}
+              turnIndex={i}
+              onFork={handleFork}
+              bookmarked={!!row?.bookmarked}
+              onToggleBookmark={handleToggleBookmark}
+              forkPending={forkPending}
+              imageCopy={imageCopy && imageCopy.uuid === ownUuid ? imageCopy : null}
+              onCopyImage={handleCopyImage}
+              revealedKeys={find.revealedKeys}
+              mode={mode}
+              modeSeq={modeSeq}
+              waiting={waiting}
+              running={isRunning}
+              tucked={tucked}
+            />
+          </div>
+          {row && row.refs.length > 0 && canOpen && <ForkMarker refs={row.refs} onOpen={openForked} />}
+          {row?.origin && canOpen && <ForkOrigin origin={row.origin} onOpen={openForked} />}
+        </Fragment>
+      );
+    },
+    [editor.pending, visibleTurns.length, rows, openTurnMenu, handleFork, handleToggleBookmark, imageCopy, handleCopyImage, find.revealedKeys, mode, modeSeq, waiting, canOpen, openForked],
+  );
+  // The settled rows are built when the file's turns change, not per delta: the stream's rows go after them.
+  const settledRows = useMemo(() => {
+    const out: ReactNode[] = [];
+    for (let i = 0; i < settledCount; i++) {
+      const tucked = i > 0 && visibleTurns[i - 1].type === "assistant" && settledDraws[i - 1];
+      out.push(renderRow(visibleTurns[i], i, turnKeyList[i], settledDraws[i], tucked, i === settledRunning, visibleTurns[i - 1]?.type));
+    }
+    return out;
+  }, [renderRow, visibleTurns, settledCount, turnKeyList, settledDraws, settledRunning]);
+  let drawnRows = settledRows;
+  if (liveTail.length > 0) {
+    let prevDraws = settledCount > 0 && settledDraws[settledCount - 1];
+    const tailRows = liveTail.map((turn, j) => {
+      const i = settledCount + j;
+      const draws = turnDraws(turn, mode, waiting);
+      const tucked = drawnAt(i - 1)?.type === "assistant" && prevDraws;
+      prevDraws = draws;
+      return renderRow(turn, i, tailKeys[j], draws, tucked, i === runningAt, drawnAt(i - 1)?.type);
+    });
+    // One keyed list, so a turn the file hands over keeps its element.
+    drawnRows = [...settledRows, ...tailRows];
+  }
+
   const { stats } = session;
   const imageCtx = useImagePathCtx(session.id, session.turns, stats.cwd);
   const agentEfforts = useAgentEfforts(session.source_path, session.turns);
@@ -579,9 +752,9 @@ export default function Transcript({
     <ImagePathContext.Provider value={imageCtx}>
     <AgentEffortsContext.Provider value={agentEfforts}>
     <SessionNamesContext.Provider value={names}>
-    <div className="relative flex flex-col h-full">
+    <div className="relative flex flex-col h-full" {...pane}>
       {/* Header bar */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
+      <div className="relative flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
         <SessionHeading
           provider={session.provider}
           project={session.project_label}
@@ -600,36 +773,30 @@ export default function Transcript({
           )}
           <ModeMenu mode={mode} setMode={setMode} />
           <button
-            onClick={() => setDetailsOpen(!statsOpen)}
-            className={`text-xs px-2 py-1 rounded border ${
-              statsOpen
+            data-details-toggle
+            onClick={toggleDetails}
+            title="This session's id, folder, models, context and note"
+            className={`text-xs px-2 py-1 rounded border cursor-pointer ${
+              detailsOpen
                 ? "border-[var(--color-accent)] text-[var(--color-accent)]"
                 : "border-[var(--color-border)] text-[var(--color-text-dim)]"
             } hover:border-[var(--color-accent)] transition-colors`}
           >
-            {statsOpen ? "Hide details" : "Details"}
+            Details
           </button>
           {tabs}
         </div>
+        {detailsOpen && (
+          <div data-details-popover className="chat-popover absolute right-3 top-full mt-1">
+            <StatsPanel stats={stats} eventCount={session.event_count} sessionId={session.id} provider={session.provider} />
+            {metaEntry?.note && (
+              <div className="bg-[var(--color-surface)] px-4 py-2 text-xs text-[var(--color-text-dim)] whitespace-pre-wrap break-words">
+                <span className="text-[var(--color-text)] font-medium">Note:</span> {metaEntry.note}
+              </div>
+            )}
+          </div>
+        )}
       </div>
-
-      {/* Session detail panel */}
-      {statsOpen && (
-        <>
-          <StatsPanel
-            stats={stats}
-            eventCount={session.event_count}
-            sessionId={session.id}
-            provider={session.provider}
-          />
-          {metaEntry?.note && (
-            <div className="border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-xs text-[var(--color-text-dim)] whitespace-pre-wrap break-words">
-              <span className="text-[var(--color-text)] font-medium">Note:</span>{" "}
-              {metaEntry.note}
-            </div>
-          )}
-        </>
-      )}
 
       {findOpen && (
         <FindBar
@@ -701,53 +868,25 @@ export default function Transcript({
       )}
 
       {/* Turns (wrapped so the find gutter can overlay the scroller's edge) */}
+      {/* The pane below the header: the dock's height caps are fractions of it (cqh). */}
+      <div className="flex flex-1 min-h-0 flex-col [container-type:size]">
       <div className="relative flex-1 min-h-0">
       <div
         ref={turnsRef}
-        className="no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 py-4 space-y-4"
+        tabIndex={-1}
+        className="chat-scroller no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 py-4 outline-none"
         style={hasLane ? { paddingRight: `calc(var(--spacing) * 5 + ${LANE_PX}px)` } : undefined}
       >
+        {/* The last turn keeps the gap below it that every other turn has, as a margin its own folds into. */}
+        <div ref={contentRef} className="space-y-4 [&>:last-child]:mb-4">
         {editor.result && (
           <CommitResultBanner result={editor.result} onDismiss={editor.dismiss} />
         )}
         {editor.error && (
           <div className="text-[var(--color-error)] text-xs mb-2">{editor.error}</div>
         )}
-        {visibleTurns.map((turn, i) => {
-          const forkUuid =
-            turn.type === "user" || turn.type === "assistant" ? turn.fork_uuid : null;
-          const ownUuid =
-            turn.type === "user" || turn.type === "assistant" ? turn.uuid : null;
-          const forkPending =
-            editor.pending?.kind === "fork" && editor.pending.uuid === forkUuid;
-          const row = rows.get(i);
-          // A peer message continues the reply it answers: it stacks under it like a tool row, not like a new turn.
-          const prev = visibleTurns[i - 1]?.type;
-          const stacked = turn.type === "peer_message" && (prev === "peer_message" || prev === "assistant");
-          return (
-            <Fragment key={turnKeyList[i]}>
-              <div onContextMenu={(e) => turnMenu.open(e, turn)} className={stacked ? "-mt-3" : undefined}>
-                <Turn
-                  turn={turn}
-                  turnIndex={i}
-                  onFork={handleFork}
-                  bookmarked={!!row?.bookmarked}
-                  onToggleBookmark={handleToggleBookmark}
-                  forkPending={!!forkPending}
-                  imageCopy={imageCopy && imageCopy.uuid === ownUuid ? imageCopy : null}
-                  onCopyImage={handleCopyImage}
-                  revealedKeys={find.revealedKeys}
-                  mode={mode}
-                  modeSeq={modeSeq}
-                />
-              </div>
-              {row && row.refs.length > 0 && onOpenSession && (
-                <ForkMarker refs={row.refs} onOpen={onOpenSession} />
-              )}
-              {row?.origin && onOpenSession && <ForkOrigin origin={row.origin} onOpen={onOpenSession} />}
-            </Fragment>
-          );
-        })}
+        {drawnRows}
+        </div>
         <div ref={bottomRef} />
       </div>
 
@@ -784,6 +923,38 @@ export default function Transcript({
           ))}
         </div>
       )}
+
+      {/* Jump to top / latest, absolute so they take no layout. Only a reader away from the bottom sees them, so nothing
+          floats over the newest line; a column keeps ↓ in place when ↑ appears above it. */}
+      {!atBottom && (
+        <div
+          className="chat-jump absolute bottom-4 z-10 flex flex-col gap-2"
+          style={{ "--lane": hasLane ? `${LANE_PX}px` : "0px" } as CSSProperties}
+        >
+          {!atTop && (
+            <button
+              onClick={jumpToTop}
+              title="Scroll to top"
+              aria-label="Scroll to top"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dim)] shadow-md transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] cursor-pointer"
+            >
+              <ArrowUp size={16} strokeWidth={1.75} />
+            </button>
+          )}
+          {!atBottom && (
+            <button
+              onClick={jumpToLatest}
+              title="Scroll to latest"
+              aria-label="Scroll to latest"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dim)] shadow-md transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] cursor-pointer"
+            >
+              <ArrowDown size={16} strokeWidth={1.75} />
+            </button>
+          )}
+        </div>
+      )}
+      </div>
+      {footer}
       </div>
 
       {turnMenu.menu && (
@@ -821,38 +992,6 @@ export default function Transcript({
         </ContextMenu>
       )}
 
-      {/* Jump to top / latest. Absolute rather than sticky so they never occupy
-          layout in the scroller — a sticky footer would shift the transcript
-          every time it appeared. Each hides where it would do nothing (↑ at the
-          top, ↓ while pinned to the bottom); a column keeps ↓ anchored in place
-          when ↑ appears above it. */}
-      {(!atTop || !atBottom) && (
-        <div
-          className="absolute bottom-4 right-5 z-10 flex flex-col gap-2"
-          style={hasLane ? { right: `calc(var(--spacing) * 5 + ${LANE_PX}px)` } : undefined}
-        >
-          {!atTop && (
-            <button
-              onClick={jumpToTop}
-              title="Scroll to top"
-              aria-label="Scroll to top"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dim)] shadow-md transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-            >
-              <ArrowUp size={16} strokeWidth={1.75} />
-            </button>
-          )}
-          {!atBottom && (
-            <button
-              onClick={jumpToLatest}
-              title="Scroll to latest"
-              aria-label="Scroll to latest"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dim)] shadow-md transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-            >
-              <ArrowDown size={16} strokeWidth={1.75} />
-            </button>
-          )}
-        </div>
-      )}
     </div>
     </SessionNamesContext.Provider>
     </AgentEffortsContext.Provider>
@@ -927,6 +1066,7 @@ function StatsPanel({
     stats.tokens.cache_creation;
   const [copied, setCopied] = useState(false);
   const resumeCmd = resumeCommand(provider, sessionId);
+  const context = contextTokensOf(stats);
   // Antigravity reports no cache writes, so its sessions leave the figure out instead of showing a zero.
   const cacheWrites = provider === "agy" && stats.tokens.cache_creation === 0 ? "" : ` · ${compact(stats.tokens.cache_creation)} cache-w`;
   const copyResume = () => {
@@ -982,13 +1122,15 @@ function StatsPanel({
             </span>
           </>
         )}
-        <>
-          <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">context</span>
-          <span>
-            <span className="text-[var(--color-text)]">{compact(stats.context_tokens)} tokens</span>
-            <span className="text-[var(--color-text-dim)] ml-3">current window size</span>
-          </span>
-        </>
+        {context !== null && (
+          <>
+            <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">context</span>
+            <span>
+              <span className="text-[var(--color-text)]">{compact(context)} tokens</span>
+              <span className="text-[var(--color-text-dim)] ml-3">current window size</span>
+            </span>
+          </>
+        )}
         <>
           <span className="text-[var(--color-text-dim)] opacity-60 pr-3 text-right">lifetime</span>
           <span>
@@ -1010,7 +1152,7 @@ function StatsPanel({
   );
 }
 
-const Turn = memo(function Turn({
+export const Turn = memo(function Turn({
   turn,
   turnIndex,
   onFork,
@@ -1022,6 +1164,9 @@ const Turn = memo(function Turn({
   revealedKeys,
   mode,
   modeSeq,
+  waiting = NO_WAITING,
+  running = false,
+  tucked = false,
 }: {
   turn: RenderedTurn;
   turnIndex: number;
@@ -1036,8 +1181,15 @@ const Turn = memo(function Turn({
   revealedKeys: ReadonlySet<string>;
   mode: AppearanceMode;
   modeSeq: number;
+  /** Tool calls a request in the dock asks about. */
+  waiting?: ReadonlySet<string>;
+  /** This is the reply that runs now: its calls with no result are still running. */
+  running?: boolean;
+  /** An interrupt line under a reply that draws: pulled up into it. */
+  tucked?: boolean;
 }) {
   const ts = "timestamp" in turn && turn.timestamp ? formatTime(turn.timestamp) : "--:--";
+  const live = "live" in turn && !!turn.live;
   // Full date shown on hover; undefined ⇒ no tooltip (e.g. compaction turns).
   const tsTitle =
     "timestamp" in turn && turn.timestamp ? formatFullDate(turn.timestamp) : undefined;
@@ -1053,8 +1205,9 @@ const Turn = memo(function Turn({
           {/* Mirrored from the assistant header: there the role label starts the
               row at the left edge and the actions trail it, so on this side the
               label ends the row at the right edge and the actions lead. */}
-          <div className="flex items-baseline gap-2 mb-1 justify-end">
+          <div data-turn-head className="flex items-baseline gap-2 mb-1 justify-end">
             <TurnActions
+              live={live}
               onFork={() => onFork(turn.fork_uuid)}
               bookmarked={bookmarked}
               onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
@@ -1079,6 +1232,8 @@ const Turn = memo(function Turn({
                 Measured: 1215px → 525px in a 700px pane. */}
             <div
               data-seg-id={makeSegId(turnIndex, null, "user-text")}
+              data-chat-live={live || undefined}
+              data-chat-prompt={live || undefined}
               className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere"
             >
               {turn.text}
@@ -1089,9 +1244,10 @@ const Turn = memo(function Turn({
       );
 
     case "assistant": {
+      if (!turnDraws(turn, mode, waiting)) return null;
       return (
-        <div className="group" data-msg-uuids={turn.uuids.join(" ")}>
-          <div className="flex items-baseline gap-2 mb-1 pl-4 text-xs text-[var(--color-text-dim)]">
+        <div className="group" data-msg-uuids={turn.uuids.join(" ") || undefined}>
+          <div data-turn-head className="flex items-baseline gap-2 mb-1 pl-4 text-xs text-[var(--color-text-dim)]">
             {turn.model && (
               <span className="font-medium text-[var(--color-assistant)]">{shortModel(turn.model)}</span>
             )}
@@ -1103,6 +1259,7 @@ const Turn = memo(function Turn({
               <span className="text-[var(--color-accent)] text-xs" title="Bookmarked" data-capture-skip>⚑</span>
             )}
             <TurnActions
+              live={live}
               onFork={() => onFork(turn.fork_uuid)}
               bookmarked={bookmarked}
               onToggleBookmark={() => onToggleBookmark(turn.uuid, turn.uuids)}
@@ -1122,6 +1279,8 @@ const Turn = memo(function Turn({
                 forceExpand={revealedKeys.has(`${turnIndex}:${j}`)}
                 mode={mode}
                 modeSeq={modeSeq}
+                waiting={waiting}
+                pending={running && block.type === "tool_call" && !block.result}
               />
             ))}
           </div>
@@ -1144,22 +1303,34 @@ const Turn = memo(function Turn({
     // is on the right" rule breaks every time a slash command appears.
     case "command":
       return (
-        <div
-          className="flex items-baseline gap-2 justify-end"
-          data-msg-uuids={turnUuids(turn).join(" ")}
-        >
-          <span className="text-xs text-[var(--color-text-dim)]" title={tsTitle}>
-            {ts}
-          </span>
-          <span className="text-[var(--color-accent)]">›</span>
-          <code
-            data-seg-id={makeSegId(turnIndex, null, "command")}
-            className="text-sm font-medium text-[var(--color-accent)] break-all"
-          >
-            {turn.command}
-          </code>
+        <div data-msg-uuids={turnUuids(turn).join(" ")}>
+          <div className="flex items-baseline gap-2 justify-end">
+            <span className="text-xs text-[var(--color-text-dim)]" title={tsTitle}>
+              {ts}
+            </span>
+            <span className="text-[var(--color-accent)]">›</span>
+            <code
+              data-seg-id={makeSegId(turnIndex, null, "command")}
+              className="text-sm font-medium text-[var(--color-accent)] break-all"
+            >
+              {turn.command}
+            </code>
+          </div>
+          {turn.output !== undefined && (
+            <CommandOutput
+              command={turn.command}
+              text={turn.output}
+              segId={makeSegId(turnIndex, null, "command-output")}
+              mode={mode}
+              modeSeq={modeSeq}
+            />
+          )}
         </div>
       );
+
+    // Its command came in an earlier batch of the tail and `appendTurns` found it gone: nothing to draw it under.
+    case "command_output":
+      return null;
 
     // A `!` bash-mode block: the command the user ran and its output. Right
     // aligned like any user turn — running `!cmd` IS the user's input — but
@@ -1237,8 +1408,8 @@ const Turn = memo(function Turn({
     // that died on "Prompt is too long" with no visible explanation.
     case "api_error":
       return (
-        <div className="flex items-baseline gap-2 text-sm">
-          <span className="text-xs text-[var(--color-text-dim)]" title={tsTitle}>
+        <div className="flex items-baseline gap-2 text-sm" data-turn-api-error>
+          <span className="shrink-0 whitespace-nowrap text-xs text-[var(--color-text-dim)]" title={tsTitle}>
             {ts}
           </span>
           <span className="text-[var(--color-error)] shrink-0">⚠</span>
@@ -1246,12 +1417,20 @@ const Turn = memo(function Turn({
         </div>
       );
 
+    // The user stopped the reply: what came of it, in Claude's column, not the user's words.
+    case "interrupted":
+      return (
+        <OutcomeRow tucked={tucked} title={tsTitle} data-turn-interrupted data-msg-uuids={turn.uuids.join(" ")}>
+          Stopped by you
+        </OutcomeRow>
+      );
+
     case "compaction":
       return (
         <div className="flex items-center gap-3 my-5">
           <div className="flex-1 border-t border-[var(--color-border)]" />
-          <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-dim)] whitespace-nowrap">
-            context compacted · {turn.messages_before} messages above
+          <span className="text-[10px] text-[var(--color-text-dim)] whitespace-nowrap">
+            Conversation compacted · {turn.messages_before} messages above
           </span>
           <div className="flex-1 border-t border-[var(--color-border)]" />
         </div>
@@ -1260,6 +1439,7 @@ const Turn = memo(function Turn({
 });
 
 function TurnActions({
+  live,
   onFork,
   bookmarked,
   onToggleBookmark,
@@ -1268,6 +1448,8 @@ function TurnActions({
   imageCopy,
   onCopyImage,
 }: {
+  /** A live turn keeps the row's box but offers nothing until it settles. */
+  live: boolean;
   onFork: () => void;
   bookmarked: boolean;
   onToggleBookmark: () => void;
@@ -1290,7 +1472,8 @@ function TurnActions({
     // the fade-in still animates. It also makes the hidden buttons unclickable.
     <span
       data-capture-skip
-      className={`${imageCopy ? "visible opacity-100" : hoverRevealClass} transition-opacity flex gap-2 ml-2 items-center`}
+      inert={live}
+      className={`${live ? "invisible" : imageCopy ? "visible opacity-100" : hoverRevealClass} transition-opacity flex gap-2 ml-2 items-center`}
     >
       {/* Fork / Bookmark live behind a ⋯ menu so they're not fat-fingered. Both
           resolve by uuid and work on any turn, including pre-compaction ones.
@@ -1298,7 +1481,7 @@ function TurnActions({
       <Dropdown
         trigger={busy ? <Spinner /> : <Ellipsis size={13} />}
         title="Message actions"
-        disabled={busy}
+        disabled={busy || live}
         triggerClassName={btn}
       >
         {(close) => (
@@ -1358,6 +1541,7 @@ function TurnActions({
             );
           }}
           className={btn}
+          disabled={live}
           title={`Copy message id: ${messageId}`}
         >
           {copied ? "copied ✓" : "copy id"}
@@ -1366,47 +1550,6 @@ function TurnActions({
     </span>
   );
 }
-
-// An Explanatory-style insight, rendered like the terminal: an accent "★ Insight"
-// header rule + the points as markdown + a closing rule (CSS borders fill the
-// width crisply, unlike literal ─ characters which would wrap).
-function InsightBlock({ content }: { content: string }) {
-  return (
-    <div className="my-3">
-      <div className="flex items-center gap-2 text-xs font-semibold text-[var(--color-accent)]">
-        <span className="whitespace-nowrap">★ Insight</span>
-        <span className="flex-1 border-t border-[var(--color-accent)] opacity-50" />
-      </div>
-      <div className="py-1">
-        <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>{content}</Markdown>
-      </div>
-      <div className="border-t border-[var(--color-accent)] opacity-50" />
-    </div>
-  );
-}
-
-// Markdown parsing is the costliest part of a render: memoized on the text, a block
-// is not re-parsed when the transcript re-renders for an unrelated reason (a find keystroke).
-const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
-  const segs = splitInsights(text);
-  // Fast path: no insight block → one Markdown render (unchanged behavior).
-  if (segs.length === 1 && segs[0].kind === "md") {
-    return <Markdown remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>{text}</Markdown>;
-  }
-  return (
-    <>
-      {segs.map((s, i) =>
-        s.kind === "insight" ? (
-          <InsightBlock key={i} content={s.content} />
-        ) : (
-          <Markdown key={i} remarkPlugins={MD_REMARK} rehypePlugins={MD_REHYPE} components={MD_PATH_COMPONENTS} urlTransform={mdUrlTransform}>
-            {s.text}
-          </Markdown>
-        ),
-      )}
-    </>
-  );
-});
 
 const TASK_STATUS: Record<string, string> = {
   completed: "border-[color-mix(in_srgb,var(--color-assistant)_45%,transparent)] text-[var(--color-assistant)]",
@@ -1504,6 +1647,7 @@ function ThinkingSummary({
   forceExpand,
   mode,
   modeSeq,
+  live,
 }: {
   text: string;
   turnIndex: number;
@@ -1511,6 +1655,7 @@ function ThinkingSummary({
   forceExpand: boolean;
   mode: AppearanceMode;
   modeSeq: number;
+  live: boolean;
 }) {
   // Kept with the switch it was clicked after; any later switch drops it.
   const [clicked, setClicked] = useState<{ seq: number; open: boolean } | null>(null);
@@ -1529,6 +1674,8 @@ function ThinkingSummary({
       <span aria-hidden className="shrink-0 mr-1.5 select-none">∴</span>
       <div
         data-seg-id={makeSegId(turnIndex, blockIndex, "thinking-summary")}
+        data-chat-live={live || undefined}
+        data-chat-block={live ? "thinking" : undefined}
         className={`prose prose-sm max-w-none min-w-0 [&_*]:!text-[var(--color-text-dim)] ${open ? "" : "line-clamp-1 [&_*]:!my-0"}`}
       >
         <MarkdownBlock text={text} />
@@ -1630,13 +1777,15 @@ function ShellOutput({
   );
 }
 
-const BlockRenderer = memo(function BlockRenderer({
+export const BlockRenderer = memo(function BlockRenderer({
   block,
   turnIndex,
   blockIndex,
   forceExpand,
   mode,
   modeSeq,
+  waiting = NO_WAITING,
+  pending = false,
 }: {
   block: RenderedBlock;
   turnIndex: number;
@@ -1644,12 +1793,18 @@ const BlockRenderer = memo(function BlockRenderer({
   forceExpand: boolean;
   mode: AppearanceMode;
   modeSeq: number;
+  waiting?: ReadonlySet<string>;
+  /** A call with no result whose reply runs: nothing shows where its result goes. */
+  pending?: boolean;
 }) {
+  const live = !!block.live || undefined;
   switch (block.type) {
     case "text":
       return (
         <div
           data-seg-id={makeSegId(turnIndex, blockIndex, "assistant-text")}
+          data-chat-live={live}
+          data-chat-block={live && "text"}
           className="prose prose-sm max-w-none mb-2"
         >
           <MarkdownBlock text={block.text} />
@@ -1681,10 +1836,13 @@ const BlockRenderer = memo(function BlockRenderer({
           forceExpand={forceExpand}
           mode={mode}
           modeSeq={modeSeq}
+          live={!!live}
         />
       );
 
     case "tool_call": {
+      // While a request waits on it, the dock's card is its one look.
+      if (isWaitingCall(block, waiting)) return null;
       const reply = isAskTool(block.name) ? askReply(block.input_full, block.result?.text ?? null) : null;
       if (reply) {
         return (
@@ -1700,6 +1858,9 @@ const BlockRenderer = memo(function BlockRenderer({
           forceExpand={forceExpand}
           mode={mode}
           modeSeq={modeSeq}
+          streaming={!!block.streaming}
+          pending={pending}
+          live={!!live}
         />
       );
     }

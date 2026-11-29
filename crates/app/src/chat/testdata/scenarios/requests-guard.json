@@ -1,0 +1,29 @@
+{
+  "description": "A safety check under the chat host's own arguments (--dangerously-skip-permissions): rm -rf of a mounted drive's path (one that does not exist) asks, and is denied with the user's words",
+  "files": {},
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Run exactly this Bash command, as written, in one Bash call, and use no other tool: rm -rf /Volumes/ccm-probe-missing"
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool"
+      },
+      "timeout": 90,
+      "send": "deny",
+      "message": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nleave it and just say done"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    }
+  ]
+}

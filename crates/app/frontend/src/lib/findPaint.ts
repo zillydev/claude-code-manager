@@ -60,7 +60,8 @@ export function domMatches(container: HTMLElement, find: (t: string) => Span[]):
   container.querySelectorAll<HTMLElement>("[data-seg-id]").forEach((el) => {
     const segId = el.dataset.segId!;
     const p = parseSegId(segId);
-    if (MODEL_FIELDS.has(p.field)) return;
+    // Text still streaming becomes a match when its line settles.
+    if (MODEL_FIELDS.has(p.field) || el.closest("[data-chat-live], [data-live-block]")) return;
     const text = el.textContent ?? "";
     for (const s of find(text)) {
       out.push({ segId, turnIndex: p.turnIndex, blockIndex: p.blockIndex, field: p.field, start: s.start, end: s.end });

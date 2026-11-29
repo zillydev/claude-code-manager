@@ -5,6 +5,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$ROOT"
+# The copy's chat host runs this stand-in, so no proof ever starts the real claude.
+export CM_CLAUDE_BIN="$ROOT/scripts/fake-claude"
 
 proofs=()
 if [[ $# -gt 0 ]]; then
@@ -71,7 +73,7 @@ for proof in "${proofs[@]}"; do
       break
     fi
   done
-  # The stand-in's clock (spec B, "Time"): two runs write the same times. `# clock: wall` keeps the wall clock.
+  # The stand-in's clock: two runs write the same times. `# clock: wall` keeps the wall clock.
   if grep -q '^# clock: *wall *$' "$proof"; then unset FAKE_CLAUDE_CLOCK; else export FAKE_CLAUDE_CLOCK=2026-11-01T09:00:00Z; fi
   if [[ -n "$broke" ]]; then
     keep
@@ -79,7 +81,9 @@ for proof in "${proofs[@]}"; do
     failed=1
     continue
   fi
-  if ! scripts/agent-app.sh restart --sandbox "$sandbox" --agy-sandbox "$agy_sandbox" --agy-home "$agy_home" >>"$log" 2>&1; then
+  # `# config:` the JSON the copy's config.json starts as, e.g. a chat proof's {"sessions":{"chatPaneEnabled":true}}.
+  config="$(sed -n 's/^# config: *//p' "$proof" | head -1)"
+  if ! scripts/agent-app.sh restart --sandbox "$sandbox" --agy-sandbox "$agy_sandbox" --agy-home "$agy_home" ${config:+--config "$config"} >>"$log" 2>&1; then
     keep
     report+=("FAIL  $name  the agent copy did not start  log: $log")
     failed=1
@@ -89,7 +93,7 @@ for proof in "${proofs[@]}"; do
   status=PASS
   why=""
   # The ERR trap names the line and command that failed: a bare [[ … ]] prints nothing of its own.
-  if ! PROOF_SANDBOX="$sandbox" PROOF_AGY_SANDBOX="$agy_sandbox" PROOF_AGY_HOME="$agy_home" bash -c 'set -E; trap '\''echo "proof: line $LINENO failed: $BASH_COMMAND" >&2'\'' ERR; source "$1"' prove "$proof" >>"$log" 2>&1; then
+  if ! PROOF_CONFIG="$config" PROOF_SANDBOX="$sandbox" PROOF_AGY_SANDBOX="$agy_sandbox" PROOF_AGY_HOME="$agy_home" bash -c 'set -E; trap '\''echo "proof: line $LINENO failed: $BASH_COMMAND" >&2'\'' ERR; source "$1"' prove "$proof" >>"$log" 2>&1; then
     status=FAIL
     why="the proof failed"
   fi

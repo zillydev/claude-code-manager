@@ -1,0 +1,16 @@
+{
+  "description": "One Bash call, its result, a reply",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Run the bash command `echo hello from bash` and then say done."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

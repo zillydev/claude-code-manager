@@ -1,0 +1,223 @@
+{
+  "description": "A queued prompt that should not wait: send_now naming it, a prompt with priority now, prompts queued at later and next, and cancel_async_message on a prompt already started",
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "a"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:b}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: sent-now"
+        },
+        "origin": {
+          "kind": "human"
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "queued"
+      },
+      "send": "request",
+      "request": {
+        "subtype": "interrupt",
+        "send_now": true,
+        "message_uuid": "{uuid:b}"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "completed"
+      },
+      "timeout": 90
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    },
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "c"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:d}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: priority-now"
+        },
+        "origin": {
+          "kind": "human"
+        },
+        "priority": "now"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:d}",
+        "state": "completed"
+      },
+      "timeout": 90
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    },
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "e"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:f}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: priority-later"
+        },
+        "origin": {
+          "kind": "human"
+        },
+        "priority": "later"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:f}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:g}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: priority-next"
+        },
+        "origin": {
+          "kind": "human"
+        },
+        "priority": "next"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:g}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:h}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: plain"
+        },
+        "origin": {
+          "kind": "human"
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:h}",
+        "state": "completed"
+      },
+      "timeout": 120,
+      "optional": true
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    },
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: started",
+      "id": "i"
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:i}",
+        "state": "started"
+      },
+      "send": "request",
+      "request": {
+        "subtype": "cancel_async_message",
+        "message_uuid": "{uuid:i}"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    }
+  ]
+}

@@ -62,7 +62,9 @@ prompt="$(scripts/ui js "document.querySelector('$(msg A 0)').innerText")"
 [[ "$prompt" == *"Fix the parser so empty input no longer hangs"* && "$prompt" != *USER_REQUEST* && "$prompt" != *ADDITIONAL_METADATA* ]]
 [[ "$(scripts/ui js "document.querySelector('$(msg A 1)') === document.querySelector('$(msg A 3)')")" == true ]]
 
-# The header names agy, whose sessions report no cache writes and resume with its own command.
+# The header names agy, and its Details report no cache writes and resume with agy's own command.
+scripts/ui click '[data-details-toggle]'
+scripts/ui wait '[data-details-popover]' --timeout 5
 [[ "$(scripts/ui js "document.querySelector('[data-provider]:not([data-session-id] *)').dataset.provider")" == agy ]]
 [[ "$(scripts/ui js "document.body.innerText.includes('cache-w')")" == false ]]
 [[ "$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title")" == "Copy: agy --conversation $(session A)" ]]
@@ -156,9 +158,14 @@ scripts/ui -w win-1 until "(() => {
 scripts/ui key cmd+1
 scripts/ui click "$(row A)"
 scripts/ui wait "$(msg A 14)" --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui wait '[data-details-popover]' --timeout 5
 scripts/ui click --right "$(msg A 14)"
 scripts/ui click 'text=Fork from here'
-scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session A)'" --timeout 10
+# The popover closes when the pane moves to the fork; opened again, it names the fork.
+scripts/ui wait '[data-details-popover]' --gone --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title.startsWith('Copy: agy --conversation ') && document.querySelector('button[title^=\"Copy: agy --conversation \"]').title !== 'Copy: agy --conversation $(session A)'" --timeout 10
 fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
 [[ -f "$PROOF_AGY_SANDBOX/conversations/$fork.db" && -d "$PROOF_AGY_SANDBOX/brain/$fork" ]]
 scripts/ui wait "[data-msg-uuids~=\"$(stepid "$fork" 14)\"]" --timeout 10
@@ -177,8 +184,11 @@ scripts/ui click "$(row R)"
 scripts/ui wait "$(msg R 1)" --timeout 10
 scripts/ui click --right "$(msg R 1)"
 scripts/ui click 'text=Fork from here'
-scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session R)'" --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title.startsWith('Copy: agy --conversation ') && document.querySelector('button[title^=\"Copy: agy --conversation \"]').title !== 'Copy: agy --conversation $(session R)'" --timeout 10
 r_fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
+scripts/ui key Escape
+scripts/ui wait '[data-details-popover]' --gone --timeout 5
 [[ "$(sqlite3 "$PROOF_AGY_SANDBOX/conversations/$r_fork.db" "SELECT COUNT(*) FROM trajectory_meta WHERE cascade_id = '$(session R)'")" == 0 ]]
 scripts/ui wait "[data-session-id=\"$r_fork\"]" --timeout 10
 r_fork_row="$(scripts/ui js "document.querySelector('[data-session-id=\"$r_fork\"]').innerText")"
@@ -223,8 +233,11 @@ scripts/ui wait "$(msg F 3)" --timeout 5
 scripts/ui click 'text=dismiss'
 scripts/ui click --right "$(msg F 4)"
 scripts/ui click 'text=Fork from here'
-scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title !== 'Copy: agy --conversation $(session F)'" --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui until "document.querySelector('button[title^=\"Copy: agy --conversation \"]')?.title.startsWith('Copy: agy --conversation ') && document.querySelector('button[title^=\"Copy: agy --conversation \"]').title !== 'Copy: agy --conversation $(session F)'" --timeout 10
 f_fork="$(scripts/ui js "document.querySelector('button[title^=\"Copy: \"]').title.split(' ').pop()")"
+scripts/ui key Escape
+scripts/ui wait '[data-details-popover]' --gone --timeout 5
 [[ "$(sqlite3 "$PROOF_AGY_SANDBOX/conversations/$f_fork.db" "SELECT COUNT(*) FROM steps")" == 5 ]]
 scripts/ui wait "[data-session-id=\"$f_fork\"]" --timeout 10
 kill "$holder"

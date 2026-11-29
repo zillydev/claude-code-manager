@@ -1113,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn outline_gives_a_reply_split_across_turns_one_entry() {
+    fn outline_gives_a_reply_across_a_line_that_draws_nothing_one_entry() {
         let mut l = Lines::new();
         l.user("a1", "do the thing")
             .assistant("b1", "Starting.", &[("t1", "Bash", serde_json::json!({ "command": "ls" }))])
@@ -1121,9 +1121,9 @@ mod tests {
             .attachment("e1")
             .assistant("b2", "All done.", &[]);
         let doc = l.doc();
-        assert_eq!(doc.turns.len(), 3, "the attachment splits the reply into two turns");
+        assert_eq!(doc.turns.len(), 2, "the attachment does not end the reply");
         let text = outline(&doc, &all(&doc), None, DEFAULT_PREVIEW, &opts(Detail::Calls));
-        assert!(text.contains("#2–#3 assistant b1b1b1b1 03-01 10:01  1 call: Bash 1 · "), "{text}");
+        assert!(text.contains("#2 assistant b1b1b1b1 03-01 10:01  1 call: Bash 1 · "), "{text}");
         assert!(text.contains("     ⟶ All done.\n"), "{text}");
         assert_eq!(text.lines().count(), 3);
     }

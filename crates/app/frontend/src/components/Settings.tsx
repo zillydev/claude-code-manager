@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useConfig } from "../hooks/useConfig";
-import { useWindowView } from "../hooks/useWindowView";
 import { THEME_LIST, UI_FONTS, MONO_FONTS, type AgySettings } from "../lib/config";
 import { checkAgyBinary, type AgyBinary } from "../lib/agyBinary";
 import { DEFAULT_MODE, MODES, modeById } from "../lib/appearance";
@@ -21,7 +21,6 @@ export default function Settings({ onClose }: { onClose: () => void }) {
   const { config, setConfig } = useConfig();
   const t = config.typography;
   const ui = config.ui;
-  const view = useWindowView();
   const defaultMode = modeById(config.appearance.defaultMode);
   // The same session list the sidebar groups — served from the shared cache,
   // so opening Settings costs no extra scan.
@@ -43,13 +42,7 @@ export default function Settings({ onClose }: { onClose: () => void }) {
     return "None";
   }, [ui.defaultProject]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   const stepBtn =
     "w-6 h-6 rounded border border-[var(--color-border)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]";
@@ -241,11 +234,19 @@ export default function Settings({ onClose }: { onClose: () => void }) {
               )}
             </Dropdown>
           </Row>
-          <CheckRow
-            label="Show details panel"
-            checked={view.detailsOpen}
-            onChange={view.setDetailsOpen}
-          />
+          <Row label="Reading column">
+            <Toggle2
+              value={ui.readingColumn}
+              options={[
+                ["centred", "Centred"],
+                ["wide", "Wide"],
+              ]}
+              onChange={(v) => setConfig({ ui: { readingColumn: v as "centred" | "wide" } })}
+            />
+          </Row>
+          <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+            Centred keeps a chat session's messages and the box you type in to one column of comfortable reading width; Wide uses the whole pane.
+          </div>
           <CheckRow
             label="Start with sidebar collapsed"
             checked={ui.sidebarCollapsed}
@@ -267,6 +268,34 @@ export default function Settings({ onClose }: { onClose: () => void }) {
             as some <code>rm</code> commands. Set it here because an app opened from the Dock or Finder
             never reads your shell profile. Applies to sessions started after the change.
           </div>
+          <CheckRow
+            label="Chat pane (experimental)"
+            checked={config.sessions.chatPaneEnabled}
+            onChange={(v) => setConfig({ sessions: { chatPaneEnabled: v } })}
+          />
+          <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+            Drive Claude Code sessions from a composer under the Manager view instead of the Terminal
+            tab, and open + New Claude Code sessions there. Off, the Manager view only reads
+            sessions and + New opens the Terminal tab.
+          </div>
+          {config.sessions.chatPaneEnabled && (
+            <>
+              <CheckRow
+                label="Keep what chat sessions send and receive"
+                checked={config.sessions.captureChats}
+                onChange={(v) => setConfig({ sessions: { captureChats: v } })}
+              />
+              <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
+                Keeps everything chat sessions send and receive: your prompts, Claude's replies, and tool
+                input and output, including file contents and command output. One file per run of a
+                session in <code>~/.config/claude-code-manager/captures</code> (<code>&lt;id&gt;.jsonl</code>,{" "}
+                <code>&lt;id&gt;.2.jsonl</code>, …): the first 2 MB of each, 50 MB in all, the oldest removed
+                first. Starts with a session's next start of <code>claude</code>; off stops it at once and
+                leaves the kept files. <code>scripts/capture-export</code> removes your name, email and home
+                path from one, not the prompts or code.
+              </div>
+            </>
+          )}
           <SubHeader>Antigravity (agy)</SubHeader>
           <AgySection />
         </Section>
@@ -526,6 +555,7 @@ function AgySection() {
           value={draft}
           placeholder={binary?.overridden ? "" : (binary?.path ?? "agy")}
           spellCheck={false}
+          data-esc-local
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {

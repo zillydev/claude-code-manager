@@ -6,3 +6,4 @@ crates/app/gen
 screenshots/
 TODOS.md
 *.pending-snap
+__pycache__/

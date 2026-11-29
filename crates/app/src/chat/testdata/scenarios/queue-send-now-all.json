@@ -1,0 +1,196 @@
+{
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "timeout": 120,
+  "description": "send_now without message_uuid: two prompts queued behind a text reply; one queued while a foreground Bash runs; and one with nothing queued",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "a"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:b}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: now-b"
+        },
+        "origin": {
+          "kind": "human"
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:c}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: now-c"
+        },
+        "origin": {
+          "kind": "human"
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:c}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "s1",
+        "request": {
+          "subtype": "interrupt",
+          "send_now": true
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:c}",
+        "state": "completed"
+      },
+      "timeout": 90
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    },
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 10; echo slept-d` with the Bash tool, in the foreground and not in the background, then reply with its output.",
+      "id": "d"
+    },
+    {
+      "wait": {
+        "type": "assistant",
+        "message.content.0.type": "tool_use"
+      },
+      "send": "line",
+      "line": {
+        "type": "user",
+        "uuid": "{uuid:e}",
+        "session_id": "{sid}",
+        "parent_tool_use_id": null,
+        "message": {
+          "role": "user",
+          "content": "Reply with exactly: now-e"
+        },
+        "origin": {
+          "kind": "human"
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:e}",
+        "state": "queued"
+      },
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "s2",
+        "request": {
+          "subtype": "interrupt",
+          "send_now": true
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:e}",
+        "state": "completed"
+      },
+      "timeout": 90,
+      "optional": true
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    },
+    {
+      "send": "prompt",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line.",
+      "id": "f"
+    },
+    {
+      "wait": {
+        "type": "stream_event",
+        "event.type": "content_block_delta",
+        "event.delta.type": "text_delta"
+      },
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "s3",
+        "request": {
+          "subtype": "interrupt",
+          "send_now": true
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "control_response",
+        "response.request_id": "s3"
+      },
+      "timeout": 30,
+      "send": "line",
+      "line": {
+        "type": "control_request",
+        "request_id": "s4",
+        "request": {
+          "subtype": "interrupt",
+          "for_user_message_uuids": [
+            "{uuid:f}"
+          ]
+        }
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 60
+    }
+  ]
+}

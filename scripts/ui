@@ -33,7 +33,7 @@ checked did not hold, 2 when it could not run.
   ui check still --mark SEL ... --during CMD --until EXPR --timeout S [--scroller SEL]
   ui check pinned [--mark SEL ...] --during CMD --until EXPR --timeout S [--scroller SEL]
                                     one line per fault and exit 1; see the verify-ui skill
-  ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, ...)
+  ui type TEXT                      ui key [cmd+][shift+]KEY   (Enter, Escape, ArrowDown, k, alt+2 types ™ ...)
   ui text [SELECTOR]                visible text, trimmed
   ui find TARGET                    matches with their boxes
   ui wait TARGET [--gone] [--timeout S]
@@ -163,7 +163,7 @@ def locate(window, target, scroll=True, box=False):
 if (!els.length) return null;
 const el = els[0];
 const r0 = el.getBoundingClientRect();
-// Off the window, or under something pinned over the scroller (the session's details panel): a click there misses.
+// Off the window, clipped by its scroller, or under something pinned over it (the details panel): a click there misses.
 const hit = document.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2);
 const covered = !hit || !(el.contains(hit) || hit.contains(el));
 if (%s && (covered || r0.top < 0 || r0.left < 0 || r0.bottom > innerHeight || r0.right > innerWidth)) {

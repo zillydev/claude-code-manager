@@ -1,0 +1,88 @@
+#!/usr/bin/env -S python3 -I
+"""scripts/pace [--sandbox DIR] [--session SID] RECORDING: plays a replay at its recorded pace. Start the replay with
+`replay NAME hold=@all`, then run this: it releases @N at the Nth played line's recorded time after the first's.
+
+At each line the host writes in the recording, pace waits for the replay to read the host's and reach its next line,
+then paces on from there. RECORDING is a name in crates/app/src/chat/testdata/ or a path. DIR defaults to
+$PROOF_SANDBOX, SID to the one stand-in running there. Exits 0 once every line is released, 2 when no stand-in holds
+the session's FIFO.
+"""
+
+import importlib.machinery
+import importlib.util
+import os
+import select
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(os.path.dirname(os.path.realpath(__file__)), file))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+fake, hold = load("fake_claude", "fake-claude"), load("hold", "hold")
+
+
+def main(argv):
+    sandbox, sid, words = os.environ.get("PROOF_SANDBOX"), None, []
+    it = iter(argv)
+    for a in it:
+        if a in ("--sandbox", "--session"):
+            v = next(it, None) or hold.die(2, f"{a} needs a value")
+            sandbox, sid = (v, sid) if a == "--sandbox" else (sandbox, v)
+        else:
+            words.append(a)
+    if len(words) != 1:
+        hold.die(2, "usage: pace [--sandbox DIR] [--session SID] RECORDING")
+    if not sandbox or not fake.is_sandbox(os.path.abspath(sandbox)):
+        hold.die(2, "needs --sandbox DIR or PROOF_SANDBOX, a sandbox apart from the real ~/.claude")
+    path = fake.recording_path(words[0])
+    if not os.path.isfile(path):
+        hold.die(2, f"no recording {path}")
+    ctl = os.path.join(os.path.abspath(sandbox), "fake-claude")
+    if sid is None:
+        sids = hold.running(ctl)
+        if len(sids) != 1:
+            hold.die(2, f"{len(sids)} stand-ins run in {ctl}; name one with --session")
+        sid = sids[0]
+    fd = hold.writer(os.path.join(ctl, sid + ".hold"))
+    if fd is None:
+        hold.die(2, f"no stand-in holds session {sid}'s FIFO")
+    entries, _, _ = fake.replay_plan(path)
+    n, base, ref, host_turn = 0, time.monotonic(), None, False
+    for entry in entries:
+        if "stdin" in entry:
+            host_turn = True
+            continue
+        if "stdout" not in entry:
+            continue
+        n += 1
+        if ref is None or host_turn:
+            # The host answers in its own time: wait for the replay to read it and reach this line, then pace from here.
+            if host_turn:
+                hold.wait(ctl, sid, f"@{n}", None)
+            base, ref, host_turn = time.monotonic(), entry["t"], False
+        # Pace is the one part of the harness that waits on the clock: the recorded gaps are what it plays.
+        delay = base + (entry["t"] - ref) / 1000 - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        release(fd, n, sid)
+
+
+def release(fd, n, sid):
+    while True:
+        try:
+            os.write(fd, f"@{n}\n".encode())
+            return
+        except BlockingIOError:
+            select.select([], [fd], [])
+        except BrokenPipeError:
+            hold.die(2, f"the stand-in for session {sid} exited at @{n}")
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

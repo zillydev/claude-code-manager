@@ -1,0 +1,10 @@
+{
+  "description": "A question whose options carry previews: AskUserQuestion with two layouts, each option's preview a short code snippet, the first chosen, then the reply naming it",
+  "steps": [
+    {"send": "prompt", "text": "Use the AskUserQuestion tool once to ask me which of two ways to write a Python function that adds two numbers I prefer. Give each of the two options a preview field holding its code as a short fenced code block. Then say which one I picked, in one sentence."},
+    {"wait": {"type": "control_request", "request.subtype": "can_use_tool", "request.tool_name": "AskUserQuestion"},
+     "send": "answer", "answers": [0]},
+    {"wait": {"type": "result"}},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}
+  ]
+}

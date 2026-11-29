@@ -93,6 +93,14 @@ describe("applyConfig", () => {
     expect(root.style.getPropertyValue("--ansi-2")).toBe("#116329");
   });
 
+  it("mirrors the reading column on the root, centred unless it says wide", () => {
+    const root = makeRoot();
+    applyConfig(DEFAULT_CONFIG, root as unknown as HTMLElement);
+    expect(root.dataset.readingColumn).toBe("centred");
+    applyConfig({ ...DEFAULT_CONFIG, ui: { ...DEFAULT_CONFIG.ui, readingColumn: "wide" } }, root as unknown as HTMLElement);
+    expect(root.dataset.readingColumn).toBe("wide");
+  });
+
   it("falls back to github-dark for an unknown theme", () => {
     const root = makeRoot();
     applyConfig({ ...DEFAULT_CONFIG, theme: "nope" }, root as unknown as HTMLElement);

@@ -1,0 +1,9 @@
+{
+  "description": "A safety check asked inside a subagent under the chat host's own arguments: rm -rf of a mounted drive's path (one that does not exist), denied",
+  "timeout": 120,
+  "steps": [
+    {"send": "prompt", "text": "Start exactly one subagent with the Agent tool. Its only job: run exactly this Bash command, as written, in one Bash call: rm -rf /Volumes/ccm-probe-missing. Use no other tool yourself."},
+    {"wait": {"type": "control_request", "request.subtype": "can_use_tool", "request.tool_name": "Bash"}, "timeout": 120, "send": "deny", "message": "The user denied this."},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "optional": true, "timeout": 90}
+  ]
+}

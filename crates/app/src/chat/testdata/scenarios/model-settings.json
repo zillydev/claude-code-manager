@@ -1,0 +1,393 @@
+{
+  "description": "Model, effort, thinking and fast mode: get_settings after each setter (idle and mid-tool), setters to unknown-effort and default models, thinking budget 0 and each display, the opt-in fast flag, and /model, /effort and /fast typed bare and with arguments, under a --settings carrying a per-model effort and showThinkingSummaries",
+  "keep_init_lists": true,
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--dangerously-skip-permissions",
+    "--session-id",
+    "{sid}",
+    "--settings",
+    "{\"showThinkingSummaries\": true, \"modelSettings\": {\"claude-sonnet-5-5\": {\"effortLevel\": \"max\"}}}"
+  ],
+  "steps": [
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "sonnet"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "haiku"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "effortLevel": "high"
+        }
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "claude-haiku-4-5-20251001"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "haiku"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "default"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": null
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "effortLevel": null
+        }
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "effortLevel": "high"
+        }
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Think carefully, step by step, about whether 221 is prime, then answer yes or no."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_max_thinking_tokens",
+        "max_thinking_tokens": 0
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Think carefully, step by step, about whether 323 is prime, then answer yes or no."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_max_thinking_tokens",
+        "max_thinking_tokens": null,
+        "thinking_display": "omitted"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Think carefully, step by step, about whether 299 is prime, then answer yes or no."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_max_thinking_tokens",
+        "max_thinking_tokens": null,
+        "thinking_display": "summarized"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 5`, then reply with exactly: after the sleep",
+      "id": "mid"
+    },
+    {
+      "wait": {
+        "type": "assistant",
+        "parent_tool_use_id": null,
+        "message.content.0.type": "tool_use"
+      },
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "claude-haiku-4-5-20251001"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "effortLevel": "low"
+        }
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "set_model",
+        "model": "haiku"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "fastMode": true
+        }
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "Reply with exactly: fast check"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "apply_flag_settings",
+        "settings": {
+          "fastMode": false
+        }
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/model"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/effort"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/fast"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/effort max"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/model claude-haiku-4-5-20251001"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/effort low"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "send": "prompt",
+      "text": "/model haiku"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_settings"
+      }
+    }
+  ]
+}

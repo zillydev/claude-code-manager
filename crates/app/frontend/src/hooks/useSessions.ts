@@ -64,7 +64,7 @@ export function useTranscript() {
       },
       {
         loaded: setTranscript,
-        appended: (turns) => setTranscript((prev) => (prev ? { ...prev, turns: appendTurns(prev.turns, turns) } : prev)),
+        appended: (turns) => setTranscript((prev) => (prev ? { ...prev, turns: appendTurns(prev.turns, turns, prev.provider) } : prev)),
         // A slow tool's result lands in a later tail batch than its call; patch it in by tool_use_id.
         toolResults: (updates) =>
           setTranscript((prev) => {

@@ -1,0 +1,55 @@
+{
+  "description": "An interrupt while a prompt waits in the queue, before it is written",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Run the bash command `sleep 20` and then say done.",
+      "id": "a"
+    },
+    {
+      "wait": {
+        "type": "assistant",
+        "message.content.0.type": "tool_use"
+      },
+      "send": "prompt",
+      "text": "Reply with exactly: after the interrupt",
+      "id": "b"
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:b}",
+        "state": "queued"
+      },
+      "send": "interrupt"
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    },
+    {
+      "wait": {
+        "type": "result"
+      },
+      "optional": true,
+      "timeout": 60
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    }
+  ]
+}

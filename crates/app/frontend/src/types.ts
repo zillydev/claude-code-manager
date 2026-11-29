@@ -108,7 +108,13 @@ export type RenderedTurn =
       fork_uuid: string;
       /** Every event uuid this turn covers (one for a user turn). */
       uuids: string[];
+      /** The uuid its sender gave the prompt, when the line carries another (a prompt queued mid-turn). */
+      sent_as?: string;
+      /** The earlier prompts Claude took together with this one (absent when none). */
+      merged_uuids?: string[];
       editable: boolean;
+      /** Supplied by the chat stream, not the file yet (`lib/liveTurn.ts`). */
+      live?: boolean;
     }
   | {
       type: "assistant";
@@ -123,10 +129,17 @@ export type RenderedTurn =
       fork_uuid: string;
       /** Every merged assistant event's uuid (head + all merged-in events). */
       uuids: string[];
+      /** Each merged line's API message id, in order (absent when none): a message's n-th line is its n-th block. */
+      message_ids?: string[];
       editable: boolean;
+      /** Supplied by the chat stream, not the file yet (`lib/liveTurn.ts`). */
+      live?: boolean;
     }
   | { type: "system"; timestamp: string | null; content: string }
-  | { type: "command"; timestamp: string | null; command: string; uuids: string[] }
+  /** `output`: what a local command printed, its line's uuid in `uuids`. */
+  | { type: "command"; timestamp: string | null; command: string; uuids: string[]; output?: string }
+  /** An output whose command came in an earlier batch of the tail: `appendTurns` puts it under that command. */
+  | { type: "command_output"; timestamp: string | null; parent: string; text: string; uuids: string[] }
   | {
       type: "bash";
       timestamp: string | null;
@@ -165,9 +178,12 @@ export type RenderedTurn =
       /** Claude Code's failure text, e.g. "Prompt is too long". */
       text: string;
     }
+  /** Claude Code's `[Request interrupted by user]` line: the user stopped the reply before it. */
+  | { type: "interrupted"; timestamp: string | null; uuids: string[] }
   | { type: "compaction"; messages_before: number };
 
-export type RenderedBlock =
+/** `live`: supplied by the chat stream, not the file yet (`lib/liveTurn.ts`). */
+export type RenderedBlock = (
   | { type: "text"; text: string }
   | { type: "thinking"; thinking: string }
   /** Claude Code's "summarized" line: a short summary of the reasoning. */
@@ -180,7 +196,10 @@ export type RenderedBlock =
       input_summary: string;
       input_full: Record<string, unknown>;
       result: ToolCallResult | null;
-    };
+      /** A live call whose input is still arriving. */
+      streaming?: boolean;
+    }
+) & { live?: boolean };
 
 export interface ToolCallResult {
   text: string;

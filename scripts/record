@@ -1,0 +1,426 @@
+#!/usr/bin/env -S python3 -I
+"""Records a scenario: runs `claude` through scripts/claude-tap from a scratch cwd, plays the scenario's steps,
+and writes the capture through scripts/sanitize into crates/app/src/chat/testdata/<name>.jsonl.
+
+  scripts/record <name | path/to/scenario.json> [--out PATH]
+  scripts/record <scenario> --claude PROG --sandbox DIR [--out PATH]
+
+Without --claude it runs the installed `claude` in the lane: it claims the agents' sandbox (scripts/real-claude.sh
+claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. --claude runs any claude-speaking
+program on a sandbox of your own instead.
+
+A scenario (crates/app/src/chat/testdata/scenarios/<name>.json):
+
+  {"args": [...]         the command line, "{sid}" for the session id; default HOST_ARGS, the chat host's
+   "env": {...}          added to HOST_ENV and the sandbox's CLAUDE_CONFIG_DIR
+   "initialize": {...}   options of the initialize request, which is sent first
+   "files": {...}        files written into the scratch cwd first, name to text
+   "api": [{...}, ...]   a local stand-in for the API (ANTHROPIC_BASE_URL): the Nth main-loop request (POST
+                         /v1/messages with tools) gets the Nth entry, {"status": 529, "body": {...}} answered
+                         locally or {"headers": {...}} set on the passed-through answer; the rest pass through
+   "timeout": 300        seconds each wait may take
+   "keep_init_lists": true   the initialize answer's lists whole (scripts/sanitize --keep-init-lists)
+   "steps": [...]}
+
+A step waits (if it has "wait") for the next stdout line whose dotted fields ("message.content.0.type") equal the
+given values; with "optional": true a wait that times out moves on, and with "accept_requests": true each request
+read before the match is accepted as accept_all would. Then it sends:
+  "prompt"     "text", or "content" blocks, stamped as typed by a person as the chat host stamps them; "id" names
+               its uuid for later steps as {uuid:ID}
+  "request"    a control_request with "request" as given, then waits for its control_response
+  "interrupt"  a control_request interrupt, without waiting
+  "answer"     to the AskUserQuestion its wait matched: "answers", per question a label, an option index, or a list
+               of them for a multi-select
+  "allow", "deny" (with "message", and "interrupt": true to end the turn)  to the can_use_tool its wait matched
+  "respond"    "response" as given, as the success answer to the request its wait matched (an elicitation's)
+  "accept_all" every request read and still pending: a permission allowed, a question's first options chosen
+  "line"       any JSON object as given
+Strings in waits, requests and lines may hold {sid} and {uuid:ID}. After the last step stdin closes and the
+program exits.
+"""
+
+import http.client
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+DATA = os.path.join(CHECKOUT, "crates", "app", "src", "chat", "testdata")
+HOST_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions", "--session-id", "{sid}"]
+HOST_ENV = {"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1"}
+UPSTREAM = "api.anthropic.com"
+
+
+def die(msg, code=2):
+    print(f"record: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load_tap():
+    """scripts/claude-tap as a module: the one sandbox and real-claude rule the tap applies too."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("claude_tap", os.path.join(CHECKOUT, "scripts", "claude-tap"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_tap", loader))
+    loader.exec_module(module)
+    return module
+
+
+TAP = load_tap()
+
+
+def guided_sandbox():
+    r = subprocess.run([os.path.join(CHECKOUT, "scripts", "guided.sh"), "paths"], capture_output=True, text=True)
+    return next((l[len("claude="):] for l in r.stdout.splitlines() if l.startswith("claude=")), None)
+
+
+def check_own_sandbox(path):
+    """A sandbox of the caller's own for --claude: never the real root, the lane's or the guided window's."""
+    if not TAP.is_sandbox(path):
+        die("the sandbox must be an absolute Claude config dir apart from the real ~/.claude")
+    for other, what in ((TAP.lane_sandbox(), "the agents' sandbox (the lane)"), (guided_sandbox(), "the guided sandbox")):
+        if other and TAP.same(path, other):
+            die(f"--sandbox must not be {what}")
+
+
+def logged_in(sandbox):
+    """`claude auth status` says loggedIn; nothing else of its answer, which names the account, is read."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")} | {"CLAUDE_CONFIG_DIR": sandbox}
+    try:
+        r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, env=env)
+        return json.loads(r.stdout or "{}").get("loggedIn") is True
+    except (OSError, ValueError):
+        return False
+
+
+def field(v, dotted):
+    for k in dotted.split("."):
+        if isinstance(v, list) and k.isdigit() and int(k) < len(v):
+            v = v[int(k)]
+        elif isinstance(v, dict) and k in v:
+            v = v[k]
+        else:
+            return None
+    return v
+
+
+class Api:
+    """The local stand-in for the API: answers or edits main-loop requests in turn, passes everything through."""
+
+    def __init__(self, actions):
+        self.actions, self.lock = list(actions), threading.Lock()
+        self.requests = self.main_loop = self.stubbed = 0
+        api = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                api.handle(self)
+
+            do_GET = do_PUT = do_PATCH = do_DELETE = do_POST
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def handle(self, h):
+        n = int(h.headers.get("Content-Length") or 0)
+        body = h.rfile.read(n) if n else b""
+        action = {}
+        with self.lock:
+            self.requests += 1
+            if h.command == "POST" and h.path.split("?")[0] == "/v1/messages" and b'"tools"' in body:
+                self.main_loop += 1
+                if self.actions:
+                    action = self.actions.pop(0)
+                    self.stubbed += bool(action)
+        if "status" in action:
+            data = json.dumps(action.get("body", {})).encode()
+            h.send_response(action["status"])
+            for k, v in {"content-type": "application/json", **action.get("headers", {})}.items():
+                h.send_header(k, v)
+            h.send_header("Content-Length", str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+            return
+        conn = http.client.HTTPSConnection(UPSTREAM, timeout=600)
+        drop = ("host", "content-length", "connection", "accept-encoding")
+        conn.request(h.command, h.path, body=body or None,
+                     headers={k: v for k, v in h.headers.items() if k.lower() not in drop})
+        resp = conn.getresponse()
+        override = {k.lower(): v for k, v in action.get("headers", {}).items()}
+        h.send_response(resp.status)
+        for k, v in resp.getheaders():
+            if k.lower() not in ("transfer-encoding", "content-length", "connection") and k.lower() not in override:
+                h.send_header(k, v)
+        for k, v in override.items():
+            h.send_header(k, v)
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+        while chunk := resp.read1(65536):
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+            h.wfile.flush()
+        h.wfile.write(b"0\r\n\r\n")
+        conn.close()
+
+
+class Run:
+    def __init__(self, argv, env, cwd, timeout, sid):
+        # Its own process group, so the program the tap runs is stopped with it.
+        self.p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  start_new_session=True)
+        self.buf = b""
+        self.timeout = timeout
+        self.n = 0
+        self.sid = sid
+        self.ids = {}
+        self.pending = {}  # control requests read and not yet answered or withdrawn, by request_id
+
+    def subst(self, v):
+        """{sid} and {uuid:ID} in every string of v."""
+        if isinstance(v, str):
+            v = v.replace("{sid}", self.sid)
+            return re.sub(r"\{uuid:([\w-]+)\}", lambda m: self.ids.setdefault(m.group(1), str(uuid.uuid4())), v)
+        if isinstance(v, list):
+            return [self.subst(x) for x in v]
+        if isinstance(v, dict):
+            return {k: self.subst(x) for k, x in v.items()}
+        return v
+
+    def send(self, obj):
+        self.p.stdin.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
+        self.p.stdin.flush()
+
+    def until(self, match, timeout, optional=False, accept=False):
+        """The next stdout line matching; with accept, each request read on the way is accepted at once."""
+        fd = self.p.stdout.fileno()
+        deadline = time.monotonic() + timeout
+        while True:
+            while b"\n" not in self.buf:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([fd], [], [], left)[0]:
+                    if optional:
+                        return None
+                    die(f"no line matching {match} within {timeout} s", 1)
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    die(f"stdout ended before a line matching {match}", 1)
+                self.buf += chunk
+            raw, self.buf = self.buf.split(b"\n", 1)
+            try:
+                line = json.loads(raw)
+            except ValueError:
+                continue
+            if line.get("type") == "control_request" and isinstance(line.get("request"), dict):
+                self.pending[line.get("request_id")] = line
+            elif line.get("type") == "control_cancel_request":
+                self.pending.pop(line.get("request_id"), None)
+            if all(field(line, k) == v for k, v in match.items()):
+                return line
+            if accept and line.get("request_id") in self.pending:
+                self.accept(self.pending[line["request_id"]])
+
+    def answer(self, got, response):
+        self.pending.pop(got["request_id"], None)
+        self.send({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"],
+                                                           "response": response}})
+
+    def accept(self, got):
+        """Allows a permission, or answers each question of an AskUserQuestion with its first option."""
+        updated = dict(got["request"].get("input") or {})
+        if got["request"].get("tool_name") == "AskUserQuestion":
+            updated["answers"] = {q["question"]: q["options"][0]["label"] for q in updated.get("questions") or []}
+        self.answer(got, {"behavior": "allow", "updatedInput": updated})
+
+    def request(self, request, wait=True):
+        self.n += 1
+        rid = f"rec-{self.n}"
+        self.send({"type": "control_request", "request_id": rid, "request": request})
+        if wait:
+            self.until({"type": "control_response", "response.request_id": rid}, self.timeout)
+
+
+def write_files(cwd, files):
+    """A scenario's files, each a name inside the cwd."""
+    for name, text in files.items():
+        if os.path.isabs(name) or ".." in name.split("/"):
+            die(f"a scenario file must be named inside the cwd: {name}")
+        path = os.path.join(cwd, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+
+def stop_group(p):
+    """The tap's process group ended: TERM, a grace for the program to exit, then KILL."""
+    # A group id no longer ours (EPERM) has ended and been reused.
+    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+        try:
+            os.killpg(p.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+
+
+def label(q, a):
+    return q["options"][a]["label"] if isinstance(a, int) else a
+
+
+def play(run, steps):
+    for i, step in enumerate(steps):
+        got = None
+        if "wait" in step:
+            got = run.until(run.subst(step["wait"]), step.get("timeout", run.timeout), step.get("optional", False),
+                            step.get("accept_requests", False))
+        send = step.get("send")
+        if send is None:
+            continue
+        if send in ("answer", "allow", "deny", "respond") and (got is None or got.get("type") != "control_request"):
+            die(f"step {i}: {send} answers the control_request its wait matched")
+        if send == "prompt":
+            uid = run.ids.setdefault(step["id"], str(uuid.uuid4())) if "id" in step else str(uuid.uuid4())
+            content = run.subst(step["content"]) if "content" in step else step["text"]
+            run.send({"type": "user", "uuid": uid, "session_id": run.sid, "parent_tool_use_id": None,
+                      "message": {"role": "user", "content": content}, "origin": {"kind": "human"}})
+        elif send == "request":
+            run.request(run.subst(step["request"]))
+        elif send == "interrupt":
+            run.request({"subtype": "interrupt"}, wait=False)
+        elif send == "line":
+            run.send(run.subst(step["line"]))
+        elif send == "accept_all":
+            for request in list(run.pending.values()):
+                run.accept(request)
+        elif send == "deny":
+            deny = {"behavior": "deny", "message": step.get("message", "No.")}
+            if step.get("interrupt"):
+                deny["interrupt"] = True
+            run.answer(got, deny)
+        elif send == "respond":
+            run.answer(got, run.subst(step["response"]))
+        else:
+            updated = dict(got["request"].get("input") or {})
+            if send == "answer":
+                questions = updated.get("questions") or []
+                if len(questions) != len(step["answers"]):
+                    die(f"step {i}: {len(step['answers'])} answers for {len(questions)} questions")
+                updated["answers"] = {
+                    q["question"]: ", ".join(label(q, x) for x in a) if isinstance(a, list) else label(q, a)
+                    for q, a in zip(questions, step["answers"])}
+            run.answer(got, {"behavior": "allow", "updatedInput": updated})
+
+
+def main(argv):
+    opts, rest = {}, []
+    it = iter(argv)
+    for a in it:
+        if a in ("--out", "--claude", "--sandbox"):
+            opts[a] = next(it, None)
+        elif a.startswith("-"):
+            die(__doc__.split("\n\n")[1])
+        else:
+            rest.append(a)
+    if len(rest) != 1:
+        die(__doc__.split("\n\n")[1])
+    target = rest[0]
+    path = target if target.endswith(".json") else os.path.join(DATA, "scenarios", target + ".json")
+    name = os.path.basename(path)[:-len(".json")]
+    scenario = json.load(open(path))
+    out = opts.get("--out") or os.path.join(DATA, name + ".jsonl")
+
+    lane = "--claude" not in opts
+    real_claude = os.path.join(CHECKOUT, "scripts", "real-claude.sh")
+    if lane and not os.access(real_claude, os.X_OK):
+        die("recording the real claude needs the lane (scripts/real-claude.sh), which this checkout lacks")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(sig, lambda s, _f: sys.exit(128 + s))
+    claimed = False
+    try:
+        if lane:
+            holder = TAP.lane_holder()
+            if holder and TAP.same(holder, CHECKOUT):
+                die("this checkout already holds the lane (its agent copy?): stop it before recording")
+            if subprocess.run([real_claude, "claim", "--pid", str(os.getpid())]).returncode != 0:
+                die("the lane is not free (scripts/real-claude.sh status)")
+            claimed = True
+            sandbox = subprocess.run([real_claude, "path"], check=True, capture_output=True, text=True).stdout.strip()
+            program = shutil.which("claude") or die("no claude on PATH")
+            if not logged_in(sandbox):
+                die("the agents' sandbox is not logged in: the user logs it in once (scripts/real-claude.sh status)")
+        else:
+            program = shutil.which(opts["--claude"]) or die(f"{opts['--claude']}: not a program")
+            if TAP.is_real_claude(program):
+                die("--claude must not be the real claude, which records only in the lane: drop --claude")
+            program, sandbox = os.path.abspath(program), opts.get("--sandbox") and os.path.abspath(opts["--sandbox"])
+            check_own_sandbox(sandbox)
+        record(scenario, name, program, sandbox, out)
+    finally:
+        if claimed:
+            subprocess.run([real_claude, "release"])
+
+
+def record(scenario, name, program, sandbox, out):
+    sid = str(uuid.uuid4())
+    scratch = tempfile.mkdtemp(prefix="record-")
+    cwd = os.path.join(scratch, "work")
+    os.makedirs(cwd)
+    write_files(cwd, scenario.get("files", {}))
+    capture = os.path.join(scratch, "capture.jsonl")
+    keep = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env |= HOST_ENV | scenario.get("env", {}) | {
+        "CLAUDE_CONFIG_DIR": sandbox, "CM_TAP_BIN": program, "CM_TAP_OUT": capture, "CM_TAP_SCENARIO": name}
+    api = Api(scenario["api"]) if "api" in scenario else None
+    if api:
+        env["ANTHROPIC_BASE_URL"] = api.url
+    args = [a.replace("{sid}", sid) for a in scenario.get("args", HOST_ARGS)]
+    run = Run([os.path.join(CHECKOUT, "scripts", "claude-tap"), *args], env, cwd, scenario.get("timeout", 300), sid)
+    keep_capture = False
+    try:
+        run.request({"subtype": "initialize", **scenario.get("initialize", {})}, wait=False)
+        play(run, scenario.get("steps", []))
+        run.p.stdin.close()
+        run.p.stdout.read()
+        code = run.p.wait(timeout=60)
+        if api:
+            print(f"record: api: {api.requests} requests, {api.main_loop} main-loop, {api.stubbed} stubbed",
+                  file=sys.stderr)
+        keep = ["--keep-init-lists"] if scenario.get("keep_init_lists") else []
+        r = subprocess.run([os.path.join(CHECKOUT, "scripts", "sanitize"), *keep, "--cwd", cwd, "--config", sandbox,
+                            capture, out])
+        if r.returncode != 0:
+            keep_capture = True
+            die(f"the capture did not pass the sanitizer; it is at {capture}", 1)
+        print(f"record: {name}: {sum(1 for _ in open(out))} lines -> {out} (exit {code})")
+    finally:
+        stop_group(run.p)
+        if api:
+            api.server.shutdown()
+        if not keep_capture:
+            shutil.rmtree(scratch)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

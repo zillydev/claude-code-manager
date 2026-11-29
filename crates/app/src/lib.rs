@@ -1,6 +1,7 @@
 mod activity;
 mod agent_bridge;
 mod agy_terminal;
+mod chat;
 mod clipboard_image;
 mod close_guard;
 mod commands;
@@ -13,6 +14,7 @@ mod session_meta;
 mod shared;
 mod status_file;
 mod terminal;
+mod text_input;
 mod update_check;
 mod win_id;
 mod zed;
@@ -97,6 +99,7 @@ fn build_menu(handle: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn run() {
+    text_input::plain_typing();
     let mode = agent_bridge::mode();
     let bridge = mode != agent_bridge::Mode::Off;
     let mut context = tauri::generate_context!();
@@ -116,6 +119,7 @@ pub fn run() {
         .manage(Mutex::new(terminal::TerminalState::default()))
         .manage(poller_wake)
         .manage(terminal::TeardownBarrier::default())
+        .manage(terminal::PoolReleased::default())
         .manage(shared::Shared::new())
         .manage(dev_reload::DevReloadState::default())
         .manage(update_check::UpdateState::default())
@@ -245,22 +249,30 @@ pub fn run() {
                         guard.forget_window(win.label());
                     }
                 }
+                // Kept before the lock goes, so a window that sees the host gone finds its texts.
                 let handles = win
                     .try_state::<Mutex<terminal::TerminalState>>()
-                    .and_then(|ts| ts.lock().ok().map(|mut g| g.take_window(win.label())))
+                    .and_then(|ts| {
+                        ts.lock().ok().map(|mut g| {
+                            let handles = g.take_window(win.label());
+                            chat::returned::keep(&handles);
+                            handles
+                        })
+                    })
                     .unwrap_or_default();
                 if !handles.is_empty() {
                     let app = win.app_handle().clone();
                     let in_flight = app.state::<terminal::TeardownBarrier>().enter();
                     std::thread::spawn(move || {
                         let _in_flight = in_flight;
-                        terminal::teardown(handles, Some(&app), std::time::Instant::now() + terminal::AGY_GRACE);
+                        terminal::teardown(handles, Some(&app), std::time::Instant::now() + terminal::CLOSE_GRACE);
                     });
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_sessions,
+            commands::folder_branch,
             commands::tool_names,
             commands::refresh_sessions,
             commands::resolve_branch_messages,
@@ -285,6 +297,16 @@ pub fn run() {
             commands::terminal_input,
             commands::terminal_resize,
             commands::terminal_close,
+            chat::commands::chat_send,
+            chat::commands::chat_interrupt,
+            chat::commands::chat_answer,
+            chat::commands::chat_dismiss,
+            chat::commands::chat_snapshot,
+            chat::commands::chat_last_exit,
+            chat::commands::chat_control,
+            chat::commands::chat_info,
+            chat::settings::chat_save_default,
+            chat::commands::chat_take_returned,
             agy_terminal::check_agy_binary,
             zed::open_in_zed,
             clipboard_image::copy_image_png,
@@ -305,7 +327,13 @@ pub fn run() {
                 let quit_deadline = std::time::Instant::now() + Duration::from_millis(3500);
                 let handles = app_handle
                     .try_state::<Mutex<terminal::TerminalState>>()
-                    .and_then(|s| s.lock().ok().map(|mut g| g.take_all()))
+                    .and_then(|s| {
+                        s.lock().ok().map(|mut g| {
+                            let handles = g.take_all();
+                            chat::returned::keep(&handles);
+                            handles
+                        })
+                    })
                     .unwrap_or_default();
                 terminal::teardown(handles, None, quit_deadline);
                 app_handle.state::<terminal::TeardownBarrier>().wait_until(quit_deadline);

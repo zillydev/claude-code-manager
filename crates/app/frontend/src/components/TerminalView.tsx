@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import Spinner from "./Spinner";
 import { useConfig } from "../hooks/useConfig";
 import { resolveFont } from "../lib/config";
@@ -9,7 +10,9 @@ import { terminalTheme } from "../lib/terminalTheme";
 import { subscribe } from "../lib/unlisten";
 import { debounce } from "../lib/time";
 import { providerCliName } from "../lib/provider";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { onHostClosing, type Blocked, type HostKind } from "../lib/terminalBlock";
+import { chatIdle, terminalFocus } from "../lib/terminalFocus";
+import { chatStore } from "../lib/chatStore";
 import type { Provider } from "../types";
 
 function b64ToBytes(b64: string): Uint8Array {
@@ -20,14 +23,6 @@ function b64ToBytes(b64: string): Uint8Array {
 }
 
 type OpenStatus = "started" | "reused" | "busy" | "external_lock" | "closing";
-
-/** Why this view is not showing a terminal it runs. */
-type Blocked =
-  | { kind: "busy"; owner: string | null }
-  /** A process outside the app holds this agy session. */
-  | { kind: "external" }
-  /** Its terminal is still stopping; it reopens once released. */
-  | { kind: "closing" };
 
 /** The tab turned out to run a conversation another tab already runs. */
 type Conflict = { conflictId: string; existingOwner: string };
@@ -52,6 +47,7 @@ export default function TerminalView({
   onTakeOver?: () => void;
   onOpenSessionId?: (sessionId: string) => void;
 }) {
+  const viewRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -59,8 +55,19 @@ export default function TerminalView({
   const [started, setStarted] = useState(false);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
   const [conflict, setConflict] = useState<Conflict | null>(null);
+  // Bumped only when the tab is shown or its own open answers: focus never moves under someone typing.
+  const [focusAsk, setFocusAsk] = useState(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const askFocus = useCallback(() => {
+    if (activeRef.current) setFocusAsk((n) => n + 1);
+  }, []);
   const blockedRef = useRef(false);
   blockedRef.current = blocked !== null;
+  const chatHere = blocked?.kind === "busy" && blocked.host === "chat" && blocked.owner === getCurrentWebviewWindow().label;
+  // A chat host ending frees the session; only someone looking at this tab wants the TUI started for it.
+  const retakeRef = useRef(true);
+  retakeRef.current = !(chatHere || (blocked?.kind === "closing" && blocked.host === "chat")) || active;
   // Latest onStatus without re-subscribing the terminal-exit listener/effects.
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
@@ -81,7 +88,7 @@ export default function TerminalView({
     ptyKeyRef.current = proposed;
     const { sessionId: sid, filePath: fp, cwd: c, provider: p } = target.current;
     try {
-      const res = await invoke<{ status: OpenStatus; pty_key: string | null; owner: string | null }>("terminal_open", {
+      const res = await invoke<{ status: OpenStatus; pty_key: string | null; owner: string | null; host: HostKind | null }>("terminal_open", {
         sessionId: sid,
         filePath: fp,
         rows: t.rows,
@@ -105,7 +112,13 @@ export default function TerminalView({
         return;
       }
       ptyKeyRef.current = "";
-      setBlocked(res.status === "busy" ? { kind: "busy", owner: res.owner } : res.status === "external_lock" ? { kind: "external" } : { kind: "closing" });
+      setBlocked(
+        res.status === "busy"
+          ? { kind: "busy", owner: res.owner, host: res.host }
+          : res.status === "external_lock"
+            ? { kind: "external" }
+            : { kind: "closing", host: res.host },
+      );
       if (res.status === "busy") onStatusRef.current?.("busy");
     } catch (err) {
       ptyKeyRef.current = "";
@@ -225,12 +238,24 @@ export default function TerminalView({
         },
         "window",
       ),
+      subscribe<{ sessionId: string; host: HostKind }>(
+        "terminal-closing",
+        (e) => {
+          if (e.payload.sessionId === target.current.sessionId) setBlocked((b) => onHostClosing(b, e.payload.host));
+        },
+        "window",
+      ),
       // The session's PTY is gone, whoever owned it. If we're blocked on it, retry the open to take it over.
       subscribe<{ sessionId: string }>(
         "terminal-released",
         (e) => {
-          if (e.payload.sessionId === target.current.sessionId && blockedRef.current) {
-            void openPtyRef.current();
+          if (e.payload.sessionId !== target.current.sessionId || !blockedRef.current) return;
+          if (retakeRef.current) {
+            void openPtyRef.current().then(askFocus);
+          } else {
+            setBlocked(null);
+            setExited(true);
+            onStatusRef.current?.("exited");
           }
         },
         "window",
@@ -333,23 +358,31 @@ export default function TerminalView({
         }
         resizeRef.current(t);
       }
-      t.focus();
+      setFocusAsk((n) => n + 1);
     });
     return () => cancelAnimationFrame(raf);
   }, [active]);
+
+  // The view's first safe button when no terminal runs, so ⌘E then Enter reaches it; otherwise the terminal.
+  useLayoutEffect(() => {
+    if (focusAsk === 0) return;
+    const to = terminalFocus({ blocked, exited, chatHere, chatIdle: chatIdle(chatStore.getState(target.current.sessionId)) });
+    if (to === "terminal") termRef.current?.focus();
+    else viewRef.current?.querySelector<HTMLElement>(`[data-terminal-${to}]`)?.focus();
+  }, [focusAsk]);
 
   const restart = () => {
     const t = termRef.current;
     if (!t) return;
     t.clear();
     setStarted(false);
-    void openPty();
+    void openPty().then(askFocus);
   };
 
   const cli = providerCliName(provider);
   const conflictElsewhere = conflict && conflict.existingOwner !== getCurrentWebviewWindow().label;
   return (
-    <div className="relative h-full w-full flex-col" style={{ display: active ? "flex" : "none" }}>
+    <div ref={viewRef} className="relative h-full w-full flex-col" style={{ display: active ? "flex" : "none" }}>
       {/* In the flow above the xterm, which refits below it, so the banner hides none of its lines. */}
       {conflict && (
         <div className="shrink-0 flex items-center gap-3 px-3 py-2 text-xs bg-[var(--color-surface)] border-b border-[var(--color-error)] text-[var(--color-text)]">
@@ -384,10 +417,13 @@ export default function TerminalView({
       )}
       {blocked?.kind === "busy" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-[var(--color-text-dim)]">
-          <span className="text-sm">This session is already open in another window.</span>
+          <span className="text-sm">
+            {chatHere ? "This session is live in chat in this window." : "This session is already open in another window."}
+          </span>
           <div className="flex items-center gap-2">
-            {blocked.owner && (
+            {blocked.owner && !chatHere && (
               <button
+                data-terminal-switch
                 onClick={() => invoke("focus_window", { label: blocked.owner }).catch(() => {})}
                 className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
               >
@@ -396,8 +432,9 @@ export default function TerminalView({
             )}
             {/* Closing its terminal frees the session; the `terminal-released` listener above retakes it here. */}
             <button
+              data-terminal-take-over
               onClick={() => onTakeOver?.()}
-              title="Stop it in that window and run it here"
+              title={chatHere ? "End the chat and run it in this terminal" : "Stop it in that window and run it here"}
               className="px-3 py-1 rounded border border-[var(--color-border)] text-xs hover:text-[var(--color-text)] hover:border-[var(--color-accent)]"
             >
               Open here instead
@@ -436,6 +473,7 @@ export default function TerminalView({
       )}
       {exited && (
         <button
+          data-terminal-restart
           onClick={restart}
           className="absolute top-2 right-2 px-3 py-1 rounded bg-[var(--color-accent)] text-white text-xs"
         >

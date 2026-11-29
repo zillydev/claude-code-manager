@@ -47,7 +47,7 @@ fn turns_calls_and_replies_of_the_fixture() {
         sid       project  title                                                 turns  copied  prompts  calls  failed  compactions  in_tok  out_tok  forked_from
         aaaaaaaa  app      run the whole suite first, then ask me how to commit  7      0       3        6      2       0            70      700
         bbbbbbbb  app      merge                                                 4      2       2        5      1       0            60      600      aaaaaaaa
-        cccccccc  site     merge                                                 14     0       5        3      1       1            70      700
+        cccccccc  site     merge                                                 13     0       5        3      1       1            70      700
         ");
     insta::assert_snapshot!(q(&s, "select at, substr(ts, 12, 5) hm, kind, one_line(text, 34) text, copy, reply_n, skill, calls, failed, out_tok from turns order by sid, n"), @r#"
         at                 hm     kind       text                                 copy  reply_n  skill  calls  failed  out_tok
@@ -73,8 +73,7 @@ fn turns_calls_and_replies_of_the_fixture() {
         cccccccc b5b5b5b5  09:12  assistant  Two links are broken; fixed both.    0     8               0      0       100
         cccccccc d1d1d1d1  09:15  recap      This session is being continued f…   0     8               0      0
         cccccccc a3a3a3a3  09:16  user       merge                                0                     0      0
-        cccccccc b6b6b6b6  09:18  assistant  Nothing left to merge.               0     11              0      0       100
-        cccccccc b7b7b7b7  09:21  assistant                                       0     11              1      0       100
+        cccccccc b6b6b6b6  09:18  assistant  Nothing left to merge.               0     11              1      0       200
         cccccccc 92929292  09:22  interrupt  [Request interrupted by user]        0     11              0      0
         "#);
     insta::assert_snapshot!(q(&s, "select at, tool, program, programs, path, is_error, rejected, signature, result_chars, duration_ms, meta, skill from calls order by sid, n, k"), @r#"
@@ -92,7 +91,7 @@ fn turns_calls_and_replies_of_the_fixture() {
         bbbbbbbb e1e1e1e1.2  Read                                                     /work/app/README.md   0         0                                                                              5             60000                                          kb
         cccccccc b1b1b1b1.1  Bash             git status  ["echo","git status"]                             1         0         PreToolUse:Bash hook error: [pythonN /…]: blocked: use the worktree  80            60000
         cccccccc b3b3b3b3.1  Agent                                                                          0         0                                                                              9             60000        {"agentId":"ag1","isAsync":true}
-        cccccccc b7b7b7b7.1  Bash             sleep       ["sleep"]                                                   0
+        cccccccc b6b6b6b6.1  Bash             sleep       ["sleep"]                                                   0
         "#);
     insta::assert_snapshot!(q(&s, "select at, trigger, turns, calls, failed, out_tok, duration_ms, closing from replies order by sid, n"), @r"
         at                 trigger  turns  calls  failed  out_tok  duration_ms  closing
@@ -106,7 +105,7 @@ fn turns_calls_and_replies_of_the_fixture() {
         cccccccc a2a2a2a2  prompt   1      1      0       100
         cccccccc 81818181  prompt   1      0      0       100                   Changelog updated; waiting on the link check.
         cccccccc 61616161  task     1      0      0       100      30000        Two links are broken; fixed both.
-        cccccccc a3a3a3a3  prompt   2      1      0       200                   Nothing left to merge.
+        cccccccc a3a3a3a3  prompt   1      1      0       200                   Nothing left to merge.
         ");
     insta::assert_snapshot!(q(&s, "select at, kind, source, after_interrupt, one_line(text, 30) text, one_line(reply_to, 30) reply_to, last_call from prompts order by sid, n"), @r#"
         at                 kind  source  after_interrupt  text                            reply_to                        last_call
@@ -211,7 +210,7 @@ fn calls_are_the_assistants_and_a_reply_ends_at_the_next_prompt_or_task_notice()
          4   prompt   1\n\
          6   prompt   1      Changelog updated; waiting on the link check.\n\
          8   task     1      Two links are broken; fixed both.\n\
-         11  prompt   2      Nothing left to merge.\n"
+         11  prompt   1      Nothing left to merge.\n"
     );
     assert_eq!(one(&s, "select compactions from sessions where sid = 'cccccccc'"), 1);
     assert_eq!(one(&s, "select count(*) from turns where sid = 'cccccccc' and kind = 'recap'"), 1);
@@ -296,7 +295,7 @@ fn a_session_whose_render_panics_keeps_a_row_with_its_error() {
 
     // The file has not changed, so the error stands and the other sessions answer.
     let s = root.all();
-    assert_eq!(q(&s, "select sid, turns, error is not null failed from sessions order by sid"), "sid       turns  failed\naaaaaaaa  7      0\nbbbbbbbb         1\ncccccccc  14     0\n");
+    assert_eq!(q(&s, "select sid, turns, error is not null failed from sessions order by sid"), "sid       turns  failed\naaaaaaaa  7      0\nbbbbbbbb         1\ncccccccc  13     0\n");
     assert!(s.header.text(false).contains("failed to load: 1 session · list them: ccm sessions cache --errors\n"), "{}", s.header.text(false));
     assert_eq!(s.header.sessions, 2);
 }
@@ -320,7 +319,7 @@ fn sql_only_reads_and_stops_at_its_time_limit() {
         assert!(e.contains("only SELECT is allowed"), "{statement}: {e}");
     }
     assert!(!outside.exists());
-    assert_eq!(one(&s, "select count(*) from turns"), 23, "nothing was deleted");
+    assert_eq!(one(&s, "select count(*) from turns"), 22, "nothing was deleted");
 
     let e = sql::query(s.conn(), "select 1; select 2", sql::TIME_LIMIT).unwrap_err().to_string();
     assert!(e.contains("one statement at a time"), "{e}");
@@ -350,8 +349,8 @@ fn sql_has_the_readers_regex_and_its_helpers() {
 
     let wide = sql::query(s.conn(), "select n from turns", sql::TIME_LIMIT).unwrap();
     let cut = wide.text(120, Some(4));
-    assert!(cut.starts_with("n\n") && cut.ends_with(" of 23 rows shown · narrow the query or add a limit, or -o <file> writes every row\n"), "{cut}");
-    assert!(cut.lines().count() < 23, "{cut}");
+    assert!(cut.starts_with("n\n") && cut.ends_with(" of 22 rows shown · narrow the query or add a limit, or -o <file> writes every row\n"), "{cut}");
+    assert!(cut.lines().count() < 22, "{cut}");
 }
 
 #[test]
@@ -494,9 +493,9 @@ fn list_prompts_and_find_print_the_fixture() {
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
         sid       provider  last active  prompts  calls  failed  read        title
-        cccccccc  claude    03-05 09:22        5      3       1  ~281 tok    merge
+        cccccccc  claude    03-05 09:22        5      3       1  ~272 tok    merge
         bbbbbbbb  claude    03-01 11:25        1      2       0  ~149 tok    merge
-        aaaaaaaa  claude    03-01 10:16        3      6       2  ~287 tok    run the whole suite first, then ask me how to commit
+        aaaaaaaa  claude    03-01 10:16        3      6       2  ~288 tok    run the whole suite first, then ask me how to commit
         ");
     let by_failed: Vec<String> = list::rows(s.conn(), list::Sort::Failed).unwrap().into_iter().map(|r| r.sid).collect();
     assert_eq!(by_failed, ["aaaaaaaa", "cccccccc", "bbbbbbbb"]);
@@ -617,7 +616,7 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
              ⟶ Fixed: `add` subtracted instead of adding.
         #3 user a2a2a2a2 03-01 10:11  thanks, now commit it
         #4 assistant b5b5b5b5 03-01 10:12  1 call: Bash 1 · 1 failed · ~47 tok
-        #5 user 91919191 03-01 10:14  [Request interrupted by user for tool use]
+        #5 interrupt 91919191 03-01 10:14  [Request interrupted by user for tool use]
         #6 user a3a3a3a3 03-01 10:15  run the whole suite first, then ask me how to commit
         #7 assistant b6b6b6b6 03-01 10:16  2 calls: AskUserQuestion 1 · Bash 1 · 1 failed · ~96 tok
              ⟶ Committed as abc1234.
@@ -643,9 +642,9 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
              ⟶ Two links are broken; fixed both.
         ── segment 2/2 ──
         #11 user a3a3a3a3 03-05 09:16  merge
-        #12–#13 assistant b6b6b6b6 03-05 09:18  1 call: Bash 1 · ~8 tok
+        #12 assistant b6b6b6b6 03-05 09:18  1 call: Bash 1 · ~8 tok
              ⟶ Nothing left to merge.
-        #14 user 92929292 03-05 09:22  [Request interrupted by user]
+        #13 interrupt 92929292 03-05 09:22  [Request interrupted by user]
         "#);
     let (read, _) = pack::rendered_blocks(s.conn(), pack::View::Read(claude_code_manager_core::session::reader::view::Detail::Calls), false, Zone::Utc).unwrap();
     let b = read.iter().find(|b| b.sid == "bbbbbbbb").unwrap();
@@ -721,7 +720,7 @@ fn the_store_is_the_users_alone_and_one_of_another_version_is_rebuilt() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("pragma user_version = 0; delete from s_turns;").unwrap();
     drop(conn);
-    assert_eq!(one(&root.all(), "select count(*) from turns"), 23);
+    assert_eq!(one(&root.all(), "select count(*) from turns"), 22);
 }
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,7 @@
 import { themePalette, resolveFont, resolveThemeKey, type Config } from "./config";
 import { ansiPalette } from "./terminalTheme";
 
-/** Apply a config to the live DOM: theme palette, font size, density, and fonts
+/** Apply a config to the live DOM: theme palette, font size, density, the reading column and fonts
  *  on the root element (default `document.documentElement`; injectable for tests).
  *  (The terminal's mono font is applied separately by TerminalView, since
  *  xterm.js doesn't read CSS variables.) */
@@ -17,6 +17,7 @@ export function applyConfig(cfg: Config, root: HTMLElement = document.documentEl
 
   root.style.fontSize = `${cfg.typography.fontSize}px`;
   root.dataset.density = cfg.typography.density === "compact" ? "compact" : "comfortable";
+  root.dataset.readingColumn = cfg.ui.readingColumn === "wide" ? "wide" : "centred";
   root.style.setProperty("--font-ui", resolveFont(cfg.typography.uiFont, "ui"));
   root.style.setProperty("--font-mono", resolveFont(cfg.typography.monoFont, "mono"));
 }

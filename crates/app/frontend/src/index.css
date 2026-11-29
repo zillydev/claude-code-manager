@@ -61,6 +61,15 @@ html, body, #root {
   --tw-prose-kbd: var(--color-text);
 }
 
+/* A command's output reads as an outcome in Claude's column, dim (components/CommandOutput.tsx). */
+.prose.chat-output-prose {
+  --tw-prose-body: var(--color-text-dim);
+  --tw-prose-headings: var(--color-text-dim);
+  --tw-prose-bold: var(--color-text-dim);
+  --tw-prose-code: var(--color-text-dim);
+  --tw-prose-quotes: var(--color-text-dim);
+}
+
 .prose code:not(pre code) {
   background: var(--color-surface);
   padding: 0.15em 0.35em;
@@ -168,3 +177,27 @@ html, body, #root {
 .hljs-strong {
   font-weight: 600;
 }
+
+/* The chat pane's reading column (Settings → Appearance), scaling with the font size. */
+:root { --chat-column: 56rem; }
+.chat-col { width: 100%; }
+html[data-reading-column="centred"] .chat-scroller > *,
+html[data-reading-column="centred"] .chat-col { max-width: var(--chat-column); margin-left: auto; margin-right: auto; }
+/* The dock pads its own content by 1rem a side, so its column is 2rem wider to line up with the turns. */
+html[data-reading-column="centred"] .chat-dock-col { max-width: calc(var(--chat-column) + 2rem); }
+/* The jump buttons sit just outside the centred column when the space beside it fits them. */
+.chat-jump { right: calc(var(--spacing) * 5 + var(--lane, 0px)); }
+html[data-reading-column="centred"] .chat-jump {
+  right: max(calc(var(--spacing) * 5 + var(--lane, 0px)), calc((100% - var(--chat-column)) / 2 - 44px));
+}
+.chat-popover {
+  z-index: 40; width: min(40rem, calc(100% - 24px));
+  border: 1px solid var(--color-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.4); overflow: hidden;
+}
+/* What the dock leaves the transcript: max(8rem, 25%) of the pane below the header. */
+.chat-dock { max-height: calc(100cqh - max(8rem, 25cqh)); }
+.chat-dock [data-chat-slot]:not([data-chat-slot="activity"]):empty { display: none; }
+
+/* The composer's own caret (lib/caret.ts) blinks as macOS's does; a move remounts it, so it is solid while typing. */
+@keyframes chat-caret-blink { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }
+.chat-caret { animation: chat-caret-blink 1.06s step-end infinite; }

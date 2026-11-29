@@ -1,0 +1,11 @@
+{
+  "description": "The same PreToolUse hook with --include-hook-events: what a host is told while a hook runs",
+  "args": ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions", "--include-hook-events", "--session-id", "{sid}"],
+  "files": {
+    ".claude/settings.json": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo checking; sleep 3; echo checked\"}]}]}}"
+  },
+  "steps": [
+    {"send": "prompt", "text": "Use the Bash tool to run exactly: echo hi. Then reply with exactly: ok"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}
+  ]
+}

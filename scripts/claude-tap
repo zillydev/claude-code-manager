@@ -1,0 +1,338 @@
+#!/usr/bin/env -S python3 -I
+"""Runs `claude` with this program's arguments and records what passes, for a chat host's CM_CLAUDE_BIN.
+
+Every stdin, stdout and stderr line, and every line appended to the session file and its subagent files under
+$CLAUDE_CONFIG_DIR/projects/, is written in the recording format: {"t": <ms since spawn>, "<stream>": "<raw line>"},
+file lines with "path" relative to the project dir, after a first line {"t": 0, "meta": {"claude", "scenario",
+"args", "env"}}. Bytes pass through unchanged; the tap exits with the program's code.
+
+  CM_TAP_BIN       the program to run (default: `claude` on PATH)
+  CM_TAP_OUT       the file to write (default: <copy state dir>/taps/<sid>-<n>.jsonl in the agent copy)
+  CM_TAP_SCENARIO  meta.scenario
+
+It runs this checkout's scripts/fake-claude, or the real `claude` only in this checkout's lane (scripts/real-claude.sh
+claimed here, CLAUDE_CONFIG_DIR its sandbox), and refuses anything else, a CLAUDE_CONFIG_DIR that is not a sandbox,
+and a cwd that is the home directory or above it.
+
+meta.claude is the version the program reports in its first line carrying `claude_code_version`, so the tap holds
+its first lines until that one arrives. meta.env keeps CLAUDE*, ANTHROPIC* and CM_* variables, never one naming a
+token, key or secret.
+"""
+
+import json
+import os
+import pwd
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CHECKOUT = os.path.dirname(HERE)
+STAND_IN = os.path.join(HERE, "fake-claude")
+LANE = os.path.join(HERE, "real-claude.sh")
+SECRET = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|AUTH|CREDENTIAL", re.I)
+KEPT_ENV = re.compile(r"^(CLAUDE|ANTHROPIC|CM_)")
+
+
+def identity(path):
+    """What a path names: its nearest existing ancestor's (device, inode) and the rest, case-folded. Another case or
+    the data volume's firmlink spells the same directory differently but names the same one."""
+    rest = []
+    while True:
+        try:
+            st = os.stat(path)
+            return st.st_dev, st.st_ino, tuple(reversed(rest))
+        except OSError:
+            path, name = os.path.split(path)
+            rest.append(name.casefold())
+
+
+def lineage(path):
+    out = [path]
+    while (parent := os.path.dirname(out[-1])) != out[-1]:
+        out.append(parent)
+    return out
+
+
+def real_home():
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def is_sandbox(given):
+    """The stand-in's rule (scripts/fake-claude is_sandbox): absolute, and neither inside nor around the real root,
+    links resolved, the real root found from the account's home."""
+    if not given or not os.path.isabs(given):
+        return False
+    real = os.path.realpath(os.path.join(real_home(), ".claude"))
+    root = os.path.realpath(given)
+    return (identity(real) not in map(identity, lineage(root))
+            and identity(root) not in map(identity, lineage(real)))
+
+
+def same(a, b):
+    return identity(os.path.realpath(a)) == identity(os.path.realpath(b))
+
+
+def real_claudes():
+    """Every program a `claude` on PATH resolves to, and the claude-tracked wrapper."""
+    found = {os.path.realpath(os.path.join(real_home(), ".local", "bin", "claude-tracked"))}
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        c = os.path.join(d, "claude")
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            found.add(os.path.realpath(c))
+    return found
+
+
+def is_real_claude(program):
+    return os.path.realpath(program) in real_claudes()
+
+
+def lane_sandbox():
+    if not os.access(LANE, os.X_OK):
+        return None
+    r = subprocess.run([LANE, "path"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def lane_holder():
+    """The checkout holding a live claim on the lane, if any."""
+    r = subprocess.run([LANE, "status"], capture_output=True, text=True)
+    held = next((l[len("holder="):] for l in r.stdout.splitlines() if l.startswith("holder=")), "")
+    return None if not held or held.startswith("free") else held
+
+
+def refusal(program, config, cwd):
+    """Why the tap must not run program with this config dir from this cwd, or None."""
+    if not is_sandbox(config):
+        return "CLAUDE_CONFIG_DIR must be an absolute sandbox apart from the real ~/.claude"
+    for home in {real_home(), os.environ.get("HOME") or real_home()}:
+        if identity(os.path.realpath(cwd)) in map(identity, lineage(os.path.realpath(home))):
+            return "the cwd must not be the home directory or one above it"
+    if os.path.realpath(program) == os.path.realpath(STAND_IN):
+        return None
+    if not is_real_claude(program):
+        return f"{program} is neither this checkout's scripts/fake-claude nor the real claude"
+    lane = lane_sandbox()
+    # The lane's path first: it is cheap, and `status` runs claude to check the login.
+    if not lane or not same(config, lane) or not (holder := lane_holder()) or not same(holder, CHECKOUT):
+        return "the real claude runs only on the lane's sandbox while this checkout holds it (scripts/real-claude.sh)"
+    return None
+
+
+def session_id(args):
+    for flag in ("--session-id", "--resume"):
+        if flag in args[:-1]:
+            return args[args.index(flag) + 1]
+    return None
+
+
+def out_path(sid):
+    if os.environ.get("CM_TAP_OUT"):
+        return os.environ["CM_TAP_OUT"]
+    app_config = os.environ.get("CLAUDE_CODE_MANAGER_CONFIG_DIR")
+    if os.environ.get("CM_AGENT") != "1" or not app_config:
+        sys.exit("claude-tap: set CM_TAP_OUT, or run in the agent copy, which taps to <state dir>/taps/")
+    taps = os.path.join(os.path.dirname(app_config.rstrip("/")), "taps")
+    os.makedirs(taps, exist_ok=True)
+    n = 1
+    while True:
+        path = os.path.join(taps, f"{sid or 'no-session'}-{n}.jsonl")
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            return path
+        except FileExistsError:
+            n += 1
+
+
+class Tap:
+    def __init__(self, args, path):
+        self.start = time.monotonic()
+        self.out = open(path, "w", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items()
+               if KEPT_ENV.match(k) and not SECRET.search(k) and not k.startswith("CM_TAP_")}
+        self.meta = {"claude": None, "scenario": os.environ.get("CM_TAP_SCENARIO"), "args": args, "env": env}
+        self.held = []
+        self.partial = {}
+        config = os.environ.get("CLAUDE_CONFIG_DIR")
+        self.projects = os.path.join(config, "projects") if config else None
+        self.sid = session_id(args)
+        self.files = {}  # path -> [offset, leftover bytes]
+        self.watched = {}  # fd -> path, for kqueue vnode watches
+        self.kq = select.kqueue()
+
+    def now(self):
+        return round((time.monotonic() - self.start) * 1000)
+
+    def record(self, stream, line, path=None):
+        rec = {"t": self.now(), stream: line}
+        if path is not None:
+            rec["path"] = path
+        if self.held is not None:
+            self.held.append(rec)
+            if stream == "stdout" and '"claude_code_version"' in line:
+                version = re.search(r'"claude_code_version"\s*:\s*"([^"]+)"', line)
+                self.meta["claude"] = version and version.group(1)
+                self.flush_held()
+            return
+        self.write(rec)
+
+    def flush_held(self):
+        if self.held is None:
+            return
+        self.write({"t": 0, "meta": self.meta})
+        for rec in self.held:
+            self.write(rec)
+        self.held = None
+
+    def write(self, rec):
+        self.out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self.out.flush()
+
+    def lines(self, key, data, stream, path=None):
+        """Records each complete line of data, keeping a partial one for the next chunk."""
+        buf = self.partial.get(key, b"") + data
+        *done, rest = buf.split(b"\n")
+        self.partial[key] = rest
+        for raw in done:
+            self.record(stream, raw.decode("utf-8", "replace"), path)
+
+    def end_partials(self, key, stream, path=None):
+        rest = self.partial.pop(key, b"")
+        if rest:
+            self.record(stream, rest.decode("utf-8", "replace"), path)
+
+    # --- the session file and its subagent files ---
+
+    def watch(self, path):
+        if path in self.watched.values():
+            return
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_EVTONLY", 0))
+        except OSError:
+            return
+        self.watched[fd] = path
+        ev = select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                           fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)
+        self.kq.control([ev], 0)
+
+    def scan(self, first=False):
+        """Finds the session file and its subagent files, watches them and their dirs, and records new lines."""
+        if not self.projects or not self.sid:
+            return
+        config = os.path.dirname(self.projects)
+        if os.path.isdir(config):
+            self.watch(config)
+        if not os.path.isdir(self.projects):
+            return
+        self.watch(self.projects)
+        for proj in sorted(os.listdir(self.projects)):
+            pdir = os.path.join(self.projects, proj)
+            if not os.path.isdir(pdir):
+                continue
+            self.watch(pdir)
+            found = []
+            main = os.path.join(pdir, self.sid + ".jsonl")
+            if os.path.isfile(main):
+                found.append(main)
+            sub = os.path.join(pdir, self.sid)
+            for root, dirs, names in os.walk(sub):
+                self.watch(root)
+                found += [os.path.join(root, n) for n in sorted(names) if n.endswith(".jsonl")]
+            for f in found:
+                if f not in self.files:
+                    # A resumed session's earlier lines are not this run's; a file that appears later is read whole.
+                    self.files[f] = [os.path.getsize(f) if first else 0]
+                    self.watch(f)
+                self.read(f, pdir)
+
+    def read(self, f, pdir):
+        with open(f, "rb") as fh:
+            fh.seek(self.files[f][0])
+            data = fh.read()
+        self.files[f][0] += len(data)
+        if data:
+            self.lines(("file", f, os.path.relpath(f, pdir)), data, "file", os.path.relpath(f, pdir))
+
+
+def main():
+    args = sys.argv[1:]
+    target = os.environ.get("CM_TAP_BIN") or shutil.which("claude")
+    if not target:
+        sys.exit("claude-tap: no claude on PATH; set CM_TAP_BIN")
+    why = refusal(target, os.environ.get("CLAUDE_CONFIG_DIR", ""), os.getcwd())
+    if why:
+        print(f"claude-tap: {why}", file=sys.stderr)
+        sys.exit(2)
+    tap = Tap(args, out_path(session_id(args)))
+    stdin_fd = sys.stdin.fileno()
+    open_fds = {}
+    try:
+        tap.kq.control([select.kevent(stdin_fd, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)], 0)
+        open_fds[stdin_fd] = "stdin"
+    except OSError:
+        pass  # kqueue refuses some stdins (/dev/null): the program gets none, as from a closed pipe.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CM_TAP_")}
+    child = subprocess.Popen([target, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=env)
+    try:
+        code = pump(tap, child, open_fds)
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    sys.exit(code if code >= 0 else 128 - code)
+
+
+def pump(tap, child, open_fds):
+    """Passes the pipes through and records them until the program exits; its exit code."""
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda s, _f: child.send_signal(s))
+    if "stdin" not in open_fds.values():
+        child.stdin.close()
+    tap.scan(first=True)
+    out_fd, err_fd = child.stdout.fileno(), child.stderr.fileno()
+    open_fds |= {out_fd: "stdout", err_fd: "stderr"}
+    tap.kq.control([select.kevent(fd, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD) for fd in (out_fd, err_fd)], 0)
+    while out_fd in open_fds or err_fd in open_fds:
+        for ev in tap.kq.control(None, 16, None):
+            if ev.filter == select.KQ_FILTER_VNODE:
+                tap.scan()
+                continue
+            stream = open_fds.get(ev.ident)
+            if stream is None:
+                continue
+            data = os.read(ev.ident, 65536)
+            if not data:
+                del open_fds[ev.ident]
+                tap.kq.control([select.kevent(ev.ident, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_DELETE)], 0)
+                tap.end_partials(stream, stream)
+                if stream == "stdin":
+                    child.stdin.close()
+                continue
+            if stream == "stdin":
+                try:
+                    child.stdin.write(data)
+                    child.stdin.flush()
+                except BrokenPipeError:
+                    pass
+            else:
+                os.write(1 if stream == "stdout" else 2, data)
+            tap.lines(stream, data, stream)
+            if stream == "stdout":
+                tap.scan()
+    code = child.wait()
+    tap.scan()
+    for key in list(tap.partial):
+        if isinstance(key, tuple):
+            tap.end_partials(key, "file", key[2])
+    tap.flush_held()
+    tap.out.close()
+    return code
+
+
+if __name__ == "__main__":
+    main()

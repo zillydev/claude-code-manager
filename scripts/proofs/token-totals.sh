@@ -9,6 +9,8 @@ totals() { scripts/ui js "[...document.querySelectorAll('span')].find(s => s.chi
 scripts/ui focus
 scripts/ui click "[data-session-id=\"$sid\"]"
 scripts/ui wait 'text=Twelve lines, eighty words.' --timeout 10
+scripts/ui click '[data-details-toggle]'
+scripts/ui wait '[data-details-popover]' --timeout 5
 # Two API messages, the first written as three lines that each repeat its usage.
 [[ "$(totals)" == "24 in · 4k out · 600 cache-w · 8k cache-r" ]]
 

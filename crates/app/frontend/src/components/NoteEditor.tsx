@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useEscape } from "../lib/escStack";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { Command, CornerDownLeft } from "lucide-react";
 import { useSessionMeta } from "../hooks/useSessionMeta";
@@ -34,15 +35,15 @@ export default function NoteEditor({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      else if (isSaveShortcut(e)) {
+      if (isSaveShortcut(e)) {
         e.preventDefault(); // no newline in the draft
         saveRef.current();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  useEscape(onClose);
 
   const backdrop = useBackdropDismiss(onClose);
   return (

@@ -1,0 +1,41 @@
+{
+  "description": "A permission for an edit, allowed, in the default permission mode",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--session-id",
+    "{sid}"
+  ],
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Edit tool to replace the word beta with delta in notes.txt (read it first if you must), then say done."
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool",
+        "request.tool_name": "Edit"
+      },
+      "send": "allow"
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

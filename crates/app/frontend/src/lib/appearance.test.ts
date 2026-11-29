@@ -10,6 +10,7 @@ import {
   modeById,
   nextMode,
   toolParts,
+  turnDraws,
   type AppearanceMode,
 } from "./appearance";
 import type { RenderedBlock, RenderedTurn } from "../types";
@@ -184,6 +185,34 @@ describe("applyMode with questions", () => {
   it("keeps an answered question in Conversation, since the answer is the user's input", () => {
     const turns = [asst("answered", [ask("A")]), asst("pending", [ask(null)])];
     expect(applyMode(turns, modeById("conversation")).map(label)).toEqual(["answered"]);
+  });
+});
+
+describe("turnDraws", () => {
+  const none = new Set<string>();
+  const conversation = modeById("conversation");
+  const ask: ToolBlock = { ...tool("AskUserQuestion", { questions: [] }), result: null };
+  const pending: ToolBlock = { ...tool(), id: "t9", result: null };
+
+  it("is false for a reply whose blocks all draw nothing", () => {
+    expect(turnDraws(asst("a", [{ type: "thinking", thinking: "" }]), DEFAULT_MODE, none)).toBe(false);
+    expect(turnDraws(asst("a", [{ type: "thinking", thinking: "" }, ask]), DEFAULT_MODE, new Set([ask.id])), "a question the dock asks").toBe(false);
+    expect(turnDraws(asst("a", [pending]), DEFAULT_MODE, new Set(["t9"])), "a call a permission waits on").toBe(false);
+    expect(turnDraws(asst("a", [tool()]), conversation, none), "a mode that hides its calls").toBe(false);
+  });
+
+  it("is true once one block draws, and for every other kind of turn", () => {
+    expect(turnDraws(asst("a", [{ type: "thinking", thinking: "" }, { type: "text", text: "hi" }]), DEFAULT_MODE, none)).toBe(true);
+    expect(turnDraws(asst("a", [pending]), DEFAULT_MODE, none), "a running call").toBe(true);
+    expect(turnDraws(asst("a", [{ ...ask, result: { text: "x", is_error: true } }]), DEFAULT_MODE, none), "answered or stopped").toBe(true);
+    expect(turnDraws(asst("a", [ask]), DEFAULT_MODE, none), "a question nothing waits on").toBe(true);
+    expect(turnDraws(user("u"), DEFAULT_MODE, none)).toBe(true);
+    expect(turnDraws({ type: "interrupted", timestamp: null, uuids: ["i"] }, conversation, none)).toBe(true);
+  });
+
+  it("keeps an interrupt line in every mode", () => {
+    const stop: RenderedTurn = { type: "interrupted", timestamp: null, uuids: ["i"] };
+    for (const m of MODES) expect(applyMode([user("u"), stop], m)).toContain(stop);
   });
 });
 

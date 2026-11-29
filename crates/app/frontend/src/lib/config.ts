@@ -11,7 +11,8 @@ export interface Config {
     monoFont: string;
   };
   ui: {
-    detailsOpen: boolean;
+    /** The chat pane's transcript and dock: a centred 56 rem column, or the pane's width. */
+    readingColumn: "centred" | "wide";
     sidebarWidth: number;
     sidebarCollapsed: boolean;
     defaultTab: "manager" | "terminal";
@@ -31,6 +32,10 @@ export interface Config {
   sessions: {
     /** Start the app's sessions with CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1. */
     evenMoreDangerouslySkipPermissions: boolean;
+    /** Each chat session's lines are kept in the config folder's captures/, to replay a problem. */
+    captureChats: boolean;
+    /** Offer the chat pane: the Manager composer for Claude Code sessions, and `+ New` opening on it. */
+    chatPaneEnabled: boolean;
     agy: AgySettings;
   };
 }
@@ -52,7 +57,7 @@ export const DEFAULT_CONFIG: Config = {
   theme: "github-dark",
   typography: { fontSize: 14, density: "comfortable", uiFont: "system", monoFont: "system" },
   ui: {
-    detailsOpen: true,
+    readingColumn: "centred",
     sidebarWidth: 320,
     sidebarCollapsed: false,
     defaultTab: "manager",
@@ -63,6 +68,8 @@ export const DEFAULT_CONFIG: Config = {
   integrations: { publishStatus: false },
   sessions: {
     evenMoreDangerouslySkipPermissions: false,
+    captureChats: false,
+    chatPaneEnabled: false,
     agy: { executionMode: "default", autoApprove: true, sandbox: false, binaryPath: "" },
   },
 };

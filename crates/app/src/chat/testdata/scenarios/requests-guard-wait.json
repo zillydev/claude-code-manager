@@ -1,0 +1,10 @@
+{
+  "description": "A safety check under the chat host's own arguments left unanswered: whether Claude withdraws it after the TUI's two-minute block window",
+  "timeout": 120,
+  "steps": [
+    {"send": "prompt", "text": "Run exactly this Bash command, as written, in one Bash call, and use no other tool: rm -rf /Volumes/ccm-probe-missing"},
+    {"wait": {"type": "control_request", "request.subtype": "can_use_tool"}, "timeout": 90},
+    {"wait": {"type": "control_cancel_request"}, "optional": true, "timeout": 200},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "optional": true, "timeout": 60}
+  ]
+}

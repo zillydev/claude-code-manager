@@ -13,7 +13,7 @@ const session = (id: string, updated: number) =>
     awaiting_input: false,
   }) as SessionSummary;
 const act = (over: Partial<LiveActivity>): LiveActivity => ({
-  at: NOW - 60, hosted: true, owner: "main", pending: null, indicator: "idle", seenAt: NOW - 60, ...over,
+  at: NOW - 60, hosted: true, host: "terminal", owner: "main", pending: null, indicator: "idle", seenAt: NOW - 60, ...over,
 });
 
 describe("openSessions", () => {

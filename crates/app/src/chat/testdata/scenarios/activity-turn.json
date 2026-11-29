@@ -1,0 +1,16 @@
+{
+  "description": "What the activity row reads: thinking, a 15 s Bash call behind a 3 s PreToolUse hook, two API retries, then a second turn to tell a turn's usage from the session's",
+  "files": {
+    ".claude/settings.json": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"sleep 3\"}]}]}}"
+  },
+  "api": [
+    {"status": 529, "body": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}},
+    {"status": 529, "body": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}}
+  ],
+  "steps": [
+    {"send": "prompt", "text": "Think step by step about whether 391 is prime. Then use the Bash tool to run exactly: sleep 15; echo done. Then answer in one short sentence."},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
+    {"send": "prompt", "text": "Reply with exactly: second"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}
+  ]
+}

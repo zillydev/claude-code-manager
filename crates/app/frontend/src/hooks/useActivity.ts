@@ -4,11 +4,14 @@ import { subscribe } from "../lib/unlisten";
 import type { Indicator } from "../lib/sessionStatus";
 import type { Provider } from "../types";
 
+export type HostKind = "terminal" | "chat";
+
 type Activity = {
   id: string;
   last_event_at: number;
-  /** ccm is running this session's claude process (live PTY in a terminal tab). */
+  /** ccm is running this session's claude process, in a terminal tab or as a chat host. */
   hosted: boolean;
+  host?: HostKind | null;
   /** Label of the window whose terminal runs it, when hosted. */
   owner?: string | null;
   pending?: { cwd: string; file_path: string; project_label: string; provider?: Provider } | null;
@@ -21,6 +24,8 @@ export type PendingSession = { cwd: string; filePath: string; projectLabel: stri
 export type LiveActivity = {
   at: number;
   hosted: boolean;
+  /** Which kind of process runs it, when hosted. */
+  host: HostKind | null;
   owner: string | null;
   pending: PendingSession | null;
   indicator: Indicator;
@@ -35,6 +40,7 @@ const toMap = (rows: Activity[]): Map<string, LiveActivity> =>
       {
         at: r.last_event_at,
         hosted: r.hosted,
+        host: r.host ?? null,
         owner: r.owner ?? null,
         pending: r.pending
           ? { cwd: r.pending.cwd, filePath: r.pending.file_path, projectLabel: r.pending.project_label, provider: r.pending.provider }

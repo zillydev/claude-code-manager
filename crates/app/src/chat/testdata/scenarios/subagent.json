@@ -1,0 +1,19 @@
+{
+  "description": "A subagent: lines with parent_tool_use_id and the task_* system lines",
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use the Agent tool to start one general-purpose subagent that reads notes.txt and reports its first line. Then repeat what it reported."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

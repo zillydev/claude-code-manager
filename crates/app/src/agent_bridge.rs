@@ -1390,6 +1390,7 @@ mod imp {
             let number: isize = msg_send![ns_window, windowNumber];
             for (chars, code) in &strokes {
                 let s = nsstring(chars);
+                let typed = nsstring(&option_chars(chars, flags));
                 let event = |kind: usize| -> *mut AnyObject {
                     msg_send![
                         AnyClass::get(c"NSEvent").unwrap(),
@@ -1399,7 +1400,7 @@ mod imp {
                         timestamp: uptime(),
                         windowNumber: number,
                         context: std::ptr::null::<AnyObject>(),
-                        characters: &*s,
+                        characters: &*typed,
                         charactersIgnoringModifiers: &*s,
                         isARepeat: Bool::NO,
                         keyCode: *code
@@ -1411,6 +1412,15 @@ mod imp {
             }
             reply_when_drained(wv, sel!(_doAfterProcessingAllPendingKeyEvents:), tx);
         })
+    }
+
+    /// What ⌥ alone makes a digit key type on the ABC layout (¡, ™, …), as the keyboard sends it; anything else as given.
+    fn option_chars(chars: &str, flags: usize) -> String {
+        const SYMBOLS: [&str; 10] = ["º", "¡", "™", "£", "¢", "∞", "§", "¶", "•", "ª"];
+        match chars.as_bytes() {
+            [d @ b'0'..=b'9'] if flags == ALT => SYMBOLS[(d - b'0') as usize].into(),
+            _ => chars.into(),
+        }
     }
 
     /// A key name → (characters, macOS virtual key code). A single character types itself.

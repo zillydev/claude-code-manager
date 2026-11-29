@@ -14,29 +14,41 @@ import ConfirmStopDialog from "./components/ConfirmStopDialog";
 import { SessionHeading } from "./components/SessionHeading";
 import { subscribe } from "./lib/unlisten";
 import { workingSessions } from "./lib/closeGuard";
+import { requestCards } from "./lib/requestCards";
 import { missingNotice, resolveLink } from "./lib/sessionLink";
 import { tabOnOpen, type SessionTab } from "./lib/sessionTab";
 import type { Provider, SessionSummary } from "./types";
 import { ChevronsRight } from "lucide-react";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useActivity } from "./hooks/useActivity";
+import { useChatDock } from "./hooks/useChatDock";
+import NewSessionScreen from "./components/NewSessionScreen";
+import { LiveTurns } from "./components/LiveArea";
 import { useWindowFocused } from "./hooks/useWindowFocused";
 import { useConfig } from "./hooks/useConfig";
 import { useWindowView } from "./hooks/useWindowView";
 import { nextMode } from "./lib/appearance";
-import type { ForkRef } from "./types";
+import type { ForkRef, RenderedTurn } from "./types";
 import { useSessionMeta } from "./hooks/useSessionMeta";
 import { sessionLines } from "./lib/sessionMeta";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { providerName, providerOf } from "./lib/provider";
+import { chatOffered, newSessionTab } from "./lib/chatOffer";
 import { draggedWidth, sidebarWidthFor } from "./lib/sidebarWidth";
 
+const NO_TURNS: RenderedTurn[] = [];
 const onWindowResize = (cb: () => void) => {
   window.addEventListener("resize", cb);
   return () => window.removeEventListener("resize", cb);
 };
 
 const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+
+/** A confirmed close ends this window's hosts, and with them the requests it drew cards for. */
+function confirmStop(kind: "close" | "quit") {
+  if (kind === "close") requestCards.closing();
+  return invoke(kind === "close" ? "confirm_close" : "confirm_quit");
+}
 
 export default function App() {
   const { sessions, loading, refresh } = useSessions();
@@ -122,11 +134,10 @@ export default function App() {
   const closeGuardRef = useRef({ sessions, activity });
   closeGuardRef.current = { sessions, activity };
   useEffect(() => {
-    const confirm = (kind: "close" | "quit") => invoke(kind === "close" ? "confirm_close" : "confirm_quit");
     const handle = (kind: "close" | "quit") => (e: { payload: string[] }) => {
       const { sessions: all, activity: act } = closeGuardRef.current;
       const working = workingSessions(e.payload, all, act);
-      if (working.length === 0) confirm(kind);
+      if (working.length === 0) confirmStop(kind);
       else setStopPrompt({ kind, sessions: working });
     };
     const subs = [subscribe<string[]>("close-requested", handle("close"), "window"), subscribe<string[]>("quit-requested", handle("quit"), "window")];
@@ -211,6 +222,9 @@ export default function App() {
   );
 
   // A session to open by id — from a clicked link, or a fork just written — held until the session list can answer.
+  // The open session's file was looked for and isn't there: a new session before its first message, or one
+  // whose file is gone (deleted outside the app, or a restored view of it).
+  const [fileMissing, setFileMissing] = useState(false);
   const [pendingOpen, setPendingOpen] = useState<{ id: string; refreshed: boolean; source: "link" | "fork" } | null>(null);
   const [openMissing, setOpenMissing] = useState<string | null>(null);
   const openSessionById = useCallback((id: string, source: "link" | "fork") => {
@@ -295,9 +309,9 @@ export default function App() {
     [sessions, activity],
   );
 
-  // Create a new session in `cwd`: a fresh `claude --session-id` in the terminal.
-  // Returns the new session's id so the caller can attach metadata to it (the
-  // sidebar tags it with any active tag filter).
+  // Create a new session in `cwd`, opened where `newSessionTab` starts it. Returns the new session's id so the caller
+  // can attach metadata to it (the sidebar tags it with any active tag filter).
+  const chatPaneEnabled = config.sessions.chatPaneEnabled;
   const newSession = useCallback(async (cwd: string, provider: Provider): Promise<string> => {
     const res = await invoke<{ session_id: string; file_path: string }>("new_session", { cwd, provider });
     setTarget({
@@ -307,9 +321,9 @@ export default function App() {
       cwd,
       provider,
     });
-    setActiveTab("terminal");
+    setActiveTab(newSessionTab(provider, chatPaneEnabled));
     return res.session_id;
-  }, []);
+  }, [chatPaneEnabled]);
 
   // A pending agy tab bound to the conversation its first prompt made. Handled here alone, in one commit with
   // the terminal pane's rekey, so the pane never sees the new id without its view and starts a second agy.
@@ -374,6 +388,7 @@ export default function App() {
     }
     let cancelled = false;
     let polled = false;
+    setFileMissing(false);
     const load = async () => {
       const exists = await invoke<boolean>("path_exists", { path: target.filePath });
       if (cancelled) return;
@@ -385,6 +400,7 @@ export default function App() {
       } else {
         if (!polled) close(); // clear the previously-open session so Manager isn't stale
         polled = true;
+        setFileMissing(true);
         setTimeout(load, 700);
       }
     };
@@ -403,6 +419,15 @@ export default function App() {
     refresh,
     setLastViewed,
   ]);
+
+  // Claude names a new session's folder from its cwd's real path (and shortens long ones), so the path guessed
+  // at creation can be wrong, as under /tmp: once discovery lists the session, its real file is followed.
+  useEffect(() => {
+    if (!target?.cwd) return;
+    const found = sessions.find((s) => s.id === target.sessionId);
+    if (!found || found.file_path === target.filePath) return;
+    setTarget((t) => (t && t.sessionId === found.id ? { ...t, filePath: found.file_path } : t));
+  }, [sessions, target?.sessionId, target?.filePath, target?.cwd]);
 
   // Re-render the open session along the branch `uuid` sits on. Used when a
   // find result points at a prompt the session rewound past: it is in the file,
@@ -582,6 +607,24 @@ export default function App() {
   }, [collapsed, setConfig, openFindTab, showSidebarTab, setMode]);
 
   const terminalLive = !!target && terminalStatus[target.sessionId] === "live";
+  const showTerminal = useCallback(() => setActiveTab("terminal"), []);
+  const chatTarget = useMemo(
+    () =>
+      target && chatOffered({ ...target, fileMissing }, chatPaneEnabled)
+        ? { sessionId: target.sessionId, filePath: target.filePath, cwd: target.cwd }
+        : null,
+    [target?.sessionId, target?.filePath, target?.cwd, target?.branchUuid, target?.provider, fileMissing, chatPaneEnabled],
+  );
+  const dock = useChatDock({
+    target: chatTarget,
+    turns: transcript && transcript.id === target?.sessionId ? transcript.turns : NO_TURNS,
+    terminalLive,
+    row: target ? activity.get(target.sessionId) : undefined,
+    onShowTerminal: showTerminal,
+    onTakeOver: requestTakeOver,
+    stats: transcript && transcript.id === target?.sessionId ? transcript.stats : null,
+    active: activeTab === "manager",
+  });
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -623,7 +666,10 @@ export default function App() {
           />
         </>
       )}
-      <main className="flex-1 overflow-hidden flex flex-col">
+      <main
+        className="flex-1 overflow-hidden flex flex-col"
+        data-host={target ? (activity.get(target.sessionId)?.host ?? "none") : undefined}
+      >
         {deleteError && (
           <div className="mx-4 mt-2 px-3 py-2 rounded border border-[var(--color-error)] bg-[var(--color-surface)] text-xs flex items-start justify-between gap-3">
             <span className="text-[var(--color-error)] whitespace-pre-line">{deleteError}</span>
@@ -649,7 +695,8 @@ export default function App() {
         <div className="flex-1 overflow-hidden">
           <div className="h-full" style={{ display: activeTab === "manager" ? "block" : "none" }}>
             <div className="flex flex-col h-full">
-        {txLoading ? (
+        {/* A new session's start screen already draws its first turns: it stays up while the file opens. */}
+        {txLoading && !target?.cwd ? (
           <div className="flex flex-col items-center justify-center h-full gap-2 text-[var(--color-text-dim)]">
             <Spinner size="md" />
             <span>Loading session…</span>
@@ -690,6 +737,11 @@ export default function App() {
                     onExitBranch={exitBranch}
                     visible={activeTab === "manager"}
                     onOpenFind={(id, q) => openFindTab(q ? `session:${id} ${q}` : `session:${id} `)}
+                    stream={dock.stream}
+                    running={dock.running}
+                    waiting={dock.waiting}
+                    footer={dock.footer}
+                    pane={chatTarget ? dock.pane : undefined}
                     tabs={
                       <TabToggle
                         activeTab={activeTab}
@@ -704,19 +756,44 @@ export default function App() {
               </>
             );
           })()
-        ) : target ? (
-          <div className="flex flex-col items-center justify-center h-full gap-2 text-[var(--color-text-dim)]">
-            <div>
-              New {providerName(target.provider)} session in {target.cwd ? basename(target.cwd) : target.projectLabel}.
-            </div>
-            <button
-              onClick={() => setActiveTab("terminal")}
-              className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-sm"
-            >
-              Open Terminal to begin
-            </button>
-            <div className="text-xs">It appears here once you send the first message.</div>
+        ) : target && !target.cwd ? (
+          <div className="flex items-center justify-center h-full text-[var(--color-text-dim)]" data-session-gone>
+            {fileMissing ? "This session's file is no longer there." : null}
           </div>
+        ) : target ? (
+          !chatTarget ? (
+            <div className="flex flex-col items-center justify-center h-full gap-2 text-[var(--color-text-dim)]">
+              <div>
+                New {providerName(target.provider)} session in {target.cwd ? basename(target.cwd) : target.projectLabel}.
+              </div>
+              <button
+                onClick={() => setActiveTab("terminal")}
+                className="px-3 py-1 rounded bg-[var(--color-accent)] text-white text-sm"
+              >
+                Open Terminal to begin
+              </button>
+              <div className="text-xs">It appears here once you send the first message.</div>
+            </div>
+          ) : (
+            <div className="flex flex-col h-full" data-new-session {...dock.pane}>
+              <div className="flex items-center gap-3 px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)] shrink-0">
+                <SessionHeading provider={target.provider} project={target.cwd ? basename(target.cwd) : target.projectLabel} title="New session" />
+                <div className="ml-auto shrink-0">
+                  <TabToggle activeTab={activeTab} onSelect={setActiveTab} terminalLive={terminalLive} onClose={closeTerminal} provider={target.provider} />
+                </div>
+              </div>
+              <NewSessionScreen
+                sessionId={target.sessionId}
+                project={target.cwd ? basename(target.cwd) : target.projectLabel}
+                cwd={target.cwd ?? null}
+                sessions={sessions}
+                onOpen={(s) => openSession(s)}
+                live={dock.stream && <LiveTurns live={dock.stream} waiting={dock.waiting} />}
+                footer={dock.footer}
+                started={dock.started}
+              />
+            </div>
+          )
         ) : (
           <div className="flex items-center justify-center h-full text-[var(--color-text-dim)]">
             Select a session to view
@@ -802,7 +879,7 @@ export default function App() {
           kind={stopPrompt.kind}
           sessions={stopPrompt.sessions}
           onCancel={() => setStopPrompt(null)}
-          onConfirm={() => invoke(stopPrompt.kind === "close" ? "confirm_close" : "confirm_quit")}
+          onConfirm={() => confirmStop(stopPrompt.kind)}
         />
       )}
       <DevRebuildBanner />

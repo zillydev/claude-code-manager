@@ -1,0 +1,30 @@
+{
+  "description": "A multi-select question, two options chosen",
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Use AskUserQuestion with one multi-select question (multiSelect true): which fruits do I like, with the options apple, banana and cherry."
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool",
+        "request.tool_name": "AskUserQuestion"
+      },
+      "send": "answer",
+      "answers": [
+        [
+          0,
+          2
+        ]
+      ]
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

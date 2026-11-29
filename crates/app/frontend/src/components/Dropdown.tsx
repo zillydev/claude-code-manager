@@ -1,15 +1,17 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type ReactNode } from "react";
-import { menuSide, type MenuSide } from "../lib/menuSide";
+import { onEscape } from "../lib/escStack";
+import { menuShift, menuSide, type MenuSide } from "../lib/menuSide";
 
-/** What would cut the menu off: the nearest scrolling ancestor (the sessions list), else the window. */
-function clipperOf(el: HTMLElement | null): { top: number; bottom: number } {
+/** What would cut the menu off: the nearest ancestor that clips (the sessions list, the main pane), else the window. */
+function clipperOf(el: HTMLElement | null): { top: number; bottom: number; left: number; right: number } {
   for (let p = el?.parentElement; p; p = p.parentElement) {
-    if (getComputedStyle(p).overflowY !== "visible") {
+    const style = getComputedStyle(p);
+    if (style.overflowY !== "visible" || style.overflowX !== "visible") {
       const r = p.getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom };
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
     }
   }
-  return { top: 0, bottom: window.innerHeight };
+  return { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
 }
 
 /** Shared styling for a button rendered as a Dropdown menu item. */
@@ -52,15 +54,17 @@ export default function Dropdown({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   // Which way this one opens, measured while it is on screen but before it is painted.
-  const [side, setSide] = useState<MenuSide | null>(null);
+  const [side, setSide] = useState<(MenuSide & { shift: number }) | null>(null);
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) {
       setSide(null);
       return;
     }
     const trigger = triggerRef.current.getBoundingClientRect();
-    setSide(menuSide(trigger, menuRef.current.scrollHeight, clipperOf(triggerRef.current)));
-  }, [open]);
+    const bounds = clipperOf(triggerRef.current);
+    const shift = fullWidth ? 0 : menuShift(menuRef.current.getBoundingClientRect(), bounds);
+    setSide({ ...menuSide(trigger, menuRef.current.scrollHeight, bounds), shift });
+  }, [open, fullWidth]);
   const close = useCallback(() => setOpen(false), []);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
@@ -73,14 +77,11 @@ export default function Dropdown({
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
+    const offEscape = onEscape(close);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
+      offEscape();
     };
   }, [open, close]);
 
@@ -107,7 +108,10 @@ export default function Dropdown({
         <div
           ref={menuRef}
           role="menu"
-          style={side?.maxHeight != null ? { maxHeight: side.maxHeight, overflowY: "auto" } : undefined}
+          style={{
+            ...(side?.maxHeight != null ? { maxHeight: side.maxHeight, overflowY: "auto" } : {}),
+            ...(side?.shift ? { translate: `${side.shift}px 0` } : {}),
+          }}
           className={`absolute z-30 rounded border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-lg ${
             side?.up ? "bottom-full mb-1" : "top-full mt-1"
           } ${fullWidth ? "left-0 right-0" : `${align === "right" ? "right-0" : "left-0"} min-w-32`}`}

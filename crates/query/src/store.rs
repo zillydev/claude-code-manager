@@ -18,8 +18,8 @@ use crate::rows::{self, SessionRows, Source};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 2;
-pub const ROWS_HASH: &str = "0c7b946bf149646b";
+pub const VERSION: i32 = 3;
+pub const ROWS_HASH: &str = "34cc1f22857bb669";
 
 const BUSY: Duration = Duration::from_secs(10);
 

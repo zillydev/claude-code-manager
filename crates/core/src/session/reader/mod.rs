@@ -39,6 +39,8 @@ pub enum Kind {
     ApiError,
     System,
     Summary,
+    /// Claude Code's `[Request interrupted by user]` line: the user stopped the reply.
+    Interrupt,
 }
 
 impl Kind {
@@ -54,6 +56,7 @@ impl Kind {
             Kind::ApiError => "error",
             Kind::System => "system",
             Kind::Summary => "summary",
+            Kind::Interrupt => "interrupt",
         }
     }
 
@@ -64,7 +67,7 @@ impl Kind {
 
     /// Whether the turn is something the user did.
     pub fn is_user_side(self) -> bool {
-        matches!(self, Kind::User | Kind::Command | Kind::Bash)
+        matches!(self, Kind::User | Kind::Command | Kind::Bash | Kind::Interrupt)
     }
 }
 
@@ -259,9 +262,12 @@ impl Doc {
                 RenderedTurn::Assistant { timestamp, blocks, uuids, .. } => {
                     (Kind::Assistant, timestamp, uuids, assistant_parts(blocks))
                 }
-                RenderedTurn::Command { timestamp, command, uuids } => {
-                    (Kind::Command, timestamp, uuids, vec![Part::Text(command)])
+                RenderedTurn::Command { timestamp, command, output, uuids } => {
+                    let output = output.map(|o| clean(o.trim())).filter(|o| !o.is_empty());
+                    (Kind::Command, timestamp, uuids, std::iter::once(command).chain(output).map(Part::Text).collect())
                 }
+                // As in the app: an output whose command is off this path draws nowhere.
+                RenderedTurn::CommandOutput { .. } => continue,
                 RenderedTurn::Bash { timestamp, command, stdout, stderr, uuids } => {
                     let command = command.unwrap_or_default();
                     let text = match (stdout.is_empty(), stderr.is_empty()) {
@@ -297,6 +303,7 @@ impl Doc {
                 RenderedTurn::ApiError { timestamp, text } => {
                     (Kind::ApiError, timestamp, Vec::new(), vec![Part::Text(text)])
                 }
+                RenderedTurn::Interrupted { timestamp, uuids, text } => (Kind::Interrupt, timestamp, uuids, vec![Part::Text(text)]),
                 RenderedTurn::System { timestamp, content } => {
                     let text = display::command_label(&content).unwrap_or(content);
                     (Kind::System, timestamp, Vec::new(), vec![Part::Text(text)])
@@ -727,6 +734,12 @@ pub(crate) mod testkit {
             self.push("attachment", id, serde_json::json!({ "attachment": { "type": "output_style" } }))
         }
 
+        /// The next line's parent: `id`, which may name no line.
+        pub fn under(&mut self, id: &str) -> &mut Self {
+            self.last = Some(uid(id));
+            self
+        }
+
         /// Start a new tree the way a compaction does: a null-parent recap line.
         pub fn compact(&mut self, id: &str, recap: &str) -> &mut Self {
             self.last = None;
@@ -783,6 +796,17 @@ mod tests {
         assert_eq!(reply.id, "b1b1b1b1");
         assert_eq!(reply.calls().map(|c| (c.k, c.name.as_str())).collect::<Vec<_>>(), vec![(1, "Read"), (2, "Bash"), (3, "Edit")]);
         assert!(reply.calls().nth(1).unwrap().result.as_ref().unwrap().is_error);
+    }
+
+    #[test]
+    fn an_interrupt_is_its_own_kind_on_the_user_s_side_and_reads_as_written() {
+        let mut l = Lines::new();
+        l.user("a1", "go").assistant("b1", "half", &[]).user("a2", "[Request interrupted by user for tool use]");
+        let doc = l.doc();
+        let t = &doc.turns[2];
+        assert_eq!((t.kind, t.kind.label(), t.kind.is_user_side()), (Kind::Interrupt, "interrupt", true));
+        assert_eq!(t.prose(), "[Request interrupted by user for tool use]");
+        assert_eq!(doc.resolve(&uid("a2")).unwrap().turn, 2);
     }
 
     #[test]
@@ -873,6 +897,23 @@ mod tests {
             (Kind::Recap, 2),
             (Kind::User, 2),
         ]);
+    }
+
+    #[test]
+    fn a_command_reads_with_its_output_and_a_left_over_output_reads_as_nothing() {
+        let context = "<command-name>/context</command-name>\n<command-message>context</command-message>\n<command-args></command-args>";
+        let mut l = Lines::new();
+        l.user("a1", context).user("a2", "<local-command-stdout>\u{1b}[1mContext usage\u{1b}[22m</local-command-stdout>");
+        let doc = l.doc();
+        assert_eq!(doc.turns.iter().map(|t| (t.kind, t.prose())).collect::<Vec<_>>(), vec![(
+            Kind::Command,
+            "/context\nContext usage".to_string()
+        )]);
+
+        let mut l = Lines::new();
+        l.under("ff").user("a3", "<local-command-stdout>orphan</local-command-stdout>").user("a4", "next");
+        let doc = l.doc();
+        assert_eq!(doc.turns.iter().map(|t| (t.kind, t.prose())).collect::<Vec<_>>(), vec![(Kind::User, "next".to_string())]);
     }
 
     #[test]

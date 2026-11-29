@@ -1,0 +1,52 @@
+{
+  "description": "A Bash permission pending, in the default permission mode for 5 s, then an interrupt",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--session-id",
+    "{sid}"
+  ],
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Run the bash command `touch interrupted.txt` and then say done."
+    },
+    {
+      "wait": {
+        "type": "control_request",
+        "request.subtype": "can_use_tool",
+        "request.tool_name": "Bash"
+      }
+    },
+    {
+      "wait": {
+        "type": "never"
+      },
+      "optional": true,
+      "timeout": 5
+    },
+    {
+      "send": "interrupt"
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      }
+    }
+  ]
+}

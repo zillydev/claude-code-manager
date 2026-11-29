@@ -33,13 +33,15 @@ at="$(scripts/ui js --body "const r = $scroller.getBoundingClientRect(); return 
 [[ "$(scripts/ui js "Math.round($scroller.scrollTop)")" == "$((top - 240))" ]]
 scripts/ui until '__wheels.length > 0 && __wheels.every(Boolean)' --timeout 2
 
-# covered: the transcript's scroll buttons sit in an absolute wrapper; with a prompt under them, the check names it.
+# covered: the transcript's scroll buttons sit in an absolute wrapper; with a prompt under them, the check names it. A
+# narrow pane draws the column at its full width, so a prompt can reach under them.
+scripts/ui resize 900 768
 scripts/ui js --body "const b = document.querySelector('button[title=\"Scroll to top\"]').getBoundingClientRect();
   const q = [...document.querySelectorAll('[data-seg-id\$=user-text]')].at(-3).getBoundingClientRect();
   $scroller.scrollTop += q.top + q.height / 2 - (b.top + b.height / 2); return 1"
 covered=0
 faults="$(scripts/ui check covered)" || covered=$?
-[[ $covered == 1 && "$faults" == *'button[title="Scroll to'*'covers "Question'* ]]
+[[ $covered == 1 && "$faults" == *'button[title="Scroll to'*'covers "Question'* ]] || { echo "covered said ($covered): $faults" >&2; false; }
 
 # Frames: a scroll during the run shows in the log's scroll positions.
 log="$(scripts/ui frames --mark '[data-seg-id$=user-text]' --until '(() => { if (!window.__moved) { window.__moved = 1; '"$scroller"'.scrollTop -= 100; } return window.__moved++ > 3; })()' --timeout 5)"

@@ -140,6 +140,19 @@ function blockShown(b: RenderedBlock, mode: AppearanceMode): boolean | null {
   return null;
 }
 
+/** A call a request in the dock asks about, which draws nothing until it has a result: the dock's card is its look. */
+export function isWaitingCall(b: RenderedBlock, waiting: ReadonlySet<string>): boolean {
+  return b.type === "tool_call" && !b.result && waiting.has(b.id);
+}
+
+/** Whether a turn draws anything in `mode`: a reply all of whose blocks draw nothing (thinking with no text, a waiting
+ *  call) has no header until one does. */
+export function turnDraws(turn: RenderedTurn, mode: AppearanceMode, waiting: ReadonlySet<string>): boolean {
+  if (turn.type === "command_output") return false;
+  if (turn.type !== "assistant") return true;
+  return turn.blocks.some((b) => !isWaitingCall(b, waiting) && blockShown(b, mode) === true);
+}
+
 /** Whether `mode` can drop any turn at all. */
 function hidesKinds(mode: AppearanceMode): boolean {
   return (
@@ -159,6 +172,8 @@ function keepTurn(t: RenderedTurn, mode: AppearanceMode): boolean {
       return mode.taskNotifications.show !== "hidden";
     case "summary":
       return mode.compactionSummary.show !== "hidden";
+    case "interrupted":
+      return true;
     case "assistant": {
       const shown = t.blocks.map((b) => blockShown(b, mode));
       // A turn this mode hides nothing in (e.g. thinking-only) renders as it does in Default.
