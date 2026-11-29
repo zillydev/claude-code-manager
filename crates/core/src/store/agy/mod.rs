@@ -653,13 +653,40 @@ fn unescape_textproto(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A session's title on one line, untruncated: the summary row's, which is `agy`'s generated title or a `/rename`, else the
-/// rename's annotation, else its latest prompt.
-pub fn pick_title(summary_title: Option<&str>, annotation: Option<&str>, latest_prompt: Option<&str>) -> String {
-    fn named(t: Option<&str>) -> Option<&str> {
-        t.map(str::trim).filter(|t| !t.is_empty())
+/// What conversation `id` is called: its summary row's title (`agy`'s generated one, or a `/rename`), else its rename's
+/// annotation, else its nearest ancestor's name. `agy` never titles a fork made in the app, and a Claude Code fork keeps
+/// its parent's `ai-title` by copying it, so a fork goes by its family's name. `parent_of` answers a fork's parent.
+pub fn conversation_name(
+    root: &Path,
+    rows: &HashMap<Uuid, SummaryRow>,
+    id: Uuid,
+    mut parent_of: impl FnMut(Uuid) -> Option<Uuid>,
+) -> Option<String> {
+    let mut at = id;
+    // A bound no real family reaches: a corrupt parent link must not loop forever.
+    for _ in 0..64 {
+        let row = rows.get(&at).map(|r| r.title.trim()).filter(|t| !t.is_empty()).map(str::to_string);
+        let own = row.or_else(|| annotation_title(&root.join("annotations").join(format!("{at}.pbtxt"))));
+        if own.is_some() {
+            return own;
+        }
+        at = parent_of(at)?;
     }
-    crate::session::summary::one_line(named(summary_title).or(named(annotation)).or(named(latest_prompt)).unwrap_or("(untitled)"))
+    None
+}
+
+/// [`conversation_name`], following each fork link through that conversation's own database.
+pub fn conversation_name_on_disk(root: &Path, rows: &HashMap<Uuid, SummaryRow>, id: Uuid) -> Option<String> {
+    conversation_name(root, rows, id, |at| {
+        let db = paths::agy_conversations_dir(root).join(format!("{at}.db"));
+        open_db_ro(&db).and_then(|c| read_meta(&c)).ok()?.fork.map(|f| f.0)
+    })
+}
+
+/// A session's title on one line, untruncated: its name (see [`conversation_name`]), else its latest prompt.
+pub fn pick_title(name: Option<&str>, latest_prompt: Option<&str>) -> String {
+    let title = [name, latest_prompt].into_iter().flatten().map(str::trim).find(|t| !t.is_empty());
+    crate::session::summary::one_line(title.unwrap_or("(untitled)"))
 }
 
 /// A conversation's row in `conversation_summaries.db`.
@@ -827,12 +854,12 @@ mod tests {
     }
 
     #[test]
-    fn a_title_is_the_rename_else_the_latest_prompt() {
-        assert_eq!(pick_title(Some("Renamed"), Some("Annotated"), Some("prompt")), "Renamed");
-        assert_eq!(pick_title(Some("  "), Some("Annotated"), Some("prompt")), "Annotated");
-        assert_eq!(pick_title(None, None, Some("the\nprompt")), "the prompt");
-        assert_eq!(pick_title(None, None, None), "(untitled)");
-        assert_eq!(pick_title(None, None, Some(&"x".repeat(200))).chars().count(), 200, "the header shows it whole");
+    fn a_title_is_the_name_else_the_latest_prompt() {
+        assert_eq!(pick_title(Some("Named"), Some("prompt")), "Named");
+        assert_eq!(pick_title(Some("  "), Some("prompt")), "prompt");
+        assert_eq!(pick_title(None, Some("the\nprompt")), "the prompt");
+        assert_eq!(pick_title(None, None), "(untitled)");
+        assert_eq!(pick_title(None, Some(&"x".repeat(200))).chars().count(), 200, "the header shows it whole");
     }
 
     fn last(kind: StepKind, progress: Progress, tools: &[&str]) -> bool {

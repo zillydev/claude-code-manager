@@ -94,6 +94,9 @@ export default function Sidebar({
   findActivate,
 }: Props) {
   const { meta, setAlias, setSessionTags } = useSessionMeta();
+  // A linked session by the name its own row shows, or a short id when it is not listed.
+  const nameIn = (linked: SessionSummary | undefined, id: string) =>
+    linked ? sessionTitle(meta, linked.id, linked.title) : id.slice(0, 8);
   const { config, setConfig, loaded: configLoaded } = useConfig();
   // The CLI `+ New` starts: the last one picked from its menu.
   const newProvider: Provider = config.ui.defaultNewProvider === "agy" ? "agy" : "claude";
@@ -814,7 +817,7 @@ export default function Sidebar({
                             : "opacity-60"
                         }`}
                       >
-                        ⮌ from {byId.get(s.forked_from)?.title ?? s.forked_from.slice(0, 8)}
+                        ⮌ from {nameIn(byId.get(s.forked_from), s.forked_from)}
                       </span>
                     </div>
                   )}
@@ -837,7 +840,7 @@ export default function Sidebar({
                             : "opacity-60"
                         }`}
                       >
-                        ⮌ copied from {byId.get(s.copied_from)?.title ?? s.copied_from.slice(0, 8)}
+                        ⮌ copied from {nameIn(byId.get(s.copied_from), s.copied_from)}
                         {s.copied_overlap != null && ` · ${s.copied_overlap} shared`}
                       </span>
                     </div>

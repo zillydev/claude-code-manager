@@ -150,7 +150,7 @@ fn claude_files(root: &Path, out: &mut Vec<File>) {
 }
 
 /// `agy` writes through the WAL, so its database alone stays old while a session runs; a title can change
-/// in `conversation_summaries.db` alone.
+/// in `conversation_summaries.db` alone, and a fork's with its ancestor's.
 fn agy_files(root: &Path, out: &mut Vec<File>) -> Result<()> {
     let (sessions, _) = agy::cli_sessions(root)?;
     let titles = agy::summaries(root).unwrap_or_default();
@@ -159,7 +159,7 @@ fn agy_files(root: &Path, out: &mut Vec<File>) -> Result<()> {
         for path in [f.db.clone(), f.wal(), f.transcript(), f.annotation()] {
             h = stat_sig(h, &path);
         }
-        h = h.eat(titles.rows.get(&f.id).map_or("", |r| r.title.as_str()).as_bytes());
+        h = h.eat(agy::conversation_name_on_disk(root, &titles.rows, f.id).unwrap_or_default().as_bytes());
         let meta = std::fs::metadata(&f.db).ok();
         out.push(File {
             provider: Provider::Agy,

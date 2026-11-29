@@ -14,7 +14,8 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    agy_step_uuid, annotation_title, last_step, lenient, lenient_each, open_db_ro, pick_title, presence, read_meta, stat,
+    agy_step_uuid, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
+    read_meta, stat,
     summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, SummaryRow,
 };
 use crate::session::summary::{truncate_title, SessionSummary};
@@ -60,7 +61,6 @@ impl Hash for FileSig {
 #[derive(Debug, Default)]
 struct Facts {
     meta: DbMeta,
-    annotation: Option<String>,
     latest_prompt: Option<String>,
     total_tokens: u64,
     last_event_at: Option<SystemTime>,
@@ -102,7 +102,7 @@ struct SlimCall {
 }
 
 fn load_facts(files: &SessionFiles) -> Facts {
-    let mut facts = Facts { annotation: annotation_title(&files.annotation()), ..Default::default() };
+    let mut facts = Facts::default();
     let db = open_db_ro(&files.db).and_then(|conn| Ok((read_meta(&conn)?, last_step(&conn)?)));
     let mut last: Option<LastStep> = None;
     match db {
@@ -184,7 +184,13 @@ fn sessions_in(root: &Path) -> std::io::Result<Vec<SessionFiles>> {
     Ok(entries.flatten().filter_map(|e| SessionFiles::from_db(&e.path())).collect())
 }
 
-fn summary_of(files: &SessionFiles, facts: &Facts, row: Option<&SummaryRow>, mtime: SystemTime) -> SessionSummary {
+fn summary_of(
+    files: &SessionFiles,
+    facts: &Facts,
+    row: Option<&SummaryRow>,
+    name: Option<&str>,
+    mtime: SystemTime,
+) -> SessionSummary {
     let cwd = facts.meta.cwd.clone().or_else(|| row.and_then(|r| r.workspace.clone()));
     let step_id = |session: Uuid, step: u64| Some(agy_step_uuid(session, step).to_string());
     let (forked_from, forked_from_message, fork_boundary) = match facts.meta.fork {
@@ -198,11 +204,7 @@ fn summary_of(files: &SessionFiles, facts: &Facts, row: Option<&SummaryRow>, mti
         project_label: cwd.as_deref().map_or_else(|| "(unknown)".to_string(), paths::label_from_cwd),
         cwd,
         git_branch: facts.meta.git_branch.clone(),
-        title: truncate_title(pick_title(
-            row.map(|r| r.title.as_str()),
-            facts.annotation.as_deref(),
-            facts.latest_prompt.as_deref(),
-        )),
+        title: truncate_title(pick_title(name, facts.latest_prompt.as_deref())),
         latest_prompt: facts.latest_prompt.clone().map(truncate_title),
         mtime,
         last_event_at: facts.last_event_at,
@@ -257,9 +259,17 @@ pub(crate) fn discover(root: &Path) -> Result<Found> {
     let (sessions, warning) = cli_sessions(root)?;
     found.warnings.extend(warning);
     let known = summaries(root).unwrap_or_default();
-    for files in sessions {
-        let sig = FileSig::of(&files);
-        let facts = facts(&files, sig);
+    let read: Vec<_> = sessions
+        .into_iter()
+        .map(|files| {
+            let sig = FileSig::of(&files);
+            let facts = facts(&files, sig);
+            (files, sig, facts)
+        })
+        .collect();
+    let parents: HashMap<Uuid, Uuid> =
+        read.iter().filter_map(|(f, _, facts)| Some((f.id, facts.meta.fork?.0))).collect();
+    for (files, sig, facts) in read {
         found.warnings.extend(facts.warning.clone());
         if facts.unreadable {
             continue;
@@ -267,7 +277,8 @@ pub(crate) fn discover(root: &Path) -> Result<Found> {
         for (name, n) in &facts.tools {
             *found.tools.entry(name.clone()).or_insert(0) += n;
         }
-        found.sessions.push(summary_of(&files, &facts, known.rows.get(&files.id), sig.mtime()));
+        let name = conversation_name(root, &known.rows, files.id, |id| parents.get(&id).copied());
+        found.sessions.push(summary_of(&files, &facts, known.rows.get(&files.id), name.as_deref(), sig.mtime()));
     }
     Ok(found)
 }
@@ -427,6 +438,38 @@ mod tests {
         assert_eq!(cli_sessions(&root).unwrap().0.iter().map(|f| f.id).collect::<Vec<_>>(), vec![cli], "the store's sessions too");
         assert!(found.warnings.is_empty(), "{:?}", found.warnings);
         assert!(scan_activity(&root, 60).iter().all(|a| a.id == cli));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_fork_agy_never_titled_goes_by_its_nearest_named_ancestor() {
+        let root = temp_root("discover-fork-name");
+        let [titled, fork, fork_of_fork, renamed, unnamed, unnamed_fork] = [(); 6].map(|_| Uuid::new_v4());
+        Fixture::new(&root, titled, "/work/app").user("the opening prompt").write();
+        let forked = |id: Uuid, parent: Uuid, prompt: &str| {
+            let mut f = Fixture::new(&root, id, "/work/app");
+            f.parents = vec![(parent, 0, 2)];
+            f.user("the opening prompt").user(prompt).write();
+        };
+        forked(fork, titled, "a fork's own question");
+        forked(fork_of_fork, fork, "a question two forks down");
+        forked(renamed, titled, "a renamed fork's question");
+        std::fs::create_dir_all(root.join("annotations")).unwrap();
+        std::fs::write(root.join("annotations").join(format!("{renamed}.pbtxt")), "title:\"Its Own Name\"\n").unwrap();
+        Fixture::new(&root, unnamed, "/work/app").user("nobody named me").write();
+        forked(unnamed_fork, unnamed, "nor my parent");
+        write_summaries(&root, &[SummaryFixture { id: titled, title: "Backend Gaps", workspace: "/work/app", ..Default::default() }]);
+
+        let found = discover(&root).unwrap();
+        let heading = |id| {
+            let s = by_id(&found, id);
+            (s.title.clone(), s.latest_prompt.clone().unwrap_or_default())
+        };
+        let pair = |t: &str, p: &str| (t.to_string(), p.to_string());
+        assert_eq!(heading(fork), pair("Backend Gaps", "a fork's own question"));
+        assert_eq!(heading(fork_of_fork), pair("Backend Gaps", "a question two forks down"), "through an untitled fork");
+        assert_eq!(heading(renamed), pair("Its Own Name", "a renamed fork's question"), "its own /rename wins");
+        assert_eq!(heading(unnamed_fork), pair("nor my parent", "nor my parent"), "no name up the chain: its prompt");
         std::fs::remove_dir_all(&root).ok();
     }
 

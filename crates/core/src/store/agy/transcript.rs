@@ -13,7 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    agy_step_uuid, annotation_title, open_db_ro, pick_title, read_meta, read_steps,
+    agy_step_uuid, conversation_name_on_disk, open_db_ro, pick_title, read_meta, read_steps,
     split_model_effort, stat, strip_step_timestamps, summaries, tool_name, typed_prompt, user_text, DbMeta, DbStep,
     Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
@@ -720,13 +720,14 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
     let summary = summaries(&files.root).ok().and_then(|s| s.rows.get(&files.id).cloned());
     let meta = loaded.db.as_ref().map(|d| &d.meta);
     let cwd = meta.and_then(|m| m.cwd.clone()).or_else(|| summary.as_ref().and_then(|s| s.workspace.clone()));
-    let annotation = annotation_title(&files.annotation());
+    let rows = summaries(&files.root).map(|s| s.rows.clone()).unwrap_or_default();
+    let name = conversation_name_on_disk(&files.root, &rows, files.id);
     let prompt = latest_prompt(&loaded.lines);
     let session = RenderedSession {
         project_label,
         id: files.id.to_string(),
         source_path: files.db.to_string_lossy().into_owned(),
-        title: pick_title(summary.as_ref().map(|s| s.title.as_str()), annotation.as_deref(), prompt),
+        title: pick_title(name.as_deref(), prompt),
         latest_prompt: prompt.map(crate::session::summary::one_line),
         event_count: steps.len(),
         stats: stats(loaded, cwd, meta.and_then(|m| m.git_branch.clone())),

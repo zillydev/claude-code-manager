@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { SessionSummary } from "../types";
 import { buildLineageTree, type LineageNode } from "../lib/lineageTree";
 import { useSessionMeta } from "../hooks/useSessionMeta";
-import { forkLabel } from "../lib/sessionMeta";
+import { forkLabel, sessionTitle } from "../lib/sessionMeta";
 import ProviderIcon from "./ProviderIcon";
 
 export default function LineageTree({
@@ -111,7 +111,7 @@ export default function LineageTree({
           <ProviderIcon provider={node.session.provider} className="mr-1 text-[var(--color-accent)]" />
           <span className="mr-1.5 shrink-0 text-xs text-[var(--color-accent)]">{node.session.project_label}</span>
           <span className="truncate">
-            {node.edge === "forked" ? forkLabel(meta, node.session) : node.session.title}
+            {node.edge === "forked" ? forkLabel(meta, node.session) : sessionTitle(meta, node.session.id, node.session.title)}
           </span>
           {isCurrent && <span className="ml-2 shrink-0 text-xs">● you</span>}
         </button>

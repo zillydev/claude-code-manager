@@ -1,6 +1,6 @@
 import type { ForkRef, SessionSummary } from "../types";
 import { useSessionMeta } from "../hooks/useSessionMeta";
-import { forkLabel } from "../lib/sessionMeta";
+import { forkLabel, sessionTitle } from "../lib/sessionMeta";
 
 export default function ForkMarker({
   refs,
@@ -18,7 +18,7 @@ export default function ForkMarker({
           ⑂ {refs.length} forked from here
         </span>
         {refs.map(({ session, kind }) => {
-          const label = kind === "forked" ? forkLabel(meta, session) : `${session.title} (copy)`;
+          const label = kind === "forked" ? forkLabel(meta, session) : `${sessionTitle(meta, session.id, session.title)} (copy)`;
           return (
             <button
               key={session.id}
