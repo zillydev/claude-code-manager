@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Card from "./atoms/Card";
 import { PANE_KEYS } from "../lib/chatKeys";
-import { useEscape } from "../lib/escStack";
+import Modal from "./atoms/Modal";
 
 /** ⌘/: every key of the chat pane, from `PANE_KEYS` beside the pane's handler. It is open while it holds the keyboard, so
  *  the box, the dock's menus and a card behind it take no key; closing gives focus back to where it was. */
@@ -17,7 +17,6 @@ export default function KeysList({ onClose }: { onClose: () => void }) {
     if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
     onClose();
   };
-  useEscape(close);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // ⌘. stops Claude from anywhere in the window, over the list too.
@@ -31,7 +30,7 @@ export default function KeysList({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onMouseDown={close}>
+    <Modal onClose={close} tint="faint" holdFocus>
       <Card
         data-keys-list
         role="dialog"
@@ -39,7 +38,6 @@ export default function KeysList({ onClose }: { onClose: () => void }) {
         aria-label="Keys"
         className="flex max-h-[calc(100%-2rem)] w-[min(32rem,calc(100%-2rem))] flex-col shadow-lg"
         onMouseDown={(e) => {
-          e.stopPropagation();
           // A press outside the rows would leave the keyboard on the body, where the pane takes it.
           if (!ref.current?.contains(e.target as Node)) e.preventDefault();
         }}
@@ -64,6 +62,6 @@ export default function KeysList({ onClose }: { onClose: () => void }) {
           </table>
         </div>
       </Card>
-    </div>
+    </Modal>
   );
 }

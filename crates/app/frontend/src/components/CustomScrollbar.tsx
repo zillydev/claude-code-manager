@@ -108,7 +108,7 @@ export default function CustomScrollbar({ scrollerRef, contentKey }: Props) {
       ref={trackRef}
       onPointerDown={onTrackPointerDown}
       // inset-y-2: keeps the thumb's travel clear of the window's rounded corner
-      className="absolute right-0 inset-y-2 w-3 z-10"
+      className="absolute right-0 inset-y-2 w-3 z-[var(--z-lane)]"
       style={geom ? undefined : { visibility: "hidden", pointerEvents: "none" }}
     >
       {geom && (

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { proseInput } from "./toolBodies";
-import { toolInputText } from "./findMatches";
+import { toolInputText } from "./toolKinds";
 import { summaryIsOwn } from "./agentCall";
 
 // Shown as a chip in the row rather than in the body, or protocol noise no one searches for.

@@ -7,7 +7,6 @@
     "crates/app/frontend/src/components/Sidebar.tsx": 1,
     "crates/app/frontend/src/components/TerminalView.tsx": 1,
     "crates/app/frontend/src/components/Transcript.tsx": 15,
-    "crates/app/frontend/src/components/UpdateNote.tsx": 1,
     "crates/app/frontend/src/lib/findPaint.ts": 2
   }
 }

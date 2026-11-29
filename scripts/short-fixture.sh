@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Writes two sessions that fit any window into a Claude config dir, for testing jumps that scroll nowhere.
+# Writes sessions with rewound branches into a Claude config dir, for testing jumps that scroll nowhere or miss.
 # Usage: scripts/short-fixture.sh CLAUDE_CONFIG_DIR   (ids: uuid5 of NS below and "session-<key>", "<key>-<line>")
-#   short    a question and its answer
+#   short    a question and its answer, fitting any window
 #   rewound  a question, an answer, and a follow-up the session rewound away from before asking the kept one
+#   long     as rewound, then 15 more questions and long answers on the kept path, ending on "The last long answer."
 set -euo pipefail
 [[ $# -eq 1 ]] || { echo "usage: $0 CLAUDE_CONFIG_DIR" >&2; exit 1; }
 
@@ -20,9 +21,10 @@ def session(key, minute, turns):
     sid = uid("session-" + key)
     lines = []
     for n, (k, parent, kind, text) in enumerate(turns):
+        m, sec = divmod(n * 10, 60)
         line = {"type": kind, "uuid": uid(f"{key}-{k}"), "parentUuid": parent and uid(f"{key}-{parent}"),
                 "sessionId": sid, "cwd": cwd, "isSidechain": False,
-                "timestamp": f"2026-11-02T09:{minute:02d}:{n * 10:02d}Z"}
+                "timestamp": f"2026-11-02T09:{minute + m:02d}:{sec:02d}Z"}
         if kind == "user":
             line["message"] = {"role": "user", "content": text}
         else:
@@ -41,4 +43,15 @@ session("rewound", 1, [("u0", None, "user", "A rewound question"),
                        ("a1", "u1", "assistant", "An abandoned reply."),
                        ("u2", "a0", "user", "A kept follow-up"),
                        ("a2", "u2", "assistant", "A kept reply.")])
+long = [("u0", None, "user", "A long rewound question"),
+        ("a0", "u0", "assistant", "A first long reply."),
+        ("u1", "a0", "user", "An abandoned okapi follow-up"),
+        ("a1", "u1", "assistant", "An abandoned long reply.")]
+parent = "a0"
+for i in range(2, 17):
+    last = i == 16
+    long += [(f"u{i}", parent, "user", f"Long question {i}"),
+             (f"a{i}", f"u{i}", "assistant", "The last long answer." if last else f"Long answer {i}. " + "More detail. " * 40)]
+    parent = f"a{i}"
+session("long", 2, long)
 PY

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
 use crate::chat::HostKind;
@@ -196,10 +196,13 @@ pub async fn search_messages(
 /// `branch_uuid` opens the session showing the branch that message is on,
 /// rather than the one the file ends with — global find can land on a prompt
 /// the session rewound past, which is otherwise in the file but on no screen.
+/// Every live-tail event is stamped with `open_seq`, the window's own number for this open, so a window listening
+/// before the opening render arrives can tell this open's updates from those of one it already left.
 pub async fn open_session(
     file_path: String,
     project_label: String,
     branch_uuid: Option<String>,
+    open_seq: u64,
     window: tauri::WebviewWindow,
     app: AppHandle,
 ) -> Result<RenderedSession, String> {
@@ -223,21 +226,7 @@ pub async fn open_session(
                 let tail = store::agy::tail::Tail::new(std::path::Path::new(&fp_parse), rendered.clone());
                 return Ok((rendered, Follow::Agy(Box::new(tail))));
             }
-            let mut session = store::open_session(fp_parse.into(), project_label)
-                .map_err(|e| e.to_string())?;
-            // An unparseable or absent uuid falls back to the live branch:
-            // showing the session is better than refusing to open it.
-            if let Some(b) = branch.and_then(|b| uuid::Uuid::parse_str(&b).ok()) {
-                if let Some(leaf) = tree::branch_leaf(&session.events, b) {
-                    session.leaf = Some(leaf);
-                }
-            }
-            let rendered = render_session(&session);
-            let from = TailFrom {
-                offset: session.bytes_read,
-                naming: summary::Naming::of(&session.events),
-                seam: tail_seam(&session, &rendered),
-            };
+            let (rendered, from) = open_claude(fp_parse.into(), project_label, branch)?;
             Ok((rendered, Follow::Claude(from)))
         })
         .await
@@ -264,7 +253,7 @@ pub async fn open_session(
     }
 
     // Watcher failure is non-fatal; live tail just won't work.
-    let (tx, rx) = channel::<()>();
+    let (tx, rx) = tail_channel();
     let path = std::path::Path::new(&file_path);
     let app_clone = app.clone();
     match follow {
@@ -273,18 +262,37 @@ pub async fn open_session(
                 guard.watchers.insert(label.clone(), w);
                 let seen = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
                 let fp = file_path.clone();
-                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, |u| send_tail(&app_clone, &label, seq, u)));
+                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, |u| send_tail(&app_clone, &label, seq, open_seq, u)));
             }
         }
         Follow::Agy(tail) => {
             if let Ok((w, logs)) = watcher::watch_agy_session(path, tx) {
                 guard.watchers.insert(label.clone(), w);
-                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, |u| send_tail(&app_clone, &label, seq, u)));
+                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, |u| send_tail(&app_clone, &label, seq, open_seq, u)));
             }
         }
     }
 
     Ok(rendered)
+}
+
+/// Renders a Claude session, and where its live tail carries on from: the exact bytes the render covered.
+fn open_claude(file_path: PathBuf, project_label: String, branch: Option<String>) -> Result<(RenderedSession, TailFrom), String> {
+    let mut session = store::open_session(file_path, project_label).map_err(|e| e.to_string())?;
+    // An unparseable or absent uuid falls back to the live branch:
+    // showing the session is better than refusing to open it.
+    if let Some(b) = branch.and_then(|b| uuid::Uuid::parse_str(&b).ok()) {
+        if let Some(leaf) = tree::branch_leaf(&session.events, b) {
+            session.leaf = Some(leaf);
+        }
+    }
+    let rendered = render_session(&session);
+    let from = TailFrom {
+        offset: session.bytes_read,
+        naming: summary::Naming::of(&session.events),
+        seam: tail_seam(&session, &rendered),
+    };
+    Ok((rendered, from))
 }
 
 /// How an opened session is followed once shown.
@@ -296,8 +304,16 @@ enum Follow {
 /// Debounce: a turn arrives as a burst of writes, and one read after it settles sees them all.
 const TAIL_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(80);
 
+/// The wake channel a live tail follows, already holding one wake: a write that landed while the file parsed
+/// raised no watch event, so the tail reads it at once instead of waiting for the next write.
+fn tail_channel() -> (Sender<()>, Receiver<()>) {
+    let (tx, rx) = channel();
+    let _ = tx.send(());
+    (tx, rx)
+}
+
 /// Wait for the next change, swallowing the burst it starts; false once the watcher is gone.
-fn next_change(rx: &std::sync::mpsc::Receiver<()>) -> bool {
+fn next_change(rx: &Receiver<()>) -> bool {
     if rx.recv().is_err() {
         return false;
     }
@@ -306,7 +322,9 @@ fn next_change(rx: &std::sync::mpsc::Receiver<()>) -> bool {
     true
 }
 
-/// One live-tail update to the open transcript.
+/// One live-tail update to the open transcript, sent as its bare payload.
+#[derive(Serialize)]
+#[serde(untagged)]
 enum TailUpdate {
     Stats(LiveStats),
     Heading(Heading),
@@ -314,17 +332,30 @@ enum TailUpdate {
     Turns(Vec<RenderedTurn>),
 }
 
+impl TailUpdate {
+    fn event(&self) -> &'static str {
+        match self {
+            TailUpdate::Stats(_) => "session-stats",
+            TailUpdate::Heading(_) => "session-heading",
+            TailUpdate::ToolResults(_) => "session-tool-results",
+            TailUpdate::Turns(_) => "session-updated",
+        }
+    }
+}
+
+/// A live-tail event's payload: `update`, stamped with the window's number for the open it follows.
+#[derive(Clone, Copy, Serialize)]
+struct TailEvent<'a> {
+    open_seq: u64,
+    update: &'a TailUpdate,
+}
+
 /// Sends `update` to window `label` while open `seq` is still its newest. A batch already queued when the window
 /// switched sessions would otherwise land in the next session's transcript and header; false tells the tail to stop.
-fn send_tail(app: &AppHandle, label: &str, seq: u64, update: TailUpdate) -> bool {
+fn send_tail(app: &AppHandle, label: &str, seq: u64, open_seq: u64, update: TailUpdate) -> bool {
     let state = app.state::<Mutex<WatcherState>>();
     while_current(&state, label, seq, || {
-        let _ = match update {
-            TailUpdate::Stats(live) => app.emit_to(label, "session-stats", &live),
-            TailUpdate::Heading(heading) => app.emit_to(label, "session-heading", &heading),
-            TailUpdate::ToolResults(updates) => app.emit_to(label, "session-tool-results", &updates),
-            TailUpdate::Turns(turns) => app.emit_to(label, "session-updated", &turns),
-        };
+        let _ = app.emit_to(label, update.event(), TailEvent { open_seq, update: &update });
     })
 }
 
@@ -340,7 +371,7 @@ fn while_current(state: &Mutex<WatcherState>, label: &str, seq: u64, send: impl 
 }
 
 fn agy_tail_loop(
-    rx: std::sync::mpsc::Receiver<()>,
+    rx: Receiver<()>,
     mut tail: store::agy::tail::Tail,
     mut logs: watcher::AgyLogs,
     mut send: impl FnMut(TailUpdate) -> bool,
@@ -386,7 +417,7 @@ struct TailFrom {
 }
 
 fn tail_loop(
-    rx: std::sync::mpsc::Receiver<()>,
+    rx: Receiver<()>,
     file_path: &str,
     from: TailFrom,
     mut live: LiveStats,
@@ -1027,8 +1058,11 @@ pub fn folder_branch(cwd: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{branch_of, launch_plan, session_file_exists, tail_loop, valid_id, while_current, LiveStats, TailFrom, TailUpdate, WatcherState};
-    use claude_code_manager_core::session::render::{compute_stats, TailSeam};
+    use super::{
+        branch_of, launch_plan, open_claude, session_file_exists, tail_channel, tail_loop, valid_id, while_current, LiveStats, TailEvent, TailFrom,
+        TailUpdate, WatcherState,
+    };
+    use claude_code_manager_core::session::render::{compute_stats, RenderedTurn, TailSeam};
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc::channel, Mutex};
 
@@ -1207,5 +1241,54 @@ mod tests {
     #[test]
     fn a_batch_queued_before_a_switch_never_reaches_the_next_session() {
         assert!(tail_after_change("switched", true).is_empty(), "the old session's lines were sent to the window showing another");
+    }
+
+    fn prompt_line(n: u8, text: &str) -> String {
+        let parent = if n == 1 { "null".to_owned() } else { format!("\"00000000-0000-0000-0000-00000000000{}\"", n - 1) };
+        format!(
+            r#"{{"type":"user","uuid":"00000000-0000-0000-0000-00000000000{n}","parentUuid":{parent},"message":{{"role":"user","content":"{text}"}}}}"#
+        ) + "\n"
+    }
+
+    #[test]
+    fn the_tail_carries_on_exactly_where_the_opening_render_ended() {
+        let path = std::env::temp_dir().join(format!("cm-tail-{}-seam/{ID}.jsonl", std::process::id()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (one, two, three) = (prompt_line(1, "one"), prompt_line(2, "two"), prompt_line(3, "three"));
+        // The opening parse meets "two" half-written: it shows "one" and leaves "two" whole for the tail.
+        let (cut, rest) = two.split_at(two.len() / 2);
+        std::fs::write(&path, one.clone() + cut).unwrap();
+        let (rendered, from) = open_claude(path.clone(), String::new(), None).unwrap();
+        let shown: Vec<_> = rendered.turns.iter().filter_map(|t| match t { RenderedTurn::User { text, .. } => Some(text.clone()), _ => None }).collect();
+        assert_eq!(shown, ["one"]);
+
+        // Written after the parse and before any watcher: only the channel's opening wake makes the tail read it.
+        std::fs::write(&path, one + cut + rest + &three).unwrap();
+        let (tx, rx) = tail_channel();
+        drop(tx);
+        let mut heard = Vec::new();
+        let live = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
+        tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
+            if let TailUpdate::Turns(turns) = u {
+                heard.extend(turns.into_iter().filter_map(|t| match t { RenderedTurn::User { text, .. } => Some(text), _ => None }));
+            }
+            true
+        });
+        assert_eq!(heard, ["two", "three"], "a prompt the opening render showed was resent, or one it missed was skipped");
+    }
+
+    #[test]
+    fn a_tail_channel_wakes_once_before_any_file_event() {
+        let (_tx, rx) = tail_channel();
+        assert!(rx.try_recv().is_ok(), "a write during the parse would wait for the next write");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn every_tail_event_carries_the_open_it_follows() {
+        let update = TailUpdate::Turns(Vec::new());
+        assert_eq!(update.event(), "session-updated");
+        let payload = serde_json::to_value(TailEvent { open_seq: 7, update: &update }).unwrap();
+        assert_eq!(payload, serde_json::json!({ "open_seq": 7, "update": [] }));
     }
 }

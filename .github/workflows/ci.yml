@@ -10,8 +10,20 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# `proj check` and the Tauri proofs (agent copy) need this Mac: they run locally via `make test` / `make proofs`.
+# The Tauri proofs (agent copy) need this Mac: they run locally via `make proofs`.
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: checks.toml rules
+        run: python3 -B scripts/check
+      - name: Checker tests
+        run: python3 -B scripts/tests/check_test.py
+
   rust:
     # macOS: the app is a macOS Tauri bundle, and the terminal tests exercise
     # real PTYs and process groups.

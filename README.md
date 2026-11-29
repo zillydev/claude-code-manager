@@ -38,38 +38,13 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 - **macOS** (the app ships as a macOS bundle)
 - [Rust](https://rustup.rs) (stable)
 - [Node.js](https://nodejs.org) 20+ (for the app's frontend)
+- [Python](https://www.python.org) 3.13+ for `make lint` / `make test` (macOS's own `/usr/bin/python3` is older; put a newer `python3` first on `PATH`)
 - [Claude Code](https://claude.com/claude-code) — this reads the sessions it writes
 - [`cargo-tauri`](https://tauri.app) for the desktop app: `cargo install tauri-cli --version '^2'`
 
 ## Install
 
-### Homebrew (recommended)
-
-```bash
-brew tap zillydev/tap
-brew trust zillydev/tap
-brew install --cask claude-code-manager
-```
-
-`brew trust` is needed because Homebrew won't load casks from a third-party tap until you trust it.
-
-The cask clears the quarantine flag for you (see the note below on signing), so the app opens straight away. `brew upgrade --cask claude-code-manager` updates it; `brew uninstall --cask --zap claude-code-manager` removes it along with its config.
-
-### Download a release
-
-Grab the universal macOS `.dmg` (Apple Silicon + Intel) from [Releases](https://github.com/zillydev/claude-code-manager/releases), then drag the app to `/Applications`.
-
-Release builds are **not signed or notarized by Apple** (that needs a paid Apple Developer account), so Gatekeeper blocks them on first launch. Clear the quarantine attribute once:
-
-```bash
-xattr -cr "/Applications/Claude Code Manager.app"
-```
-
-(Or right-click the app → **Open** → **Open**.)
-
-### Or build from source
-
-Building locally produces no quarantine attribute, so there's nothing to clear:
+There are no prebuilt releases; build and install it from source:
 
 ```bash
 git clone https://github.com/zillydev/claude-code-manager.git
@@ -77,14 +52,14 @@ cd claude-code-manager
 make install
 ```
 
-`make install` builds the macOS app and installs it to `/Applications`. Other entry points:
+`make install` installs the frontend's npm packages, builds the bundle with `cargo tauri build`, and copies `Claude Code Manager.app` into `/Applications`, replacing any copy already there (quit and reopen the app if it was running). A locally built app carries no quarantine attribute, so Gatekeeper opens it without a prompt. Other entry points:
 
 | | |
 | --- | --- |
 | `make dev` | run the app in dev mode (Vite HMR; `PORT=3000` to change port) |
-| `make app` | build the `.app`/`.dmg` bundle without installing |
-| `make build` | compile everything (no bundle) — the CI check |
-| `make test` | run the Rust test suite |
+| `make app` | build the bundle without installing it |
+| `make build` | compile everything (no bundle) |
+| `make test` | lint, then the Rust, shell, page and frontend tests |
 
 ## Configuration
 
@@ -193,7 +168,7 @@ npx tsc --noEmit && npx vitest run && npx vite build
 node --test scripts/ui-page/
 ```
 
-CI runs exactly these: the Rust tests, clippy with `-D warnings`, the frontend typecheck, tests and build, and the driver's page tests. `make test` runs them plus `proj check` and the shell tests, and `make proofs` replays the UI proofs in the hidden agent copy; both need this Mac, so they run locally.
+CI runs exactly these: the Rust tests, clippy with `-D warnings`, the frontend typecheck, tests and build, and the driver's page tests. `make test` runs them plus `scripts/check` (the `checks.toml` rules) and the shell tests, and `make proofs` replays the UI proofs in the hidden agent copy; both need this Mac, so they run locally.
 
 The codebase is deliberately hand-formatted, so `cargo fmt` is **not** enforced.
 

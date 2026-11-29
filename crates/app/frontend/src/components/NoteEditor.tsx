@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { Command, CornerDownLeft } from "lucide-react";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { isSaveShortcut } from "../lib/saveShortcut";
 import { focusAtEnd } from "../lib/focusAtEnd";
+import Modal from "./atoms/Modal";
 
 /** Edit a session's free-text note. Save (or ⌘↵) persists (empty clears); Esc/backdrop
  *  cancels without saving. */
@@ -43,18 +42,10 @@ export default function NoteEditor({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
-  useEscape(onClose);
 
-  const backdrop = useBackdropDismiss(onClose);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      {...backdrop}
-    >
-      <div
-        className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onClose}>
+      <div className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium text-[var(--color-text)] truncate">
             Note — {title}
@@ -95,6 +86,6 @@ export default function NoteEditor({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

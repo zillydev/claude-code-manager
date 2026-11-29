@@ -1,18 +1,14 @@
 /** In-session find: matches that come from the DATA MODEL (collapsed tool
  *  bodies), plus the ordering/addressing shared with the DOM-side matches
  *  (see findPaint.ts). Pure; DOM-free. */
-import type { RenderedBlock, RenderedTurn, ToolCallResult } from "../types";
+import type { RenderedBlock, RenderedTurn } from "../types";
 import { makeSegId, type SegField } from "./segments";
-import { prettyResultText } from "./toolDisplay";
 import { ansiText } from "./ansi";
-import { diffText, toolDiff } from "./toolDiff";
-import { askLines, askReply, askText, isAskTool } from "./askQuestion";
-import { bashLines, bashText, isBashTool } from "./bashBody";
-import { fileChangesText } from "./fileChanges";
-import { proseTask, summaryIsOwn } from "./agentCall";
+import { askReply, isAskTool } from "./askQuestion";
+import { proseTask } from "./agentCall";
 import { markdownText } from "../components/markdown";
-import { plainResult, proseInput, proseResult, resultLine } from "./toolBodies";
 import { taskReportMarkdown } from "./taskReport";
+import { toolFieldTexts } from "./toolKinds";
 import type { Span } from "./findMatcher";
 import type { AppearanceMode } from "./appearance";
 
@@ -78,41 +74,6 @@ export function compareMatches(a: FindMatch, b: FindMatch): number {
   );
 }
 
-/** The exact text ToolCall renders for a tool's input — one derivation, two
- *  consumers (renderer + find), so painted offsets always line up. File-editing
- *  tools render as a diff, a shell command as a shell snippet, a question as
- *  its question card; everything else as pretty JSON. */
-export function toolInputText(
-  name: string,
-  input: Record<string, unknown>,
-  result: string | null = null,
-): string {
-  const d = toolDiff(name, input);
-  if (d) return diffText(d);
-  if (isBashTool(name)) {
-    const lines = bashLines(input);
-    if (lines) return bashText(lines);
-  }
-  if (isAskTool(name)) {
-    // The answers are part of the card, so the matcher sees the same text.
-    const lines = askLines(input, result);
-    if (lines) return askText(lines);
-  }
-  const prose = proseInput(name, input);
-  if (prose) return markdownText(prose);
-  return JSON.stringify(input, null, 2);
-}
-
-/** The exact text ToolCall renders for a tool's result (MCP JSON prettified, terminal escapes resolved, an Agent's
- *  report as markdown). */
-export function toolResultText(result: ToolCallResult, name = ""): string {
-  const line = resultLine(name, result);
-  if (line) return line;
-  const prose = proseResult(name, result);
-  if (prose) return markdownText(prose);
-  return ansiText(prettyResultText(plainResult(name, result) ?? result.text));
-}
-
 /** The exact text a task notification's body renders: an agent's report as markdown, anything else as terminal text. */
 export function taskResultText(summary: string, result: string): string {
   return proseTask(summary) ? markdownText(taskReportMarkdown(result)) : ansiText(result);
@@ -145,10 +106,7 @@ export function modelMatches(
       turn.blocks.forEach((b, bi) => {
         // An answered question's bubble is always on screen, so the DOM side finds it.
         if (b.type !== "tool_call" || toolCalls === "hidden" || isAnswered(b)) return;
-        if (summaryIsOwn(b.name, b.input_full)) push(ti, bi, "tool-summary", b.input_summary);
-        push(ti, bi, "tool-input", toolInputText(b.name, b.input_full, b.result?.text ?? null));
-        if (b.result) push(ti, bi, "tool-result", toolResultText(b.result, b.name));
-        if (b.result?.file_changes) push(ti, bi, "tool-changes", fileChangesText(b.result.file_changes));
+        for (const [field, text] of toolFieldTexts(b)) push(ti, bi, field, text);
       });
     }
   });

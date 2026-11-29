@@ -99,7 +99,7 @@ export default function MarkLane({
   return (
     <div
       ref={laneRef}
-      className="absolute inset-y-2 z-10 pointer-events-none transition-opacity"
+      className="absolute inset-y-2 z-[var(--z-lane)] pointer-events-none transition-opacity"
       style={{ right: LANE_PX, width: LANE_PX, opacity: dimmed ? 0.45 : 1 }}
     >
       {groups.map(({ top, members }) => {

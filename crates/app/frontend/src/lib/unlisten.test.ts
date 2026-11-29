@@ -69,7 +69,7 @@ describe("subscribe", () => {
 
   it("off() before listen has resolved still unlistens once it does", async () => {
     const t = fakeTauri();
-    const sub = subscribe("update-available", vi.fn());
+    const sub = subscribe("sessions-changed", vi.fn());
     sub.off();
     sub.off();
     t.release();

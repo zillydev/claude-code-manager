@@ -96,7 +96,7 @@ export default function ContextMenu({
         top: pos?.top ?? y,
         visibility: pos ? "visible" : "hidden",
       }}
-      className="z-50 min-w-44 rounded border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-lg"
+      className="z-[var(--z-context-menu)] min-w-44 rounded border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-lg"
     >
       {children}
     </div>

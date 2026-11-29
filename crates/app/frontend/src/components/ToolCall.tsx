@@ -1,19 +1,27 @@
-import { useContext, useMemo, useState } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { Check, Circle, PenLine, Square, type LucideIcon } from "lucide-react";
 import type { RenderedBlock, ToolCallResult } from "../types";
 import { makeSegId } from "../lib/segments";
-import { prettyResultText, prettyToolName } from "../lib/toolDisplay";
-import { toolInputText, toolResultText } from "../lib/findMatches";
-import { diffSources, toolDiff, type DiffLine } from "../lib/toolDiff";
+import { prettyToolName } from "../lib/toolDisplay";
+import {
+  inputView,
+  ownSummary,
+  resultView,
+  toolInputText,
+  toolResultText,
+  type InputViews,
+  type ResultViews,
+  type View,
+} from "../lib/toolKinds";
+import { diffSources, type DiffLine } from "../lib/toolDiff";
 import { highlightToLines, languageForPath, type Token } from "../lib/syntax";
 import { wordEmphasis } from "../lib/wordDiff";
-import { askLines, isAskTool, type AskLine, type AskReply } from "../lib/askQuestion";
-import { bashLines, isBashTool, type BashLine } from "../lib/bashBody";
+import type { AskLine, AskReply } from "../lib/askQuestion";
+import type { BashLine } from "../lib/bashBody";
 import { ImageStrip } from "./InlineImage";
 import { AgentEffortsContext, SessionNamesContext } from "../hooks/useAgentEfforts";
 import { PlainMarkdown } from "./markdown";
-import { agentChips, isAgentTool, isSendMessageTool, sendMessageTo, summaryIsOwn } from "../lib/agentCall";
-import { plainResult, proseInput, proseResult, resultLine } from "../lib/toolBodies";
+import { agentChips, isAgentTool, isSendMessageTool, sendMessageTo } from "../lib/agentCall";
 import { taskRow } from "../lib/taskCalls";
 import { AnsiText } from "./AnsiText";
 import DiffRow from "./DiffRow";
@@ -101,7 +109,7 @@ export default function ToolCall({ block, turnIndex, blockIndex, forceExpand, mo
           {prettyToolName(block.name)}:
         </span>
         <span
-          data-seg-id={summaryIsOwn(block.name, block.input_full) ? makeSegId(turnIndex, blockIndex, "tool-summary") : undefined}
+          data-seg-id={ownSummary(block) !== null ? makeSegId(turnIndex, blockIndex, "tool-summary") : undefined}
           className="text-[var(--color-text-dim)] text-xs truncate min-w-0"
         >
           {task?.header ?? block.input_summary}
@@ -330,7 +338,49 @@ interface Sizing {
 
 const SCROLL: Height = { kind: "scroll" };
 
-/** A call's input as its card's body draws it: a diff, a script, a question, a prompt or JSON. */
+/** How a card draws each view: keyed by the registry's kinds, so a body exists only with find text behind it. */
+type Bodies<P, C> = { [K in keyof P]: (value: P[K], ctx: C) => ReactNode };
+
+function drawView<P, C>(bodies: Bodies<P, C>, view: View<P>, ctx: C): ReactNode {
+  return (bodies[view.kind] as (value: P[keyof P], ctx: C) => ReactNode)(view.value, ctx);
+}
+
+interface InputCtx {
+  name: string;
+  input: Record<string, unknown>;
+  segId?: string;
+  sizing: Sizing;
+}
+
+export const INPUT_BODIES: Bodies<InputViews, InputCtx> = {
+  prose: (markdown, { segId, sizing }) => (
+    <BodyBox {...sizing} scrollPx={SCROLL_PX.toolInput} pad={PY_2}>
+      {(style, ref) => (
+        <div ref={ref} data-seg-id={segId} className={`${PROSE_BOX} border-l-[var(--color-tool)]`} style={style}>
+          <PlainMarkdown text={markdown} />
+        </div>
+      )}
+    </BodyBox>
+  ),
+  diff: (lines, ctx) => (
+    <InputPre ctx={ctx} scrollPx={SCROLL_PX.diffs}>
+      <DiffBody lines={lines} name={ctx.name} input={ctx.input} />
+    </InputPre>
+  ),
+  bash: (lines, ctx) => (
+    <InputPre ctx={ctx}>
+      <BashBody lines={lines} />
+    </InputPre>
+  ),
+  ask: (lines, ctx) => (
+    <InputPre ctx={ctx}>
+      <AskBody lines={lines} />
+    </InputPre>
+  ),
+  json: (text, ctx) => <InputPre ctx={ctx}>{text}</InputPre>,
+};
+
+/** A call's input as its card's body draws it: a prompt, a diff, a script, a question or JSON. */
 export function ToolInput({
   name,
   input,
@@ -348,47 +398,20 @@ export function ToolInput({
   segId?: string;
 } & Partial<Sizing>) {
   const sizing = { height, lines, modeSeq, forceFull };
-  // Edit/Write/MultiEdit render as a diff, the way Claude Code shows them in
-  // the terminal; AskUserQuestion as a question card; everything else keeps the
-  // JSON view.
-  const prompt = proseInput(name, input);
-  if (prompt) {
-    return (
-      <BodyBox {...sizing} scrollPx={SCROLL_PX.toolInput} pad={PY_2}>
-        {(style, ref) => (
-          <div
-            ref={ref}
-            data-seg-id={segId}
-            className={`${PROSE_BOX} border-l-[var(--color-tool)]`}
-            style={style}
-          >
-            <PlainMarkdown text={prompt} />
-          </div>
-        )}
-      </BodyBox>
-    );
-  }
-  const diff = toolDiff(name, input);
-  const bash = diff ? null : isBashTool(name) ? bashLines(input) : null;
-  const ask = diff || bash ? null : isAskTool(name) ? askLines(input, resultText) : null;
+  return drawView(INPUT_BODIES, inputView(name, input, resultText), { name, input, segId, sizing });
+}
+
+function InputPre({ ctx, scrollPx = SCROLL_PX.toolInput, children }: { ctx: InputCtx; scrollPx?: number; children: ReactNode }) {
   return (
-    <BodyBox {...sizing} scrollPx={diff ? SCROLL_PX.diffs : SCROLL_PX.toolInput} pad={PY_2}>
+    <BodyBox {...ctx.sizing} scrollPx={scrollPx} pad={PY_2}>
       {(style, ref) => (
         <pre
           ref={ref}
-          data-seg-id={segId}
+          data-seg-id={ctx.segId}
           className="px-3 py-2 rounded text-xs whitespace-pre-wrap break-words overflow-hidden border-l-2 border-l-[var(--color-tool)] bg-[var(--color-tool-result-bg)] text-[var(--color-text)] mb-1"
           style={style}
         >
-          {diff ? (
-            <DiffBody lines={diff} name={name} input={input} />
-          ) : bash ? (
-            <BashBody lines={bash} />
-          ) : ask ? (
-            <AskBody lines={ask} />
-          ) : (
-            toolInputText(name, input, resultText)
-          )}
+          {children}
         </pre>
       )}
     </BodyBox>
@@ -439,33 +462,28 @@ function DiffBody({
   );
 }
 
-function ToolResult({
-  name,
-  result,
-  segId,
-  ...sizing
-}: { name: string; result: ToolCallResult; segId: string } & Sizing) {
-  const line = resultLine(name, result);
-  if (line) {
-    return (
-      <div data-seg-id={segId} className="px-2 py-0.5 mb-1 text-xs text-[var(--color-text-dim)]">
-        {line}
-      </div>
-    );
-  }
-  const prose = proseResult(name, result);
-  if (prose) {
-    return (
-      <BodyBox {...sizing} scrollPx={SCROLL_PX.toolOutput} pad={PY_2}>
-        {(style, ref) => (
-          <div ref={ref} data-seg-id={segId} className={`${PROSE_BOX} border-l-[var(--color-border)]`} style={style}>
-            <PlainMarkdown text={prose} />
-          </div>
-        )}
-      </BodyBox>
-    );
-  }
-  return (
+interface ResultCtx {
+  result: ToolCallResult;
+  segId: string;
+  sizing: Sizing;
+}
+
+export const RESULT_BODIES: Bodies<ResultViews, ResultCtx> = {
+  line: (text, { segId }) => (
+    <div data-seg-id={segId} className="px-2 py-0.5 mb-1 text-xs text-[var(--color-text-dim)]">
+      {text}
+    </div>
+  ),
+  prose: (markdown, { segId, sizing }) => (
+    <BodyBox {...sizing} scrollPx={SCROLL_PX.toolOutput} pad={PY_2}>
+      {(style, ref) => (
+        <div ref={ref} data-seg-id={segId} className={`${PROSE_BOX} border-l-[var(--color-border)]`} style={style}>
+          <PlainMarkdown text={markdown} />
+        </div>
+      )}
+    </BodyBox>
+  ),
+  terminal: (text, { result, segId, sizing }) => (
     <BodyBox {...sizing} scrollPx={SCROLL_PX.toolOutput} pad={PY_2}>
       {(style, ref) => (
         <div
@@ -478,13 +496,22 @@ function ToolResult({
           style={style}
         >
           <pre data-seg-id={segId} className="whitespace-pre-wrap break-words overflow-hidden">
-            <AnsiText text={prettyResultText(plainResult(name, result) ?? result.text)} />
+            <AnsiText text={text} />
           </pre>
           <ImageStrip images={result.images} label="tool result image" />
         </div>
       )}
     </BodyBox>
-  );
+  ),
+};
+
+function ToolResult({
+  name,
+  result,
+  segId,
+  ...sizing
+}: { name: string; result: ToolCallResult; segId: string } & Sizing) {
+  return drawView(RESULT_BODIES, resultView(name, result), { result, segId, sizing });
 }
 
 /** An AskUserQuestion call as the question card it is, rather than raw JSON:

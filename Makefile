@@ -3,7 +3,6 @@
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
 PORT ?= 5173
-PROJ ?= proj
 
 # Launch the desktop app in dev mode (scripts/dev.sh). Frontend edits hot-reload
 # via Vite HMR. Rust edits never restart the app on their own (a restart steals
@@ -51,10 +50,10 @@ install: app
 	ditto "$(APP_BUNDLE)" "/Applications/$(APP_NAME)"
 	@echo "Installed $(APP_NAME) -> /Applications (quit + reopen if it was running)"
 
-# checks.toml rules against the ratchet baseline plus the comment check (proj check), then clippy, which also refuses a
+# checks.toml rules against the ratchet baseline (scripts/check), then clippy, which also refuses a
 # lock held through a whole match or if-let: the guard of a scrutinee lives until the block ends.
 lint:
-	$(PROJ) check
+	python3 -B scripts/check
 	cargo clippy --workspace --all-targets -- -D warnings -W clippy::significant_drop_in_scrutinee
 
 # Run all tests
@@ -68,6 +67,7 @@ test: lint
 	bash scripts/tests/agent_app_test.sh
 	bash scripts/tests/spec_hygiene_test.sh
 	bash scripts/tests/land_test.sh
+	python3 -B scripts/tests/check_test.py
 	node --test scripts/ui-page/
 	python3 -B -m unittest discover -s scripts/proofs/lib -p '*_test.py'
 	npm --prefix crates/app/frontend test

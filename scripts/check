@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""scripts/check: the checks.toml pattern rules against the .checks-baseline.json ratchet (make lint)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+if sys.version_info < (3, 13):
+    sys.exit("scripts/check needs Python 3.13+ (tomllib, PurePosixPath.full_match): put a newer python3 first on PATH")
+
+import tomllib
+
+CONFIG = "checks.toml"
+BASELINE = ".checks-baseline.json"
+MAX_BYTES = 2_000_000
+
+SLASH = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".swift", ".kt", ".kts", ".go", ".c", ".h",
+    ".cc", ".cpp", ".hpp", ".m", ".mm", ".java", ".scala", ".dart", ".cs", ".css", ".scss", ".less",
+    ".proto", ".zig",
+}
+JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+NESTED_BLOCK_EXTS = {".rs", ".swift"}
+HASH = {
+    ".py", ".sh", ".bash", ".zsh", ".fish", ".rb", ".toml", ".yaml", ".yml", ".nu", ".pl", ".r",
+    ".mk", ".cfg", ".ini", ".conf",
+}
+DASH = {".sql", ".lua", ".hs"}
+HASH_NAMES = {"Makefile", "Dockerfile", "Brewfile", "Gemfile", "Rakefile"}
+GENERATED = re.compile(r"@generated|Code generated .* DO NOT EDIT|DO NOT EDIT", re.IGNORECASE)
+RUST_CHAR = re.compile(r"^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'")
+RUST_RAW_START = re.compile(r'^(?:b?r)(#*)"')
+JS_REGEX_PREV = re.compile(r'(?:^|[=(:,;\[!&|?{}\n]|(?:\b(?:return|throw|case|in|of|typeof|void|delete|new|else|do)\s*))$')
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass
+class Rule:
+    id: str
+    pattern: re.Pattern[str]
+    include: list[str]
+    exclude: list[str]
+    message: str
+    raw: bool = False
+
+    def applies(self, path: str) -> bool:
+        return matches(path, self.include) and not matches(path, self.exclude)
+
+
+@dataclass
+class Config:
+    rules: list[Rule] = field(default_factory=list)
+    exclude: list[str] = field(default_factory=list)
+
+
+def matches(path: str, globs: list[str]) -> bool:
+    p = PurePosixPath(path)
+    return any(p.full_match(g) for g in globs)
+
+
+def _git_bytes(root: Path, *args: str, check: bool = True) -> bytes:
+    out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
+    if check and out.returncode != 0:
+        raise ConfigError(f"git {' '.join(args)}: {out.stderr.decode(errors='replace').strip()}")
+    return out.stdout
+
+
+def _git_text(root: Path, *args: str, check: bool = True) -> str:
+    return _git_bytes(root, *args, check=check).decode("utf-8", errors="replace")
+
+
+def load_rules(data: dict[str, Any]) -> list[Rule]:
+    rules: list[Rule] = []
+    for i, r in enumerate(data.get("rule", [])):
+        missing = [k for k in ("id", "pattern", "include", "message") if k not in r]
+        if missing:
+            raise ConfigError(f"{CONFIG}: rule {i + 1} has no {', '.join(missing)}")
+        try:
+            pattern = re.compile(r["pattern"])
+        except re.error as e:
+            raise ConfigError(f"{CONFIG}: rule {r['id']}: bad pattern: {e}") from e
+        rules.append(
+            Rule(
+                r["id"],
+                pattern,
+                list(r["include"]),
+                list(r.get("exclude", [])),
+                r["message"].strip(),
+                raw=bool(r.get("raw", False)),
+            )
+        )
+    return rules
+
+
+def load_config(root: Path) -> Config:
+    cfg = Config()
+    path = root / CONFIG
+    if not path.exists():
+        raise ConfigError(f"no {CONFIG} at {root}")
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{CONFIG}: {e}") from e
+    if "packs" in data:
+        raise ConfigError(f"{CONFIG}: packs are gone; define each rule in {CONFIG} itself")
+    cfg.rules = load_rules(data)
+    seen: set[str] = set()
+    for r in cfg.rules:
+        if r.id in seen:
+            raise ConfigError(f"rule {r.id} is defined twice")
+        seen.add(r.id)
+    for rule_id, globs in data.get("allow", {}).items():
+        rule = next((r for r in cfg.rules if r.id == rule_id), None)
+        if rule is None:
+            raise ConfigError(f"{CONFIG}: [allow] names unknown rule {rule_id!r}")
+        rule.exclude += list(globs)
+    cfg.exclude = list(data.get("exclude", []))
+    return cfg
+
+
+def lang_of(path: str, first_line: str = "") -> str | None:
+    p = PurePosixPath(path)
+    ext = p.suffix.lower()
+    if ext in SLASH:
+        return "slash"
+    if ext in HASH or p.name in HASH_NAMES:
+        return "hash"
+    if ext in DASH:
+        return "dash"
+    if not ext and first_line.startswith("#!"):
+        return "hash"
+    return None
+
+
+@dataclass
+class _SlashState:
+    block_depth: int = 0
+    in_template: bool = False
+    go_raw_string: bool = False
+    rust_raw_hashes: int | None = None
+
+
+def _strip_slash_line(
+    line: str,
+    state: _SlashState,
+    *,
+    is_rust: bool,
+    is_js: bool,
+    is_go: bool,
+    nested_blocks: bool,
+) -> str:
+    code_parts: list[str] = []
+    n = len(line)
+    i = 0
+    quote: str | None = None
+
+    while i < n:
+        if state.rust_raw_hashes is not None:
+            close = '"' + ("#" * state.rust_raw_hashes)
+            end = line.find(close, i)
+            if end == -1:
+                code_parts.append(line[i:])
+                break
+            code_parts.append(line[i : end + len(close)])
+            i = end + len(close)
+            state.rust_raw_hashes = None
+            continue
+
+        if state.go_raw_string:
+            end = line.find("`", i)
+            if end == -1:
+                code_parts.append(line[i:])
+                break
+            code_parts.append(line[i : end + 1])
+            i = end + 1
+            state.go_raw_string = False
+            continue
+
+        if state.in_template:
+            ch = line[i]
+            code_parts.append(ch)
+            if ch == "\\" and i + 1 < n:
+                code_parts.append(line[i + 1])
+                i += 2
+                continue
+            if ch == "`":
+                state.in_template = False
+            i += 1
+            continue
+
+        if state.block_depth > 0:
+            if nested_blocks and line.startswith("/*", i):
+                state.block_depth += 1
+                i += 2
+                continue
+            if line.startswith("*/", i):
+                state.block_depth -= 1
+                i += 2
+                if state.block_depth == 0 and i < n and line[i] == "}" and not "".join(code_parts).strip():
+                    i += 1
+                continue
+            i += 1
+            continue
+
+        ch = line[i]
+        if quote is not None:
+            code_parts.append(ch)
+            if ch == "\\" and i + 1 < n:
+                code_parts.append(line[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+
+        if is_rust and ch in ("r", "b"):
+            rm = RUST_RAW_START.match(line[i:])
+            if rm and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+                code_parts.append(rm.group(0))
+                state.rust_raw_hashes = len(rm.group(1))
+                i += len(rm.group(0))
+                continue
+
+        if ch == "`" and is_js:
+            state.in_template = True
+            code_parts.append(ch)
+            i += 1
+            continue
+        if ch == "`" and is_go:
+            state.go_raw_string = True
+            code_parts.append(ch)
+            i += 1
+            continue
+        if ch in ('"', "`"):
+            quote = ch
+            code_parts.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            if is_rust:
+                m = RUST_CHAR.match(line[i:])
+                if m:
+                    code_parts.append(m.group(0))
+                    i += len(m.group(0))
+                else:
+                    code_parts.append(ch)
+                    i += 1
+                continue
+            quote = "'"
+            code_parts.append(ch)
+            i += 1
+            continue
+
+        if line.startswith("//", i):
+            break
+        if line.startswith("{/*", i) and not "".join(code_parts).strip():
+            state.block_depth = 1
+            i += 3
+            continue
+        if line.startswith("/*", i):
+            state.block_depth = 1
+            i += 2
+            continue
+
+        if ch == "/" and is_js and JS_REGEX_PREV.search("".join(code_parts).rstrip()):
+            # Scan regex literal `/.../` so `//` or `/*` inside it does not open a comment.
+            j = i + 1
+            in_class = False
+            closed = False
+            while j < n:
+                rc = line[j]
+                if rc == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if rc == "[" and not in_class:
+                    in_class = True
+                elif rc == "]" and in_class:
+                    in_class = False
+                elif rc == "/" and not in_class:
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            if closed:
+                code_parts.append(line[i:j])
+                i = j
+                continue
+
+        code_parts.append(ch)
+        i += 1
+
+    return "".join(code_parts)
+
+
+def _strip_python_lines(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    triple: str | None = None
+    for line in lines:
+        n = len(line)
+        i = 0
+        quote: str | None = None
+        cut: int | None = None
+        while i < n:
+            if triple is not None:
+                if line.startswith(triple, i):
+                    triple = None
+                    i += 3
+                    continue
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            ch = line[i]
+            if quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if line.startswith('"""', i) or line.startswith("'''", i):
+                triple = line[i : i + 3]
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "#":
+                if not line.strip().startswith("#!"):
+                    cut = i
+                break
+            i += 1
+        out.append(line if cut is None else line[:cut])
+    return out
+
+
+def _strip_line_comment(line: str, marker: str, skip_prefixes: tuple[str, ...] = ()) -> str:
+    s = line.strip()
+    if s.startswith(marker) and not s.startswith(skip_prefixes):
+        return ""
+    n = len(line)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            i += 1
+            continue
+        if line.startswith(marker, i) and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+        i += 1
+    return line
+
+
+def code_lines(lines: list[str], lang: str | None, path: str = "") -> list[str]:
+    """Return each line with comments stripped so pattern rules ignore comments."""
+    ext = PurePosixPath(path).suffix.lower()
+    if lang == "slash":
+        state = _SlashState()
+        is_rust = ext == ".rs"
+        is_js = ext in JS_EXTS
+        is_go = ext == ".go"
+        nested_blocks = ext in NESTED_BLOCK_EXTS
+        return [
+            _strip_slash_line(line, state, is_rust=is_rust, is_js=is_js, is_go=is_go, nested_blocks=nested_blocks)
+            for line in lines
+        ]
+    if lang == "hash":
+        if ext == ".py":
+            return _strip_python_lines(lines)
+        return [_strip_line_comment(line, "#", ("#!", "#[")) for line in lines]
+    if lang == "dash":
+        return [_strip_line_comment(line, "--") for line in lines]
+    return lines
+
+
+def decode(data: bytes) -> str | None:
+    if len(data) > MAX_BYTES or b"\0" in data[:8192]:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def generated(text: str) -> bool:
+    return bool(GENERATED.search("\n".join(text.split("\n", 8)[:8])))
+
+
+def counts_for(
+    cfg: Config,
+    files: list[str],
+    reader: Callable[[str], str | None],
+) -> dict[str, dict[str, list[tuple[int, str]]]]:
+    """{rule id: {path: [(line, text)]}} for the files the rules cover."""
+    result: dict[str, dict[str, list[tuple[int, str]]]] = {r.id: {} for r in cfg.rules}
+    for path in files:
+        if matches(path, cfg.exclude):
+            continue
+        applicable = [r for r in cfg.rules if r.applies(path)]
+        if not applicable:
+            continue
+        text = reader(path)
+        if text is None:
+            continue
+        is_generated = generated(text)
+        applicable = [r for r in applicable if r.raw or not is_generated]
+        if not applicable:
+            continue
+        lines = text.split("\n")
+        lang = lang_of(path, lines[0] if lines else "")
+        stripped = code_lines(lines, lang, path)
+        for rule in applicable:
+            target_lines = lines if rule.raw else stripped
+            hits = [
+                (n, raw.strip())
+                for n, (raw, code) in enumerate(zip(lines, target_lines, strict=True), 1)
+                if code.strip() and rule.pattern.search(code)
+            ]
+            if hits:
+                result[rule.id][path] = hits
+    return result
+
+
+def read_baseline(root: Path) -> dict[str, dict[str, int]]:
+    raw = (root / BASELINE).read_text(encoding="utf-8") if (root / BASELINE).exists() else None
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{BASELINE}: invalid JSON: {e}") from e
+
+
+def write_baseline(
+    root: Path,
+    cfg: Config,
+    counts: dict[str, dict[str, list[tuple[int, str]]]],
+) -> dict[str, dict[str, int]]:
+    data: dict[str, dict[str, int]] = {}
+    for rule in sorted(cfg.rules, key=lambda r: r.id):
+        per_file = {p: len(h) for p, h in sorted(counts[rule.id].items())}
+        if per_file:
+            data[rule.id] = per_file
+    (root / BASELINE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def project_files(root: Path) -> list[str]:
+    out = _git_text(root, "ls-files", "-co", "--exclude-standard", "-z")
+    return [f for f in out.split("\0") if f and (root / f).is_file()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="scripts/check",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("dir", nargs="?", default=".")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--update",
+        action="store_true",
+        help="lower the baseline to what is there now; refuses a rule with a file over its baseline count",
+    )
+    mode.add_argument("--list", action="store_true", help="list the rules")
+    args = ap.parse_args(argv)
+
+    root = Path(_git_text(Path(args.dir), "rev-parse", "--show-toplevel").strip())
+    cfg = load_config(root)
+
+    if args.list:
+        for r in cfg.rules:
+            print(f"{r.id}  {', '.join(r.include)}")
+            print(f"    {r.message.splitlines()[0]}")
+        return 0
+
+    files = project_files(root)
+    counts = counts_for(cfg, files, lambda p: decode((root / p).read_bytes()))
+    baseline = read_baseline(root)
+
+    if args.update:
+        # Per file, not per rule: a hit moved to a new file keeps the total and would lock the new offender in.
+        grew = [
+            f"{r.id} ({p})"
+            for r in cfg.rules
+            for p, h in sorted(counts[r.id].items())
+            if len(h) > baseline.get(r.id, {}).get(p, 0)
+        ]
+        if grew:
+            print(f"scripts/check: not updating; these files have more occurrences than the baseline: {', '.join(grew)}")
+            return 1
+        new = write_baseline(root, cfg, counts)
+        for r in cfg.rules:
+            before, after = sum(baseline.get(r.id, {}).values()), sum(new.get(r.id, {}).values())
+            if before != after:
+                print(f"{r.id}: {before} -> {after}")
+        print(f"wrote {BASELINE}")
+        return 0
+
+    failed = False
+    lowered: set[str] = set()
+    for rule in cfg.rules:
+        allowed = baseline.get(rule.id, {})
+        over = {p: h for p, h in counts[rule.id].items() if len(h) > allowed.get(p, 0)}
+        lowered |= {p for p, n in allowed.items() if len(counts[rule.id].get(p, [])) < n}
+        if not over:
+            continue
+        failed = True
+        print(f"✗ {rule.id}")
+        for path, hits in sorted(over.items()):
+            print(f"  {path}: {len(hits)} found, {allowed.get(path, 0)} allowed by the baseline")
+            for n, text in hits:
+                print(f"    {path}:{n}  {text[:120]}")
+        print("  Fix: " + rule.message.replace("\n", "\n       "))
+        print()
+
+    if failed:
+        print("scripts/check: failed. Fix the cause the message names; if a rule is wrong, change checks.toml in the open.")
+        return 1
+    print("scripts/check: ok")
+    if lowered:
+        print(f"  fewer occurrences than the baseline in {len(lowered)} file(s): `scripts/check --update` locks that in")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ConfigError as e:
+        print(f"scripts/check: {e}", file=sys.stderr)
+        sys.exit(2)

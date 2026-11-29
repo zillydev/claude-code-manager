@@ -11,7 +11,7 @@ import {
   taskUpdateBody,
   updateStepsBody,
 } from "./taskCalls";
-import { toolInputText, toolResultText } from "./findMatches";
+import { toolInputText, toolResultText } from "./toolKinds";
 
 describe("taskCalls", () => {
   it("a skill's launch notice reads as one line; its args as markdown", () => {

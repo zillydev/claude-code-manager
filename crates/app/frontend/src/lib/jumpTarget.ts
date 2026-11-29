@@ -66,3 +66,12 @@ export function locateJump(
   if (all.some((t) => covers(t, uuid))) return "mode-hidden";
   return "off-path";
 }
+
+export type OpenLanding = "jump" | "remembered" | "latest";
+
+/** Where a newly opened session's transcript lands: on its jump target when this view shows it, else as any open
+ *  does, where it was last left, else at the latest. A missed jump keeps nothing of the previous session's place. */
+export function openLanding(jump: JumpTarget | null, remembered: boolean): OpenLanding {
+  if (jump === "visible") return "jump";
+  return remembered ? "remembered" : "latest";
+}

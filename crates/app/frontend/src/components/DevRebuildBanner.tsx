@@ -8,7 +8,7 @@ export default function DevRebuildBanner() {
   if (!progress) return null;
 
   return (
-    <div className={`fixed bottom-3 right-3 z-50 ${progress.phase === "failed" ? "w-[min(640px,calc(100vw-24px))]" : ""} rounded border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg text-sm`}>
+    <div className={`fixed bottom-3 right-3 z-[var(--z-toast)] ${progress.phase === "failed" ? "w-[min(640px,calc(100vw-24px))]" : ""} rounded border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg text-sm`}>
       {progress.phase === "failed" ? (
         <>
           <div className="flex items-center gap-3 px-3 py-2 border-b border-[var(--color-border)]">

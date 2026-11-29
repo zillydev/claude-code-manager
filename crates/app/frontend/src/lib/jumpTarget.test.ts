@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { locateJump, turnKeys, turnUuids } from "./jumpTarget";
+import { locateJump, openLanding, turnKeys, turnUuids } from "./jumpTarget";
 import type { RenderedTurn } from "../types";
 import { applyMode, modeById } from "./appearance";
 
@@ -31,6 +31,19 @@ describe("locateJump", () => {
   it("ignores turns that carry no uuids (a command echo, a bash block)", () => {
     expect(() => locateJump("a", [command()], [command()])).not.toThrow();
     expect(locateJump("a", [command()], [command()])).toBe("off-path");
+  });
+});
+
+describe("openLanding", () => {
+  it("lands on a jump target the view shows, even over a remembered place", () => {
+    expect(openLanding("visible", true)).toBe("jump");
+    expect(openLanding("visible", false)).toBe("jump");
+  });
+  it("opens a missed jump as a plain open does: where it was left, else the latest", () => {
+    for (const miss of ["off-path", "mode-hidden", null] as const) {
+      expect(openLanding(miss, true)).toBe("remembered");
+      expect(openLanding(miss, false)).toBe("latest");
+    }
   });
 });
 

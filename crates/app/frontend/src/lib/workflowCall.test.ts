@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { isWorkflowTool, workflowLaunchLine, workflowMarkdown } from "./workflowCall";
-import { toolInputText, toolResultText } from "./findMatches";
+import { toolInputText, toolResultText } from "./toolKinds";
 
 const LAUNCHED = [
   "Workflow launched in background. Task ID: wtq4ko2go",

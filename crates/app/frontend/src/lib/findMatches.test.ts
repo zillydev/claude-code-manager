@@ -7,10 +7,9 @@ import {
   revealKey,
   sameMatches,
   standInSegId,
-  toolInputText,
-  toolResultText,
   type FindMatch,
 } from "./findMatches";
+import { toolInputText, toolResultText } from "./toolKinds";
 import { compileMatcher } from "./findMatcher";
 import { makeSegId } from "./segments";
 import { fileChangesText } from "./fileChanges";

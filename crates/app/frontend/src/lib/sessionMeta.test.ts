@@ -22,6 +22,7 @@ import {
   archivedTags,
   reconcileMeta,
   nextPaletteColor,
+  sessionAlias,
   sessionTitle,
   forkLabel,
   matchesSessionName,
@@ -35,6 +36,18 @@ const base: SessionMeta = {
   tags: [{ name: "wip", color: "#e5534b" }],
   sessions: { abc: { alias: "auth", tags: ["wip"], note: "n" } },
 };
+
+describe("sessionAlias", () => {
+  it("is the trimmed alias", () => {
+    const m: SessionMeta = { ...base, sessions: { abc: { alias: "  auth  " } } };
+    expect(sessionAlias(m, "abc")).toBe("auth");
+  });
+  it("is null for no entry, no alias or a whitespace alias", () => {
+    expect(sessionAlias(base, "nope")).toBeNull();
+    expect(sessionAlias({ ...base, sessions: { abc: { note: "n" } } }, "abc")).toBeNull();
+    expect(sessionAlias({ ...base, sessions: { abc: { alias: " \t " } } }, "abc")).toBeNull();
+  });
+});
 
 describe("forkLabel", () => {
   const fork = { id: "abc", fork_label: "why does the test hang?" };

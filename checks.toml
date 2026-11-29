@@ -1,10 +1,21 @@
-# What agents are held to here: `proj check`, run by `make lint` and the pre-commit hook.
-# A correction a pattern can catch becomes a [[rule]] (see workbench/checks/*.toml), not an AGENTS.md line.
-packs = ["react"]
+# What agents are held to here: scripts/check, run by `make lint`, against the .checks-baseline.json ratchet.
+# A correction a pattern can catch becomes a [[rule]], not an AGENTS.md line. Rules skip comments unless `raw = true`.
 
 [allow]
 timers = ["crates/app/frontend/src/lib/time.ts"]
 tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
+
+[[rule]]
+id = "timers"
+pattern = '\b(setTimeout|setInterval|requestAnimationFrame|requestIdleCallback)\s*\('
+include = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+exclude = ["**/*.test.*", "**/*.spec.*", "**/*.config.*", "**/dist/**", "**/node_modules/**"]
+message = """
+A timer orders work by waiting, and the next change copies it as the pattern. Fix the cause instead:
+derive the value during render, react to the event that says the thing is ready (ResizeObserver,
+onTransitionEnd, the awaited command), or let React schedule it. A delay that is itself the requirement
+(a debounce, a "Copied" flash, a retry backoff) goes through the one timing helper, lib/time.ts.
+"""
 
 [[rule]]
 id = "tauri-listen"
@@ -90,4 +101,37 @@ exclude = ["**/*.test.*", "crates/app/frontend/src/components/atoms/Button.tsx"]
 message = """
 Use atoms/Button for an accent button (it owns the white-on-accent text) and the theme's var(--color-*)
 variables for every other colour. A hex colour or text-white in the chat pane breaks one of the themes.
+"""
+
+[[rule]]
+id = "raw-overlay"
+pattern = '''\bfixed\b[^"'`]*\binset-0\b|\binset-0\b[^"'`]*\bfixed\b'''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*", "crates/app/frontend/src/components/atoms/Modal.tsx"]
+message = """
+Render a full-window overlay with components/atoms/Modal.tsx: it closes only on a click pressed and released on the
+backdrop (lib/backdropDismiss.ts), so a text selection dragged out of the dialog keeps it open, and takes Esc through
+lib/escStack.ts, so the innermost overlay closes first and a data-esc-local field keeps its own Esc.
+"""
+
+[[rule]]
+id = "raw-z-index"
+pattern = '''\bz-\d+\b|\bz-\[(?!var\(--z-)|\b(?:zIndex|z-index)\s*[:=](?!\s*["'`]?var\(--z-)'''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*"]
+message = """
+Stack a layer with one of the --z-* tokens in src/index.css (`z-[var(--z-menu)]`, `z-index: var(--z-popover)`), adding
+a token there when none names it. A bare number has no order against the others: a menu opened inside a modal or the
+rebuild toast ends up underneath it.
+"""
+
+[[rule]]
+id = "session-alias-display"
+pattern = '''sessions\[[^\]]*\]\??\.alias\b'''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*", "crates/app/frontend/src/lib/sessionMeta.ts"]
+message = """
+Show a session's name through sessionTitle, forkLabel or sessionLines in src/lib/sessionMeta.ts, and ask
+sessionAlias there whether it has one: they trim the alias and fall back to the title, so a whitespace alias never
+shows a blank name. Only a rename field's draft reads the raw alias, from the session's entry.
 """

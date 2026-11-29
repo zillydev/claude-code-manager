@@ -112,7 +112,7 @@ export default function Dropdown({
             ...(side?.maxHeight != null ? { maxHeight: side.maxHeight, overflowY: "auto" } : {}),
             ...(side?.shift ? { translate: `${side.shift}px 0` } : {}),
           }}
-          className={`absolute z-30 rounded border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-lg ${
+          className={`absolute z-[var(--z-menu)] rounded border border-[var(--color-border)] bg-[var(--color-surface)] py-1 shadow-lg ${
             side?.up ? "bottom-full mb-1" : "top-full mt-1"
           } ${fullWidth ? "left-0 right-0" : `${align === "right" ? "right-0" : "left-0"} min-w-32`}`}
         >

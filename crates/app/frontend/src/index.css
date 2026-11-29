@@ -19,6 +19,17 @@
   --color-thinking: #484f58;
 }
 
+/* Every floating layer, lowest first. What opens over a modal (a context menu, the rebuild toast) stays above it. */
+:root {
+  --z-lane: 10; /* scrollbars, the find ruler, the mark lane and the jump buttons over a scroller */
+  --z-dock-menu: 20;
+  --z-menu: 30; /* Dropdown menus and popovers anchored in the page */
+  --z-popover: 40;
+  --z-modal: 50;
+  --z-context-menu: 60;
+  --z-toast: 70;
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;
@@ -201,7 +212,7 @@ html[data-reading-column="centred"] .chat-jump {
   right: max(calc(var(--spacing) * 5 + var(--lane, 0px)), calc((100% - var(--chat-column)) / 2 - 44px));
 }
 .chat-popover {
-  z-index: 40; width: min(40rem, calc(100% - 24px));
+  z-index: var(--z-popover); width: min(40rem, calc(100% - 24px));
   border: 1px solid var(--color-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.4); overflow: hidden;
 }
 /* What the dock leaves the transcript: max(8rem, 25%) of the pane below the header. */

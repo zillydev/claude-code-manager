@@ -50,6 +50,11 @@ export function entryTags(entry: SessionEntry | undefined): string[] {
   return entry?.tags ?? [];
 }
 
+/** A session's local alias, or null when it has none; a blank/whitespace alias counts as none. */
+export function sessionAlias(meta: SessionMeta, id: string): string | null {
+  return meta.sessions[id]?.alias?.trim() || null;
+}
+
 /**
  * The name the sidebar shows for a session: its local alias if set, else
  * claude's auto-generated title. Sorting and text-filtering by "title" must use
@@ -61,7 +66,7 @@ export function sessionTitle(
   id: string,
   claudeTitle: string,
 ): string {
-  return meta.sessions[id]?.alias?.trim() || claudeTitle;
+  return sessionAlias(meta, id) || claudeTitle;
 }
 
 /** What a fork is listed as under its parent: its alias, else what it was made to ask. */
@@ -69,7 +74,7 @@ export function forkLabel(
   meta: SessionMeta,
   session: Pick<SessionSummary, "id" | "fork_label">,
 ): string {
-  return meta.sessions[session.id]?.alias?.trim() || session.fork_label || "(no prompt yet)";
+  return sessionAlias(meta, session.id) || session.fork_label || "(no prompt yet)";
 }
 
 /** What a session is shown as: its name (see `sessionTitle`), and beneath it its latest prompt unless that is the name. */
@@ -89,9 +94,8 @@ export function matchesSessionName(
 ): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  const alias = meta.sessions[session.id]?.alias?.trim();
   // "\n" joins the names so a query can't match across their boundary.
-  return [alias, session.title, session.latest_prompt].filter(Boolean).join("\n").toLowerCase().includes(q);
+  return [sessionAlias(meta, session.id), session.title, session.latest_prompt].filter(Boolean).join("\n").toLowerCase().includes(q);
 }
 
 /** Sidebar tag filter: empty selection matches all; else ANY-of semantics. */

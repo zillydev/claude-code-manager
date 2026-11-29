@@ -15,7 +15,6 @@ mod shared;
 mod status_file;
 mod terminal;
 mod text_input;
-mod update_check;
 mod win_id;
 mod zed;
 mod window;
@@ -122,7 +121,6 @@ pub fn run() {
         .manage(terminal::PoolReleased::default())
         .manage(shared::Shared::new())
         .manage(dev_reload::DevReloadState::default())
-        .manage(update_check::UpdateState::default())
         .setup(move |app| {
             if bridge {
                 agent_bridge::start(app, mode);
@@ -148,7 +146,6 @@ pub fn run() {
             session_meta::drop_pending();
             agy_terminal::sweep_logs();
             dev_reload::restore_windows(app.handle());
-            update_check::start(app.handle());
             // One app-wide poller: every 3s, or sooner when a terminal changes, it refreshes the shared activity scan
             // and (only when the project dir's signature changes) re-discovers,
             // then broadcasts to ALL windows. Replaces each window polling on its
@@ -313,7 +310,6 @@ pub fn run() {
             close_guard::confirm_close,
             close_guard::confirm_quit,
             session_link::link_listener_ready,
-            update_check::update_available,
             dev_reload::dev_rebuild,
             dev_reload::dev_take_view,
             dev_reload::dev_set_view,

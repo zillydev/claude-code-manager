@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { TAG_PALETTE, nextPaletteColor, type Tag } from "../lib/sessionMeta";
+import Modal from "./atoms/Modal";
 
 /** Global tag editor: recolor, rename, or delete every tag in the registry, and
  *  create new ones. Centered modal, Esc/backdrop close. Opened from the sidebar
@@ -10,8 +9,6 @@ import { TAG_PALETTE, nextPaletteColor, type Tag } from "../lib/sessionMeta";
 export default function TagManager({ onClose }: { onClose: () => void }) {
   const { meta, upsertTag, renameTag, removeTag, setTagArchived } = useSessionMeta();
   const [newName, setNewName] = useState("");
-
-  useEscape(onClose);
 
   // How many sessions use each tag (shown per row).
   const usage = useMemo(() => {
@@ -29,16 +26,9 @@ export default function TagManager({ onClose }: { onClose: () => void }) {
     setNewName("");
   };
 
-  const backdrop = useBackdropDismiss(onClose);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      {...backdrop}
-    >
-      <div
-        className="w-full max-w-sm max-h-[85vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onClose}>
+      <div className="w-full max-w-sm max-h-[85vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium text-[var(--color-text)]">Manage tags</span>
           <button
@@ -111,7 +101,7 @@ export default function TagManager({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -155,7 +145,7 @@ function TagRow({
           title="Change color"
         />
         {paletteOpen && (
-          <div className="absolute left-0 top-full z-10 mt-1 flex gap-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-lg">
+          <div className="absolute left-0 top-full z-[var(--z-menu)] mt-1 flex gap-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-lg">
             {TAG_PALETTE.map((c) => (
               <button
                 key={c}

@@ -1,24 +1,16 @@
-import { useEffect, useState } from "react";
-import { onEscape } from "../lib/escStack";
+import { useState } from "react";
 import { createPortal } from "react-dom";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
+import Modal from "./atoms/Modal";
 import type { RenderedImage } from "../types";
 
 /** An image carried by a message or tool result, rendered from its base64
  *  data (no file I/O — the bytes are already in the session payload).
  *  Thumbnail in the flow, never smaller than a 32px target; click opens a Discord-style lightbox: dimmed
  *  backdrop, image centred at up to ~90% of the viewport. Backdrop click or
- *  Esc closes. `fixed` positioning escapes the tool-result scroller, and the
- *  house-modal z-50/backdrop treatment matches Settings/LineageTree. */
+ *  Esc closes. */
 export default function InlineImage({ image, alt, className = "max-h-64" }: { image: RenderedImage; alt: string; className?: string }) {
   const [open, setOpen] = useState(false);
   const src = `data:${image.media_type};base64,${image.data}`;
-  const backdrop = useBackdropDismiss(() => setOpen(false));
-
-  useEffect(() => {
-    if (!open) return;
-    return onEscape(() => setOpen(false));
-  }, [open]);
 
   return (
     <>
@@ -32,17 +24,9 @@ export default function InlineImage({ image, alt, className = "max-h-64" }: { im
       {/* Portalled: a markdown image sits inside a <p>, which can't hold this div. */}
       {open &&
         createPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 cursor-zoom-out"
-            {...backdrop}
-          >
-            <img
-              src={src}
-              alt={alt}
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-[90vw] max-h-[90vh] rounded shadow-2xl cursor-default"
-            />
-          </div>,
+          <Modal onClose={() => setOpen(false)} tint="dark" className="cursor-zoom-out">
+            <img src={src} alt={alt} className="max-w-[90vw] max-h-[90vh] rounded shadow-2xl cursor-default" />
+          </Modal>,
           document.body,
         )}
     </>

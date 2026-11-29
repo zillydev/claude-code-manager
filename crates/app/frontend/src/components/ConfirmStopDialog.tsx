@@ -1,11 +1,10 @@
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import type { SessionSummary } from "../types";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { sessionTitle } from "../lib/sessionMeta";
 import { stopWording, type StopKind } from "../lib/stopPrompt";
 import { workingHeading } from "../lib/provider";
 import ProviderIcon from "./ProviderIcon";
+import Modal from "./atoms/Modal";
 
 /** Asks before a window close, a quit, taking a terminal or a delete stops sessions a CLI is still working in.
  *  A delete's `deleteTargets` are all the sessions it deletes, which its wording describes. */
@@ -23,17 +22,11 @@ export default function ConfirmStopDialog({
   onConfirm: () => void;
 }) {
   const { meta } = useSessionMeta();
-  useEscape(onCancel);
-
   const n = sessions.length;
   const { action, confirm, after } = stopWording(kind, deleteTargets);
-  const backdrop = useBackdropDismiss(onCancel);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" {...backdrop}>
-      <div
-        className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onCancel}>
+      <div className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3">
         <div className="text-sm font-medium text-[var(--color-text)]">
           {workingHeading(sessions)}
         </div>
@@ -62,6 +55,6 @@ export default function ConfirmStopDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

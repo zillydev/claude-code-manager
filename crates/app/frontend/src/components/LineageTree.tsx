@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { invoke } from "@tauri-apps/api/core";
 import type { SessionSummary } from "../types";
 import { buildLineageTree, type LineageNode } from "../lib/lineageTree";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { forkLabel, sessionTitle } from "../lib/sessionMeta";
 import ProviderIcon from "./ProviderIcon";
+import Modal from "./atoms/Modal";
 
 export default function LineageTree({
   sessions,
@@ -24,8 +23,6 @@ export default function LineageTree({
   const [snippets, setSnippets] = useState<Record<string, { snippet: string; onPath: boolean }>>(
     {},
   );
-
-  useEscape(onClose);
 
   useEffect(() => {
     if (!root) return;
@@ -51,7 +48,6 @@ export default function LineageTree({
       .catch(() => {});
   }, [root]);
 
-  const backdrop = useBackdropDismiss(onClose);
   if (!root) return null;
 
   const renderNode = (node: LineageNode, depth: number, parent?: LineageNode) => {
@@ -116,14 +112,8 @@ export default function LineageTree({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      {...backdrop}
-    >
-      <div
-        className="w-full max-w-2xl max-h-[80vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onClose}>
+      <div className="w-full max-w-2xl max-h-[80vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-sm font-medium text-[var(--color-text)]">Session lineage</span>
           <button
@@ -135,6 +125,6 @@ export default function LineageTree({
         </div>
         {renderNode(root, 0)}
       </div>
-    </div>
+    </Modal>
   );
 }

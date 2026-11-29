@@ -13,6 +13,7 @@ import DevRebuildBanner from "./components/DevRebuildBanner";
 import ConfirmStopDialog from "./components/ConfirmStopDialog";
 import { SessionHeading } from "./components/SessionHeading";
 import { subscribe } from "./lib/unlisten";
+import { keepNativeMenuToFields } from "./lib/nativeMenu";
 import { workingSessions } from "./lib/closeGuard";
 import { requestCards } from "./lib/requestCards";
 import { missingNotice, resolveLink } from "./lib/sessionLink";
@@ -150,18 +151,9 @@ export default function App() {
     "cm:lastViewed",
     {},
   );
-  // Suppress WKWebView's own context menu (its only item here is Reload), so
-  // the surfaces that DO have a menu own the gesture and the ones that don't
-  // stay quiet. Editable fields keep the native menu: that is where Cut / Copy
-  // / Paste and dictation live, and nothing custom would improve on it.
   useEffect(() => {
-    const onMenu = (e: MouseEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el?.closest("input, textarea, [contenteditable='true']")) return;
-      e.preventDefault();
-    };
-    window.addEventListener("contextmenu", onMenu);
-    return () => window.removeEventListener("contextmenu", onMenu);
+    window.addEventListener("contextmenu", keepNativeMenuToFields);
+    return () => window.removeEventListener("contextmenu", keepNativeMenuToFields);
   }, []);
 
   // Publish view times to the backend: the status file needs them to tell
@@ -179,11 +171,15 @@ export default function App() {
   const openSession = useCallback(
     (s: { id: string; file_path: string; project_label: string; newCwd?: string; provider?: Provider }, scrollToMessage?: string, term?: string) => {
       setTarget((prev) => {
-        // A different session returns to the tab it was left on, but never to a Terminal that would spawn a fresh
-        // `claude --resume` the user didn't ask for.
-        if (prev?.sessionId !== s.id) {
-          setActiveTab((cur) => tabOnOpen(lastTab.current.get(s.id), cur, terminalStatusRef.current[s.id] === "live"));
-        }
+        setActiveTab((cur) =>
+          tabOnOpen({
+            current: cur,
+            jump: !!scrollToMessage,
+            sameSession: prev?.sessionId === s.id,
+            remembered: lastTab.current.get(s.id),
+            terminalLive: terminalStatusRef.current[s.id] === "live",
+          }),
+        );
         return {
           sessionId: s.id,
           filePath: s.file_path,

@@ -26,7 +26,6 @@ import NoteEditor from "./NoteEditor";
 import TagManager from "./TagManager";
 import GlobalFind from "./GlobalFind";
 import OpenSessionsPane from "./OpenSessionsPane";
-import UpdateNote from "./UpdateNote";
 import BookmarkBrowser from "./BookmarkBrowser";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { useConfig } from "../hooks/useConfig";
@@ -523,7 +522,7 @@ export default function Sidebar({
             </Dropdown>
           </div>
           {newOpen && (
-            <div className="absolute top-full left-0 right-0 mt-1 z-30 p-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg space-y-2">
+            <div className="absolute top-full left-0 right-0 mt-1 z-[var(--z-menu)] p-2 rounded border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg space-y-2">
               {newProvider === "agy" && agyMissing && (
                 <div className="text-[10px] text-[var(--color-text-dim)] leading-relaxed">
                   agy isn't installed where the app looks.{" "}
@@ -1024,14 +1023,14 @@ export default function Sidebar({
       {tagsFor && (
         <TagEditor
           sessionId={tagsFor.id}
-          title={meta.sessions[tagsFor.id]?.alias ?? tagsFor.title}
+          title={sessionTitle(meta, tagsFor.id, tagsFor.title)}
           onClose={() => setTagsFor(null)}
         />
       )}
       {noteFor && (
         <NoteEditor
           sessionId={noteFor.id}
-          title={meta.sessions[noteFor.id]?.alias ?? noteFor.title}
+          title={sessionTitle(meta, noteFor.id, noteFor.title)}
           onClose={() => setNoteFor(null)}
         />
       )}
@@ -1059,7 +1058,6 @@ export default function Sidebar({
       >
         <OpenSessionsPane rows={open.rows} onClose={open.close} onOpen={(s, cwd) => (cwd ? onOpenNew(s, cwd) : onSelect(s))} />
       </div>
-      <UpdateNote />
     </aside>
   );
 }

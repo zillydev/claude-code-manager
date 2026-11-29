@@ -46,7 +46,7 @@ import { isNearBottom, pinnedAfterScroll } from "../lib/scroll";
 import { loadPosition, pickAnchor, savePosition, type ScrollAnchor } from "../lib/scrollMemory";
 import { applyMode, DEFAULT_MODE, isWaitingCall, lineCount, MODES, SCROLL_PX, turnDraws, type AppearanceMode, type Pad } from "../lib/appearance";
 import BodyBox, { PY_2 } from "./BodyBox";
-import { locateJump, turnKey, turnKeys, turnUuids, type JumpTarget } from "../lib/jumpTarget";
+import { locateJump, openLanding, turnKey, turnKeys, turnUuids, type JumpTarget } from "../lib/jumpTarget";
 import { joinLive, type Joined, type LiveTurnInput } from "../lib/liveTurn";
 import { OutcomeRow } from "./OutcomeRow";
 import CommandOutput from "./CommandOutput";
@@ -470,29 +470,30 @@ export default function Transcript({
   // Switching sessions writes the one being left before the new one's scrolling can replace it.
   useEffect(() => flushSave, [session.id, flushSave]);
 
-  // On opening/switching a session, return to where it was left, else jump to the latest — unless we were asked
-  // to scroll to a specific message (the effect below handles that). When the
-  // rendered set changes within the same session — a live-tail turn, or a
-  // mode/find toggle that reshapes height — re-pin to the bottom if we were
-  // there (otherwise a toggle leaves scrollTop pointing at now-different content).
+  // On opening/switching a session, land where `openLanding` says; a jump this view can show is left to the effect
+  // below. When the rendered set changes within the same session — a live-tail turn, or a mode/find toggle that
+  // reshapes height — re-pin to the bottom if we were there (otherwise a toggle leaves scrollTop pointing at
+  // now-different content).
   useEffect(() => {
     const isNewSession = prevSessionId.current !== session.id;
     prevSessionId.current = session.id;
     if (isNewSession) {
       restoreRef.current = null;
       jumpPending.current = false;
-      const saved = scrollToMessage || scrollKeyRef.current.branch ? null : loadPosition(session.id);
-      if (saved) {
+      const { all, visible: shown } = turnLists.current;
+      const jump = scrollToMessage ? locateJump(scrollToMessage.uuid, all, shown) : null;
+      const saved = scrollKeyRef.current.branch ? null : loadPosition(session.id);
+      const landing = openLanding(jump, saved !== null);
+      if (landing === "remembered") {
         setPinned(false);
         restoreRef.current = saved;
         if (scrollKeyRef.current.visible) scheduleRestore();
       } else {
-        if (!scrollToMessage) {
+        if (landing === "latest") {
           setPinned(true);
           toBottom();
         }
-        // Measured, not preset: the scroll-to-message effect re-measures where it lands, and one that can't
-        // land leaves the view here.
+        // Measured, not preset: the scroll-to-message effect re-measures where it lands.
         syncEdges();
       }
     } else if (atBottomRef.current) {
@@ -532,9 +533,6 @@ export default function Transcript({
   // (merged) turn; a couple of rAFs let heavy turns finish laying out first.
   useEffect(() => {
     if (!scrollToMessage) return;
-    // An explicit jump outranks a remembered position still waiting to be put back.
-    restoreRef.current = null;
-    cancelAnimationFrame(restoreRaf.current);
     // Ask the turn data first: a querySelector miss can't tell "this session
     // never shows that message" from "it hasn't laid out yet", and silently
     // doing nothing is exactly what a dead search result looked like.
@@ -548,6 +546,9 @@ export default function Transcript({
       return;
     }
     setJumpMiss(null);
+    // A jump that lands outranks a remembered position still waiting to be put back.
+    restoreRef.current = null;
+    cancelAnimationFrame(restoreRaf.current);
     jumpPending.current = !scrollKeyRef.current.visible;
     if (jumpPending.current) return;
     let raf2 = 0;
@@ -906,7 +907,7 @@ export default function Transcript({
       {/* Overview ruler: every find match's position, active one brighter.
           pointer-events-none so the scrollbar underneath stays usable. */}
       {findOpen && find.marks.length > 0 && (
-        <div className="absolute inset-y-0 right-0 w-[10px] pointer-events-none z-10">
+        <div className="absolute inset-y-0 right-0 w-[10px] pointer-events-none z-[var(--z-lane)]">
           {find.marks.map((m, i) => (
             <div
               key={i}
@@ -928,7 +929,7 @@ export default function Transcript({
           floats over the newest line; a column keeps ↓ in place when ↑ appears above it. */}
       {!atBottom && (
         <div
-          className="chat-jump absolute bottom-4 z-10 flex flex-col gap-2"
+          className="chat-jump absolute bottom-4 z-[var(--z-lane)] flex flex-col gap-2"
           style={{ "--lane": hasLane ? `${LANE_PX}px` : "0px" } as CSSProperties}
         >
           {!atTop && (

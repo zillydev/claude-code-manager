@@ -106,10 +106,9 @@ export function useTranscript() {
     setLoading(false);
   }, [loader]);
 
-  // Cleanup on unmount.
   useEffect(() => {
     return () => {
-      loader.close();
+      loader.dispose();
     };
   }, [loader]);
 

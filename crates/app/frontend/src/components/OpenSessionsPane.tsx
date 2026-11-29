@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
 import type { SessionSummary } from "../types";
 import { useSessionMeta } from "../hooks/useSessionMeta";
-import { sessionTitle } from "../lib/sessionMeta";
+import { sessionAlias, sessionTitle } from "../lib/sessionMeta";
 import type { OpenSession } from "../lib/openSessions";
 import ConfirmStopDialog from "./ConfirmStopDialog";
 import ProviderIcon from "./ProviderIcon";
@@ -62,7 +62,7 @@ export default function OpenSessionsPane({
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  {pending && !meta.sessions[s.id]?.alias?.trim() ? (
+                  {pending && !sessionAlias(meta, s.id) ? (
                     <div className="text-xs italic text-[var(--color-text-dim)] truncate">{s.title}</div>
                   ) : (
                     <div className="text-xs text-[var(--color-text)] truncate">{sessionTitle(meta, s.id, s.title)}</div>

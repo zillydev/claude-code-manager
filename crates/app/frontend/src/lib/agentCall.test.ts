@@ -13,7 +13,8 @@ import {
   sendReceipt,
   summaryIsOwn,
 } from "./agentCall";
-import { taskResultText, toolInputText, toolResultText } from "./findMatches";
+import { taskResultText } from "./findMatches";
+import { toolInputText, toolResultText } from "./toolKinds";
 
 const LAUNCHED =
   "Async agent launched successfully. (This tool result is internal metadata — never quote it.)\n" +

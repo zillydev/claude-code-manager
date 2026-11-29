@@ -321,7 +321,7 @@ export default function Composer({
       data-chat-composer
       className="relative flex min-h-0 flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] focus-within:border-[var(--color-text-dim)]"
     >
-      <div data-chat-slot="menu" className="absolute inset-x-0 bottom-full z-20 mb-1 max-w-[32rem]">
+      <div data-chat-slot="menu" className="absolute inset-x-0 bottom-full z-[var(--z-dock-menu)] mb-1 max-w-[32rem]">
         {menu}
       </div>
       <div data-chat-slot="attachments" className="px-3 pt-2">

@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useConfig } from "../hooks/useConfig";
@@ -8,12 +6,11 @@ import { THEME_LIST, UI_FONTS, MONO_FONTS, type AgySettings } from "../lib/confi
 import { checkAgyBinary, type AgyBinary } from "../lib/agyBinary";
 import { DEFAULT_MODE, MODES, modeById } from "../lib/appearance";
 import { useSessions } from "../hooks/useSessions";
-import { useUpdateAvailable } from "../hooks/useUpdateAvailable";
 import { matchProjectGroups, projectGroups } from "../lib/filterMatch";
 import Dropdown from "./Dropdown";
 import FilterMenu, { type MenuItem } from "./FilterMenu";
-import { ReleaseLink, UpgradeCommand } from "./UpdateNote";
-import { REPO_URL, releaseUrl } from "../lib/repo";
+import { REPO_URL } from "../lib/repo";
+import Modal from "./atoms/Modal";
 
 /** Settings overlay: theme, typography, and behavior defaults. Controls apply live and
  *  broadcast to other windows, except Details, which changes only this window. */
@@ -28,7 +25,6 @@ export default function Settings({ onClose }: { onClose: () => void }) {
   // Read from the bundle rather than hardcoded, so it can't drift from the
   // build someone is actually running when they report a problem.
   const [version, setVersion] = useState<string | null>(null);
-  const latest = useUpdateAvailable();
   useEffect(() => {
     getVersion()
       .then(setVersion)
@@ -42,21 +38,12 @@ export default function Settings({ onClose }: { onClose: () => void }) {
     return "None";
   }, [ui.defaultProject]);
 
-  useEscape(onClose);
-
   const stepBtn =
     "w-6 h-6 rounded border border-[var(--color-border)] text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]";
 
-  const backdrop = useBackdropDismiss(onClose);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      {...backdrop}
-    >
-      <div
-        className="w-full max-w-md max-h-[85vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-4"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onClose}>
+      <div className="w-full max-w-md max-h-[85vh] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-4">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium text-[var(--color-text)]">Settings</span>
           <button
@@ -322,25 +309,13 @@ export default function Settings({ onClose }: { onClose: () => void }) {
               {version ?? "…"}
             </span>
           </Row>
-          {latest && (
-            <>
-              <Row label="Update available">
-                <ReleaseLink version={latest} />
-              </Row>
-              <UpgradeCommand />
-            </>
-          )}
           <div className="flex gap-2">
             <LinkButton href={REPO_URL}>GitHub</LinkButton>
-            {/* Deep-links to THIS build's notes, not just the latest. */}
-            <LinkButton href={version ? releaseUrl(version) : `${REPO_URL}/releases`}>
-              Release notes
-            </LinkButton>
             <LinkButton href={`${REPO_URL}/issues/new`}>Report an issue</LinkButton>
           </div>
         </Section>
       </div>
-    </div>
+    </Modal>
   );
 }
 

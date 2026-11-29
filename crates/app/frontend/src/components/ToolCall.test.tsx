@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ToolCall from "./ToolCall";
 import type { RenderedBlock } from "../types";
 import { DEFAULT_MODE, modeById } from "../lib/appearance";
-import { toolResultText } from "../lib/findMatches";
+import { toolResultText } from "../lib/toolKinds";
 
 type ToolBlock = Extract<RenderedBlock, { type: "tool_call" }>;
 

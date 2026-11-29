@@ -1,9 +1,8 @@
 import { useMemo, useState } from "react";
-import { useEscape } from "../lib/escStack";
-import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import TagChip from "./TagChip";
 import { useSessionMeta } from "../hooks/useSessionMeta";
 import { archivedTags, entryTags, tagColor, tagSuggestions } from "../lib/sessionMeta";
+import Modal from "./atoms/Modal";
 
 /** Edit a session's tags: current tags as removable chips + an input that
  *  autocompletes registry tags; a new name is created with the next palette
@@ -23,8 +22,6 @@ export default function TagEditor({
   const [showArchived, setShowArchived] = useState(false);
   const current = entryTags(meta.sessions[sessionId]);
 
-  useEscape(onClose);
-
   // Every registry tag not already on the session (narrowed by the input) — the
   // list scrolls rather than truncating, so no tag is unreachable here.
   const suggestions = useMemo(
@@ -40,16 +37,9 @@ export default function TagEditor({
     setInput("");
   };
 
-  const backdrop = useBackdropDismiss(onClose);
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      {...backdrop}
-    >
-      <div
-        className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Modal onClose={onClose}>
+      <div className="w-full max-w-sm rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium text-[var(--color-text)] truncate">
             Tags — {title}
@@ -142,6 +132,6 @@ export default function TagEditor({
           </button>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

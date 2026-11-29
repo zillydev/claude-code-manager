@@ -6,6 +6,8 @@ import { drafts, folderDraftKey } from "../lib/drafts";
 import { picks } from "../lib/modelStore";
 import { shortenHome } from "../lib/fileLink";
 import { sessionUpdatedAt } from "../lib/sessions";
+import { sessionTitle } from "../lib/sessionMeta";
+import { useSessionMeta } from "../hooks/useSessionMeta";
 import { relativeTime } from "./Sidebar";
 
 /** A folder's recent Claude Code sessions, newest first: the start screen's list. */
@@ -66,6 +68,7 @@ export default function NewSessionScreen({
   }, [cwd, sessionId]);
 
   const recent = recentIn(sessions, cwd);
+  const { meta } = useSessionMeta();
   const open = (s: SessionSummary) => {
     drafts.move(sessionId, s.id);
     picks.move(sessionId, s.id);
@@ -113,7 +116,7 @@ export default function NewSessionScreen({
                   onClick={() => open(s)}
                   className="flex w-full cursor-pointer items-center gap-3 rounded px-1 py-1 text-left text-sm hover:bg-[var(--color-surface-hover)]"
                 >
-                  <span className="min-w-0 flex-1 truncate text-[var(--color-text)]">{s.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-[var(--color-text)]">{sessionTitle(meta, s.id, s.title)}</span>
                   <span className="shrink-0 text-xs text-[var(--color-text-dim)]" data-clock="">
                     {relativeTime(sessionUpdatedAt(s, null))}
                   </span>

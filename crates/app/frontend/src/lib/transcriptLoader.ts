@@ -17,57 +17,89 @@ export interface LoaderSink {
   stats: (update: LiveStats) => void;
 }
 
-/** Opens sessions in one window and subscribes to the live tail of the one it shows. Opens are numbered: one
- *  overtaken by a newer open or a close shows nothing and subscribes to nothing, so a slow session parse that
- *  finishes late can't leave a second subscription appending every turn twice. */
+/** A live-tail event's payload: one update, stamped with the `openSeq` of the open whose tail sent it. */
+export interface TailEvent<T = unknown> {
+  open_seq: number;
+  update: T;
+}
+
+/** Opens sessions in one window and applies the live tail of the one it shows. Opens are numbered, and the number
+ *  goes to `open_session`, which stamps it on every tail event: the loader listens once, before its first open, and
+ *  applies only the newest open's events, so a late event of a session it left never lands in the next. The tail
+ *  starts inside `open_session` and never resends, so what arrives before the opening render is held until it is
+ *  shown, then applied in order. A superseded or closed open shows nothing. */
 export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
-  let unsubscribe: Unlisten | null = null;
   let latest = 0;
+  let held: (() => void)[] | null = null;
+  let listening: Promise<Unlisten[]> | null = null;
 
-  const dropSubscription = () => {
-    unsubscribe?.();
-    unsubscribe = null;
-  };
-
-  const open = async (filePath: string, projectLabel: string, branchUuid?: string): Promise<"opened" | "superseded"> => {
-    const mine = ++latest;
-    const stale = () => mine !== latest;
-    dropSubscription();
-    await deps.invoke("stop_watching").catch(() => {});
-    let session: RenderedSession;
-    try {
-      session = await deps.invoke<RenderedSession>("open_session", { filePath, projectLabel, branchUuid });
-    } catch (e) {
-      if (stale()) return "superseded";
-      throw e;
-    }
-    if (stale()) return "superseded";
-    sink.loaded(session);
-    if (branchUuid) return "opened";
-
-    const offs: Unlisten[] = [];
-    const subscriptions: [string, (payload: never) => void][] = [
+  const listen = () => {
+    const tail: [string, (update: never) => void][] = [
       ["session-updated", sink.appended],
       ["session-tool-results", sink.toolResults],
       ["session-heading", sink.retitled],
       ["session-stats", sink.stats],
     ];
-    for (const [event, handler] of subscriptions) {
-      offs.push(await deps.subscribe(event, handler as (payload: unknown) => void));
-      if (stale()) {
-        offs.forEach((off) => off());
-        return "superseded";
-      }
+    const subscriptions = Promise.allSettled(
+      tail.map(([event, handler]) =>
+        deps.subscribe<TailEvent>(event, ({ open_seq, update }) => {
+          if (open_seq !== latest) return;
+          const apply = () => (handler as (update: unknown) => void)(update);
+          if (held) held.push(apply);
+          else apply();
+        }),
+      ),
+    ).then((settled) => {
+      const offs = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
+      const failed = settled.find((s) => s.status === "rejected");
+      if (!failed) return offs;
+      // Drop the ones that did subscribe, so the retry starts from no listeners and delivers each event once.
+      offs.forEach((off) => off());
+      throw failed.reason;
+    });
+    // A failed subscription leaves the next open to try again.
+    subscriptions.catch(() => {
+      if (listening === subscriptions) listening = null;
+    });
+    return subscriptions;
+  };
+
+  const open = async (filePath: string, projectLabel: string, branchUuid?: string): Promise<"opened" | "superseded"> => {
+    const openSeq = ++latest;
+    const stale = () => openSeq !== latest;
+    held = [];
+    listening ??= listen();
+    await Promise.all([listening, deps.invoke("stop_watching").catch(() => {})]);
+    if (stale()) return "superseded";
+    let session: RenderedSession;
+    try {
+      session = await deps.invoke<RenderedSession>("open_session", { filePath, projectLabel, branchUuid, openSeq });
+    } catch (e) {
+      if (stale()) return "superseded";
+      held = null;
+      throw e;
     }
-    unsubscribe = () => offs.forEach((off) => off());
+    if (stale()) return "superseded";
+    sink.loaded(session);
+    const queued = held ?? [];
+    held = null;
+    queued.forEach((apply) => apply());
     return "opened";
   };
 
   const close = async () => {
     latest++;
-    dropSubscription();
+    held = null;
     await deps.invoke("stop_watching").catch(() => {});
   };
 
-  return { open, close };
+  /** Closes and stops listening; a later open listens again. */
+  const dispose = async () => {
+    const subscriptions = listening;
+    listening = null;
+    subscriptions?.then((offs) => offs.forEach((off) => off())).catch(() => {});
+    await close();
+  };
+
+  return { open, close, dispose };
 }
