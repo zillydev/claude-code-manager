@@ -23,14 +23,14 @@ export interface SearchQuery {
 const KEYS = new Set(["in", "from", "before", "after", "tag", "is", "tool", "has", "session", "provider"]);
 
 /** `yyyy-mm-dd` (local midnight) or `yyyy-mm-ddThh:mm` (local minute). */
-function localDate(d: string): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(d);
+function localDate(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(value);
   if (!m) return null;
-  const t = new Date(
-    Number(m[1]), Number(m[2]) - 1, Number(m[3]),
-    Number(m[4] ?? 0), Number(m[5] ?? 0),
-  );
-  return Number.isNaN(t.getTime()) ? null : Math.floor(t.getTime() / 1000);
+  const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4] ?? "0", m[5] ?? "0"].map(Number);
+  // Date rolls an out-of-range field into the next one (month 13 → next year), so range-check first.
+  const daysInMonth = new Date(y, mo, 0).getDate();
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth || h > 23 || mi > 59) return null;
+  return Math.floor(new Date(y, mo - 1, d, h, mi).getTime() / 1000);
 }
 
 /** Parse; unknown `foo:bar` stays literal text (Discord behaviour). */

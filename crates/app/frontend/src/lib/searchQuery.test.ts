@@ -43,6 +43,15 @@ describe("parseSearchQuery", () => {
     expect(q.errors).toHaveLength(4);
   });
 
+  it("errors on an out-of-range month, day, hour or minute instead of rolling it over", () => {
+    for (const v of ["2026-13-45", "2026-00-10", "2026-02-30", "2026-04-31", "2026-11-01T25:00", "2026-11-01T12:60"]) {
+      const q = parseSearchQuery(`before:${v}`);
+      expect(q.before, v).toBeUndefined();
+      expect(q.errors, v).toHaveLength(1);
+    }
+    expect(parseSearchQuery("after:2028-02-29T23:59").errors).toEqual([]);
+  });
+
   it("is:bookmarked and has:link set flags", () => {
     const q = parseSearchQuery("is:bookmarked has:link");
     expect(q.bookmarked).toBe(true);

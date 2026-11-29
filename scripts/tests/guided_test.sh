@@ -406,13 +406,34 @@ reset_clears_scratch() {
   echo "ok reset_clears_scratch"
 }
 
+# The window's own WebKit data store: what one hand-off's window wrote, the next one's never reads.
+env_names_a_data_store_that_each_reset_replaces() {
+  fixture
+  local stores="$HOME/Library/WebKit/claude-code-manager-app/WebsiteDataStore" first other=0f0e0d0c-0000-4000-8000-000000000000
+  first="$("$GUIDED" env | sed -n 's/^export CM_DATA_STORE=//p')"
+  [[ "$first" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "no store: $first"
+  [[ "$("$GUIDED" env | sed -n 's/^export CM_DATA_STORE=//p')" == "$first" ]] || fail "env named a second store"
+  mkdir -p "$stores/$first" "$stores/$other"
+  "$GUIDED" reset >/dev/null 2>&1 || fail "reset"
+  local next
+  next="$("$GUIDED" env | sed -n 's/^export CM_DATA_STORE=//p')"
+  [[ "$next" =~ ^[0-9a-f-]{36}$ && "$next" != "$first" ]] || fail "reset kept the store: $next"
+  [[ ! -e "$stores/$first" ]] || fail "reset left the last window's store"
+  [[ -d "$stores/$other" ]] || fail "reset removed a store it does not name"
+  # A store file cut short names nothing: the reset removes no store for it.
+  : >"$SB/store"
+  "$GUIDED" reset >/dev/null 2>&1 || fail "reset on an empty store file"
+  [[ -d "$stores/$other" && "$(cat "$SB/store")" =~ ^[0-9a-f-]{36}$ ]] || fail "empty store file: $(ls -A "$stores")"
+  echo "ok env_names_a_data_store_that_each_reset_replaces"
+}
+
 for t in paths_follow_xdg_then_home env_and_login_check_leave_contents_alone login_flag_logs_in_then_rechecks \
   reset_keeps_login_and_mirrors_setup mirror_points_plugins_at_the_sandbox reset_refuses_while_another_worktree_owns_it \
   copy_and_settings_refuse_while_another_worktree_owns_it \
   reset_takes_over_from_a_deleted_worktree copy_rewrites_cwd_and_subagents nothing_writes_the_real_root \
   copy_agy_session_into_sandbox nothing_writes_real_agy_root \
   settings_merges release_and_status copy_rejects_unsafe_ids reset_drops_the_mirror_when_repointing_fails \
-  reset_clears_scratch; do
+  reset_clears_scratch env_names_a_data_store_that_each_reset_replaces; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

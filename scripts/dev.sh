@@ -10,13 +10,18 @@ if [[ "${GUIDED:-}" == 1 ]]; then
   done
   guided="$(dirname "$0")/guided.sh"
   "$guided" login-check --login || exit 1
-  # Captured first: a failure inside `eval "$(...)"` would not trip set -e.
-  guided_env="$("$guided" env)" || { echo "[dev] guided.sh env failed" >&2; exit 1; }
-  eval "$guided_env"
-  if [[ -z "${CLAUDE_CONFIG_DIR:-}" || -z "${CLAUDE_CODE_MANAGER_CONFIG_DIR:-}" || -z "${CCM_AGY_ROOT:-}" || "${CM_GUIDED:-}" != 1 ]]; then
-    echo "[dev] guided env incomplete; refusing to start on the real config" >&2
-    exit 1
-  fi
+  # Again before each launch: a reset since the last one names a new data store.
+  guided_env() {
+    local out
+    # Captured first: a failure inside `eval "$(...)"` would not trip set -e.
+    out="$("$guided" env)" || { echo "[dev] guided.sh env failed" >&2; exit 1; }
+    eval "$out"
+    if [[ -z "${CLAUDE_CONFIG_DIR:-}" || -z "${CLAUDE_CODE_MANAGER_CONFIG_DIR:-}" || -z "${CCM_AGY_ROOT:-}" || -z "${CM_DATA_STORE:-}" || "${CM_GUIDED:-}" != 1 ]]; then
+      echo "[dev] guided env incomplete; refusing to start on the real config" >&2
+      exit 1
+    fi
+  }
+  guided_env
   guided_owner="$(cat "$("$guided" paths | sed -n 's/^root=//p')/owner" 2>/dev/null || true)"
   if [[ -n "$guided_owner" && "$guided_owner" != "$(cd "$(dirname "$0")/.." && pwd)" ]]; then
     echo "[dev] warning: the guided sandbox is owned by $guided_owner" >&2
@@ -79,6 +84,7 @@ log "building"
 (cd "$APP_DIR" && cargo build)
 
 while true; do
+  if [[ "${GUIDED:-}" == 1 ]]; then guided_env; fi
   (cd "$APP_DIR" && exec "$APP_BIN") &
   app_pid=$!
   code=0

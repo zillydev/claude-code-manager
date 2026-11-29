@@ -406,19 +406,20 @@ export default function GlobalFind({
                 {newSession && (
                   <div className="flex items-baseline gap-1.5 text-xs mb-1 min-w-0">
                     <span className="text-[var(--color-text-dim)] shrink-0">#</span>
-                    <span className="font-semibold text-[var(--color-text)] truncate">
-                      {sessionTitle(meta, s.id, s.title)}
-                    </span>
-                    {/* The session's tags — the same chips as its sidebar row.
-                        Chips don't shrink; the title truncates instead. */}
-                    {entryTags(meta.sessions[s.id]).length > 0 && (
-                      <span className="flex gap-1 shrink-0">
-                        {entryTags(meta.sessions[s.id]).map((t) => (
-                          <TagChip key={t} name={t} color={tagColor(meta, t)} />
-                        ))}
-                      </span>
-                    )}
-                    <span className="ml-auto flex items-center gap-1 self-center text-[var(--color-text-dim)] shrink-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[var(--color-text)] truncate">
+                        {sessionTitle(meta, s.id, s.title)}
+                      </div>
+                      {/* Wrapped under the title, as on its sidebar row, so tags never crowd it out. */}
+                      {entryTags(meta.sessions[s.id]).length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {entryTags(meta.sessions[s.id]).map((t) => (
+                            <TagChip key={t} name={t} color={tagColor(meta, t)} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <span className="flex items-center gap-1 self-start text-[var(--color-text-dim)] shrink-0">
                       <ProviderIcon provider={s.provider} />
                       {s.project_label}
                     </span>

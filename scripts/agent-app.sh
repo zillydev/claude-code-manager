@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A hidden copy of the app for a coding agent to drive with scripts/ui (src/agent_bridge.rs),
-# with its own Vite server and throwaway config dir. One per checkout:
-# start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths|list|donor
+# with its own Vite server, WebKit data store and throwaway config dir. One per checkout:
+# start|stop|restart [--keep-state] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs|paths|list|donor
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +15,7 @@ SOCK="$CONFIG_DIR/agent.sock"
 # Byte-identical to scripts/dev.sh's default, so this build and `make dev` share one binary.
 export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
 
+KEEP_STATE=""
 SANDBOX=""
 AGY_SANDBOX=""
 AGY_HOME=""
@@ -24,17 +25,50 @@ LANE="$ROOT/scripts/real-claude.sh"
 
 log() { printf '\033[1;35m[agent-app]\033[0m %s\n' "$*" >&2; }
 
+# shellcheck source=scripts/sandbox-lib.sh
+source "$ROOT/scripts/sandbox-lib.sh"
+
 alive() { [[ -f "$STATE/$1.pid" ]] && kill -0 "$(cat "$STATE/$1.pid")" 2>/dev/null; }
 
-stop() {
-  for name in app vite; do
-    if alive "$name"; then
-      kill "$(cat "$STATE/$name.pid")" 2>/dev/null || true
-      log "stopped $name"
-    fi
-    rm -f "$STATE/$name.pid"
+# Whether process $1 ends within 10 s.
+ends() {
+  for _ in $(seq 40); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.25
   done
-  rm -f "$SOCK"
+  return 1
+}
+
+# Through the app's own quit (RunEvent::Exit), so what quitting writes gets written; a signal only for an app that
+# does not answer or end.
+quit_app() {
+  local pid
+  pid="$(cat "$STATE/app.pid")"
+  if [[ -S "$SOCK" ]] && python3 -I -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(b"{\"cmd\":\"quit\"}\n")
+s.recv(4096)' "$SOCK" 2>/dev/null && ends "$pid"; then
+    return 0
+  fi
+  log "the app did not quit; sending it a signal"
+  kill "$pid" 2>/dev/null || true
+  ends "$pid" || kill -9 "$pid" 2>/dev/null || true
+}
+
+stop() {
+  if alive app; then
+    quit_app
+    log "stopped app"
+  fi
+  # Ended, not just signalled: the next start serves the page from the same port.
+  if alive vite; then
+    kill "$(cat "$STATE/vite.pid")" 2>/dev/null || true
+    ends "$(cat "$STATE/vite.pid")" || kill -9 "$(cat "$STATE/vite.pid")" 2>/dev/null || true
+    log "stopped vite"
+  fi
+  rm -f "$STATE/app.pid" "$STATE/vite.pid" "$SOCK"
   # The contract's cleanup hook: whatever the copy's stand-ins left in its Claude sandbox.
   if [[ -f "$STATE/claude-sandbox" ]]; then
     if [[ -x "$ROOT/scripts/sandbox-cleanup" ]]; then "$ROOT/scripts/sandbox-cleanup" "$(cat "$STATE/claude-sandbox")" || true; fi
@@ -106,8 +140,25 @@ check_sandbox() {
   done
 }
 
-free_port() {
-  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+# The checkout's own port, below the range the system hands out, so every start serves the page from one origin,
+# whose localStorage a --keep-state start finds again. One taken by something else moves it to the next free one.
+# $1, when given, is where the search starts instead.
+checkout_port() {
+  python3 -I -c 'import hashlib, socket, sys
+first = int(sys.argv[2]) if sys.argv[2:] else 20000 + int(hashlib.sha1(sys.argv[1].encode()).hexdigest(), 16) % 20000
+def free(port):
+    # Vite listens on localhost, either family, and reuses an address in TIME_WAIT: so does this.
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        s = socket.socket(family)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return True
+print(next(p for p in range(first, first + 100) if free(p)))' "$ROOT" "$@"
 }
 
 # Whether cargo is building in checkout $1: it holds an flock on target/debug/.cargo-lock for the whole build.
@@ -249,7 +300,8 @@ build() {
 
 start() {
   if alive app; then
-    if [[ -n "$FLAGS" ]]; then
+    # --keep-state asks nothing of a running copy.
+    if [[ -n "$SANDBOX$AGY_SANDBOX$AGY_HOME$REAL_CLAUDE" ]]; then
       log "already running: its sandbox and lane are set at start (scripts/agent-app.sh restart $FLAGS)"
       exit 3
     fi
@@ -260,13 +312,24 @@ start() {
   if [[ -n "$REAL_CLAUDE" ]]; then claim_lane; else release_lane; fi
   mkdir -p "$STATE"
   printf '%s\n' "$ROOT" >"$STATE/worktree"
-  rm -rf "$CONFIG_DIR"
+  if [[ -z "$KEEP_STATE" ]]; then rm -rf "$CONFIG_DIR"; fi
+  # A fresh start drops the last run's data store, so nothing an earlier run wrote is in it.
+  local store
+  if [[ -z "$KEEP_STATE" ]]; then store="$(web_store "$STATE/store" --new)"; else store="$(web_store "$STATE/store")"; fi
   mkdir -p "$CONFIG_DIR"
 
   build
 
   local port
-  port="$(free_port)"
+  if [[ -n "$KEEP_STATE" && -f "$STATE/port" ]]; then
+    port="$(checkout_port "$(cat "$STATE/port")")"
+    if [[ "$port" != "$(cat "$STATE/port")" ]]; then
+      log "port $(cat "$STATE/port"), whose origin holds the kept localStorage, is taken: --keep-state cannot keep it"
+      exit 1
+    fi
+  else
+    port="$(checkout_port)"
+  fi
   (cd "$FRONTEND_DIR" && CM_PORT="$port" exec nohup node_modules/.bin/vite >"$STATE/vite.log" 2>&1) &
   echo $! >"$STATE/vite.pid"
   for _ in $(seq 120); do
@@ -304,7 +367,8 @@ start() {
   if [[ -n "$AGY_HOME" ]]; then sandbox_env+=(CCM_AGY_HOME="$AGY_HOME"); fi
   # The lane's sessions run only under this state dir (agent_bridge::refuse_lane_cwd).
   if [[ -n "$REAL_CLAUDE" ]]; then sandbox_env+=(CM_LANE_ROOT="$STATE"); fi
-  env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
+  env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CM_DATA_STORE="$store" \
+    CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"
 
@@ -417,6 +481,7 @@ FLAGS="$*"
 if [[ "$cmd" == start || "$cmd" == restart ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --keep-state) KEEP_STATE=1; shift ;;
       --sandbox) [[ -n "${2:-}" ]] || { echo "--sandbox needs a directory" >&2; exit 3; }; SANDBOX="$2"; shift 2 ;;
       --agy-sandbox) [[ -n "${2:-}" ]] || { echo "--agy-sandbox needs a directory" >&2; exit 3; }; AGY_SANDBOX="$2"; shift 2 ;;
       --agy-home) [[ -n "${2:-}" ]] || { echo "--agy-home needs a directory" >&2; exit 3; }; AGY_HOME="$2"; shift 2 ;;
@@ -445,5 +510,5 @@ case "$cmd" in
   paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
   list) list_copies ;;
   donor) donor ;;
-  *) echo "usage: $0 start|stop|restart [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;
+  *) echo "usage: $0 start|stop|restart [--keep-state] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;
 esac

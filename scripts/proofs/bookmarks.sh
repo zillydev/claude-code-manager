@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a message bookmarked from its right-click menu shows ⚑, and a new window's ⚑ tab lists it and opens it there.
+# Proof: a message bookmarked from its right-click menu shows ⚑, the ⚑ tab previews each bookmark as it is added, and a new window's ⚑ tab lists it and opens it there.
 # fixture: scripts/fork-fixture.sh
 set -euo pipefail
 
@@ -15,6 +15,19 @@ scripts/ui click --right "text=$question"
 scripts/ui wait 'text=Bookmark' --timeout 5
 scripts/ui click 'text=Bookmark'
 scripts/ui until "document.querySelector('$msg').innerText.includes('⚑')" --timeout 5
+
+# A second bookmark in a session the ⚑ tab has already listed gets its own preview.
+answer='Answer 3. Step 3 reads its inputs'
+listed() { scripts/ui until "[...document.querySelectorAll('button')].some((b) => b.offsetParent && b.innerText.startsWith('⚑') && b.innerText.includes('$1'))" --timeout 5; }
+scripts/ui key cmd+2
+listed "$question"
+scripts/ui key cmd+1
+scripts/ui click --right "text=$answer"
+scripts/ui wait 'text=Bookmark' --timeout 5
+scripts/ui click 'text=Bookmark'
+scripts/ui key cmd+2
+listed "$answer"
+scripts/ui key cmd+1
 
 # A new window reads bookmarks back from the backend, not from the first window's state.
 scripts/ui key cmd+n

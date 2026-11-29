@@ -105,7 +105,12 @@ export default function TagEditor({
             {suggestions
               .filter((t) => !t.archived)
               .map((t) => (
-                <button key={t.name} onClick={() => addTag(t.name)} title="Add this tag">
+                <button
+                  key={t.name}
+                  onClick={() => addTag(t.name)}
+                  title="Add this tag"
+                  className="max-w-full"
+                >
                   <TagChip name={t.name} color={t.color} />
                 </button>
               ))}
@@ -121,7 +126,12 @@ export default function TagEditor({
               {suggestions
                 .filter((t) => t.archived)
                 .map((t) => (
-                  <button key={t.name} onClick={() => addTag(t.name)} title="Add this (archived) tag">
+                  <button
+                    key={t.name}
+                    onClick={() => addTag(t.name)}
+                    title="Add this (archived) tag"
+                    className="max-w-full"
+                  >
                     <TagChip name={t.name} color={t.color} />
                   </button>
                 ))}

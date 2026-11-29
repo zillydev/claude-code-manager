@@ -1,4 +1,5 @@
-# Sourced by scripts/guided.sh and scripts/real-claude.sh: a sandbox's own `claude`, its login, and a lock.
+# Sourced by scripts/guided.sh, scripts/real-claude.sh and scripts/agent-app.sh: a sandbox's own `claude`, its login,
+# a lock, and a window's own WebKit data store.
 
 # `claude` on the config dir $1, with none of the launching session's CLAUDE* variables.
 sandbox_claude() {
@@ -32,4 +33,23 @@ fcntl.flock(9, fcntl.LOCK_EX)' "${SANDBOX_LOCK_WAIT:-20}" 9>&9 || { echo "could 
 
 unlock() {
   exec 9>&-
+}
+
+# WebKit keeps a named data store (CM_DATA_STORE, src/agent_bridge.rs) under the executable's name: a window's
+# localStorage and IndexedDB.
+WEB_STORES="$HOME/Library/WebKit/claude-code-manager-app/WebsiteDataStore"
+
+# Prints the data store that file $1 names, naming a new one when it holds none. With --new, always a new one, and
+# the old one's directory goes, so nothing written under it is read again; only a UUID is ever removed.
+web_store() {
+  local id
+  id="$(cat "$1" 2>/dev/null || true)"
+  if [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
+    [[ "${2:-}" == --new ]] || { printf '%s\n' "$id"; return 0; }
+    rm -rf "${WEB_STORES:?}/$id"
+  fi
+  id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+  # Renamed into place: a file cut short would name no store.
+  printf '%s\n' "$id" >"$1.tmp" && mv "$1.tmp" "$1"
+  printf '%s\n' "$id"
 }

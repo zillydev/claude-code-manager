@@ -25,24 +25,30 @@ export default function BookmarkBrowser({
   onOpen: (s: SessionSummary, messageUuid: string) => void;
 }) {
   const { meta } = useSessionMeta();
-  // uuid → preview per session id; fetched once per open for the listed groups.
-  const [previews, setPreviews] = useState<Record<string, Record<string, Preview>>>({});
+  // Per session id: the bookmark list last fetched (as a key) and its previews by uuid.
+  const [previews, setPreviews] = useState<
+    Record<string, { key: string; rows: Record<string, Preview> }>
+  >({});
 
   const groups = sessions
     .filter((s) => (meta.sessions[s.id]?.bookmarks?.length ?? 0) > 0)
     .sort((a, b) => b.mtime.secs_since_epoch - a.mtime.secs_since_epoch);
+  const bookmarksOf = (id: string) => meta.sessions[id]?.bookmarks ?? [];
+  const listKey = (id: string) => bookmarksOf(id).join(",");
 
   useEffect(() => {
     let alive = true;
     for (const s of groups) {
-      if (previews[s.id]) continue;
-      const uuids = meta.sessions[s.id]?.bookmarks ?? [];
-      invoke<Preview[]>("message_previews", { filePath: s.file_path, uuids })
+      const key = listKey(s.id);
+      if (previews[s.id]?.key === key) continue;
+      invoke<Preview[]>("message_previews", { filePath: s.file_path, uuids: bookmarksOf(s.id) })
+        // A failed fetch still settles the list, so its rows read "(message not found)" rather than stay blank.
+        .catch((): Preview[] => [])
         .then((rows) => {
           if (!alive) return;
           setPreviews((prev) => ({
             ...prev,
-            [s.id]: Object.fromEntries(rows.map((r) => [r.uuid, r])),
+            [s.id]: { key, rows: Object.fromEntries(rows.map((r) => [r.uuid, r])) },
           }));
         })
         .catch(() => {});
@@ -50,9 +56,9 @@ export default function BookmarkBrowser({
     return () => {
       alive = false;
     };
-    // groups is derived; keying on the ids string avoids a fetch loop.
+    // groups is derived; keying on each session's bookmark list avoids a fetch loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups.map((g) => g.id).join(","), meta]);
+  }, [groups.map((g) => `${g.id}:${listKey(g.id)}`).join(";")]);
 
   const fmtTime = (epoch: number | null) =>
     epoch === null
@@ -73,8 +79,10 @@ export default function BookmarkBrowser({
         )}
 
         {groups.map((s) => {
-          const uuids = meta.sessions[s.id]?.bookmarks ?? [];
-          const p = previews[s.id] ?? {};
+          const uuids = bookmarksOf(s.id);
+          const p = previews[s.id]?.rows ?? {};
+          // A uuid missing from a fetch of this very list is gone; otherwise its preview is on the way.
+          const fetched = previews[s.id]?.key === listKey(s.id);
           return (
             <div key={s.id} className="space-y-1">
               <div className="flex items-baseline gap-2 text-xs">
@@ -94,7 +102,7 @@ export default function BookmarkBrowser({
                 >
                   <span className="text-[var(--color-accent)] shrink-0">⚑</span>
                   <span className="truncate text-[var(--color-text)]">
-                    {p[u]?.tool ? <ToolPreviewLine tool={p[u].tool} /> : (p[u]?.snippet ?? "(message not found)")}
+                    {p[u]?.tool ? <ToolPreviewLine tool={p[u].tool} /> : (p[u]?.snippet ?? (fetched ? "(message not found)" : ""))}
                   </span>
                   <span className="ml-auto shrink-0 text-[var(--color-text-dim)]">
                     {fmtTime(p[u]?.timestamp ?? null)}

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use super::display::{BashBlock, UserText};
 use super::event::{Block, Event, MessageContent, UserBlock};
 use super::file_changes::FileChanges;
 use super::Session;
@@ -422,7 +423,8 @@ fn render_turns_with_results(
         }
         match ev {
             Event::User(u) => {
-                if ev.hidden_from_transcript() {
+                // The text half of `hidden_from_transcript` is `UserText::Hidden` below.
+                if u.is_meta.unwrap_or(false) {
                     i += 1;
                     continue;
                 }
@@ -437,75 +439,59 @@ fn render_turns_with_results(
                         .collect(),
                     _ => Vec::new(),
                 };
-                if text.starts_with("<command-") {
-                    // A real slash-command invocation, shown as the compact turn
-                    // the terminal shows. The machinery around it — the injected
-                    // body, `<local-command-…>` stdout, a nameless echo — is
-                    // already gone via `hidden_from_transcript`.
-                    if let Some(command) = crate::session::display::command_label(&text) {
+                let consumed = match crate::session::display::classify_user_text(&text) {
+                    UserText::Hidden => 1,
+                    UserText::Command(command) => {
                         turns.push(RenderedTurn::Command {
                             timestamp: ev.timestamp(),
                             command,
                             uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
                         });
+                        1
                     }
-                    i += 1;
-                    continue;
-                }
-                // `!` bash-mode: the command and its output arrive as two
-                // consecutive user messages. Merge them into one block —
-                // separately they read as two unrelated turns, and the output
-                // one is not something the user "said".
-                if let Some(block) = crate::session::display::bash_block(&text) {
-                    let (command, mut stdout, mut stderr) = match block {
-                        crate::session::display::BashBlock::Input(c) => {
-                            (Some(c), String::new(), String::new())
-                        }
-                        crate::session::display::BashBlock::Output { stdout, stderr } => {
-                            (None, stdout, stderr)
-                        }
-                    };
-                    let mut consumed = 1;
-                    let mut uuids: Vec<String> =
-                        ev.uuid().map(|u| u.to_string()).into_iter().collect();
-                    if command.is_some() {
-                        if let Some(Event::User(next)) = path.get(i + 1).copied() {
-                            let next_text = next.message.content.text();
-                            if let Some(crate::session::display::BashBlock::Output { stdout: o, stderr: e }) =
-                                crate::session::display::bash_block(&next_text)
-                            {
-                                stdout = o;
-                                stderr = e;
-                                consumed = 2;
-                                uuids.extend(next.uuid.map(|u| u.to_string()));
+                    // `!` bash-mode: the command and its output arrive as two consecutive user messages, merged
+                    // into one block, since the output is not something the user "said".
+                    UserText::Bash(block) => {
+                        let (command, mut stdout, mut stderr) = match block {
+                            BashBlock::Input(c) => (Some(c), String::new(), String::new()),
+                            BashBlock::Output { stdout, stderr } => (None, stdout, stderr),
+                        };
+                        let mut consumed = 1;
+                        let mut uuids: Vec<String> = ev.uuid().map(|u| u.to_string()).into_iter().collect();
+                        if command.is_some() {
+                            if let Some(Event::User(next)) = path.get(i + 1).copied() {
+                                let next_text = next.message.content.text();
+                                if let Some(BashBlock::Output { stdout: o, stderr: e }) =
+                                    crate::session::display::bash_block(&next_text)
+                                {
+                                    stdout = o;
+                                    stderr = e;
+                                    consumed = 2;
+                                    uuids.extend(next.uuid.map(|u| u.to_string()));
+                                }
                             }
                         }
+                        turns.push(RenderedTurn::Bash { timestamp: ev.timestamp(), command, stdout, stderr, uuids });
+                        consumed
                     }
-                    turns.push(RenderedTurn::Bash {
-                        timestamp: ev.timestamp(),
-                        command,
-                        stdout,
-                        stderr,
-                        uuids,
-                    });
+                    UserText::Task(tn) => {
+                        turns.push(RenderedTurn::TaskNotification {
+                            timestamp: ev.timestamp(),
+                            uuid: ev.uuid().map(|u| u.to_string()).unwrap_or_default(),
+                            status: tn.status,
+                            summary: tn.summary,
+                            result: tn.result,
+                        });
+                        1
+                    }
+                    UserText::Peer(p) => {
+                        turns.push(peer_turn(ev.timestamp(), ev.uuid().map(|u| u.to_string()).unwrap_or_default(), p));
+                        1
+                    }
+                    UserText::Prompt => 0,
+                };
+                if consumed > 0 {
                     i += consumed;
-                    continue;
-                }
-                if let Some(tn) = crate::session::display::parse_task_notification(&text) {
-                    let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
-                    turns.push(RenderedTurn::TaskNotification {
-                        timestamp: ev.timestamp(),
-                        uuid,
-                        status: tn.status,
-                        summary: tn.summary,
-                        result: tn.result,
-                    });
-                    i += 1;
-                    continue;
-                }
-                if let Some(p) = crate::session::display::parse_peer_message(&text) {
-                    turns.push(peer_turn(ev.timestamp(), ev.uuid().map(|u| u.to_string()).unwrap_or_default(), p));
-                    i += 1;
                     continue;
                 }
                 let idx = msg_index[i].expect("user event has a message index");

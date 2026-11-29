@@ -29,13 +29,19 @@ export function SessionHeading({
             {project}
           </span>
         )}
+        {/* dir="auto" cuts right-to-left text at its end, not its start. The subtitle stretches over the room
+            left, so text-left keeps a short right-to-left one beside the title. */}
         {title && (
-          <span className="min-w-0 truncate font-medium text-[var(--color-text)]" title={title}>
+          <span dir="auto" className="min-w-0 truncate font-medium text-[var(--color-text)]" title={title}>
             {title}
           </span>
         )}
         {subtitle && (
-          <span className="relative -top-px min-w-0 flex-[1_1_0%] truncate text-xs text-[var(--color-text-dim)]" title={subtitle}>
+          <span
+            dir="auto"
+            className="relative -top-px min-w-0 flex-[1_1_0%] truncate text-left text-xs text-[var(--color-text-dim)]"
+            title={subtitle}
+          >
             {subtitle}
           </span>
         )}

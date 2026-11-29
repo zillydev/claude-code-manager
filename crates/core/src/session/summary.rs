@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
-use super::display::extract_tag;
+use super::display::{classify_user_text, extract_tag, BashBlock, UserText};
 use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
 use super::render::Heading;
@@ -261,10 +261,8 @@ fn typed_prompt_of(ev: &Event) -> Option<String> {
     }
     let text = u.message.content.text();
     let t = text.trim();
-    if t.is_empty() || t.starts_with('<') || t.starts_with("[Request interrupted") || is_peer(t) {
-        return None;
-    }
-    Some(t.to_string())
+    let typed = !t.is_empty() && !t.starts_with("[Request interrupted") && matches!(classify_user_text(t), UserText::Prompt);
+    typed.then(|| t.to_string())
 }
 
 fn prompt_text(raw: &str) -> Option<String> {
@@ -272,21 +270,12 @@ fn prompt_text(raw: &str) -> Option<String> {
     if t.is_empty() || t.starts_with("[Request interrupted") {
         return None;
     }
-    if t.starts_with("<command-") {
-        return super::display::command_label(t);
+    match classify_user_text(t) {
+        UserText::Command(command) => Some(command),
+        UserText::Bash(BashBlock::Input(cmd)) => Some(format!("! {cmd}")),
+        UserText::Prompt => Some(t.to_string()),
+        UserText::Hidden | UserText::Bash(BashBlock::Output { .. }) | UserText::Task(_) | UserText::Peer(_) => None,
     }
-    if let Some(super::display::BashBlock::Input(cmd)) = super::display::bash_block(t) {
-        return Some(format!("! {cmd}"));
-    }
-    if t.starts_with('<') || is_peer(t) {
-        return None; // task notifications, peer messages, command and bash output
-    }
-    Some(t.to_string())
-}
-
-/// Another Claude session's message, which Claude Code writes as a user line.
-fn is_peer(t: &str) -> bool {
-    super::display::parse_peer_message(t).is_some()
 }
 
 /// Slash-command echoes are wrapped in tags like
@@ -963,6 +952,16 @@ mod tests {
         ];
         for line in not_prompts {
             assert_eq!(title_of(&lines(&[PROMPT_A, line])), "first question", "for {line}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_tag_names_the_session() {
+        for text in ["<div> why is this misaligned?", "<script>alert(1)</script> & more", "<pasted_content>a log</pasted_content> what broke?"] {
+            assert_eq!(title_of(&lines(&[PROMPT_A, &typed(text)])), text);
+            assert_eq!(title_of(&lines(&[&typed(text)])), text, "the only prompt");
+            let s = fork_of(&[STAMP, &typed(text)]);
+            assert_eq!(s.fork_label.as_deref(), Some(text), "a fork's first typed prompt");
         }
     }
 

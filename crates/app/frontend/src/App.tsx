@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useSessions, useTranscript } from "./hooks/useSessions";
 import Sidebar from "./components/Sidebar";
@@ -29,9 +29,12 @@ import { useSessionMeta } from "./hooks/useSessionMeta";
 import { sessionLines } from "./lib/sessionMeta";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { providerName, providerOf } from "./lib/provider";
+import { draggedWidth, sidebarWidthFor } from "./lib/sidebarWidth";
 
-const MIN_WIDTH = 200;
-const MAX_WIDTH = 600;
+const onWindowResize = (cb: () => void) => {
+  window.addEventListener("resize", cb);
+  return () => window.removeEventListener("resize", cb);
+};
 
 const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 
@@ -431,9 +434,12 @@ export default function App() {
     setLastViewed((m) => (seen > (m[target.sessionId] ?? 0) ? { ...m, [target.sessionId]: seen } : m));
   }, [activity, sessions, target, windowFocused, setLastViewed]);
 
+  const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
+  const shownWidth = sidebarWidthFor(sidebarWidth, windowWidth);
   const dragging = useRef(false);
   const startX = useRef(0);
   const startW = useRef(0);
+  const savedW = useRef(0);
   const widthRef = useRef(sidebarWidth);
 
   const onMouseDown = useCallback(
@@ -441,16 +447,17 @@ export default function App() {
       e.preventDefault();
       dragging.current = true;
       startX.current = e.clientX;
-      startW.current = sidebarWidth;
+      startW.current = shownWidth;
+      savedW.current = sidebarWidth;
     },
-    [sidebarWidth]
+    [shownWidth, sidebarWidth]
   );
 
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {
       if (!dragging.current) return;
       const delta = e.clientX - startX.current;
-      const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startW.current + delta));
+      const next = draggedWidth(startW.current + delta, savedW.current, window.innerWidth);
       widthRef.current = next;
       setSidebarWidth(next);
     };
@@ -590,7 +597,7 @@ export default function App() {
         </div>
       ) : (
         <>
-          <div style={{ width: sidebarWidth, minWidth: sidebarWidth }} className="flex flex-col">
+          <div style={{ width: shownWidth, minWidth: shownWidth }} className="flex flex-col">
             <Sidebar
               sessions={sessions}
               loading={loading}

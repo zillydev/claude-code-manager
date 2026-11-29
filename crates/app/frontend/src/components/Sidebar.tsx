@@ -737,14 +737,20 @@ export default function Sidebar({
                       {linkCopiedId === s.id ? "link copied ✓" : relativeTime(sessionUpdatedAt(s, act?.at))}
                     </span>
                   </div>
+                  {/* dir="auto" takes each line's direction from its text, so a right-to-left name is cut at its end, not its start. */}
                   <div
+                    dir="auto"
                     className={`text-sm text-[var(--color-text)] truncate mt-0.5 ${
                       unread ? "font-semibold" : ""
                     }`}
                   >
                     {name}
                   </div>
-                  {prompt && <div className="text-[11px] text-[var(--color-text-dim)] truncate">› {prompt}</div>}
+                  {prompt && (
+                    <div dir="auto" className="text-[11px] text-[var(--color-text-dim)] truncate">
+                      › {prompt}
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 text-[10px] text-[var(--color-text-dim)] mt-0.5">
                     <span>{compactTokens(s.total_tokens)}</span>
                     {s.git_branch && (

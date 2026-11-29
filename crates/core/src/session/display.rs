@@ -24,6 +24,36 @@ pub fn command_label(text: &str) -> Option<String> {
     })
 }
 
+/// What the text of a user line is, as the transcript draws it.
+pub enum UserText {
+    /// CLI machinery the transcript never shows: `<local-command-…>`, a nameless command echo.
+    Hidden,
+    /// A slash command, as `/x args`.
+    Command(String),
+    Bash(BashBlock),
+    Task(TaskNote),
+    Peer(PeerNote),
+    /// Anything else is what the user typed, `<` and all.
+    Prompt,
+}
+
+/// Sorts a user line's text by the markup Claude Code wraps it in.
+pub fn classify_user_text(text: &str) -> UserText {
+    if super::event::user_text_hidden_from_transcript(text) {
+        return UserText::Hidden;
+    }
+    if text.starts_with("<command-") {
+        return command_label(text).map_or(UserText::Hidden, UserText::Command);
+    }
+    if let Some(block) = bash_block(text) {
+        return UserText::Bash(block);
+    }
+    if let Some(note) = parse_task_notification(text) {
+        return UserText::Task(note);
+    }
+    parse_peer_message(text).map_or(UserText::Prompt, UserText::Peer)
+}
+
 /// A `!` bash-mode turn: either the command the user ran, or its output.
 /// Claude Code writes these as ordinary user messages wrapping the text in
 /// `<bash-input>` / `<bash-stdout>` + `<bash-stderr>` tags.

@@ -10,6 +10,8 @@ SB_CLAUDE="$SANDBOX/claude"
 SB_APP="$SANDBOX/app"
 SB_AGY="$SANDBOX/agy"
 OWNER="$SANDBOX/owner"
+# Names the window's WebKit data store (CM_DATA_STORE), which each reset replaces.
+STORE="$SANDBOX/store"
 # Never CLAUDE_CONFIG_DIR or CCM_AGY_ROOT: inside a guided run they already point at the sandbox.
 REAL_ROOT="${CLAUDE_REAL_ROOT:-$HOME/.claude}"
 REAL_AGY_ROOT="${CCM_AGY_REAL_ROOT:-$HOME/.gemini/antigravity-cli}"
@@ -113,6 +115,7 @@ reset() {
     if [[ -e "$f" || -L "$f" ]]; then wipe "$f"; fi
   done
   wipe "$SANDBOX/scratch"
+  web_store "$STORE" --new >/dev/null
   for name in "${MIRRORED[@]}"; do
     src="$REAL_ROOT/$name" dst="$SB_CLAUDE/$name"
     [[ -e "$src" ]] || continue
@@ -366,8 +369,8 @@ case "${1:-}" in
   paths) printf 'root=%s\nclaude=%s\napp=%s\nagy=%s\n' "$SANDBOX" "$SB_CLAUDE" "$SB_APP" "$SB_AGY" ;;
   env)
     mkdir -p "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
-    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CCM_AGY_ROOT=%q\nexport CM_GUIDED=1\n' \
-      "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
+    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CCM_AGY_ROOT=%q\nexport CM_DATA_STORE=%q\nexport CM_GUIDED=1\n' \
+      "$SB_CLAUDE" "$SB_APP" "$SB_AGY" "$(web_store "$STORE")"
     ;;
   login-check) login_check "${2:-}" ;;
   reset) reset ;;

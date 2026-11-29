@@ -122,6 +122,7 @@ a_running_copy_takes_no_new_flags() {
   [[ "$(exit_of "$APP" start --sandbox "$HOME/sb")" == 3 ]] || fail "a sandbox for a running copy"
   [[ "$(exit_of "$APP" start --real-claude)" == 3 ]] || fail "the lane for a running copy"
   [[ "$(exit_of "$APP" start)" == 0 ]] || fail "a plain start"
+  [[ "$(exit_of "$APP" start --keep-state)" == 0 ]] || fail "a start keeping state"
   [[ ! -e "$HOLDER" ]] || fail "claimed for a running copy"
   echo "ok a_running_copy_takes_no_new_flags"
 }
@@ -248,11 +249,61 @@ list_names_a_running_copy_and_the_holders() {
   echo "ok list_names_a_running_copy_and_the_holders"
 }
 
+a_fresh_start_drops_the_last_state_and_keep_state_keeps_it() {
+  fixture
+  local stores="$HOME/Library/WebKit/claude-code-manager-app/WebsiteDataStore" old=0f0e0d0c-0000-4000-8000-000000000000
+  mkdir -p "$STATE/config" "$stores/$old"
+  echo "$old" >"$STATE/store"
+  : >"$STATE/config/kept"
+  [[ "$(exit_of "$APP" start --keep-state)" == 1 ]] || fail "the stub build did not fail"
+  [[ -f "$STATE/config/kept" && "$(cat "$STATE/store")" == "$old" && -d "$stores/$old" ]] || fail "--keep-state dropped state"
+  [[ "$(exit_of "$APP" start)" == 1 ]] || fail "the stub build did not fail"
+  [[ ! -e "$STATE/config/kept" && ! -e "$stores/$old" ]] || fail "a fresh start kept the last run's state"
+  [[ "$(cat "$STATE/store")" =~ ^[0-9a-f-]{36}$ && "$(cat "$STATE/store")" != "$old" ]] || fail "no new store: $(cat "$STATE/store")"
+  # A store file cut short names nothing: no store is removed for it, and either start names a new one.
+  mkdir -p "$stores/$old"
+  local flag
+  for flag in "" --keep-state; do
+    : >"$STATE/store"
+    [[ "$(exit_of "$APP" start $flag)" == 1 ]] || fail "the stub build did not fail"
+    [[ -d "$stores/$old" ]] || fail "start $flag on an empty store file removed another copy's store"
+    [[ "$(cat "$STATE/store")" =~ ^[0-9a-f-]{36}$ ]] || fail "start $flag on an empty store file named none"
+  done
+  echo "ok a_fresh_start_drops_the_last_state_and_keep_state_keeps_it"
+}
+
+stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not() {
+  fixture
+  mkdir -p "$STATE/config"
+  # A bridge that ends itself on the quit it is sent, as the app's RunEvent::Exit does.
+  python3 -I -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(1)
+c, _ = s.accept()
+open(sys.argv[2], "w").write(c.makefile().readline())
+c.sendall(b"{\"ok\": true}\n")' "$STATE/config/agent.sock" "$HOME/quit-request" &
+  SLEEPERS+=($!)
+  echo $! >"$STATE/app.pid"
+  for _ in $(seq 50); do [[ -S "$STATE/config/agent.sock" ]] && break; sleep 0.1; done
+  local out
+  out="$("$APP" stop 2>&1)"
+  [[ "$(cat "$HOME/quit-request" 2>/dev/null)" == '{"cmd":"quit"}' ]] || fail "no quit sent: $out"
+  [[ "$out" != *signal* ]] || fail "signalled an app that quit: $out"
+  sleeper
+  echo "$SLEEPER" >"$STATE/app.pid"
+  out="$("$APP" stop 2>&1)"
+  [[ "$out" == *"sending it a signal"* ]] || fail "no signal for a copy with no bridge: $out"
+  if kill -0 "$SLEEPER" 2>/dev/null; then fail "a copy with no bridge kept running"; fi
+  echo "ok stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not"
+}
+
 for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_names_another_checkout \
   the_main_checkout_sees_its_worktrees_paths a_failed_clean_leaves_no_clone a_copys_own_worktree_is_never_a_donor \
   list_names_a_running_copy_and_the_holders claude_bin_is_the_stand_in_only flags_that_contradict_or_reach_a_login_are_refused \
   stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_restart_keeps_a_running_lane_copys_claim \
-  a_running_copy_takes_no_new_flags; do
+  a_running_copy_takes_no_new_flags a_fresh_start_drops_the_last_state_and_keep_state_keeps_it \
+  stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

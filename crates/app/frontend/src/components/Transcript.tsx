@@ -128,6 +128,15 @@ export default function Transcript({
     atBottomRef.current = v;
     setAtBottom(v); // same value ⇒ React bails, so scrolling costs no re-render
   }, []);
+  // Both buttons' state from where the view sits. A programmatic scroll that moves nothing (a session that fits the
+  // viewport) fires no scroll event, so whoever scrolls calls this rather than presetting the state. A hidden view is
+  // sizeless and would read as the bottom, so it keeps its state until shown.
+  const syncEdges = useCallback(() => {
+    const scroller = turnsRef.current;
+    if (!scroller || scroller.clientHeight === 0) return;
+    setPinned(isNearBottom(scroller));
+    setAtTop(scroller.scrollTop < 4); // same-value sets bail in React
+  }, [setPinned]);
   // Re-pins as well as scrolls: the point of the button is to resume following
   // the live tail, not just to move the viewport once.
   const jumpToLatest = useCallback(() => {
@@ -142,6 +151,8 @@ export default function Transcript({
   // A remembered position waiting to be put back once the view can be measured, which it can't while hidden.
   const restoreRef = useRef<ScrollAnchor | null>(null);
   const restoreRaf = useRef(0);
+  // A jump asked for while hidden, which lands once the view is shown.
+  const jumpPending = useRef(false);
   // The latest position measured while scrolling, written once scrolling settles, on switching away, or on unmount.
   const pendingSave = useRef<{ id: string; anchor: ScrollAnchor | null } | null>(null);
   const saveTimer = useRef(0);
@@ -170,9 +181,10 @@ export default function Transcript({
           return;
         }
         scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + anchor.offset;
+        syncEdges();
       });
     });
-  }, [setPinned]);
+  }, [setPinned, syncEdges]);
   const editor = useEditor();
   const sourcePath = session.source_path;
 
@@ -237,7 +249,7 @@ export default function Transcript({
   }, [mode, hasLane]);
   // Why a jump landed nowhere, when it does. Cleared by the next one.
   const [jumpMiss, setJumpMiss] = useState<JumpTarget | null>(null);
-  // Bumped to re-run the jump after leaving a hiding mode, without re-firing it on
+  // Bumped to re-run the jump after leaving a hiding mode or once a hidden view is shown, without re-firing it on
   // every live-tail turn (which depending on the turn lists directly would).
   const [rejump, setRejump] = useState(0);
   const turnLists = useRef({ all: session.turns, visible: visibleTurns });
@@ -317,8 +329,7 @@ export default function Transcript({
     if (!container) return;
     let anchorRaf = 0;
     const onScroll = () => {
-      setPinned(isNearBottom(container));
-      setAtTop(container.scrollTop < 4); // same-value sets bail in React
+      syncEdges();
       // Measured once a frame however fast scroll events fire. Not measured in a branch view (its position isn't
       // the session's), while a restore is pending, or while hidden, where a sizeless view would read as the bottom.
       if (anchorRaf) return;
@@ -340,7 +351,7 @@ export default function Transcript({
       cancelAnimationFrame(restoreRaf.current);
       flushSave();
     };
-  }, [setPinned, flushSave]);
+  }, [syncEdges, flushSave]);
 
   // Switching sessions writes the one being left before the new one's scrolling can replace it.
   useEffect(() => flushSave, [session.id, flushSave]);
@@ -355,24 +366,25 @@ export default function Transcript({
     prevSessionId.current = session.id;
     if (isNewSession) {
       restoreRef.current = null;
+      jumpPending.current = false;
       const saved = scrollToMessage || scrollKeyRef.current.branch ? null : loadPosition(session.id);
-      if (scrollToMessage) {
-        setPinned(false); // the scroll-to-message effect takes over
-      } else if (saved) {
+      if (saved) {
         setPinned(false);
         restoreRef.current = saved;
         if (scrollKeyRef.current.visible) scheduleRestore();
       } else {
-        setPinned(true);
-        bottomRef.current?.scrollIntoView();
+        if (!scrollToMessage) {
+          setPinned(true);
+          bottomRef.current?.scrollIntoView();
+        }
+        // Measured, not preset: the scroll-to-message effect re-measures where it lands, and one that can't
+        // land leaves the view here.
+        syncEdges();
       }
-      // Measure rather than wait for a scroll event: a session that fits the
-      // viewport scrolls nowhere, so no event would clear a stale atTop.
-      setAtTop((turnsRef.current?.scrollTop ?? 0) < 4);
     } else if (atBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [session.id, visibleTurns.length, scrollToMessage?.n, setPinned, scheduleRestore]);
+  }, [session.id, visibleTurns.length, scrollToMessage?.n, setPinned, syncEdges, scheduleRestore]);
 
   // One flash at a time: a jump back to a message flashed moments ago would otherwise be cut short by the
   // earlier flash's timer.
@@ -394,6 +406,10 @@ export default function Transcript({
     };
   }, []);
   useEffect(() => () => window.clearTimeout(flashRef.current?.timer), []);
+
+  // A notice about the previous session's jump has nothing to say about this one. Declared before the jump
+  // effect, which runs after it in the same commit and may set the new session's notice.
+  useEffect(() => setJumpMiss(null), [session.id]);
 
   // Scroll to + flash a specific message (e.g. a fork point opened from the
   // lineage tree). Keyed on the message too, so it also fires when the target is
@@ -418,28 +434,28 @@ export default function Transcript({
       return;
     }
     setJumpMiss(null);
+    jumpPending.current = !scrollKeyRef.current.visible;
+    if (jumpPending.current) return;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
         // Match the turn that COVERS this message uuid — `~=` matches one token
         // in the space-separated uuid list, so a merged assistant turn is found
         // by any of its constituent event uuids, not just head/fork.
-        const el = turnsRef.current?.querySelector<HTMLElement>(
-          `[data-msg-uuids~="${scrollToMessage.uuid}"]`,
-        );
-        if (!el) return;
-        setPinned(false);
+        const scroller = turnsRef.current;
+        const el = scroller?.querySelector<HTMLElement>(`[data-msg-uuids~="${scrollToMessage.uuid}"]`);
+        if (!el || !scroller) return;
         // Short messages centre; a message taller than ~80% of the viewport
         // aligns its TOP just under the header instead — centring a huge turn
         // lands the viewport in its middle, which reads as a random spot.
-        const scroller = turnsRef.current;
-        if (scroller && el.getBoundingClientRect().height > scroller.clientHeight * 0.8) {
+        if (el.getBoundingClientRect().height > scroller.clientHeight * 0.8) {
           const elTop = el.getBoundingClientRect().top;
           const scrollerTop = scroller.getBoundingClientRect().top;
           scroller.scrollTop += elTop - scrollerTop - 16; // 16px breathing room
         } else {
           el.scrollIntoView({ block: "center" });
         }
+        syncEdges();
         flash(el);
         // A find result carries its search: open the bar on it, starting inside this message.
         const { term, uuid } = scrollToMessage;
@@ -453,7 +469,7 @@ export default function Transcript({
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [session.id, scrollToMessage?.uuid, scrollToMessage?.n, rejump, setPinned, findOpenBar, flash]);
+  }, [session.id, scrollToMessage?.uuid, scrollToMessage?.n, rejump, syncEdges, findOpenBar, flash]);
 
   // A jump that landed nowhere can become possible later: showing a rewound
   // branch re-renders the session under the SAME id, so neither the request nor
@@ -467,22 +483,25 @@ export default function Transcript({
     }
   }, [session.turns, visibleTurns, scrollToMessage, jumpMiss]);
 
-  // A notice about the previous session's jump has nothing to say about this one.
-  useEffect(() => setJumpMiss(null), [session.id]);
-
-  // When this tab becomes visible again, put back a position that couldn't be measured while hidden, or restore
+  // When this tab becomes visible again, make a jump or put back a position that couldn't be while hidden, or restore
   // the bottom if we were pinned there: display:none can drift the scroll position, and live turns may have
   // arrived while the pane was hidden (so the old bottom is no longer the bottom).
   useEffect(() => {
     if (!visible) return;
+    if (jumpPending.current) {
+      setRejump((r) => r + 1);
+      return;
+    }
     if (restoreRef.current) {
       scheduleRestore();
       return;
     }
-    if (!atBottomRef.current) return;
-    const raf = requestAnimationFrame(() => bottomRef.current?.scrollIntoView());
+    const raf = requestAnimationFrame(() => {
+      if (atBottomRef.current) bottomRef.current?.scrollIntoView();
+      syncEdges();
+    });
     return () => cancelAnimationFrame(raf);
-  }, [visible, scheduleRestore]);
+  }, [visible, scheduleRestore, syncEdges]);
 
   // ⌘F opens/refocuses the in-session find bar (Zed's buffer search; ⌘⇧F is
   // the global find, handled in App). Only while this tab is showing — with

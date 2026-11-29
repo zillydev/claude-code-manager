@@ -30,16 +30,18 @@ pub fn build_window(app: &AppHandle, label: &str, position: (f64, f64), size: (f
     use crate::agent_bridge::{window_title, Mode};
     let mode = crate::agent_bridge::mode();
     let agent = mode == Mode::Agent;
-    if let Err(e) = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(window_title(mode))
         .inner_size(size.0, size.1)
         .min_inner_size(800.0, 600.0)
         .position(position.0, position.1)
         .resizable(true)
         .visible(!agent)
-        .focused(!agent)
-        .build()
-    {
+        .focused(!agent);
+    if let Some(store) = crate::agent_bridge::data_store() {
+        builder = builder.data_store_identifier(store);
+    }
+    if let Err(e) = builder.build() {
         eprintln!("failed to open new window: {e}");
     }
 }

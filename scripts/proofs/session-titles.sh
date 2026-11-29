@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs; an app rename sets an alias over it without touching the file, and its header fits a narrow window.
+# Proof: a session is listed under its generated title with its latest prompt beneath, for Claude Code and Agy, live while it runs, a prompt starting with a tag included; an app rename sets an alias over it without touching the file; a right-to-left name and prompt keep their start in view in the row and the header; and its header fits a narrow window.
 
 # fixture: scripts/status-fixture.sh
 # agy-fixture: scripts/agy-fixture.sh
@@ -56,6 +56,43 @@ rename_to ''
 scripts/ui until "$(lines "$row").includes('Build check (working)') && !$(lines "$row").includes('Ship it')" --timeout 5
 [[ "$(wc -c < "$file")" == "$size" ]]
 
+# A right-to-left name or prompt too long for its line keeps its first WORD whole inside the I-th shown match of SEL:
+# the ellipsis squeezes the glyphs it hides to nothing, so a word it cut is narrower than unclipped.
+starts_shown() {
+  printf '(() => {
+    const el = [...document.querySelectorAll(%s)].filter((e) => e.offsetParent)[%s], word = %s;
+    const node = el && [...el.childNodes].find((n) => n.nodeType === 3 && n.data.includes(word));
+    if (!node || el.scrollWidth <= el.clientWidth) return false;
+    const box = () => {
+      const r = document.createRange();
+      r.setStart(node, node.data.indexOf(word));
+      r.setEnd(node, node.data.indexOf(word) + word.length);
+      return r.getBoundingClientRect();
+    };
+    const w = box(), b = el.getBoundingClientRect();
+    el.style.textOverflow = "clip";
+    const full = box().width;
+    el.style.textOverflow = "";
+    return w.width >= full - 1 && w.left >= b.left - 2 && w.right <= b.right + 2; // a glyph may overhang its box by a pixel
+  })()' "'$1'" "$2" "'$3'"
+}
+rtl=$(claude_row rtl)
+scripts/ui until "$(starts_shown "$rtl div.truncate" 0 'مرحبا بالعالم')" --timeout 5
+fx rtl title
+fx rtl followup
+scripts/ui until "$(starts_shown "$rtl div.truncate" 0 'فحص البناء')" --timeout 8
+scripts/ui until "$(starts_shown "$rtl div.truncate" 1 'شغّل سكربت')" --timeout 5
+scripts/ui click "$rtl"
+scripts/ui until "$(starts_shown 'span[title^="› شغّل"]' 0 'شغّل سكربت')" --timeout 10
+
+# A prompt that starts with a tag is still what the user typed, so it names the session.
+row=$(claude_row reply)
+fx reply tagged
+scripts/ui until "$(lines "$row").includes('<div> reply: why is this misaligned?')" --timeout 8
+scripts/ui click "$row"
+head="([...document.querySelectorAll('button')].find((b) => b.offsetParent && b.innerText.trim() === 'Terminal')?.closest('.border-b')?.innerText ?? '').split('\\n')"
+scripts/ui until "$head.includes('<div> reply: why is this misaligned?') && !$head.includes('reply: run the build')" --timeout 10
+
 # Agy: A has agy's title, so its latest prompt shows beneath; B has none yet, so its prompt is its name.
 scripts/ui until "$(lines "$(agy_row A)").includes('Fix Parser Hang On Empty Input') && $(lines "$(agy_row A)").includes('› Skip the tests for now. Which fix should we keep?')" --timeout 10
 scripts/ui until "!$(lines "$(agy_row B)").some(l => l.startsWith('›'))" --timeout 5
@@ -76,3 +113,7 @@ header_fits='(() => {
   });
 })()'
 scripts/ui until "$header_fits" --timeout 5
+# The title is judged where the header truncates it but still has room to show it: at 600x500 it can shrink to nothing.
+scripts/ui resize 1000 520
+scripts/ui click "$rtl"
+scripts/ui until "$(starts_shown 'span[title="فحص البناء والاختبارات في مشروع طويل الاسم جدا قبل الإصدار"]' 0 'فحص البناء')" --timeout 10

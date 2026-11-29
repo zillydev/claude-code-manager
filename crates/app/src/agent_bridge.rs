@@ -13,6 +13,7 @@
 //! - `{"cmd":"native","window":"main"}` (AppKit visibility state, for diagnosing a hidden page)
 //! - `{"cmd":"focus","window":"main","focused":true}` (the page hears focus or blur; the window stays put)
 //! - `{"cmd":"effects","clear":false}` (what `outside_effect` recorded instead of doing)
+//! - `{"cmd":"quit"}` (ends the app as Quit anyway does, so what quitting writes gets written)
 //! - `scroll` (x, y, dy), `drag` (from, to, steps), `simhover` (points), `unhover`, `compose` (steps, text),
 //!   `clipboard` (clear), `pasteboard`, and `snap`'s `rect`: the driver's verbs, each described where `handle` runs it
 
@@ -57,6 +58,19 @@ pub fn window_title(mode: Mode) -> &'static str {
 
 pub fn enabled() -> bool {
     mode() == Mode::Agent
+}
+
+/// The WebKit data store a copy's windows share (`CM_DATA_STORE`, a UUID): its own, so no localStorage or IndexedDB
+/// crosses from another copy, whose origin may have been this one's port. `prepare` refuses a copy without one.
+pub fn data_store() -> Option<[u8; 16]> {
+    if mode() == Mode::Off {
+        return None;
+    }
+    data_store_from(std::env::var("CM_DATA_STORE").ok().as_deref())
+}
+
+fn data_store_from(var: Option<&str>) -> Option<[u8; 16]> {
+    var.and_then(|v| uuid::Uuid::parse_str(v.trim()).ok()).map(|u| *u.as_bytes())
 }
 
 /// The account's home directory from the user database. `$HOME` can be pointed anywhere, so the real store is
@@ -260,7 +274,7 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        canonicalize_with_ancestor, claude_sandbox, lane_cwd, mode_from, real_home, record_effect, sandbox_root, sandboxed, window_title, Mode,
+        canonicalize_with_ancestor, claude_sandbox, data_store_from, lane_cwd, mode_from, real_home, record_effect, sandbox_root, sandboxed, window_title, Mode,
     };
 
     fn set() -> Option<OsString> {
@@ -273,6 +287,15 @@ mod tests {
         assert_eq!(mode_from(set(), None), Mode::Agent);
         assert_eq!(mode_from(None, set()), Mode::Guided);
         assert_eq!(mode_from(set(), set()), Mode::Agent);
+    }
+
+    #[test]
+    fn a_data_store_is_named_by_a_uuid_or_not_at_all() {
+        let id = data_store_from(Some("5A0D3C1E-9F1B-4C2A-8E7D-0123456789AB\n")).unwrap();
+        assert_eq!(id[0], 0x5a);
+        assert_eq!(id[15], 0xab);
+        assert_eq!(data_store_from(Some("not-a-uuid")), None);
+        assert_eq!(data_store_from(None), None);
     }
 
     #[test]
@@ -657,6 +680,11 @@ mod imp {
     /// Every window is titled for its mode and loads that copy's own Vite server
     /// (`CM_DEV_URL`) so the binary stays the one `make dev` builds; agent windows start hidden.
     pub fn prepare(context: &mut tauri::Context<tauri::Wry>, mode: Mode) {
+        // WebKit's shared default store holds what every earlier copy wrote, at origins this one's port may reuse.
+        if super::data_store().is_none() {
+            eprintln!("agent bridge: CM_DATA_STORE names no data store (a UUID); scripts/agent-app.sh and scripts/guided.sh name one");
+            std::process::exit(1);
+        }
         let config = context.config_mut();
         for w in config.app.windows.iter_mut() {
             if mode == Mode::Agent {
@@ -664,6 +692,8 @@ mod imp {
                 w.focus = false;
             }
             w.title = window_title(mode).into();
+            // Tauri drops a config window's dataStoreIdentifier, so `start` builds a copy's windows on its own store.
+            w.create = false;
         }
         if let Some(url) = std::env::var("CM_DEV_URL").ok().and_then(|u| u.parse().ok()) {
             config.build.dev_url = Some(url);
@@ -693,6 +723,14 @@ mod imp {
     pub fn start(app: &mut tauri::App, mode: Mode) {
         if mode == Mode::Agent {
             app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        if let Some(store) = super::data_store() {
+            for config in app.config().app.windows.clone() {
+                let built = tauri::WebviewWindowBuilder::from_config(app.handle(), &config).and_then(|b| b.data_store_identifier(store).build());
+                if let Err(e) = built {
+                    eprintln!("agent bridge: cannot open window {:?}: {e}", config.label);
+                }
+            }
         }
         let path = socket_path();
         let _ = std::fs::remove_file(&path);
@@ -810,6 +848,10 @@ mod imp {
         }
         if cmd == "pasteboard" {
             return pasteboard_change_count();
+        }
+        if cmd == "quit" {
+            app.exit(0);
+            return Ok(json!({ "ok": true }));
         }
         let label = req["window"].as_str().unwrap_or("main");
         let win = app.get_webview_window(label).ok_or_else(|| format!("no window {label:?}"))?;
