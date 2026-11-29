@@ -186,24 +186,16 @@ cargo clippy --workspace --all-targets
 
 ```bash
 cd crates/app/frontend
-npx tsc --noEmit && npx vitest run
+npx tsc --noEmit && npx vitest run && npx vite build
 ```
-
-CI runs exactly these: the Rust tests, clippy with `-D warnings`, and the frontend typecheck + tests.
-
-The codebase is deliberately hand-formatted, so `cargo fmt` is **not** enforced.
-
-### Cutting a release
-
-Version lives in `crates/app/tauri.conf.json` (the bundle version) and the three `crates/*/Cargo.toml`. Bump them together, then tag:
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+node --test scripts/ui-page/
 ```
 
-That triggers [`release.yml`](.github/workflows/release.yml), which builds a universal macOS bundle and publishes it. The workflow refuses to run if the tag doesn't match the version in `tauri.conf.json`, so a release can't ship a mislabelled `.dmg`.
+CI runs exactly these: the Rust tests, clippy with `-D warnings`, the frontend typecheck, tests and build, and the driver's page tests. `make test` runs them plus `proj check` and the shell tests, and `make proofs` replays the UI proofs in the hidden agent copy; both need this Mac, so they run locally.
 
-To sign and notarize instead of shipping unsigned, add the `APPLE_*` repo secrets listed in that workflow (requires a paid Apple Developer account); no workflow changes are needed.
+The codebase is deliberately hand-formatted, so `cargo fmt` is **not** enforced.
 
 ## License
 

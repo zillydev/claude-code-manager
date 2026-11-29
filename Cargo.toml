@@ -7,6 +7,14 @@ members = [
     "crates/app",
 ]
 
+# Line tables keep panic and backtrace file:line for our crates; dependencies carry no debuginfo.
+# Full debuginfo puts 20-38 GB in each worktree's target/.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 # `make dev` parses every session file at startup, several times slower unoptimized. Only the
 # crates on that parse path get opt-level 3: doing all deps makes cold builds ~4x the CPU.
 [profile.dev.package.claude-code-manager-core]

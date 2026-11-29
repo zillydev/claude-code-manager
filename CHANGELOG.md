@@ -2,7 +2,7 @@
 
 What changed in each release, written for people using the app. Build-time detail (specs, plans, CI, refactors) is deliberately left out — the commit history has it.
 
-> **Maintenance:** add entries under **Unreleased** on the feature branch, alongside the `FEATURES.md` update. At release time that heading becomes the version. `release.yml` publishes the section matching the tag and fails if it finds none, so a release can't ship without notes.
+> **Maintenance:** add entries under **Unreleased** on the feature branch, alongside the `FEATURES.md` update. At release time that heading becomes the version.
 
 ## Unreleased
 

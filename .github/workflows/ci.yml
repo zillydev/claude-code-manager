@@ -10,6 +10,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# `proj check` and the Tauri proofs (agent copy) need this Mac: they run locally via `make test` / `make proofs`.
 jobs:
   rust:
     # macOS: the app is a macOS Tauri bundle, and the terminal tests exercise
@@ -35,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 26
           cache: npm
           cache-dependency-path: crates/app/frontend/package-lock.json
       - run: npm ci
@@ -45,3 +46,6 @@ jobs:
         run: npx vitest run
       - name: Build
         run: npx vite build
+      - name: Page tests
+        working-directory: .
+        run: node --test scripts/ui-page/
