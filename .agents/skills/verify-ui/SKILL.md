@@ -5,7 +5,7 @@ description: Use before handing any claude-manager change to the user for verifi
 
 # Verify a change in the real app
 
-The user does only the final check. Before you stop and ask for it, exercise the change yourself in the hidden agent copy of the app and fix what you find.
+The user does only the final check, from your screenshots. Before you stop and ask for it, exercise the change yourself in the hidden agent copy of the app and fix what you find.
 
 ## The agent app
 
@@ -107,7 +107,7 @@ When the question is where a control should go or how a screen should look, star
 3. After each step, `scripts/ui snap` and **look at the PNG**: layout, overflow, clipping, alignment, light text on light ground. Check `scripts/ui logs` for errors.
 4. Fix, re-run, repeat until clean. A blank screen or a render loop shows up here, not in vitest.
 5. Save the walk as a proof (below), then run `make proofs`: every proof replays on a fresh copy over its own fixture sandbox, so a change that broke a neighbouring feature fails here instead of in the user's hands.
-6. Close the agent-app pass with a short report (not the user hand-off; that is the next section, "Hand off to the user"): what you exercised, what you fixed, the proofs you added and the `make proofs` result, the final screenshot(s), and only what you could not check (native menus, dialogs, real hover styling, multi-monitor).
+6. Close the pass with the report the user gets ("Hand off to the user"): 1–3 final screenshots (normal + narrow width, or before/after), then **Verified mechanically** (what you exercised, what you fixed, the proofs you added, the `make test` and `make proofs` results) and **What only the user can check**: only what the copy cannot reach (native menus and dialogs, real hover styling, multi-monitor, a macOS desktop seam the change touches), usually empty.
 
 ## Proofs
 
@@ -134,13 +134,17 @@ scripts/ui wait '[data-session-id="…"]' --timeout 10
 
 ## Hand off to the user
 
-After the agent-app pass, the user still checks the feature by hand in a visible dev window on a sandbox (`${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided`, holding `claude/`, `agy/` and `app/`, and naming the window's own WebKit data store in `store`), so their real sessions, config and web storage are never touched. You prepare it and walk them through; they run the app. One guided test at a time.
+The hand-off is the report from step 6 of the loop: the user reviews the screenshots and replies "merge" or what is off, then uses the change in the real app. Backend-only changes report test results without screenshots.
 
-Skip it for backend-only changes (nothing visible to click). When a change only shows on real data, say so and give plain `make dev` steps for the user to run on their own data instead.
+- When the change touches a macOS desktop seam (`/Applications` bundle launch incl. launchd `PATH` and Dock icon, Spaces/focus, the real system clipboard, opening Zed or a browser), **What only the user can check** gets exactly one real-app line for `make dev` / `make install`. A change that only shows on the user's own data gets one `make dev` line the same way.
+
+### Guided check (rare)
+
+Only for a flow that writes real data (permanent delete, mutating `~/.claude/settings.json`) or auth/login, or when the user asks for one. The user runs a visible dev window on a sandbox (`${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided`, holding `claude/`, `agy/` and `app/`, and naming the window's own WebKit data store in `store`), so their real sessions, config and web storage are never touched. You prepare it; they run it at their own pace. One guided test at a time.
 
 1. `scripts/guided.sh reset`, which also names a new web store, so no localStorage or draft from an earlier hand-off is in the window. If it refuses (exit 2), it names the worktree that holds the sandbox: tell the user which one and stop.
-2. Prepare the sandbox: `scripts/guided.sh copy <session-id> [--cwd DIR]` for each real session the test needs, Claude Code or Agy (a standing permission; name those sessions in the hand-off message), hand-write small sessions for exact cases (`scripts/fork-fixture.sh <sandbox>/claude` writes a family of forked sessions, `scripts/agy-fixture.sh <sandbox>/agy` an Agy root), and `scripts/guided.sh settings '<json>'` for app settings.
-3. Tell the user to run exactly `make -C <this worktree's absolute path> dev-guided` (absolute: their terminal is rarely in the repo root) and wait for "it's up". Never run it yourself, as with `make dev`. The first run asks for a one-time `claude auth login` into the sandbox; launching never wipes anything.
-4. Walk one step per message ("do X; you should see Y"). After each, `scripts/ui --guided snap` and look at their window before the next step.
-5. On a bug: fix it, then `scripts/guided.sh reset` and re-prepare only if the setup changed (say so); for Rust changes ask for ⌘⇧R, which rebuilds and keeps the sandbox. After any `reset` while their window is open, also ask for ⌘⇧R (or a relaunch): the running app still holds the old config and session state and would write it back; the relaunched one opens on the reset's new web store.
-6. When done, or when abandoning the hand-off early, `scripts/guided.sh release`.
+2. Prepare the sandbox: `scripts/guided.sh copy <session-id> [--cwd DIR]` for each real session the test needs, Claude Code or Agy (a standing permission; name those sessions in the message), hand-write small sessions for exact cases (`scripts/fork-fixture.sh <sandbox>/claude` writes a family of forked sessions, `scripts/agy-fixture.sh <sandbox>/agy` an Agy root), and `scripts/guided.sh settings '<json>'` for app settings.
+3. Send ONE message: the exact command `make -C <this worktree's absolute path> dev-guided` (absolute: their terminal is rarely in the repo root) and a self-paced checklist of 2–3 bullets ("do X; you should see Y") that they answer once with "merge" or "X is off". Never run it yourself, as with `make dev`. The first run asks for a one-time `claude auth login` into the sandbox; launching never wipes anything.
+4. When they reply, `scripts/ui --guided snap` once if the answer needs a look at their window; never between their steps.
+5. On "X is off": fix it, then `scripts/guided.sh reset` and re-prepare only if the setup changed (say so); for Rust changes ask for ⌘⇧R, which rebuilds and keeps the sandbox. After any `reset` while their window is open, also ask for ⌘⇧R (or a relaunch): the running app still holds the old config and session state and would write it back; the relaunched one opens on the reset's new web store. Send one updated checklist.
+6. When done, or when abandoning the guided check early, `scripts/guided.sh release`.

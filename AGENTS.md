@@ -1,15 +1,25 @@
 # claude-manager
 
+## Development loop
+
+Propose -> Research -> Visual Grill (UI choices only) -> Build -> Rigorous Verify (`make test`, `make proofs`) -> 1–3 final screenshots -> the user says "merge".
+
+- **Research:** ground decisions in real code, real on-disk session files and real CLI output. Findings stay in chat as concise bullets, never a committed `*-notes.md`.
+- **Visual Grill:** only for a real UI/UX choice; skip it for bugfixes and obvious changes. Render 2–3 quick mockups or crops in the hidden agent copy (`verify-ui`, "Brainstorming the UI") and ask at most 2–4 high-impact questions; leave chords and layout minutiae to be judged live.
+- **Specs:** only for multi-part features, at most 150 lines (Problem, Non-goals, State/Invariants, Verification); no `*-notes.md` or `*.patch` in `docs/specs/`. `scripts/tests/spec_hygiene_test.sh` enforces both.
+- **WIP cap:** at most 2 active worktrees (1 feature, 1 urgent fix).
+- **Merging**, only after the user's "merge": `scripts/land.sh <branch> "<msg>" [--todo <id> ...]` from the main checkout. It squash-merges, removes the worktree and branch, closes the todos and never pushes.
+
 ## Definition of done
 
-Before handing a change to the user for verification:
+Before handing a change to the user:
 
-1. `make test`: `make lint` (`proj check` and clippy), `cargo test`, the shell tests (`scripts/tests/guided_test.sh`, `real_claude_test.sh`, `agent_app_test.sh`), the driver's page tests (`node --test scripts/ui-page/`), the frontend tests and `tsc --noEmit`.
+1. `make test`: `make lint` (`proj check` and clippy), `cargo test`, the shell tests in `scripts/tests/` (`guided_test.sh`, `real_claude_test.sh`, `agent_app_test.sh`, `spec_hygiene_test.sh`, `land_test.sh`), the driver's page tests (`node --test scripts/ui-page/`), the frontend tests and `tsc --noEmit`.
 2. For anything the UI shows, use the `verify-ui` skill: exercise the change in the hidden agent app (`scripts/agent-app.sh`, `scripts/ui`), look at the screenshots, check `scripts/ui logs`, and fix what you find. Save that walk as a proof in `scripts/proofs/` (the skill's "Proofs") and run `make proofs`: every proof must pass.
-3. Report what you exercised, the proofs you added and the `make proofs` result, and attach the final screenshot paths; list only what the agent app cannot check.
-4. Hand off to the user in the guided dev window per the `verify-ui` skill ("Hand off to the user"): sandbox, prepared sessions, one step per message. Skip it for backend-only changes; for real-data-only changes give plain `make dev` steps instead.
+3. Report with 1–3 final screenshot paths (e.g. normal + narrow, or before/after; test results only for backend-only changes), split into **Verified mechanically** (what you exercised, the proofs you added, the `make test` and `make proofs` results) and **What only the user can check** (usually empty; a change touching a macOS desktop seam (`/Applications` bundle launch incl. launchd `PATH` and Dock icon, Spaces/focus, the real system clipboard, opening external apps like Zed or a browser) adds exactly 1 real-app line for `make dev` / `make install`, and a change that only shows on the user's own data adds 1 `make dev` line). The user reviews the screenshots and says "merge" or what is off.
+4. Prepare a guided check (`verify-ui`, "Guided check (rare)") only for a flow that writes real data (permanent delete, mutating `~/.claude/settings.json`) or auth/login, or when the user asks: ONE self-paced checklist of 2–3 bullets the user runs and answers once ("merge" or "X is off"), never multi-turn ping-pong.
 
-Never run `make dev` or `make dev-guided`, or otherwise launch the user's own window; the `CM_AGENT` copy is the only instance you start. Dev-loop (`⌘⇧R` rebuild, Vite watch) and memory/allocator notes live in `docs/notes/dev-and-memory.md`.
+Never run `make dev` or `make dev-guided`, or otherwise launch the user's own window; the `CM_AGENT` copy is the only instance you start, and for a guided check you prepare the sandbox and the user runs it. Dev-loop (`⌘⇧R` rebuild, Vite watch) and memory/allocator notes live in `docs/notes/dev-and-memory.md`.
 
 ## Checks
 

@@ -62,6 +62,8 @@ test: lint
 	bash scripts/tests/guided_test.sh
 	bash scripts/tests/real_claude_test.sh
 	bash scripts/tests/agent_app_test.sh
+	bash scripts/tests/spec_hygiene_test.sh
+	bash scripts/tests/land_test.sh
 	node --test scripts/ui-page/
 	npm --prefix crates/app/frontend test
 	cd crates/app/frontend && npx tsc --noEmit
