@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/land.sh against a scratch repo with a bare origin and a stub `proj` that logs its calls, so no real
-# agent copy, todo store or hook is touched.
+# scripts/land.sh against a scratch repo with a bare origin, a stub `proj` and a committed stub scripts/agent-app.sh
+# that log their calls, so no real agent copy, todo store or hook is touched.
 set -euo pipefail
 
 LAND_SRC="$(cd "$(dirname "$0")/.." && pwd)/land.sh"
@@ -30,13 +30,13 @@ fixture() {
   # core.excludesFile and core.attributesFile fall back to $XDG_CONFIG_HOME/git (or ~/.config/git) even without a global config.
   export HOME="$ROOT" XDG_CONFIG_HOME="$ROOT/xdg"
   REPO="$ROOT/repo"
-  LOG="$ROOT/proj.log"
+  LOG="$ROOT/calls.log"
   BR="fix/thing"
   WT="$REPO/worktrees/$BR"
   mkdir -p "$ROOT/bin" "$ROOT/hooks"
   cat >"$ROOT/bin/proj" <<EOF
 #!/bin/sh
-printf '%s|%s\n' "\$(pwd -P)" "\$*" >>"$LOG"
+printf '%s|proj %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
 case "\$1" in todo) [ -z "\${STUB_TODO_FAILS:-}" ] || exit 1 ;; esac
 EOF
   chmod +x "$ROOT/bin/proj"
@@ -50,6 +50,13 @@ EOF
   git -C "$REPO" config core.hooksPath "$ROOT/hooks"
   echo /worktrees/ >>"$REPO/.git/info/exclude"
   printf 'one\ntwo\n' >"$REPO/a.txt"
+  mkdir -p "$REPO/scripts"
+  cat >"$REPO/scripts/agent-app.sh" <<EOF
+#!/bin/sh
+printf '%s|%s %s\n' "\$(pwd -P)" "\$0" "\$*" >>"$LOG"
+[ -z "\${STUB_STOP_FAILS:-}" ] || exit 1
+EOF
+  chmod +x "$REPO/scripts/agent-app.sh"
   commit "$REPO" init
   git init -q --bare "$ROOT/origin.git"
   git -C "$REPO" remote add origin "$ROOT/origin.git"
@@ -79,7 +86,7 @@ state() {
   if [[ -d "$WT" ]]; then git -C "$WT" status --porcelain --untracked-files=all; fi
 }
 
-# A refusal exits with $1, changes nothing and never reaches `proj stop`.
+# A refusal exits with $1, changes nothing and never reaches the worktree's `scripts/agent-app.sh stop` or `proj`.
 refuses() {
   local want="$1" dir="$2" before after
   shift 2
@@ -88,7 +95,7 @@ refuses() {
   after="$(state)"
   [[ "$RC" == "$want" ]] || fail "exit $RC, want $want: $OUT"
   [[ "$before" == "$after" ]] || fail "state changed: $OUT"
-  [[ ! -s "$LOG" ]] || fail "proj ran: $(cat "$LOG")"
+  [[ ! -s "$LOG" ]] || fail "agent-app.sh or proj ran: $(cat "$LOG")"
   [[ "$OUT" == *land:* || "$OUT" == usage:* ]] || fail "no reason given: $OUT"
 }
 
@@ -110,8 +117,8 @@ squashes_one_commit_and_removes_the_worktree_branch_and_todos() {
   [[ -d "$REPO/worktrees" ]] || fail "removed worktrees/ itself"
   if git -C "$REPO" show-ref -q --verify "refs/heads/$BR"; then fail "branch not deleted"; fi
   [[ "$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')" == 1 ]] || fail "worktree still registered"
-  [[ "$(cat "$LOG")" == "$wt_real|stop"$'\n'"$REPO|todo done ab12"$'\n'"$REPO|todo done cd34" ]] ||
-    fail "proj calls: $(cat "$LOG")"
+  [[ "$(cat "$LOG")" == "$wt_real|$wt_real/scripts/agent-app.sh stop"$'\n'"$REPO|proj todo done ab12"$'\n'"$REPO|proj todo done cd34" ]] ||
+    fail "calls: $(cat "$LOG")"
   [[ "$OUT" == *"1 commit(s) ahead of origin/main"* ]] || fail "no ahead count: $OUT"
   [[ "$OUT" != *"WIP cap"* ]] || fail "warned with no other worktrees: $OUT"
   [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$base" ]] || fail "pushed"
@@ -204,6 +211,28 @@ a_locked_worktree_is_refused() {
   echo "ok a_locked_worktree_is_refused"
 }
 
+a_worktree_without_agent_app_is_refused() {
+  fixture
+  git -C "$WT" rm -q scripts/agent-app.sh
+  git -C "$WT" commit -q -m "drop agent-app"
+  refuses 1 "$REPO" "$BR" "Land it"
+  [[ "$OUT" == *"no executable scripts/agent-app.sh"* ]] || fail "refused for another reason: $OUT"
+  echo "ok a_worktree_without_agent_app_is_refused"
+}
+
+a_failed_agent_stop_leaves_main_as_it_was() {
+  fixture
+  local before wt_real
+  wt_real="$(cd "$WT" && pwd -P)"
+  before="$(state)"
+  STUB_STOP_FAILS=1 land_in "$REPO" "$BR" "Land it" --todo ab12
+  [[ "$RC" == 1 ]] || fail "exit $RC: $OUT"
+  [[ "$OUT" == *"could not stop the agent copy"*"scripts/agent-app.sh stop"* ]] || fail "no reason given: $OUT"
+  [[ "$(state)" == "$before" ]] || fail "state changed: $OUT"
+  [[ "$(cat "$LOG")" == "$wt_real|$wt_real/scripts/agent-app.sh stop" ]] || fail "calls: $(cat "$LOG")"
+  echo "ok a_failed_agent_stop_leaves_main_as_it_was"
+}
+
 a_branch_main_already_has_is_refused() {
   fixture
   git -C "$REPO" worktree add -q -b fix/empty "$REPO/worktrees/fix/empty" main
@@ -262,7 +291,7 @@ bad_arguments_print_usage() {
 for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_todo_done_warns_and_keeps_the_merge \
   more_than_two_remaining_worktrees_warn a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
   only_the_main_checkout_on_main_may_land a_missing_or_mismatched_worktree_is_refused a_locked_worktree_is_refused \
-  a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was bad_arguments_print_usage; do
+  a_worktree_without_agent_app_is_refused a_failed_agent_stop_leaves_main_as_it_was a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was bad_arguments_print_usage; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

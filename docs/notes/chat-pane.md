@@ -32,7 +32,7 @@ The session file stays the record: the transcript renders from it through the li
 | `control.rs`, `info.rs` | Control requests (`interrupt`, `set_model`, `get_settings`, …) and their answers; what `initialize` reported, cached per folder in `chat-info.json` |
 | `activity.rs`, `errors.rs`, `returned.rs`, `settings.rs` | The activity row's fold; failures and kept exits; prompts Claude never read, handed back to the box; model/effort defaults written as the TUI's picker writes them |
 
-The pool is `crates/app/src/terminal.rs`: `Host::Pty | Host::Chat` keyed by a fresh uuid per spawn, one host per session. Closing is one path for both kinds (`take` → `teardown`, `CLOSE_GRACE` 3 s); delete and quit wait on it.
+The pool is `crates/app/src/terminal/pool.rs`: `Host::Pty | Host::Chat` keyed by a fresh uuid per spawn, one host per session. Closing is one path for both kinds (`take` → `teardown` in `terminal/teardown.rs`, `CLOSE_GRACE` 3 s); delete and quit wait on it.
 
 **Frontend (`crates/app/frontend/src/`)**: `lib/chatOffer.ts` (the gate), `hooks/useChatDock.tsx` (wires a target to the dock), `hooks/useChat.ts` + `lib/chatStore.ts` + `lib/chat.ts` (per-session chat state for the window's lifetime), `hooks/useDock.tsx` + `components/ComposerDock.tsx` (the dock and its slots), `lib/liveTurn.ts` (one look for a reply streaming, settled and reloaded), and one module per concern: `queue*`, `request*`, `activity*`, `chatErrors`, `slash`/`commandList`, `model`/`modelStore`, `drafts`, `composerHistory`, `chatKeys`, `escStack`.
 

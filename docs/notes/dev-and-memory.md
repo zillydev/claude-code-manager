@@ -3,6 +3,7 @@
 ## `make dev` does not watch Rust files
 
 - `make dev` runs `scripts/dev.sh` (Vite + a relaunch loop on exit code 75), not `cargo tauri dev`. Automatic Rust-watch relaunches stole focus and yanked windows onto the active macOS Space.
+- `scripts/dev.sh` starts only from the user's own interactive terminal: it refuses a non-tty stdin or a Claude Code session (`CLAUDE_CODE_SESSION_ID` / `CLAUDE_CODE_CHILD_SESSION`), and bare `make` / `make -p` run `help`, never `dev`. Agents use `scripts/agent-app.sh`; `scripts/tests/dev_launch_guard_test.sh` holds both.
 - Frontend changes hot-reload through Vite HMR. Do not add a `server.watch.ignored` pattern matching `crates` in `vite.config.ts` — the frontend root is `crates/app/frontend`, so ignoring `**/crates/**` breaks HMR and makes relaunches serve stale modules.
 - Rust changes are picked up by the user pressing **Develop → Rebuild & Relaunch (`⌘⇧R`)** inside the dev window, which rebuilds while windows stay up and restores open windows/sessions. Tell the user to press `⌘⇧R` after a Rust change instead of restarting `make dev`.
 

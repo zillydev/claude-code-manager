@@ -4,6 +4,21 @@
 # Nothing watches files, so edits never restart the window on their own.
 set -euo pipefail
 
+# A window that takes focus over the user's own desktop, so only the user's own terminal starts it. No override:
+# an agent would set it.
+why=""
+if [[ -n "${CLAUDE_CODE_SESSION_ID+x}" ]]; then why="CLAUDE_CODE_SESSION_ID is set"
+elif [[ -n "${CLAUDE_CODE_CHILD_SESSION+x}" ]]; then why="CLAUDE_CODE_CHILD_SESSION is set"
+elif [[ ! -t 0 ]]; then why="stdin is not a terminal"; fi
+if [[ -n "$why" ]]; then
+  {
+    echo "[dev] refusing to start ($why): make dev opens a visible window on the real ~/.claude and"
+    echo "[dev] ~/.gemini (make dev-guided on the guided sandbox), so both run only from the user's own terminal."
+    echo "[dev] Agents use the hidden copy instead: scripts/agent-app.sh start, driven with scripts/ui."
+  } >&2
+  exit 1
+fi
+
 if [[ "${GUIDED:-}" == 1 ]]; then
   for v in $(compgen -e); do
     if [[ "$v" == CLAUDE* || "$v" == CCM_AGY_* ]]; then unset "$v"; fi

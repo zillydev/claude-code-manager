@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type Component
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, ImageOff } from "lucide-react";
+import { useFlash } from "../hooks/useFlash";
 import InlineImage from "./InlineImage";
 import { codeImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, type ImageLoader } from "../lib/imagePaths";
 import { fileLinkLabel } from "../lib/fileLink";
@@ -46,19 +47,11 @@ function useLocalImage(path: string): Status {
 }
 
 function CopyPath({ path }: { path: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, flashCopied] = useFlash<true>(1500);
   return (
     <button
       type="button"
-      onClick={() =>
-        navigator.clipboard.writeText(path).then(
-          () => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          },
-          () => {},
-        )
-      }
+      onClick={() => navigator.clipboard.writeText(path).then(() => flashCopied(true), () => {})}
       className="shrink-0 inline-flex h-[1lh] items-center text-[var(--color-text-dim)] hover:text-[var(--color-accent)] transition-colors"
       title="Copy path"
     >

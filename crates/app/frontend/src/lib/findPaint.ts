@@ -165,19 +165,15 @@ export function gutterMarks(container: HTMLElement, matches: FindMatch[], active
   return out;
 }
 
-/** Rebuild the scroller's compositing layer for two frames. WKWebView repaints less than it painted when a
- *  highlight changes, leaving bands of the old colour; only a full re-raster clears them. Returns a cancel. */
+// Long enough to be composited for a few frames; an identity transform, so nothing moves.
+const RERASTER: KeyframeAnimationOptions = { duration: 64, fill: "none" };
+
+/** Rebuild the scroller's compositing layer. WKWebView repaints less than it painted when a highlight changes,
+ *  leaving bands of the old colour; only a full re-raster clears them. A running transform animation gives the
+ *  scroller its own layer and its end drops it, re-rastering the content both times. Returns a cancel. */
 export function rerasterize(scroller: HTMLElement): () => void {
-  scroller.style.willChange = "transform";
-  let raf2 = 0;
-  const raf1 = requestAnimationFrame(() => {
-    raf2 = requestAnimationFrame(() => (scroller.style.willChange = ""));
-  });
-  return () => {
-    cancelAnimationFrame(raf1);
-    cancelAnimationFrame(raf2);
-    scroller.style.willChange = "";
-  };
+  const layer = scroller.animate([{ transform: "translateZ(0)" }, { transform: "translateZ(0)" }], RERASTER);
+  return () => layer.cancel();
 }
 
 export function clearHighlights(): void {

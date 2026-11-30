@@ -57,6 +57,8 @@ WT="$(real "$WT")"
 [[ ! -e "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)/locked" ]] ||
   die "worktrees/$BRANCH is locked; unlock it with 'git worktree unlock worktrees/$BRANCH' first"
 [[ "$(git rev-list --count "main..refs/heads/$BRANCH")" -gt 0 ]] || die "$BRANCH has no commits that main lacks"
+AGENT_APP="$WT/scripts/agent-app.sh"
+[[ -x "$AGENT_APP" ]] || die "worktrees/$BRANCH has no executable scripts/agent-app.sh to stop its agent copy with"
 
 # merge-tree computes the squash result without touching the index, so conflicts and no-op merges stop here.
 if ! MERGED="$(git merge-tree --write-tree --no-messages main "refs/heads/$BRANCH")"; then
@@ -65,7 +67,7 @@ fi
 MERGED="${MERGED%%$'\n'*}"
 [[ "$MERGED" != "$(git rev-parse 'main^{tree}')" ]] || die "squashing $BRANCH into main changes nothing"
 
-(cd "$WT" && "$PROJ" stop) || die "could not stop the agent copy of worktrees/$BRANCH ($PROJ stop)"
+(cd "$WT" && "$AGENT_APP" stop) || die "could not stop the agent copy of worktrees/$BRANCH (scripts/agent-app.sh stop)"
 
 # main was clean before the squash, so a hard reset only drops the squash (and anything a failing hook staged).
 undo_squash() {

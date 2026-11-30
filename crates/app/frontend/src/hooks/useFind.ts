@@ -63,6 +63,7 @@ export function useFind(
   containerRef: React.RefObject<HTMLElement | null>,
   turns: RenderedTurn[],
   mode: AppearanceMode = DEFAULT_MODE,
+  keptTop?: React.RefObject<boolean>,
 ): UseFind {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -109,6 +110,10 @@ export function useFind(
   activeRef.current = activeIndex;
   // What the reveal keys were made against: they name turns by index, so a reindex leaves them on other turns.
   const revealedFor = useRef({ turns, mode });
+  // The active match a mode switch re-indexed onto while the view kept its top turn (`keptTop`, set by the scroll
+  // hook's layout effect earlier in the same commit): the commits that settle the switch onto this match leave the
+  // scroll alone.
+  const switchedOnto = useRef<FindMatch | null>(null);
 
   const openBar = useCallback((prefill?: string | null, startTurn?: number) => {
     setOpen(true);
@@ -143,6 +148,7 @@ export function useFind(
     const prior = revealedFor.current;
     revealedFor.current = { turns, mode };
     const reindexed = prior.mode !== mode || turnsReindexed(prior.turns, turns);
+    switchedOnto.current = null;
     const resetReveals = (key: string | null) => {
       if (!reindexed) return;
       setRevealedKeys((prev) =>
@@ -180,9 +186,10 @@ export function useFind(
       startTurn = startAt.turn;
     }
     const active = activeIndexAfterSearch(activeRef.current, all, fresh, startTurn);
+    if (prior.mode !== mode && keptTop?.current) switchedOnto.current = all[active] ?? null;
     setActiveIndex(active);
     resetReveals(all[active] ? revealKey(all[active]) : null);
-  }, [open, searchedQuery, opts, turns, mode, containerRef, startAt]);
+  }, [open, searchedQuery, opts, turns, mode, containerRef, startAt, keptTop]);
 
   // Stepping onto a match inside a collapsed body opens that body.
   useEffect(() => {
@@ -206,11 +213,17 @@ export function useFind(
       return rerasterize(container);
     }
     const activeRange = paintHighlights(container, matches, activeIndex);
-    // A switch keeps the viewport where it was; only stepping or a reveal scrolls.
+    // A switch that kept the top turn keeps the viewport where it was; only stepping or a reveal scrolls.
     const last = scrolledFor.current;
     const moved = last?.matches !== matches || last.activeIndex !== activeIndex || last.revealedKeys !== revealedKeys;
     scrolledFor.current = { matches, activeIndex, revealedKeys };
-    if (activeRange && moved) scrollMatchIntoView(activeRange);
+    const switched = switchedOnto.current;
+    const active = matches[activeIndex];
+    const settlingSwitch = !!switched && !!active && sameMatches([switched], [active]);
+    if (moved && !settlingSwitch) {
+      switchedOnto.current = null;
+      if (activeRange) scrollMatchIntoView(activeRange);
+    }
     painted.current = true;
     const cancelReraster = rerasterize(container);
     const next = gutterMarks(container, matches, activeIndex);

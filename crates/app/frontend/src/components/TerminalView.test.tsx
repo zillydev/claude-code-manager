@@ -85,8 +85,6 @@ const button = (name: string) => container.querySelector(`[data-terminal-${name}
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => (cb(0), 1));
-  vi.stubGlobal("cancelAnimationFrame", () => {});
   h.open.length = 0;
   h.answer = started;
   h.chat = { run: "idle", prompts: [] };

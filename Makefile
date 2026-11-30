@@ -1,8 +1,30 @@
-.PHONY: dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real print clean
+
+# Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
+.DEFAULT_GOAL := help
 
 # Vite dev-server port for `make dev` (Tauri's devUrl is overridden to match).
 # Override e.g. `make dev PORT=3000`.
 PORT ?= 5173
+
+help:
+	@echo 'usage: make <target>'
+	@printf '  %-15s %s\n' \
+	  help 'this list' \
+	  dev 'the app in dev mode, a visible window on your real data (your own terminal only)' \
+	  dev-guided 'make dev on the guided sandbox (your own terminal only)' \
+	  agent 'start the hidden agent copy (scripts/agent-app.sh start)' \
+	  agent-stop 'stop the hidden agent copy (scripts/agent-app.sh stop)' \
+	  build 'compile the Rust workspace and the frontend, no bundle' \
+	  app 'build the macOS app bundle and dmg' \
+	  install 'make app, then install it into /Applications' \
+	  lint 'scripts/check against the ratchet, then clippy' \
+	  test 'make lint, then every Rust, shell, Python, page and frontend test' \
+	  claude-version 'check the SDK wire recordings match the installed claude' \
+	  proofs 'replay every scripts/proofs/*.sh on a fresh agent copy' \
+	  smoke-real 'the installed claude and agy in the hidden copy (real model turns)' \
+	  print 'list sessions through the CLI' \
+	  clean 'remove build output and node_modules'
 
 # Launch the desktop app in dev mode (scripts/dev.sh). Frontend edits hot-reload
 # via Vite HMR. Rust edits never restart the app on their own (a restart steals
@@ -66,7 +88,9 @@ test: lint
 	bash scripts/tests/real_agy_test.sh
 	bash scripts/tests/agent_app_test.sh
 	bash scripts/tests/spec_hygiene_test.sh
+	bash scripts/tests/file_size_test.sh
 	bash scripts/tests/land_test.sh
+	bash scripts/tests/dev_launch_guard_test.sh
 	python3 -B scripts/tests/check_test.py
 	node --test scripts/ui-page/
 	python3 -B -m unittest discover -s scripts/proofs/lib -p '*_test.py'

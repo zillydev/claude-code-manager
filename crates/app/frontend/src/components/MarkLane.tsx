@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Flag, GitFork, Undo2 } from "lucide-react";
+import { observeContentResize } from "../lib/contentResize";
 import { mergeTicks, tickFraction, type Mark } from "../lib/sessionMarks";
 
 /** The lane's width, beside the scrollbar track. Fixed: it does not follow the density scale. */
@@ -32,59 +33,36 @@ export default function MarkLane({
   const [tops, setTops] = useState<(number | null)[]>([]);
   const marksRef = useRef(marks);
   marksRef.current = marks;
-  const measuredHeight = useRef(-1);
-  const raf = useRef(0);
 
   const measure = useCallback(() => {
-    cancelAnimationFrame(raf.current);
-    raf.current = requestAnimationFrame(() => {
-      const scroller = scrollerRef.current;
-      const lane = laneRef.current;
-      // A hidden pane has no size: every tick would gather at the top.
-      if (!scroller || !lane || scroller.clientHeight === 0) return;
-      const contentTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
-      const height = scroller.scrollHeight;
-      const laneH = lane.clientHeight;
-      measuredHeight.current = height;
-      setTops(
-        marksRef.current.map((m) => {
-          const el = scroller.querySelector<HTMLElement>(`[data-msg-uuids~="${m.uuid}"]`);
-          if (!el) return null;
-          const y = tickFraction(el.getBoundingClientRect().top - contentTop, height) * laneH;
-          return Math.min(y, laneH - TICK_PX);
-        }),
-      );
+    const scroller = scrollerRef.current;
+    const lane = laneRef.current;
+    // A hidden pane has no size: every tick would gather at the top.
+    if (!scroller || !lane || scroller.clientHeight === 0) return;
+    const contentTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
+    const height = scroller.scrollHeight;
+    const laneH = lane.clientHeight;
+    const next = marksRef.current.map((m) => {
+      const el = scroller.querySelector<HTMLElement>(`[data-msg-uuids~="${m.uuid}"]`);
+      if (!el) return null;
+      const y = tickFraction(el.getBoundingClientRect().top - contentTop, height) * laneH;
+      return Math.min(y, laneH - TICK_PX);
     });
+    // A streaming reply resizes the content on every delta; ticks that did not move cost no render.
+    setTops((prev) => (prev.length === next.length && prev.every((t, i) => t === next[i]) ? prev : next));
   }, [scrollerRef]);
 
   const markKey = marks.map((m) => `${m.target}${m.hidden ? "h" : ""}`).join(" ");
-  useEffect(() => {
+  // Before paint, so a re-wrap never shows ticks at the old layout's heights.
+  useLayoutEffect(() => {
     if (visible) measure();
   }, [markKey, contentKey, visible, measure]);
 
+  // Anything that moves messages resizes the content: a tool result expanding, an image finishing loading.
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(scroller);
-    // Expanding or collapsing a tool result moves everything below it.
-    let clickRaf = 0;
-    const onClick = () => {
-      cancelAnimationFrame(clickRaf);
-      clickRaf = requestAnimationFrame(measure);
-    };
-    scroller.addEventListener("click", onClick);
-    // Content can grow with no event at all, as when an image finishes loading.
-    const iv = setInterval(() => {
-      if (scroller.clientHeight > 0 && scroller.scrollHeight !== measuredHeight.current) measure();
-    }, 1000);
-    return () => {
-      ro.disconnect();
-      scroller.removeEventListener("click", onClick);
-      cancelAnimationFrame(clickRaf);
-      cancelAnimationFrame(raf.current);
-      clearInterval(iv);
-    };
+    return observeContentResize(scroller, measure);
   }, [scrollerRef, measure]);
 
   const groups = useMemo(() => {

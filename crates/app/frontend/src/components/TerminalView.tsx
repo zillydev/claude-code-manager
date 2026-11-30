@@ -327,40 +327,44 @@ export default function TerminalView({
     t.options.theme = terminalTheme(resolvedTheme);
   }, [resolvedTheme]);
 
-  const openedRef = useRef(false);
-  // On first activation (pane visible): open the xterm into the now-laid-out
-  // host, fit, and spawn (or take) the PTY at that size. On later activations
-  // refit and resize.
+  // The terminal last opened into the host. StrictMode's remount swaps in a fresh one, which must open too.
+  const openedRef = useRef<Terminal | null>(null);
+  // On first activation (pane visible): open the xterm into the host, fit, and spawn (or take) the PTY at that
+  // size. Effects run after the commit that shows the pane, so the host is laid out when xterm measures its cell.
+  // On later activations refit and resize.
   useEffect(() => {
     if (!active) return;
     const t = termRef.current;
     const f = fitRef.current;
     const host = hostRef.current;
     if (!t || !f || !host) return;
-    const raf = requestAnimationFrame(async () => {
-      if (!openedRef.current) {
-        openedRef.current = true;
-        t.open(host);
-        try {
-          f.fit();
-        } catch {
-          /* ignore */
-        }
-        // Wait until the output/exit listeners are attached before spawning, so
-        // the CLI's first paint is never emitted into the void.
-        await listenersReady.current;
-        await openPtyRef.current();
-      } else {
-        try {
-          f.fit();
-        } catch {
-          /* ignore */
-        }
-        resizeRef.current(t);
+    if (openedRef.current !== t) {
+      openedRef.current = t;
+      t.open(host);
+      try {
+        f.fit();
+      } catch {
+        /* ignore */
       }
-      setFocusAsk((n) => n + 1);
-    });
-    return () => cancelAnimationFrame(raf);
+      // Wait until the output/exit listeners are attached before spawning, so
+      // the CLI's first paint is never emitted into the void.
+      const ready = listenersReady.current;
+      void (async () => {
+        await ready;
+        // Disposed meanwhile (StrictMode's remount): its replacement spawns the PTY.
+        if (termRef.current !== t) return;
+        await openPtyRef.current();
+        setFocusAsk((n) => n + 1);
+      })();
+      return;
+    }
+    try {
+      f.fit();
+    } catch {
+      /* ignore */
+    }
+    resizeRef.current(t);
+    setFocusAsk((n) => n + 1);
   }, [active]);
 
   // The view's first safe button when no terminal runs, so ⌘E then Enter reaches it; otherwise the terminal.

@@ -1,7 +1,8 @@
-import { useState, useCallback, useRef, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useSessions, useTranscript } from "./hooks/useSessions";
 import Sidebar from "./components/Sidebar";
+import type { SidebarTab } from "./components/sidebar/SidebarTabs";
 import Transcript from "./components/Transcript";
 import TerminalPane, { type TerminalPaneHandle } from "./components/TerminalPane";
 import TabToggle from "./components/TabToggle";
@@ -12,13 +13,8 @@ import Spinner from "./components/Spinner";
 import DevRebuildBanner from "./components/DevRebuildBanner";
 import ConfirmStopDialog from "./components/ConfirmStopDialog";
 import { SessionHeading } from "./components/SessionHeading";
-import { subscribe } from "./lib/unlisten";
 import { keepNativeMenuToFields } from "./lib/nativeMenu";
-import { workingSessions } from "./lib/closeGuard";
-import { requestCards } from "./lib/requestCards";
-import { missingNotice, resolveLink } from "./lib/sessionLink";
-import { tabOnOpen, type SessionTab } from "./lib/sessionTab";
-import type { Provider, SessionSummary } from "./types";
+import type { SessionTab } from "./lib/sessionTab";
 import { ChevronsRight } from "lucide-react";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useActivity } from "./hooks/useActivity";
@@ -28,46 +24,32 @@ import { LiveTurns } from "./components/LiveArea";
 import { useWindowFocused } from "./hooks/useWindowFocused";
 import { useConfig } from "./hooks/useConfig";
 import { useWindowView } from "./hooks/useWindowView";
-import { nextMode } from "./lib/appearance";
 import type { ForkRef, RenderedTurn } from "./types";
 import { useSessionMeta } from "./hooks/useSessionMeta";
 import { sessionLines } from "./lib/sessionMeta";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { providerName, providerOf } from "./lib/provider";
-import { chatOffered, newSessionTab } from "./lib/chatOffer";
-import { draggedWidth, sidebarWidthFor } from "./lib/sidebarWidth";
+import { providerName } from "./lib/provider";
+import { chatOffered } from "./lib/chatOffer";
+import { basename, useSessionTarget, type TerminalStatus } from "./hooks/useSessionTarget";
+import { confirmStop, useStopPrompts } from "./hooks/useStopPrompts";
+import { useTerminalBind } from "./hooks/useTerminalBind";
+import { useSidebarResize } from "./hooks/useSidebarResize";
+import { useDevRestore } from "./hooks/useDevRestore";
+import { useAppShortcuts } from "./hooks/useAppShortcuts";
 
 const NO_TURNS: RenderedTurn[] = [];
-const onWindowResize = (cb: () => void) => {
-  window.addEventListener("resize", cb);
-  return () => window.removeEventListener("resize", cb);
-};
-
-const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
-
-/** A confirmed close ends this window's hosts, and with them the requests it drew cards for. */
-function confirmStop(kind: "close" | "quit") {
-  if (kind === "close") requestCards.closing();
-  return invoke(kind === "close" ? "confirm_close" : "confirm_quit");
-}
 
 export default function App() {
   const { sessions, loading, refresh } = useSessions();
   const { transcript, loading: txLoading, open, close } = useTranscript();
-  // Sidebar width/collapsed + the launch default tab are config-backed. Width is
-  // mirrored locally for smooth dragging (synced from config except mid-drag).
+  // Sidebar width/collapsed + the launch default tab are config-backed.
   const { config, setConfig, loaded: configLoaded } = useConfig();
   const collapsed = config.ui.sidebarCollapsed;
-  const [sidebarWidth, setSidebarWidth] = useState(config.ui.sidebarWidth);
   const [activeTab, setActiveTab] = useState<SessionTab>("manager");
   const { mode, setMode } = useWindowView();
-  // Read by the shortcut handler, which subscribes once.
-  const modeKeyRef = useRef({ modeId: mode.id, onTerminal: activeTab === "terminal" });
-  modeKeyRef.current = { modeId: mode.id, onTerminal: activeTab === "terminal" };
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Obsidian-style sidebar tabs. Tab state lives here (single writer) because
   // the ⌘F/⌘⇧F shortcuts and the find prefill flow through App.
-  const [sidebarTab, setSidebarTab] = useState<"sessions" | "bookmarks" | "find" | "open">("sessions");
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("sessions");
   const [findActivate, setFindActivate] = useState<{ q: string | null; n: number }>({
     q: null,
     n: 0,
@@ -85,7 +67,7 @@ export default function App() {
   // ⌘1/⌘2 — show a sidebar tab (expanding a collapsed sidebar, like ⌘⇧F).
   // ⌘3 goes through openFindTab so the find input also takes focus.
   const showSidebarTab = useCallback(
-    (t: "sessions" | "bookmarks" | "open") => {
+    (t: Exclude<SidebarTab, "find">) => {
       setConfig({ ui: { sidebarCollapsed: false } });
       setSidebarTab(t);
     },
@@ -93,57 +75,17 @@ export default function App() {
   );
   // Per-session terminal liveness for THIS window: drives the Terminal tab dot
   // and enables the close-✕. Fed by TerminalView via TerminalPane's onStatus.
-  const [terminalStatus, setTerminalStatus] = useState<
-    Record<string, "live" | "exited" | "busy">
-  >({});
+  const [terminalStatus, setTerminalStatus] = useState<Record<string, TerminalStatus>>({});
   // Same facts, read synchronously by openSession — which must stay
   // identity-stable (it is a prop of memoized panes), so it can't close over
   // the state itself.
   const terminalStatusRef = useRef(terminalStatus);
   terminalStatusRef.current = terminalStatus;
-  // The single open session, shared by BOTH tabs: Manager renders its transcript,
-  // Terminal runs its `claude` process. `cwd` set ⇒ a freshly-created session whose
-  // file doesn't exist until the first turn — the effect below polls for it.
-  const [target, setTarget] = useState<{
-    sessionId: string;
-    filePath: string;
-    projectLabel: string;
-    cwd?: string;
-    provider: Provider;
-    /** Message uuid to scroll the transcript to on open (e.g. a fork point). */
-    /** Scroll request as an EVENT: `n` bumps on every jump, so clicking the
-     *  same bookmark/result again re-scrolls even though the uuid is equal. */
-    scrollToMessage?: { uuid: string; n: number; term?: string };
-    /** Show the branch this message is on instead of the one the file ends
-     *  with. Set only by "Show this branch"; opening any session clears it. */
-    branchUuid?: string;
-  } | null>(null);
-  // The tab each session was last showing in this window, so switching back returns to it.
-  const lastTab = useRef(new Map<string, SessionTab>());
-  const targetId = target?.sessionId;
-  useEffect(() => {
-    if (targetId) lastTab.current.set(targetId, activeTab);
-  }, [targetId, activeTab]);
 
   // Live per-session activity (epoch s of last real turn) for the sidebar
   // running dot, and the per-session last-viewed times that drive "unread".
   const activity = useActivity();
 
-  // Closing this window (⌘W) or quitting (⌘Q) kills the terminals it hosts; the backend sends
-  // their ids and this decides — confirm at once when none is mid-turn, else ask.
-  const [stopPrompt, setStopPrompt] = useState<{ kind: "close" | "quit"; sessions: SessionSummary[] } | null>(null);
-  const closeGuardRef = useRef({ sessions, activity });
-  closeGuardRef.current = { sessions, activity };
-  useEffect(() => {
-    const handle = (kind: "close" | "quit") => (e: { payload: string[] }) => {
-      const { sessions: all, activity: act } = closeGuardRef.current;
-      const working = workingSessions(e.payload, all, act);
-      if (working.length === 0) confirmStop(kind);
-      else setStopPrompt({ kind, sessions: working });
-    };
-    const subs = [subscribe<string[]>("close-requested", handle("close"), "window"), subscribe<string[]>("quit-requested", handle("quit"), "window")];
-    return () => subs.forEach((s) => s.off());
-  }, []);
   // "Viewed" means seen, not merely open: a session live-tailing in a window on
   // another Space isn't being read, so its turns must still count as unread.
   const windowFocused = useWindowFocused();
@@ -162,38 +104,56 @@ export default function App() {
     invoke("set_last_viewed", { map: lastViewed }).catch(() => {});
   }, [lastViewed]);
 
+  const { meta, migrateSession, dropSession } = useSessionMeta();
+  const heading = transcript ? sessionLines(meta, transcript) : null;
+  const metaOpsRef = useRef({ migrateSession, dropSession, refresh });
+  metaOpsRef.current = { migrateSession, dropSession, refresh };
+
+  const chatPaneEnabled = config.sessions.chatPaneEnabled;
+  const {
+    target,
+    setTarget,
+    lastTab,
+    openSession,
+    jumpToMessage,
+    fileMissing,
+    openMissing,
+    setOpenMissing,
+    openForkedSession,
+    newSession,
+    switchToTerminal,
+    showBranch,
+    exitBranch,
+  } = useSessionTarget({
+    sessions,
+    loading,
+    refresh,
+    open,
+    close,
+    activity,
+    windowFocused,
+    setLastViewed,
+    activeTab,
+    setActiveTab,
+    terminalStatusRef,
+    chatPaneEnabled,
+  });
+  const {
+    stopPrompt,
+    setStopPrompt,
+    deletePrompt,
+    setDeletePrompt,
+    deleteError,
+    setDeleteError,
+    trashSessions,
+    deleteSessions,
+    takeOver,
+    setTakeOver,
+    requestTakeOver,
+  } = useStopPrompts({ sessions, activity, target, setTarget, refresh, metaOpsRef });
+
   // Session whose lineage tree is shown in the overlay (null = closed).
   const [lineageFor, setLineageFor] = useState<string | null>(null);
-
-  // Open an existing session (Manager + Terminal both follow `target`).
-  // `scrollToMessage` optionally scrolls the transcript to a specific message
-  // (e.g. a fork point opened from the lineage tree).
-  const openSession = useCallback(
-    (s: { id: string; file_path: string; project_label: string; newCwd?: string; provider?: Provider }, scrollToMessage?: string, term?: string) => {
-      setTarget((prev) => {
-        setActiveTab((cur) =>
-          tabOnOpen({
-            current: cur,
-            jump: !!scrollToMessage,
-            sameSession: prev?.sessionId === s.id,
-            remembered: lastTab.current.get(s.id),
-            terminalLive: terminalStatusRef.current[s.id] === "live",
-          }),
-        );
-        return {
-          sessionId: s.id,
-          filePath: s.file_path,
-          projectLabel: s.project_label,
-          cwd: s.newCwd,
-          provider: providerOf(s),
-          scrollToMessage: scrollToMessage
-            ? { uuid: scrollToMessage, n: (prev?.scrollToMessage?.n ?? 0) + 1, term }
-            : undefined,
-        };
-      });
-    },
-    [],
-  );
 
   // Memoised: Transcript keys its marks on these identities.
   const openId = transcript?.id ?? null;
@@ -207,50 +167,9 @@ export default function App() {
     }
     return { summary, parent, derived };
   }, [sessions, openId]);
-  const targetRef = useRef(target);
-  targetRef.current = target;
-  const jumpToMessage = useCallback(
-    (uuid: string) => {
-      const t = targetRef.current;
-      if (t) openSession({ id: t.sessionId, file_path: t.filePath, project_label: t.projectLabel, provider: t.provider }, uuid);
-    },
-    [openSession],
-  );
-
-  // A session to open by id — from a clicked link, or a fork just written — held until the session list can answer.
-  // The open session's file was looked for and isn't there: a new session before its first message, or one
-  // whose file is gone (deleted outside the app, or a restored view of it).
-  const [fileMissing, setFileMissing] = useState(false);
-  const [pendingOpen, setPendingOpen] = useState<{ id: string; refreshed: boolean; source: "link" | "fork" } | null>(null);
-  const [openMissing, setOpenMissing] = useState<string | null>(null);
-  const openSessionById = useCallback((id: string, source: "link" | "fork") => {
-    setOpenMissing(null);
-    setPendingOpen({ id, refreshed: false, source });
-  }, []);
-  const openForkedSession = useCallback((id: string) => openSessionById(id, "fork"), [openSessionById]);
-  useEffect(() => {
-    const sub = subscribe<string>("open-session-link", (e) => openSessionById(e.payload, "link"), "window");
-    // Only once listening: the backend holds a link until this window can receive it.
-    sub.ready.then(() => invoke("link_listener_ready"));
-    return sub.off;
-  }, [openSessionById]);
-  useEffect(() => {
-    if (!pendingOpen) return;
-    const r = resolveLink(pendingOpen.id, sessions, loading, pendingOpen.refreshed);
-    if (r.kind === "open") {
-      setPendingOpen(null);
-      openSession(r.session);
-    } else if (r.kind === "refresh") {
-      setPendingOpen({ ...pendingOpen, refreshed: true });
-      refresh();
-    } else if (r.kind === "missing") {
-      setPendingOpen(null);
-      setOpenMissing(missingNotice(pendingOpen.source));
-    }
-  }, [pendingOpen, sessions, loading, openSession, refresh]);
 
   const onTerminalStatus = useCallback(
-    (sid: string, status: "live" | "exited" | "busy") =>
+    (sid: string, status: TerminalStatus) =>
       setTerminalStatus((m) => (m[sid] === status ? m : { ...m, [sid]: status })),
     [],
   );
@@ -261,346 +180,34 @@ export default function App() {
     if (target) invoke("terminal_close", { sessionId: target.sessionId }).catch(() => {});
   }, [target]);
 
-  // A CLI still running would write after its session's files went, so each terminal closes first, awaited: an agy
-  // holds its session's lock until it exits. Asks first, the way ⌘W does, if a CLI is mid-turn in any of them.
-  const [deletePrompt, setDeletePrompt] = useState<{ all: SessionSummary[]; working: SessionSummary[] } | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const trashSessions = useCallback(
-    async (all: SessionSummary[]) => {
-      await Promise.all(all.map((s) => invoke("terminal_close", { sessionId: s.id }).catch(() => {})));
-      const results = await Promise.allSettled(all.map((s) => invoke("delete_session", { filePath: s.file_path })));
-      const deleted = all.filter((_, i) => results[i].status === "fulfilled");
-      const failed = results.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []));
-      // A trashed Claude session can come back with its tags; a deleted Agy session cannot.
-      for (const s of deleted) if (providerOf(s) === "agy") metaOpsRef.current.dropSession(s.id);
-      if (deleted.some((s) => s.id === target?.sessionId)) setTarget(null);
-      setDeleteError(failed.length > 0 ? failed.join("\n") : null);
-      refresh();
-    },
-    [target, refresh],
-  );
-  const deleteSessions = useCallback(
-    async (all: SessionSummary[]) => {
-      const working = workingSessions(
-        all.map((s) => s.id),
-        sessions,
-        activity,
-      );
-      if (working.length > 0) setDeletePrompt({ all, working });
-      else await trashSessions(all);
-    },
-    [sessions, activity, trashSessions],
-  );
-
-  // "Open here instead" on a session another window runs: stopping its terminal frees the session, and
-  // that window's pane retakes it on the `terminal-released` broadcast. Asks first only while Claude works
-  // there, the one case the Open tab's ✕ asks about too.
-  const [takeOver, setTakeOver] = useState<SessionSummary | null>(null);
-  const requestTakeOver = useCallback(
-    (sessionId: string) => {
-      const [working] = workingSessions([sessionId], sessions, activity);
-      if (working) setTakeOver(working);
-      else invoke("terminal_close", { sessionId }).catch(() => {});
-    },
-    [sessions, activity],
-  );
-
-  // Create a new session in `cwd`, opened where `newSessionTab` starts it. Returns the new session's id so the caller
-  // can attach metadata to it (the sidebar tags it with any active tag filter).
-  const chatPaneEnabled = config.sessions.chatPaneEnabled;
-  const newSession = useCallback(async (cwd: string, provider: Provider): Promise<string> => {
-    const res = await invoke<{ session_id: string; file_path: string }>("new_session", { cwd, provider });
-    setTarget({
-      sessionId: res.session_id,
-      filePath: res.file_path,
-      projectLabel: basename(cwd),
-      cwd,
-      provider,
-    });
-    setActiveTab(newSessionTab(provider, chatPaneEnabled));
-    return res.session_id;
-  }, [chatPaneEnabled]);
-
-  // A pending agy tab bound to the conversation its first prompt made. Handled here alone, in one commit with
-  // the terminal pane's rekey, so the pane never sees the new id without its view and starts a second agy.
   const paneRef = useRef<TerminalPaneHandle>(null);
-  const { meta, migrateSession, dropSession } = useSessionMeta();
-  const heading = transcript ? sessionLines(meta, transcript) : null;
-  const metaOpsRef = useRef({ migrateSession, dropSession, refresh });
-  metaOpsRef.current = { migrateSession, dropSession, refresh };
-  const [here] = useState(() => getCurrentWebviewWindow().label);
-  useEffect(() => {
-    const sub = subscribe<{ oldId: string; newId: string; filePath: string | null; owner: string }>(
-      "terminal-session-bound",
-      ({ payload: { oldId, newId, filePath, owner } }) => {
-        paneRef.current?.rekey(oldId, newId, filePath ?? "");
-        const tab = lastTab.current.get(oldId);
-        if (tab) lastTab.current.set(newId, tab);
-        const move = <T,>(m: Record<string, T>) => {
-          if (!(oldId in m)) return m;
-          const { [oldId]: v, ...rest } = m;
-          return { ...rest, [newId]: v };
-        };
-        setTerminalStatus(move);
-        setLastViewed(move);
-        setTarget((t) => (t?.sessionId === oldId ? { ...t, sessionId: newId, filePath: filePath ?? "" } : t));
-        metaOpsRef.current.refresh();
-        // Every window hears this; the one hosting the tab writes the metadata, once.
-        if (owner === here) metaOpsRef.current.migrateSession(oldId, newId);
-      },
-    );
-    return sub.off;
-  }, [here, setLastViewed]);
-  // The tab a pending terminal duplicated: shown on its Terminal, where the user was.
-  const switchToTerminal = useCallback(
-    (id: string) => {
-      lastTab.current.set(id, "terminal");
-      openSessionById(id, "link");
-    },
-    [openSessionById],
-  );
+  useTerminalBind({ paneRef, lastTab, setTerminalStatus, setLastViewed, setTarget, metaOpsRef });
   // A pending tab closed before it bound: the tags its row was given have nothing to follow.
   const onTerminalsDropped = useCallback((ids: string[]) => {
     for (const id of ids) if (id.startsWith("pending:")) metaOpsRef.current.dropSession(id);
   }, []);
 
-  // Load `target` into the Manager. An existing session's file is there immediately;
-  // a new session's appears only after claude writes the first turn — so poll for it,
-  // clearing any stale transcript meanwhile, and refresh the sidebar once it lands.
-  // Keyed on target's IDENTIFYING values, not the object: openSession builds a
-  // fresh object every call, and a same-session jump (bookmark/find hit) only
-  // changes scrollToMessage — re-running this effect then re-parses the whole
-  // file and flashes "Loading session…" instead of just scrolling. Transcript's
-  // scroll effect handles the jump; this one must only care WHICH session.
-  useEffect(() => {
-    if (!target) {
-      close();
-      return;
-    }
-    // A pending agy tab has no file to wait for: its bind names one.
-    if (!target.filePath) {
-      close();
-      return;
-    }
-    let cancelled = false;
-    let polled = false;
-    setFileMissing(false);
-    const load = async () => {
-      const exists = await invoke<boolean>("path_exists", { path: target.filePath });
-      if (cancelled) return;
-      if (exists) {
-        open(target.filePath, target.projectLabel, target.branchUuid);
-        const nowSecs = Math.floor(Date.now() / 1000);
-        setLastViewed((m) => ({ ...m, [target.sessionId]: nowSecs }));
-        if (polled) refresh(); // new session just appeared in its project dir
-      } else {
-        if (!polled) close(); // clear the previously-open session so Manager isn't stale
-        polled = true;
-        setFileMissing(true);
-        setTimeout(load, 700);
-      }
-    };
-    load();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see comment above
-  }, [
-    target?.sessionId,
-    target?.filePath,
-    target?.projectLabel,
-    target?.branchUuid,
-    open,
-    close,
-    refresh,
-    setLastViewed,
-  ]);
-
-  // Claude names a new session's folder from its cwd's real path (and shortens long ones), so the path guessed
-  // at creation can be wrong, as under /tmp: once discovery lists the session, its real file is followed.
-  useEffect(() => {
-    if (!target?.cwd) return;
-    const found = sessions.find((s) => s.id === target.sessionId);
-    if (!found || found.file_path === target.filePath) return;
-    setTarget((t) => (t && t.sessionId === found.id ? { ...t, filePath: found.file_path } : t));
-  }, [sessions, target?.sessionId, target?.filePath, target?.cwd]);
-
-  // Re-render the open session along the branch `uuid` sits on. Used when a
-  // find result points at a prompt the session rewound past: it is in the file,
-  // but the transcript draws one path per tree and that path isn't it.
-  const showBranch = useCallback((uuid: string) => {
-    setTarget((prev) => (prev ? { ...prev, branchUuid: uuid } : prev));
-  }, []);
-
-  // Back to the branch the file ends with — and to live tail, which a branch
-  // view deliberately has none of.
-  const exitBranch = useCallback(() => {
-    setTarget((prev) => (prev ? { ...prev, branchUuid: undefined } : prev));
-  }, []);
-
-  // While a session is open IN A FOCUSED WINDOW, keep its last-viewed time
-  // current, so live-tailed content you are actually watching isn't flagged
-  // unread. Gated on focus: a reply landing in a window you left behind on
-  // another Space is genuinely unread, and marking it read there was the
-  // reason such sessions never lit up. Re-runs when focus returns, so coming
-  // back to the window clears it.
-  //
-  // The mark is the status machine's `seenAt`; a session without a live row is idle, and
-  // its own last event is what it has to reach. A time, not `now`, so a caught-up mark stops writing.
-  useEffect(() => {
-    if (!target || !windowFocused) return;
-    const summary = sessions.find((s) => s.id === target.sessionId);
-    const seen = activity.get(target.sessionId)?.seenAt ?? summary?.last_event_at?.secs_since_epoch ?? 0;
-    if (!seen) return;
-    setLastViewed((m) => (seen > (m[target.sessionId] ?? 0) ? { ...m, [target.sessionId]: seen } : m));
-  }, [activity, sessions, target, windowFocused, setLastViewed]);
-
-  const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
-  const shownWidth = sidebarWidthFor(sidebarWidth, windowWidth);
-  const dragging = useRef(false);
-  const startX = useRef(0);
-  const startW = useRef(0);
-  const savedW = useRef(0);
-  const widthRef = useRef(sidebarWidth);
-
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      dragging.current = true;
-      startX.current = e.clientX;
-      startW.current = shownWidth;
-      savedW.current = sidebarWidth;
-    },
-    [shownWidth, sidebarWidth]
-  );
-
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!dragging.current) return;
-      const delta = e.clientX - startX.current;
-      const next = draggedWidth(startW.current + delta, savedW.current, window.innerWidth);
-      widthRef.current = next;
-      setSidebarWidth(next);
-    };
-    const onMouseUp = () => {
-      if (!dragging.current) return;
-      dragging.current = false;
-      // Persist the final width once (not on every mousemove).
-      setConfig({ ui: { sidebarWidth: widthRef.current } });
-    };
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-    };
-  }, [setConfig]);
-
-  // Mirror config width locally (initial load + cross-window), except mid-drag.
-  useEffect(() => {
-    if (!dragging.current) {
-      setSidebarWidth(config.ui.sidebarWidth);
-      widthRef.current = config.ui.sidebarWidth;
-    }
-  }, [config.ui.sidebarWidth]);
-
-  // Apply the launch-only default tab once the real config has loaded.
-  const didInitTab = useRef(false);
-
-  // `make dev`'s Rebuild & Relaunch: reopen what this window showed before the
-  // relaunch. Restored windows stay on Manager — landing on Terminal would
-  // spawn `claude --resume` unasked — so the launch default tab is skipped.
-  const [devRestore, setDevRestore] = useState<{ checked: boolean; available: boolean }>({
-    checked: false,
-    available: false,
+  const { shownWidth, onMouseDown } = useSidebarResize(config.ui.sidebarWidth, setConfig);
+  useDevRestore({
+    target,
+    setTarget,
+    sidebarTab,
+    setSidebarTab,
+    setActiveTab,
+    configLoaded,
+    defaultTab: config.ui.defaultTab,
   });
-  useEffect(() => {
-    invoke<{
-      available: boolean;
-      view: { target: typeof target; sidebarTab: typeof sidebarTab } | null;
-    }>("dev_take_view")
-      .then(({ available, view }) => {
-        if (view) {
-          didInitTab.current = true;
-          setTarget(view.target);
-          setSidebarTab(view.sidebarTab);
-        }
-        setDevRestore({ checked: true, available });
-      })
-      .catch(() => setDevRestore({ checked: true, available: false }));
-  }, []);
-  useEffect(() => {
-    if (!devRestore.available) return;
-    const view = {
-      // A pending tab's process ends with the relaunch, and there is no conversation to reopen.
-      target: target && !target.sessionId.startsWith("pending:") && {
-        sessionId: target.sessionId,
-        filePath: target.filePath,
-        projectLabel: target.projectLabel,
-        cwd: target.cwd,
-        provider: target.provider,
-      },
-      sidebarTab,
-    };
-    invoke("dev_set_view", { view }).catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a scroll jump isn't view state
-  }, [devRestore.available, target?.sessionId, target?.filePath, target?.projectLabel, target?.cwd, target?.provider, sidebarTab]);
-
-  useEffect(() => {
-    if (configLoaded && devRestore.checked && !didInitTab.current) {
-      didInitTab.current = true;
-      setActiveTab(config.ui.defaultTab);
-    }
-  }, [configLoaded, devRestore.checked, config.ui.defaultTab]);
-
-  // Cmd+E toggles Manager ↔ Terminal; Cmd+B toggles the sidebar; Cmd+, opens
-  // Settings (the macOS Preferences shortcut); Cmd+1/2/3 pick the sidebar tab
-  // (Sessions / Bookmarks / Find). Cmd (not Ctrl) so they never
-  // collide with the terminal — Ctrl+E/Ctrl+B are line-editing keys in
-  // claude/shells. Capture phase so it beats xterm when the terminal is focused.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // ⌘⇧F — global find tab. Checked before the no-shift guard below.
-      if (e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        e.stopPropagation();
-        openFindTab(null);
-        return;
-      }
-      // ⌘⇧D — next appearance mode, while the transcript is showing.
-      if (e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "d") {
-        if (modeKeyRef.current.onTerminal) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setMode(nextMode(modeKeyRef.current.modeId).id);
-        return;
-      }
-      if (!e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const k = e.key.toLowerCase();
-      if (k === "e") {
-        e.preventDefault();
-        e.stopPropagation();
-        setActiveTab((t) => (t === "manager" ? "terminal" : "manager"));
-      } else if (k === "b") {
-        e.preventDefault();
-        e.stopPropagation();
-        setConfig({ ui: { sidebarCollapsed: !collapsed } });
-      } else if (k === ",") {
-        e.preventDefault();
-        e.stopPropagation();
-        setSettingsOpen(true);
-      } else if (k === "1" || k === "2" || k === "3" || k === "4") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (k === "1") showSidebarTab("sessions");
-        else if (k === "2") showSidebarTab("bookmarks");
-        else if (k === "4") showSidebarTab("open");
-        else openFindTab(null);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [collapsed, setConfig, openFindTab, showSidebarTab, setMode]);
+  useAppShortcuts({
+    modeId: mode.id,
+    onTerminal: activeTab === "terminal",
+    setMode,
+    collapsed,
+    setConfig,
+    openFindTab,
+    showSidebarTab,
+    setActiveTab,
+    setSettingsOpen,
+  });
 
   const terminalLive = !!target && terminalStatus[target.sessionId] === "live";
   const showTerminal = useCallback(() => setActiveTab("terminal"), []);

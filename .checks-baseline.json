@@ -1,12 +1,1 @@
-{
-  "timers": {
-    "crates/app/frontend/src/App.tsx": 1,
-    "crates/app/frontend/src/components/CustomScrollbar.tsx": 1,
-    "crates/app/frontend/src/components/MarkLane.tsx": 3,
-    "crates/app/frontend/src/components/PathImage.tsx": 1,
-    "crates/app/frontend/src/components/Sidebar.tsx": 1,
-    "crates/app/frontend/src/components/TerminalView.tsx": 1,
-    "crates/app/frontend/src/components/Transcript.tsx": 15,
-    "crates/app/frontend/src/lib/findPaint.ts": 2
-  }
-}
+{}

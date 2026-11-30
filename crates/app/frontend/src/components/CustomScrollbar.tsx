@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { observeContentResize } from "../lib/contentResize";
 
 interface Props {
   /** The scrolling element this bar controls (its native scrollbar hidden). */
@@ -14,9 +15,9 @@ interface Props {
  * rounded corner clipped its tail. Nothing native is involved here: the thumb
  * is a div (so it can't disappear), and the track is inset from the corner.
  *
- * Geometry re-measures on scroll, on scroller resize, on `contentKey` change,
- * and on a slow interval (content can grow without an event: images decoding,
- * tool bodies expanding). Hidden entirely when the content fits.
+ * Geometry re-measures on scroll, on `contentKey` change, and when the
+ * scroller or its content changes size (images decoding, tool bodies
+ * expanding). Hidden entirely when the content fits.
  */
 export default function CustomScrollbar({ scrollerRef, contentKey }: Props) {
   const [geom, setGeom] = useState<{ top: number; height: number } | null>(null);
@@ -48,13 +49,10 @@ export default function CustomScrollbar({ scrollerRef, contentKey }: Props) {
     if (!el) return;
     measure();
     el.addEventListener("scroll", measure, { passive: true });
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    const iv = setInterval(measure, 1000); // growth without events (img decode)
+    const stopResize = observeContentResize(el, measure);
     return () => {
       el.removeEventListener("scroll", measure);
-      ro.disconnect();
-      clearInterval(iv);
+      stopResize();
     };
   }, [scrollerRef, measure]);
 

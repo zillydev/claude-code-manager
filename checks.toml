@@ -67,6 +67,15 @@ set -e ignores a negated command, so `! cmd` checks nothing. Assert the exit sta
 """
 
 [[rule]]
+id = "pipefail-grep-q"
+pattern = '''\|\s*grep\s+-[A-Za-z]*q'''
+include = ["scripts/tests/**"]
+message = """
+Feed `grep -q` from a here-string (`grep -q -- "$pat" <<<"$OUT"`), not a pipe: grep -q exits on its first match,
+the writer dies of SIGPIPE on a large input, and under `set -o pipefail` the check fails although it matched.
+"""
+
+[[rule]]
 id = "named-fd"
 pattern = '''\bexec\s+\{[A-Za-z_][A-Za-z0-9_]*\}[<>]'''
 include = ["scripts/**"]
