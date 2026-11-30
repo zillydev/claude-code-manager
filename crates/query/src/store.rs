@@ -58,14 +58,6 @@ create index s_events_at on s_events(session, n);
 
 const CHILD_TABLES: &[&str] = &["s_turns", "s_calls", "s_replies", "s_questions", "s_events"];
 
-/// `<cache dir>/claude-code-manager`, or `$CLAUDE_CODE_MANAGER_CACHE_DIR` when set.
-pub fn default_cache_dir() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CODE_MANAGER_CACHE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => dirs::cache_dir().map(|d| d.join("claude-code-manager")),
-    }
-}
-
 /// FNV-1a: the same in every build, unlike std's hasher.
 #[derive(Clone, Copy)]
 struct Fnv(u64);

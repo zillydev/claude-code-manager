@@ -78,7 +78,7 @@ paths_follow_xdg_then_home() {
   fixture
   local out
   out="$("$GUIDED" paths)"
-  [[ "$out" == "root=$SB"$'\n'"claude=$SB/claude"$'\n'"app=$SB/app"$'\n'"agy=$SB/agy" ]] || fail "home: $out"
+  [[ "$out" == "root=$SB"$'\n'"claude=$SB/claude"$'\n'"app=$SB/app"$'\n'"agy=$SB/agy"$'\n'"cache=$SB/cache" ]] || fail "home: $out"
   [[ "$("$GUIDED" status)" == *$'\n'"agy=$SB/agy"$'\n'* ]] || fail "status names no agy root"
   out="$(XDG_CONFIG_HOME="" "$GUIDED" paths | head -1)"
   [[ "$out" == "root=$SB" ]] || fail "empty xdg: $out"
@@ -98,7 +98,8 @@ env_and_login_check_leave_contents_alone() {
   [[ "$CLAUDE_CONFIG_DIR" == "$SB/claude" && "$CLAUDE_CODE_MANAGER_CONFIG_DIR" == "$SB/app" && "$CM_GUIDED" == 1 ]] ||
     fail "env: $out"
   [[ "$CCM_AGY_ROOT" == "$SB/agy" && -d "$SB/agy" ]] || fail "env agy root: $out"
-  unset CLAUDE_CONFIG_DIR CLAUDE_CODE_MANAGER_CONFIG_DIR CCM_AGY_ROOT CM_GUIDED
+  [[ "$CLAUDE_CODE_MANAGER_CACHE_DIR" == "$SB/cache" ]] || fail "env cache dir: $out"
+  unset CLAUDE_CONFIG_DIR CLAUDE_CODE_MANAGER_CONFIG_DIR CCM_AGY_ROOT CLAUDE_CODE_MANAGER_CACHE_DIR CM_GUIDED
   if CLAUDE_CODE_SSE_PORT=1 "$GUIDED" login-check; then fail "stub is logged out but check passed"; fi
   [[ "$(cat "$HOME/claude-env.log")" == "CLAUDE_CONFIG_DIR=$SB/claude" ]] || fail "env leak: $(cat "$HOME/claude-env.log")"
   [[ "$(cat "$SB/claude/projects/seed.jsonl")" == keep && "$(cat "$SB/app/config.json")" == '{"a":1}' ]] ||
@@ -326,8 +327,11 @@ assert [agy_pb.executor_workspace_uri(d) for (d,) in con.execute("SELECT data FR
 PY
   [[ ! -e "$SB/agy/annotations/$AGY_B.pbtxt" ]] || fail "an annotation appeared for a session without one"
   [[ "$(agy_listing)" == "$before" ]] || fail "copying changed the real agy root"
+  mkdir -p "$SB/cache"
+  : >"$SB/cache/discover-cache.db"
   "$GUIDED" reset >/dev/null 2>&1 || fail "reset"
   [[ -d "$SB/agy" && -z "$(ls -A "$SB/agy")" ]] || fail "reset kept agy sessions"
+  [[ ! -e "$SB/cache" ]] || fail "reset kept the discovery cache of the sessions it removed"
   echo "ok copy_agy_session_into_sandbox"
 }
 

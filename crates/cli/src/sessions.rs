@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 
 use claude_code_manager_core::session::reader::{find as reader_find, fmt_tok};
-use claude_code_manager_core::store::paths::Roots;
+use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_query::out::{self, commas, Entry, Zone};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
 
@@ -292,7 +292,7 @@ fn budget(out: &OutArgs) -> Result<Option<usize>> {
 }
 
 fn cache_dir() -> Result<PathBuf> {
-    store::default_cache_dir().context("could not locate a cache directory (HOME unset?)")
+    paths::default_cache_dir().context("could not locate a cache directory (HOME unset?)")
 }
 
 fn open(roots: &Roots, scope: &ScopeArgs) -> Result<Sessions> {

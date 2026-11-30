@@ -9,6 +9,7 @@ SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/guided"
 SB_CLAUDE="$SANDBOX/claude"
 SB_APP="$SANDBOX/app"
 SB_AGY="$SANDBOX/agy"
+SB_CACHE="$SANDBOX/cache"
 OWNER="$SANDBOX/owner"
 # Names the window's WebKit data store (CM_DATA_STORE), which each reset replaces.
 STORE="$SANDBOX/store"
@@ -114,7 +115,7 @@ reset() {
   for f in "$SB_APP"/* "$SB_APP"/.[!.]* "$SB_APP"/..?* "$SB_AGY"/* "$SB_AGY"/.[!.]* "$SB_AGY"/..?*; do
     if [[ -e "$f" || -L "$f" ]]; then wipe "$f"; fi
   done
-  wipe "$SANDBOX/scratch"
+  wipe "$SANDBOX/scratch" "$SB_CACHE"
   web_store "$STORE" --new >/dev/null
   for name in "${MIRRORED[@]}"; do
     src="$REAL_ROOT/$name" dst="$SB_CLAUDE/$name"
@@ -366,11 +367,11 @@ status() {
 }
 
 case "${1:-}" in
-  paths) printf 'root=%s\nclaude=%s\napp=%s\nagy=%s\n' "$SANDBOX" "$SB_CLAUDE" "$SB_APP" "$SB_AGY" ;;
+  paths) printf 'root=%s\nclaude=%s\napp=%s\nagy=%s\ncache=%s\n' "$SANDBOX" "$SB_CLAUDE" "$SB_APP" "$SB_AGY" "$SB_CACHE" ;;
   env)
     mkdir -p "$SB_CLAUDE" "$SB_APP" "$SB_AGY"
-    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CCM_AGY_ROOT=%q\nexport CM_DATA_STORE=%q\nexport CM_GUIDED=1\n' \
-      "$SB_CLAUDE" "$SB_APP" "$SB_AGY" "$(web_store "$STORE")"
+    printf 'export CLAUDE_CONFIG_DIR=%q\nexport CLAUDE_CODE_MANAGER_CONFIG_DIR=%q\nexport CCM_AGY_ROOT=%q\nexport CLAUDE_CODE_MANAGER_CACHE_DIR=%q\nexport CM_DATA_STORE=%q\nexport CM_GUIDED=1\n' \
+      "$SB_CLAUDE" "$SB_APP" "$SB_AGY" "$SB_CACHE" "$(web_store "$STORE")"
     ;;
   login-check) login_check "${2:-}" ;;
   reset) reset ;;

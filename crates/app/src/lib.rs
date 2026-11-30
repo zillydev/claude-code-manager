@@ -1,6 +1,7 @@
 mod activity;
 mod agent_bridge;
 mod agy_terminal;
+mod cache_dir;
 mod chat;
 mod clipboard_image;
 mod close_guard;
@@ -119,7 +120,7 @@ pub fn run() {
         .manage(poller_wake)
         .manage(terminal::TeardownBarrier::default())
         .manage(terminal::PoolReleased::default())
-        .manage(shared::Shared::new())
+        .manage(shared::Shared::new(claude_code_manager_core::store::DiscoverCache::from_dir(cache_dir::discover_cache_dir())))
         .manage(dev_reload::DevReloadState::default())
         .setup(move |app| {
             if bridge {

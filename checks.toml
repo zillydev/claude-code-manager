@@ -144,3 +144,19 @@ Show a session's name through sessionTitle, forkLabel or sessionLines in src/lib
 sessionAlias there whether it has one: they trim the alias and fall back to the title, so a whitespace alias never
 shows a blank name. Only a rename field's draft reads the raw alias, from the session's entry.
 """
+
+[[rule]]
+id = "cache-dir"
+pattern = '''\bdefault_cache_dir\s*\(|\bdirs::cache_dir\s*\(|\bDiscoverCache::in_dir\s*\('''
+include = ["crates/**/*.rs"]
+exclude = [
+  "crates/core/src/store/paths.rs",
+  "crates/core/src/store/discover_cache/**",
+  "crates/app/src/cache_dir.rs",
+  "crates/cli/src/sessions.rs",
+]
+message = """
+Resolve a cache dir through app::cache_dir::discover_cache_dir in the app (the agent and guided copies only ever get
+their sandbox's) or paths::default_cache_dir in the CLI. Tests use DiscoverCache::in_memory() or a temp dir, never
+the user's own cache.
+"""

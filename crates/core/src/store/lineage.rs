@@ -5,23 +5,51 @@
 //! write an explicit `forkedFrom`.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use uuid::Uuid;
 
 /// Per-session inputs for lineage detection.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionUuids {
     /// The session id (the `.jsonl` file stem).
     pub id: Uuid,
     /// The session's first message uuid in file order (its tree root). For a
     /// copy this is the fork point; for an origin it's its own earliest message.
     pub head: Option<Uuid>,
-    /// All message uuids in the session.
-    pub uuids: HashSet<Uuid>,
+    /// All message uuids in the session as `Uuid::as_u128`, sorted and deduplicated: integer order is the uuids'
+    /// byte order, and unoptimised builds compare integers far faster than byte arrays.
+    pub uuids: Box<[u128]>,
     /// Whether the session already has an explicit `forked_from` (skip — the
     /// explicit fork link already covers it).
     pub forked: bool,
+}
+
+impl SessionUuids {
+    pub fn new(id: Uuid, head: Option<Uuid>, uuids: impl IntoIterator<Item = Uuid>, forked: bool) -> SessionUuids {
+        let mut all: Vec<u128> = uuids.into_iter().map(|u| u.as_u128()).collect();
+        all.sort_unstable();
+        all.dedup();
+        SessionUuids { id, head, uuids: all.into_boxed_slice(), forked }
+    }
+}
+
+/// How many values two sorted, deduplicated slices share.
+fn shared_count(a: &[u128], b: &[u128]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+            Ordering::Equal => {
+                n += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    n
 }
 
 /// For each non-explicitly-forked session `S`, find its copy-ancestor: another
@@ -34,35 +62,50 @@ pub struct SessionUuids {
 /// cycle-free: if two sessions merely share the same starting message (siblings
 /// or exact dupes) neither is treated as the other's ancestor.
 pub fn copy_lineage<S: Borrow<SessionUuids>>(sessions: &[S]) -> HashMap<Uuid, (Uuid, usize)> {
+    let sessions: Vec<&SessionUuids> = sessions.iter().map(Borrow::borrow).collect();
+    // Only sessions holding some session's head can be an ancestor: one merge of each session's uuids against the
+    // sorted heads finds them all, where comparing every pair is quadratic in a directory of hundreds.
+    let mut heads: Vec<u128> = sessions.iter().filter(|s| !s.forked).filter_map(|s| s.head).map(|u| u.as_u128()).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    let mut holders: Vec<Vec<usize>> = vec![Vec::new(); heads.len()];
+    for (i, a) in sessions.iter().enumerate() {
+        let (mut x, mut k) = (0, 0);
+        while x < a.uuids.len() && k < heads.len() {
+            match a.uuids[x].cmp(&heads[k]) {
+                Ordering::Less => x += 1,
+                Ordering::Greater => k += 1,
+                Ordering::Equal => {
+                    holders[k].push(i);
+                    x += 1;
+                    k += 1;
+                }
+            }
+        }
+    }
+
     let mut out = HashMap::new();
-    for s in sessions.iter().map(Borrow::borrow) {
+    for s in &sessions {
         if s.forked {
             continue;
         }
         let Some(head) = s.head else { continue };
+        let Ok(k) = heads.binary_search(&head.as_u128()) else { continue };
         // best = (overlap, ancestor_uuid_len, ancestor_id)
         let mut best: Option<(usize, usize, Uuid)> = None;
-        for a in sessions.iter().map(Borrow::borrow) {
-            if a.id == s.id {
-                continue;
-            }
-            if a.head == Some(head) {
+        for a in holders[k].iter().map(|&i| sessions[i]) {
+            if a.id == s.id || a.head == Some(head) {
                 continue; // shared start => not an ancestor
             }
-            if !a.uuids.contains(&head) {
-                continue;
-            }
-            let overlap = s.uuids.intersection(&a.uuids).count();
-            let cand = (overlap, a.uuids.len(), a.id);
+            let overlap = shared_count(&s.uuids, &a.uuids);
             let better = match best {
                 None => true,
                 Some((bo, bl, bid)) => {
-                    (overlap, a.uuids.len()) > (bo, bl)
-                        || ((overlap, a.uuids.len()) == (bo, bl) && a.id < bid)
+                    (overlap, a.uuids.len()) > (bo, bl) || ((overlap, a.uuids.len()) == (bo, bl) && a.id < bid)
                 }
             };
             if better {
-                best = Some(cand);
+                best = Some((overlap, a.uuids.len(), a.id));
             }
         }
         if let Some((overlap, _, ancestor_id)) = best {
@@ -79,16 +122,16 @@ mod tests {
     fn u(n: u128) -> Uuid {
         Uuid::from_u128(n)
     }
-    fn set(items: &[u128]) -> HashSet<Uuid> {
-        items.iter().map(|n| u(*n)).collect()
+    fn su(id: u128, head: u128, items: &[u128], forked: bool) -> SessionUuids {
+        SessionUuids::new(u(id), Some(u(head)), items.iter().map(|n| u(*n)), forked)
     }
 
     #[test]
     fn descendant_links_to_ancestor_containing_its_head() {
         // A = origin: head A1, also contains the shared message S.
         // B = copy:   head S (the fork point), plus its own new message B2.
-        let a = SessionUuids { id: u(0xA), head: Some(u(1)), uuids: set(&[1, 5]), forked: false };
-        let b = SessionUuids { id: u(0xB), head: Some(u(5)), uuids: set(&[5, 2]), forked: false };
+        let a = su(0xA, 1, &[1, 5], false);
+        let b = su(0xB, 5, &[5, 2], false);
         let links = copy_lineage(&[a, b]);
         assert_eq!(links.get(&u(0xB)), Some(&(u(0xA), 1)));
         assert_eq!(links.get(&u(0xA)), None);
@@ -96,8 +139,8 @@ mod tests {
 
     #[test]
     fn no_overlap_no_link() {
-        let a = SessionUuids { id: u(0xA), head: Some(u(1)), uuids: set(&[1, 2]), forked: false };
-        let b = SessionUuids { id: u(0xB), head: Some(u(3)), uuids: set(&[3, 4]), forked: false };
+        let a = su(0xA, 1, &[1, 2], false);
+        let b = su(0xB, 3, &[3, 4], false);
         let links = copy_lineage(&[a, b]);
         assert!(links.is_empty());
     }
@@ -105,8 +148,8 @@ mod tests {
     #[test]
     fn explicit_fork_is_skipped() {
         // B would otherwise link to A, but it already has an explicit forked_from.
-        let a = SessionUuids { id: u(0xA), head: Some(u(1)), uuids: set(&[1, 5]), forked: false };
-        let b = SessionUuids { id: u(0xB), head: Some(u(5)), uuids: set(&[5, 2]), forked: true };
+        let a = su(0xA, 1, &[1, 5], false);
+        let b = su(0xB, 5, &[5, 2], true);
         let links = copy_lineage(&[a, b]);
         assert_eq!(links.get(&u(0xB)), None);
     }
@@ -115,8 +158,8 @@ mod tests {
     fn shared_start_is_not_a_link() {
         // Two siblings share the same head (5) and overlap, but neither contains
         // the other's head as a non-root, so neither is the other's ancestor.
-        let a = SessionUuids { id: u(0xA), head: Some(u(5)), uuids: set(&[5, 1]), forked: false };
-        let b = SessionUuids { id: u(0xB), head: Some(u(5)), uuids: set(&[5, 2]), forked: false };
+        let a = su(0xA, 5, &[5, 1], false);
+        let b = su(0xB, 5, &[5, 2], false);
         let links = copy_lineage(&[a, b]);
         assert!(links.is_empty());
     }
@@ -125,11 +168,56 @@ mod tests {
     fn descendant_larger_than_ancestor_still_links() {
         // Ancestor A is small (head A1 + shared S). Descendant B copied S then grew
         // bigger. Direction must come from head-containment, not size.
-        let a = SessionUuids { id: u(0xA), head: Some(u(1)), uuids: set(&[1, 5]), forked: false };
+        let a = su(0xA, 1, &[1, 5], false);
         let b =
-            SessionUuids { id: u(0xB), head: Some(u(5)), uuids: set(&[5, 2, 3, 4]), forked: false };
+            su(0xB, 5, &[5, 2, 3, 4], false);
         let links = copy_lineage(&[a, b]);
         assert_eq!(links.get(&u(0xB)), Some(&(u(0xA), 1)));
         assert_eq!(links.get(&u(0xA)), None);
+    }
+
+    /// The pairwise definition `copy_lineage` must agree with: every candidate ancestor is checked directly.
+    fn oracle(sessions: &[SessionUuids]) -> HashMap<Uuid, (Uuid, usize)> {
+        let set = |s: &SessionUuids| s.uuids.iter().copied().collect::<std::collections::HashSet<u128>>();
+        let mut out = HashMap::new();
+        for s in sessions.iter().filter(|s| !s.forked) {
+            let Some(head) = s.head else { continue };
+            let mut best: Option<(usize, usize, Uuid)> = None;
+            for a in sessions {
+                if a.id == s.id || a.head == Some(head) || !set(a).contains(&head.as_u128()) {
+                    continue;
+                }
+                let overlap = set(s).intersection(&set(a)).count();
+                let key = (overlap, a.uuids.len(), std::cmp::Reverse(a.id));
+                if best.is_none_or(|(bo, bl, bid)| key > (bo, bl, std::cmp::Reverse(bid))) {
+                    best = Some((overlap, a.uuids.len(), a.id));
+                }
+            }
+            if let Some((overlap, _, id)) = best {
+                out.insert(s.id, (id, overlap));
+            }
+        }
+        out
+    }
+
+    proptest::proptest! {
+        /// Small universes so heads collide, sessions share uuids, and overlaps and sizes tie.
+        #[test]
+        fn the_head_index_agrees_with_the_pairwise_definition(
+            raw in proptest::collection::vec(
+                (proptest::option::of(0u128..8), proptest::collection::vec(0u128..12, 0..8), proptest::bool::weighted(0.2)),
+                0..9,
+            ),
+        ) {
+            let sessions: Vec<SessionUuids> = raw
+                .into_iter()
+                .enumerate()
+                .map(|(i, (head, rest, forked))| {
+                    let all = head.into_iter().chain(rest).map(u);
+                    SessionUuids::new(u(1000 + i as u128), head.map(u), all, forked)
+                })
+                .collect();
+            proptest::prop_assert_eq!(copy_lineage(&sessions), oracle(&sessions));
+        }
     }
 }

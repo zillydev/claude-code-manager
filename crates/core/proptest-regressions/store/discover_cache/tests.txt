@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cb3afbc40ecc03caac6b2827f5438977c5aff0d48e81ec7599955417fcfaa93f # shrinks to texts = [None, None, None, None, None, None, None, None], label = "", title = "", mtime = SystemTime { tv_sec: 0, tv_nsec: 0 }, last_event = Some(SystemTime { tv_sec: -1, tv_nsec: 999999999 }), awaiting_input = false, total_tokens = 0, len = 0, head = None, uuids = [], tools = {}

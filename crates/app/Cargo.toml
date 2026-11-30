@@ -39,5 +39,8 @@ objc2 = "0.6"
 # completion handlers for the agent bridge's WebKit calls (see src/agent_bridge.rs); already in the tree via wry
 block2 = "0.6"
 
+[dev-dependencies]
+proptest = "1"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

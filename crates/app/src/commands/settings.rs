@@ -20,19 +20,21 @@ pub fn set_config(config: crate::config::Config, app: AppHandle) -> Result<(), S
 
 /// Load the session-organization metadata (creating the file on first run).
 #[tauri::command]
-pub fn get_session_meta() -> crate::session_meta::SessionMeta {
+pub fn get_session_meta() -> crate::session_meta::Stored {
     crate::session_meta::load()
 }
 
-/// Persist session-organization metadata and broadcast it to every window.
+/// Persist what a window changed in its copy of the session metadata (`meta`, edited from `base`) and broadcast the
+/// stored result, which also carries other windows' edits, to every window.
 #[tauri::command]
 pub fn set_session_meta(
     meta: crate::session_meta::SessionMeta,
+    base: crate::session_meta::SessionMeta,
     app: AppHandle,
-) -> Result<(), String> {
-    crate::session_meta::save(&meta).map_err(|e| e.to_string())?;
-    let _ = app.emit("session-meta-changed", &meta);
-    Ok(())
+) -> Result<crate::session_meta::Stored, String> {
+    let saved = crate::session_meta::save_change(&base, meta).map_err(|e| e.to_string())?;
+    let _ = app.emit("session-meta-changed", &saved);
+    Ok(saved)
 }
 
 /// The frontend's per-session last-viewed map (localStorage `cm:lastViewed`), merged per

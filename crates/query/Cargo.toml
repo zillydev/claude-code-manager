@@ -12,7 +12,6 @@ rusqlite = { version = "0.32", features = ["bundled", "functions", "hooks"] }
 rayon = "1"
 anyhow = "1"
 chrono = "0.4"
-dirs = "5"
 regex = "1"
 # preserve_order: stored JSON keeps the key order it was written in, whichever crates are built alongside
 # (the app turns the feature on for the whole workspace build; the CLI alone would not).

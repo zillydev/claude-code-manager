@@ -23,13 +23,20 @@ export interface TailEvent<T = unknown> {
   update: T;
 }
 
-/** Opens sessions in one window and applies the live tail of the one it shows. Opens are numbered, and the number
- *  goes to `open_session`, which stamps it on every tail event: the loader listens once, before its first open, and
- *  applies only the newest open's events, so a late event of a session it left never lands in the next. The tail
- *  starts inside `open_session` and never resends, so what arrives before the opening render is held until it is
- *  shown, then applied in order. A superseded or closed open shows nothing. */
-export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
-  let latest = 0;
+/** Where a loader's open numbers start: random, so a reloaded page, whose previous page's tail still sends to the
+ *  window until the new page's first stop lands, never numbers an open as one of that page's. Below 2^52, so every
+ *  number stays exact as a JS number and a u64. */
+const randomBase = () => Math.floor(Math.random() * 2 ** 52);
+
+/** Opens sessions in one window and applies the live tail of the one it shows. Opens are numbered from `base`, and
+ *  the number goes to `open_session`, which stamps it on every tail event: the loader listens once, before its first
+ *  open, and applies only the newest open's events, so a late event of a session it left never lands in the next.
+ *  The tail starts inside `open_session` and never resends, so what arrives before the opening render is held until
+ *  it is shown, then applied in order. A superseded or closed open shows nothing. */
+export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink, base = randomBase()) {
+  let latest = base;
+  // The open whose render the sink shows; a tail event applies only to it (or is held while the newest is opening).
+  let shown: number | null = null;
   let held: (() => void)[] | null = null;
   let listening: Promise<Unlisten[]> | null = null;
 
@@ -46,7 +53,7 @@ export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
           if (open_seq !== latest) return;
           const apply = () => (handler as (update: unknown) => void)(update);
           if (held) held.push(apply);
-          else apply();
+          else if (open_seq === shown) apply();
         }),
       ),
     ).then((settled) => {
@@ -80,6 +87,7 @@ export function createTranscriptLoader(deps: LoaderDeps, sink: LoaderSink) {
       throw e;
     }
     if (stale()) return "superseded";
+    shown = openSeq;
     sink.loaded(session);
     const queued = held ?? [];
     held = null;

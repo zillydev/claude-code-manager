@@ -14,6 +14,8 @@ pub struct Shared {
     data: Mutex<SharedData>,
     /// Serializes `discover()` so concurrent cold-cache callers don't duplicate it.
     compute: Mutex<()>,
+    /// Discovery's parse cache, so a poll re-parses only the files that changed.
+    cache: store::DiscoverCache,
 }
 
 #[derive(Default)]
@@ -40,8 +42,8 @@ pub struct PollOutcome {
 }
 
 impl Shared {
-    pub fn new() -> Self {
-        Shared { data: Mutex::new(SharedData::default()), compute: Mutex::new(()) }
+    pub fn new(cache: store::DiscoverCache) -> Self {
+        Shared { data: Mutex::new(SharedData::default()), compute: Mutex::new(()), cache }
     }
 
     /// Cached sessions; computes once under `compute` on a cold cache.
@@ -134,8 +136,18 @@ impl Shared {
 
     /// Discover + record signature + store. Caller must hold `compute`.
     fn discover_into(&self, roots: &Roots) -> Result<Vec<SessionSummary>, String> {
-        let disc = store::discover(roots).map_err(|e| e.to_string())?;
+        self.discover_into_with(roots, store::discover)
+    }
+
+    /// The signature is taken before discovery walks the dirs, so a file written while it runs leaves the two
+    /// different and the next poll discovers again, instead of matching a listing that never saw the file.
+    fn discover_into_with<E: ToString>(
+        &self,
+        roots: &Roots,
+        discover: impl FnOnce(&Roots, &store::DiscoverCache) -> Result<store::Discovery, E>,
+    ) -> Result<Vec<SessionSummary>, String> {
         let sig = store::dir_signature(roots);
+        let disc = discover(roots, &self.cache).map_err(|e| e.to_string())?;
         let mut d = self.data.lock().unwrap();
         d.sessions = Some(disc.sessions.clone());
         d.tool_counts = disc.tool_counts;
@@ -234,14 +246,46 @@ mod tests {
             ),
         )
         .unwrap();
-        let counts = Shared::new().tool_counts(&Roots { claude: Some(root.clone()), agy: None }).unwrap();
+        let counts = Shared::new(store::DiscoverCache::in_memory()).tool_counts(&Roots { claude: Some(root.clone()), agy: None }).unwrap();
         assert_eq!(counts, vec![store::ToolCount { name: "Grep".into(), count: 1 }]);
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
+    fn a_session_written_while_discovery_runs_is_listed_by_the_next_poll() {
+        let root = std::env::temp_dir().join(format!("cm-shared-race-{}", std::process::id()));
+        let proj = root.join("projects").join("-tmp-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let write = |n: u8| {
+            let id = format!("00000000-0000-0000-0000-0000000000{n:02x}");
+            let line = format!(
+                r#"{{"type":"user","uuid":"00000000-0000-0000-0000-0000000001{n:02x}","timestamp":"2026-09-10T05:00:00Z","message":{{"role":"user","content":"go"}}}}"#
+            );
+            std::fs::write(proj.join(format!("{id}.jsonl")), line + "\n").unwrap();
+            id
+        };
+        let first = write(1);
+        let roots = Roots { claude: Some(root.clone()), agy: None };
+        let shared = Shared::new(store::DiscoverCache::in_memory());
+        let mut second = String::new();
+        let listed = shared
+            .discover_into_with(&roots, |roots, cache| {
+                let disc = store::discover(roots, cache);
+                second = write(2);
+                disc
+            })
+            .unwrap();
+        assert_eq!(listed.iter().map(|s| s.id.to_string()).collect::<Vec<_>>(), vec![first.clone()]);
+        assert!(shared.poll(&roots, 0).sessions_changed, "the write landed after the walk");
+        let mut ids: Vec<String> = shared.sessions(&roots).unwrap().iter().map(|s| s.id.to_string()).collect();
+        ids.sort();
+        assert_eq!(ids, vec![first, second]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn last_viewed_merges_by_maximum() {
-        let s = Shared::new();
+        let s = Shared::new(store::DiscoverCache::in_memory());
         s.merge_last_viewed(BTreeMap::from([("a".into(), 100), ("b".into(), 50)]));
         // A second window reports an older view for `a` and a newer one for `b`:
         // neither window is authoritative, so the newest wins per session.

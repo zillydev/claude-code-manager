@@ -17,19 +17,43 @@ fail() { printf 'FAIL %s: %s\n' "${T-?}" "$*" >&2; exit 1; }
 
 # "<prod line count> <path from the repo root>": each ceiling is the file's exact prod length, lowered whenever it
 # shrinks and dropped once it is ≤600, so a grandfathered file can never regrow.
-GRANDFATHERED='954 crates/core/src/session/reader/view.rs
+GRANDFATHERED='1208 crates/core/src/session/render.rs
+1123 crates/app/src/chat/host.rs
+954 crates/core/src/session/reader/view.rs
 767 crates/app/src/chat/protocol.rs
 758 crates/core/src/store/agy/mod.rs
-735 crates/core/src/store/claude.rs
 665 crates/core/src/session/reader/mod.rs'
 
-# Prod lines: a .rs file's lines before its first #[cfg(test)], all lines of anything else. awk counts a last line
-# with no trailing newline.
+# Prod lines: a .rs file's lines before the #[cfg(test)] module that starts its tests, all lines of anything else. A
+# #[cfg(test)] on any other item (a helper fn, a use) counts with it. awk counts a last line with no trailing newline.
 prod_lines_of() {
   case "$1" in
-    *.rs) awk 'index($0, "#[cfg(test)]") { exit } { n++ } END { print n + 0 }' "$1" ;;
+    *.rs) awk '
+      function opens_module(s) { return s ~ /^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+[[:space:]]*[;{]/ }
+      held && /^[[:space:]]*#\[/ { held++; next }
+      held { if (opens_module($0)) { held = 0; exit } n += held; held = 0 }
+      index($0, "#[cfg(test)]") { if (opens_module(substr($0, index($0, "#[cfg(test)]") + 12))) exit; held = 1; next }
+      { n++ }
+      END { print n + held }' "$1" ;;
     *) awk 'END { print NR }' "$1" ;;
   esac
+}
+
+# Whether <dir>/tests.rs is the test module of its parent (<dir>/mod.rs, lib.rs, main.rs or <dir>.rs): declared
+# `mod tests;` under #[cfg(test)]. Declared any other way it is built into the crate, and counts.
+is_test_module() {
+  local dir parent
+  dir="$(dirname "$1")"
+  for parent in "$dir/mod.rs" "$dir/lib.rs" "$dir/main.rs" "$dir.rs"; do
+    if [[ -f "$parent" ]] && awk '
+      /^[[:space:]]*#\[cfg\(test\)\][[:space:]]*mod tests;/ { found = 1 }
+      /^[[:space:]]*mod tests;/ && prev ~ /^[[:space:]]*#\[cfg\(test\)\][[:space:]]*$/ { found = 1 }
+      { prev = $0 }
+      END { exit !found }' "$parent"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # ceiling_of <rel> <grandfather list>: the ceiling listed for <rel> (the path may contain spaces), empty if none.
@@ -52,6 +76,7 @@ check_sizes() {
   while IFS= read -r rel; do
     if [[ -z "$rel" ]]; then continue; fi
     f="$root/$rel"
+    if [[ "$rel" == */tests.rs ]] && is_test_module "$f"; then continue; fi
     n="$(prod_lines_of "$f")"
     if [[ "$n" -le "$CAP" ]]; then continue; fi
     ceil="$(ceiling_of "$rel" "$allow")"
@@ -144,12 +169,42 @@ tests_installs_and_build_output_are_ignored() {
   lines 900 "$D/crates/app/frontend/src/lib/big.test.ts"
   lines 900 "$D/crates/core/tests/big.rs"
   lines 900 "$D/crates/core/src/fixtures/tests/deep.rs"
+  lines 900 "$D/crates/core/src/store/cache/tests.rs"
+  printf 'fn f() {}\n#[cfg(test)]\nmod tests;\n' >"$D/crates/core/src/store/cache/mod.rs"
+  lines 900 "$D/crates/core/src/store/flat/tests.rs"
+  printf '#[cfg(test)] mod tests;\n' >"$D/crates/core/src/store/flat.rs"
   lines 900 "$D/crates/app/frontend/node_modules/pkg/index.ts"
   lines 900 "$D/crates/app/frontend/dist/assets/index.ts"
   lines 900 "$D/crates/target/debug/build/out.rs"
   lines 900 "$D/crates/app/frontend/src/data.json"
   check_sizes "$D" '' || fail "an ignored file failed the check"
   echo "ok tests_installs_and_build_output_are_ignored"
+}
+
+a_tests_rs_its_parent_builds_into_the_crate_counts() {
+  local decl
+  for decl in 'pub mod tests;' 'mod tests;' '#[cfg(any(test, feature = "x"))]\nmod tests;'; do
+    scratch
+    lines 601 "$D/crates/core/src/store/cache/tests.rs"
+    printf "$decl\n" >"$D/crates/core/src/store/cache/mod.rs"
+    expect_violation "cache/tests.rs: 601 prod lines" "$D" ''
+  done
+  scratch
+  lines 601 "$D/crates/core/src/orphan/tests.rs"
+  expect_violation "orphan/tests.rs: 601 prod lines" "$D" ''
+  echo "ok a_tests_rs_its_parent_builds_into_the_crate_counts"
+}
+
+a_cfg_test_item_mid_file_counts_as_prod() {
+  scratch
+  mkdir -p "$D/crates/core/src"
+  { seq 300; echo '    #[cfg(test)]'; echo '    helper();'; seq 298; echo '#[cfg(test)]'; echo '#[allow(dead_code)]'
+    echo 'pub(crate) mod testkit {'; seq 900; echo '}'; } >"$D/crates/core/src/mid.rs"
+  check_sizes "$D" '' || fail "600 prod lines around a mid-file #[cfg(test)] failed"
+  { seq 300; echo '#[cfg(test)]'; echo 'use helper;'; seq 300; echo '#[cfg(test)] mod tests {'; seq 900; echo '}'; } \
+    >"$D/crates/core/src/mid.rs"
+  expect_violation "mid.rs: 602 prod lines" "$D" ''
+  echo "ok a_cfg_test_item_mid_file_counts_as_prod"
 }
 
 a_last_line_with_no_newline_counts() {
@@ -203,7 +258,8 @@ an_unreadable_subdir_fails() {
 }
 
 for t in the_real_tree_passes a_600_line_ts_passes_and_601_fails rust_counts_only_lines_before_cfg_test \
-  tests_installs_and_build_output_are_ignored a_last_line_with_no_newline_counts a_grandfathered_ceiling_ratchets_down \
+  tests_installs_and_build_output_are_ignored a_tests_rs_its_parent_builds_into_the_crate_counts \
+  a_cfg_test_item_mid_file_counts_as_prod a_last_line_with_no_newline_counts a_grandfathered_ceiling_ratchets_down \
   a_duplicate_grandfather_entry_fails a_stale_grandfather_entry_fails an_unreadable_subdir_fails; do
   (T="$t"; trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done

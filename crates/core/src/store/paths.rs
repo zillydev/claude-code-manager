@@ -35,6 +35,21 @@ pub fn claude_root_from(config_dir: Option<std::ffi::OsString>, home: Option<Pat
     }
 }
 
+/// Names the directory ccm keeps its caches in, overriding the OS cache dir.
+pub const CACHE_DIR_VAR: &str = "CLAUDE_CODE_MANAGER_CACHE_DIR";
+
+/// `$CLAUDE_CODE_MANAGER_CACHE_DIR` when set and non-empty, else `<OS cache dir>/claude-code-manager`.
+pub fn default_cache_dir() -> Option<PathBuf> {
+    cache_dir_from(std::env::var_os(CACHE_DIR_VAR), dirs::cache_dir())
+}
+
+pub fn cache_dir_from(var: Option<std::ffi::OsString>, os_cache: Option<PathBuf>) -> Option<PathBuf> {
+    match var {
+        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+        _ => os_cache.map(|d| d.join("claude-code-manager")),
+    }
+}
+
 /// `<root>/projects` — where session jsonl files live.
 pub fn projects_dir(root: &Path) -> PathBuf {
     root.join("projects")

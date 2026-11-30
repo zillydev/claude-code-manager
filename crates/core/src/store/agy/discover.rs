@@ -19,7 +19,9 @@ use super::{
     summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, SummaryRow,
 };
 use crate::session::summary::{truncate_title, SessionSummary};
-use crate::store::{paths, ActivitySample, External, Found, Provider};
+use crate::store::{par, paths, ActivitySample, External, Found, Provider};
+
+const FACT_WORKERS: usize = 4;
 
 /// The files a running session writes, as last seen: the key its cached [`Facts`] are valid for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,14 +261,12 @@ pub(crate) fn discover(root: &Path) -> Result<Found> {
     let (sessions, warning) = cli_sessions(root)?;
     found.warnings.extend(warning);
     let known = summaries(root).unwrap_or_default();
-    let read: Vec<_> = sessions
-        .into_iter()
-        .map(|files| {
-            let sig = FileSig::of(&files);
-            let facts = facts(&files, sig);
-            (files, sig, facts)
-        })
-        .collect();
+    // Reading a session's facts opens its database and its export, so a cold start reads a few at once.
+    let read: Vec<_> = par::map(&sessions, FACT_WORKERS, |files| {
+        let sig = FileSig::of(files);
+        (sig, facts(files, sig))
+    });
+    let read: Vec<_> = sessions.into_iter().zip(read).map(|(files, (sig, facts))| (files, sig, facts)).collect();
     let parents: HashMap<Uuid, Uuid> =
         read.iter().filter_map(|(f, _, facts)| Some((f.id, facts.meta.fork?.0))).collect();
     for (files, sig, facts) in read {

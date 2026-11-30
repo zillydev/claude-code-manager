@@ -82,6 +82,24 @@ async function opened(w: ReturnType<typeof fakeWindow>, loader: ReturnType<typeo
 }
 
 describe("createTranscriptLoader", () => {
+  it("never applies the previous page's tail after a reload, though that tail still sends to the window", async () => {
+    const w = fakeWindow();
+    const before = recordingSink();
+    const oldSeq = await opened(w, createTranscriptLoader(w.deps, before.sink), "/a.jsonl", "A");
+    // The page reloads: a new loader in the same window, while A's tail is still live in the backend.
+    const r = recordingSink();
+    const loader = createTranscriptLoader(w.deps, r.sink);
+    const opening = loader.open("/b.jsonl", "p");
+    await settle();
+    w.emit("session-updated", oldSeq, [turn("from A")]);
+    const pending = w.opens[w.opens.length - 1];
+    expect(pending.openSeq, "the new page numbered its open as the old page's").not.toBe(oldSeq);
+    pending.reply.resolve(session("B"));
+    expect(await opening).toBe("opened");
+    expect(r.loaded).toEqual(["B"]);
+    expect(r.appended, "A's turn landed in B").toEqual([]);
+  });
+
   it("shows the opened session and appends its live turns once", async () => {
     const w = fakeWindow();
     const r = recordingSink();

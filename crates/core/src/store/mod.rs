@@ -1,6 +1,9 @@
 pub mod agy;
 mod claude;
+mod claude_discover;
+pub mod discover_cache;
 pub mod lineage;
+mod par;
 pub mod paths;
 pub mod watcher;
 
@@ -18,6 +21,7 @@ use crate::session::tree;
 use paths::Roots;
 
 pub use claude::{open_session, search_sessions, trash_session};
+pub use discover_cache::{CacheStats, DiscoverCache};
 
 /// Which tool wrote a session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -75,10 +79,15 @@ pub(crate) struct Found {
     pub tools: HashMap<String, usize>,
 }
 
-/// Discover both providers' sessions, most recently changed first. A root that does not exist
-/// holds no sessions; a root that can't be read is an error only when no other root could be.
-pub fn discover(roots: &Roots) -> Result<Discovery> {
-    let found = [roots.claude.as_deref().map(claude::discover), roots.agy.as_deref().map(agy::discover::discover)];
+/// Discover both providers' sessions, most recently changed first, parsing only files `cache` has no entry for.
+/// A root that does not exist holds no sessions; a root that can't be read is an error only when no other root could be.
+pub fn discover(roots: &Roots, cache: &DiscoverCache) -> Result<Discovery> {
+    let found = {
+        let mut inner = cache.lock();
+        let claude = roots.claude.as_deref().map(|root| claude_discover::discover(root, &mut inner));
+        inner.flush();
+        [claude, roots.agy.as_deref().map(agy::discover::discover)]
+    };
     let mut sessions = Vec::new();
     let mut warnings = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -528,7 +537,7 @@ mod tests {
     #[test]
     fn discovery_lists_both_providers_and_adds_up_their_tools() {
         let (root, roots, claude_id, agy_id) = both("both");
-        let disc = discover(&roots).unwrap();
+        let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
         assert!(disc.warnings.is_empty(), "{:?}", disc.warnings);
         let found: Vec<(Uuid, Provider, &str)> =
             disc.sessions.iter().map(|s| (s.id, s.provider, s.project_label.as_str())).collect();
@@ -545,15 +554,15 @@ mod tests {
     fn a_missing_root_holds_no_sessions_and_no_root_at_all_is_an_error() {
         let (root, roots, claude_id, agy_id) = both("missing-root");
         let nowhere = root.join("nope");
-        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()) }).unwrap();
+        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()) }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(only_claude.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
         assert!(only_claude.warnings.is_empty());
-        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone() }).unwrap();
+        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone() }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(only_agy.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![agy_id]);
         // A provider left out is not looked at.
-        assert_eq!(discover(&Roots { claude: None, agy: roots.agy.clone() }).unwrap().sessions.len(), 1);
-        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere) }).unwrap().sessions.is_empty());
-        assert!(discover(&Roots::default()).is_err());
+        assert_eq!(discover(&Roots { claude: None, agy: roots.agy.clone() }, &DiscoverCache::in_memory()).unwrap().sessions.len(), 1);
+        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere) }, &DiscoverCache::in_memory()).unwrap().sessions.is_empty());
+        assert!(discover(&Roots::default(), &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
     }
 
@@ -564,17 +573,17 @@ mod tests {
         let broken = root.join("broken");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("conversations"), "").unwrap();
-        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()) }).unwrap();
+        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()) }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(disc.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
         assert_eq!(disc.warnings.len(), 1, "{:?}", disc.warnings);
-        assert!(discover(&Roots { claude: None, agy: Some(broken) }).is_err());
+        assert!(discover(&Roots { claude: None, agy: Some(broken) }, &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
     }
 
     #[test]
     fn one_search_covers_both_providers_and_pages_across_them() {
         let (root, roots, claude_id, agy_id) = both("search-both");
-        let disc = discover(&roots).unwrap();
+        let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
         let files: Vec<SearchFile> = [claude_id, agy_id]
             .iter()
             .map(|id| {
@@ -621,7 +630,7 @@ mod tests {
     #[test]
     fn a_session_opens_rendered_whichever_provider_wrote_it() {
         let (root, roots, claude_id, agy_id) = both("open-both");
-        let disc = discover(&roots).unwrap();
+        let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
         // Each is a prompt and one reply; the Agy reply merges its two planner steps and their results.
         for (id, provider, turns) in [(claude_id, Provider::Claude, 2), (agy_id, Provider::Agy, 2)] {
             let s = disc.sessions.iter().find(|s| s.id == id).unwrap();

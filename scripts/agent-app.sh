@@ -11,6 +11,8 @@ APP_BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/claude-code-manager-app"
 # Short and per checkout: the socket path must stay under macOS's 104-byte limit.
 STATE="/tmp/ccm-agent-$(printf %s "$ROOT" | shasum | cut -c1-8)"
 CONFIG_DIR="$STATE/config"
+# Discovery's cache file: the copy never reads or writes the user's own (app::cache_dir).
+CACHE_DIR="$STATE/cache"
 SOCK="$CONFIG_DIR/agent.sock"
 # Byte-identical to scripts/dev.sh's default, so this build and `make dev` share one binary.
 export TAURI_CONFIG='{"build":{"devUrl":"http://localhost:5173"}}'
@@ -342,7 +344,7 @@ start() {
   if [[ -n "$REAL_AGY" ]]; then claim_agy_lane; else release_agy_lane; fi
   mkdir -p "$STATE"
   printf '%s\n' "$ROOT" >"$STATE/worktree"
-  if [[ -z "$KEEP_STATE" ]]; then rm -rf "$CONFIG_DIR"; fi
+  if [[ -z "$KEEP_STATE" ]]; then rm -rf "$CONFIG_DIR" "$CACHE_DIR"; fi
   # A fresh start drops the last run's data store, so nothing an earlier run wrote is in it.
   local store
   if [[ -z "$KEEP_STATE" ]]; then store="$(web_store "$STATE/store" --new)"; else store="$(web_store "$STATE/store")"; fi
@@ -401,7 +403,7 @@ start() {
   if [[ -n "$REAL_CLAUDE" ]]; then sandbox_env+=(CM_LANE_ROOT="$STATE"); fi
   # The backend's zone matches the page's (agent_bridge pins it there: TZ never reaches the WebContent process).
   env "${scrub[@]}" "${sandbox_env[@]+"${sandbox_env[@]}"}" TZ=UTC CM_AGENT=1 CM_DEV_URL="http://localhost:$port" CM_DATA_STORE="$store" \
-    CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" \
+    CLAUDE_CODE_MANAGER_CONFIG_DIR="$CONFIG_DIR" CLAUDE_CODE_MANAGER_CACHE_DIR="$CACHE_DIR" \
     nohup "$APP_BIN" >"$STATE/app.log" 2>&1 &
   echo $! >"$STATE/app.pid"
 
@@ -548,7 +550,7 @@ case "$cmd" in
     if alive app; then echo "running (vite :$(cat "$STATE/port"), state $STATE)"; else echo "stopped"; exit 1; fi
     ;;
   logs) tail -n "${1:-50}" "$STATE/app.log" ;;
-  paths) printf 'state=%s\nconfig=%s\n' "$STATE" "$CONFIG_DIR" ;;
+  paths) printf 'state=%s\nconfig=%s\ncache=%s\n' "$STATE" "$CONFIG_DIR" "$CACHE_DIR" ;;
   list) list_copies ;;
   donor) donor ;;
   *) echo "usage: $0 start|stop|restart [--keep-state] [--config JSON] [--sandbox DIR] [--agy-sandbox DIR] [--agy-home DIR] [--real-claude [--tap]] [--real-agy]|status|logs [n]|paths|list|donor" >&2; exit 3 ;;

@@ -6,6 +6,7 @@ pub(crate) mod find;
 pub(crate) mod open;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+mod tail_gate;
 pub(crate) mod terminal;
 
 use claude_code_manager_core::store::paths::Roots;

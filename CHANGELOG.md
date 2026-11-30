@@ -60,6 +60,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Tags, aliases, notes and bookmarks set in two windows at once both stay.** An edit saved from one window could undo one another window had just saved.
 - **A new Antigravity session's first reply shows in the Manager view as it arrives.** A session started with `+ Agy` could stay empty ("(untitled)") through its whole first turn until something else changed, most often the first time `agy` ran in a fresh home.
 - **The end of a Claude Code turn no longer goes missing from the sidebar and a parent's fork list.** When Claude Code wrote a turn's last lines within the second the app last looked, they could stay unseen until the next write: a fork kept showing "(no prompt yet)" under its parent after its first prompt.
 - **A session's title no longer disappears in a narrow window.** Where the session pane is about 400 px wide, the header's buttons kept their row beside the project name and squeezed the title to nothing; they now move under the heading first, so the title keeps its words, and a long project name takes at most half the heading.
@@ -114,6 +115,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **The sidebar fills in at once after a restart.** The app keeps what it read from each Claude Code session in a cache file, so a restart lists every session without reading the unchanged ones again, instead of taking several seconds on a large history.
 - **`ccm --print` is gone.** `ccm sessions list` lists sessions in its place.
 
 - **The app no longer adds a status plugin to Claude Code.** Sessions in the app's terminal report their own state through Claude Code 2.1.295 and later, which is exact, so the `ccm-status` plugin had nothing left to add there. If you installed it, remove it with `claude plugin uninstall ccm-status@claude-code-manager` and `claude plugin marketplace remove claude-code-manager`; sessions already running keep working until they restart. Sessions you run in another terminal or in Zed now read from their session file alone, so a question or permission prompt there shows as running until you answer it. The "Precise status via Claude Code hooks" switch is gone from Settings → Integrations, and Apple's command line tools are no longer needed.

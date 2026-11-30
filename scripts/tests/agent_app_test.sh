@@ -289,6 +289,30 @@ a_fresh_start_drops_the_last_state_and_keep_state_keeps_it() {
   echo "ok a_fresh_start_drops_the_last_state_and_keep_state_keeps_it"
 }
 
+# The scrub drops every CLAUDE* variable the caller had, so the copy's cache dir is set after it, on its own state.
+the_copy_runs_on_its_own_cache_dir() {
+  fixture
+  printf '#!/bin/sh\nexit 0\n' >"$HOME/bin/cargo"
+  printf '#!/bin/sh\n' >"$HOME/bin/yabai"
+  # A vite that serves, so the start gets as far as the app, and an app that records its environment and exits.
+  printf '#!/bin/sh\nexec python3 -I -m http.server --bind 127.0.0.1 "$CM_PORT"\n' >"$CO/crates/app/frontend/node_modules/.bin/vite"
+  mkdir -p "$CO/target/debug"
+  printf '#!/bin/sh\nenv >"%s/app-env"\n' "$HOME" >"$CO/target/debug/claude-code-manager-app"
+  chmod +x "$HOME/bin/cargo" "$HOME/bin/yabai" "$CO/target/debug/claude-code-manager-app"
+  mkdir -p "$STATE/cache"
+  : >"$STATE/cache/discover-cache.db"
+  local rc
+  rc="$(CLAUDE_CODE_MANAGER_CACHE_DIR="$HOME/Library/Caches/claude-code-manager" exit_of "$APP" start)"
+  kill "$(cat "$STATE/vite.pid")" 2>/dev/null || true
+  [[ "$rc" == 1 ]] || fail "the stub app did not exit: $rc"
+  local got
+  got="$(sed -n 's/^CLAUDE_CODE_MANAGER_CACHE_DIR=//p' "$HOME/app-env" 2>/dev/null)"
+  [[ "$got" == "$STATE/cache" ]] || fail "the copy's cache dir is '$got', want $STATE/cache"
+  [[ ! -e "$STATE/cache/discover-cache.db" ]] || fail "a fresh start kept the last run's cache"
+  [[ "$("$APP" paths)" == *$'\n'"cache=$STATE/cache"* ]] || fail "paths: $("$APP" paths)"
+  echo "ok the_copy_runs_on_its_own_cache_dir"
+}
+
 stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not() {
   fixture
   mkdir -p "$STATE/config"
@@ -321,7 +345,7 @@ for t in the_donor_is_the_newest_build_not_building_now a_clone_cleans_what_name
   stop_releases_only_an_ended_claimer a_failed_lane_start_gives_the_claim_back a_failed_agy_lane_start_gives_both_claims_back \
   a_failed_restart_keeps_a_running_lane_copys_claim \
   a_running_copy_takes_no_new_flags a_fresh_start_drops_the_last_state_and_keep_state_keeps_it \
-  stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not; do
+  the_copy_runs_on_its_own_cache_dir stop_quits_through_the_bridge_and_signals_only_an_app_that_does_not; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

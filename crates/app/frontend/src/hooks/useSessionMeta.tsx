@@ -9,6 +9,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribe } from "../lib/unlisten";
+import { createMetaSync, type Stored } from "../lib/metaSync";
 import {
   DEFAULT_META,
   setAliasIn,
@@ -68,56 +69,64 @@ export function SessionMetaProvider({ children }: { children: ReactNode }) {
   const [meta, setMeta] = useState<SessionMeta>(DEFAULT_META);
   const metaRef = useRef(meta);
   metaRef.current = meta;
-  // JSONs of our in-flight writes, so we ignore the broadcast echo of each of
-  // our own saves (a Set, not a single string: rapid writes each echo back).
-  const inFlight = useRef<Set<string>>(new Set());
+  const [sync] = useState(() =>
+    createMetaSync((m) => {
+      metaRef.current = m;
+      setMeta(m);
+    }),
+  );
+
+  // The backend writes only what changed from `base`, so a stale copy here never reverts another window's edit.
+  const persist = useCallback(
+    (base: SessionMeta, next: SessionMeta) => {
+      sync.sending();
+      invoke<Stored>("set_session_meta", { meta: next, base })
+        .then(sync.answered)
+        .catch(() => sync.answered(null));
+    },
+    [sync],
+  );
 
   useEffect(() => {
     let alive = true;
-    invoke<SessionMeta>("get_session_meta")
-      .then((m) => {
+    invoke<Stored>("get_session_meta")
+      .then((stored) => {
         if (!alive) return;
+        sync.heard(stored);
         // Self-heal legacy data: register any session tag missing from the
         // registry (else it never shows in the selector) and persist once.
-        const healed = reconcileMeta(m);
-        metaRef.current = healed;
-        setMeta(healed);
-        if (healed !== m) {
-          inFlight.current.add(JSON.stringify(healed));
-          invoke("set_session_meta", { meta: healed }).catch(() => {});
+        const base = metaRef.current;
+        const healed = reconcileMeta(base);
+        if (healed !== base) {
+          metaRef.current = healed;
+          setMeta(healed);
+          persist(base, healed);
         }
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, []);
+  }, [sync, persist]);
 
   useEffect(() => {
-    const un = subscribe<SessionMeta>("session-meta-changed", (e) => {
-      const json = JSON.stringify(e.payload);
-      if (inFlight.current.has(json)) {
-        inFlight.current.delete(json); // our own echo
-        return;
-      }
-      setMeta(e.payload);
-    });
+    const un = subscribe<Stored>("session-meta-changed", (e) => sync.heard(e.payload));
     return () => {
       un.off();
     };
-  }, []);
+  }, [sync]);
 
   // Apply a pure mutation, set optimistically, persist (broadcasts to others).
   // metaRef is updated HERE (not just on render) so two apply() calls in the
   // same event handler chain correctly instead of the second clobbering the
   // first — the cause of the lost-registry-entry tag bug.
   const apply = useCallback((fn: (m: SessionMeta) => SessionMeta) => {
-    const next = fn(metaRef.current);
+    const base = metaRef.current;
+    const next = fn(base);
     metaRef.current = next;
     setMeta(next);
-    inFlight.current.add(JSON.stringify(next));
-    invoke("set_session_meta", { meta: next }).catch(() => {});
-  }, []);
+    persist(base, next);
+  }, [persist]);
 
   const value: SessionMetaCtx = {
     meta,

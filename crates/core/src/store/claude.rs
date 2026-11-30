@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
@@ -12,167 +11,14 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{
-    lineage, one_line_truncated, paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Found, Hits,
+    one_line_truncated, paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Hits,
     MessageFilters, MessageHit, MessagePreview, SearchFile, ToolPreview,
 };
 use crate::session::display::strip_ansi;
 use crate::session::event::{Block, Event, MessageContent, UserBlock};
-use crate::session::parse::{last_activity, parse_file, ParseOutcome};
+use crate::session::parse::{last_activity, parse_file};
 use crate::session::render::{render_session, RenderedTurn};
-use crate::session::summary::{summarize, SessionSummary};
 use crate::session::{tree, Session};
-
-/// Cached per-file parse result, invalidated by mtime: without it every poll re-parsed every session to pick up
-/// the one that changed. Holds the summary before the copy-lineage stamp, and the uuids that stamp is made from.
-struct CachedFile {
-    mtime: SystemTime,
-    summary: SessionSummary,
-    uuids: lineage::SessionUuids,
-    tools: HashMap<String, usize>,
-}
-
-/// Shared rather than copied on a hit: a poll would otherwise duplicate every session's uuid set.
-fn discover_cache() -> &'static Mutex<HashMap<PathBuf, Arc<CachedFile>>> {
-    static C: OnceLock<Mutex<HashMap<PathBuf, Arc<CachedFile>>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub(super) fn discover(root: &Path) -> Result<Found> {
-    let projects = paths::projects_dir(root);
-    let mut sessions = Vec::new();
-    let mut warnings = Vec::new();
-    let mut tool_totals: HashMap<String, usize> = HashMap::new();
-
-    let read_dir = match fs::read_dir(&projects) {
-        Ok(rd) => rd,
-        // No projects directory is a root with no sessions yet.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::default()),
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "could not read {}: {}",
-                projects.display(),
-                e
-            ));
-        }
-    };
-
-    for entry in read_dir {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warnings.push(format!("read_dir entry: {}", e));
-                continue;
-            }
-        };
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let dir_name = match path.file_name().and_then(|s| s.to_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        let fallback_label = paths::fallback_label(&dir_name);
-
-        let inner = match fs::read_dir(&path) {
-            Ok(rd) => rd,
-            Err(e) => {
-                warnings.push(format!("{}: {}", path.display(), e));
-                continue;
-            }
-        };
-
-        // Accumulate this directory's sessions so we can resolve copy-lineage
-        // (which needs every session's uuids) before pushing them.
-        let mut dir_summaries: Vec<SessionSummary> = Vec::new();
-        let mut dir_files: Vec<Arc<CachedFile>> = Vec::new();
-
-        for child in inner {
-            let child = match child {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            let child_path = child.path();
-            if child_path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let stem = match child_path.file_stem().and_then(|s| s.to_str()) {
-                Some(s) => s,
-                None => continue,
-            };
-            let id = match Uuid::parse_str(stem) {
-                Ok(u) => u,
-                Err(_) => continue, // skip non-UUID jsonl files
-            };
-            let mtime = child
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-
-            // Reuse the cached parse when this file is unchanged (mtime match),
-            // so a poll re-discover only re-parses the file(s) that actually grew.
-            let cached = discover_cache()
-                .lock()
-                .unwrap()
-                .get(&child_path)
-                .filter(|c| c.mtime == mtime)
-                .cloned();
-            let file = match cached {
-                Some(c) => c,
-                None => match parse_file(&child_path) {
-                    Ok(ParseOutcome { events, .. }) => {
-                        let project_label = events
-                            .iter()
-                            .find_map(|e| e.cwd().map(paths::label_from_cwd))
-                            .unwrap_or_else(|| fallback_label.clone());
-                        let summary =
-                            summarize(&events, id, child_path.clone(), project_label, mtime);
-                        let su = lineage::SessionUuids {
-                            id,
-                            head: events.iter().find_map(|e| e.uuid()),
-                            uuids: events.iter().filter_map(|e| e.uuid()).collect(),
-                            forked: summary.forked_from.is_some(),
-                        };
-                        // Counted here, from the parse discovery already does, so tool: autocomplete costs no extra reading.
-                        let tools = crate::session::summary::tool_call_counts(&events);
-                        let file = Arc::new(CachedFile { mtime, summary, uuids: su, tools });
-                        discover_cache().lock().unwrap().insert(child_path.clone(), file.clone());
-                        file
-                    }
-                    Err(e) => {
-                        warnings.push(format!("parse {}: {}", child_path.display(), e));
-                        continue;
-                    }
-                },
-            };
-            for (name, n) in &file.tools {
-                match tool_totals.get_mut(name) {
-                    Some(total) => *total += n,
-                    None => {
-                        tool_totals.insert(name.clone(), *n);
-                    }
-                }
-            }
-            dir_summaries.push(file.summary.clone());
-            dir_files.push(file);
-        }
-
-        // Stamp copy-lineage within this directory. `dir_summaries[i]` and `dir_uuids[i]` are the same session,
-        // so a descendant's branch point in its ancestor is `dir_uuids[i].head`.
-        let dir_uuids: Vec<&lineage::SessionUuids> = dir_files.iter().map(|f| &f.uuids).collect();
-        let links = lineage::copy_lineage(&dir_uuids);
-        for (i, summary) in dir_summaries.iter_mut().enumerate() {
-            if let Some((ancestor_id, overlap)) = links.get(&summary.id) {
-                summary.copied_from = Some(ancestor_id.to_string());
-                summary.copied_overlap = Some(*overlap);
-                summary.copied_from_message = dir_uuids[i].head.map(|h| h.to_string());
-            }
-        }
-        sessions.extend(dir_summaries);
-    }
-
-    Ok(Found { sessions, warnings, tools: tool_totals })
-}
 
 /// Cheap activity probe: `(session id, last real-event time, awaiting_input)` for every session whose file was
 /// modified within `recent_secs`, the only ones that could be running. Older files cost one stat each.
@@ -206,7 +52,7 @@ pub(super) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<(Uuid, SystemT
                 Ok(u) => u,
                 Err(_) => continue,
             };
-            let mtime = match child.metadata().and_then(|m| m.modified()) {
+            let mtime = match fs::metadata(&child_path).and_then(|m| m.modified()) {
                 Ok(t) => t,
                 Err(_) => continue,
             };
@@ -240,7 +86,8 @@ pub(super) fn signature(root: &Path) -> u64 {
                     if cp.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                         continue;
                     }
-                    let stat = child.metadata().ok().map(|m| {
+                    // Followed, like discovery's stamps: a symlinked session changes only in what it points to.
+                    let stat = fs::metadata(&cp).ok().map(|m| {
                         let since = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
                         (since.map_or(0, |d| d.as_nanos()), m.len())
                     });
@@ -737,11 +584,11 @@ fn message_hit(
 mod tests {
     use super::*;
     use crate::store::paths::Roots;
-    use crate::store::{search_messages, Discovery, ToolCount};
+    use crate::store::{search_messages, DiscoverCache, Discovery, ToolCount};
 
     /// Discovery of a Claude root on its own, through the same entry point the app uses.
-    fn discover(root: &Path) -> Result<Discovery> {
-        crate::store::discover(&Roots { claude: Some(root.to_path_buf()), agy: None })
+    fn discover_with(root: &Path, cache: &DiscoverCache) -> Result<Discovery> {
+        crate::store::discover(&Roots { claude: Some(root.to_path_buf()), agy: None }, cache)
     }
 
     /// claude writes a turn's last lines within the second its first ones landed in: a poll between them must
@@ -763,6 +610,20 @@ mod tests {
         assert_ne!(first, later, "a later write in the same second");
         let same_time = write("{}\n{}\n{}\n", std::time::Duration::from_millis(700));
         assert_ne!(later, same_time, "a longer file at the same mtime");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn signature_follows_a_symlinked_session_to_its_file() {
+        let root = std::env::temp_dir().join(format!("cm-sig-link-{}", std::process::id()));
+        let dir = root.join("projects").join("-p");
+        fs::create_dir_all(&dir).unwrap();
+        let target = root.join("elsewhere.jsonl");
+        fs::write(&target, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("00000000-0000-0000-0000-00000000beef.jsonl")).unwrap();
+        let before = signature(&root);
+        fs::write(&target, "{}\n{}\n").unwrap();
+        assert_ne!(signature(&root), before, "the linked file grew");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1071,8 +932,10 @@ mod tests {
             ToolCount { name: "mcp__x__y".into(), count: 3 },
             ToolCount { name: "Read".into(), count: 1 },
         ];
-        assert_eq!(discover(&root).unwrap().tool_counts, expected, "most used first, ties by name");
-        assert_eq!(discover(&root).unwrap().tool_counts, expected, "the same when served from the parse cache");
+        let cache = DiscoverCache::in_memory();
+        assert_eq!(discover_with(&root, &cache).unwrap().tool_counts, expected, "most used first, ties by name");
+        assert_eq!(discover_with(&root, &cache).unwrap().tool_counts, expected, "the same when served from the parse cache");
+        assert_eq!(cache.take_stats().hits, 2);
         fs::remove_dir_all(&root).ok();
     }
 
@@ -1306,7 +1169,8 @@ mod tests {
             ],
         );
 
-        let disc = discover(&tmp).unwrap();
+        let cache = DiscoverCache::in_memory();
+        let disc = discover_with(&tmp, &cache).unwrap();
         let a = disc.sessions.iter().find(|s| s.id.to_string() == a_id).unwrap();
         let b = disc.sessions.iter().find(|s| s.id.to_string() == b_id).unwrap();
 
@@ -1318,7 +1182,8 @@ mod tests {
         assert_eq!(b.copied_from_message.as_deref(), Some(shared), "B's branch point is its head");
         assert_eq!(a.copied_from_message, None);
 
-        let cached = discover(&tmp).unwrap();
+        let cached = discover_with(&tmp, &cache).unwrap();
+        assert_eq!(cache.take_stats().hits, 2);
         let b = cached.sessions.iter().find(|s| s.id.to_string() == b_id).unwrap();
         assert_eq!((b.copied_from.as_deref(), b.copied_overlap), (Some(a_id), Some(1)), "the same when served from the parse cache");
 

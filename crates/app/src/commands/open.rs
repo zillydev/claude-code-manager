@@ -19,33 +19,33 @@ use claude_code_manager_core::store::Provider;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use super::tail_gate::{while_current, TailGate};
+
 /// Mutable state shared between tauri commands — one live-tail watcher per
 /// window, keyed by the window's label, so multiple windows tail different
 /// sessions without clobbering each other.
 #[derive(Default)]
 pub struct WatcherState {
     pub watchers: HashMap<String, watcher::FileWatcher>,
-    /// Per window, the number of its newest open or stop.
-    opens: HashMap<String, u64>,
+    gate: TailGate,
 }
 
 impl WatcherState {
     /// Starts an open (or a stop) in `label`, superseding any still in flight; returns its number.
     pub fn begin(&mut self, label: &str) -> u64 {
-        let n = self.opens.entry(label.to_string()).or_insert(0);
-        *n += 1;
-        *n
-    }
-
-    /// Whether open `seq` is still the window's newest: a superseded one must not install its watcher.
-    pub fn is_latest(&self, label: &str, seq: u64) -> bool {
-        self.opens.get(label) == Some(&seq)
+        self.gate.begin(label)
     }
 
     /// Drops a closed window's watcher and makes any open still in flight stale.
     pub fn forget_window(&mut self, label: &str) {
         self.watchers.remove(label);
-        self.opens.remove(label);
+        self.gate.forget(label);
+    }
+}
+
+impl AsRef<TailGate> for WatcherState {
+    fn as_ref(&self) -> &TailGate {
+        &self.gate
     }
 }
 
@@ -99,7 +99,7 @@ pub async fn open_session(
     let mut guard = state.lock().map_err(|e| e.to_string())?;
 
     // A newer open (or a stop) started while this one parsed: it owns the window's watcher and open session.
-    if !guard.is_latest(&label, seq) {
+    if !guard.gate.is_latest(&label, seq) {
         return Ok(rendered);
     }
     crate::session_link::record_open(&app, &label, &rendered.id);
@@ -118,19 +118,20 @@ pub async fn open_session(
     let (tx, rx) = tail_channel();
     let path = std::path::Path::new(&file_path);
     let app_clone = app.clone();
+    let target = TailTarget { label: label.clone(), seq, open_seq };
     match follow {
         Follow::Claude(from) => {
             if let Ok(w) = watcher::watch_file(path, tx) {
                 guard.watchers.insert(label.clone(), w);
                 let seen = LiveStats { stats: rendered.stats.clone(), event_count: rendered.event_count };
                 let fp = file_path.clone();
-                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, |u| send_tail(&app_clone, &label, seq, open_seq, u)));
+                std::thread::spawn(move || tail_loop(rx, &fp, from, seen, |u| send_tail(&app_clone, &target, u)));
             }
         }
         Follow::Agy(tail) => {
             if let Ok((w, logs)) = watcher::watch_agy_session(path, tx) {
                 guard.watchers.insert(label.clone(), w);
-                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, |u| send_tail(&app_clone, &label, seq, open_seq, u)));
+                std::thread::spawn(move || agy_tail_loop(rx, *tail, logs, |u| send_tail(&app_clone, &target, u)));
             }
         }
     }
@@ -212,24 +213,28 @@ struct TailEvent<'a> {
     update: &'a TailUpdate,
 }
 
-/// Sends `update` to window `label` while open `seq` is still its newest. A batch already queued when the window
-/// switched sessions would otherwise land in the next session's transcript and header; false tells the tail to stop.
-fn send_tail(app: &AppHandle, label: &str, seq: u64, open_seq: u64, update: TailUpdate) -> bool {
-    let state = app.state::<Mutex<WatcherState>>();
-    while_current(&state, label, seq, || {
-        let _ = app.emit_to(label, update.event(), TailEvent { open_seq, update: &update });
-    })
+/// Where one open's tail goes: window `label`, while gate number `seq` is still its newest, each event stamped with
+/// the window's own number for the open, `open_seq`.
+struct TailTarget {
+    label: String,
+    seq: u64,
+    open_seq: u64,
 }
 
-/// Runs `send` only while open `seq` is `label`'s newest, under the lock that numbers opens and stops, so a switch
-/// cannot land between the check and the send.
-fn while_current(state: &Mutex<WatcherState>, label: &str, seq: u64, send: impl FnOnce()) -> bool {
-    let Ok(guard) = state.lock() else { return false };
-    if !guard.is_latest(label, seq) {
-        return false;
+impl TailTarget {
+    /// Emits `update` while this open is still its window's newest. A batch already queued when the window switched
+    /// sessions would otherwise land in the next session's transcript and header; false tells the tail to stop.
+    fn send<S: AsRef<TailGate>>(&self, state: &Mutex<S>, update: &TailUpdate, emit: impl FnOnce(&str, &'static str, TailEvent)) -> bool {
+        while_current(state, &self.label, self.seq, || {
+            emit(&self.label, update.event(), TailEvent { open_seq: self.open_seq, update })
+        })
     }
-    send();
-    true
+}
+
+fn send_tail(app: &AppHandle, target: &TailTarget, update: TailUpdate) -> bool {
+    target.send(app.state::<Mutex<WatcherState>>().inner(), &update, |label, event, payload| {
+        let _ = app.emit_to(label, event, payload);
+    })
 }
 
 fn agy_tail_loop(
@@ -336,46 +341,11 @@ fn tail_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{open_claude, tail_channel, tail_loop, while_current, LiveStats, TailEvent, TailFrom, TailUpdate, WatcherState};
+    use super::{open_claude, tail_channel, tail_loop, LiveStats, TailFrom, TailTarget, TailUpdate, WatcherState};
     use claude_code_manager_core::session::render::{compute_stats, RenderedTurn, TailSeam};
     use std::sync::{mpsc::channel, Mutex};
 
     const ID: &str = "11111111-2222-4333-8444-555555555555";
-
-
-    #[test]
-    fn a_later_open_supersedes_an_earlier_one() {
-        let mut s = WatcherState::default();
-        let first = s.begin("main");
-        let second = s.begin("main");
-        assert!(!s.is_latest("main", first), "the slower, older open installs nothing");
-        assert!(s.is_latest("main", second));
-    }
-
-    #[test]
-    fn a_stop_supersedes_an_open_in_flight() {
-        let mut s = WatcherState::default();
-        let open = s.begin("main");
-        s.begin("main"); // stop_watching
-        assert!(!s.is_latest("main", open));
-    }
-
-    #[test]
-    fn windows_sequence_their_opens_independently() {
-        let mut s = WatcherState::default();
-        let a = s.begin("a");
-        let b = s.begin("b");
-        assert!(s.is_latest("a", a));
-        assert!(s.is_latest("b", b));
-    }
-
-    #[test]
-    fn an_open_finishing_after_its_window_closed_is_stale() {
-        let mut s = WatcherState::default();
-        let open = s.begin("main");
-        s.forget_window("main");
-        assert!(!s.is_latest("main", open));
-    }
 
     /// What window "main" hears from a tail whose session gained a prompt while that change was still queued,
     /// after `switched` stops (as `stop_watching` does when another session is opened) or not.
@@ -393,22 +363,14 @@ mod tests {
         let mut heard = Vec::new();
         let from = TailFrom { offset: 0, naming: Default::default(), seam: TailSeam::default() };
         let live = LiveStats { stats: compute_stats(&[]), event_count: 0 };
-        tail_loop(rx, path.to_str().unwrap(), from, live, |u| {
-            while_current(&state, "main", seq, || {
-                heard.push(match u {
-                    TailUpdate::Stats(_) => "stats",
-                    TailUpdate::Heading(_) => "heading",
-                    TailUpdate::ToolResults(_) => "results",
-                    TailUpdate::Turns(_) => "turns",
-                })
-            })
-        });
+        let target = TailTarget { label: "main".into(), seq, open_seq: 1 };
+        tail_loop(rx, path.to_str().unwrap(), from, live, |u| target.send(&state, &u, |_, event, _| heard.push(event)));
         heard
     }
 
     #[test]
     fn the_open_session_hears_its_new_lines() {
-        assert_eq!(tail_after_change("live", false), ["stats", "heading", "turns"]);
+        assert_eq!(tail_after_change("live", false), ["session-stats", "session-heading", "session-updated"]);
     }
 
     #[test]
@@ -457,11 +419,23 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    /// The gate's number decides whether to send, and the window's own number is what the event carries: the
+    /// frontend matches only its own, so swapping them would drop every event or deliver a stale open's.
     #[test]
-    fn every_tail_event_carries_the_open_it_follows() {
+    fn a_tail_event_goes_to_its_window_stamped_with_the_windows_own_number() {
+        let state = Mutex::new(WatcherState::default());
+        let seq = state.lock().unwrap().begin("win-1");
+        state.lock().unwrap().begin("main");
+        let target = TailTarget { label: "win-1".into(), seq, open_seq: 9_000 };
         let update = TailUpdate::Turns(Vec::new());
-        assert_eq!(update.event(), "session-updated");
-        let payload = serde_json::to_value(TailEvent { open_seq: 7, update: &update }).unwrap();
-        assert_eq!(payload, serde_json::json!({ "open_seq": 7, "update": [] }));
+        let mut sent = Vec::new();
+        let delivered = target.send(&state, &update, |label, event, payload| {
+            sent.push((label.to_string(), event, serde_json::to_value(payload).unwrap()))
+        });
+        assert!(delivered);
+        assert_eq!(sent, [("win-1".to_string(), "session-updated", serde_json::json!({ "open_seq": 9_000, "update": [] }))]);
+
+        state.lock().unwrap().begin("win-1");
+        assert!(!target.send(&state, &update, |_, _, _| panic!("a superseded open sent")));
     }
 }
