@@ -1,0 +1,7 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:5f0d9a64-2c1b-4f53-8a77-0c6e3d1b9e21", "wait_s": 1},
+  {"t": 0.8, "type": "tap", "key": "new-window"},
+  {"t": 1.5, "type": "tap", "key": "focus-2", "wait_s": 1},
+  {"t": 2.0, "type": "mark", "name": "end"}
+]

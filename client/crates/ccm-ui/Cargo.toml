@@ -1,0 +1,16 @@
+[package]
+name = "ccm-ui"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ccm-domain.workspace = true
+ccm-core.workspace = true
+rune.workspace = true
+# `markdown` adds rune_kit::Markdown; DiffView is in the default build.
+rune-kit = { workspace = true, features = ["markdown"] }
+
+[lints]
+workspace = true

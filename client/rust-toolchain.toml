@@ -1,0 +1,4 @@
+# Rune rev 86df731b builds on this channel; bump only together with the Rune rev.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

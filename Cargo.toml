@@ -6,6 +6,8 @@ members = [
     "crates/query",
     "crates/app",
 ]
+# client/ is its own workspace (the Rune client) until cutover; neither claims the other.
+exclude = ["client"]
 
 # Line tables keep panic and backtrace file:line for our crates; dependencies carry no debuginfo.
 # Full debuginfo puts 20-38 GB in each worktree's target/.

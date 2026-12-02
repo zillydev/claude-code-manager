@@ -1,0 +1,104 @@
+//! The multi-window router's pure parts: keys that stay unique per window instance, and whether a
+//! window may close given the sessions it hosts.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::session::{SessionId, SessionState};
+
+/// One window instance: a label saying what it is for (`main`, `window`, a session) and a nonce no
+/// other instance ever had, so a label reused after its window closed still names a new window.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowKey {
+    label: String,
+    nonce: u64,
+}
+
+impl WindowKey {
+    pub fn nonce(&self) -> u64 {
+        self.nonce
+    }
+}
+
+/// `label#nonce`: the key Rune's `open_window` and the views use.
+impl fmt::Display for WindowKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.label, self.nonce)
+    }
+}
+
+/// Hands out window keys for the whole app. Nonces only grow, so no two instances share one, open or closed.
+#[derive(Debug, Default)]
+pub struct WindowKeys {
+    issued: u64,
+    open: BTreeSet<WindowKey>,
+}
+
+impl WindowKeys {
+    pub fn new() -> WindowKeys {
+        WindowKeys::default()
+    }
+
+    /// A key for a window about to open. Nonces start at 1.
+    pub fn open(&mut self, label: &str) -> WindowKey {
+        self.issued += 1;
+        let key = WindowKey { label: label.to_owned(), nonce: self.issued };
+        self.open.insert(key.clone());
+        key
+    }
+
+    /// Marks `key`'s window closed; false when it was not open.
+    pub fn close(&mut self, key: &WindowKey) -> bool {
+        self.open.remove(key)
+    }
+
+    /// The open windows, oldest first.
+    pub fn open_keys(&self) -> impl Iterator<Item = &WindowKey> {
+        let mut keys: Vec<&WindowKey> = self.open.iter().collect();
+        keys.sort_by_key(|k| k.nonce);
+        keys.into_iter()
+    }
+}
+
+/// Why a window stays open: the busy sessions it hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockReason {
+    pub running: Vec<SessionId>,
+    pub awaiting_input: Vec<SessionId>,
+}
+
+impl BlockReason {
+    /// What the window is waiting for, as the user reads it (`1 session running, 2 sessions awaiting input`).
+    pub fn summary(&self) -> String {
+        let part = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 session {what}")),
+            n => Some(format!("{n} sessions {what}")),
+        };
+        let parts: Vec<String> =
+            [part(self.running.len(), "running"), part(self.awaiting_input.len(), "awaiting input")].into_iter().flatten().collect();
+        parts.join(", ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseDecision {
+    Allow,
+    Block(BlockReason),
+}
+
+/// Whether a window hosting `sessions` may close: never while one of them is running or waits for an answer.
+pub fn close_decision<'a>(sessions: impl IntoIterator<Item = (&'a SessionId, SessionState)>) -> CloseDecision {
+    let mut reason = BlockReason { running: Vec::new(), awaiting_input: Vec::new() };
+    for (id, state) in sessions {
+        match state {
+            SessionState::Idle => {}
+            SessionState::Running => reason.running.push(id.clone()),
+            SessionState::AwaitingInput => reason.awaiting_input.push(id.clone()),
+        }
+    }
+    if reason.running.is_empty() && reason.awaiting_input.is_empty() { CloseDecision::Allow } else { CloseDecision::Block(reason) }
+}
+
+#[cfg(test)]
+mod tests;

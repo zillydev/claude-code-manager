@@ -1,0 +1,102 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+ccm-domain = { path = "crates/ccm-domain" }
+ccm-core = { path = "crates/ccm-core" }
+ccm-ui = { path = "crates/ccm-ui" }
+# The root workspace's session store; only ccm-core links it, so ccm-domain stays free of I/O.
+claude-code-manager-core = { path = "../crates/core" }
+# Rune is pre-release and not on crates.io: one audited rev, bumped only on a dedicated branch.
+# `native-file-dialog` lets Tx::open_files show the macOS open panel; headless runs answer it from the script.
+rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+serde_json = "1"
+tempfile = "3"
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# Cargo does not inherit a dependency's [patch]; these are Rune's forks at the same rev as `rune` above.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Rune and its text stack build near release speed with their debug assertions on, which compile in rune's
+# headless tooling (README, "Toolchain and Rune pin"); every other dependency builds as `"*"` above.
+[profile.dev.package.rune]
+opt-level = 2
+
+[profile.dev.package.rune-core]
+opt-level = 2
+
+[profile.dev.package.rune-text]
+opt-level = 2
+
+[profile.dev.package.rune-taffy]
+opt-level = 2
+
+[profile.dev.package.rune-motion]
+opt-level = 2
+
+[profile.dev.package.rune-image]
+opt-level = 2
+
+[profile.dev.package.parley_engine]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.fontique]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.harfrust]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.skrifa]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.read-fonts]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.swash]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.taffy]
+opt-level = 2
+debug-assertions = false
+overflow-checks = false

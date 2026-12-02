@@ -1,0 +1,4 @@
+# check-structure.sh's 400-line cap measures code at this width. `cargo fmt --check` gates it; `--all` would also
+# reformat ../crates (a path dependency) at rustfmt's default width.
+max_width = 140
+use_small_heuristics = "Max"

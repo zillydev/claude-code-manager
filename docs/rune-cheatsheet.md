@@ -1,0 +1,787 @@
+# Rune cheatsheet (rev `86df731b`)
+
+Pinned rev: `86df731b7171f52c9918f288784dda6ed0327289`, toolchain `1.99.1`, for the `client/` workspace (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`). Citations are `path:line` at that rev under `crates/rune/src/` unless they name another crate (`rune-kit/src/…`, `rune-core/src/…`, `rune-edit/src/…`) or a README. Every Rust snippet here compiled clean under `cargo clippy --all-targets -- -D warnings` (with `unwrap_used`/`expect_used` denied, tests included) at the pinned rev on 2026-12-03, in a scratch crate using `client/`'s exact pins and `[patch.crates-io]` block. The multi-window (§3), Markdown (§7), DiffView (§8) and tokens (§13) snippets, with the tests behind their **Verified** lines, are compiled in the repo as `client/crates/ccm-ui/tests/l3/cheatsheet.rs` and its `cheatsheet/` modules, so `cargo clippy --workspace --all-targets` and `cargo test -p ccm-ui` keep them honest; edit the two together. Signature listings (blocks whose lines end in a `// path:line` comment) quote Rune's own declarations and are not compiled. **Verified** marks a behaviour that passed as an in-process `cargo test` on 2026-12-03; **verified in Switchboard** marks one the beeper-clone client verified at this same rev (2026-11-28 to 2026-12-02); everything else is read from source. Bumping the rev invalidates this file: re-check every signature.
+
+Rune is pre-release: about four app-visible breaking changes a week, no semver, PRs refused. Never guess an API; grep `crates/rune/README.md` and the source (`~/.cargo/git/checkouts/rune-*/86df731`). The plan this serves is `docs/specs/2026-12-03-rust-rune-plan.md`.
+
+## 1. Dependency pinning
+
+```toml
+# client/Cargo.toml [workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+
+# Cargo never inherits a dependency's [patch]: all 8, same URL + rev as `rune`.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+
+# client/crates/ccm-ui/Cargo.toml: Markdown sits behind rune-kit's `markdown` feature.
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true, features = ["markdown"] }
+```
+
+- Only `ccm-ui` and `ccm-app` name `rune*`; `ccm-domain` and `ccm-core` have no `rune*` edge of any kind. `ccm-core`'s backend waker is its own `Arc<dyn Fn() + Send + Sync>`, the same type as `rune::Waker` (`rune-core/src/lib.rs:54`), so Rune's waker passes straight through without a dependency.
+- **Gotcha:** rune-kit's default feature is `syntax` only (`rune-kit/Cargo.toml:32`); `Markdown`, `MarkdownStyle` and `rune_kit::markdown` exist only with `markdown` (`rune-kit/Cargo.toml:38`, `rune-kit/src/lib.rs:27-28,94-115`), which pulls `pulldown-cmark` 0.13. `rune_kit::diff` needs no feature (`lib.rs:21`). Add the feature at the crate (`workspace = true, features = [...]`) so the workspace pin stays identical to `rune`'s.
+- Every Rune line (`rune`, `rune-kit`, `rune-notify`, each patch) must name the same URL and rev, or Cargo builds two Rune copies with mismatched types (`crates/rune/README.md:4114-4130`). The patch list mirrors Rune's root `Cargo.toml:114-188`; on a bump, diff it and look for ``Patch `…` was not used in the crate graph`` (`README.md:4156-4177`). `winit` and `sctk-adwaita` must be patched together (`README.md:4102-4104`).
+- **Gotcha (verified in Switchboard):** headless tooling (`--snap`/`--tree`/`--script`) exists only when `rune` compiles with `debug_assertions` or `features = ["tooling"]` (`tooling/args.rs:108-110`). `debug-assertions = false` under `[profile.dev.package.rune]` makes `is_headless()` false and every "headless" run open a real window and Dock icon. `rune` also reads `cfg(debug_assertions)` fields of `rune-image` (`runtime/frame.rs:588`), so the Rune crates must agree. `client/scripts/check-structure.sh` and `profiles.sha256` lock the dev profile; `rune::tooling::flags()` is empty when tooling is compiled out, so a unit test can assert it lists `--snap`.
+
+## 2. App skeleton
+
+```rust
+pub struct AppSpec<S: 'static> {            // tooling.rs:17-46
+    pub title: &'static str, pub size: (f32, f32), pub min_size: Option<(f32, f32)>,
+    pub init: fn() -> S, pub view: fn(&S, &mut Cx<S>) -> El,
+    pub scenes: &'static [(&'static str, fn(&mut S))],
+    pub fonts: &'static [&'static [u8]], pub families: (&'static str, &'static str),
+    pub setup: Option<fn(&mut S, Waker)>,                 // once, with a cross-thread waker
+    pub poll: Option<fn(&mut S, f64, &mut Tx) -> bool>,   // start of every frame; true = state changed
+    pub on_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
+}
+pub fn run<S: 'static>(spec: AppSpec<S>);                 // tooling.rs:247; = App::new(spec).run()
+```
+
+All hooks are plain `fn` pointers: they cannot capture, so what a hook needs lives in `S`. `AppSpec::new(title, size, init, view)` (`tooling.rs:53`) fills the rest; per-window state that `init: fn() -> S` cannot carry goes through `App::init(closure)` (`app.rs:737`) or `WindowSpec::state(s)` (`window/spec.rs:1234`).
+
+### External events: `setup` waker + `poll` drain
+
+The one mechanism that works the same in a window, the headless CLI and `Runtime` tests. The CLI drivers' reader threads push, then call the waker; `poll` drains on the UI thread before input routes (`tooling.rs:34-42`).
+
+```rust
+fn setup(s: &mut State, waker: Waker) {
+    s.feed.set_waker(waker);
+}
+pub fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+    let new = s.feed.drain();
+    if new.is_empty() {
+        return false;
+    }
+    s.lines.extend(new);
+    true
+}
+pub fn on_quit(s: &mut State, _tx: &mut Tx) {
+    s.feed.shutdown();
+}
+
+pub fn spec() -> AppSpec<State> {
+    AppSpec {
+        setup: Some(setup),
+        poll: Some(poll),
+        scenes: &[("full", |s| s.lines = vec!["a".into(), "b".into()])],
+        ..AppSpec::new("Claude Code Manager", size::PANE, State::default, view)
+    }
+}
+```
+
+- **Verified:** a push from another thread followed by `rt.frame(0.0)` lands in state under `headless_runtime`. Return `false` from `poll` when nothing the view reads changed, or the window redraws for nothing.
+- `App::headless_runtime` gives `setup` a **no-op waker** (`playground/testing.rs:13-25`); tests drive time with `rt.frame(dt)`, which runs `poll`.
+- `App::handle() -> AppHandle<S>` (`app.rs:1233`) is `Clone + Send + Sync`: `update` (`:1471`), `update_if` (`:1483`), `wake` (`:1363`), `open` (`:1370`), `focus` (`:1384`), `close` (`:1408`), `quit` (`:1426`). **Gotcha (verified in Switchboard):** `headless_runtime` discards the handle's queue (`into_parts`), so `AppHandle::update` never reaches a `Runtime` test; the headless CLI drains it before each frame. Prefer the `poll` drain for backend events.
+
+### Lifecycle hooks (`App`, `app.rs`)
+
+```rust
+pub fn launch() {
+    let app = App::new(spec()).on_quit(on_quit);
+    let handle = app.handle();
+    let app = app.on_ready(move |_w: &rune::WindowHandle| {
+        handle.update(|s: &mut State, _tx: &mut Tx| s.feed.push("sessions discovered".into()));
+    });
+    app.run();
+}
+```
+
+- `on_ready(FnMut(&WindowHandle))` (`app.rs:1067`) runs after the first frame. Headless runs skip it unless `--realtime` (`tooling/headless.rs:243`; verified in Switchboard). Start watchers, discovery and CLI hosts here, so `--snap`/`--tree` never spawn `claude` or `agy`.
+- `on_quit` (`:962`), `on_close` (`:945`), `on_close_request` (`:937`), `on_quit_request` (`app/quit_request.rs:68`), `on_open_url` (`:1017`), `on_reopen` (`:994`): §3.
+- `rune::extra_args()` returns the arguments Rune didn't recognise (`tooling.rs:150`): `ccm-app`'s `--fake-backend` and friends.
+
+## 3. Multiple windows
+
+Each window is a `WindowSpec<S>`: its own state `S`, retained tree, focus, clocks and redraws, on one event loop and one GPU device (`window/spec.rs:835-843`, `README.md:2919-2930`). Nothing is shared unless the app shares it: give each window's state a clone of the shared services (an `Arc` of discovery, activity and meta). `App::turn_scope(enter, leave)` (`app.rs:972`) can also move shared state into the window whose turn it is and back; the windows of one loop never run at once.
+
+```rust
+pub struct WindowSpec<S: 'static> { pub key: String, pub app: App<S>, pub options: WindowOptions,
+    pub on_created: Option<Box<dyn FnOnce(WindowHandle)>> }                  // window/spec.rs:837-843
+pub fn new(key: impl Into<String>, app: AppSpec<S>) -> Self                   // :846
+pub fn from_app(key: impl Into<String>, app: App<S>) -> Self                  // :856
+pub fn state(self, state: S) -> Self                                          // :1234
+pub fn on_created(self, callback: impl FnOnce(WindowHandle) + 'static) -> Self  // :1235, never headless
+pub fn boxed(self) -> AnyWindowSpec                                           // :1240
+// Forwarded App builders (:1037-1105): on_focus, on_close_request, on_quit_request, on_close,
+// on_quit, turn_scope, on_reopen, on_open_url, on_open_files, on_window, on_ready, open_inactive (:908)
+pub fn open_window<S: 'static>(spec: WindowSpec<S>) -> WindowHandle          // :1255
+pub fn run_windows<I: IntoIterator<Item: Into<AnyWindowSpec>>>(factory: impl FnOnce(&[Display]) -> I + 'static)  // tooling.rs:254
+pub fn window<T: 'static>(&mut self, spec: WindowSpec<T>) -> (AppHandle<T>, WindowHandle)  // app.rs:729
+```
+
+```rust
+// WindowHandle (window/handle.rs): Clone, Send; requests queue until the native window exists.
+pub fn key(&self) -> &str                                  // :147
+pub fn is_ready(&self) -> bool                             // :143
+pub fn window_number(&self) -> Option<u32>                 // :155, macOS CGWindowID; None before creation and after close
+pub fn scale(&self) -> Option<f64>                         // :163
+pub fn placement(&self) -> Option<WindowPlacement>         // :173, UI thread only
+pub fn focus(&self)  /* :365 */  pub fn open(&self)  /* :370 */  pub fn close(&self)  /* :379 */
+pub fn show(&self)  /* :348 */   pub fn hide(&self)  /* :349 */  pub fn resize(&self, size: (f32, f32))  /* :328 */
+pub enum CloseResponse { Close, Defer }                    // app.rs:72-80
+pub enum QuitResponse { Quit, Defer }                      // app/quit_request.rs:21-29
+```
+
+A multi-window shell, as compiled in `cheatsheet/windows.rs` (`ccm-ui` itself keys its windows `label#nonce` through `ccm_domain::WindowKeys`):
+
+```rust
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A key never reused in this process: Rune refuses to open a second window whose key is open.
+pub fn window_key() -> String {
+    format!("win-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub fn on_close_request(s: &mut Win, _tx: &mut Tx) -> CloseResponse {
+    if s.running {
+        s.confirm_close = true;
+        return CloseResponse::Defer;
+    }
+    CloseResponse::Close
+}
+pub fn on_quit_request(s: &mut Win, _tx: &mut Tx) -> QuitResponse {
+    if s.running {
+        s.confirm_quit = true;
+        return QuitResponse::Defer;
+    }
+    QuitResponse::Quit
+}
+/// The confirm sheet's "Close anyway": a programmatic close skips `on_close_request`.
+pub fn close_anyway(s: &mut Win, tx: &mut Tx) {
+    s.confirm_close = false;
+    tx.close_window();
+}
+/// `ccm://session/<id>`: validate, then route; the string comes from outside the app.
+pub fn on_open_url(s: &mut Win, url: &str, _tx: &mut Tx) {
+    s.links.push(url.to_owned());
+    if let Some(id) =
+        url.strip_prefix("ccm://session/").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    {
+        let handle = open_session_window(&s.shared, id.to_owned());
+        s.opened.push(handle);
+    }
+}
+
+pub fn window_spec(shared: &Shared, session: Option<String>) -> WindowSpec<Win> {
+    let key = window_key();
+    let state = Win { shared: shared.clone(), key: key.clone(), session, ..Win::default() };
+    if let Ok(mut r) = shared.registry.lock() {
+        r.push(Entry { key: key.clone(), number: None });
+    }
+    let registry = shared.clone();
+    WindowSpec::new(key, AppSpec::new("Claude Code Manager", size::WINDOW, Win::default, view))
+        .state(state)
+        .on_close_request(on_close_request)
+        .on_quit_request(on_quit_request)
+        .on_close(on_close)
+        .on_open_url(on_open_url)
+        .on_window(move |w: &WindowHandle| publish_number(&registry, w))
+}
+
+/// The window number exists only once the native window does: `on_window` runs on the UI
+/// thread at each native creation (never headless), so publish it from there.
+fn publish_number(shared: &Shared, w: &WindowHandle) {
+    if let Ok(mut r) = shared.registry.lock()
+        && let Some(e) = r.iter_mut().find(|e| e.key == w.key())
+    {
+        e.number = w.window_number();
+    }
+}
+
+/// ⌘N or a deep link: the window starts at the end of this turn. Headless runs open nothing.
+pub fn open_session_window(shared: &Shared, session: String) -> WindowHandle {
+    open_window(window_spec(shared, Some(session)))
+}
+
+/// The binary's entry: the factory's windows plus any `open_window` keep the app running.
+pub fn main_multi() {
+    let shared = Shared::default();
+    rune::run_windows(move |_displays| -> Vec<AnyWindowSpec> { vec![window_spec(&shared, None).boxed()] });
+}
+```
+
+- **`open_window`** (`window/spec.rs:1247-1262`): call it on the UI thread (a handler, an update, `on_ready`); the window starts at the end of the turn and keeps the app running like a factory window, so the app ends when the last one closes. A key that is already open is not opened, and a factory with an empty or duplicate key dies (`:1447-1453`): give every window a process-unique nonce key, never a reused label. `run_windows` windows close for good by default; `App::window` windows (`app.rs:717-733`) hide on close and keep their state, never keep the app alive alone, and suit a Settings window.
+- **`window_number()`** is `None` until the native window exists (`handle.rs:153-159`); read it in `on_window` (each native creation, UI thread, `app.rs:1056`) or `on_created` (once), never right after `open_window`. That is what `session-status.json` publishes.
+- **Close gate:** `on_close_request` runs for a user close (close button, unhandled ⌘W, Window › Close, assistive close) before the window hides or `on_close` runs; `Defer` keeps it open and commits the hook's state and `Tx` (`app.rs:904-940`). `Tx::close_window` (`el/tx.rs:534`), `AppHandle::close` and `WindowHandle::close` bypass it, so "Close anyway" closes without re-asking. A ⌘W the app consumes itself (its own `on_key`) never reaches the hook: route both through one gate function.
+- **Quit gate:** `on_quit_request` runs on macOS app quits (⌘Q, Dock Quit, logout, restart, shutdown) in every live host in registration order until one returns `Defer` (`app/quit_request.rs:33-67`), so any window hosting a running or waiting session can hold the quit. `Tx::quit` (`el/tx.rs:547`), `AppHandle::quit`, and the last main window closing (already gated by its close hook) bypass it.
+- **`on_quit` runs once in every open window** when the app starts to quit (`app.rs:950-961`): a shared teardown called from it must be idempotent.
+- **Deep links:** `on_open_url` gets each link the system opens with the app, the launch link included, before the first frame, as an `AppHandle::update` (`app.rs:999-1016`). With several windows whose apps have the hook, the first still running receives links. The bundle must declare the scheme (`CFBundleURLTypes`), so a real link reaches only a bundled `.app`. Bringing a window forward is the app's (`AppHandle::open`, `WindowHandle::focus`).
+- **Verified:** under `cargo test`, `rune::is_headless()` is false and `open_window` returns a handle whose `key()` is the spec's, with `window_number()`, `placement()` and `scale()` `None` and `is_ready()` false; `focus()` and `close()` just queue (`handle.rs:112-138`). With no event loop nothing drains the queued spec, so a test opens nothing.
+- **Verified:** hooks called through `rt.update` behave as in a window: `on_close_request` returns `Defer` while a session runs and `Close` when idle; `close_anyway` leaves `rt.shell_request == Some(Shell::Close)` and `Tx::quit` after `close_window` leaves `Some(Shell::Quit)` (`runtime.rs:436`, `el/tx.rs:344-353`); `on_open_url` opens one window for `ccm://session/abc-123` and none for `ccm://session/../etc`.
+
+How each piece behaves without a window:
+
+| API | In-process `Runtime` / `headless_runtime` | Binary `--snap` / `--tree` / `--script` |
+|---|---|---|
+| `open_window` | Unbound handle; spec queued on a thread-local nothing drains (verified) | `is_headless()` is true: nothing is queued or opened (`window/spec.rs:1257`); `--desktop` composites only factory windows (`tooling/virtual_desktop.rs:1-4`) |
+| `run_windows` factory | Not involved: build each window's `Runtime` yourself | Renders one window: `--window KEY` (default the first), `--list-windows` (`tooling.rs:361-386`) on one virtual 1920×1080 display |
+| `WindowHandle` requests, `window_number` | Queue; `None` (verified) | Queue (`handle.rs:98-106` takes them); `None` |
+| `on_close_request` / `on_close` | Never called (`headless_runtime` keeps only `setup`, `poll`, `on_key`, fonts): call the fn via `rt.update` | `{"close_request": true}` runs the hook, then `on_close` on `Close` (`tooling/script.rs:36-39`, `tooling/headless/app.rs:94-107`) |
+| `on_quit_request` / `on_quit` | Never called | `{"quit_request": true}` runs the hook, then `on_quit` on `Quit` (`headless/app.rs:108-121`); the run continues (verified in Switchboard for `on_quit`) |
+| `on_open_url` | Never called: call the fn via `rt.update` | `{"open_url": "ccm://…"}` runs it as an update (`script.rs:44-46`, `headless/app.rs:122-124`) |
+| `on_reopen`, `on_open_files` | Never called | `{"reopen": true}`, `{"open_files": ["a.jsonl"]}` |
+| `on_window`, `on_created` | Never called | Never called (no native window) |
+| `on_ready` | Never called | Only with `--realtime` |
+| `Tx::close_window`, `Tx::quit` | Recorded in `rt.shell_request` (verified) | Ignored (`app.rs:1263-1267`) |
+| `Tx::open_url` | Recorded, read with `rt.take_url_requests()` (`runtime/api.rs:782`; verified) | Prints `rune: open_url … (headless: not opened)` (`tooling/headless.rs:582-585`) |
+
+**Verified** for `ccm-app` (2026-12-03, `client/scripts/app-tests.sh` under `window-sampler.sh`, 0 windows): `{"close_request":true}` reaches `on_close_request` (a busy session defers it and the notice shows; an idle window shows none) and, on an allowed close only, `on_close` (the header's open-window list drops `main#1`), `{"quit_request":true}` runs `on_quit` exactly once on an allowed quit and never on a deferred one, and `{"open_url":"ccm://session/<id>"}` reaches `on_open_url` and selects that session. `--window`/`--list-windows` are read from source.
+
+**Not verified headless** (Phase 4's real-window check): no headless run opens a second window or a native one, so nothing here shows Rune focusing a window (`WindowHandle::focus`), reporting a real `window_number()`, handing the first window's handle over in `on_ready`, or running the hooks of an `open_window` window (its close guard blocking a busy secondary window included). `ccm-ui` builds every window, the first and each `open_window` one, through one constructor that registers every hook, and `ccm-ui/src/tests.rs` fails on a second `App::new`; the tests named for focus check only that the request was recorded.
+
+## 4. Quit, `Drop` and child CLIs
+
+| Mode | What runs | Source |
+|---|---|---|
+| Default **fast exit** (window quit) | Every window's `on_quit` runs, the clipboard hands over, trays go, then the `fast_exit(last)` fn, then `_exit(0)`. **No `Drop`, nothing after `run()`.** | `quit.rs:120-134,161-179` |
+| `rune::orderly_exit()` before `run` | Windows, GPU and threads drop and `run` returns, so `Drop` and code after `run` execute | `quit.rs:136-149` |
+| Headless CLI | `run()` returns normally: `Drop` and code after `run()` run; `on_quit` only on a `quit_request` script event (verified in Switchboard) | `tooling/headless/app.rs:108-120` |
+| `Runtime` / `headless_runtime` tests | No quit; `on_quit` never runs | |
+
+`ccm-core` puts every `claude`/`agy` child in its own process group and must reap them on close and quit, and the plan flushes queued prompts back to drafts synchronously in `on_quit`. Do both from `on_quit` with blocking calls; `orderly_exit()` additionally lets a `Drop` reaper and code after `run()` run, and `exit_deadline` (`quit.rs:246`) bounds a stuck orderly quit. `rune::quitting()` (`quit.rs:273`) tells `on_close` the app is ending rather than one window closing. `fast_exit(last: fn())` takes a plain fn and cannot reach state.
+
+```rust
+/// Opt out of fast exit so `Drop` (child-process-group teardown) and code after `run()` execute.
+pub fn quit_mode() {
+    rune::orderly_exit();
+    rune::exit_deadline(std::time::Duration::from_secs(5));
+}
+```
+
+## 5. Transcript on `virtual_rows`
+
+```rust
+fn virtual_rows<S>(self, count: usize, estimated_row_height: f32,
+    key: impl for<'a> Fn(&'a S, usize) -> Cow<'a, str> + 'static,
+    build: impl Fn(&S, usize) -> El + 'static) -> Self          // el/virtual_rows.rs:99
+fn virtual_rows_version(self, version: impl Hash) -> Self        // :117
+fn virtual_rows_append_only(self) -> Self                        // :136
+fn virtual_overscan(self, overscan: f32, edge: f32) -> Self      // :181
+fn on_visible_rows<S>(self, f: impl Fn(&mut S, Range<usize>) -> bool + 'static) -> Self  // :197
+```
+
+```rust
+pub fn view(s: &Transcript) -> El {
+    let rows = col()
+        .key("rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            s.items.len(),
+            size::ROW_ESTIMATE,
+            |s: &Transcript, i| s.items[i].id.as_str().into(),
+            |s: &Transcript, i| {
+                let it = &s.items[i];
+                memo(it.id.as_str(), it.rev, || row(it))
+            },
+        )
+        .virtual_rows_version(s.version)
+        .virtual_rows_append_only()
+        .on_visible_rows(|s: &mut Transcript, r: Range<usize>| {
+            let near_top = r.start < 5;
+            s.visible = r;
+            if near_top && !s.need_older {
+                s.need_older = true;
+                return true;
+            }
+            false
+        });
+    col().key("transcript").w_full().grow(size::FILL).min_h(size::ZERO).scroll(ScrollSpec::stick_bottom()).selection_group(true).child(rows)
+}
+
+pub fn prepend(s: &mut Transcript, older: Vec<Item>) {
+    s.items.splice(0..0, older);
+    s.version += 1;
+    s.need_older = false;
+}
+```
+
+- **Verified:** a 200-row `stick_bottom` list opens at its end (`visible.end == count`), and a 50-row prepend with a version bump keeps a visible row within 0.5 pt. Rune's own test: `el/virtual_rows_tests.rs:209-235`.
+- Build row content inside `build` and wrap it in `memo(id, rev, ..)` (`memo.rs:442`); bump `rev` when a streaming turn grows. `memo` re-keys the element it wraps with its id (verified in Switchboard), so keyed children go one level down (`"m1/body"`).
+- Without `virtual_rows_version` or `append_only`, every commit re-reads every key (`runtime/commit/measure.rs:426-430`); a broken append-only promise falls back to a full rekey (`virtual_rows.rs:128-135`). Any reorder, replace (compaction, rewind), or prepend bumps the version; plain appends don't.
+- One scalar height estimate per list. The viewport needs `.grow(1.0).min_h(0.0)` inside a `.grow()` parent or it never overflows (`el/scroll.rs:9-14`). `ScrollSpec::stick_bottom()` (`el/scroll.rs:393`), never the literal.
+- `El::scroll_anchor()` on the viewport (`el/scroll.rs:143-158`) anchors the first visible row's first visible descendant instead of the row's top, so a width change (sidebar collapse, window resize) that reflows a tall turn above the view keeps the reader's text within 0.5 pt (verified in Switchboard). Rows whose width the app derives from its own layout state reflow once; rows sized from an `on_layout_tx` report reflow twice.
+- `.no_scroll_anchor()` on divider rows (a compaction marker) makes the row under it the anchor across a prepend (verified in Switchboard).
+- Programmatic scroll (`el/tx/scroll.rs`): `scroll_into_view(key)` `:57`, `scroll_center_in(scope, key)` `:75`, `scroll_to_bottom(key)` `:85`, `scroll_key_to(key, at)` `:160` (instant, mounts unbuilt rows), `scroll_page(key, pages)` `:97`. A `scroll_key_to` made in the update whose commit first mounts a `stick_bottom` viewport lands the row on that first frame (verified in Switchboard), which is how a Find hit or a mark (`⌘[`/`⌘]`) opens a session at a row.
+- Geometry handlers (`on_visible_rows`, `on_at_bottom_if` `el/scroll.rs:91`, `on_far_from_bottom_if` `:95-113`) have no `Tx`: store what they report, return true only when something drawn changed, and let the next `poll` act. The visible range is reported again in the frame that commits new rows (`virtual_rows.rs:188-195`), so a stored range is stale between a batch and that report.
+- Use unique keys: `auto_grow` keys its viewport `"scroll"` (§9) and `DiffView` keys its own `"{key}/scroll"` (§8).
+- **Measured in Switchboard:** under a hard flick Rune commits about every 0.25 viewport on its own (0.65–0.72 commits a frame); count your own view runs and rows built, not `stats.commits`.
+
+## 6. Selection, rich text, links
+
+- `rich(content, Vec<Span>) -> El` wraps by default (`el.rs:462`). `Span::new(start, end)` with `.bold() .italic() .mono() .size() .color() .bg(color, pad) .underline(c)` (`rune-text/src/layout/span.rs:28-92`); ranges are **UTF-8 byte** offsets on char boundaries. Strikethrough is `El::strike(start, end, color)` (`el/text.rs:174`).
+- `selectable(true)` (`el/text.rs:930`): drag, double/triple click, Shift-click, ⌘C, ⌘A. `selection_group(true)` on the scroll container (`:958`) makes every selectable text inside one selection, including unmounted virtual rows (`runtime/virtual_selection_tests.rs:183-243`); click, ⌘A, ⌘C copies all rows joined by `\n` (verified in Switchboard). `selection_copy(|sel| Option<String>)` (`:1009`) overrides the copied text and gets no state: capture what it needs in an `Arc`. Copy caps at 10k unbuilt rows or 4 MiB. Two selectable texts side by side copy joined by `\t`, stacked by `\n`; keep labels (role, time, tool name) unselectable.
+- `link(Link::new(range, id))` (`el/text.rs:785`), `Link::href(url)` (`rune-text/src/layout/span.rs:644`), `on_link(Fn(&mut S, &str, &mut Tx))` (`:812`), `on_link_secondary` (`:822`), `on_link_hover` (`:861`). `.focusable(false)` (`el/focus.rs:191`) keeps links out of the Tab order. `link`, `on_link`, `pill`, `inline_image`, `wrap_anywhere` and `selectable` act only on a text element: on a `col()` they are silent no-ops.
+- `.wrap_anywhere()` (`el/text.rs:599`) on every message and tool output, or paths and hashes overflow. A one-line text with inline images must use `.truncate_fade()` (`:743`); `.truncate()` (`:628`) and `.max_lines(1)` drop the images.
+- **Gotcha (verified in Switchboard):** `grow(g)` is CSS `flex: g 1 0`, a zero basis (`rune-taffy/src/style/setters.rs:130-143`). A wrapping text with `grow(..).min_w(0)` inside a container sized by its content lays out 0 wide; give it `.shrink()`. The same zero basis collapses a `DiffView` in an auto-height parent (§8, verified).
+- `selection_color(c)` (`el/text.rs:1093`) per surface: the default white at 0.2 (`el.rs:159`) vanishes on a light surface.
+- `Tx::open_url` (`el/tx.rs:716`) opens only `http`, `https` and `mailto` and returns `Err` for any other scheme (`open_url.rs:172-186`; verified for `ccm://`): route `ccm:` and in-app links yourself.
+- `pill(range, PillStyle)` and `inline_image(range, InlineImage::new(pixels, w, ascent, descent))` (`el/pills.rs:27,164`) draw chips and inline pictures over byte ranges; overlapping or out-of-range pills are silently skipped, and a pill has no press handler (put a `Link` on the same range).
+
+## 7. rune-kit `Markdown`
+
+Assistant turns, tool output and thinking blocks render through `rune_kit::Markdown` (GFM tables, task lists, fenced code with built-in highlighting for 80 languages, ```` ```diff ```` fences, links). It is a builder that ends in `.build(&Kit)` or `.render(&MarkdownStyle)` and returns an `El`.
+
+```rust
+// rune-kit/src/markdown.rs
+pub fn new(src: impl Into<String>) -> Markdown                                       // :319
+pub fn style(self, style: MarkdownStyle) -> Self                                     // :376
+pub fn reveal(self, word_fade: f32) -> Self                                          // :381, word fade-in seconds
+pub fn streaming(self, on: bool) -> Self                                             // :391
+pub fn selectable(self, on: bool) -> Self                                            // :430
+pub fn copy_source(self, on: bool) -> Self                                           // :441
+pub fn scroll_wide(self, on: bool) -> Self                                           // :458
+pub fn wrap_anywhere(self, on: bool) -> Self                                         // :474
+pub fn hard_breaks(self, on: bool) -> Self                                           // :495
+pub fn block_keys<I, K>(self, keys: I) -> Self where I: IntoIterator<Item = (usize, K)>, K: Into<String>  // :367
+pub fn highlights(self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self  // :343
+pub fn code_frame(self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self      // :532
+pub fn diff_frame(self, f: impl Fn(El, &DiffFrame<'_>) -> El + 'static) -> Self      // :550
+pub fn quote_frame(self, f: impl Fn(El, &QuoteFrame<'_>) -> El + 'static) -> Self    // :585
+pub fn wrap_code(self, wrap: bool) -> Self                                           // :560
+pub fn highlight(self, f: impl Fn(Option<&str>, &str) -> Vec<syntax::Highlight> + 'static) -> Self  // :607
+pub fn build(self, k: &Kit) -> El                                                    // :617
+pub fn render(self, style: &MarkdownStyle) -> El                                     // :623
+// rune-kit/src/markdown/links.rs
+pub fn on_link<S: 'static>(self, f: impl Fn(&mut S, &str) + 'static) -> Self         // :20
+pub fn on_link_tx<S: 'static>(self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self  // :27
+pub fn link_menu(self, on: bool) -> Self                                             // :56
+pub fn on_link_secondary<S: 'static>(self, f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self  // :65
+pub fn on_link_hover<S: 'static>(self, f: impl Fn(&mut S, Option<&str>, Option<[f32; 4]>, &mut Tx) + 'static) -> Self  // :106
+pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>>            // markdown/find.rs:55
+// rune-kit/src/markdown/style.rs: MarkdownStyle (Clone, Hash; private fields, builders only)
+pub fn from_kit(k: &Kit) -> MarkdownStyle  /* :190 */   pub fn neutral(dark: bool) -> MarkdownStyle  /* :307 */
+pub fn text(self, c: Color)  /* :311 */  pub fn muted(self, c: Color)  /* :316 */  pub fn link(self, c: Color)  /* :321 */
+pub fn code_block(self, fill: Color, border: Color)  /* :347 */  pub fn body_font(self, f: TextStyle)  /* :437 */
+pub fn heading_font(self, level: u8, f: TextStyle)  /* :443 */  pub fn code_block_font(self, f: TextStyle)  /* :454 */
+pub fn text_width(self, points: f32)  /* :480 */  pub fn diff(self, added: Color, removed: Color)  /* :554 */
+pub fn syntax_theme(self, theme: SyntaxTheme)  /* :584 */  pub fn selection(self, c: Color)  /* :595 */
+```
+
+```rust
+/// One assistant reply. `streaming(!done)` keeps half-arrived markup from flashing as text.
+pub fn reply(t: &Turn, dark: bool) -> El {
+    let kit = Kit::neutral(dark);
+    let p = tokens::palette(dark);
+    let style = MarkdownStyle::from_kit(&kit).text(p.text).muted(p.muted).link(p.accent).code_block_font(tokens::code_font());
+    let body = Markdown::new(t.text.as_str())
+        .style(style)
+        .streaming(!t.done)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .on_link_tx(|s: &mut Turn, url: &str, _tx: &mut Tx| s.opened.push(url.to_owned()))
+        // The frame's root takes the block's key (`b{n}`): key what is inside it.
+        .code_frame(|card, c| col().child(card).child(text("Copy").key(format!("copy-{}", c.index))))
+        .build(&kit);
+    col().key(t.id.as_str()).w_full().child(body)
+}
+```
+
+- **Streaming has no append API:** rebuild `Markdown::new(full_text_so_far)` each view with `.streaming(true)` while the turn is live. `parse_cached` keeps the parse of every source the last two commits drew, and a growing stream parses only from the start of its last top-level block (`markdown.rs:23-26`, `cache.rs:284`). Appending only changes the last block or adds blocks after it, so earlier blocks (`b0`, `b1`, …) keep their keys and never remount (`markdown.rs:44-47`).
+- **Verified:** with `streaming(true)`, `"Hello **wor"` draws `Hello wor` (styled, no `**`); the same text with `streaming(false)` draws `**wor` as written, so set `streaming(false)` once the turn settles. An open fence is a growing code block; a trailing `| a` line draws nothing until it is a table (`markdown/stream.rs:1-20`).
+- **Verified:** appending to a live document mounts `b0`, `b1`, `b2` in order; a link's element key is its destination, so `rt.find("https://example.com/docs")` finds it and a press calls `on_link_tx` with that URL and records nothing in `take_url_requests` (the handler replaces the default open). Without any link handler links are styled text only.
+- **Gotcha (verified):** a `code_frame`/`diff_frame`/`quote_frame` closure's root element is re-keyed with the block key: `col().key("code-0").child(card)` shows up as `t1/#0/b2`, the card inside as `t1/#0/b2/card`. Key a child (`copy-0`) and find it by key or by `t1/b2/card`.
+- `render` memo-caches the built tree only when no handler, frame, custom highlighter, image or emoji hook is set and `streaming` is off (`markdown.rs:628-648`): a turn with `on_link_tx` rebuilds every view, so wrap each transcript row in `memo(id, rev, ..)` (§5).
+- Give each `Markdown` root a key when several are on screen (`markdown.rs:47`). `block_keys` pins block keys to source offsets when the text is edited rather than appended (`:360-367`).
+- Find (`⌘F`): `Markdown::highlights(markdown::find(src, q, Case::Insensitive))`; each hit is reachable by `Tx::scroll_into_view` under `Markdown::highlight_key(i)` (`md-mark-{i}`, `markdown.rs:328-352`) and adds no layout nodes.
+- `selectable(true)` makes the whole reply one selection (paragraphs, list items, code, table cells; Cmd+C copies drawn text, `copy_source(true)` copies Markdown source by whole blocks, `markdown.rs:422-446`).
+- Tables size columns to content and shrink to `table_min_column`; while `streaming`, the row still arriving doesn't widen columns (`markdown.rs:49-56`). `scroll_wide(true)` keeps code lines whole and scrolls them sideways (`:453-461`); off, code wraps.
+- `images(|src| Option<Image>)` (`markdown/image.rs:41`) supplies block images (the app loads them; Markdown never fetches), `emoji(..)` (`markdown/emoji.rs:38`) custom emoji.
+- Inline math needs the `math` feature and diagrams `mermaid`; leave both off unless a fixture needs them.
+
+## 8. rune-kit `DiffView`
+
+```rust
+// rune-kit/src/diff/mod.rs:15-18 re-exports; FileDiff in diff/model.rs, DiffState in diff/state.rs
+pub fn parse(patch: &str) -> Vec<FileDiff>                                             // diff/model/parse.rs:11
+pub fn from_texts(path: impl Into<String>, old: &str, new: &str) -> FileDiff            // model.rs:306, 3 lines of context
+pub fn from_texts_with_context(path: impl Into<String>, old: &str, new: &str, context: u32) -> FileDiff  // :312
+pub fn from_texts_with(path: impl Into<String>, old: &str, new: &str, options: DiffOptions) -> FileDiff  // :329
+pub fn between(old_path: Option<String>, new_path: Option<String>, old: &str, new: &str) -> FileDiff     // :336, add/delete/rename
+pub fn patch(&self) -> String  /* :159 */  pub fn additions(&self) -> usize  /* :386 */  pub fn deletions(&self) -> usize  /* :391 */
+pub fn path(&self) -> &str                                                              // :381
+impl DiffState { pub fn new(files: Vec<FileDiff>) -> DiffState  /* state.rs:218 */  pub fn set_files(&mut self, files: Vec<FileDiff>)  /* :255 */
+    pub fn set_mode(&mut self, mode: DiffMode)  /* :312, Unified | Split */  pub fn set_wrap(&mut self, wrap: bool)  /* :340 */
+    pub fn set_collapsed(&mut self, file: usize, collapsed: bool)  /* :359 */  pub fn expand(&mut self, file: usize, gap: usize, how: Expand)  /* :375 */
+    pub fn selected_text(&self) -> Option<String>  /* :429 */  pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool  /* state/nav.rs:100 */ }
+impl<S: 'static> DiffView<S> {                                                          // diff/view.rs:201-210
+    pub fn new(get: impl Fn(&S) -> &DiffState + 'static, get_mut: impl Fn(&mut S) -> &mut DiffState + 'static) -> DiffView<S>  // :211
+    pub fn key(self, key: impl Into<String>) -> Self                                    // :233, default "diff"
+    pub fn on_select(self, f: impl Fn(&mut S, Option<LineRange>, &mut Tx) + 'static) -> Self  // :303
+    pub fn on_comment(self, f: impl Fn(&mut S, LineRange, &mut Tx) + 'static) -> Self   // :307
+    pub fn on_visible_file(self, f: impl Fn(&mut S, usize) + 'static) -> Self           // :337
+    pub fn file_header(self, f: impl Fn(&S, usize, bool) -> El + 'static) -> Self       // :294
+    pub fn header_actions(self, f: impl Fn(&S, usize) -> El + 'static) -> Self          // :300
+    pub fn annotation(self, f: impl Fn(&S, &Annotation) -> El + 'static) -> Self        // :267
+    pub fn labels(self, f: impl Fn(DiffLabel<'_>) -> Option<String> + 'static) -> Self  // :260
+    pub fn scroll_bar(self, on: bool) -> Self                                           // :355
+    pub fn build(self, s: &S, k: &Kit) -> El                                            // :381
+}
+```
+
+`S` is the app state that owns the `DiffState`; `DiffView` reads it through `get` and writes selection, expansion and collapse through `get_mut`. Inputs are `FileDiff`s from two texts (an Edit/MultiEdit tool call's `old_string`/`new_string`, or a file before and after) or from a unified patch (`git diff`, `bashEditDiff`). Both texts stay with a `from_texts` diff, so every unchanged gap can be expanded.
+
+```rust
+impl Review {
+    /// An Edit/MultiEdit tool call: the two texts, three lines of context.
+    pub fn from_edit(path: &str, old: &str, new: &str) -> Review {
+        Review { diff: DiffState::new(vec![FileDiff::from_texts(path, old, new)]), ..Review::default() }
+    }
+    /// A `git diff` / `bashEditDiff` patch.
+    pub fn from_patch(patch: &str) -> Review {
+        Review { diff: DiffState::new(parse(patch)), ..Review::default() }
+    }
+}
+
+/// DiffView scrolls itself (a `virtual_rows` list in a `grow(1.0).min_h(0.0)` viewport), so it
+/// needs a definite height: give it a fixed-height parent, never a transcript row's auto height.
+pub fn card(s: &Review, dark: bool, key: &str, height: f32) -> El {
+    let kit = Kit::neutral(dark);
+    let view = DiffView::new(|s: &Review| &s.diff, |s: &mut Review| &mut s.diff)
+        .key(key)
+        .on_select(|s: &mut Review, sel: Option<LineRange>, _tx: &mut Tx| s.selected = sel)
+        .on_visible_file(|s: &mut Review, f: usize| s.visible_file = f)
+        .build(s, &kit);
+    col().w_full().h(height).child(view)
+}
+
+/// Cmd-C, j/k and ]/[ reach the diff only when the app routes keys to it.
+pub fn route_key(s: &mut Review, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.diff.key(ev, tx)
+}
+
+/// Inline in a transcript row (auto height, no inner scroll): the same diff as a Markdown fence.
+pub fn inline(file: &FileDiff, dark: bool) -> El {
+    rune_kit::Markdown::new(format!("```diff\n{}```\n", file.patch())).render(&rune_kit::MarkdownStyle::neutral(dark))
+}
+```
+
+- **Mounting:** `build` returns a root keyed `key` that is `grow(1.0).min_h(0.0)` around a `"{key}/scroll"` viewport holding a `virtual_rows` list keyed `rows`, plus a sticky file header (`diff/view.rs:466-497`). It scrolls itself, so it is a pane or a fixed-height card, not a row inside the transcript's own scroll.
+- **Verified:** `FileDiff::from_texts("src/lib.rs", "fn a() {}\nfn b() {}\n", "fn a() {}\nfn c() {}\n")` gives 1 addition and 1 deletion and draws both lines in a 300-pt parent (the `edit-diff` root measures 300 pt); `parse` of a one-hunk `git diff` gives one file at `x.txt`, 1/1.
+- **Gotcha (verified):** inside an auto-height parent the same `DiffView` measures 0 pt tall (the zero flex basis of `grow`, §6). For a tool card in the transcript, either give it a token height or draw the patch as a Markdown ```` ```diff ```` fence (`inline` above), which sizes to its content (**verified:** a two-line change measures over 40 pt in an auto-height row) and takes `MarkdownStyle::diff(added, removed)` colours and a `diff_frame` wrapper (`markdown.rs:536-553`).
+- Give every `DiffView` in a window its own `key` (default `"diff"`).
+- `DiffMode::Split` (`state.rs:20-28`) shows old and new side by side; an added or deleted file shows its one side.
+- Keys: `j`/`k` hunks, `]`/`[` files, Escape clears the line selection, Cmd-C copies it, but only via `DiffState::key` from the app's router (`state/nav.rs:97-100`).
+
+## 9. Composer: `text_input` + `auto_grow`
+
+```rust
+pub fn text_input(edit: &TextEdit, style: TextStyle) -> El     // el/input.rs:236
+pub fn auto_grow(field: El, min_lines: usize, max_lines: usize) -> El  // el/input.rs:303
+```
+
+```rust
+fn submit(s: &mut Composer, _tx: &mut Tx) {
+    let body = s.draft.text.trim().to_owned();
+    if body.is_empty() {
+        return;
+    }
+    // Mid-turn sends queue; the driver drains them when the turn settles.
+    if s.turn_running {
+        s.queued.push(body)
+    } else {
+        s.sent.push(body)
+    }
+    s.draft.clear();
+}
+
+pub fn view(s: &Composer, dark: bool) -> El {
+    let p = tokens::palette(dark);
+    let field = text_input(&s.draft, type_::BODY)
+        .key("composer")
+        .placeholder("Message Claude", p.muted)
+        .on_edit(|s: &mut Composer| &mut s.draft)
+        .on_submit(submit)
+        .on_input_key(|s: &mut Composer, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+            Key::Escape if !s.draft.is_composing() && !s.draft.text.is_empty() => {
+                s.draft.clear();
+                true
+            }
+            _ => false,
+        })
+        .on_input_paste(|s: &mut Composer, content: &ClipboardContent, _tx: &mut Tx| {
+            if content.image().is_some() {
+                s.pasted_images += 1;
+                return true;
+            }
+            false
+        });
+    col().w_full().padding(space::MD).child(auto_grow(field, 1, 8))
+}
+```
+
+- **Verified:** after a click into the field, typing `one`, Shift+Return, `two` gives `"one\ntwo"`; Return calls `on_submit`; with `turn_running` the same Return queues instead of sending and clears the draft. Option+Return also inserts `\n` (`el/input.rs:230-235`).
+- **Gotcha:** attach `on_edit`, `on_submit` (`el/text.rs:1103,1113`), `on_input_key` (`el/input.rs:564`), `on_input_paste` (`:479`) and `on_input_change` (`:429`) to the `text_input` **before** `auto_grow`; `auto_grow` wraps it in a viewport keyed `"scroll"`, and on any non-input element they are silent no-ops.
+- `on_input_key` runs before the editor: Up-to-recall on an empty field, `/` slash-menu navigation, Escape-to-stop. Guard with `edit.is_composing()`: during an IME preedit Up, Return and Escape belong to the input method.
+- **Double-Enter:** `on_submit` fires once per Return; the plan's single-flight lock and 500 ms accidental-submit guard live in `ccm-domain`'s request machine, fed from `submit`, not in Rune.
+- **Replacing content** (draft restore, recall): `edit.replace_text(text)` keeps focus and clears marks and history (`rune-edit/src/lib.rs:706-720`), then `set_selection(len, len)`. Never build a new `TextEdit` (focus is lost, `runtime/input/focus.rs:696-699`). App-side mutations fire neither `on_input_change` nor `on_input_selection` (`el/input.rs:437-446`): update what they feed (the slash menu) by hand.
+- **Focusing one of two fields with the same key** (two windows never share a tree, but a session pane and a thread pane might): set `TextEdit::focused` on the one and clear it on the other (`runtime/input/focus.rs:681-693`); `Tx::focus` matches one exact key and takes the first match.
+- **Controls beside the field** (Stop, model picker, slash rows): a press on anything not focusable blurs the field on press-down (`runtime/input/pointer.rs:313-355`); put `.preserve_focus_on_press(true)` on them.
+- **Caret popups** (the `/` menu): `Cx::caret(key)` (`runtime/cx.rs:796`) gives the focused field's caret rect; anchor a non-modal popup there with `anchored_fit`, and read the caret only while it is open (reading it re-runs the view on every caret move).
+- **The file panel:** `Tx::open_files` shows the macOS open panel with `native-file-dialog`; headless runtimes and scripts keep it pending until `resolve_file_dialog_files` or `{"type":"file-dialog","paths":[…]}` answers (`runtime/input/file_dialog.rs:75-99`). `FileDialogs::native()` calls rfd directly with no headless check (`file_dialog.rs:102-262`): never use it.
+- **Drops:** `on_drop_files`, `accepts_files`, `on_drop_hover` (`el/drop.rs:260-305`).
+
+## 10. Keys: routing, `on_key`, `on_key_preview`
+
+```rust
+fn on_key<S>(self, f: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static) -> Self          // el/focus.rs:132
+fn on_key_preview<S>(self, f: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static) -> Self  // el/focus.rs:185
+pub struct KeyEvent { pub key: Key, pub mods: Mods }   // rune-edit/src/keys.rs:253
+```
+
+Routing order (`crates/rune/README.md:336-368`): IME takes Return and Escape; `on_key_preview` outermost first (even with a text field focused, stopping at modal and inert boundaries); `on_key`/`on_key_any` innermost first (skipped while a field has focus); the default button takes Return; with nothing focused, `AppSpec::on_key`; the field's `on_input_key`; focus navigation (Tab, arrows in a `focus_group`, Space, Escape dismisses a modal); the editor; `AppSpec::on_key` again for keys a focused control passed on; selected text's ⌘A/⌘C; PageUp/PageDown/Home/End scroll the nearest view. Return `true` to consume. ⌘-letters arrive as `Key::Command(c)` with `mods.cmd`.
+
+```rust
+pub fn route(s: &mut Ui, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    match (&ev.key, ev.mods.cmd) {
+        (Key::Escape, _) if s.layer != Layer::None => {
+            s.layer = Layer::None;
+            true
+        }
+        (Key::Command('f'), true) => {
+            s.layer = Layer::Find;
+            s.find_opened += 1;
+            true
+        }
+        (Key::Command('.'), true) => {
+            s.stops += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `AppSpec::on_key`: only with nothing focused, so a key the preview passed on isn't routed twice.
+pub fn on_window_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused().is_some() {
+        return false;
+    }
+    route(s, ev, tx)
+}
+
+pub fn root(content: El) -> El {
+    col().key("root").w_full().h_full().on_key_preview(route).child(content)
+}
+```
+
+- **With nothing focused, `El::on_key_preview` never runs**: previews walk only the focused element's ancestors (`runtime/input/keys.rs:457-472`). The per-window Escape stack (modal → menu → find → request card → composer → stop) needs both entry points: the root preview while something is focused, `AppSpec::on_key` (`tx.focused()` None, `el/tx/keys.rs:72`) otherwise. **Verified:** ⌘F with nothing focused reaches `AppSpec::on_key` under `headless_runtime`.
+- Each window routes its own keys: there is no app-wide key hook, so ⌘N, ⌘, and ⌘1–⌘4 go through every window's router.
+- A key that focuses a field, then keys typed after it in the same frame: Rune re-runs the view between queued keys when a handler ran, so the next key lands in the newly focused field (`runtime/frame/drain.rs:142-182`; verified in Switchboard with ⌘F then typing).
+- Buttons that must not steal keys: `.focusable(true).keyboard_focus_only()` (`el/focus.rs:190,218`). A button that should press on Return needs `.press_on_return()` (`:423`).
+- Every modal surface needs its own `on_key_preview` routing to the same router: previews inside a modal walk only the focused element's ancestors (`runtime/input/keys.rs:472-477`).
+
+## 11. Hover
+
+- `on_hover(Fn(&mut S))` fires once on enter (`el/layout.rs:933`); `on_hover_change(Fn(&mut S, bool, &mut Tx))` (`:945`) covers enter and leave, descendants included; `hover_delays(enter, leave)` (`:983`) delays it on the virtual clock, so it is deterministic in tests.
+- `on_link_hover` (`el/text.rs:861`) reports `(Some(id), Some([x, y, w, h]))` on entering a link and `(None, None)` on leaving, scrolling away, a modal covering it or the text unmounting; links take no `hover_delays`. A press or keyboard activation reaches `on_link`, where `tx.link_rect()` (`el/tx/press.rs:98`) gives the line box to anchor at.
+- A card over a trigger needs two flags (`over_trigger`, `over_card`) and closes only when both are false: the trigger's leave can land after the card's enter (`runtime/input/hover_delay.rs:57-64`; verified in Switchboard).
+- Anchor cards with `.anchored_fit(anchor_key, Side::Bottom, Align::Center, gap)`: it flips, clamps 8 pt inside the window and shrinks to the room (`runtime/anchor.rs:154-229`). Anchors match one exact key and take the first match (`runtime/anchor.rs:21-35`).
+- rune-kit's `HoverCard` (`rune-kit/src/overlays/hover_card.rs:11-201`) mounts through `rune_kit::root(base, overlays)` (`rune-kit/src/lib.rs:298`).
+
+## 12. Context menus
+
+Drawn menus are core Rune surfaces; the row captures its target at the press and every item reads only that.
+
+```rust
+/// The row captures its own target at the press; menu items read only that.
+pub fn session_row(id: &str) -> El {
+    let id = id.to_owned();
+    col().key(format!("row:{id}")).child(text(id.clone())).on_secondary_press(move |s: &mut Menus, at: PointerPress, _tx: &mut Tx| {
+        s.target = Some(id.clone());
+        s.at = Some((at.x, at.y));
+    })
+}
+
+/// Mounted after the base so it draws and hits above it.
+pub fn overlay(s: &Menus) -> Vec<El> {
+    let Some((x, y)) = s.at else { return Vec::new() };
+    let point = el().key("ctx-point").absolute(x, y).size(size::ZERO, size::ZERO).unmirrored().a11y_hidden();
+    let menu = col()
+        .key("ctx-menu")
+        .role("menu")
+        .anchored_fit("ctx-point", Side::Bottom, Align::Start, size::MENU_GAP)
+        .focusable(true)
+        .no_focus_ring()
+        .modal_tx(true, |s: &mut Menus, _tx: &mut Tx| s.at = None)
+        .child(text("Fork").key("ctx-fork"));
+    vec![point, menu]
+}
+
+pub fn native(id: &str) -> El {
+    el().key(format!("native:{id}")).on_secondary_press(|_: &mut Menus, p: PointerPress, tx: &mut Tx| {
+        let menu = PopupMenu::new().item(PopupItem::new("fork", "Fork")).separator().item(PopupItem::new("delete", "Delete"));
+        tx.popup_menu(menu, p, |s: &mut Menus, picked: Option<&str>, _tx: &mut Tx| s.picked = picked.map(str::to_owned));
+    })
+}
+```
+
+- **Verified:** a secondary click on `row:s1` sets the target and mounts `ctx-menu`; Escape runs the `modal_tx` dismiss; a secondary click on the native target opens a three-entry `rt.popup_menu()` and `rt.resolve_popup(Some("delete"))` calls `on_pick` with `"delete"`.
+- `on_secondary_press` (`el/handlers.rs:439`) fires on release inside the element and for the Menu key and Shift+F10; the **nearest** handler wins (`runtime/input/secondary.rs:98-129`).
+- A `focusable(true)` modal surface with no focusable child before it takes initial focus itself (`runtime/input/modal_focus.rs:166-249`); `modal_tx` swallows wheels outside it (`el/focus.rs:598-635`). The active modal is the last mounted in tree order (`runtime/input/focus.rs:149-151`): mount overlays in stacking order (lightbox, hover card, menu, picker, confirm sheet).
+- On macOS a right-click elsewhere only closes the open menu (`runtime/input/secondary.rs:43-55`).
+- A drawn menu is still translucent 300 ms after opening (its entrance animates): run frames until `rt.frame` returns false before rendering a picture of it (verified in Switchboard).
+- Native `NSMenu` (`Tx::popup_menu`, `popup_menu/mod.rs:453`) supports text, SF Symbols, checks and submenus only; `on_pick` runs exactly once, `None` on dismiss. Scripts answer with `{"type":"menu-pick","id":"delete"}` or `{"type":"menu-cancel"}`.
+
+## 13. Tokens
+
+Core tokens live at `rune::tok` (`rune-core/src/tok.rs`): `tok::theme(dark) -> Theme` (`:171`; fields `bg card card_border text text_secondary separator control_track control_off indicator knob hover press shadow shadow_soft edge knob_shadow`), `tok::accent(i, dark)` (`:215`), `tok::space::{S1=4,S2=8,S3=12,S6=24}`, `tok::radius::{SM=6,MD=8,LG=12}`, `tok::type_::{BODY,LABEL,SECTION,TITLE,MONO_CAPTION}`, `tok::motion::{SNAP, SETTLE, GLIDE, POP, SNAPPY, DEFAULT, ..}` (`rune-motion/src/tokens.rs:12-41`). Colours: `rune::{oklch, oklcha, hex}`, `Color::{WHITE, BLACK, TRANSPARENT}.alpha(a)`. rune-kit components read a `Kit` (`Kit::neutral(dark)`, `rune-kit/src/tokens/neutral.rs:17`).
+
+Read `cx.system_dark()` in the view so `--theme light|dark` and `Env::new(dark, scale)` both switch it. `ccm-ui/src/tokens` is the only place colour and float literals live (`checks.toml` `rust-ui-color-literal`, `rust-ui-float-literal`); even `0.0` and `1.0` get names:
+
+```rust
+pub mod size {
+    pub const ROW_ESTIMATE: f32 = 48.0;
+    pub const WINDOW: (f32, f32) = (1280.0, 800.0);
+    pub const PANE: (f32, f32) = (480.0, 320.0);
+    pub const MENU_GAP: f32 = 4.0;
+    pub const ZERO: f32 = 0.0;
+    pub const FILL: f32 = 1.0;
+}
+pub mod type_ {
+    use rune::TextStyle;
+    pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
+    pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
+    pub const CODE: TextStyle = TextStyle::new(12.0, 400.0).mono();
+}
+pub const SNAP: Spring = tok::motion::SNAPPY;
+
+pub fn palette(dark: bool) -> Palette {
+    let t = tok::theme(dark);
+    Palette { bg: t.bg, text: t.text, muted: t.text_secondary, accent: tok::accent(0, dark), running: oklch(0.72, 0.17, 150.0) }
+}
+```
+
+## 14. Testing
+
+```rust
+fn rt(running: bool) -> Runtime<Win> {
+    let state = Win { running, key: "win-test".into(), ..Win::default() };
+    let mut rt = Runtime::new(state, windows::view, (640.0, 400.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn close_request_hook_defers_while_running_and_close_anyway_requests_shell_close() {
+    let mut rt = rt(true);
+    let mut resp = CloseResponse::Close;
+    rt.update(|s, tx| resp = windows::on_close_request(s, tx));
+    assert_eq!(resp, CloseResponse::Defer);
+    assert!(rt.state.confirm_close);
+    assert_eq!(rt.shell_request, None);
+    rt.update(windows::close_anyway);
+    assert_eq!(rt.shell_request, Some(Shell::Close));
+}
+```
+
+```rust
+#[test]
+fn a_push_from_another_thread_lands_on_the_next_frame() {
+    let mut rt = App::new(skeleton::spec()).headless_runtime((480.0, 320.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let feed = rt.state.feed.clone();
+    std::thread::spawn(move || feed.push("from worker".into())).join().unwrap_or_else(|_| panic!("worker panicked"));
+    rt.frame(0.0);
+    assert_eq!(rt.state.lines, ["from worker"]);
+}
+
+fn key(k: Key, mods: Mods) -> KeyEvent {
+    KeyEvent { key: k, mods }
+}
+// Inside return_sends_shift_return_breaks_and_mid_turn_sends_queue:
+    let Some((x, y)) = rt.find("composer") else { panic!("no composer") };
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.key(key(Key::Text("one".into()), Mods::default()));
+    rt.key(key(Key::Enter, Mods { shift: true, ..Mods::default() }));
+```
+
+`App::headless_runtime` (whole app) runs `init`, `setup` with a no-op waker, `poll`, `on_key` and fonts; never `on_ready`, the lifecycle hooks or argv.
+
+- `Runtime::new(state, view, size, env)` (`runtime.rs:472`); `frame(dt)` (`runtime/api.rs:49`), `update` (`:15`), `elements` (`:536`), `find` (`:540`, a key, a full path, or a `"row/child"` key path; returns the centre), `presented(key) -> Option<([f32; 4], f32)>` (`:542`), `take_url_requests` (`:782`); input at `runtime/input/api.rs` (pointer `:22-75`, `secondary_*` `:165-173`, `key` `:257`, `paste` `:265`, `popup_menu` `:525`, `resolve_popup` `:527`, `selected_text` `:615`); `headless_runtime` at `playground/testing.rs:13`.
+- Tests never `.unwrap()`/`.expect()` (the crate roots deny them, `--all-targets` included): `let Some(..) = .. else { panic!(..) }` or `unwrap_or_else(|e| panic!("…: {e}"))`.
+- Inspect with `rt.state`, `rt.elements()` (`ElementInfo { key, path, role, text, rect, .. }`), `rt.presented(key)`, `rt.shell_request`, `rt.accessibility_json()`, `rt.popup_menu()`. Without `rt.use_clipboard(&rune::clipboard::memory())` a runtime never touches the OS clipboard (`clipboard.rs:5-6`).
+- **Gotcha (verified):** presses at one virtual instant count as one multi-click (`Runtime::double_click_interval`, `runtime.rs:405`): three in-process clicks with `rt.frame(0.0)` between them never fire the third press's handler. Step `rt.frame(rt.double_click_interval + 0.01)` after each click (`ccm-ui`'s `tests/l3/support.rs` `click`), and space a script's taps past the interval (the `ccm-app` walks use 0.7 s).
+- `rune::is_headless()` is **false** under `cargo test` (**verified**), so guards keyed on it don't protect `Runtime` tests: never create a tray or notifier from `setup`, `poll` or `view`.
+- Run every L3 runtime with `set_paint_keep_strict(true)` and every spawned binary with `RUNE_PAINT_KEEP_STRICT=1`, so a paint-keep mismatch (a release-only glitch) panics naming the subtree (verified in Switchboard).
+- Offscreen pictures: `rune::render::{Gpu::test_headless, Renderer::render_runtime_to_offscreen, write_png}` (`render/device.rs:309`, `render/offscreen.rs:142,171`). One `Gpu` (about 0.34 s) serves a renderer per thread; the dev-profile PNG encoder costs about a second a picture, so write PNGs only on request. A PNG decodes with `rune::image::png_rgba8(&bytes)` (`rune-image/src/lib.rs:881`).
+
+### Headless CLI (the `ccm-app` binary). Only through `client/scripts/window-sampler.sh`, normally via `client/scripts/app-tests.sh`.
+
+Headless means `--snap`, `--tree`, `--html`, `--video`, `--strip`, `--list-scenes`, `--list-windows`, or `--script/--trace/--frames/--out` without `--native` (`tooling/args.rs:309-325`). `--realtime` alone is **not** headless and opens a window; `ccm-app` exits 2 when its raw argv asks for a test run that Rune does not see as headless.
+
+```sh
+ccm-app --snap out.png [--scene NAME] [--at 0.4] [--size 1280x800] [--scale 2] [--theme light|dark] [--window KEY]
+ccm-app --tree out.json [--at T]                        # elements, text, rects, accessibility, popupMenu
+ccm-app --script s.json --snap end.png --tree end.json  # virtual clock, deterministic
+ccm-app --script s.json --realtime --tree t.json        # wall clock; runs on_ready (L4 only)
+ccm-app --list-scenes; ccm-app --list-windows
+```
+
+- Default theme is dark (`tooling/headless.rs:59`). Two `--snap` runs give byte-identical PNGs (verified in Switchboard).
+- A script is a JSON array of `{"t": seconds, ...}` (`tooling/script.rs:19-305`). Pointer: `{"type":"tap"|"click"|"double-click"|"secondary-click"|"down"|"up"|"move"|"drag","key":"elkey"}` or `"x","y"`. Keys: `{"type":"type","text":"hi"}`, `{"type":"key","name":"Enter","shift":true,"cmd":true}` (`key` is the element, `name` the key). Other input: `wheel`, `scroll`, `paste`, `ime`, `resize`, `{"type":"mark","name":"end"}`. Menus: `menu-pick`, `menu-cancel`. Files: `drop_files`, `file-dialog`, `file-dialog-cancel`. App events: `{"close_request":true}`, `{"quit_request":true}`, `{"reopen":true}`, `{"open_url":"ccm://…"}`, `{"open_files":[…]}`, `{"focus":false}` (`script.rs:24-55`).
+- A key path in a script names every keyed element between its ends; unkeyed steps are skipped (`runtime/commit/path.rs:166-181`), while a `--tree` element `path` keeps them (`t1/#0/b2`). A link's id (a Markdown link's URL) works as a key.
+- `"wait_s"` on an event with a `key` waits in wall time for that key with the virtual clock held (`tooling/headless.rs:431-446`), so it never resolves for an element that mounts only after an app timer: wait for what is up, then let `t` move the clock.
+- A run lasts until 1 s after the last event, or `--at mark:NAME±S`, which also takes the `--snap`/`--tree` at that mark (`tooling/headless.rs:606-631`); elements still animating out carry `"exiting": true`. Under `--realtime` each mark prints `rune-mark NAME T` (`:453-457`).
+
+## 15. Platform guards
+
+- `rune::is_headless() -> bool` (`tooling/args.rs:347-357`) parses process argv once: true for the headless flags above, false in `cargo test`, plain runs and release builds without `tooling`.
+- `Tray::new(TraySpec, Fn(TrayEvent) + Send + Sync)` (`tray.rs:201`) is **not** shimmed: it creates a real `NSStatusItem` even headless, on the main thread, so create it in `main` before `run()` and keep it alive. `rune-notify` is not shimmed either; `available()` is false for an unbundled binary (`rune-notify/src/lib.rs:245-249`), so a dev run posts nothing. Never `rune_notify::bring_to_front()` (`:387`): with a tray it can message the status-bar window and abort (`checks.toml` `rust-notify-bring-to-front`); bring a window forward with `AppHandle::open()` or `WindowHandle::focus()`.
+
+```rust
+/// Create in `main` before `run()`, on the main thread; keep the Tray alive.
+pub fn make_tray() -> Option<Tray> {
+    if rune::is_headless() {
+        return None;
+    }
+    let icon = TrayIcon::rgba(16, 16, vec![0; 16 * 16 * 4]).template(true);
+    let spec = TraySpec::new("ccm", "Claude Code Manager", icon).menu(vec![TrayItem::action("quit", "Quit")]);
+    Tray::new(spec, |ev: TrayEvent| eprintln!("tray: {ev:?}")).ok()
+}
+
+pub fn notify(id: &str, title: &str, body: &str) -> bool {
+    if rune::is_headless() || !rune_notify::available() {
+        return false;
+    }
+    rune_notify::post(&rune_notify::Notification::new(id, title).body(body))
+}
+```
+
+- **Colour scheme overrides:** `Tx::set_color_scheme(ColorScheme)` (`el/tx.rs:636`) sets `NSWindow.appearance` (ignored headless) and freezes `cx.system_dark()` while it holds (vendored winit `window_delegate.rs:463-465`): with a theme setting, derive dark or light from the setting and use the call only for native chrome.
+- Headless shims cover the native menu, Keychain, clipboard, `open_window` (opens nothing), global shortcuts and URL opens. A real-window check (Spaces, focus across windows, deep links from a bundle, the system clipboard) is a user check.
+
+## 16. Struct-literal pitfalls
+
+Rune's `AGENTS.md:45` lists the types apps build as literals, which break whenever a pub field is added: `AppSpec`, `Env`, `Elevation`, `PaletteSeed`, `OverlaySpec`, `TextStyle`, `RunOptions`, `ScrollSpec`, `Span`, `ByteFrame`, `SurfaceDraw`, `LayerSpec`.
+
+| Type | Use | Not |
+|---|---|---|
+| `AppSpec` | `AppSpec { setup: Some(..), ..AppSpec::new(title, size, init, view) }` | a full literal |
+| `Env` | `Env::new(dark, scale)` | `Env { system_dark, scale }` |
+| `ScrollSpec` | `ScrollSpec::stick_bottom()` / `ScrollSpec::default()` | `ScrollSpec { stick_bottom: true }` |
+| `Span` | `Span::new(a, b).bold().color(c)` | `Span { start, end, .. }` |
+| `TextStyle` (no `Default`) | `TextStyle::new(size, weight).mono()` | a literal |
+| `RunOptions`, `WindowOptions`, `LayerSpec`, `Elevation` | `T { field, ..Default::default() }` | a full literal |
+| `MarkdownStyle`, `DiffState`, `DiffOptions` | builders (`from_kit(..).text(..)`, `DiffState::new`, `DiffOptions::new().context(4)`) | private fields: no literal compiles |
+
+`Mods` derives `Default` (`Mods { cmd: true, ..Mods::default() }`, `rune-edit/src/keys.rs:57`); `KeyEvent` has none, so write `KeyEvent { key, mods }` or `KeyEvent::from(key)` (`keys.rs:323`). `KeyEvent` implements `Drop` (`keys.rs:329`): match on `&ev.key`, never move a field out.
+
+## 17. Images
+
+- `rune::image::ImageCache::load_scaled(bytes, side_pt, scale)` (`rune-image/src/lib.rs:443-470`) decodes at the drawn size, first frame only; plain `load` (`:397-411`) animates in a window. Keep the `Image` in state once the bytes land and draw with `pixels_fit(image.pixels(), SurfaceFit::Fill)` for thumbnails, `Fit` for the lightbox (`el/visuals.rs:243`). Tests decode with `Image::wait()` since the setup waker does nothing. Never `ImageCache::url`, `ImageCache::file` or `El::web_image`: they fetch outside the backend.
+- Put `.radius(r)` on the element carrying `pixels_fit`, not on a parent: a parent's radius does not clip its children (`el/visuals.rs:228-249`).
+- An image draws as a render instance with `params[1] == KIND_IMAGE` inside the element's rect (device pixels, ×scale).

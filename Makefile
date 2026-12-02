@@ -89,6 +89,7 @@ test: lint
 	bash scripts/tests/agent_app_test.sh
 	bash scripts/tests/spec_hygiene_test.sh
 	bash scripts/tests/file_size_test.sh
+	bash scripts/tests/test_lock_test.sh </dev/null
 	bash scripts/tests/land_test.sh
 	bash scripts/tests/dev_launch_guard_test.sh
 	python3 -B scripts/tests/check_test.py
