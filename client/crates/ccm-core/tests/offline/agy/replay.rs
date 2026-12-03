@@ -1,0 +1,274 @@
+//! The translator replaying real `agy acp` 1.5.22 sessions recorded on the agents' lane (`tests/fixtures/agy-wire/`,
+//! the sandbox home scrubbed to `/sandbox`). The recorder's own writes become the matching `DriverInput`s, its ids are
+//! mapped to the translator's, and every reply the translator writes to agy is compared with the recorded one.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use ccm_core::agy::{FORBIDDEN_MODES, Translator};
+use ccm_core::driver::DriverInput;
+use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
+use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
+use ccm_domain::machines::request::{
+    AnswerPayload, FormValue, RawAgyOption, RawAgyOptionMeta, RawAgyToolCall, RawFormChoice, RawFormField, agy_form,
+    agy_request_permission, payload,
+};
+use serde_json::{Value, json};
+
+/// Every event the translator reported, and every line it wrote.
+struct Replayed {
+    events: Vec<ChatEvent>,
+    written: Vec<Value>,
+    cards: Vec<RequestCard>,
+}
+
+/// Keeps `out`; the id of the last request it wrote.
+fn take(replayed: &mut Replayed, out: ccm_core::agy::Output) -> Option<u64> {
+    let lines: Vec<Value> = out.lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect();
+    let id = lines.iter().rev().find_map(|l| l.get("method").and(l["id"].as_u64()));
+    for event in out.events {
+        if let ChatEvent::Request { card } = &event {
+            replayed.cards.push(card.clone());
+        }
+        replayed.events.push(event);
+    }
+    replayed.written.extend(lines);
+    id
+}
+
+fn fixture(name: &str) -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-wire").join(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+}
+
+fn replay(name: &str, proc: &str, resume: bool) -> Replayed {
+    let mut spec = super::spec(Path::new("/sandbox/workspace/acp-record"), resume);
+    let resumed = fixture(name).into_iter().find(|r| r["proc"] == proc && r["msg"]["method"] == "session/resume");
+    if let Some(id) = resumed.as_ref().and_then(|r| r["msg"]["params"]["sessionId"].as_str()) {
+        spec.session = ccm_domain::session::SessionId::new(id).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut t = Translator::new(spec);
+    let mut ids: HashMap<String, u64> = HashMap::new();
+    let mut replayed = Replayed { events: Vec::new(), written: Vec::new(), cards: Vec::new() };
+    let mut unmapped = 10_000u64;
+    let mut last_written = take(&mut replayed, t.start());
+    for record in fixture(name).into_iter().filter(|r| r["proc"] == proc) {
+        let msg = &record["msg"];
+        let method = msg["method"].as_str().unwrap_or_default();
+        if record["dir"] == "out" {
+            let input = match method {
+                "initialize" | "session/new" | "session/resume" => None,
+                "session/prompt" => {
+                    let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string();
+                    let prompt = PromptId(format!("p{}", msg["id"]));
+                    Some(DriverInput::Prompt { prompt, text, images: Vec::new(), behind: t.in_turn() })
+                }
+                "session/cancel" => Some(DriverInput::Interrupt { for_prompts: Vec::new() }),
+                "session/set_model" => Some(DriverInput::SetModel { model: msg["params"]["modelId"].as_str().map(str::to_string) }),
+                "session/set_config_option" => Some(DriverInput::SetEffort { effort: msg["params"]["value"].as_str().map(str::to_string) }),
+                "session/set_mode" => Some(DriverInput::SetMode { mode: msg["params"]["modeId"].as_str().unwrap_or_default().into() }),
+                _ => answer(&replayed.cards, msg),
+            };
+            if let Some(input) = input {
+                last_written = t.input(input, 0).ok().and_then(|out| take(&mut replayed, out));
+            }
+            if msg.get("method").is_some()
+                && msg.get("id").is_some()
+                && let Some(ours) = last_written.take()
+            {
+                ids.insert(msg["id"].to_string(), ours);
+            }
+            continue;
+        }
+        let mut msg = msg.clone();
+        if msg.get("method").is_none() {
+            let ours = ids.get(&msg["id"].to_string()).copied().unwrap_or_else(|| {
+                unmapped += 1;
+                unmapped
+            });
+            msg["id"] = json!(ours);
+        }
+        let out = t.on_line(&msg.to_string(), 0);
+        let wrote = take(&mut replayed, out);
+        last_written = wrote.or(last_written);
+    }
+    replayed
+}
+
+/// The recorder's reply to a card, as the user's answer that writes it.
+fn answer(cards: &[RequestCard], reply: &Value) -> Option<DriverInput> {
+    let id = reply["id"].as_str()?;
+    let card = cards.iter().rev().find(|c| c.id == id)?.clone();
+    let result = &reply["result"];
+    let answer = match result["outcome"]["optionId"].as_str() {
+        Some(option) => RequestAnswer::Permit { option: option.into(), reason: None },
+        None => {
+            let content = result["content"].as_object()?;
+            let answers = content
+                .iter()
+                .map(|(k, v)| Some((k.clone(), Answer { chosen: vec![v.as_str()?.into()], typed: None })))
+                .collect::<Option<_>>()?;
+            RequestAnswer::Answers { answers }
+        }
+    };
+    Some(DriverInput::Answer { card, answer })
+}
+
+/// The recorded replies to agy's requests, and the translator's, both in order.
+fn replies(name: &str, proc: &str, written: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    let is_reply = |m: &Value| m.get("method").is_none() && m["id"].is_string();
+    let recorded = fixture(name).into_iter().filter(|r| r["proc"] == proc && r["dir"] == "out").map(|r| r["msg"].clone());
+    (recorded.filter(is_reply).collect(), written.iter().filter(|m| is_reply(m)).cloned().collect())
+}
+
+/// A request as (method, params).
+type Call = (Value, Value);
+
+/// The requests after `initialize` the recorder sent (less the modes agy refuses, which the translator never sends) and
+/// the translator's, both in order.
+fn requests(name: &str, proc: &str, written: &[Value]) -> (Vec<Call>, Vec<Call>) {
+    let is_request = |m: &Value| m["id"].is_u64() && m["method"].as_str().is_some_and(|m| m != "initialize");
+    let forbidden = |m: &Value| m["method"] == "session/set_mode" && FORBIDDEN_MODES.iter().any(|f| m["params"]["modeId"] == *f);
+    let shape = |m: &Value| (m["method"].clone(), m["params"].clone());
+    let recorded = fixture(name).into_iter().filter(|r| r["proc"] == proc && r["dir"] == "out").map(|r| r["msg"].clone());
+    let recorded = recorded.filter(|m| is_request(m) && !forbidden(m)).map(|m| shape(&m)).collect();
+    (recorded, written.iter().filter(|m| is_request(m)).map(shape).collect())
+}
+
+fn turn_ends(events: &[ChatEvent]) -> Vec<(bool, bool, Option<String>)> {
+    events
+        .iter()
+        .filter_map(
+            |e| if let ChatEvent::TurnEnded { ok, interrupted, text, .. } = e { Some((*ok, *interrupted, text.clone())) } else { None },
+        )
+        .collect()
+}
+
+#[test]
+fn a_recorded_session_replays_turn_by_turn() {
+    let run = replay("acp-session.jsonl", "a", false);
+    let Some(ChatEvent::Info { info }) = run.events.iter().find(|e| matches!(e, ChatEvent::Info { .. })) else { panic!("no Info") };
+    assert_eq!(info.version.as_deref(), Some("1.5.22"));
+    assert_eq!(info.session.as_ref().map(|s| s.as_str()), Some("3ee1c1fb-3d5e-4153-97a1-812e39f37596"));
+    assert_eq!(info.models.len(), 20);
+    assert_eq!(info.modes, ["default", "accept-edits", "auto", "plan"]);
+    let ends = turn_ends(&run.events);
+    assert_eq!(ends.len(), 5, "ok, echo hi, the degraded question, one steered turn, a cancel: {ends:#?}");
+    assert_eq!(ends[0], (true, false, Some("ok".into())));
+    assert_eq!(ends[1], (true, false, Some("hi".into())));
+    assert!(ends[3].2.as_deref().is_some_and(|t| t.ends_with("steered")), "{:?}", ends[3]);
+    assert_eq!((ends[4].0, ends[4].1), (true, true), "the cancel");
+    assert_eq!(run.events.iter().filter(|e| matches!(e, ChatEvent::Prompt { stage: PromptStage::Steered, .. })).count(), 1);
+    assert!(!run.events.iter().any(|e| matches!(e, ChatEvent::Detached { .. })), "every update came with a prompt in flight");
+    let cards: Vec<_> = run.events.iter().filter_map(|e| if let ChatEvent::Request { card } = e { Some(card) } else { None }).collect();
+    assert_eq!(cards.len(), 1);
+    assert_eq!((cards[0].id.as_str(), cards[0].source), ("1", RequestSource::AgyPermission));
+    assert!(
+        run.events.iter().any(|e| matches!(e, ChatEvent::ToolDone { tool_id, is_error: false } if tool_id == "call_1061287407471601728"))
+    );
+    let (recorded, ours) = replies("acp-session.jsonl", "a", &run.written);
+    assert_eq!(ours, recorded);
+    let (recorded, ours) = requests("acp-session.jsonl", "a", &run.written);
+    assert_eq!((ours.len(), ours), (9, recorded), "every request the translator writes is the one real agy was sent");
+    let cancel = run.written.iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
+    assert_eq!(cancel["params"], json!({"sessionId": "3ee1c1fb-3d5e-4153-97a1-812e39f37596"}));
+    assert!(run.events.contains(&ChatEvent::Settings {
+        model: Some("gemini-4-neon-high".into()),
+        effort: Some("high".into()),
+        mode: Some("default".into())
+    }));
+}
+
+#[test]
+fn a_recorded_resume_attaches_without_replay() {
+    let run = replay("acp-session.jsonl", "b", true);
+    let resume = run.written.iter().find(|l| l["method"].as_str().is_some_and(|m| m.starts_with("session/"))).cloned();
+    assert_eq!(resume.map(|l| l["method"].clone()), Some(json!("session/resume")));
+    assert!(run.events.iter().any(|e| matches!(e, ChatEvent::Info { info } if info.session.as_ref().map(|s| s.as_str()) == Some("3ee1c1fb-3d5e-4153-97a1-812e39f37596"))));
+    assert!(turn_ends(&run.events).is_empty());
+    let (recorded, ours) = requests("acp-session.jsonl", "b", &run.written);
+    assert_eq!((ours.len(), ours), (1, recorded), "session/resume with the recorded sessionId, cwd and mcpServers");
+}
+
+#[test]
+fn a_recorded_form_becomes_numbered_questions_and_its_answer_matches() {
+    let run = replay("acp-elicitation.jsonl", "c", false);
+    let Some(card) = run.events.iter().find_map(|e| if let ChatEvent::Request { card } = e { Some(card) } else { None }) else { panic!() };
+    assert_eq!(card.source, RequestSource::AgyForm);
+    let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
+    let shape: Vec<_> = questions.iter().map(|q| (q.key.as_str(), q.text.as_str(), q.other.as_deref())).collect();
+    assert_eq!(shape, [("q1", "Which color do you prefer?", Some("q1_other")), ("q2", "Which fruit do you prefer?", Some("q2_other"))]);
+    assert_eq!(
+        questions[0].options.iter().map(|o| (o.value.as_str(), o.label.as_str())).collect::<Vec<_>>(),
+        [("1", "Red"), ("2", "Blue")]
+    );
+    let (recorded, ours) = replies("acp-elicitation.jsonl", "c", &run.written);
+    assert_eq!(ours, recorded);
+    let (recorded, ours) = requests("acp-elicitation.jsonl", "c", &run.written);
+    assert_eq!(ours, recorded);
+    assert_eq!(turn_ends(&run.events), [(true, false, Some("Your answers:\n- **Color:** Blue\n- **Fruit:** Pear".into()))]);
+    let last = run.events.iter().rev().find(|e| matches!(e, ChatEvent::Settings { .. }));
+    assert_eq!(
+        last,
+        Some(&ChatEvent::Settings { model: Some("gemini-4-neon-low".into()), effort: Some("low".into()), mode: Some("default".into()) })
+    );
+}
+
+/// The cards the translator built from real agy's asks are the domain builders' cards for the same raw asks, and the
+/// replies it wrote are the domain's payloads: the real driver and FakeBackend share one card and answer path.
+#[test]
+fn recorded_asks_become_the_domain_builders_cards() {
+    let form = replay("acp-elicitation.jsonl", "c", false);
+    let choice = |value: &str, label: &str| RawFormChoice { value: value.into(), label: Some(label.into()) };
+    let field = |key: &str, title: &str, description: Option<&str>, options: Vec<RawFormChoice>| RawFormField {
+        key: key.into(),
+        title: Some(title.into()),
+        description: description.map(Into::into),
+        kind: "string".into(),
+        options,
+    };
+    let fields = vec![
+        field("q1", "Which color do you prefer?", None, vec![choice("1", "Red"), choice("2", "Blue")]),
+        field("q1_other", "Other", Some("Optional free-form answer to: Which color do you prefer?"), Vec::new()),
+        field("q2", "Which fruit do you prefer?", None, vec![choice("1", "Apple"), choice("2", "Pear")]),
+        field("q2_other", "Other", Some("Optional free-form answer to: Which fruit do you prefer?"), Vec::new()),
+    ];
+    let want = agy_form("1", fields).unwrap_or_else(|| panic!("the recorded form builds a card"));
+    assert_eq!(form.cards, std::slice::from_ref(&want));
+    let pick = |key: &str| (key.to_string(), Answer { chosen: vec!["2".into()], typed: None });
+    let encoded = payload(&want, &RequestAnswer::Answers { answers: vec![pick("q1"), pick("q2")] });
+    let content = vec![("q1".to_string(), FormValue::Text("2".into())), ("q2".to_string(), FormValue::Text("2".into()))];
+    assert_eq!(encoded, Ok(AnswerPayload::AgyFormAccept { content }));
+    let reply = form.written.iter().find(|l| l["id"] == "1" && l.get("result").is_some()).map(|l| l["result"].clone());
+    assert_eq!(reply, Some(json!({"action": "accept", "content": {"q1": "2", "q2": "2"}})));
+
+    let session = replay("acp-session.jsonl", "a", false);
+    let recorded =
+        fixture("acp-session.jsonl").into_iter().find(|r| r["proc"] == "a" && r["msg"]["method"] == "session/request_permission");
+    let params = recorded.map(|r| r["msg"]["params"].clone()).unwrap_or_else(|| panic!("no permission recorded"));
+    let call = &params["toolCall"];
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let raw_call = RawAgyToolCall {
+        tool_call_id: call["toolCallId"].as_str().unwrap_or_default().into(),
+        name: text(&call["name"]),
+        title: text(&call["title"]),
+        kind: text(&call["kind"]),
+    };
+    let options = params["options"].as_array().into_iter().flatten().map(|o| {
+        let warning = &o["_meta"]["agy.security.warning"];
+        let warning = warning
+            .is_object()
+            .then(|| ccm_domain::backend::request::SecurityWarning { title: text(&warning["title"]), message: text(&warning["message"]) });
+        RawAgyOption {
+            option_id: o["optionId"].as_str().unwrap_or_default().into(),
+            name: o["name"].as_str().unwrap_or_default().into(),
+            kind: o["kind"].as_str().unwrap_or_default().into(),
+            meta: warning.map(|w| RawAgyOptionMeta { warning: Some(w) }),
+        }
+    });
+    let want = agy_request_permission("1", raw_call, call["rawInput"].to_string(), options.collect());
+    assert_eq!(session.cards, [want]);
+    let RequestBody::Permission(p) = &session.cards[0].body else { panic!() };
+    assert_eq!((p.tool.as_str(), p.summary.as_str()), ("run_command", "echo hi"), "agy's own tool name, before ACP's kind");
+}

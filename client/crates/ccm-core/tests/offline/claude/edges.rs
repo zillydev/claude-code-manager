@@ -1,0 +1,256 @@
+//! Synthetic lines for the edges no recording reaches: a block of a type ccm does not draw, a held line settled by the
+//! next message, the result or the exit, unstreamed messages, how a result reads as a Stop or a failure, the answers to ccm's
+//! own requests, and the activity row's retries and compaction.
+
+use ccm_core::claude::Translator;
+use ccm_core::driver::DriverInput;
+use ccm_domain::backend::chat::{ChatEvent, PromptId, TurnFailure};
+use serde_json::{Value, json};
+
+use super::{parsed, recording, shape};
+
+/// A translator past its init burst (`ccm-1` initialize, `ccm-2` get_settings).
+fn translator() -> Translator {
+    let mut t = Translator::new(&recording("question").session(), None);
+    t.start();
+    t
+}
+
+/// Every event of `lines`, the activity row left out.
+fn feed(t: &mut Translator, lines: &[Value]) -> Vec<ChatEvent> {
+    let events = lines.iter().flat_map(|l| t.feed(&l.to_string(), 7).events);
+    events.filter(|e| !matches!(e, ChatEvent::Activity { .. })).collect()
+}
+
+fn stream(event: Value) -> Value {
+    json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event })
+}
+
+fn message(id: &str) -> Value {
+    stream(json!({ "type": "message_start", "message": { "id": id, "model": "m" } }))
+}
+
+fn block(index: u32, kind: &str) -> Value {
+    stream(json!({ "type": "content_block_start", "index": index, "content_block": { "type": kind, "text": "" } }))
+}
+
+fn delta(index: u32, text: &str) -> Value {
+    stream(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": text } }))
+}
+
+fn stop(index: u32) -> Value {
+    stream(json!({ "type": "content_block_stop", "index": index }))
+}
+
+fn line(uuid: &str, message_id: &str, kind: &str) -> Value {
+    json!({ "type": "assistant", "parent_tool_use_id": null, "uuid": uuid,
+        "message": { "id": message_id, "content": [{ "type": kind, "text": "x" }] } })
+}
+
+fn result(fields: Value) -> Value {
+    let mut result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1 });
+    for (key, value) in fields.as_object().into_iter().flatten() {
+        result[key] = value.clone();
+    }
+    result
+}
+
+fn settled(message_id: &str, index: u32, uuid: &str) -> ChatEvent {
+    ChatEvent::Settled { message_id: message_id.into(), index, uuid: uuid.into() }
+}
+
+fn block_stop(message_id: &str, index: u32) -> ChatEvent {
+    ChatEvent::BlockStop { message_id: message_id.into(), index }
+}
+
+#[test]
+fn a_block_ccm_does_not_draw_never_opens_and_the_next_settles_under_its_own_index() {
+    let mut t = translator();
+    let lines = [message("m1"), block(0, "server_tool_use"), delta(0, "q"), line("u0", "m1", "server_tool_use"), stop(0)];
+    let events = feed(&mut t, &lines);
+    assert_eq!(shape(&events), ["stream"], "{events:?}");
+    let events = feed(&mut t, &[block(1, "text"), delta(1, "hi"), line("u1", "m1", "text"), stop(1)]);
+    assert_eq!(shape(&events), ["start:1:Text", "stop:1", "settled:1"], "the line waits for its block's stop: {events:?}");
+    assert_eq!(events[1], ChatEvent::Delta { message_id: "m1".into(), index: 1, text: "hi".into() });
+}
+
+#[test]
+fn a_held_line_settles_when_the_next_message_starts_or_the_turn_ends() {
+    let mut t = translator();
+    feed(&mut t, &[message("m1"), block(0, "text"), delta(0, "cut")]);
+    let events = feed(&mut t, &[line("u1", "m1", "text"), message("m2")]);
+    assert_eq!(events[..2], [block_stop("m1", 0), settled("m1", 0, "u1")], "{events:?}");
+    assert!(matches!(&events[2], ChatEvent::StreamStart { message_id, .. } if message_id == "m2"), "{events:?}");
+
+    let events = feed(&mut t, &[block(0, "text"), line("u2", "m2", "text"), result(json!({}))]);
+    let tail =
+        [block_stop("m2", 0), settled("m2", 0, "u2"), ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None }];
+    assert_eq!(events[1..], tail, "{events:?}");
+
+    feed(&mut t, &[message("m3"), block(0, "text"), line("u3", "m3", "text")]);
+    assert_eq!(t.finish(), [block_stop("m3", 0), settled("m3", 0, "u3")], "the exit settles a line Claude wrote");
+    assert!(t.finish().is_empty());
+}
+
+#[test]
+fn lines_of_a_message_never_streamed_settle_in_order() {
+    let mut t = translator();
+    let events = feed(&mut t, &[line("u1", "mX", "text"), line("u2", "mX", "tool_use")]);
+    assert_eq!(events, [settled("mX", 0, "u1"), settled("mX", 1, "u2")]);
+}
+
+#[test]
+fn a_result_is_a_stop_by_its_marker_or_its_terminal_reason_and_only_for_its_turn() {
+    let mut t = translator();
+    let stopped = ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, text: None };
+    let marker = |parent: Value| {
+        json!({ "type": "user", "parent_tool_use_id": parent, "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "toolu_9", "is_error": true },
+            { "type": "text", "text": "[Request interrupted by user]" }] } })
+    };
+    let aborted = result(json!({ "subtype": "error_during_execution", "is_error": true }));
+    let events = feed(&mut t, &[marker(Value::Null), aborted.clone()]);
+    assert_eq!(events, [ChatEvent::ToolDone { tool_id: "toolu_9".into(), is_error: true }, stopped.clone()]);
+    let reason = result(json!({ "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming" }));
+    assert_eq!(feed(&mut t, &[reason]), [stopped]);
+
+    // A subagent's marker is not the main turn's, and the turn before's marker is spent.
+    let mut failed = aborted;
+    failed["errors"] = json!(["boom", "", "bang"]);
+    let events = feed(&mut t, &[marker(json!("toolu_1")), failed]);
+    let text = "boom\nbang".to_string();
+    let failure = TurnFailure {
+        kind: "error_during_execution".into(),
+        status: None,
+        message: text.clone(),
+        resets_at: None,
+        action_url: None,
+        prompts: Vec::new(),
+    };
+    assert_eq!(
+        events,
+        [ChatEvent::Failure { failure }, ChatEvent::TurnEnded { ok: false, interrupted: false, local: false, text: Some(text) }]
+    );
+}
+
+#[test]
+fn a_failed_result_alone_names_its_kind_in_the_synthetic_messages_words() {
+    let mut t = translator();
+    let kind = |t: &mut Translator, fields: Value| -> Vec<(String, Option<u16>)> {
+        let events = feed(t, &[result(fields)]);
+        events
+            .iter()
+            .filter_map(|e| if let ChatEvent::Failure { failure } = e { Some((failure.kind.clone(), failure.status)) } else { None })
+            .collect()
+    };
+    let limited = json!({ "is_error": true, "api_error_status": 429, "api_error_type": "rate_limit_error",
+        "api_error": "usage_limit_reached", "result": "limited", "user_message_uuids": ["p1"] });
+    let events = feed(&mut t, &[result(limited)]);
+    let Some(ChatEvent::Failure { failure }) = events.first() else { panic!("{events:?}") };
+    assert_eq!(
+        (failure.kind.as_str(), failure.message.as_str(), failure.prompts.clone()),
+        ("rate_limit", "limited", vec![PromptId("p1".into())])
+    );
+
+    let synthetic = json!({ "type": "assistant", "parent_tool_use_id": null, "uuid": "e1", "is_api_error_message": true,
+        "error": "server_error", "api_error_status": 500, "message": { "content": [{ "type": "text", "text": "API Error: 500" }] } });
+    let events = feed(&mut t, &[synthetic, result(json!({ "is_error": true, "api_error_status": 500, "api_error_type": "api_error" }))]);
+    assert_eq!(shape(&events), ["failure:server_error", "ended:ok=false,interrupted=false,local=false"], "one failure per turn");
+    assert_eq!(
+        kind(&mut t, json!({ "is_error": true, "api_error_status": 503 })),
+        [("server_error".into(), Some(503))],
+        "the next turn's own"
+    );
+    assert_eq!(kind(&mut t, json!({ "is_error": true, "api_error_type": "overloaded_error" })), [("server_error".into(), None)]);
+    assert_eq!(kind(&mut t, json!({ "is_error": true, "api_error_status": 400 })), [("invalid_request".into(), Some(400))]);
+    assert_eq!(kind(&mut t, json!({ "is_error": true, "subtype": "error_max_turns" })), [("error_max_turns".into(), None)]);
+}
+
+/// The `request_id` of the `n`-th control request `lines` write.
+fn id(lines: &[String], n: usize) -> String {
+    let requests = lines.iter().map(|l| parsed(l)).filter(|v| v["type"] == "control_request");
+    let ids: Vec<String> = requests.filter_map(|v| v["request_id"].as_str().map(str::to_string)).collect();
+    ids.get(n).cloned().unwrap_or_else(|| panic!("no request {n} in {lines:?}"))
+}
+
+fn answer(id: &str, body: Value) -> Value {
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": body } })
+}
+
+fn refusal(id: &str, error: &str) -> Value {
+    json!({ "type": "control_response", "response": { "subtype": "error", "request_id": id, "error": error } })
+}
+
+#[test]
+fn the_answers_to_ccms_own_requests_say_what_changed() {
+    let mut t = translator();
+    let init = answer(
+        "ccm-1",
+        json!({ "claude_code_version": "2.1.332", "session_state": "running",
+        "commands": [{ "name": "a", "description": "A", "argumentHint": "" }] }),
+    );
+    let events = feed(&mut t, &[init]);
+    let Some(ChatEvent::Info { info }) = events.get(1) else { panic!("{events:?}") };
+    assert_eq!(info.commands[0].argument_hint, None, "an empty hint is none");
+    assert!(t.live() && t.run() == ccm_domain::backend::chat::RunState::Running, "initialize's state is the run");
+    let changed = json!({ "type": "system", "subtype": "commands_changed",
+        "commands": [{ "name": "b", "description": "B", "argumentHint": "<x>" }] });
+    let events = feed(&mut t, &[changed]);
+    let [ChatEvent::Info { info }] = events.as_slice() else { panic!("{events:?}") };
+    assert_eq!((info.version.as_deref(), info.commands[0].name.as_str()), (Some("2.1.332"), "b"));
+    assert_eq!(info.commands[0].argument_hint.as_deref(), Some("<x>"));
+
+    let lines = t.input(DriverInput::SetModel { model: Some("opus".into()) }).unwrap_or_else(|e| panic!("{e}"));
+    let refused = ChatEvent::Refused { what: "set model".into(), reason: "no such model".into() };
+    let fed = t.feed(&refusal(&id(&lines, 0), "no such model").to_string(), 7);
+    assert_eq!(fed.events, [refused]);
+    let reread: Vec<Value> = fed.replies.iter().map(|r| parsed(r)).collect();
+    assert_eq!(
+        reread.iter().map(|r| r["request"].clone()).collect::<Vec<_>>(),
+        [json!({ "subtype": "get_settings" })],
+        "reads skipped meanwhile"
+    );
+    let lines = t.input(DriverInput::SetMode { mode: "plan".into() }).unwrap_or_else(|e| panic!("{e}"));
+    let events = feed(&mut t, &[answer(&id(&lines, 0), json!({}))]);
+    assert!(matches!(events.as_slice(), [ChatEvent::Settings { mode: Some(m), .. }] if m == "plan"), "{events:?}");
+
+    let withdraw = |t: &mut Translator| t.input(DriverInput::Withdraw { prompt: PromptId("p1".into()) }).unwrap_or_else(|e| panic!("{e}"));
+    let lines = withdraw(&mut t);
+    assert!(feed(&mut t, &[answer(&id(&lines, 0), json!({ "cancelled": true, "message_uuid": "p1" }))]).is_empty());
+    let lines = withdraw(&mut t);
+    let events = feed(&mut t, &[answer(&id(&lines, 0), json!({ "cancelled": false, "message_uuid": "p1" }))]);
+    assert!(matches!(events.as_slice(), [ChatEvent::Refused { what, .. }] if what == "withdraw"), "{events:?}");
+}
+
+/// An activity row's label and retry.
+type Row = (Option<String>, Option<(u32, u32)>);
+
+#[test]
+fn the_activity_row_clears_a_retry_and_brackets_a_compaction() {
+    let mut t = translator();
+    let system = |fields: Value| {
+        let mut line = json!({ "type": "system" });
+        for (key, value) in fields.as_object().into_iter().flatten() {
+            line[key] = value.clone();
+        }
+        line
+    };
+    let lines = [
+        system(json!({ "subtype": "status", "status": "requesting" })),
+        system(json!({ "subtype": "api_retry", "attempt": 1, "max_retries": 3 })),
+        message("m1"),
+        block(0, "text"),
+        system(json!({ "subtype": "status", "status": "compacting" })),
+        system(json!({ "subtype": "status", "status": null, "compact_result": "success" })),
+    ];
+    let rows: Vec<Row> = lines
+        .iter()
+        .flat_map(|l| t.feed(&l.to_string(), 7).events)
+        .filter_map(|e| if let ChatEvent::Activity { activity } = e { Some((activity.label, activity.retry)) } else { None })
+        .collect();
+    let l = |s: &str| Some(s.to_string());
+    assert_eq!(
+        rows,
+        [(l("requesting"), None), (l("retrying"), Some((1, 3))), (l("responding"), None), (l("compacting"), None), (None, None)]
+    );
+}

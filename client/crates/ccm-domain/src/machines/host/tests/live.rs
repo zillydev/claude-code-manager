@@ -1,0 +1,238 @@
+use super::script::{Line, render};
+use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, HostExit, PromptId, PromptStage};
+use crate::machines::host::{LiveTurn, ViewItem};
+
+fn pid(raw: &str) -> PromptId {
+    PromptId(raw.to_string())
+}
+
+fn stage(prompt: &str, stage: PromptStage) -> ChatEvent {
+    ChatEvent::Prompt { prompt: pid(prompt), stage }
+}
+
+fn block(live: &mut LiveTurn, message_id: &str, index: u32, text: &str, uuid: Option<&str>) {
+    let m = message_id.to_string();
+    live.apply(&ChatEvent::BlockStart { message_id: m.clone(), index, block: BlockKind::Text, tool_name: None, tool_id: None });
+    live.apply(&ChatEvent::Delta { message_id: m.clone(), index, text: text.to_string() });
+    live.apply(&ChatEvent::BlockStop { message_id: m.clone(), index });
+    if let Some(uuid) = uuid {
+        live.apply(&ChatEvent::Settled { message_id: m, index, uuid: uuid.to_string() });
+    }
+}
+
+fn line(uuid: &str, message_id: &str, text: &str) -> Line {
+    Line::Block { uuid: uuid.into(), message_id: message_id.into(), kind: BlockKind::Text, text: text.into() }
+}
+
+/// The view's live part as `(kind, ids)`: `R` a reply with its blocks' texts, `P` a prompt item with its prompts, `O` an output.
+fn live_part(live: &LiveTurn, lines: &[Line]) -> Vec<(char, Vec<String>)> {
+    let turns = render(lines);
+    let view = live.view(&turns);
+    view[turns.len()..]
+        .iter()
+        .map(|item| match item {
+            ViewItem::Reply { blocks, .. } => ('R', blocks.iter().map(|b| b.text.clone()).collect()),
+            ViewItem::Prompt(p) => ('P', p.prompts.iter().map(|q| q.prompt.0.clone()).collect()),
+            ViewItem::Output(o) => ('O', vec![o.text.clone()]),
+            ViewItem::Turn(t) => panic!("a settled turn after the live part began: {t:?}"),
+        })
+        .collect()
+}
+
+fn strs(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn prompts_taken_together_merge_and_a_mid_turn_prompt_stands_alone() {
+    let mut live = LiveTurn::new();
+    for p in ["a", "b", "c"] {
+        live.sent(pid(p), p.into(), true);
+    }
+    live.apply(&stage("a", PromptStage::Started));
+    live.apply(&stage("b", PromptStage::Started));
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: vec![pid("a"), pid("b")] });
+    block(&mut live, "m1", 0, "one", Some("u1"));
+    live.apply(&stage("c", PromptStage::Started));
+    let parts = live_part(&live, &[]);
+    assert_eq!(parts, vec![('P', strs(&["a", "b"])), ('R', strs(&["one"])), ('P', strs(&["c"]))]);
+    let ViewItem::Prompt(item) = &live.view(&[])[0] else { panic!("a prompt first") };
+    assert_eq!((item.uuid(), item.merged().collect::<Vec<_>>(), item.text()), (Some("b"), vec!["a"], "a\nb".to_string()));
+}
+
+#[test]
+fn a_block_the_file_holds_before_it_settles_draws_once() {
+    let mut live = LiveTurn::new();
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    block(&mut live, "m1", 0, "first", None);
+    block(&mut live, "m1", 1, "sec", None);
+    assert_eq!(live_part(&live, &[line("u1", "m1", "first")]), vec![('R', strs(&["sec"]))], "the file's first line is block 0");
+    let turns = render(&[line("u1", "m1", "first")]);
+    assert!(matches!(live.view(&turns)[1], ViewItem::Reply { continues: true, .. }), "it extends the settled reply");
+    let file = [line("u1", "m1", "first"), line("u2", "m1", "second")];
+    assert!(live_part(&live, &file).is_empty());
+}
+
+#[test]
+fn a_later_shown_line_retires_everything_before_it_and_hand_over_keeps_the_view() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("b"), "b".into(), true);
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    block(&mut live, "m1", 0, "skipped by the file", Some("u-skip"));
+    block(&mut live, "m2", 0, "shown", Some("u2"));
+    block(&mut live, "m3", 0, "still live", Some("u3"));
+    let file = [line("u2", "m2", "shown"), Line::Queued { uuid: "q".into(), source: "b".into(), text: "b".into() }];
+    assert_eq!(live_part(&live, &file), vec![('R', strs(&["still live"]))]);
+    let before = format!("{:?}", live.view(&render(&file)));
+    assert!(live.hand_over(&render(&file)) && !live.hand_over(&render(&file)), "drops once");
+    assert_eq!(format!("{:?}", live.view(&render(&file))), before);
+    assert_eq!(live.blocks().len(), 1);
+    assert!(live.prompts().is_empty(), "the prompt before a shown line was written too, and the file took the queued one");
+}
+
+#[test]
+fn a_put_back_prompt_leaves_the_turn_and_a_stop_drops_unsettled_blocks() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), true);
+    live.apply(&stage("a", PromptStage::Started));
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    block(&mut live, "m1", 0, "kept", Some("u1"));
+    block(&mut live, "m1", 1, "cut", None);
+    live.apply(&stage("a", PromptStage::Queued));
+    assert!(!live.prompts()[0].is_taken(), "a put-back prompt is a queue row again");
+    live.apply(&ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, text: None });
+    assert_eq!(live_part(&live, &[]), vec![('R', strs(&["kept"]))]);
+    assert!(!live.is_streaming());
+}
+
+#[test]
+fn an_exit_keeps_what_reached_the_file_and_drops_what_never_ran() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.apply(&stage("a", PromptStage::Started));
+    live.sent(pid("b"), "b".into(), true);
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    block(&mut live, "m1", 0, "done", Some("u1"));
+    live.sent(pid("z"), "z".into(), false);
+    block(&mut live, "m1", 1, "open", None);
+    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    live.apply(&ChatEvent::Exit { exit });
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["done"]))]);
+    assert_eq!(live.prompts().len(), 1, "prompts the CLI never took (queued or unread) go back to the composer");
+}
+
+#[test]
+fn a_snapshot_rebuilds_the_turn_in_stream_order() {
+    let snapshot = ChatSnapshot {
+        prompts: vec![(pid("a"), "a".into(), PromptStage::Started), (pid("c"), "c".into(), PromptStage::Started)],
+        stream: vec![
+            ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), prompts: vec![pid("a")] },
+            ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None },
+            ChatEvent::Delta { message_id: "m1".into(), index: 0, text: "hi".into() },
+            stage("c", PromptStage::Started),
+        ],
+        ..ChatSnapshot::default()
+    };
+    let live = LiveTurn::from_snapshot(&snapshot);
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["hi"])), ('P', strs(&["c"]))]);
+    assert_eq!(live.blocks()[0].model.as_deref(), Some("opus"));
+    assert!(live.prompts()[1].mid_turn);
+}
+
+#[test]
+fn a_steered_prompt_is_its_own_line_even_before_the_reply_streams() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("b"), "b".into(), true);
+    live.apply(&stage("b", PromptStage::Steered));
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('P', strs(&["b"]))]);
+}
+
+#[test]
+fn a_reply_after_a_live_prompt_starts_a_turn_rather_than_continuing_the_settled_one() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    block(&mut live, "m2", 0, "answer", None);
+    let turns = render(&[line("u1", "m1", "earlier")]);
+    let view = live.view(&turns);
+    assert!(matches!(view[2], ViewItem::Reply { continues: false, .. }), "{view:?}");
+}
+
+#[test]
+fn a_turn_with_no_message_ids_retires_blocks_by_any_of_its_uuids() {
+    let mut live = LiveTurn::new();
+    for (i, uuid) in ["s1", "s2", "s3"].into_iter().enumerate() {
+        block(&mut live, &format!("step{i}"), 0, uuid, Some(uuid));
+    }
+    let mut turns = render(&[line("s1", "x", "s1"), line("s2", "x", "s2")]);
+    turns[0].message_ids.clear();
+    let view = live.view(&turns);
+    let ViewItem::Reply { blocks, .. } = &view[1] else { panic!("a live reply: {view:?}") };
+    assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), vec!["s3"], "Agy's steps name no API message");
+}
+
+#[test]
+fn a_queued_prompt_the_file_merged_before_its_start_arrived_leaves_the_queue() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), true);
+    live.sent(pid("b"), "b".into(), true);
+    let file = [Line::Prompt { uuid: "b".into(), merged: vec!["a".into()], text: "a\nb".into() }];
+    assert!(live.hand_over(&render(&file)));
+    assert!(live.prompts().is_empty(), "both prompts are in the file's merged line");
+}
+
+#[test]
+fn a_repeated_start_or_a_late_delta_never_changes_a_stopped_block() {
+    let mut live = LiveTurn::new();
+    block(&mut live, "m1", 0, "x", Some("u1"));
+    live.apply(&ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Thinking, tool_name: None, tool_id: None });
+    live.apply(&ChatEvent::Delta { message_id: "m1".into(), index: 0, text: "late".into() });
+    let b = &live.blocks()[0];
+    assert_eq!((live.blocks().len(), b.kind, b.text.as_str(), b.uuid.as_deref()), (1, BlockKind::Text, "x", Some("u1")));
+}
+
+#[test]
+fn an_agy_prompt_retires_once_its_settled_step_shows() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.apply(&stage("a", PromptStage::Started));
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+    let step = [Line::Prompt { uuid: "step-0".into(), merged: Vec::new(), text: "a".into() }];
+    assert_eq!(live_part(&live, &step), vec![('P', strs(&["a"]))], "unaliased, the step and the prompt both draw");
+    live.apply(&ChatEvent::PromptSettled { prompt: pid("a"), uuid: "step-0".into() });
+    assert!(live_part(&live, &step).is_empty(), "the shown step is the prompt");
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"]))], "until the file shows it, it draws live");
+    assert!(live.hand_over(&render(&step)) && live.prompts().is_empty());
+}
+
+#[test]
+fn a_command_output_draws_after_its_prompt_until_the_file_holds_its_line() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("c"), "/context".into(), false);
+    let output = |uuid: Option<&str>, text: &str| ChatEvent::CommandOutput { uuid: uuid.map(str::to_string), text: text.into() };
+    live.apply(&output(Some("o1"), "tokens: 3k"));
+    live.apply(&output(Some("o1"), "tokens: 3k"));
+    live.apply(&output(None, "no line"));
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["c"])), ('O', strs(&["tokens: 3k"])), ('O', strs(&["no line"]))]);
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: true, text: None });
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["c"])), ('O', strs(&["tokens: 3k"]))], "a line-less output leaves at the end");
+    let file = [Line::Prompt { uuid: "c".into(), merged: Vec::new(), text: "/context".into() }, line("o1", "x", "tokens: 3k")];
+    assert!(live_part(&live, &file).is_empty());
+    assert!(live.hand_over(&render(&file)) && live.outputs().is_empty());
+}
+
+#[test]
+fn an_agy_detached_stretch_ends_like_a_turn_keeping_only_its_settled_blocks() {
+    let mut live = LiveTurn::new();
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+    live.apply(&ChatEvent::Detached { active: true });
+    live.apply(&ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, prompts: Vec::new() });
+    block(&mut live, "agy-2", 0, "build finished", Some("step-3"));
+    block(&mut live, "agy-2", 1, "never written", None);
+    assert!(live.is_streaming());
+    live.apply(&ChatEvent::Detached { active: false });
+    assert!(!live.is_streaming(), "the next prompt is not taken mid-stream");
+    assert_eq!(live_part(&live, &[]), vec![('R', strs(&["build finished"]))], "the unsettled block never reaches the file");
+    assert!(live_part(&live, &[line("step-3", "x", "build finished")]).is_empty(), "nothing draws twice");
+}

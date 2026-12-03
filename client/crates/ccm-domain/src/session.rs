@@ -2,12 +2,15 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The longest id accepted: Claude Code and Antigravity ids are 36-character UUIDs, so this is generous.
 pub const MAX_ID_LEN: usize = 128;
 
 /// A session's id: 1 to `MAX_ID_LEN` ASCII letters, digits, `-` or `_`. The id reaches window keys,
 /// element keys and deep links, so nothing that could split a path (`/`, `?`, `#`, `:`) gets in.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct SessionId(String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +23,19 @@ impl fmt::Display for InvalidSessionId {
 }
 
 impl std::error::Error for InvalidSessionId {}
+
+impl TryFrom<String> for SessionId {
+    type Error = InvalidSessionId;
+    fn try_from(raw: String) -> Result<SessionId, InvalidSessionId> {
+        SessionId::new(raw)
+    }
+}
+
+impl From<SessionId> for String {
+    fn from(id: SessionId) -> String {
+        id.0
+    }
+}
 
 impl SessionId {
     pub fn new(raw: impl Into<String>) -> Result<SessionId, InvalidSessionId> {
@@ -39,9 +55,30 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// What a session's host is doing. A session with no live host is `Idle`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Which CLI owns a session: Claude Code (`claude -p` over stream-json) or Antigravity CLI (`agy acp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    Agy,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Agy => "agy",
+        }
+    }
+}
+
+/// What a session is doing: its live host's state, or, with no host in this app, `Running` while its file's unfinished
+/// turn is fresh or an outside process holding it says it works (core's status verdict), else `Idle`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionState {
+    #[default]
     Idle,
     /// A turn is streaming.
     Running,
@@ -64,14 +101,48 @@ impl SessionState {
     }
 }
 
-/// One session in a list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One session in a list, as discovery finds it on disk plus what it is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRow {
     pub id: SessionId,
+    /// What the CLI calls it: its rename, else its generated title, else its latest typed prompt (`naming`).
+    /// The user's alias lives in session meta and wins over this in views.
     pub title: String,
     /// The project's short label (the last part of its working directory).
     pub project: String,
     pub state: SessionState,
+    pub provider: Provider,
+    pub cwd: Option<String>,
+    /// The branch the session last worked on (Claude's newest `gitBranch`, Agy's workspace); never a detached `HEAD`.
+    pub git_branch: Option<String>,
+    /// The session's file: a Claude `.jsonl` or an Agy `conversations/<id>.db`.
+    pub file_path: String,
+    /// The file's modification time, epoch milliseconds.
+    pub mtime_ms: i64,
+    /// The last real conversation turn, epoch milliseconds; never a rename's mtime.
+    pub last_event_ms: Option<i64>,
+    pub latest_prompt: Option<String>,
+    /// The file's last turn hands the turn to the user (a finished reply or a parked question).
+    pub awaiting_input: bool,
+    /// The current context size in tokens.
+    pub total_tokens: u64,
+    pub lineage: LineageRefs,
+}
+
+/// Where a session came from: an explicit fork, or a copy inferred from shared message uuids.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageRefs {
+    pub forked_from: Option<SessionId>,
+    /// The parent's message uuid the fork was cut at.
+    pub forked_from_message: Option<String>,
+    pub copied_from: Option<SessionId>,
+    pub copied_from_message: Option<String>,
+    /// How many messages the copy shares with `copied_from`.
+    pub copied_overlap: Option<u32>,
+    /// This file's uuid for the last message copied from the parent: every later message was written in the fork.
+    pub fork_boundary: Option<String>,
+    /// What to call this fork under its parent.
+    pub fork_label: Option<String>,
 }
 
 #[cfg(test)]

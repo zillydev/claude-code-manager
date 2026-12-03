@@ -1,0 +1,62 @@
+//! What Claude says about itself: `initialize`'s answer (version, models, commands, plan), `system/commands_changed`,
+//! and `get_settings`' `applied` (the model and effort that answer next). The account's email and organization are
+//! never read.
+
+use ccm_domain::Provider;
+use ccm_domain::backend::chat::{ChatInfo, ModelChoice, SlashCommand};
+use serde_json::Value;
+
+use crate::util::str_at;
+
+/// The info in an `initialize` answer; none for an answer without `claude_code_version`.
+pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
+    let version = str_at(answer, "claude_code_version")?.to_string();
+    let models = items(answer, "models")
+        .filter_map(|m| {
+            let id = str_at(m, "value")?.to_string();
+            let label = str_at(m, "displayName").unwrap_or(&id).to_string();
+            let supports = m.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false);
+            let efforts = if supports { strings(m.get("supportedEffortLevels")) } else { Vec::new() };
+            Some(ModelChoice { id, label, efforts })
+        })
+        .collect();
+    Some(ChatInfo {
+        provider: Provider::Claude,
+        version: Some(version),
+        models,
+        commands: commands(answer.get("commands")),
+        modes: Vec::new(),
+        account: answer.get("account").and_then(|a| str_at(a, "subscriptionType")).map(str::to_string),
+        // Claude runs under the id the client chose (`--session-id`), so there is nothing to rekey.
+        session: None,
+    })
+}
+
+/// A command list (`initialize`'s or `commands_changed`'s), whole; an item without a name is dropped.
+pub(super) fn commands(list: Option<&Value>) -> Vec<SlashCommand> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(SlashCommand {
+                name: str_at(c, "name")?.to_string(),
+                description: str_at(c, "description").unwrap_or_default().to_string(),
+                argument_hint: str_at(c, "argumentHint").filter(|h| !h.is_empty()).map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// `get_settings`' `applied`: the model and effort that answer next; none for any other answer.
+pub(super) fn applied(answer: &Value) -> Option<(Option<String>, Option<String>)> {
+    let applied = answer.get("applied")?;
+    Some((str_at(applied, "model").map(str::to_string), str_at(applied, "effort").map(str::to_string)))
+}
+
+fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}

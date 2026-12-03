@@ -1,0 +1,30 @@
+//! `AgyDriver`: Antigravity CLI over `agy acp --disable-telemetry`, ACP's JSON-RPC 2.0 on stdio, as
+//! `kb/agents/agy-acp-protocol.md` and the recordings in `tests/fixtures/agy-wire/` (agy 1.5.22) describe it.
+//!
+//! - `rpc`: line framing (requests both ways, notifications, replies in any order, error objects).
+//! - `translate`: the sans-IO translator, wire lines in, `ChatEvent`s and reply lines out.
+//! - `steps`: the read-only reader of the `conversations/<id>.db` rows agy adds, which the hosts layer reads as agy
+//!   writes them to name prompts and settle blocks, and at a turn's end to tell a failed turn apart (agy reports
+//!   upstream API errors as `end_turn`).
+//! - `driver`: the process shell over `process::ChildGroup` and its `DriverFactory`.
+
+mod driver;
+pub mod rpc;
+pub mod steps;
+pub mod translate;
+
+pub use driver::{AgyDriver, AgyDriverFactory};
+pub use translate::{Output, Translator};
+
+/// The arguments the driver adds after `DriverSpec::program_args`.
+pub const ACP_ARGS: [&str; 2] = ["acp", "--disable-telemetry"];
+
+/// The first agy that steers a running turn with a second `session/prompt` instead of queueing it.
+pub const STEER_SINCE: (u32, u32, u32) = (1, 5, 0);
+
+/// Session modes `session/set_mode` must never be sent, even when advertised: agy rejects them, and they would bypass
+/// the user's permission policy.
+pub const FORBIDDEN_MODES: [&str; 2] = ["yolo", "auto_edit"];
+
+/// The variables `agy` must never inherit: a Claude bypass flag would leak into the tools agy runs.
+pub const ENV_REMOVE: [&str; 1] = ["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"];

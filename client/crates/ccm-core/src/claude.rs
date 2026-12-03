@@ -1,0 +1,23 @@
+//! `ClaudeDriver`: one long-lived `claude -p --input-format stream-json --output-format stream-json` per session
+//! (KB `agents/claude-code-headless-stream-json.md`, Claude Code 2.1.332).
+//!
+//! - `wire`: the argv and every line ccm writes, pure.
+//! - `Translator`: sans-IO. `DriverInput`s become stdin lines; each stdout line becomes `ChatEvent`s plus the replies
+//!   Claude waits on (an elicitation's decline, an error for a request ccm cannot serve).
+//! - `ClaudeDriver`: the process shell over `process::ChildGroup` (a stdin writer thread, a stdout reader thread, the
+//!   stderr tail, the exit report).
+
+mod activity;
+mod driver;
+mod info;
+mod outcome;
+mod requests;
+mod stream;
+mod translator;
+pub mod wire;
+
+pub use driver::{ClaudeDriver, ClaudeDriverFactory};
+pub use translator::{Fed, Translator};
+
+/// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.
+pub const ENV: &[(&str, &str)] = &[("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")];

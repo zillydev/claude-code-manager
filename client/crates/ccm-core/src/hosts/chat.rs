@@ -1,0 +1,171 @@
+//! `Command::NewSession`, `Command::Chat` and the quit: what a window asks of a session's host.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ccm_domain::Event;
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostExit, ImageAttachment, PromptId};
+use ccm_domain::backend::request::RequestAnswer;
+use ccm_domain::machines::focus::RouterInput;
+use ccm_domain::machines::host::Claim;
+use ccm_domain::machines::queue::QueueInput;
+use ccm_domain::machines::request::LockInput;
+use ccm_domain::session::{Provider, SessionId};
+use ccm_domain::window::WindowKey;
+
+use super::launch::Wants;
+use super::session::Session;
+use super::step::Step;
+use crate::driver::{ChatDriver, DriverError, DriverInput, Sink};
+use crate::util::now_ms;
+
+/// Why a Close without `force` is refused.
+pub const CLOSE_REFUSED: &str = "The session is waiting for your answer.";
+
+impl Step<'_> {
+    pub(super) fn new_session(&mut self, provider: Provider, cwd: String) {
+        let Ok(session) = SessionId::new(uuid::Uuid::new_v4().to_string()) else { return };
+        self.st.catalog.insert(session.clone(), (provider, Some(cwd.clone())));
+        self.emit(Event::SessionCreated { session, provider, cwd });
+    }
+
+    pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
+        match command {
+            ChatCommand::Send { prompt, text, images } => self.send(session, window, prompt, text, images),
+            ChatCommand::SendNow { prompt } => self.queue(session, prompt.map_or(QueueInput::SendNow, |prompt| QueueInput::Arm { prompt })),
+            ChatCommand::Withdraw { prompt } => self.queue(session, QueueInput::Withdraw { prompt }),
+            ChatCommand::Stop => self.queue(session, QueueInput::Stop),
+            ChatCommand::Answer { request, answer } => self.answer_card(session, request, answer),
+            ChatCommand::SetModel { model } => self.set(session, "set model", DriverInput::SetModel { model }),
+            ChatCommand::SetEffort { effort } => self.set(session, "set effort", DriverInput::SetEffort { effort }),
+            ChatCommand::SetMode { mode } => self.set(session, "set mode", DriverInput::SetMode { mode }),
+            ChatCommand::Close { force } => {
+                if !force && self.st.sessions.get(session).is_some_and(Session::awaits_user) {
+                    self.note(session, ChatEvent::CloseRefused { reason: CLOSE_REFUSED.into() });
+                } else {
+                    self.close(session, QueueInput::Close);
+                }
+            }
+            ChatCommand::Snapshot => self.snapshot(session),
+            ChatCommand::TakeReturned => match self.inner.returned.take(session) {
+                Ok(texts) if texts.is_empty() => {}
+                Ok(texts) => self.note(session, ChatEvent::Returned { texts }),
+                Err(err) => self.emit(Event::Failed { what: "take returned prompts".into(), error: err.to_string() }),
+            },
+        }
+    }
+
+    /// A prompt: the window's claim on the host decides whether it spawns one, reuses its own, or is refused.
+    fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
+        if self.st.quitting {
+            return self.refuse(session, "send", "the app is quitting");
+        }
+        let Some(owner) = WindowKey::parse(window).filter(|k| self.st.router.windows().any(|w| w == k)) else {
+            return self.refuse(session, "send", format!("window {window} is not open"));
+        };
+        if let Err(why) = self.session(session) {
+            return self.refuse(session, "send", why);
+        }
+        match self.st.registry.claim(session, window) {
+            Claim::Spawn { host, starting } => {
+                self.emit(Event::Chat(*starting));
+                self.st.generations.insert(host, session.clone());
+                self.router(RouterInput::HostStarted { session: session.clone(), owner });
+                let started = self.start(session, host);
+                self.submit(session, prompt, text, images);
+                if let Err(why) = started {
+                    let exit = HostExit { code: None, stderr_tail: vec![why], closed: false, at_start: true, during_turn: false };
+                    self.observe(session, host, ChatEvent::Exit { exit });
+                }
+            }
+            Claim::Reuse { .. } => self.submit(session, prompt, text, images),
+            Claim::Busy { owner } => self.refuse(session, "send", format!("window {owner} hosts this session")),
+            Claim::Wait => self.refuse(session, "send", "the session's last host is still closing; send again in a moment"),
+        }
+    }
+
+    /// The session's state, made from what discovery or `NewSession` said of it on first use.
+    fn session(&mut self, session: &SessionId) -> Result<&mut Session, String> {
+        if !self.st.sessions.contains_key(session) {
+            let Some((provider, cwd)) = self.st.catalog.get(session).cloned() else {
+                return Err(format!("no session {session} is known"));
+            };
+            let cwd = cwd.filter(|c| !c.is_empty()).ok_or_else(|| format!("session {session} names no working folder"))?;
+            self.st.sessions.insert(session.clone(), Session::new(provider, PathBuf::from(cwd)));
+        }
+        self.st.sessions.get_mut(session).ok_or_else(|| format!("no session {session} is known"))
+    }
+
+    /// Starts generation `host`'s driver; its events come back through `Inner::on_driver`.
+    fn start(&mut self, session: &SessionId, host: u64) -> Result<(), String> {
+        let weak = Arc::downgrade(self.inner);
+        let sink: Sink = Arc::new(move |event| {
+            if let Some(inner) = weak.upgrade() {
+                inner.on_driver(host, event);
+            }
+        });
+        let s = self.st.sessions.get_mut(session).ok_or_else(|| "the session went away".to_string())?;
+        let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants);
+        let driver: Box<dyn ChatDriver> = self.inner.factory.start(s.provider, spec, sink).map_err(|e| e.to_string())?;
+        s.driver = Some(driver);
+        Ok(())
+    }
+
+    fn submit(&mut self, session: &SessionId, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
+        self.queue(session, QueueInput::Submit { prompt, text, images });
+    }
+
+    fn queue(&mut self, session: &SessionId, input: QueueInput) {
+        let Some(s) = self.st.sessions.get_mut(session) else { return };
+        let effects = s.queue.apply(input, now_ms());
+        self.queue_effects(session, effects);
+    }
+
+    /// An answer the window's card decided: one in flight at a time, and only to a card the host still holds.
+    fn answer_card(&mut self, session: &SessionId, request: String, answer: RequestAnswer) {
+        let Some(s) = self.st.sessions.get_mut(session) else {
+            return self.refuse(session, "answer", "no host runs for this session");
+        };
+        let effects = s.lock.step(LockInput::Answer { request, answer }).effects;
+        self.lock_effects(session, effects);
+    }
+
+    /// A setting goes to the running CLI and is kept for every later start; with none running it is only kept, and
+    /// the windows hear the settings the next start asks for.
+    fn set(&mut self, session: &SessionId, what: &str, input: DriverInput) {
+        let Ok(s) = self.session(session) else { return self.refuse(session, what, format!("no session {session} is known")) };
+        let wants = s.wants.with(s.provider, &input);
+        if s.driver.is_none() {
+            s.wants = wants;
+            let Wants { model, effort, mode } = s.wants.clone();
+            return self.note(session, ChatEvent::Settings { model, effort, mode });
+        }
+        match self.try_input(session, input) {
+            Ok(()) | Err(DriverError::Gone) => {
+                if let Some(s) = self.st.sessions.get_mut(session) {
+                    s.wants = wants;
+                }
+            }
+            Err(err) => self.refuse(session, what, err.to_string()),
+        }
+    }
+
+    /// The host's state at the seq it covers; with no host, the session's waiting prompts and settings out of band.
+    fn snapshot(&mut self, session: &SessionId) {
+        let phase = self.st.registry.phase(session);
+        let snapshot = self.st.sessions.get(session).map(|s| s.snapshot(phase)).unwrap_or_default();
+        let event = ChatEvent::Snapshot { snapshot: Box::new(snapshot) };
+        let host = self.st.registry.slot(session).map(|slot| slot.host);
+        match host.and_then(|host| self.st.registry.snapshot(session, host, event.clone())) {
+            Some(envelope) => self.emit(Event::Chat(envelope)),
+            None => self.note(session, event),
+        }
+    }
+
+    /// The app quits: every host closes and hands back what it never read; their drivers are returned to be ended.
+    pub(super) fn quit(&mut self) -> Vec<Box<dyn ChatDriver>> {
+        self.st.quitting = true;
+        let hosted: Vec<SessionId> = self.st.registry.slots().map(|(id, _)| id.clone()).collect();
+        hosted.iter().filter_map(|session| self.end_host(session, QueueInput::Quit)).collect()
+    }
+}

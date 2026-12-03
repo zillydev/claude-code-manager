@@ -1,0 +1,160 @@
+//! The 3-way merge through the store: a stale window never reverts another's save, a current one is stored exactly,
+//! tag lists and the registry merge per item and per field, blank text never reaches the file, and the one-session
+//! shorthands edit the stored document.
+
+use ccm_core::persist::{MetaStore, TAG_PALETTE, merged};
+use ccm_domain::backend::meta::{MetaCommand, MetaDoc, SessionMeta, TagDef};
+
+use super::meta::{alias, load, save, tag};
+use super::temp;
+use crate::sid;
+
+fn tags_of(doc: &MetaDoc, id: &str, names: &[&str]) -> MetaDoc {
+    let mut doc = doc.clone();
+    doc.sessions.entry(id.to_owned()).or_default().tags = names.iter().map(|n| (*n).to_owned()).collect();
+    doc
+}
+
+fn apply(store: &MetaStore, command: MetaCommand) -> MetaDoc {
+    store.apply(command).unwrap_or_else(|e| panic!("apply: {e}")).doc
+}
+
+#[test]
+fn a_stale_window_never_reverts_another_windows_save() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let both = MetaDoc::default();
+    save(&store, &both, alias(&both, "s1", "from a"));
+    // b still holds the copy from before a's save reached it.
+    let stored = save(&store, &both, tags_of(&both, "s2", &["wip"])).doc;
+    assert_eq!(stored.sessions["s1"].alias.as_deref(), Some("from a"), "b's whole document wrote over a's alias");
+    assert_eq!(stored.sessions["s2"].tags, ["wip"]);
+    assert_eq!(load(&store).doc, stored);
+}
+
+#[test]
+fn a_window_whose_copy_is_current_is_stored_exactly() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let first = MetaDoc { tags: vec![tag("a", "#1", false), tag("b", "#2", false)], ..tags_of(&MetaDoc::default(), "s", &["a", "b"]) };
+    let stored = save(&store, &MetaDoc::default(), first).doc;
+    let mut reordered = stored.clone();
+    reordered.tags.reverse();
+    reordered.sessions.entry("s".to_owned()).or_default().tags.reverse();
+    let stored = save(&store, &stored, reordered.clone()).doc;
+    assert_eq!(stored, reordered);
+    // Only a stale copy is checked against the store: a current one is written as sent, a tag it unregistered too.
+    let mut unregistered = stored.clone();
+    unregistered.tags.retain(|t| t.name != "a");
+    assert_eq!(save(&store, &stored, unregistered.clone()).doc, unregistered);
+}
+
+#[test]
+fn two_windows_adding_and_removing_tags_on_one_session_both_land() {
+    let base = MetaDoc { tags: vec![tag("a", "#1", false), tag("b", "#2", false)], ..tags_of(&MetaDoc::default(), "s", &["a"]) };
+    let added_b = tags_of(&base, "s", &["a", "b"]);
+    let removed_a_added_c = MetaDoc { tags: [base.tags.clone(), vec![tag("c", "#3", false)]].concat(), ..tags_of(&base, "s", &["c"]) };
+    let stored = merged(added_b, &base, removed_a_added_c);
+    assert_eq!(stored.sessions["s"].tags, ["b", "c"]);
+    assert_eq!(stored.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+}
+
+#[test]
+fn alias_edits_from_two_windows_keep_the_newer_change_per_field() {
+    let base = alias(&MetaDoc::default(), "s", "old");
+    let current = alias(&base, "s", "from a");
+    let mut next = base.clone();
+    next.sessions.entry("s".to_owned()).or_default().note = Some("from b".to_owned());
+    let stored = merged(current, &base, next);
+    assert_eq!(stored.sessions["s"].alias.as_deref(), Some("from a"), "b left the alias alone");
+    assert_eq!(stored.sessions["s"].note.as_deref(), Some("from b"));
+}
+
+#[test]
+fn a_rename_and_a_delete_from_a_stale_window_keep_other_sessions_tags_registered() {
+    let base = MetaDoc { tags: vec![tag("old", "#1", false), tag("gone", "#2", false)], ..tags_of(&MetaDoc::default(), "x", &["old"]) };
+    // Window A renamed old → new everywhere and deleted gone; window B, unheard, tagged y with gone.
+    let renamed = MetaDoc { tags: vec![tag("new", "#1", false)], ..tags_of(&MetaDoc::default(), "x", &["new"]) };
+    let stored = merged(renamed, &base, tags_of(&base, "y", &["gone"]));
+    assert_eq!(stored.sessions["x"].tags, ["new"]);
+    assert_eq!(stored.sessions["y"].tags, ["gone"]);
+    let names: Vec<&str> = stored.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["new", "gone"], "the rename stuck and a tag a session holds stays registered");
+}
+
+#[test]
+fn a_tag_a_stale_window_applies_stays_registered() {
+    let t = tag("t", "#1", false);
+    let both = MetaDoc { tags: vec![t.clone()], ..tags_of(&MetaDoc::default(), "x", &["t"]) };
+    let stored = merged(MetaDoc::default(), &both, tags_of(&both, "s", &["t"]));
+    assert_eq!(stored.sessions["s"].tags, ["t"]);
+    assert_eq!(stored.tags, std::slice::from_ref(&t), "s holds a tag the registry lost");
+    let stored = merged(tags_of(&both, "s", &["t"]), &both, MetaDoc::default());
+    assert_eq!(stored.sessions["s"].tags, ["t"]);
+    assert_eq!(stored.tags, [t]);
+}
+
+#[test]
+fn two_windows_changing_different_fields_of_a_tag_both_land() {
+    let with = |t: TagDef| MetaDoc { tags: vec![t], ..MetaDoc::default() };
+    let stored = merged(with(tag("t", "#1", true)), &with(tag("t", "#1", false)), with(tag("t", "#2", false)));
+    assert_eq!(stored.tags, [tag("t", "#2", true)], "the recolor undid the archive");
+    let stored = merged(with(tag("t", "#2", false)), &with(tag("t", "#1", false)), with(tag("t", "#1", true)));
+    assert_eq!(stored.tags, [tag("t", "#2", true)], "the archive undid the recolor");
+}
+
+#[test]
+fn a_tag_another_window_registered_survives_a_stale_windows_save() {
+    let base = MetaDoc { tags: vec![tag("a", "#1", false)], ..MetaDoc::default() };
+    let current = MetaDoc { tags: vec![tag("a", "#1", false), tag("fresh", "#2", false)], ..MetaDoc::default() };
+    let stored = merged(current, &base, alias(&base, "s", "named"));
+    assert_eq!(stored.tags, [tag("a", "#1", false), tag("fresh", "#2", false)], "an unused tag another window added was lost");
+}
+
+#[test]
+fn blank_text_and_empty_entries_never_reach_the_file() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let mut next = MetaDoc::default();
+    let blank = SessionMeta { alias: Some(" \t".to_owned()), note: Some("\n".to_owned()), ..SessionMeta::default() };
+    next.sessions.insert("blank".to_owned(), blank);
+    next.sessions.insert("empty".to_owned(), SessionMeta::default());
+    let padded = SessionMeta { alias: Some(" padded ".to_owned()), note: Some(" ".to_owned()), ..SessionMeta::default() };
+    next.sessions.insert("kept".to_owned(), padded);
+    let stored = save(&store, &MetaDoc::default(), next).doc;
+    assert_eq!(stored.sessions.keys().collect::<Vec<_>>(), ["kept"]);
+    let want = SessionMeta { alias: Some(" padded ".to_owned()), ..SessionMeta::default() };
+    assert_eq!(stored.sessions["kept"], want, "a typed alias is kept as typed");
+    assert_eq!(load(&store).doc, stored);
+}
+
+#[test]
+fn the_shorthands_edit_one_session_of_the_stored_document() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let other = alias(&MetaDoc::default(), "other", "untouched");
+    save(&store, &MetaDoc::default(), other);
+    let s = sid("s");
+
+    let doc = apply(&store, MetaCommand::SetAlias { session: s.clone(), alias: Some("  named  ".to_owned()) });
+    assert_eq!(doc.sessions["s"].alias.as_deref(), Some("named"), "a typed alias is trimmed");
+    assert_eq!(doc.sessions["other"].alias.as_deref(), Some("untouched"));
+    let doc = apply(&store, MetaCommand::SetNote { session: s.clone(), note: Some("a note".to_owned()) });
+    assert_eq!(doc.sessions["s"].note.as_deref(), Some("a note"));
+
+    let tags = [" wip ", "bug", "wip", ""].map(str::to_owned).to_vec();
+    let doc = apply(&store, MetaCommand::SetTags { session: s.clone(), tags });
+    assert_eq!(doc.sessions["s"].tags, ["wip", "bug"]);
+    assert_eq!(doc.tags, [tag("wip", TAG_PALETTE[0], false), tag("bug", TAG_PALETTE[1], false)], "new names registered");
+
+    let toggle = || MetaCommand::ToggleBookmark { session: s.clone(), message: "u1".to_owned() };
+    assert_eq!(apply(&store, toggle()).sessions["s"].bookmarks, ["u1"]);
+    assert!(apply(&store, toggle()).sessions["s"].bookmarks.is_empty());
+
+    apply(&store, MetaCommand::SetAlias { session: s.clone(), alias: Some("   ".to_owned()) });
+    apply(&store, MetaCommand::SetNote { session: s.clone(), note: None });
+    let doc = apply(&store, MetaCommand::SetTags { session: s, tags: Vec::new() });
+    assert!(!doc.sessions.contains_key("s"), "an emptied entry is dropped");
+    assert_eq!(doc.tags.len(), 2, "unused tags stay registered");
+    assert_eq!(apply(&store, MetaCommand::Load), load(&store).doc);
+}

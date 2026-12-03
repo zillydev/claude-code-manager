@@ -1,0 +1,374 @@
+//! The sans-IO half of `AgyDriver`: `start`, `on_line` and `input` turn ACP lines and the host's `DriverInput`s into
+//! `ChatEvent`s and the lines to write, with no process, clock or thread. A turn is running while any `session/prompt`
+//! RPC is in flight: a steer adds a second one, `session/cancel` only asks, and the turn ends when the last one replies.
+
+mod ask;
+mod update;
+
+use std::collections::HashMap;
+
+use ccm_domain::Provider;
+use ccm_domain::backend::chat::{Activity, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::request::RequestAnswer;
+use ccm_domain::machines::host::{AgyContinuation, AgyWire};
+use serde_json::{Value, json};
+
+use super::{FORBIDDEN_MODES, STEER_SINCE, rpc};
+use crate::driver::{DriverError, DriverInput, DriverSpec};
+use ask::OpenAsk;
+use update::Stream;
+
+/// What one line or input produced.
+#[derive(Debug, Default, PartialEq)]
+pub struct Output {
+    pub events: Vec<ChatEvent>,
+    /// Lines for agy's stdin, in order.
+    pub lines: Vec<String>,
+    /// The session could not be opened: the driver ends the CLI.
+    pub fail_start: bool,
+}
+
+/// What a client request in flight was for.
+#[derive(Clone, Debug, PartialEq)]
+enum Pending {
+    Initialize,
+    Open,
+    Prompt,
+    SetMode(String),
+    SetModel(String),
+    SetEffort,
+}
+
+/// The running turn: every prompt it took (the first, then steers) and the text it answered.
+#[derive(Debug, Default)]
+struct Turn {
+    prompts: Vec<PromptId>,
+    text: String,
+}
+
+pub struct Translator {
+    spec: DriverSpec,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    /// agy's session id, once `session/new|resume` answered.
+    session: Option<String>,
+    info: ChatInfo,
+    model_ids: Vec<String>,
+    settings: (Option<String>, Option<String>, Option<String>),
+    /// Inputs that arrived before the session was open, replayed once it is.
+    held: Vec<DriverInput>,
+    in_flight: Vec<u64>,
+    turn: Option<Turn>,
+    stream: Stream,
+    /// Whether agy works with no prompt RPC open (a background command, a subagent).
+    continuation: AgyContinuation,
+    asks: Vec<OpenAsk>,
+    tokens: Option<u64>,
+}
+
+impl Translator {
+    pub fn new(spec: DriverSpec) -> Translator {
+        Translator {
+            spec,
+            next_id: 0,
+            pending: HashMap::new(),
+            session: None,
+            info: ChatInfo { provider: Provider::Agy, ..ChatInfo::default() },
+            model_ids: Vec::new(),
+            settings: (None, None, None),
+            held: Vec::new(),
+            in_flight: Vec::new(),
+            turn: None,
+            stream: Stream::default(),
+            continuation: AgyContinuation::new(),
+            asks: Vec::new(),
+            tokens: None,
+        }
+    }
+
+    /// The session is open and takes prompts.
+    pub fn live(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// A turn is running or parked on a card.
+    pub fn in_turn(&self) -> bool {
+        !self.in_flight.is_empty() || !self.asks.is_empty()
+    }
+
+    /// agy's own id for the session, once open.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    fn request(&mut self, out: &mut Output, method: &str, params: Value, pending: Pending) -> u64 {
+        self.next_id += 1;
+        out.lines.push(rpc::request(self.next_id, method, params));
+        self.pending.insert(self.next_id, pending);
+        self.next_id
+    }
+
+    /// The handshake: `initialize`, never advertising file writes (agy would swap its own diff edits for whole-file
+    /// `client_edit_file` calls) and advertising forms (without them `ask_question` degrades to text and ends the turn).
+    pub fn start(&mut self) -> Output {
+        let mut out = Output { events: vec![ChatEvent::Phase { phase: HostPhase::Starting }], ..Output::default() };
+        let params = json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+                "elicitation": {"form": {}},
+            },
+            "clientInfo": {"name": "claude-code-manager", "version": env!("CARGO_PKG_VERSION")},
+        });
+        self.request(&mut out, "initialize", params, Pending::Initialize);
+        out
+    }
+
+    pub fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+        let mut out = Output::default();
+        match rpc::parse(line) {
+            Some(rpc::Incoming::Response { id, outcome }) => {
+                let pending = id.as_u64().and_then(|id| self.pending.remove(&id).map(|p| (id, p)));
+                if let Some((id, pending)) = pending {
+                    self.on_reply(&mut out, id, pending, outcome, now_ms);
+                }
+            }
+            Some(rpc::Incoming::Request { id, method, params }) => self.on_request(&mut out, id, &method, &params, now_ms),
+            Some(rpc::Incoming::Notification { method, params }) if method == "session/update" => {
+                self.on_update(&mut out, params.get("update").unwrap_or(&Value::Null), now_ms);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn on_reply(&mut self, out: &mut Output, id: u64, pending: Pending, outcome: Result<Value, rpc::RpcError>, now_ms: i64) {
+        match (pending, outcome) {
+            (Pending::Initialize, Ok(result)) => {
+                self.info.version = result.pointer("/agentInfo/version").and_then(Value::as_str).map(str::to_string);
+                let (method, mut params) = match self.spec.resume {
+                    true => ("session/resume", json!({"sessionId": self.spec.session.as_str()})),
+                    false => ("session/new", json!({})),
+                };
+                params["cwd"] = json!(self.spec.cwd.to_string_lossy());
+                params["mcpServers"] = json!([]);
+                self.request(out, method, params, Pending::Open);
+            }
+            (Pending::Open, Ok(result)) => self.opened(out, &result, now_ms),
+            (Pending::Initialize | Pending::Open, Err(err)) => {
+                out.events.push(failure("session_start", err.to_string(), Vec::new()));
+                out.fail_start = true;
+            }
+            (Pending::Prompt, outcome) => self.prompt_replied(out, id, outcome),
+            (Pending::SetMode(mode), Ok(_)) => self.set(out, None, None, Some(mode)),
+            (Pending::SetModel(model), Ok(_)) => self.set(out, Some(model), None, None),
+            (Pending::SetEffort, Ok(result)) => self.config_options(out, &result),
+            (Pending::SetMode(_), Err(err)) => out.events.push(refused("set mode", &err)),
+            (Pending::SetModel(_), Err(err)) => out.events.push(refused("set model", &err)),
+            (Pending::SetEffort, Err(err)) => out.events.push(refused("set effort", &err)),
+        }
+    }
+
+    fn opened(&mut self, out: &mut Output, result: &Value, now_ms: i64) {
+        let id = result.get("sessionId").and_then(Value::as_str).unwrap_or(self.spec.session.as_str()).to_string();
+        self.info.session = ccm_domain::session::SessionId::new(id.clone()).ok();
+        self.session = Some(id);
+        self.models(result.get("models").unwrap_or(&Value::Null));
+        let modes = result.pointer("/modes/availableModes").and_then(Value::as_array).cloned().unwrap_or_default();
+        self.info.modes = modes.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
+        self.settings.0 = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
+        self.settings.2 = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
+        self.config_options(&mut Output::default(), result);
+        out.events.push(ChatEvent::Info { info: self.info.clone() });
+        out.events.push(self.settings_event());
+        out.events.push(ChatEvent::Phase { phase: HostPhase::Live });
+        let wants = [
+            self.spec.mode.clone().filter(|m| self.settings.2.as_ref() != Some(m)).map(|mode| DriverInput::SetMode { mode }),
+            self.spec.model.clone().filter(|m| self.settings.0.as_ref() != Some(m)).map(|m| DriverInput::SetModel { model: Some(m) }),
+            self.spec.effort.clone().filter(|e| self.settings.1.as_ref() != Some(e)).map(|e| DriverInput::SetEffort { effort: Some(e) }),
+        ];
+        for input in wants.into_iter().flatten().chain(std::mem::take(&mut self.held)) {
+            match self.input(input, now_ms) {
+                Ok(more) => merge(out, more),
+                Err(err) => out.events.push(ChatEvent::Refused { what: "start setting".into(), reason: err.to_string() }),
+            }
+        }
+    }
+
+    /// Handles the host's input. Before the session is open, inputs wait and run in order once it is.
+    pub fn input(&mut self, input: DriverInput, now_ms: i64) -> Result<Output, DriverError> {
+        let mut out = Output::default();
+        let Some(session) = self.session.clone() else {
+            if matches!(input, DriverInput::Interrupt { .. }) {
+                for held in std::mem::take(&mut self.held) {
+                    match held {
+                        DriverInput::Prompt { prompt, .. } => out.events.push(stage(prompt, PromptStage::Cancelled)),
+                        other => self.held.push(other),
+                    }
+                }
+            } else {
+                self.held.push(input);
+            }
+            return Ok(out);
+        };
+        match input {
+            DriverInput::Prompt { prompt, text, images, .. } => self.prompt(&mut out, &session, prompt, text, &images, now_ms)?,
+            DriverInput::Interrupt { .. } => {
+                if !self.in_flight.is_empty() || self.continuation.is_detached() {
+                    out.lines.push(rpc::notification("session/cancel", json!({"sessionId": session})));
+                }
+                let asks = std::mem::take(&mut self.asks);
+                let any = !asks.is_empty();
+                for ask in asks {
+                    out.lines.push(rpc::result(&ask.wire, ask::cancel(&ask)));
+                    out.events.push(ChatEvent::RequestCancelled { request: ask.card.id });
+                }
+                if any {
+                    self.run_after_asks(&mut out);
+                }
+            }
+            DriverInput::SendNow => return Err(DriverError::Unsupported("send now: agy steers a running turn instead".into())),
+            DriverInput::Withdraw { .. } => return Err(DriverError::Unsupported("withdraw: agy keeps no queue".into())),
+            DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
+            DriverInput::SetModel { model: Some(model) } => {
+                self.request(&mut out, "session/set_model", json!({"sessionId": session, "modelId": model}), Pending::SetModel(model));
+            }
+            DriverInput::SetEffort { effort: Some(effort) } => {
+                let params = json!({"sessionId": session, "configId": "thought_level", "value": effort});
+                self.request(&mut out, "session/set_config_option", params, Pending::SetEffort);
+            }
+            DriverInput::SetModel { model: None } | DriverInput::SetEffort { effort: None } => {}
+            DriverInput::SetMode { mode } => {
+                if FORBIDDEN_MODES.contains(&mode.as_str()) || !self.info.modes.contains(&mode) {
+                    return Err(DriverError::Unsupported(format!("mode {mode}: agy offers {}", self.info.modes.join(", "))));
+                }
+                let params = json!({"sessionId": session, "modeId": mode});
+                self.request(&mut out, "session/set_mode", params, Pending::SetMode(mode));
+            }
+        }
+        Ok(out)
+    }
+
+    fn prompt(
+        &mut self,
+        out: &mut Output,
+        session: &str,
+        prompt: PromptId,
+        text: String,
+        images: &[ccm_domain::backend::chat::ImageAttachment],
+        now_ms: i64,
+    ) -> Result<(), DriverError> {
+        let steer = !self.in_flight.is_empty();
+        if steer && !self.steers() {
+            return Err(DriverError::Unsupported(format!(
+                "a prompt mid-turn needs agy {}.{}.{} or newer",
+                STEER_SINCE.0, STEER_SINCE.1, STEER_SINCE.2
+            )));
+        }
+        let mut blocks: Vec<Value> = images.iter().map(|i| json!({"type": "image", "mimeType": i.media_type, "data": i.base64})).collect();
+        if !text.is_empty() || blocks.is_empty() {
+            blocks.insert(0, json!({"type": "text", "text": text}));
+        }
+        let id = self.request(out, "session/prompt", json!({"sessionId": session, "prompt": blocks}), Pending::Prompt);
+        self.in_flight.push(id);
+        let took_over = self.continuation.step(AgyWire::PromptSent);
+        let turn = self.turn.get_or_insert_with(Turn::default);
+        turn.prompts.push(prompt.clone());
+        if steer {
+            out.events.push(stage(prompt, PromptStage::Steered));
+        } else {
+            // The turn takes over from any detached stretch: its updates are the turn's, in the turn's own message.
+            self.end_message(out);
+            out.events.extend(took_over);
+            out.events.push(stage(prompt, PromptStage::Started));
+            out.events.push(ChatEvent::Run { run: RunState::Running });
+            self.activity(out, Some("requesting"), now_ms);
+        }
+        Ok(())
+    }
+
+    /// Whether this agy steers: 1.5.0 and newer, by `initialize`'s `agentInfo.version`.
+    fn steers(&self) -> bool {
+        let Some(version) = self.info.version.as_deref() else { return false };
+        let mut parts = version.split(['.', '-', '+']).map(|p| p.parse::<u32>().unwrap_or(0));
+        let parsed = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        parsed >= STEER_SINCE
+    }
+
+    fn answer(&mut self, out: &mut Output, card: &str, answer: &RequestAnswer, now_ms: i64) -> Result<(), DriverError> {
+        let at =
+            self.asks.iter().position(|a| a.card.id == card).ok_or_else(|| DriverError::Unsupported(format!("no open request {card}")))?;
+        let reply = ask::reply(&self.asks[at], answer)?;
+        let ask = self.asks.remove(at);
+        out.lines.push(rpc::result(&ask.wire, reply));
+        out.events.push(ChatEvent::RequestSettled { request: ask.card.id, ok: true, error: None });
+        self.run_after_asks(out);
+        if let RequestAnswer::Dismiss { interrupt: true, .. } = answer {
+            merge(out, self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
+        }
+        Ok(())
+    }
+
+    fn on_request(&mut self, out: &mut Output, id: Value, method: &str, params: &Value, now_ms: i64) {
+        let ask = match method {
+            "session/request_permission" => Some(ask::permission(&id, params)),
+            "elicitation/create" if params.get("mode").and_then(Value::as_str) == Some("form") => ask::form(&id, params),
+            "elicitation/create" => None,
+            _ => {
+                out.lines.push(rpc::error(&id, rpc::METHOD_NOT_FOUND, &format!("{method}: this client serves no files or terminals")));
+                return;
+            }
+        };
+        let Some(ask) = ask else { return out.lines.push(rpc::result(&id, ask::declined())) };
+        self.detach_if_idle(out, now_ms);
+        out.events.push(ChatEvent::Request { card: ask.card.clone() });
+        self.asks.push(OpenAsk { detached: self.in_flight.is_empty(), ..ask });
+        out.events.push(ChatEvent::Run { run: RunState::RequiresAction });
+    }
+
+    /// Once no card is open, the run goes back to the turn, or to idle when only detached work asked.
+    fn run_after_asks(&self, out: &mut Output) {
+        if self.asks.is_empty() {
+            let run = if self.in_flight.is_empty() { RunState::Idle } else { RunState::Running };
+            out.events.push(ChatEvent::Run { run });
+        }
+    }
+
+    fn activity(&mut self, out: &mut Output, label: Option<&str>, now_ms: i64) {
+        let activity = Activity { label: label.map(str::to_string), since_ms: label.map(|_| now_ms), retry: None, tokens: self.tokens };
+        out.events.push(ChatEvent::Activity { activity });
+    }
+
+    fn settings_event(&self) -> ChatEvent {
+        let (model, effort, mode) = self.settings.clone();
+        ChatEvent::Settings { model, effort, mode }
+    }
+
+    fn set(&mut self, out: &mut Output, model: Option<String>, effort: Option<String>, mode: Option<String>) {
+        let before = self.settings.clone();
+        self.settings = (model.or(before.0.clone()), effort.or(before.1.clone()), mode.or(before.2.clone()));
+        if self.settings != before {
+            out.events.push(self.settings_event());
+        }
+    }
+}
+
+fn merge(out: &mut Output, more: Output) {
+    out.events.extend(more.events);
+    out.lines.extend(more.lines);
+    out.fail_start |= more.fail_start;
+}
+
+fn stage(prompt: PromptId, stage: PromptStage) -> ChatEvent {
+    ChatEvent::Prompt { prompt, stage }
+}
+
+fn failure(kind: &str, message: String, prompts: Vec<PromptId>) -> ChatEvent {
+    let failure = TurnFailure { kind: kind.into(), status: None, message, resets_at: None, action_url: None, prompts };
+    ChatEvent::Failure { failure }
+}
+
+fn refused(what: &str, err: &rpc::RpcError) -> ChatEvent {
+    ChatEvent::Refused { what: what.into(), reason: err.to_string() }
+}

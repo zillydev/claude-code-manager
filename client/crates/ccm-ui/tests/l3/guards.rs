@@ -65,7 +65,7 @@ fn a_closed_window_gives_its_key_back() {
 #[test]
 fn a_session_link_selects_its_session() {
     let mut rt = runtime("idle");
-    let url = format!("ccm://session/{}", SESSION_IDS[2]);
+    let url = format!("claude-code-manager://session/{}", SESSION_IDS[2]);
     rt.update(|s, tx| open_url(s, &url, tx));
     rt.frame(0.0);
     assert_eq!(rt.state.selected().map(|r| r.id.to_string()).as_deref(), Some(SESSION_IDS[2]));
@@ -79,5 +79,8 @@ fn any_other_link_is_refused_and_shown() {
     rt.frame(0.0);
     assert!(matches!(rt.state.link(), Some(LinkOutcome::Refused(_))));
     assert_eq!(rt.state.selected(), None);
-    assert_eq!(elements(&rt).text_in("deep-link", "text"), Some("Link refused: ccm://settings/x: no ccm:// route \"settings\""));
+    assert_eq!(
+        elements(&rt).text_in("deep-link", "text"),
+        Some("Link refused: ccm://settings/x: no claude-code-manager:// route \"settings\"")
+    );
 }

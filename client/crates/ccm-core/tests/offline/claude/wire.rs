@@ -1,0 +1,214 @@
+//! The argv and the lines ccm writes, against what the recorded sessions wrote, and the init burst's order.
+
+use ccm_core::claude::{Translator, wire};
+use ccm_core::driver::{DriverError, DriverInput};
+use ccm_domain::SessionId;
+use ccm_domain::backend::chat::{ImageAttachment, PromptId};
+use serde_json::{Value, json};
+
+use super::{all_recordings, parsed, recording};
+
+fn session() -> SessionId {
+    SessionId::new("8f0c6a52-3a8e-4f43-9d2b-6c1e2f3a4b5c").unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn prompt(id: &str) -> PromptId {
+    PromptId(id.to_string())
+}
+
+#[test]
+fn argv_is_the_recorded_command_line() {
+    for rec in all_recordings() {
+        let at = rec.args.iter().position(|a| a == "--session-id" || a == "--resume");
+        let Some(at) = at else { panic!("{}: no session flag", rec.name) };
+        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None);
+        // The permission recordings ran without bypass, so that Claude would ask.
+        if !rec.args.iter().any(|a| a == "--dangerously-skip-permissions") {
+            ours.retain(|a| a != "--dangerously-skip-permissions");
+        }
+        // A probe's own extra flags (an MCP config) are redacted to `<arg>`.
+        let theirs: Vec<&String> = rec.args[..at + 2].iter().filter(|a| *a != "<arg>").collect();
+        assert_eq!(ours.iter().collect::<Vec<_>>(), theirs, "{}", rec.name);
+    }
+}
+
+#[test]
+fn argv_carries_a_safe_pick_and_drops_one_that_reads_as_a_flag() {
+    let args = wire::args("s", true, Some("claude-opus-5-5[1m]"), Some("xhigh"));
+    assert_eq!(args[args.len() - 6..], ["--resume", "s", "--model", "claude-opus-5-5[1m]", "--effort", "xhigh"]);
+    let args = wire::args("s", false, Some("--dangerously-skip-permissions"), Some("ultra"));
+    assert_eq!(args[args.len() - 2..], ["--session-id", "s"], "unsafe flags are left out: {args:?}");
+}
+
+/// Every recorded line ccm's builders cover, rebuilt from its own fields, is byte-for-byte JSON-equal.
+#[test]
+fn every_recorded_stdin_line_is_what_the_builders_write() {
+    let mut checked = 0;
+    for rec in all_recordings() {
+        for v in rec.stdin() {
+            let Some(rebuilt) = rebuild(&v) else { continue };
+            assert_eq!(parsed(&rebuilt), v, "{}", rec.name);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 120, "the builders cover the recorded lines: {checked}");
+}
+
+fn rebuild(v: &Value) -> Option<String> {
+    let id = v["request_id"].as_str().unwrap_or_default();
+    let request = &v["request"];
+    match (v["type"].as_str()?, request["subtype"].as_str()) {
+        // Recordings from before ccm stamped `origin`, and the `priority` probes, are the recorder's own lines.
+        ("user", _) if v.get("origin").is_some() && v.get("priority").is_none() => {
+            let content = &v["message"]["content"];
+            let (text, images) = match content {
+                Value::String(text) => (text.clone(), Vec::new()),
+                Value::Array(blocks) => {
+                    let text = blocks.iter().find(|b| b["type"] == "text")?["text"].as_str()?.to_string();
+                    let images = blocks
+                        .iter()
+                        .filter(|b| b["type"] == "image")
+                        .map(|b| ImageAttachment {
+                            media_type: b["source"]["media_type"].as_str().unwrap_or_default().into(),
+                            base64: b["source"]["data"].as_str().unwrap_or_default().into(),
+                        })
+                        .collect();
+                    (text, images)
+                }
+                _ => return None,
+            };
+            let behind = v.get("requeue_if_interrupted_within_ms").is_some();
+            let uuid = prompt(v["uuid"].as_str()?);
+            Some(wire::user(&uuid, v["session_id"].as_str()?, &text, &images, behind))
+        }
+        ("control_request", Some("initialize")) if request.get("perTaskStopAffordance").is_some() => Some(wire::initialize(id)),
+        ("control_request", Some("get_settings")) => Some(wire::get_settings(id)),
+        ("control_request", Some("set_model")) => Some(wire::set_model(id, request["model"].as_str())),
+        ("control_request", Some("apply_flag_settings")) if request["settings"].get("effortLevel").is_some() => {
+            Some(wire::set_effort(id, request["settings"]["effortLevel"].as_str()))
+        }
+        ("control_request", Some("cancel_async_message")) => {
+            Some(wire::cancel_async_message(id, &prompt(request["message_uuid"].as_str()?)))
+        }
+        // A send-now naming the prompt it arms (`message_uuid`) and `cancel_queued` are the recorder's probes.
+        ("control_request", Some("interrupt")) if request.get("message_uuid").is_some() || request.get("cancel_queued").is_some() => None,
+        ("control_request", Some("interrupt")) if request.get("send_now").is_some() => Some(wire::send_now(id)),
+        ("control_request", Some("interrupt")) => {
+            let names = request["for_user_message_uuids"].as_array().into_iter().flatten();
+            let names: Vec<PromptId> = names.filter_map(Value::as_str).map(prompt).collect();
+            Some(wire::interrupt(id, &names))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_stop_names_the_prompts_it_is_given() {
+    let prompts: Vec<PromptId> = (0..3).map(|n| prompt(&format!("p{n}"))).collect();
+    let line = parsed(&wire::interrupt("ccm-9", &prompts));
+    let names: Vec<String> = (0..3).map(|n| format!("p{n}")).collect();
+    assert_eq!(line["request"], json!({ "subtype": "interrupt", "for_user_message_uuids": names }));
+    assert_eq!(parsed(&wire::interrupt("ccm-9", &[]))["request"], json!({ "subtype": "interrupt" }));
+}
+
+#[test]
+fn the_init_burst_goes_out_first_and_ids_count_from_one() {
+    let mut t = Translator::new(&session(), None);
+    let sent = t.input(DriverInput::Prompt { prompt: prompt("u1"), text: "hi".into(), images: Vec::new(), behind: false });
+    let lines: Vec<Value> = sent.unwrap_or_else(|e| panic!("{e}")).iter().map(|l| parsed(l)).collect();
+    let rec = recording("model-settings");
+    let recorded: Vec<Value> = rec.stdin().take(2).collect();
+    let renamed = |mut v: Value, id: &str| {
+        v["request_id"] = json!(id);
+        v
+    };
+    assert_eq!(lines[0], renamed(recorded[0].clone(), "ccm-1"), "initialize, as the recorder wrote it");
+    assert_eq!(lines[1], renamed(recorded[1].clone(), "ccm-2"), "then get_settings");
+    assert_eq!(lines[2]["type"], "user", "the prompt only after them: {lines:?}");
+    assert_eq!(lines.len(), 3);
+    assert!(t.start().is_empty(), "the burst goes out once");
+    let more = t.input(DriverInput::SendNow).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parsed(&more[0])["request_id"], "ccm-3");
+}
+
+#[test]
+fn a_start_mode_is_set_inside_the_burst() {
+    let mut t = Translator::new(&session(), Some("plan".into()));
+    let lines: Vec<Value> = t.start().iter().map(|l| parsed(l)).collect();
+    let subtypes: Vec<&str> = lines.iter().filter_map(|l| l["request"]["subtype"].as_str()).collect();
+    assert_eq!(subtypes, ["initialize", "set_permission_mode", "get_settings"]);
+    assert_eq!(lines[1]["request"]["mode"], "plan");
+}
+
+#[test]
+fn an_effort_change_rereads_the_settings_in_the_same_burst() {
+    let mut t = Translator::new(&session(), None);
+    t.start();
+    let subtypes = |lines: Vec<String>| -> Vec<Value> { lines.iter().map(|l| parsed(l)["request"].clone()).collect() };
+    let effort = t.input(DriverInput::SetEffort { effort: None }).unwrap_or_else(|e| panic!("{e}"));
+    let cleared = json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": null } });
+    assert_eq!(subtypes(effort), [cleared, json!({ "subtype": "get_settings" })]);
+    let refused = t.input(DriverInput::SetEffort { effort: Some("ultra".into()) });
+    assert!(matches!(refused, Err(DriverError::Unsupported(_))), "{refused:?}");
+}
+
+/// `set_model` can take hundreds of milliseconds (`model-settings`' rec-9: 565 ms) while `get_settings` answers in
+/// two, and Claude answers in the order it finishes: settings read before the model switched name the old model.
+#[test]
+fn a_model_change_rereads_the_settings_only_once_claude_answered_it() {
+    let mut t = Translator::new(&session(), None);
+    t.start();
+    let answer = |id: &str, body: Value| {
+        json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": body } }).to_string()
+    };
+    let applied = |model: &str, effort: Option<&str>| json!({ "applied": { "model": model, "effort": effort } });
+    let settings = |model: &str, effort: Option<&str>| ccm_domain::backend::chat::ChatEvent::Settings {
+        model: Some(model.into()),
+        effort: effort.map(Into::into),
+        mode: None,
+    };
+    assert_eq!(
+        t.feed(&answer("ccm-2", applied("claude-haiku-5-5", Some("medium"))), 0).events,
+        [settings("claude-haiku-5-5", Some("medium"))]
+    );
+
+    let lines: Vec<Value> = t
+        .input(DriverInput::SetModel { model: Some("haiku-4-5".into()) })
+        .unwrap_or_else(|e| panic!("{e}"))
+        .iter()
+        .map(|l| parsed(l))
+        .collect();
+    assert_eq!(lines.iter().map(|l| l["request"].clone()).collect::<Vec<_>>(), [json!({ "subtype": "set_model", "model": "haiku-4-5" })]);
+    let set_model = lines[0]["request_id"].as_str().unwrap_or_default().to_string();
+    // An effort change while the model switches: its re-read answers first and still names the old model.
+    let effort: Vec<Value> = t
+        .input(DriverInput::SetEffort { effort: Some("high".into()) })
+        .unwrap_or_else(|e| panic!("{e}"))
+        .iter()
+        .map(|l| parsed(l))
+        .collect();
+    let early = effort[1]["request_id"].as_str().unwrap_or_default().to_string();
+    let stale = t.feed(&answer(&early, applied("claude-haiku-5-5", Some("high"))), 0);
+    assert!(stale.events.is_empty(), "settings read mid-switch are not shown: {:?}", stale.events);
+
+    let switched = t.feed(&answer(&set_model, json!({ "model": "claude-haiku-4-5-20251001" })), 0);
+    let reread: Vec<Value> = switched.replies.iter().map(|l| parsed(l)).collect();
+    assert_eq!(reread.iter().map(|l| l["request"].clone()).collect::<Vec<_>>(), [json!({ "subtype": "get_settings" })]);
+    let reread = reread[0]["request_id"].as_str().unwrap_or_default().to_string();
+    assert_ne!(reread, early);
+    let events = t.feed(&answer(&reread, applied("claude-haiku-4-5-20251001", None)), 0).events;
+    assert_eq!(events, [settings("claude-haiku-4-5-20251001", None)], "the new model, and the effort it left");
+}
+
+#[test]
+fn a_prompt_with_images_is_a_block_list_and_one_behind_asks_to_be_put_back() {
+    let image = ImageAttachment { media_type: "image/png".into(), base64: "AAAA".into() };
+    let line = parsed(&wire::user(&prompt("u"), "s", "look", &[image], true));
+    assert_eq!(
+        line["message"]["content"],
+        json!([{ "type": "text", "text": "look" }, { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } }])
+    );
+    assert_eq!(line["origin"], json!({ "kind": "human" }));
+    assert_eq!(line["requeue_if_interrupted_within_ms"], json!(wire::REQUEUE_MS));
+    assert!(parsed(&wire::user(&prompt("u"), "s", "x", &[], false)).get("requeue_if_interrupted_within_ms").is_none());
+}

@@ -1,0 +1,216 @@
+//! Random window, host and link sequences through `Router::step`, checked against a plain model after every step.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::window::WindowKeys;
+
+const LABELS: [&str; 3] = ["main", "window", "window"];
+const SESSIONS: [&str; 4] = ["s0", "s1", "s2", "s3"];
+
+/// Windows are named by index into every key ever issued, so closed (stale) keys are exercised too.
+#[derive(Clone, Debug)]
+enum Op {
+    Open(usize),
+    /// `Opened` again for an issued key, with or without a number: a number update, or a late callback after a close.
+    Reopen(usize, Option<i64>),
+    Listen(usize),
+    Focus(usize),
+    Show(usize, Option<usize>),
+    Close(usize),
+    HostStart(usize, usize),
+    HostRun(usize, SessionState),
+    HostEnd(usize),
+    Link(usize, u64),
+}
+
+fn state() -> impl Strategy<Value = SessionState> {
+    prop_oneof![Just(SessionState::Idle), Just(SessionState::Running), Just(SessionState::AwaitingInput)]
+}
+
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let w = any::<usize>;
+    let s = || 0..SESSIONS.len();
+    let op = prop_oneof![
+        (0..LABELS.len()).prop_map(Op::Open),
+        (w(), prop::option::of(1..1_000i64)).prop_map(|(w, n)| Op::Reopen(w, n)),
+        w().prop_map(Op::Listen),
+        w().prop_map(Op::Focus),
+        (w(), prop::option::of(s())).prop_map(|(w, s)| Op::Show(w, s)),
+        w().prop_map(Op::Close),
+        (s(), w()).prop_map(|(s, w)| Op::HostStart(s, w)),
+        (s(), state()).prop_map(|(s, st)| Op::HostRun(s, st)),
+        s().prop_map(Op::HostEnd),
+        (s(), 0..3_000u64).prop_map(|(s, dt)| Op::Link(s, dt)),
+    ];
+    prop::collection::vec(op, 0..64)
+}
+
+fn sid(i: usize) -> SessionId {
+    SessionId::new(SESSIONS[i]).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// What the router should know, kept the simple way. `keys` stands in for the UI, the one issuer of window keys.
+#[derive(Default)]
+struct Model {
+    keys: WindowKeys,
+    issued: Vec<WindowKey>,
+    live: BTreeSet<WindowKey>,
+    numbers: BTreeMap<WindowKey, i64>,
+    shows: BTreeMap<WindowKey, SessionId>,
+    hosts: BTreeMap<SessionId, (WindowKey, SessionState)>,
+    clock: u64,
+    last_link: Option<(SessionId, u64)>,
+}
+
+impl Model {
+    fn key(&self, n: usize) -> Option<WindowKey> {
+        (!self.issued.is_empty()).then(|| self.issued[n % self.issued.len()].clone())
+    }
+
+    fn busy(&self, owner: Option<&WindowKey>) -> usize {
+        self.hosts.values().filter(|(o, run)| owner.is_none_or(|w| w == o) && run.is_busy()).count()
+    }
+}
+
+fn input(m: &mut Model, op: &Op) -> Option<RouterInput> {
+    Some(match *op {
+        Op::Open(l) => {
+            let window = m.keys.open(LABELS[l]);
+            m.issued.push(window.clone());
+            m.live.insert(window.clone());
+            RouterInput::Opened { window, window_number: None }
+        }
+        Op::Reopen(w, n) => RouterInput::Opened { window: m.key(w)?, window_number: n },
+        Op::Listen(w) => RouterInput::Listening { window: m.key(w)? },
+        Op::Focus(w) => RouterInput::Focused { window: m.key(w)? },
+        Op::Show(w, s) => RouterInput::Shows { window: m.key(w)?, session: s.map(sid) },
+        Op::Close(w) => RouterInput::Closed { window: m.key(w)? },
+        Op::HostStart(s, w) => RouterInput::HostStarted { session: sid(s), owner: m.key(w)? },
+        Op::HostRun(s, run) => RouterInput::HostRun { session: sid(s), run },
+        Op::HostEnd(s) => RouterInput::HostEnded { session: sid(s) },
+        Op::Link(s, dt) => {
+            m.clock += dt;
+            RouterInput::Link { session: sid(s), now_ms: m.clock }
+        }
+    })
+}
+
+/// Mirrors `input` into the model; returns whether a link input is a repeat the router must drop.
+fn apply(m: &mut Model, input: &RouterInput) -> bool {
+    match input {
+        RouterInput::Opened { window, window_number: Some(n) } if m.live.contains(window) => drop(m.numbers.insert(window.clone(), *n)),
+        RouterInput::Shows { window, session } if m.live.contains(window) => match session {
+            Some(s) => drop(m.shows.insert(window.clone(), s.clone())),
+            None => drop(m.shows.remove(window)),
+        },
+        RouterInput::Closed { window } => {
+            m.live.remove(window);
+            m.numbers.remove(window);
+            m.shows.remove(window);
+            m.hosts.retain(|_, (owner, _)| owner != window);
+        }
+        RouterInput::HostStarted { session, owner } if m.live.contains(owner) => {
+            m.hosts.insert(session.clone(), (owner.clone(), SessionState::Idle));
+        }
+        RouterInput::HostRun { session, run } => {
+            if let Some(host) = m.hosts.get_mut(session) {
+                host.1 = *run;
+            }
+        }
+        RouterInput::HostEnded { session } => drop(m.hosts.remove(session)),
+        RouterInput::Link { session, now_ms } => {
+            let repeat = m.last_link.as_ref().is_some_and(|(s, at)| s == session && now_ms - at < REPEAT_WINDOW_MS);
+            if !repeat {
+                m.last_link = Some((session.clone(), *now_ms));
+            }
+            return repeat;
+        }
+        _ => {}
+    }
+    false
+}
+
+fn check_guard(r: &Router, scope: GuardScope<'_>, busy: usize) -> Result<(), TestCaseError> {
+    match r.guard(scope) {
+        CloseDecision::Allow => prop_assert_eq!(busy, 0, "{:?} allowed with busy hosts", scope),
+        CloseDecision::Block(reason) => prop_assert_eq!(reason.running.len() + reason.awaiting_input.len(), busy),
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn the_router_keeps_windows_hosts_and_links_consistent(ops in ops()) {
+        let mut r = Router::new();
+        let mut m = Model::default();
+        for op in ops {
+            let Some(input) = input(&mut m, &op) else { continue };
+            let pending_before = r.pending_link().cloned();
+            let effects = r.step(input.clone());
+            let released: Vec<&RouterEffect> = effects.iter().filter(|e| matches!(e, RouterEffect::ReleaseHosts { .. })).collect();
+            match &input {
+                RouterInput::Closed { window } => {
+                    let owned: Vec<SessionId> = m.hosts.iter().filter(|(_, (o, _))| o == window).map(|(s, _)| s.clone()).collect();
+                    let want = (!owned.is_empty()).then(|| RouterEffect::ReleaseHosts { window: window.clone(), sessions: owned });
+                    prop_assert_eq!(released, want.iter().collect::<Vec<_>>());
+                }
+                RouterInput::HostStarted { session, owner } if !m.live.contains(owner) => {
+                    let want = RouterEffect::ReleaseHosts { window: owner.clone(), sessions: vec![session.clone()] };
+                    prop_assert_eq!(released, vec![&want], "a host for a closed window was kept");
+                }
+                _ => prop_assert!(released.is_empty()),
+            }
+            let repeat = apply(&mut m, &input);
+
+            prop_assert_eq!(r.windows().cloned().collect::<BTreeSet<_>>(), m.live.clone());
+            let nonces: BTreeSet<u64> = m.live.iter().map(WindowKey::nonce).collect();
+            prop_assert_eq!(nonces.len(), m.live.len(), "two live windows share a nonce");
+            let hosts: BTreeMap<SessionId, (WindowKey, SessionState)> =
+                r.hosts().map(|(s, o, run)| (s.clone(), (o.clone(), run))).collect();
+            prop_assert_eq!(&hosts, &m.hosts);
+            for key in &m.issued {
+                prop_assert_eq!(r.window_number(key), m.numbers.get(key).copied(), "{} has the wrong number", key);
+            }
+            for (session, (owner, _)) in &m.hosts {
+                prop_assert!(m.live.contains(owner));
+                prop_assert_eq!(r.status_window(session), m.numbers.get(owner).copied(), "status names another number");
+            }
+            prop_assert!(r.last_focused().is_none_or(|k| m.live.contains(k)));
+
+            let opens: Vec<(&Option<WindowKey>, &SessionId)> = effects
+                .iter()
+                .filter_map(|e| match e { RouterEffect::OpenSession { window, session } => Some((window, session)), _ => None })
+                .collect();
+            prop_assert!(opens.len() <= 1, "one link opened twice: {:?}", opens);
+            for (window, session) in opens {
+                prop_assert_eq!(r.pending_link(), None, "a delivered link is still pending");
+                match window {
+                    Some(window) => prop_assert!(m.live.contains(window)),
+                    None => prop_assert!(m.live.is_empty(), "a new window opened while one was open"),
+                }
+                if m.shows.values().any(|s| s == session) {
+                    prop_assert_eq!(window.as_ref().and_then(|w| m.shows.get(w)), Some(session), "a shown session's link went elsewhere");
+                }
+            }
+            if let RouterInput::Link { session, .. } = &input {
+                let shown = effects.iter().any(|e| matches!(e, RouterEffect::OpenSession { session: s, .. } if s == session));
+                if repeat {
+                    prop_assert!(effects.is_empty(), "a repeat within {}ms acted", REPEAT_WINDOW_MS);
+                    prop_assert_eq!(r.pending_link(), pending_before.as_ref());
+                } else {
+                    prop_assert!(shown || r.pending_link() == Some(session), "a fresh link was neither shown nor held");
+                }
+            }
+
+            for key in &m.live {
+                check_guard(&r, GuardScope::Window(key), m.busy(Some(key)))?;
+            }
+            check_guard(&r, GuardScope::App, m.busy(None))?;
+        }
+    }
+}

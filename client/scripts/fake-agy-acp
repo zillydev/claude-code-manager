@@ -1,0 +1,287 @@
+#!/usr/bin/env -S python3 -I
+"""A stand-in for `agy acp --disable-telemetry` that ccm-core's offline tests run instead of the real CLI.
+
+It speaks ACP (JSON-RPC 2.0, one object per line) as agy 1.5.22 does in the recordings under
+client/crates/ccm-core/tests/fixtures/agy-wire/, and keeps a real `conversations/<id>.db` (the `steps` table, with the
+protobuf error payloads) under $HOME/.gemini/antigravity-cli, so the turn-outcome reader sees what it would see with the
+real thing. The prompt's first word picks the scenario:
+
+  echo (or anything else)  a thinking chunk, then "Echo: <prompt>"
+  hold                     "holding", then waits: session/cancel ends the turn `cancelled`; a second session/prompt
+                           (a steer) answers the first `end_turn` at once and carries the turn to its own reply
+  ask                      a single-choice `interaction_` question on session/request_permission
+  perm                     a run_command call asking permission, its allow_always option carrying a security warning
+  form                     an `ask_question` elicitation form with ten questions (keys in lexical order: q1, q10, q2…)
+  fail                     an upstream error, as agy reports one: `end_turn`, with an errored planner row and a type-17
+                           ERROR_MESSAGE row as the last in the database
+  bg                       a command that outlives the turn: after `end_turn`, detached updates ending on usage_update
+  crash                    half a reply, a line on stderr, then exit 3
+  spawn                    starts a grandchild in its process group that ignores SIGTERM, and names its pid
+  fs                       asks the client to write a file (fs/write_text_file) and reports the error it gets
+  env                      says whether CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS reached it
+  deaf                     "deaf", then stops reading stdin and waits for a signal: only a SIGTERM ends it
+  flood                    3000 one-character chunks, then exit 5 at once, leaving them in the pipe
+
+FAKE_AGY_ACP_LOG names a file every stdin line is appended to; FAKE_AGY_VERSION overrides agentInfo.version.
+It refuses a HOME that is the user's own. It never sleeps: every wait is a blocking read of stdin (EOF exits 0), or
+`deaf`'s wait for a signal.
+"""
+
+import json
+import os
+import pwd
+import signal
+import sqlite3
+import subprocess
+import sys
+import uuid
+
+if "acp" not in sys.argv[1:] or "--disable-telemetry" not in sys.argv[1:]:
+    sys.exit("fake-agy-acp: run as `fake-agy-acp acp --disable-telemetry`")
+HOME = os.environ.get("HOME", "")
+if not HOME or os.path.realpath(HOME) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir):
+    sys.exit("fake-agy-acp: HOME must be a sandbox, never the user's own home")
+ROOT = os.path.join(HOME, ".gemini", "antigravity-cli")
+LOG = os.environ.get("FAKE_AGY_ACP_LOG")
+VERSION = os.environ.get("FAKE_AGY_VERSION", "1.5.22")
+MODES = ["default", "accept-edits", "auto", "plan"]
+SCHEMA = (
+    "CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,"
+    "`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,"
+    "`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))"
+)
+state = {"sid": None, "next": 0, "effort": "high"}
+
+
+def send(obj):
+    obj["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(line)
+    return json.loads(line)
+
+
+def update(session_update, **fields):
+    send({"method": "session/update", "params": {"sessionId": state["sid"], "update": dict(sessionUpdate=session_update, **fields)}})
+
+
+def chunk(text, kind="agent_message_chunk"):
+    update(kind, content={"type": "text", "text": text})
+
+
+def ask_client(method, params):
+    state["next"] += 1
+    rid = str(state["next"])
+    send({"id": rid, "method": method, "params": params})
+    return rid
+
+
+def await_reply(rid):
+    """The client's reply to request `rid`; a session/cancel seen meanwhile is noted, as agy waits on the reply anyway."""
+    cancelled = False
+    while True:
+        msg = read()
+        if msg.get("method") == "session/cancel":
+            cancelled = True
+        elif "method" not in msg and msg.get("id") == rid:
+            return msg, cancelled
+
+
+def varint(n):
+    out = bytearray()
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def field(num, payload):
+    payload = payload.encode() if isinstance(payload, str) else payload
+    return varint(num << 3 | 2) + varint(len(payload)) + payload
+
+
+def db_path():
+    return os.path.join(ROOT, "conversations", state["sid"] + ".db")
+
+
+def add_step(step_type, status, error_details=None, payload=None):
+    with sqlite3.connect(db_path()) as db:
+        idx = db.execute("SELECT coalesce(max(idx), -1) + 1 FROM steps").fetchone()[0]
+        if callable(payload):
+            payload = payload(idx)
+        db.execute("INSERT INTO steps (idx, step_type, status, error_details, step_payload) VALUES (?, ?, ?, ?, ?)",
+                   (idx, step_type, status, error_details, payload))
+    db.close()
+
+
+def session_result():
+    models = [{"modelId": "gemini-4-neon-" + e, "name": "Gemini 4 Neon (" + e.title() + ")"} for e in ("high", "low")]
+    return {
+        "sessionId": state["sid"],
+        "models": {"availableModels": models, "currentModelId": "gemini-4-neon-high"},
+        "modes": {"currentModeId": "default", "availableModes": [{"id": m, "name": m.title()} for m in MODES]},
+        "configOptions": config_options(),
+    }
+
+
+def config_options():
+    return [
+        {"id": "model", "category": "model", "type": "select", "currentValue": "gemini-4-neon"},
+        {"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": state["effort"]},
+    ]
+
+
+def opened():
+    update("available_commands_update", availableCommands=[{"name": "compact", "description": "Compact the conversation now."}])
+    update("usage_update", used=0, size=1048576)
+
+
+def end(rid, reason="end_turn"):
+    update("usage_update", used=9348, size=1048576)
+    send({"id": rid, "result": {"stopReason": reason, "usage": {"totalTokens": 9348}}})
+
+
+def turn(msg):
+    rid = msg["id"]
+    text = " ".join(b.get("text", "") for b in msg["params"]["prompt"] if b.get("type") == "text")
+    word = (text.split() or [""])[0].lower()
+    add_step(14, 3)
+    if word == "hold":
+        chunk("holding")
+        while True:
+            nxt = read()
+            if nxt.get("method") == "session/cancel":
+                add_step(15, 6)
+                return end(rid, "cancelled")
+            if nxt.get("method") == "session/prompt":
+                send({"id": rid, "result": {"stopReason": "end_turn"}})
+                steer = " ".join(b.get("text", "") for b in nxt["params"]["prompt"] if b.get("type") == "text")
+                chunk("steered: " + steer)
+                add_step(15, 3)
+                return end(nxt["id"])
+    elif word == "ask":
+        options = [{"optionId": "opt_red", "name": "Red", "kind": "allow_once"},
+                   {"optionId": "opt_blue", "name": "Blue", "kind": "allow_once"}]
+        call = {"toolCallId": "interaction_1", "title": "Which color do you prefer?", "status": "pending"}
+        reply, cancelled = await_reply(ask_client("session/request_permission", {"sessionId": state["sid"], "toolCall": call, "options": options}))
+        outcome = reply.get("result", {}).get("outcome", {})
+        chunk("answered " + outcome.get("optionId", outcome.get("outcome", "?")))
+        if cancelled:
+            add_step(15, 6)
+            return end(rid, "cancelled")
+    elif word == "perm":
+        call = {"toolCallId": "call_1", "name": "run_command", "kind": "execute", "title": "echo hi",
+                "rawInput": {"CommandLine": "echo hi"}}
+        update("tool_call", status="in_progress", **call)
+        update("tool_call_update", status="pending", **call)
+        warning = {"agy.security.warning": {"title": "Always allow echo?", "message": "Every later echo runs unasked."}}
+        options = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                   {"optionId": "always", "name": "Always allow", "kind": "allow_always", "_meta": warning},
+                   {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]
+        reply, _ = await_reply(ask_client("session/request_permission", {"sessionId": state["sid"], "toolCall": dict(call, status="pending"), "options": options}))
+        picked = reply.get("result", {}).get("outcome", {}).get("optionId", "cancelled")
+        update("tool_call_update", status="failed" if picked in ("deny", "cancelled") else "completed", **call)
+        chunk("permitted " + picked)
+    elif word == "form":
+        props = {}
+        for n in range(1, 11):
+            if n == 2:
+                props["q2"] = {"type": "array", "title": "Which fruits?", "items": {"anyOf": [{"const": "1", "title": "Apple"}, {"const": "2", "title": "Pear"}]}}
+            else:
+                props[f"q{n}"] = {"type": "string", "title": f"Question {n}?", "oneOf": [{"const": "1", "title": "Yes"}, {"const": "2", "title": "No"}]}
+            props[f"q{n}_other"] = {"type": "string", "title": "Other", "description": f"Optional free-form answer to: Question {n}?"}
+        params = {"sessionId": state["sid"], "toolCallId": "call_form", "mode": "form", "message": "The agent has 10 questions.",
+                  "requestedSchema": {"type": "object", "properties": dict(sorted(props.items()))}}
+        reply, _ = await_reply(ask_client("elicitation/create", params))
+        chunk("form " + json.dumps(reply.get("result", {}), sort_keys=True))
+    elif word == "fail":
+        add_step(15, 7, error_details=field(2, "API error (attempt 1): stream idle timeout") + field(3, "API error (attempt 1): stream idle timeout"))
+        add_step(17, 3, payload=lambda idx: varint(1 << 3) + varint(17) + field(24, field(3, field(2, "RESOURCE_EXHAUSTED: quota exceeded") + field(6, f"{state['sid']}-{idx}"))))
+        return end(rid)
+    elif word == "bg":
+        call = {"toolCallId": "call_bg", "name": "run_command", "kind": "execute", "title": "make build"}
+        update("tool_call", status="in_progress", **call)
+        add_step(15, 3)
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        update("tool_call_update", status="completed", **call)
+        chunk("background done")
+        update("usage_update", used=9500, size=1048576)
+        return
+    elif word == "crash":
+        chunk("about to")
+        sys.stderr.write("fake-agy-acp: crashing on purpose\n")
+        sys.stderr.flush()
+        os._exit(3)
+    elif word == "spawn":
+        child = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM HUP; exec tail -f /dev/null"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        chunk(f"grandchild {child.pid}")
+    elif word == "env":
+        chunk("bypass " + ("set" if "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS" in os.environ else "unset"))
+    elif word == "deaf":
+        chunk("deaf")
+        while True:
+            signal.pause()
+    elif word == "flood":
+        for _ in range(3000):
+            chunk("x")
+        os._exit(5)
+    elif word == "fs":
+        reply, _ = await_reply(ask_client("fs/write_text_file", {"sessionId": state["sid"], "path": "/tmp/x", "content": "x"}))
+        chunk(f"fs refused {reply.get('error', {}).get('code')}")
+    else:
+        chunk("thinking it over", "agent_thought_chunk")
+        chunk("Echo: " + text)
+    add_step(15, 3)
+    end(rid)
+
+
+def main():
+    while True:
+        msg = read()
+        method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
+                                        "agentInfo": {"name": "Antigravity ACP Server", "version": VERSION}, "authMethods": []}})
+        elif method == "session/new":
+            state["sid"] = str(uuid.uuid4())
+            os.makedirs(os.path.dirname(db_path()), exist_ok=True)
+            with sqlite3.connect(db_path()) as db:
+                db.execute(SCHEMA)
+            db.close()
+            send({"id": rid, "result": session_result()})
+            opened()
+        elif method == "session/resume":
+            state["sid"] = params.get("sessionId", "")
+            if not os.path.exists(db_path()):
+                send({"id": rid, "error": {"code": -32603, "message": f"Failed to read session {state['sid']}; retry, or load it with session/load"}})
+                continue
+            send({"id": rid, "result": session_result()})
+            opened()
+        elif method == "session/set_mode":
+            if params.get("modeId") in MODES:
+                send({"id": rid, "result": {}})
+                update("current_mode_update", currentModeId=params["modeId"])
+            else:
+                send({"id": rid, "error": {"code": -32602, "message": f"Unknown mode: {params.get('modeId')}"}})
+        elif method == "session/set_model":
+            send({"id": rid, "result": {}})
+        elif method == "session/set_config_option":
+            state["effort"] = params.get("value", state["effort"])
+            send({"id": rid, "result": {"configOptions": config_options()}})
+        elif method == "session/prompt":
+            turn(msg)
+        elif rid is not None and method is not None:
+            send({"id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+
+
+main()

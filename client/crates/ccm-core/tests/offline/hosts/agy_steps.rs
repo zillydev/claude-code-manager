@@ -1,0 +1,219 @@
+//! Agy's steps read as agy writes them: a prompt and the blocks a step holds settle once the step is in the database,
+//! mid-turn and in detached work alike, so the transcript and the live fold never both draw them; a prompt sent as a
+//! turn ends is named and classified with its own turn; a `refusal` carries the reset time its error step names.
+
+use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::transcript::{Turn, TurnKind};
+use ccm_domain::machines::host::{LiveTurn, ViewItem};
+use ccm_domain::session::{Provider, SessionId};
+use claude_code_manager_core::store::agy::agy_step_uuid;
+
+use super::Harness;
+use super::agy::{ended, info, step, steps_db};
+use super::script::{Factory, Scripted, next};
+use crate::{MAIN, field};
+
+fn block(host: &Scripted, message_id: &str, index: u32, text: &str) {
+    let m = message_id.to_string();
+    host.say(ChatEvent::BlockStart { message_id: m.clone(), index, block: BlockKind::Text, tool_name: None, tool_id: None });
+    host.say(ChatEvent::Delta { message_id: m.clone(), index, text: text.into() });
+    host.say(ChatEvent::BlockStop { message_id: m, index });
+}
+
+fn uuid(s: &SessionId, idx: u64) -> String {
+    agy_step_uuid(uuid::Uuid::parse_str(s.as_str()).unwrap_or_else(|e| panic!("{e}")), idx).to_string()
+}
+
+/// The transcript agy's steps render as: a user step, then one reply of every answering step after it.
+fn file(s: &SessionId, user: u64, answers: &[u64]) -> Vec<Turn> {
+    let turn = |uuids: Vec<String>, kind: TurnKind| Turn {
+        uuid: uuids[0].clone(),
+        uuids,
+        sent_as: None,
+        merged_uuids: Vec::new(),
+        message_ids: Vec::new(),
+        fork_uuid: None,
+        at_ms: None,
+        kind,
+    };
+    let reply = TurnKind::Assistant { model: None, effort: None, blocks: Vec::new() };
+    vec![
+        turn(vec![uuid(s, user)], TurnKind::User { text: "go".into(), images: Vec::new() }),
+        turn(answers.iter().map(|idx| uuid(s, *idx)).collect(), reply),
+    ]
+}
+
+/// A window's fold of everything `s` heard, `prompt` sent from it.
+fn fold(h: &mut Harness, s: &SessionId, prompt: &PromptId) -> LiveTurn {
+    let mut live = LiveTurn::new();
+    live.sent(prompt.clone(), "go".into(), false);
+    h.chats(s).iter().for_each(|e| live.apply(e));
+    live
+}
+
+/// An Agy session whose database holds step 0, running `go`'s turn.
+fn running(h: &mut Harness, started: &std::sync::mpsc::Receiver<Scripted>) -> (SessionId, rusqlite::Connection, PromptId, Scripted) {
+    h.window(MAIN);
+    let s = h.session(Provider::Agy);
+    let db = steps_db(h, &s);
+    step(&db, 0, 14, 3);
+    let prompt = h.send(&s, MAIN, "go");
+    let host = next(started);
+    host.say(info("1.5.22", None));
+    host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, prompts: vec![prompt.clone()] });
+    (s, db, prompt, host)
+}
+
+#[test]
+fn steps_agy_writes_mid_turn_settle_what_they_hold_before_the_turn_ends() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, prompt, host) = running(&mut h, &started);
+    block(&host, "agy-1", 0, "looking");
+    step(&db, 1, 14, 3);
+    step(&db, 2, 15, 3);
+    host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 1, block: BlockKind::Text, tool_name: None, tool_id: None });
+    let events = h.chats(&s);
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { .. })));
+    assert!(events.contains(&ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: uuid(&s, 1) }), "{events:#?}");
+    assert!(events.contains(&ChatEvent::Settled { message_id: "agy-1".into(), index: 0, uuid: uuid(&s, 2) }), "{events:#?}");
+    let live = fold(&mut h, &s, &prompt);
+    let file = file(&s, 1, &[2]);
+    let view = live.view(&file);
+    let drawn: Vec<u32> = view
+        .iter()
+        .flat_map(|i| if let ViewItem::Reply { blocks, .. } = i { blocks.clone() } else { Vec::new() })
+        .map(|b| b.index)
+        .collect();
+    assert_eq!((view.len(), drawn), (3, vec![1]), "the two shown steps, then only the block still streaming: {view:#?}");
+}
+
+#[test]
+fn a_system_message_agy_writes_mid_turn_is_no_step_a_block_settles_on() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, _, host) = running(&mut h, &started);
+    block(&host, "agy-1", 0, "running the build");
+    for (idx, step_type) in [(1, 14), (2, 15), (3, 101)] {
+        step(&db, idx, step_type, 3);
+    }
+    host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 1, block: BlockKind::Text, tool_name: None, tool_id: None });
+    let settled: Vec<ChatEvent> = h.chats(&s).into_iter().filter(|e| matches!(e, ChatEvent::Settled { .. })).collect();
+    assert_eq!(settled, [ChatEvent::Settled { message_id: "agy-1".into(), index: 0, uuid: uuid(&s, 2) }], "a notice holds no block");
+}
+
+#[test]
+fn a_detached_stretch_settles_its_blocks_on_its_own_steps() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, prompt, host) = running(&mut h, &started);
+    block(&host, "agy-1", 0, "started the build");
+    step(&db, 1, 14, 3);
+    step(&db, 2, 15, 3);
+    host.say(ended());
+    host.say(ChatEvent::Run { run: RunState::Idle });
+    host.say(ChatEvent::Detached { active: true });
+    host.say(ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, prompts: Vec::new() });
+    block(&host, "agy-2", 0, "build finished");
+    step(&db, 3, 15, 3);
+    host.say(ChatEvent::Detached { active: false });
+    let events = h.chats(&s);
+    assert!(events.contains(&ChatEvent::Settled { message_id: "agy-2".into(), index: 0, uuid: uuid(&s, 3) }), "{events:#?}");
+    let live = fold(&mut h, &s, &prompt);
+    assert!(!live.is_streaming(), "the stretch is over");
+    let file = file(&s, 1, &[2, 3]);
+    let view = live.view(&file);
+    assert!(view.iter().all(|item| matches!(item, ViewItem::Turn(_))), "nothing draws twice: {view:#?}");
+}
+
+#[test]
+fn a_prompt_sent_as_a_turn_ends_is_named_and_classified_with_its_own_turn() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, first, host) = running(&mut h, &started);
+    step(&db, 1, 14, 3);
+    step(&db, 2, 15, 3);
+    let second = h.send(&s, MAIN, "second");
+    assert_eq!(host.prompts(), [("go".to_string(), false), ("second".to_string(), true)], "the queue saw the turn running");
+    for event in [
+        ended(),
+        ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Completed },
+        ChatEvent::Run { run: RunState::Idle },
+        ChatEvent::Prompt { prompt: second.clone(), stage: PromptStage::Started },
+        ChatEvent::Run { run: RunState::Running },
+    ] {
+        host.say(event);
+    }
+    for (idx, step_type) in [(3, 14), (4, 15), (5, 17)] {
+        step(&db, idx, step_type, 3);
+    }
+    host.say(ended());
+    let events = h.chats(&s);
+    let named = |p: &PromptId| {
+        events
+            .iter()
+            .filter_map(|e| if let ChatEvent::PromptSettled { prompt, uuid } = e { (prompt == p).then_some(uuid.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!((named(&first), named(&second)), (vec![uuid(&s, 1)], vec![uuid(&s, 3)]), "{events:#?}");
+    let failures: Vec<&TurnFailure> =
+        events.iter().filter_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure) } else { None }).collect();
+    assert_eq!(failures.iter().map(|f| f.prompts.clone()).collect::<Vec<_>>(), [vec![second]], "the error step is the second turn's");
+}
+
+#[test]
+fn a_steer_agy_folded_into_its_turn_shares_its_step_and_never_takes_the_next_turns() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, first, host) = running(&mut h, &started);
+    step(&db, 1, 14, 3);
+    let steer = h.send(&s, MAIN, "steer");
+    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Steered });
+    step(&db, 2, 15, 3);
+    for event in [ended(), ChatEvent::Run { run: RunState::Idle }] {
+        host.say(event);
+    }
+    let third = h.send(&s, MAIN, "third");
+    host.say(ChatEvent::Prompt { prompt: third.clone(), stage: PromptStage::Started });
+    step(&db, 3, 14, 3);
+    step(&db, 4, 15, 3);
+    host.say(ended());
+    let events = h.chats(&s);
+    let named = |p: &PromptId| {
+        events
+            .iter()
+            .filter_map(|e| if let ChatEvent::PromptSettled { prompt, uuid } = e { (prompt == p).then_some(uuid.clone()) } else { None })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!([named(&first), named(&steer), named(&third)], [vec![uuid(&s, 1)], vec![uuid(&s, 1)], vec![uuid(&s, 3)]], "{events:#?}");
+}
+
+#[test]
+fn a_refusal_reads_its_reset_time_and_text_from_the_error_step() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, prompt, host) = running(&mut h, &started);
+    step(&db, 1, 14, 3);
+    let text = r#"API error (attempt 1): {"error":{"code":429,"message":"You have exhausted your capacity. Resets in 3h","status":"RESOURCE_EXHAUSTED"}}"#;
+    let payload = field(24, &field(3, &field(2, text.as_bytes())));
+    db.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (2, 17, 3, ?1)", [payload])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let generic = TurnFailure {
+        kind: "quota_exhausted".into(),
+        status: None,
+        message: "agy refused the turn: the model's quota is exhausted".into(),
+        resets_at: None,
+        action_url: None,
+        prompts: vec![prompt.clone()],
+    };
+    host.say(ChatEvent::Failure { failure: generic });
+    host.say(ChatEvent::TurnEnded { ok: false, interrupted: false, local: false, text: None });
+    let events = h.chats(&s);
+    let failures: Vec<&TurnFailure> =
+        events.iter().filter_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure) } else { None }).collect();
+    let [failure] = failures[..] else { panic!("one failure: {failures:#?}") };
+    assert_eq!((failure.kind.as_str(), failure.status, failure.prompts.clone()), ("quota_exhausted", Some(429), vec![prompt]));
+    assert!(failure.message.contains("Resets in 3h") && failure.resets_at.is_some(), "{failure:#?}");
+}

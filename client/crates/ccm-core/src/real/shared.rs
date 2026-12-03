@@ -1,0 +1,136 @@
+//! The state the worker, the poller and the followers share, and what it is built from.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+use ccm_domain::backend::settings::Config;
+
+use crate::Event;
+use crate::hosts::{Cli, EventSink, Hosts, Launch};
+use crate::outbox::Outbox;
+use crate::persist::{ConfigStore, MetaStore, Opener, ReturnedStore, StatusPublisher};
+use crate::store::{DiscoverCache, Roots, Store};
+use crate::util::lock;
+
+use super::catalog::Catalog;
+use super::config::RealConfig;
+use super::poller::Status;
+use super::programs::{Programs, RealFactory, scrubbed};
+use super::views::Views;
+use super::watch::{HostWatch, Wake, Windows};
+use super::zone::OffsetAt;
+
+pub(super) struct Shared {
+    pub(super) outbox: Arc<Outbox>,
+    pub(super) store: Store,
+    pub(super) hosts: Hosts,
+    pub(super) meta: MetaStore,
+    pub(super) settings: ConfigStore,
+    /// The settings last loaded or saved.
+    pub(super) config: Mutex<Config>,
+    pub(super) programs: Arc<Programs>,
+    pub(super) opener: Arc<dyn Opener>,
+    pub(super) catalog: Catalog,
+    pub(super) views: Arc<Views>,
+    pub(super) watch: Arc<HostWatch>,
+    pub(super) windows: Mutex<Windows>,
+    pub(super) status: Mutex<Status>,
+    pub(super) offset_at: OffsetAt,
+    /// `shutdown` began: nothing new is read or published.
+    pub(super) stopping: AtomicBool,
+}
+
+impl Shared {
+    /// Builds everything without touching disk or starting a process; `init` (on the worker) reads what it needs.
+    pub(super) fn new(cfg: RealConfig, poller: Sender<Wake>) -> Shared {
+        let outbox = Arc::new(Outbox::default());
+        let watch = Arc::new(HostWatch::new(poller));
+        let sink: EventSink = {
+            let (outbox, watch) = (Arc::clone(&outbox), Arc::clone(&watch));
+            Arc::new(move |events: Vec<Event>| {
+                watch.observe(&events);
+                outbox.push(events);
+            })
+        };
+        let programs = Arc::new(Programs {
+            claude: cfg.claude_binary.clone(),
+            agy: Mutex::new(String::new()),
+            agy_home: cfg.agy_home.clone(),
+            home: cfg.home.clone(),
+            login: Arc::clone(&cfg.login_path),
+        });
+        let returned = Arc::new(ReturnedStore::new(cfg.config_dir.returned_json()));
+        let factory = Arc::new(RealFactory { programs: Arc::clone(&programs) });
+        let hosts = Hosts::new(factory, launch(&cfg), sink, returned);
+        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()) };
+        let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
+        Shared {
+            outbox,
+            store: Store::new(roots, cache),
+            hosts,
+            meta: MetaStore::new(cfg.config_dir.meta_json()),
+            settings: ConfigStore::new(cfg.config_dir.config_json()),
+            config: Mutex::new(Config::default()),
+            programs,
+            opener: cfg.opener,
+            catalog: Catalog::default(),
+            views: Arc::new(Views::default()),
+            watch,
+            windows: Mutex::default(),
+            status: Mutex::new(Status::new(StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)))),
+            offset_at: cfg.local_offset,
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    /// The worker's first job: the login PATH (asked once, off the hosts' lock), the settings, the meta sweep.
+    pub(super) fn init(&self) {
+        self.programs.login.get();
+        self.use_settings(self.settings.load());
+        if let Err(err) = self.meta.startup_sweep() {
+            eprintln!("ccm-core: sweeping {}: {err}", self.meta.path().display());
+        }
+        self.watch.wake(Wake::Poke);
+    }
+
+    /// Makes `config` the settings every later host start and status pass reads.
+    pub(super) fn use_settings(&self, config: Config) {
+        *lock(&self.programs.agy) = config.sessions.agy.binary_path.clone();
+        let agy = config.sessions.agy.clone();
+        self.hosts.configure(|launch| launch.agy_config = agy);
+        *lock(&self.config) = config;
+    }
+
+    pub(super) fn config(&self) -> Config {
+        lock(&self.config).clone()
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn push(&self, events: impl IntoIterator<Item = Event>) {
+        self.outbox.push(events);
+    }
+
+    pub(super) fn failed(&self, what: &str, error: impl Into<String>) {
+        self.push([Event::Failed { what: what.to_owned(), error: error.into() }]);
+    }
+}
+
+/// How either CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
+/// `claude_config_dir`, agy under its own home. Programs are found per start (`RealFactory`).
+fn launch(cfg: &RealConfig) -> Launch {
+    let env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
+    let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: Vec::new(), env_remove: env_remove.clone() };
+    Launch {
+        claude: cli("claude"),
+        agy: cli("agy"),
+        claude_root: cfg.claude_root.clone(),
+        claude_config_dir: cfg.claude_config_dir.clone(),
+        // A copy refused agy never starts it, so the home stays unset.
+        agy_home: cfg.agy_home.clone().unwrap_or_default(),
+        agy_config: Config::default().sessions.agy,
+    }
+}

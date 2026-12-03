@@ -1,0 +1,282 @@
+//! One pass under the hosts' lock: a driver event or a command runs through the machines, and the events, the drivers
+//! to end and the prompts to keep on disk are collected for after it.
+
+use std::sync::Arc;
+
+use ccm_domain::Event;
+use ccm_domain::backend::SessionActivity;
+use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, RunState};
+use ccm_domain::backend::request::{RequestAnswer, RequestCard};
+use ccm_domain::machines::focus::{RouterEffect, RouterInput};
+use ccm_domain::machines::host::LiveTurn;
+use ccm_domain::machines::queue::{QueueEffect, QueueInput};
+use ccm_domain::machines::request::{LockEffect, LockInput};
+use ccm_domain::session::{Provider, SessionId};
+use ccm_domain::window::WindowKey;
+
+use super::{Inner, State};
+use crate::driver::{ChatDriver, DriverError, DriverInput};
+use crate::util::now_ms;
+
+pub(super) struct Step<'a> {
+    pub(super) inner: &'a Arc<Inner>,
+    pub(super) st: &'a mut State,
+    out: Vec<Event>,
+    closing: Vec<Box<dyn ChatDriver>>,
+    keep: Vec<(SessionId, Vec<String>)>,
+}
+
+impl<'a> Step<'a> {
+    pub(super) fn new(inner: &'a Arc<Inner>, st: &'a mut State) -> Step<'a> {
+        Step { inner, st, out: Vec::new(), closing: Vec::new(), keep: Vec::new() }
+    }
+
+    /// Keeps the prompts no window could take, sends `Activity` if it changed, and hands back the events to send and
+    /// the drivers to end.
+    pub(super) fn finish(mut self) -> (Vec<Event>, Vec<Box<dyn ChatDriver>>) {
+        let keep = std::mem::take(&mut self.keep);
+        if !keep.is_empty()
+            && let Err(err) = self.inner.returned.keep(keep)
+        {
+            self.emit(Event::Failed { what: "keep returned prompts".into(), error: err.to_string() });
+        }
+        self.activity();
+        (self.out, self.closing)
+    }
+
+    pub(super) fn emit(&mut self, event: Event) {
+        self.out.push(event);
+    }
+
+    /// Sends an event the client authors about `session`, numbered after the host's own.
+    pub(super) fn note(&mut self, session: &SessionId, event: ChatEvent) {
+        let envelope = self.st.registry.note(session, event);
+        self.emit(Event::Chat(envelope));
+    }
+
+    pub(super) fn refuse(&mut self, session: &SessionId, what: &str, reason: impl Into<String>) {
+        self.note(session, ChatEvent::Refused { what: what.into(), reason: reason.into() });
+    }
+
+    /// Hands a driver over to be ended once the lock is released.
+    pub(super) fn end_later(&mut self, driver: Box<dyn ChatDriver>) {
+        self.closing.push(driver);
+    }
+
+    /// A driver of generation `host` reported `event`.
+    pub(super) fn driver_event(&mut self, host: u64, event: ChatEvent) {
+        let Some(session) = self.st.generations.get(&host).cloned() else { return };
+        match self.st.sessions.get(&session).map(|s| s.provider) {
+            Some(Provider::Agy) => self.agy_event(&session, host, event),
+            _ => self.observe(&session, host, event),
+        }
+    }
+
+    /// Numbers a driver event of `host` and runs every envelope it gives through the machines.
+    pub(super) fn observe(&mut self, session: &SessionId, host: u64, event: ChatEvent) {
+        for envelope in self.st.registry.observe(session, host, event) {
+            self.apply(envelope);
+        }
+    }
+
+    fn apply(&mut self, envelope: ChatEnvelope) {
+        let (session, host, event) = (envelope.session.clone(), envelope.host, envelope.event.clone());
+        self.emit(Event::Chat(envelope));
+        self.machines(&session, &event);
+        match event {
+            ChatEvent::Exit { .. } => self.exited(&session, host),
+            ChatEvent::Info { info } => {
+                if let Some(to) = info.session.filter(|to| to != &session) {
+                    self.rekey(&session, &to, host);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs one host event through the session's machines and carries out what they decide.
+    fn machines(&mut self, session: &SessionId, event: &ChatEvent) {
+        let Some(s) = self.st.sessions.get_mut(session) else { return };
+        s.live.apply(event);
+        let lock = match event {
+            ChatEvent::Info { info } => {
+                s.info = Some(info.clone());
+                None
+            }
+            ChatEvent::Settings { model, effort, mode } => {
+                s.settings = (model.clone(), effort.clone(), mode.clone());
+                None
+            }
+            ChatEvent::Run { run } => {
+                if *run == RunState::Running && s.run == RunState::Idle {
+                    s.failure = None;
+                }
+                s.run = *run;
+                None
+            }
+            ChatEvent::Activity { activity } => {
+                s.activity = activity.clone();
+                None
+            }
+            ChatEvent::Failure { failure } => {
+                s.failure = Some(failure.clone());
+                None
+            }
+            // The file holds a settled turn (or Agy's detached stretch): a snapshot from now on starts after it.
+            ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } => {
+                s.live = LiveTurn::new();
+                None
+            }
+            ChatEvent::Request { card } => Some(LockInput::Arrived(card.clone())),
+            ChatEvent::RequestCancelled { request } => Some(LockInput::Cancelled { request: request.clone() }),
+            ChatEvent::RequestSettled { request, ok, error } => {
+                Some(LockInput::Settled { request: request.clone(), ok: *ok, error: error.clone() })
+            }
+            ChatEvent::Exit { .. } => Some(LockInput::HostExited),
+            _ => None,
+        };
+        let lock = lock.map(|input| s.lock.step(input).effects).unwrap_or_default();
+        let queue = s.queue.apply(QueueInput::Event(event.clone()), now_ms());
+        self.lock_effects(session, lock);
+        self.queue_effects(session, queue);
+    }
+
+    /// Carries out the queue's decisions, in order.
+    pub(super) fn queue_effects(&mut self, session: &SessionId, effects: Vec<QueueEffect>) {
+        for effect in effects {
+            match effect {
+                QueueEffect::Write { prompt, text, images, behind } => {
+                    self.agy_written(session);
+                    self.input(session, "send", DriverInput::Prompt { prompt, text, images, behind });
+                }
+                QueueEffect::Interrupt { for_prompts } => self.input(session, "stop", DriverInput::Interrupt { for_prompts }),
+                QueueEffect::SendNow => self.input(session, "send now", DriverInput::SendNow),
+                QueueEffect::Withdraw { prompt } => self.input(session, "withdraw", DriverInput::Withdraw { prompt }),
+                QueueEffect::ReturnToComposer { texts, .. } => self.give_back(session, texts),
+            }
+        }
+    }
+
+    pub(super) fn lock_effects(&mut self, session: &SessionId, effects: Vec<LockEffect>) {
+        for effect in effects {
+            match effect {
+                LockEffect::Refuse(line) => self.refuse(session, "answer", line),
+                LockEffect::ReturnToComposer(texts) => self.give_back(session, texts),
+                LockEffect::Answer { card, answer } => self.answer(session, *card, answer),
+                // The composer is the window's: its own lock clears it.
+                LockEffect::ClearBox | LockEffect::ClearBoxIf(_) => {}
+            }
+        }
+    }
+
+    /// Writes an answer; a driver that cannot take it settles it as failed at once, so exactly one settle follows.
+    fn answer(&mut self, session: &SessionId, card: RequestCard, answer: RequestAnswer) {
+        let request = card.id.clone();
+        let Err(err) = self.try_input(session, DriverInput::Answer { card, answer }) else { return };
+        let error = Some(err.to_string());
+        let effects = self
+            .st
+            .sessions
+            .get_mut(session)
+            .map(|s| s.lock.step(LockInput::Settled { request: request.clone(), ok: false, error: error.clone() }));
+        self.note(session, ChatEvent::RequestSettled { request, ok: false, error });
+        self.lock_effects(session, effects.map(|s| s.effects).unwrap_or_default());
+    }
+
+    pub(super) fn try_input(&mut self, session: &SessionId, input: DriverInput) -> Result<(), DriverError> {
+        let running = self.st.sessions.get_mut(session).and_then(|s| s.driver.as_mut());
+        running.map_or(Err(DriverError::Gone), |driver| driver.input(input))
+    }
+
+    /// Hands `input` to the session's driver. One that is gone says nothing: its `Exit` returns what it never took.
+    pub(super) fn input(&mut self, session: &SessionId, what: &str, input: DriverInput) {
+        match self.try_input(session, input) {
+            Ok(()) | Err(DriverError::Gone) => {}
+            Err(err) => self.refuse(session, what, err.to_string()),
+        }
+    }
+
+    /// Prompts that never ran go back to the composer of the window owning the host while it is open; otherwise,
+    /// and always while the app quits (its windows go with it), they are kept on disk for the session's next showing.
+    pub(super) fn give_back(&mut self, session: &SessionId, texts: Vec<String>) {
+        if texts.is_empty() {
+            return;
+        }
+        let owner = self.st.registry.slot(session).map(|slot| slot.owner.clone());
+        let open = owner.as_deref().and_then(WindowKey::parse).is_some_and(|k| self.st.router.windows().any(|w| *w == k));
+        if open && !self.st.quitting {
+            self.note(session, ChatEvent::Returned { texts });
+        } else {
+            self.keep.push((session.clone(), texts));
+        }
+    }
+
+    /// The host of generation `host` exited and every window heard it: the session is free for the next.
+    fn exited(&mut self, session: &SessionId, host: u64) {
+        self.st.registry.release(session, host);
+        self.st.generations.remove(&host);
+        self.router(RouterInput::HostEnded { session: session.clone() });
+        if let Some(s) = self.st.sessions.get_mut(session) {
+            s.host_ended();
+        }
+    }
+
+    pub(super) fn router(&mut self, input: RouterInput) {
+        let effects = self.st.router.step(input);
+        if self.st.quitting {
+            return;
+        }
+        for effect in effects {
+            match effect {
+                RouterEffect::OpenSession { window, session } => {
+                    self.emit(Event::OpenSession { window: window.map(|w| w.to_string()), session });
+                }
+                RouterEffect::ReleaseHosts { sessions, .. } => {
+                    for session in sessions {
+                        self.close(&session, QueueInput::Close);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends `session`'s host: every prompt it never took goes back (`Close` or `Quit`), and its driver is handed back.
+    pub(super) fn end_host(&mut self, session: &SessionId, why: QueueInput) -> Option<Box<dyn ChatDriver>> {
+        if let Some(closing) = self.st.registry.close(session) {
+            self.emit(Event::Chat(closing.envelope));
+        }
+        let s = self.st.sessions.get_mut(session)?;
+        let effects = s.queue.apply(why, now_ms());
+        let driver = s.driver.take();
+        self.queue_effects(session, effects);
+        driver
+    }
+
+    pub(super) fn close(&mut self, session: &SessionId, why: QueueInput) {
+        if let Some(driver) = self.end_host(session, why) {
+            self.end_later(driver);
+        }
+    }
+
+    /// Every session with a host, as the windows and the status file see it; sent when it changed.
+    fn activity(&mut self) {
+        let now: Vec<SessionActivity> = self
+            .st
+            .registry
+            .slots()
+            .map(|(id, slot)| SessionActivity {
+                session: id.clone(),
+                state: self.st.sessions.get(id).map(|s| s.state()).unwrap_or_default(),
+                phase: slot.phase,
+                window: Some(slot.owner.clone()),
+            })
+            .collect();
+        for a in &now {
+            self.st.router.step(RouterInput::HostRun { session: a.session.clone(), run: a.state });
+        }
+        if now != self.st.activity {
+            self.st.activity = now.clone();
+            self.emit(Event::Activity(now));
+        }
+    }
+}

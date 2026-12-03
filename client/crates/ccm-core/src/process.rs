@@ -1,0 +1,237 @@
+//! A CLI child in its own process group that can never outlive the app. Every driver spawns through `ChildGroup`:
+//!
+//! - The group holds a watchdog `sh` (`WATCHDOG`) whose stdin is a pipe only this process writes to. When
+//!   the app ends in any way (quit, crash, SIGKILL), the kernel closes that end, the watchdog's `read` ends and it kills
+//!   its whole group, the CLI and every tool it started included. Teardown never depends on code running at exit. The
+//!   watchdog ignores the group's SIGTERM, so it still guards a `terminate` the app dies in the middle of.
+//! - Exit is decided from the leader (`waitid(WNOWAIT)`), never from its pipes closing: a descendant that left the group
+//!   can hold stdout open. The leader stays a zombie until the group is killed, so its pgid cannot be reused first.
+//! - `terminate` sends SIGTERM to the group, waits `timing::CLOSE_GRACE`, then SIGKILLs it; `Drop` SIGKILLs it.
+//! - The CLI's pipes are read to their end whatever bytes they carry (`each_line`, `keep_tail`): a reader that stopped
+//!   early would close its end, and the CLI's next write would die of SIGPIPE.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::timing;
+use crate::util::{lock, wait};
+
+/// The watchdog's script: ignore the catchable signals a group gets (only a SIGKILL ends it early, so `terminate`'s
+/// SIGTERM leaves it on guard), say so, wait for the lifeline to close, then kill the process group it shares with the CLI.
+const WATCHDOG: &str = "trap '' TERM INT HUP; echo; read _; kill -KILL 0";
+
+/// What a spawn hands the driver: the group and the CLI's pipes.
+pub struct Spawned {
+    pub group: ChildGroup,
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    pub stderr: ChildStderr,
+}
+
+/// The exit status once the leader is reaped, shared with the waiter thread.
+type Slot = Arc<(Mutex<Option<ExitStatus>>, Condvar)>;
+
+pub struct ChildGroup {
+    pid: u32,
+    pgid: i32,
+    exit: Slot,
+    /// The write end of the watchdog's stdin; dropping it is the app dying, as far as the group can tell.
+    lifeline: Option<io::PipeWriter>,
+}
+
+impl ChildGroup {
+    /// Spawns `command` (stdio piped) in a new process group led by a watchdog, and calls `on_exit` from a waiter thread
+    /// once the CLI has exited, the rest of its group has been killed and the CLI has been reaped.
+    pub fn spawn(mut command: Command, on_exit: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<Spawned> {
+        let (lifeline_read, lifeline) = io::pipe()?;
+        let mut watchdog = Command::new("/bin/sh")
+            .args(["-c", WATCHDOG])
+            .stdin(Stdio::from(lifeline_read))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        let pgid = i32::try_from(watchdog.id()).map_err(|e| io::Error::other(e.to_string()))?;
+        // The CLI starts only once the watchdog's trap is set, so no SIGTERM can reach the group before it is.
+        if let Err(err) = await_line(watchdog.stdout.take()) {
+            kill_group(pgid, libc::SIGKILL);
+            watchdog.wait().ok();
+            return Err(err);
+        }
+        let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(pgid).spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) => {
+                drop(lifeline);
+                watchdog.wait().ok();
+                return Err(err);
+            }
+        };
+        let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+            kill_group(pgid, libc::SIGKILL);
+            return Err(io::Error::other("the child's pipes were not set up"));
+        };
+        let exit: Slot = Arc::new((Mutex::new(None), Condvar::new()));
+        let pid = child.id();
+        spawn_waiter(child, watchdog, pgid, Arc::clone(&exit), on_exit)?;
+        Ok(Spawned { group: ChildGroup { pid, pgid, exit, lifeline: Some(lifeline) }, stdin, stdout, stderr })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The process group every process of this CLI runs in.
+    pub fn pgid(&self) -> i32 {
+        self.pgid
+    }
+
+    /// The CLI's exit status, once it has exited and been reaped.
+    pub fn status(&self) -> Option<ExitStatus> {
+        *lock(&self.exit.0)
+    }
+
+    /// Waits up to `timeout` for the CLI to exit; its status if it did.
+    pub fn wait_timeout(&self, timeout: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        let (status, changed) = &*self.exit;
+        let mut status = lock(status);
+        while status.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            status = wait(changed, status, left);
+        }
+        *status
+    }
+
+    /// Ends the whole group: SIGTERM, `timing::CLOSE_GRACE` to exit, then SIGKILL. Idempotent; the exit status.
+    pub fn terminate(&mut self) -> Option<ExitStatus> {
+        if let Some(status) = self.status() {
+            return Some(status);
+        }
+        kill_group(self.pgid, libc::SIGTERM);
+        if let Some(status) = self.wait_timeout(timing::CLOSE_GRACE) {
+            return Some(status);
+        }
+        kill_group(self.pgid, libc::SIGKILL);
+        self.wait_timeout(timing::KILL_REAP)
+    }
+
+    /// What the group sees when the app dies without running any teardown: the lifeline closes.
+    pub fn sever_lifeline(&mut self) {
+        self.lifeline = None;
+    }
+}
+
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        if self.status().is_none() {
+            kill_group(self.pgid, libc::SIGKILL);
+        }
+    }
+}
+
+/// Reads up to the first newline of `out`; an error if it ends first.
+fn await_line(out: Option<ChildStdout>) -> io::Result<()> {
+    let mut out = out.ok_or_else(|| io::Error::other("the watchdog's stdout was not set up"))?;
+    let mut byte = [0u8];
+    // `read_exact` retries a read a signal interrupted, which would otherwise fail the spawn.
+    while byte[0] != b'\n' {
+        out.read_exact(&mut byte)?;
+    }
+    Ok(())
+}
+
+fn kill_group(pgid: i32, signal: libc::c_int) {
+    // SAFETY: kill(2) with a negative pid signals a process group; it reads no memory of ours.
+    unsafe {
+        libc::kill(-pgid, signal);
+    }
+}
+
+/// Waits for the leader to exit without reaping it, kills what is left of its group, then reaps the watchdog and the
+/// leader. Descendants the leader started are reparented to launchd, which reaps them; `wait_group_gone` waits for that.
+fn spawn_waiter(
+    mut child: Child,
+    mut watchdog: Child,
+    pgid: i32,
+    exit: Slot,
+    on_exit: impl FnOnce(ExitStatus) + Send + 'static,
+) -> io::Result<()> {
+    let pid = child.id();
+    std::thread::Builder::new().name(format!("ccm-child-{pid}")).spawn(move || {
+        wait_no_reap(pid);
+        kill_group(pgid, libc::SIGKILL);
+        watchdog.wait().ok();
+        let status = child.wait().unwrap_or_else(|_| ExitStatus::from_raw(-1));
+        let (slot, changed) = &*exit;
+        *lock(slot) = Some(status);
+        changed.notify_all();
+        on_exit(status);
+    })?;
+    Ok(())
+}
+
+/// Blocks until `pid` has exited, leaving it a zombie (`WNOWAIT`) so its process group id stays reserved.
+fn wait_no_reap(pid: u32) {
+    let id: libc::id_t = pid;
+    loop {
+        // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid(2).
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid(2) writes only into `info`, which lives for the call.
+        let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if rc == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
+/// Whether any process (a zombie not yet reaped included) is still in process group `pgid`.
+pub fn group_alive(pgid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists and may be signalled.
+    unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
+/// Waits up to `timeout` for every member of `pgid` to be gone and reaped; whether they all were.
+pub fn wait_group_gone(pgid: i32, timeout: Duration) -> bool {
+    timing::poll_until(timeout, || !group_alive(pgid))
+}
+
+/// How many of a CLI's last stderr lines an exit reports.
+pub const STDERR_TAIL: usize = 20;
+
+/// Every line of `r`, its newline stripped, until its end or a read error; bytes that are not UTF-8 are replaced,
+/// never fatal.
+pub(crate) fn each_line(r: impl Read, mut f: impl FnMut(&str)) {
+    let mut r = BufReader::new(r);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                while buf.last().is_some_and(|b| matches!(b, b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                f(&String::from_utf8_lossy(&buf));
+            }
+        }
+    }
+}
+
+/// Reads `stderr` to its end, keeping its last `STDERR_TAIL` lines in `tail`.
+pub(crate) fn keep_tail(stderr: impl Read, tail: &Mutex<VecDeque<String>>) {
+    each_line(stderr, |line| {
+        let mut tail = lock(tail);
+        if tail.len() == STDERR_TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(line.to_string());
+    });
+}

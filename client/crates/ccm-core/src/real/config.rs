@@ -1,0 +1,164 @@
+//! Everything a `RealBackend` reads, writes and runs, named explicitly: tests pass temp folders, and only the app's
+//! startup (`RealConfig::from_env`) reads the process environment.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::persist::{ConfigDir, Opener, ZedOpener};
+
+use super::programs::LoginPath;
+use super::zone::{OffsetAt, os_offset_at};
+
+/// The roots, the Manager's own folders, the CLIs and the Zed opener of one backend.
+pub struct RealConfig {
+    /// The folder holding Claude's `projects/`: discovery reads it and a host resumes a session found in it.
+    pub claude_root: PathBuf,
+    /// `CLAUDE_CONFIG_DIR` for the CLI; `None` lets claude find its default (which is `claude_root`).
+    pub claude_config_dir: Option<PathBuf>,
+    /// The Antigravity CLI store discovery reads (`conversations/`, `brain/`).
+    pub agy_root: PathBuf,
+    /// The `HOME` agy runs under (it reads and writes `<home>/.gemini/antigravity-cli`), or why this copy must not
+    /// start agy.
+    pub agy_home: Result<PathBuf, String>,
+    /// `config.json`, `session-meta.json`, `returned.json` and the status file.
+    pub config_dir: ConfigDir,
+    /// Discovery's cache folder; `None` keeps it in memory.
+    pub cache_dir: Option<PathBuf>,
+    /// A `claude` to run; `None` looks it up. agy's comes from Settings (`sessions.agy.binaryPath`).
+    pub claude_binary: Option<PathBuf>,
+    /// The user's home: `~/` in a binary path and the `~/.local/bin` fallback.
+    pub home: Option<PathBuf>,
+    /// The PATH a CLI runs with and is looked up on.
+    pub login_path: Arc<LoginPath>,
+    pub opener: Arc<dyn Opener>,
+    /// A dev build publishes `session-status.rune.dev.json`, so it never fights the installed app over one file.
+    pub dev_build: bool,
+    /// The UTC offset in effect at a local minute, for global find's `before:`/`after:` dates.
+    pub local_offset: OffsetAt,
+}
+
+/// The roots and agy's home the environment names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvRoots {
+    pub claude_root: PathBuf,
+    pub claude_config_dir: Option<PathBuf>,
+    pub agy_root: PathBuf,
+    pub agy_home: Result<PathBuf, String>,
+}
+
+/// Why a copy with its own Agy store refuses to start agy without a home of its own.
+pub const AGY_HOME_REFUSAL: &str = "This copy of the app keeps its sessions apart from your own, and agy always writes \
+                                    to ~/.gemini/antigravity-cli. Set CCM_AGY_HOME to a separate home to run agy here.";
+
+impl EnvRoots {
+    /// Claude's root is `$CLAUDE_CONFIG_DIR` (also handed to the CLI) else `~/.claude`. agy reads its store from
+    /// `$HOME` alone, so it runs under `$CCM_AGY_HOME` when that names a home other than the user's; a copy with its
+    /// own store (`$CCM_AGY_ROOT`) and no such home may not start agy, or agy would write into the user's real store.
+    /// Discovery reads `$CCM_AGY_ROOT`, else the store under agy's home. `var` answers only non-empty values.
+    pub fn resolve(var: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<EnvRoots, String> {
+        let home_dir = home.ok_or("no home folder (HOME is unset) to find ~/.claude and ~/.gemini in")?;
+        let claude_config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let claude_root = claude_config_dir.clone().unwrap_or_else(|| home_dir.join(".claude"));
+        let sandbox_root = var("CCM_AGY_ROOT").map(PathBuf::from);
+        let own_home = var("CCM_AGY_HOME").map(PathBuf::from).filter(|h| !same_dir(h, home_dir));
+        let agy_home = match (own_home, &sandbox_root) {
+            (Some(h), _) => Ok(h),
+            (None, Some(_)) => Err(AGY_HOME_REFUSAL.to_owned()),
+            (None, None) => Ok(home_dir.to_path_buf()),
+        };
+        let agy_root = sandbox_root.unwrap_or_else(|| agy_store(agy_home.as_deref().unwrap_or(home_dir)));
+        Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home })
+    }
+}
+
+/// agy's store under `home`.
+pub fn agy_store(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
+}
+
+/// Whether two paths name one folder, symlinks resolved.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+impl RealConfig {
+    /// The app's backend: the roots the environment names, the config dir `ConfigDir::from_process_env` finds, ccm's
+    /// own discovery cache, CLIs looked up on the login shell's PATH, and the real Zed.
+    pub fn from_env() -> Result<RealConfig, String> {
+        let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+        let home = var("HOME").map(PathBuf::from);
+        let roots = EnvRoots::resolve(var, home.as_deref())?;
+        let login_path = Arc::new(LoginPath::login_shell());
+        let opener = Arc::new(LoginZed { home: home.clone(), login: Arc::clone(&login_path) });
+        Ok(RealConfig {
+            claude_root: roots.claude_root,
+            claude_config_dir: roots.claude_config_dir,
+            agy_root: roots.agy_root,
+            agy_home: roots.agy_home,
+            config_dir: ConfigDir::from_process_env(),
+            cache_dir: claude_code_manager_core::store::paths::default_cache_dir(),
+            claude_binary: None,
+            home,
+            login_path,
+            opener,
+            dev_build: cfg!(debug_assertions),
+            local_offset: os_offset_at(),
+        })
+    }
+}
+
+/// The real Zed, found on the login PATH asked for when a folder is first opened.
+struct LoginZed {
+    home: Option<PathBuf>,
+    login: Arc<LoginPath>,
+}
+
+impl Opener for LoginZed {
+    fn open_zed(&self, dir: &Path) -> Result<(), String> {
+        ZedOpener::new(self.home.clone(), self.login.get()).open_zed(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn roots(vars: &[(&str, &str)]) -> EnvRoots {
+        let vars: HashMap<String, String> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        EnvRoots::resolve(|k| vars.get(k).cloned(), Some(Path::new("/nohome/u"))).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn the_defaults_are_the_users_own_folders() {
+        let got = roots(&[]);
+        assert_eq!(got.claude_root, Path::new("/nohome/u/.claude"));
+        assert_eq!(got.claude_config_dir, None);
+        assert_eq!(got.agy_root, Path::new("/nohome/u/.gemini/antigravity-cli"));
+        assert_eq!(got.agy_home, Ok(PathBuf::from("/nohome/u")));
+    }
+
+    #[test]
+    fn a_sandboxed_agy_store_needs_a_home_of_its_own() {
+        let got = roots(&[("CLAUDE_CONFIG_DIR", "/sb/claude"), ("CCM_AGY_ROOT", "/sb/agy")]);
+        assert_eq!((got.claude_root.as_path(), got.claude_config_dir.as_deref()), (Path::new("/sb/claude"), Some(Path::new("/sb/claude"))));
+        assert_eq!(got.agy_root, Path::new("/sb/agy"));
+        assert_eq!(got.agy_home, Err(AGY_HOME_REFUSAL.to_owned()));
+        let own = roots(&[("CCM_AGY_ROOT", "/sb/agy"), ("CCM_AGY_HOME", "/sb/home")]);
+        assert_eq!((own.agy_root.as_path(), own.agy_home), (Path::new("/sb/agy"), Ok(PathBuf::from("/sb/home"))));
+        let same = roots(&[("CCM_AGY_ROOT", "/sb/agy"), ("CCM_AGY_HOME", "/nohome/u")]);
+        assert!(same.agy_home.is_err(), "the user's own home is no sandbox");
+    }
+
+    #[test]
+    fn agys_own_home_alone_moves_the_store_discovery_reads() {
+        let got = roots(&[("CCM_AGY_HOME", "/sb/home")]);
+        assert_eq!((got.agy_root.as_path(), got.agy_home), (Path::new("/sb/home/.gemini/antigravity-cli"), Ok(PathBuf::from("/sb/home"))));
+    }
+
+    #[test]
+    fn no_home_is_an_error() {
+        assert!(EnvRoots::resolve(|_| None, None).is_err());
+    }
+}

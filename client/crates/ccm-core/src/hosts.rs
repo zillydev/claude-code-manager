@@ -1,0 +1,238 @@
+//! The host manager: every session's CLI host, app-wide, over drivers from any `DriverFactory`, so the real backend
+//! (real CLIs) and the fake one (scripted drivers) share one implementation.
+//!
+//! It runs the domain machines and nothing else decides: the `HostRegistry` (one host per session, spawned lazily on
+//! the first `Send`, never on open; generations, numbering, phases), a `Queue` per session (what to write and when, and
+//! what goes back to the composer), a `RequestLock` per session (one answer in flight; Close refused while the user is
+//! asked) and the focus `Router` (window ownership, the close guard, links). A driver event goes: sink →
+//! `HostRegistry::observe` (drops a replaced host's events, numbers them, authors phases) → the machines → driver
+//! inputs → `Event::Chat`, plus `Event::Activity` whenever a session's run state or phase changes.
+//!
+//! One lock holds all of it. Driver calls under it never block (a driver's writer thread owns its stdin); ending a
+//! driver can take `timing::CLOSE_GRACE`, so it happens after the lock is released.
+
+mod agy;
+mod chat;
+mod launch;
+mod session;
+mod step;
+mod windows;
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::machines::focus::{GuardScope, Router};
+use ccm_domain::machines::host::HostRegistry;
+use ccm_domain::session::{Provider, SessionId, SessionRow};
+use ccm_domain::window::{CloseDecision, WindowKey};
+use ccm_domain::{Command, Event};
+
+use crate::driver::{ChatDriver, DriverFactory};
+use crate::persist::ReturnedStore;
+use crate::timing;
+use crate::util::{lock, wait};
+
+pub use launch::{Cli, Launch};
+use session::Session;
+use step::Step;
+
+/// Where the backend's events go, in order; called under the hosts' lock, so it must never call back into `Hosts`.
+pub type EventSink = Arc<dyn Fn(Vec<Event>) + Send + Sync>;
+
+/// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`).
+pub trait ReturnedPrompts: Send + Sync {
+    /// Appends each session's texts after any already kept.
+    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()>;
+    /// Removes and returns what is kept for `session`, oldest first.
+    fn take(&self, session: &SessionId) -> io::Result<Vec<String>>;
+}
+
+impl ReturnedPrompts for ReturnedStore {
+    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()> {
+        self.keep_all(unread)
+    }
+
+    fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
+        ReturnedStore::take(self, session)
+    }
+}
+
+/// Every session's host, app-wide. Cheap to clone; every clone is the same manager.
+#[derive(Clone)]
+pub struct Hosts {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    factory: Arc<dyn DriverFactory>,
+    events: EventSink,
+    returned: Arc<dyn ReturnedPrompts>,
+    state: Mutex<State>,
+    closes: Arc<Closes>,
+}
+
+/// How many drivers are being ended off the lock: the quit waits for those a Close started as well as its own.
+#[derive(Default)]
+struct Closes {
+    running: Mutex<usize>,
+    changed: Condvar,
+}
+
+/// What the lock guards.
+#[derive(Default)]
+struct State {
+    registry: HostRegistry,
+    router: Router,
+    sessions: BTreeMap<SessionId, Session>,
+    /// Which session each driver generation belongs to: a rekey moves the session, never the generation.
+    generations: BTreeMap<u64, SessionId>,
+    /// Provider and working folder of every session discovery listed or `NewSession` minted.
+    catalog: BTreeMap<SessionId, (Provider, Option<String>)>,
+    /// The last `Event::Activity` sent, so an unchanged list is not sent again.
+    activity: Vec<ccm_domain::backend::SessionActivity>,
+    /// `shutdown` ran: windows closing now never close hosts again, and links go nowhere.
+    quitting: bool,
+    /// How the next host starts; a running one keeps what it started with.
+    launch: Launch,
+}
+
+impl Hosts {
+    /// A manager starting drivers from `factory` as `launch` says, sending its events to `events` and keeping unread
+    /// prompts no window can take in `returned`.
+    pub fn new(factory: Arc<dyn DriverFactory>, launch: Launch, events: EventSink, returned: Arc<dyn ReturnedPrompts>) -> Hosts {
+        let state = Mutex::new(State { launch, ..State::default() });
+        Hosts { inner: Arc::new(Inner { factory, events, returned, state, closes: Arc::default() }) }
+    }
+
+    /// Changes how later hosts start (Settings changed); running hosts keep what they started with.
+    pub fn configure(&self, edit: impl FnOnce(&mut Launch)) {
+        edit(&mut self.inner.lock().launch);
+    }
+
+    /// Notes each listed session's provider and working folder, which a host needs to start.
+    pub fn learn(&self, rows: &[SessionRow]) {
+        let mut state = self.inner.lock();
+        for row in rows {
+            state.catalog.insert(row.id.clone(), (row.provider, row.cwd.clone()));
+        }
+    }
+
+    /// Handles a command that is the host manager's (`NewSession`, `Chat`, the window commands, `OpenUrl`) and hands
+    /// any other back.
+    pub fn handle(&self, command: Command) -> Option<Command> {
+        match command {
+            Command::NewSession { provider, cwd } => self.step(|s| s.new_session(provider, cwd)),
+            Command::Chat { session, window, command } => self.step(|s| s.chat(&session, &window, command)),
+            Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
+            Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),
+            Command::WindowClosed { key } => self.step(|s| s.window_closed(&key)),
+            Command::WindowFocused { key } => self.step(|s| s.window_focused(&key)),
+            Command::WindowShows { key, session } => self.step(|s| s.window_shows(&key, session)),
+            Command::OpenUrl { url } => self.step(|s| s.open_url(&url)),
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Every session with a host, as `Event::Activity` last named them.
+    pub fn activity(&self) -> Vec<ccm_domain::backend::SessionActivity> {
+        self.inner.lock().activity.clone()
+    }
+
+    /// Whether `window` (or, with `None`, the app) may close: blocked while a host it owns runs or asks the user.
+    pub fn guard(&self, window: Option<&str>) -> CloseDecision {
+        let state = self.inner.lock();
+        match window.and_then(WindowKey::parse) {
+            Some(key) => state.router.guard(GuardScope::Window(&key)),
+            None => state.router.guard(GuardScope::App),
+        }
+    }
+
+    /// The process group of `session`'s CLI while it runs.
+    pub fn pgid(&self, session: &SessionId) -> Option<i32> {
+        self.inner.lock().sessions.get(session).and_then(|s| s.driver.as_ref()).and_then(|d| d.pgid())
+    }
+
+    /// Quit: closes every host, keeps every unread prompt in `returned` synchronously (the next launch's
+    /// `TakeReturned` gives it back), and waits up to `timing::EXIT_AFTER_FLUSH` for every CLI to end, those an earlier
+    /// Close is still ending included. A second call finds nothing to do.
+    pub fn shutdown(&self) {
+        let drivers = self.step(|s| s.quit());
+        let deadline = Instant::now() + timing::EXIT_AFTER_FLUSH;
+        for driver in drivers {
+            self.inner.closes.spawn(driver);
+        }
+        self.inner.closes.wait_all(deadline);
+    }
+
+    /// Runs `f` under the lock, sends what it queued, then ends the drivers it let go of, off the lock.
+    fn step<R>(&self, f: impl FnOnce(&mut Step<'_>) -> R) -> R {
+        let (result, closing) = {
+            let mut state = self.inner.lock();
+            let mut step = Step::new(&self.inner, &mut state);
+            let result = f(&mut step);
+            let (events, closing) = step.finish();
+            if !events.is_empty() {
+                (self.inner.events)(events);
+            }
+            (result, closing)
+        };
+        for driver in closing {
+            self.inner.closes.spawn(driver);
+        }
+        result
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// A driver of generation `host` reported `event`.
+    fn on_driver(self: &Arc<Inner>, host: u64, event: ChatEvent) {
+        Hosts { inner: Arc::clone(self) }.step(|s| s.driver_event(host, event));
+    }
+}
+
+impl Closes {
+    /// Ends `driver` on a thread of its own: it can take `timing::CLOSE_GRACE`.
+    fn spawn(self: &Arc<Closes>, mut driver: Box<dyn ChatDriver>) {
+        *self.lock() += 1;
+        let closes = Arc::clone(self);
+        let close = move || {
+            driver.close();
+            drop(driver);
+            closes.ended();
+        };
+        if let Err(err) = std::thread::Builder::new().name("ccm-host-close".into()).spawn(close) {
+            self.ended();
+            eprintln!("ccm-core: could not start a thread to end a CLI ({err}); its process group ends when the app does");
+        }
+    }
+
+    fn ended(&self) {
+        let mut running = self.lock();
+        *running = running.saturating_sub(1);
+        self.changed.notify_all();
+    }
+
+    /// Waits until no driver is being ended, or `deadline` passes.
+    fn wait_all(&self, deadline: Instant) {
+        let mut running = self.lock();
+        while *running > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            running = wait(&self.changed, running, left);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
+        lock(&self.running)
+    }
+}

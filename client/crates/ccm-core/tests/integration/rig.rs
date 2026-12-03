@@ -1,0 +1,331 @@
+//! One conversation on a real CLI through `RealBackend`: the lane's folders as the roots, a scratch working folder and a
+//! config dir of its own, every event kept in order, and every wait for an event itself (drained after the waker), bounded
+//! by `timing::REAL_CLI_EVENT`.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+
+use ccm_core::Backend;
+use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
+use ccm_core::process::wait_group_gone;
+use ccm_core::real::{LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::timing;
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
+use ccm_domain::backend::transcript::Transcript;
+use ccm_domain::machines::host::LiveTurn;
+use ccm_domain::{Command, Event, Provider, SessionId};
+
+pub const MAIN: &str = "main#1";
+
+/// A lane folder the wrapper exported; a bare `cargo test -- --ignored` stops here rather than touch the user's own.
+fn lane(var: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| {
+        panic!("{var} names no folder: run client/scripts/real-lane-tests.sh (make smoke-real-core), which claims the lanes")
+    })
+}
+
+/// How a turn ended, the host generation that ended it, and the `TurnEnded`'s index in `Rig::seen`.
+pub struct Ended {
+    pub ok: bool,
+    pub interrupted: bool,
+    pub host: u64,
+    pub at: usize,
+}
+
+pub struct Rig {
+    pub backend: RealBackend,
+    pub provider: Provider,
+    wakes: mpsc::Receiver<()>,
+    pub seen: Vec<Event>,
+    /// The conversation's ids, oldest first: the one `NewSession` minted, then any agy named it (`SessionRekeyed`).
+    ids: Vec<SessionId>,
+    /// Each prompt sent, with how many events were seen before it, so a live fold replays it where it happened.
+    sends: Vec<(usize, PromptId, String)>,
+    /// Every process group a host of the conversation ran in.
+    groups: BTreeSet<i32>,
+    pub claude_dir: PathBuf,
+    pub agy_home: PathBuf,
+    pub cwd: PathBuf,
+    name: &'static str,
+    started: Instant,
+    _scratch: tempfile::TempDir,
+    _config: tempfile::TempDir,
+}
+
+impl Rig {
+    /// A backend over the lanes, with a window open and listening, and a new `provider` conversation in a scratch folder
+    /// inside that provider's sandbox.
+    pub fn new(name: &'static str, provider: Provider) -> Rig {
+        let (claude_dir, agy_home) = (lane("CCM_REAL_CLAUDE_DIR"), lane("CCM_REAL_AGY_HOME"));
+        let sandbox = match provider {
+            Provider::Claude => &claude_dir,
+            Provider::Agy => &agy_home,
+        };
+        let scratch = tempfile::Builder::new().prefix("ccm-integ-").tempdir_in(sandbox).unwrap_or_else(|e| panic!("scratch: {e}"));
+        let cwd = scratch.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
+        let config = tempfile::tempdir().unwrap_or_else(|e| panic!("config dir: {e}"));
+        let path = std::env::var("PATH").ok();
+        let cfg = RealConfig {
+            claude_root: claude_dir.clone(),
+            claude_config_dir: Some(claude_dir.clone()),
+            agy_root: agy_store(&agy_home),
+            agy_home: Ok(agy_home.clone()),
+            config_dir: ConfigDir::new(config.path()),
+            cache_dir: None,
+            claude_binary: None,
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            login_path: Arc::new(LoginPath::fixed(path)),
+            opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
+            dev_build: false,
+            local_offset: Arc::new(|_| 0),
+        };
+        let backend = RealBackend::new(cfg).unwrap_or_else(|e| panic!("backend: {e}"));
+        let (tx, wakes) = mpsc::channel();
+        backend.add_waker(Arc::new(move || {
+            tx.send(()).ok();
+        }));
+        let mut rig = Rig {
+            backend,
+            provider,
+            wakes,
+            seen: Vec::new(),
+            ids: Vec::new(),
+            sends: Vec::new(),
+            groups: BTreeSet::new(),
+            claude_dir,
+            agy_home,
+            cwd,
+            name,
+            started: Instant::now(),
+            _scratch: scratch,
+            _config: config,
+        };
+        rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
+        rig.send(Command::WindowListening { key: MAIN.into() });
+        rig.send(Command::NewSession { provider, cwd: rig.cwd.display().to_string() });
+        let at = rig.wait(0, "the new session", |e| matches!(e, Event::SessionCreated { .. }));
+        let Event::SessionCreated { session, .. } = &rig.seen[at] else { panic!("not a SessionCreated") };
+        let session = session.clone();
+        rig.learn(session);
+        rig
+    }
+
+    pub fn send(&self, command: Command) {
+        self.backend.send(command);
+    }
+
+    /// The conversation's id now.
+    pub fn session(&self) -> SessionId {
+        self.ids.last().cloned().unwrap_or_else(|| panic!("no session yet"))
+    }
+
+    /// Whether the conversation was ever known as `id`.
+    pub fn named(&self, id: &SessionId) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn learn(&mut self, id: SessionId) {
+        record("sessions", id.as_str());
+        self.ids.push(id);
+    }
+
+    /// Takes the queued events, following the conversation through a rekey.
+    pub fn drain(&mut self) {
+        for event in self.backend.drain() {
+            if let Event::SessionRekeyed { from, to } = &event
+                && self.named(from)
+                && !self.named(to)
+            {
+                self.learn(to.clone());
+            }
+            self.seen.push(event);
+        }
+    }
+
+    /// How many events were seen so far: where a later wait starts looking.
+    pub fn mark(&mut self) -> usize {
+        self.drain();
+        self.seen.len()
+    }
+
+    /// The index of the first event at or after `from` that `done` accepts, waiting for it.
+    pub fn wait(&mut self, from: usize, what: &str, done: impl Fn(&Event) -> bool) -> usize {
+        self.wait_ids(from, what, |e, _| done(e))
+    }
+
+    /// `wait`, with `done` also given the conversation's ids as known after each drain.
+    fn wait_ids(&mut self, from: usize, what: &str, done: impl Fn(&Event, &[SessionId]) -> bool) -> usize {
+        let deadline = Instant::now() + timing::REAL_CLI_EVENT;
+        let mut looked = from;
+        loop {
+            self.drain();
+            if let Some(at) = self.seen.iter().skip(looked).position(|e| done(e, &self.ids)) {
+                return looked + at;
+            }
+            looked = self.seen.len().max(from);
+            if self.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+                panic!(
+                    "{} ({}): no {what} within {:?}; saw {:#?}",
+                    self.name,
+                    self.provider.as_str(),
+                    timing::REAL_CLI_EVENT,
+                    &self.seen[from..]
+                );
+            }
+        }
+    }
+
+    /// The conversation's first chat event at or after `from` that `done` accepts, with its index in `seen`.
+    pub fn chat_wait_at(&mut self, from: usize, what: &str, done: impl Fn(&ChatEvent) -> bool) -> (usize, ChatEnvelope) {
+        let at = self.wait_ids(from, what, |e, ids| matches!(e, Event::Chat(env) if ids.contains(&env.session) && done(&env.event)));
+        let Event::Chat(env) = &self.seen[at] else { panic!("not a chat event") };
+        (at, env.clone())
+    }
+
+    /// The conversation's first chat event at or after `from` that `done` accepts.
+    pub fn chat_wait(&mut self, from: usize, what: &str, done: impl Fn(&ChatEvent) -> bool) -> ChatEnvelope {
+        self.chat_wait_at(from, what, done).1
+    }
+
+    /// The conversation's chat events in `seen[from..to]` (`to` past the end: all of them).
+    pub fn chats_in(&self, from: usize, to: usize) -> Vec<&ChatEnvelope> {
+        self.seen[from..to.min(self.seen.len())]
+            .iter()
+            .filter_map(|e| if let Event::Chat(env) = e { Some(env) } else { None })
+            .filter(|env| self.named(&env.session))
+            .collect()
+    }
+
+    /// The conversation's chat events at or after `from`.
+    pub fn chats(&self, from: usize) -> Vec<&ChatEnvelope> {
+        self.chats_in(from, usize::MAX)
+    }
+
+    /// The text the conversation's deltas streamed in `seen[from..to]`.
+    pub fn streamed(&self, from: usize, to: usize) -> String {
+        self.chats_in(from, to)
+            .iter()
+            .filter_map(|env| if let ChatEvent::Delta { text, .. } = &env.event { Some(text.as_str()) } else { None })
+            .collect()
+    }
+
+    pub fn chat(&self, command: ChatCommand) {
+        self.send(Command::Chat { session: self.session(), window: MAIN.into(), command });
+    }
+
+    pub fn prompt(&mut self, text: &str) -> PromptId {
+        let prompt = PromptId(uuid::Uuid::new_v4().to_string());
+        let at = self.mark();
+        self.sends.push((at, prompt.clone(), text.to_owned()));
+        self.chat(ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() });
+        prompt
+    }
+
+    /// The conversation's first `TurnEnded` at or after `from`.
+    pub fn turn_end(&mut self, from: usize) -> Ended {
+        let (at, env) = self.chat_wait_at(from, "the turn's end", |e| matches!(e, ChatEvent::TurnEnded { .. }));
+        let ChatEvent::TurnEnded { ok, interrupted, .. } = env.event else { panic!("not a TurnEnded") };
+        Ended { ok, interrupted, host: env.host, at }
+    }
+
+    /// Notes the process group the conversation's CLI runs in now; it must be empty once the test ends.
+    pub fn note_group(&mut self) -> i32 {
+        let pgid = self.backend.pgid(&self.session()).unwrap_or_else(|| panic!("{}: no CLI runs for {}", self.name, self.session()));
+        if self.groups.insert(pgid) {
+            record("groups", &pgid.to_string());
+        }
+        pgid
+    }
+
+    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`.
+    pub fn session_files(&self) -> Vec<PathBuf> {
+        let id = self.session();
+        match self.provider {
+            Provider::Claude => {
+                let projects = std::fs::read_dir(self.claude_dir.join("projects")).unwrap_or_else(|e| panic!("projects/: {e}"));
+                projects.filter_map(Result::ok).map(|p| p.path().join(format!("{id}.jsonl"))).filter(|p| p.is_file()).collect()
+            }
+            Provider::Agy => {
+                Some(agy_store(&self.agy_home).join("conversations").join(format!("{id}.db"))).filter(|p| p.is_file()).into_iter().collect()
+            }
+        }
+    }
+
+    /// Opens the conversation's transcript as `view` and follows its deltas until `done` accepts it.
+    pub fn transcript(&mut self, view: u64, what: &str, done: impl Fn(&Transcript) -> bool) -> Transcript {
+        let from = self.mark();
+        self.send(Command::OpenTranscript { view, session: self.session(), branch: None });
+        let failed = |e: &Event| matches!(e, Event::Failed { what, .. } if what.contains("transcript"));
+        let at = self.wait(from, "the transcript", |e| matches!(e, Event::Transcript { view: v, .. } if *v == view) || failed(e));
+        let Event::Transcript { transcript, .. } = self.seen[at].clone() else {
+            panic!("opening the transcript failed: {:?}", self.seen[at])
+        };
+        let mut transcript = transcript;
+        let mut next = at + 1;
+        while !done(&transcript) {
+            let at = self.wait(next, what, |e| matches!(e, Event::TranscriptDelta { view: v, .. } if *v == view));
+            let Event::TranscriptDelta { delta, .. } = &self.seen[at] else { panic!("not a delta") };
+            transcript.turns.truncate(usize::try_from(delta.from).unwrap_or(usize::MAX));
+            transcript.turns.extend(delta.turns.iter().cloned());
+            next = at + 1;
+        }
+        self.send(Command::CloseTranscript { view });
+        transcript
+    }
+
+    /// A window's live fold of everything the conversation streamed: each prompt as it was sent, each chat event.
+    pub fn live(&self) -> LiveTurn {
+        let mut live = LiveTurn::new();
+        for (at, event) in self.seen.iter().enumerate() {
+            for (_, prompt, text) in self.sends.iter().filter(|(sent, ..)| *sent == at) {
+                live.sent(prompt.clone(), text.clone(), false);
+            }
+            if let Event::Chat(env) = event
+                && self.named(&env.session)
+            {
+                live.apply(&env.event);
+            }
+        }
+        live
+    }
+
+    /// Quits the backend, then checks every group the conversation ran in is empty and no process names its ids.
+    pub fn finish(mut self) {
+        self.drain();
+        let complaint = |e: &&Event| match e {
+            Event::Failed { .. } => true,
+            Event::Chat(env) => matches!(env.event, ChatEvent::Failure { .. } | ChatEvent::Refused { .. } | ChatEvent::CloseRefused { .. }),
+            _ => false,
+        };
+        let complaints: Vec<&Event> = self.seen.iter().filter(complaint).collect();
+        assert!(complaints.is_empty(), "{}: the backend reported failures: {complaints:#?}", self.name);
+        self.backend.shutdown();
+        for pgid in &self.groups {
+            assert!(wait_group_gone(*pgid, timing::HOST_END), "{}: process group {pgid} outlived the quit", self.name);
+        }
+        let mut left = Vec::new();
+        let gone = timing::poll_until(timing::HOST_END, || {
+            left = self.ids.iter().flat_map(|id| naming(id.as_str())).collect();
+            left.is_empty()
+        });
+        assert!(gone, "{}: processes still name the test's sessions: {left:#?}", self.name);
+        eprintln!("real-lane: {} ({}) passed in {:.1}s", self.name, self.provider.as_str(), self.started.elapsed().as_secs_f64());
+    }
+}
+
+/// Every process whose command line names `id` (`pgrep -lf`): a `claude --resume <id>`, or anything agy started for it.
+fn naming(id: &str) -> Vec<String> {
+    let out = std::process::Command::new("pgrep").args(["-lf", id]).output().unwrap_or_else(|e| panic!("pgrep: {e}"));
+    String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect()
+}
+
+/// Appends `line` to `$CCM_REAL_RUN/<file>`, where the wrapper reads what to check once every test is done.
+fn record(file: &str, line: &str) {
+    let Some(dir) = std::env::var_os("CCM_REAL_RUN") else { return };
+    let path = Path::new(&dir).join(file);
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    writeln!(f, "{line}").unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}

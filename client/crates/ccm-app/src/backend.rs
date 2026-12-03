@@ -1,4 +1,4 @@
-//! Which backend the windows drive: the user's Claude Code sessions, or `FakeBackend` for
+//! Which backend the windows drive: the user's sessions and CLIs (`RealBackend::from_env`), or `FakeBackend` for
 //! `--fake-backend` / `--fake-scenario=NAME` runs (headless snapshots and scripts), which touch no disk.
 
 use std::sync::Arc;
@@ -26,6 +26,5 @@ pub fn choose(args: &[String]) -> Result<Arc<dyn Backend>, String> {
     if rune::is_headless() {
         return Err(format!("a headless run needs {FAKE_FLAG} or {SCENARIO_FLAG}=NAME: it never reads the real sessions"));
     }
-    let root = RealBackend::default_root().ok_or("no home folder to find ~/.claude in")?;
-    Ok(Arc::new(RealBackend::new(root)))
+    Ok(Arc::new(RealBackend::from_env()?))
 }

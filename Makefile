@@ -1,4 +1,4 @@
-.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core print clean
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
 .DEFAULT_GOAL := help
@@ -23,6 +23,7 @@ help:
 	  claude-version 'check the SDK wire recordings match the installed claude' \
 	  proofs 'replay every scripts/proofs/*.sh on a fresh agent copy' \
 	  smoke-real 'the installed claude and agy in the hidden copy (real model turns)' \
+	  smoke-real-core "ccm-core's L2 tests against the installed claude and agy on the lanes (real model turns)" \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output and node_modules'
 
@@ -111,6 +112,11 @@ proofs:
 # so never part of `test` or `proofs`. `scripts/smoke-real.sh claude` or `agy` runs one.
 smoke-real:
 	scripts/smoke-real.sh
+
+# The Rust client's opt-in real-lane L2 tests (client/scripts/real-lane-tests.sh): RealBackend driving the installed
+# claude and agy on the agents' lanes. Real model turns, so never part of `test` or `proofs`.
+smoke-real-core:
+	client/scripts/real-lane-tests.sh
 
 # Print session list (quick smoke test of the CLI, core and the cross-session store)
 print:

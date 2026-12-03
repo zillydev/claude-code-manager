@@ -5,3 +5,61 @@ use std::time::Duration;
 
 /// How long the process may take to end once the backend has stopped, before Rune ends it.
 pub const EXIT_AFTER_FLUSH: Duration = Duration::from_secs(3);
+
+/// How long a CLI's process group has to exit after SIGTERM before it is SIGKILLed (agy needs about 2.2 s).
+pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long to wait for the kernel to reap a SIGKILLed group leader.
+pub const KILL_REAP: Duration = Duration::from_millis(500);
+
+/// How long a driver's exit report waits for the CLI's stdout and stderr to reach EOF once its group is gone: a
+/// descendant that left the group (an MCP server's browser) can hold them open for good.
+pub const PIPE_DRAIN: Duration = Duration::from_millis(500);
+
+/// How long a read of agy's `conversations/<id>.db` waits for agy's write lock: the turn-outcome check reads between
+/// agy's writes and gives up rather than stall the host (the KB's 100 ms).
+pub const AGY_DB_BUSY: Duration = Duration::from_millis(100);
+
+/// How long `zed -n <dir>` may take to hand the folder to Zed before it is ended and the open reported as failed.
+pub const ZED_OPEN_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How old a store's temp file must be before the startup sweep removes it: a younger one may be another process's
+/// write in flight (the installed app and a dev build share the config dir).
+pub const STALE_TMP_AGE: Duration = Duration::from_secs(60);
+
+/// How often `poll_until` re-checks a condition nothing can notify about (a process group emptying out).
+pub const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Re-checks `done` every `POLL_INTERVAL` until it holds or `timeout` passes; whether it held. Only for states the OS
+/// gives no event for: anything a channel, a child's exit or a watcher can report must be awaited instead.
+pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// How long a live tail lets a burst of writes settle after the first wakes it: a turn lands as several writes, and
+/// one read after them sees the whole turn.
+pub const TAIL_DEBOUNCE: Duration = Duration::from_millis(80);
+
+/// How often the backend's poller re-checks the session roots for a change nothing woke it for (a CLI outside the app
+/// writing its file). A host's state change wakes it at once.
+pub const DISCOVERY_POLL: Duration = Duration::from_secs(2);
+
+/// How long a delete waits for an idle host it closed to be gone: `CLOSE_GRACE`, then `KILL_REAP`, then `PIPE_DRAIN`.
+pub const HOST_END: Duration = Duration::from_millis(4000);
+
+/// How long `FakeBackend` waits at construction for each mid-turn session to park where its scenario says (a held
+/// point, an open card): a scripted driver gets there in microseconds, so only a broken script reaches it.
+pub const FAKE_SCENARIO_START: Duration = Duration::from_secs(10);
+
+/// How long an opt-in real-lane test (`tests/integration`) waits for one event of the real `claude` or `agy`: a start,
+/// a resume, a reply from the lane's cheapest model. A passing run spends seconds; only a stuck CLI reaches it.
+pub const REAL_CLI_EVENT: Duration = Duration::from_secs(180);

@@ -1,0 +1,110 @@
+//! The session store as the backend reads and changes it: plain synchronous adapters over claude-code-manager-core
+//! (discovery, transcripts, the live tail, fork, delete and global find) that speak `ccm_domain` types. Every
+//! call blocks on disk, so the backend runs them on worker threads; nothing here reads the user's default roots: the
+//! caller names both roots and the discovery cache.
+
+mod discover;
+mod follow;
+mod mutate;
+mod search;
+mod tail;
+mod transcript;
+mod turns;
+
+use std::path::{Component, Path, PathBuf};
+
+use ccm_domain::backend::find::FindPage;
+use ccm_domain::{Provider, SessionId, SessionRow};
+
+pub use claude_code_manager_core::store::paths::Roots;
+pub use claude_code_manager_core::store::{DiscoverCache, External};
+pub use discover::{Activity, Discovered};
+pub use follow::Follower;
+pub use mutate::{Deleted, Forked};
+pub(crate) use search::find_ci;
+pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
+pub use tail::Tail;
+pub use transcript::Opened;
+
+/// One session's file, as an operation needs it: what discovery listed, or what a caller resolved itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFile {
+    pub id: SessionId,
+    pub provider: Provider,
+    /// A Claude `.jsonl` or an Agy `conversations/<id>.db`.
+    pub path: PathBuf,
+    /// The project label the transcript header shows.
+    pub project: String,
+}
+
+impl From<&SessionRow> for SessionFile {
+    fn from(row: &SessionRow) -> SessionFile {
+        SessionFile { id: row.id.clone(), provider: row.provider, path: PathBuf::from(&row.file_path), project: row.project.clone() }
+    }
+}
+
+/// Both providers' roots and the one discovery cache every poll shares. `Send + Sync`: one per process, used from any
+/// worker thread.
+pub struct Store {
+    roots: Roots,
+    cache: DiscoverCache,
+}
+
+impl Store {
+    /// A store over exactly `roots`; `cache` is `DiscoverCache::in_memory()` or one in a directory the caller owns.
+    pub fn new(roots: Roots, cache: DiscoverCache) -> Store {
+        Store { roots, cache }
+    }
+
+    /// The roots every call reads and changes.
+    pub fn roots(&self) -> &Roots {
+        &self.roots
+    }
+
+    /// Every session under both roots, most recently changed first, as idle rows.
+    pub fn discover(&self) -> Result<Discovered, String> {
+        discover::discover(&self.roots, &self.cache)
+    }
+
+    /// A cheap hash that changes when a session appears, goes, grows or is renamed. Take it before `discover` so a
+    /// file written during the walk changes the next one.
+    pub fn signature(&self) -> u64 {
+        claude_code_manager_core::store::dir_signature(&self.roots)
+    }
+
+    /// Sessions touched within `recent_secs`, and Agy sessions another process holds open, with what their files say.
+    pub fn activity(&self, recent_secs: u64) -> Vec<Activity> {
+        discover::activity(&self.roots, recent_secs)
+    }
+
+    /// Renders `file` (the rewound branch ending at message `branch`, when that names one) and the tail that follows
+    /// it; a branch view has none.
+    pub fn open(&self, file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
+        transcript::open(file, branch)
+    }
+
+    /// Copies `file` up to and including message `at_message` into a new session beside it.
+    pub fn fork(&self, file: &SessionFile, at_message: &str) -> Result<Forked, String> {
+        mutate::fork(&self.roots, file, at_message)
+    }
+
+    /// Deletes each of `files`: a Claude session moves to its root's trash, an Agy one is removed unless an `agy`
+    /// process holds it open. One refusal never stops the rest.
+    pub fn delete(&self, files: &[SessionFile]) -> Deleted {
+        mutate::delete(&self.roots, files)
+    }
+
+    /// Global find over the sessions `rows` lists, narrowed by `request`; see [`SearchRequest`].
+    pub fn search(&self, rows: &[SessionRow], request: &SearchRequest) -> FindPage {
+        search::search(rows, request)
+    }
+}
+
+/// Whether `path` lies under `dir`, compared as given and, failing that, with symlinks resolved. A `..` refuses outright:
+/// `Path::starts_with` compares components, so `<dir>/../elsewhere` would pass.
+fn is_under(path: &Path, dir: &Path) -> bool {
+    if path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    path.starts_with(dir) || matches!((path.canonicalize(), dir.canonicalize()), (Ok(p), Ok(d)) if p.starts_with(&d))
+}

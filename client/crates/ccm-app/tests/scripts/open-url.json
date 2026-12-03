@@ -1,4 +1,4 @@
 [
-  {"t": 0.1, "open_url": "ccm://session/9a1e7b30-4d2c-4b8e-b5f6-7e8d9c0a1b32"},
+  {"t": 0.1, "open_url": "claude-code-manager://session/9a1e7b30-4d2c-4b8e-b5f6-7e8d9c0a1b32"},
   {"t": 0.3, "type": "mark", "name": "end"}
 ]

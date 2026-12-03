@@ -1,0 +1,296 @@
+//! claude-code-manager-core's rendered turns as the domain's `Turn`s. A compaction's summary (Claude's
+//! `isCompactSummary` line, Agy's checkpoint text) folds into the divider before it, a command's output into its
+//! command, and a reply's next line into the reply, the same joins core makes, so a full render and a tail agree.
+
+use std::collections::HashSet;
+
+use ccm_domain::backend::chat::ImageAttachment;
+use ccm_domain::backend::transcript::{Block, FileChange, FileChanges, Hunk, PeerKind, ToolResult, Turn, TurnKind, TurnStats};
+use claude_code_manager_core::session::display;
+use claude_code_manager_core::session::event::{Event, MessageContent, UserBlock};
+use claude_code_manager_core::session::file_changes;
+use claude_code_manager_core::session::render::{RenderedBlock, RenderedImage, RenderedTurn, SessionStats, ToolResultUpdate};
+
+/// The uuids of Claude's compaction summary lines among `events`.
+pub(super) fn compact_summaries(events: &[Event]) -> HashSet<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::User(u) if u.is_compact_summary == Some(true) => u.uuid.map(|u| u.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every turn of a render, joined.
+pub(super) fn map_all(rendered: &[RenderedTurn], compact: &HashSet<String>) -> Vec<Turn> {
+    let mut turns = Vec::with_capacity(rendered.len());
+    for t in rendered {
+        push(&mut turns, t, compact);
+    }
+    turns
+}
+
+/// Appends `t` to `turns`, joining it into the last turn where it continues that one.
+pub(super) fn push(turns: &mut Vec<Turn>, t: &RenderedTurn, compact: &HashSet<String>) {
+    match t {
+        // An output whose command is not the turn before draws nothing, as in core.
+        RenderedTurn::CommandOutput { parent, text, uuids, .. } => {
+            if let Some(Turn { uuids: had, kind: TurnKind::Command { output: output @ None, .. }, .. }) = turns.last_mut()
+                && had.first() == Some(parent)
+            {
+                *output = Some(text.clone());
+                had.extend(uuids.iter().cloned());
+            }
+        }
+        // A `!` command's output read in a later batch than the command: the full render makes the two lines one turn.
+        RenderedTurn::Bash { command: None, stdout, stderr, uuids, .. } if awaits_output(turns.last()) => {
+            if let Some(Turn { uuids: had, kind: TurnKind::Bash { output, .. }, .. }) = turns.last_mut() {
+                *output = bash_output(stdout, stderr);
+                had.extend(uuids.iter().cloned());
+            }
+        }
+        RenderedTurn::Summary { timestamp, content } => {
+            if !fold_summary(turns, content, None, timestamp.map(|t| t.timestamp_millis())) {
+                turns.push(bare(
+                    String::new(),
+                    Vec::new(),
+                    timestamp.map(|t| t.timestamp_millis()),
+                    TurnKind::System { text: content.clone() },
+                ));
+            }
+        }
+        RenderedTurn::User { uuid, text, timestamp, .. }
+            if compact.contains(uuid) && fold_summary(turns, text, Some(uuid), timestamp.map(|t| t.timestamp_millis())) => {}
+        t => {
+            let turn = turn(t);
+            match turns.last_mut() {
+                Some(last) if is_reply(last) && is_reply(&turn) => continue_reply(last, turn),
+                _ => turns.push(turn),
+            }
+        }
+    }
+}
+
+/// Folds the lines at the head of a tail batch that only answer calls into `turns`' last reply, as a full render does:
+/// they join its uuids and carry its fork cut, which the batch's own render cannot do without the reply in it.
+pub(super) fn fold_leading_results(turns: &mut [Turn], events: &[Event]) {
+    let Some(last) = turns.last_mut().filter(|t| is_reply(t)) else { return };
+    for e in events {
+        let Some(uuid) = e.uuid() else { continue };
+        let follows = e.parent_uuid().is_some_and(|p| last.uuids.last() == Some(&p.to_string()));
+        if !follows || e.is_sidechain() || !answers_only(e) {
+            return;
+        }
+        last.uuids.push(uuid.to_string());
+        last.fork_uuid = Some(uuid.to_string());
+    }
+}
+
+/// A user line holding tool results and nothing else.
+fn answers_only(e: &Event) -> bool {
+    matches!(e, Event::User(u) if matches!(&u.message.content,
+        MessageContent::Blocks(b) if !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. }))))
+}
+
+/// A `!` command still on its one line, which its output line joins.
+fn awaits_output(turn: Option<&Turn>) -> bool {
+    matches!(turn, Some(Turn { uuids, kind: TurnKind::Bash { output: None, .. }, .. }) if uuids.len() == 1)
+}
+
+fn is_reply(t: &Turn) -> bool {
+    matches!(t.kind, TurnKind::Assistant { .. })
+}
+
+/// Puts a compaction's summary into the divider just before it, which then stands for the summary's line.
+fn fold_summary(turns: &mut [Turn], text: &str, uuid: Option<&str>, at_ms: Option<i64>) -> bool {
+    let Some(last) = turns.last_mut() else { return false };
+    let TurnKind::Compaction { summary: summary @ None, .. } = &mut last.kind else { return false };
+    *summary = Some(text.to_owned());
+    if let Some(uuid) = uuid {
+        last.uuid = uuid.to_owned();
+        last.uuids = vec![uuid.to_owned()];
+        last.fork_uuid = Some(uuid.to_owned());
+    }
+    last.at_ms = last.at_ms.or(at_ms);
+    true
+}
+
+/// `next`'s blocks and lines carry on the reply `last`: the head stays, the fork cut moves to `next`'s last line.
+pub(super) fn continue_reply(last: &mut Turn, next: Turn) {
+    let Turn { uuids, message_ids, fork_uuid, kind, .. } = next;
+    let (TurnKind::Assistant { model, effort, blocks }, TurnKind::Assistant { model: m2, effort: e2, blocks: b2 }) = (&mut last.kind, kind)
+    else {
+        return;
+    };
+    blocks.extend(b2);
+    if model.is_none() {
+        *model = m2;
+    }
+    if effort.is_none() {
+        *effort = e2;
+    }
+    last.uuids.extend(uuids);
+    last.message_ids.extend(message_ids);
+    if fork_uuid.is_some() {
+        last.fork_uuid = fork_uuid;
+    }
+}
+
+fn bare(uuid: String, uuids: Vec<String>, at_ms: Option<i64>, kind: TurnKind) -> Turn {
+    Turn { uuid, uuids, sent_as: None, merged_uuids: Vec::new(), message_ids: Vec::new(), fork_uuid: None, at_ms, kind }
+}
+
+/// A one-line turn's uuids: its own, when it has one.
+fn own(uuid: &str) -> Vec<String> {
+    Some(uuid.to_owned()).filter(|u| !u.is_empty()).into_iter().collect()
+}
+
+/// The head of a turn with no uuid of its own: its first line's.
+fn head(uuids: &[String]) -> String {
+    uuids.first().cloned().unwrap_or_default()
+}
+
+fn turn(t: &RenderedTurn) -> Turn {
+    let at_ms = t.timestamp().map(|t| t.timestamp_millis());
+    match t {
+        RenderedTurn::User { text, images, uuid, fork_uuid, uuids, sent_as, merged_uuids, .. } => Turn {
+            uuid: uuid.clone(),
+            uuids: uuids.clone(),
+            sent_as: sent_as.clone(),
+            merged_uuids: merged_uuids.clone(),
+            message_ids: Vec::new(),
+            fork_uuid: Some(fork_uuid.clone()).filter(|f| !f.is_empty()),
+            at_ms,
+            kind: TurnKind::User { text: text.clone(), images: self::images(images) },
+        },
+        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, .. } => Turn {
+            uuid: uuid.clone(),
+            uuids: uuids.clone(),
+            sent_as: None,
+            merged_uuids: Vec::new(),
+            message_ids: message_ids.clone(),
+            fork_uuid: Some(fork_uuid.clone()).filter(|f| !f.is_empty()),
+            at_ms,
+            kind: TurnKind::Assistant { model: model.clone(), effort: effort.clone(), blocks: blocks.iter().map(block).collect() },
+        },
+        RenderedTurn::Command { command, uuids, output, .. } => {
+            bare(head(uuids), uuids.clone(), at_ms, TurnKind::Command { command: command.clone(), output: output.clone() })
+        }
+        RenderedTurn::Bash { command, stdout, stderr, uuids, .. } => bare(
+            head(uuids),
+            uuids.clone(),
+            at_ms,
+            TurnKind::Bash { command: command.clone().unwrap_or_default(), output: bash_output(stdout, stderr) },
+        ),
+        RenderedTurn::System { content, .. } | RenderedTurn::Summary { content, .. } => {
+            bare(String::new(), Vec::new(), at_ms, TurnKind::System { text: content.clone() })
+        }
+        RenderedTurn::TaskNotification { uuid, status, summary, result, .. } => {
+            let mut text = if status.is_empty() { summary.clone() } else { format!("{summary} ({status})") };
+            if !result.is_empty() {
+                text = format!("{text}\n\n{result}");
+            }
+            bare(uuid.clone(), own(uuid), at_ms, TurnKind::TaskNotification { text })
+        }
+        RenderedTurn::PeerMessage { uuid, kind, from, color, tag, body, .. } => {
+            let kind = match kind {
+                display::PeerKind::Teammate => PeerKind::Teammate,
+                display::PeerKind::Subagent => PeerKind::Subagent,
+                display::PeerKind::Session => PeerKind::Session,
+            };
+            let text = body.clone();
+            bare(
+                uuid.clone(),
+                own(uuid),
+                at_ms,
+                TurnKind::PeerMessage { kind, from: from.clone(), color: color.clone(), tag: tag.clone(), text },
+            )
+        }
+        RenderedTurn::ApiError { text, .. } => bare(String::new(), Vec::new(), at_ms, TurnKind::ApiError { text: text.clone() }),
+        RenderedTurn::Interrupted { uuids, .. } => bare(head(uuids), uuids.clone(), at_ms, TurnKind::Interrupted),
+        RenderedTurn::Compaction { messages_before } => {
+            let messages_before = u32::try_from(*messages_before).unwrap_or(u32::MAX);
+            bare(String::new(), Vec::new(), at_ms, TurnKind::Compaction { messages_before, summary: None })
+        }
+        // `push` joins outputs before they get here; one that reaches this draws as its text.
+        RenderedTurn::CommandOutput { text, uuids, .. } => bare(head(uuids), uuids.clone(), at_ms, TurnKind::System { text: text.clone() }),
+    }
+}
+
+/// What a `!` command printed: stdout, then stderr, each only when non-empty.
+fn bash_output(stdout: &str, stderr: &str) -> Option<String> {
+    let printed: Vec<&str> = [stdout, stderr].into_iter().filter(|s| !s.is_empty()).collect();
+    (!printed.is_empty()).then(|| printed.join("\n"))
+}
+
+fn block(b: &RenderedBlock) -> Block {
+    match b {
+        RenderedBlock::Text { text } => Block::Text { text: text.clone() },
+        RenderedBlock::Thinking { thinking } => Block::Thinking { text: thinking.clone() },
+        RenderedBlock::ThinkingSummary { text } => Block::Thinking { text: text.clone() },
+        RenderedBlock::Narration { text } => Block::Narration { text: text.clone() },
+        RenderedBlock::ToolCall { id, name, input_summary, input_full, result } => Block::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            input_json: input_full.to_string(),
+            summary: input_summary.clone(),
+            result: result.as_ref().map(|r| ToolResult {
+                tool_id: id.clone(),
+                text: r.text.clone(),
+                is_error: r.is_error,
+                images: images(&r.images),
+                file_changes: r.file_changes.as_deref().map(changes),
+            }),
+        },
+    }
+}
+
+/// The header's figures: `input_tokens` counts every input token the API processed, cache reads and writes included.
+pub(super) fn stats(s: &SessionStats, events: usize) -> TurnStats {
+    TurnStats {
+        input_tokens: s.tokens.input + s.tokens.cache_creation + s.tokens.cache_read,
+        output_tokens: s.tokens.output,
+        context_tokens: s.context_tokens,
+        messages: u32::try_from(events).unwrap_or(u32::MAX),
+    }
+}
+
+pub(super) fn result(u: &ToolResultUpdate) -> ToolResult {
+    ToolResult {
+        tool_id: u.tool_use_id.clone(),
+        text: u.text.clone(),
+        is_error: u.is_error,
+        images: images(&u.images),
+        file_changes: u.file_changes.as_ref().map(changes),
+    }
+}
+
+fn images(images: &[RenderedImage]) -> Vec<ImageAttachment> {
+    images.iter().map(|i| ImageAttachment { media_type: i.media_type.clone(), base64: i.data.clone() }).collect()
+}
+
+fn changes(c: &file_changes::FileChanges) -> FileChanges {
+    let hunk = |h: &file_changes::Hunk| Hunk {
+        old_start: h.old_start,
+        old_lines: h.old_lines,
+        new_start: h.new_start,
+        new_lines: h.new_lines,
+        lines: h.lines.clone(),
+    };
+    let file =
+        |f: &file_changes::FileChange| FileChange { path: f.path.clone(), created: f.created, hunks: f.hunks.iter().map(hunk).collect() };
+    FileChanges { files: c.files.iter().map(file).collect(), more: u64::try_from(c.more).unwrap_or(u64::MAX) }
+}
+
+/// Shows `r` under its call in `turn`, if `turn` made that call.
+pub(super) fn settle(turn: &mut Turn, r: &ToolResult) {
+    let TurnKind::Assistant { blocks, .. } = &mut turn.kind else { return };
+    for b in blocks {
+        if let Block::ToolCall { id, result, .. } = b
+            && *id == r.tool_id
+        {
+            *result = Some(r.clone());
+        }
+    }
+}

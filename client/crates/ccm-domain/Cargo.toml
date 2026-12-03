@@ -7,6 +7,8 @@ publish.workspace = true
 
 # Pure logic only: no I/O, no async, no Rune and no claude-code-manager-core (check-structure.sh holds it to that).
 [dependencies]
+serde.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

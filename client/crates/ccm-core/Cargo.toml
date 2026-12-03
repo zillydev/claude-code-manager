@@ -9,8 +9,15 @@ publish.workspace = true
 [dependencies]
 ccm-domain.workspace = true
 claude-code-manager-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
 
 [dev-dependencies]
+# testkit builds Antigravity CLI roots (real SQLite + protobuf) for the store tests.
+claude-code-manager-core = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 
 [lints]

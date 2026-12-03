@@ -1,0 +1,200 @@
+//! What the backend sends on its own: the poller's list (a new file, a host's state laid over its row, a session an
+//! outside CLI runs), a follower's deltas for its view only, and the status file, written only while Settings ask for it
+//! and it changed, and removed at the quit.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use ccm_core::Backend;
+use ccm_core::persist::ConfigStore;
+use ccm_core::real::agy_store;
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent};
+use ccm_domain::{Command, Event, Provider, SessionId, SessionState};
+use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
+use serde_json::Value;
+
+use super::Rig;
+use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
+use crate::{MAIN, sid};
+
+const LIVE: &str = "bbbbbbbb-2222-4222-8222-000000000002";
+
+/// One user line and its reply, uuids `n` and `n + 1`, after line `parent`.
+fn exchange(n: u8, parent: Option<u8>, text: &str) -> String {
+    line(user(text), LIVE, n, parent, u32::from(n))
+        + &line(text_reply(&format!("msg_{n}"), &format!("re: {text}")), LIVE, n + 1, Some(n), u32::from(n) + 1)
+}
+
+#[test]
+fn the_poller_lists_a_new_session_file_unasked() {
+    let mut rig = Rig::new();
+    rig.sessions_until("the first pass", <[_]>::is_empty);
+    write_session(&rig.dirs().claude, "-work-app", RICH_ID, RICH);
+    rig.sessions_until("the new file", |rows| rows.iter().any(|r| r.id.as_str() == RICH_ID));
+}
+
+#[test]
+fn the_poller_lays_a_hosts_state_over_its_row() {
+    // A listed session, so each host change's wake lays its state at once rather than at the next unasked pass.
+    let mut rig = Rig::with(|dirs, _| {
+        let work = dirs.work.display().to_string();
+        drop(write_session(&dirs.claude, "-work-app", RICH_ID, &RICH.replace("/work/app", &work)));
+    });
+    rig.window(MAIN);
+    let s = sid(RICH_ID);
+    rig.sessions_until("the listed session", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Idle));
+    rig.prompt(&s, "hold");
+    rig.sessions_until("the running row", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Running));
+    rig.chat(&s, ChatCommand::Stop);
+    rig.sessions_until("the idle row", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Idle));
+}
+
+#[test]
+fn a_follower_sends_its_views_deltas_until_the_view_closes() {
+    let mut rig = Rig::with(|dirs, _| drop(write_session(&dirs.claude, "-work-app", LIVE, &exchange(1, None, "first"))));
+    let file = rig.dirs().claude.join(format!("projects/-work-app/{LIVE}.jsonl"));
+    rig.send(Command::OpenTranscript { view: 7, session: sid(LIVE), branch: None });
+    let Event::Transcript { transcript, .. } = rig.until("the render", |e| matches!(e, Event::Transcript { view: 7, .. })) else {
+        panic!()
+    };
+    let shown = transcript.turns.len();
+    append(&file, &exchange(3, Some(2), "second"));
+    let Event::TranscriptDelta { delta, .. } = rig.until("the delta", |e| matches!(e, Event::TranscriptDelta { view: 7, .. })) else {
+        panic!()
+    };
+    assert_eq!(delta.from as usize, shown, "the new turns follow the shown ones");
+    assert!(delta.turns.len() >= 2, "{delta:#?}");
+
+    rig.send(Command::CloseTranscript { view: 7 });
+    append(&file, &exchange(5, Some(4), "third"));
+    rig.send(Command::OpenTranscript { view: 8, session: sid(LIVE), branch: None });
+    rig.until("the second render", |e| matches!(e, Event::Transcript { view: 8, .. }));
+    let closed_at = rig.seen.len();
+    append(&file, &exchange(7, Some(6), "fourth"));
+    rig.until("the second view's delta", |e| matches!(e, Event::TranscriptDelta { view: 8, .. }));
+    let stale = rig.seen[closed_at..].iter().any(|e| matches!(e, Event::TranscriptDelta { view: 7, .. }));
+    assert!(!stale, "a closed view hears nothing more");
+}
+
+fn status(path: &Path) -> Option<(u64, Value)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let inode = std::fs::metadata(path).ok()?.ino();
+    Some((inode, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))))
+}
+
+fn state_of(doc: &Value, session: &SessionId) -> Option<String> {
+    doc["sessions"][session.as_str()]["state"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit() {
+    let mut rig = Rig::new();
+    let path = rig.dirs().config.join("session-status.rune.json");
+    let tauri = rig.dirs().config.join("session-status.json");
+    std::fs::write(&tauri, "the Tauri app's file").unwrap_or_else(|e| panic!("{e}"));
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "hold");
+    rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
+    rig.host_state(&s, SessionState::Running);
+    rig.backend.poll_now();
+    assert!(!path.exists(), "Settings leave publishing off");
+
+    let mut config = ConfigStore::new(rig.dirs().config.join("config.json")).load();
+    config.integrations.publish_status = true;
+    rig.send(Command::SaveSettings(config));
+    rig.until("publishing on", |e| matches!(e, Event::Settings(c) if c.integrations.publish_status));
+    rig.backend.poll_now();
+    let (inode, doc) = status(&path).unwrap_or_else(|| panic!("no status file"));
+    assert_eq!(state_of(&doc, &s).as_deref(), Some("running"), "{doc:#}");
+    assert_eq!((doc["sessions"][s.as_str()]["hosted"].as_bool(), doc["sessions"][s.as_str()]["window"].as_i64()), (Some(true), Some(42)));
+    rig.backend.poll_now();
+    assert_eq!(status(&path).map(|(i, _)| i), Some(inode), "nothing changed, so nothing was written");
+
+    rig.chat(&s, ChatCommand::Stop);
+    rig.host_state(&s, SessionState::Idle);
+    rig.backend.poll_now();
+    let (rewritten, doc) = status(&path).unwrap_or_else(|| panic!("no status file"));
+    assert_ne!(rewritten, inode);
+    assert_eq!(state_of(&doc, &s).as_deref(), Some("idle"), "{doc:#}");
+
+    rig.backend.shutdown();
+    assert!(!path.exists(), "the quit removes the file");
+    assert_eq!(std::fs::read_to_string(&tauri).ok().as_deref(), Some("the Tauri app's file"), "the Tauri app's file is never touched");
+}
+
+/// A prompt line written `ago` seconds before now, so its turn is the CLI's move.
+fn prompt_line(session: &str, ago: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let at = i64::try_from(now - ago).unwrap_or_else(|e| panic!("{e}"));
+    let minute = ccm_domain::find::query::LocalDateTime::from_epoch_secs(at, 0).unwrap_or_else(|| panic!("a minute"));
+    let stamp = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", minute.year, minute.month, minute.day, minute.hour, minute.minute, at % 60);
+    line(user("keep going"), session, 1, None, 0).replace("2026-11-30T11:00:00Z", &stamp)
+}
+
+#[test]
+fn a_session_mid_turn_in_an_outside_cli_lists_and_publishes_as_running() {
+    let (fresh, stale) = ("eeeeeeee-5555-4555-8555-000000000005", "ffffffff-6666-4666-8666-000000000006");
+    let mut rig = Rig::with(|dirs, _| {
+        write_session(&dirs.claude, "-work-app", fresh, &prompt_line(fresh, 5));
+        write_session(&dirs.claude, "-work-app", stale, &prompt_line(stale, 600));
+    });
+    let mut config = ConfigStore::new(rig.dirs().config.join("config.json")).load();
+    config.integrations.publish_status = true;
+    rig.send(Command::SaveSettings(config));
+    rig.until("publishing on", |e| matches!(e, Event::Settings(c) if c.integrations.publish_status));
+    rig.send(Command::LoadSessions);
+    let rows = rig.sessions_until("both sessions", |rows| rows.len() == 2);
+    let state = |id: &str| rows.iter().find(|r| r.id.as_str() == id).map(|r| r.state);
+    assert_eq!((state(fresh), state(stale)), (Some(SessionState::Running), Some(SessionState::Idle)), "no host here runs either");
+
+    rig.backend.poll_now();
+    let (_, doc) = status(&rig.dirs().config.join("session-status.rune.json")).unwrap_or_else(|| panic!("no status file"));
+    assert_eq!(state_of(&doc, &sid(fresh)).as_deref(), Some("running"), "{doc:#}");
+    assert_eq!(doc["sessions"][fresh]["hosted"].as_bool(), Some(false));
+    assert_eq!(state_of(&doc, &sid(stale)), None, "a stale unfinished turn is not running, and never viewed is never unread");
+}
+
+#[test]
+fn a_turn_a_host_here_left_unfinished_is_not_running_once_the_host_is_gone() {
+    let mut rig = Rig::new();
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "hold");
+    rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
+    rig.chat(&s, ChatCommand::Close { force: true });
+    rig.until("the host gone", |e| matches!(e, Event::Activity(list) if !list.iter().any(|a| a.session == s)));
+    rig.send(Command::LoadSessions);
+    let rows = rig.sessions_until("the session listed", |rows| rows.iter().any(|r| r.id == s));
+    let row = rows.iter().find(|r| r.id == s).unwrap_or_else(|| panic!("{rows:#?}"));
+    assert_eq!(row.state, SessionState::Idle, "its file's fresh unfinished turn predates the host's end: {row:#?}");
+}
+
+// macOS's `F_GETLK` (core's lock probe) sees a `flock` this process holds; Linux keeps the two lock kinds apart.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agy_session_an_outside_agy_holds_runs_while_its_recorded_run_does_and_the_lock_is_held() {
+    use std::os::unix::io::AsRawFd;
+    let (working, parked) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let mut locks = Vec::new();
+    let mut rig = Rig::with(|dirs, _| {
+        let root = agy_store(&dirs.agy_home);
+        for id in [working, parked] {
+            let mut session = Fixture::new(&root, id, "/work/app");
+            session.user("go").planner("", &[("run_command", serde_json::json!({}))]);
+            let lock = std::fs::File::open(session.write().presence_lock()).unwrap_or_else(|e| panic!("{e}"));
+            // SAFETY: the descriptor is open for the call.
+            assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0, "the outside agy's lock");
+            locks.push(lock);
+        }
+        let running = SummaryFixture { id: working, status: "CASCADE_RUN_STATUS_RUNNING", ..Default::default() };
+        write_summaries(&root, &[running, SummaryFixture { id: parked, ..Default::default() }]);
+    });
+    let state = |rows: &[ccm_domain::SessionRow], id: uuid::Uuid| rows.iter().find(|r| r.id.as_str() == id.to_string()).map(|r| r.state);
+    let rows = rig.sessions_until("both sessions", |rows| rows.len() == 2);
+    assert_eq!((state(&rows, working), state(&rows, parked)), (Some(SessionState::Running), Some(SessionState::Idle)));
+
+    drop(locks);
+    rig.backend.poll_now();
+    rig.sessions_until("the run a dead agy recorded", |rows| state(rows, working) == Some(SessionState::Idle));
+}

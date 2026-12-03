@@ -1,0 +1,187 @@
+//! What the UI asks of a backend and what it hears back: coarse, serializable data, so the same shapes serve the real
+//! store, the in-memory fake and any later transport. One `Command` may answer with several `Event`s, in order; a
+//! command that fails answers `Event::Failed` naming it.
+
+pub mod chat;
+pub mod find;
+pub mod meta;
+pub mod request;
+pub mod settings;
+pub mod status;
+pub mod transcript;
+
+use serde::{Deserialize, Serialize};
+
+use crate::session::{Provider, SessionId, SessionRow};
+
+pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
+pub use find::{FindHit, FindPage};
+pub use meta::{MetaCommand, MetaDoc};
+pub use request::{RequestAnswer, RequestCard};
+pub use settings::Config;
+pub use status::StatusDoc;
+pub use transcript::{Transcript, TranscriptDelta};
+
+/// A session with a live host (or one that just ended).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionActivity {
+    pub session: SessionId,
+    pub state: crate::session::SessionState,
+    pub phase: chat::HostPhase,
+    /// The window key whose view started the host, if any.
+    pub window: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    /// Discover every session (both providers), answered by `Event::Sessions`. The backend also sends `Sessions` on its
+    /// own whenever discovery changes (a new file, a rename) and `Activity` whenever a session's state changes.
+    LoadSessions,
+    /// Render a session and follow it: `Event::Transcript`, then a `TranscriptDelta` per change on disk, until
+    /// `CloseTranscript` for the same `view`. `branch` is a message uuid naming a rewound branch's leaf (read-only, not
+    /// followed). `view` is the caller's own number, echoed on every event, so a superseded open never leaks into the next.
+    OpenTranscript {
+        view: u64,
+        session: SessionId,
+        branch: Option<String>,
+    },
+    CloseTranscript {
+        view: u64,
+    },
+    /// Mint a session id for a new conversation in `cwd`; answered by `Event::SessionCreated`. No CLI starts until the
+    /// first `ChatCommand::Send` (a host is spawned lazily, never on open).
+    NewSession {
+        provider: Provider,
+        cwd: String,
+    },
+    /// Talk to a session's host. Every answer arrives as `Event::Chat`. `window` is the sending window's key: its first
+    /// `Send` claims the session's host for it, and another window's sends are refused while it owns the host.
+    Chat {
+        session: SessionId,
+        window: String,
+        command: ChatCommand,
+    },
+    /// Global find (`⌘⇧F`): `query` is the raw text, parsed with `find::query`; `page` counts from 0. Its
+    /// `before:`/`after:` dates are local wall-clock times, which the backend converts with the UTC offset in effect on
+    /// each date. Answered by `Event::FindResults`, or `Event::FindRefused` when the query has errors (it never runs then).
+    GlobalFind {
+        query: String,
+        page: u32,
+    },
+    Meta(MetaCommand),
+    /// Copy `session` up to and including `at_message` into a new session; answered by `Event::Forked`.
+    Fork {
+        session: SessionId,
+        at_message: String,
+    },
+    /// Delete sessions (Claude's to its trash, Agy's permanently). A session whose host is busy is refused, not
+    /// closed; an idle host is closed first. Answered by `Event::Deleted`.
+    Delete {
+        sessions: Vec<SessionId>,
+    },
+    /// The family tree around `session`; answered by `Event::Lineage`.
+    Lineage {
+        session: SessionId,
+    },
+    LoadSettings,
+    /// Replaces the whole settings document (last writer wins); every window hears `Event::Settings`.
+    SaveSettings(Config),
+    /// A window opened (`key` is its `label#nonce`); `window_number` is the OS window id once known.
+    WindowOpened {
+        key: String,
+        window_number: Option<i64>,
+    },
+    /// The window's view takes `Event::OpenSession` from now on: a link waiting for it is delivered.
+    WindowListening {
+        key: String,
+    },
+    WindowClosed {
+        key: String,
+    },
+    WindowFocused {
+        key: String,
+    },
+    /// The window `key` shows `session` (or nothing), for link routing and the status file.
+    WindowShows {
+        key: String,
+        session: Option<SessionId>,
+    },
+    /// A URL the OS handed the app; answered by `Event::OpenSession` naming the window to show it in, or
+    /// `Event::LinkRefused`.
+    OpenUrl {
+        url: String,
+    },
+    /// Open a folder in Zed (`zed -n <dir>`); a failure answers `Event::Failed`.
+    OpenInZed {
+        dir: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// The whole session list, most recently changed first.
+    Sessions(Vec<SessionRow>),
+    /// Which sessions have a live host and what each is doing; sent whenever one changes.
+    Activity(Vec<SessionActivity>),
+    /// Discovery's non-fatal warnings (an unreadable file, a root that failed while another worked).
+    Warnings(Vec<String>),
+    Transcript {
+        view: u64,
+        transcript: Transcript,
+    },
+    TranscriptDelta {
+        view: u64,
+        delta: TranscriptDelta,
+    },
+    SessionCreated {
+        session: SessionId,
+        provider: Provider,
+        cwd: String,
+    },
+    Chat(ChatEnvelope),
+    /// The CLI named the session anew (agy's `session/new` mints its own id): every later event says `to`, and a window
+    /// showing `from` shows `to`.
+    SessionRekeyed {
+        from: SessionId,
+        to: SessionId,
+    },
+    FindResults(FindPage),
+    FindRefused {
+        errors: Vec<String>,
+    },
+    /// The stored meta after any write (every window's), ordered by `rev`: newest wins.
+    Meta {
+        rev: u64,
+        doc: MetaDoc,
+    },
+    Forked {
+        from: SessionId,
+        session: SessionId,
+    },
+    Deleted {
+        sessions: Vec<SessionId>,
+        refused: Vec<(SessionId, String)>,
+        warnings: Vec<String>,
+    },
+    Lineage {
+        session: SessionId,
+        nodes: Vec<crate::lineage::LineageNode>,
+    },
+    Settings(Config),
+    /// Show `session` in window `window` (a window key), or in a new window when `None`.
+    OpenSession {
+        window: Option<String>,
+        session: SessionId,
+    },
+    LinkRefused {
+        url: String,
+        reason: String,
+    },
+    /// A command failed; `what` names it (`load sessions`, `fork`, `open in zed`) and `error` says why.
+    Failed {
+        what: String,
+        error: String,
+    },
+}

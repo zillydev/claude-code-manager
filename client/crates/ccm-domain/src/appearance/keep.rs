@@ -1,0 +1,132 @@
+//! Which turns and blocks a mode draws.
+
+use super::{Fold, Mode, Part, SummaryFold, TaskFold, Visibility};
+use crate::backend::transcript::{Block, ToolResult, Turn, TurnKind};
+
+/// The tool that asks the user a question, as either CLI names it.
+pub fn is_ask_tool(name: &str) -> bool {
+    matches!(name, "AskUserQuestion" | "ask_question")
+}
+
+/// Tools whose input draws as a diff, so `Mode::diffs` governs it instead of `Mode::tool_input`.
+pub fn is_diff_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "Edit"
+            | "Update"
+            | "Write"
+            | "NotebookEdit"
+            | "MultiEdit"
+            | "edit_file"
+            | "replace_file_content"
+            | "write_file"
+            | "write_to_file"
+            | "multi_replace_file_content"
+    )
+}
+
+/// A question call whose result records the user's side: answers (`"<question>"="<value>"` from Claude, `A1: …` from
+/// Agy), "Chat about this", or a dismissal. It draws as the user's answer, so it stays when tool calls are hidden.
+pub fn is_answered_ask(name: &str, result: Option<&ToolResult>) -> bool {
+    let Some(text) = result.map(|r| r.text.as_str()).filter(|_| is_ask_tool(name)) else { return false };
+    let numbered = numbered_answers(text);
+    // Agy answers a dismissed card `User Skipped` throughout; an empty answer alone records nothing.
+    let agy =
+        numbered.iter().any(|a| !a.is_empty() && *a != AGY_SKIPPED) || (!numbered.is_empty() && numbered.iter().all(|a| *a == AGY_SKIPPED));
+    text.contains("\"=")
+        || agy
+        || text.contains("The user wants to clarify these questions")
+        || text.starts_with("The user doesn't want to proceed with this tool use")
+}
+
+const AGY_SKIPPED: &str = "User Skipped";
+
+/// Agy's answers: each line opening `A<n>:` starts the nth answer, which runs to the next such line; trimmed.
+fn numbered_answers(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let head =
+            line.strip_prefix('A').and_then(|r| r.split_once(':')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        match (head, out.last_mut()) {
+            (Some((_, value)), _) => out.push(value.to_owned()),
+            (None, Some(last)) => {
+                last.push('\n');
+                last.push_str(line);
+            }
+            (None, None) => {}
+        }
+    }
+    out.iter().map(|a| a.trim().to_owned()).collect()
+}
+
+impl Mode {
+    /// Whether this mode can drop any turn at all.
+    pub fn hides_kinds(&self) -> bool {
+        self.system_lines == Visibility::Hidden
+            || self.task_notifications.show == TaskFold::Hidden
+            || self.compaction_summary.show == SummaryFold::Hidden
+            || self.narration == Visibility::Hidden
+            || self.tool_calls == Visibility::Hidden
+    }
+
+    /// Whether a block draws: `None` for a block no knob governs (thinking, which folds but never hides).
+    pub fn block_shown(&self, block: &Block) -> Option<bool> {
+        match block {
+            Block::Text { .. } => Some(true),
+            Block::Narration { .. } => Some(self.narration == Visibility::Shown),
+            Block::ToolCall { name, result, .. } => Some(self.tool_call_shown(name, result.as_ref())),
+            Block::Thinking { .. } => None,
+        }
+    }
+
+    /// A tool row draws when tool calls are shown, and an answered question always does.
+    pub fn tool_call_shown(&self, name: &str, result: Option<&ToolResult>) -> bool {
+        self.tool_calls == Visibility::Shown || is_answered_ask(name, result)
+    }
+
+    /// Whether `turn` stays in the list. An interrupt line always does; an assistant turn stays when the mode hides
+    /// none of its blocks (a thinking-only reply renders as in the default) or shows at least one.
+    pub fn keep_turn(&self, turn: &Turn) -> bool {
+        match &turn.kind {
+            TurnKind::System { .. } => self.system_lines == Visibility::Shown,
+            TurnKind::TaskNotification { .. } => self.task_notifications.show != TaskFold::Hidden,
+            TurnKind::Compaction { .. } => self.compaction_summary.show != SummaryFold::Hidden,
+            TurnKind::Interrupted => true,
+            TurnKind::Assistant { blocks, .. } => {
+                let shown: Vec<Option<bool>> = blocks.iter().map(|b| self.block_shown(b)).collect();
+                !shown.contains(&Some(false)) || shown.contains(&Some(true))
+            }
+            TurnKind::User { .. }
+            | TurnKind::Command { .. }
+            | TurnKind::Bash { .. }
+            | TurnKind::PeerMessage { .. }
+            | TurnKind::ApiError { .. } => true,
+        }
+    }
+
+    /// The indexes into `turns` this mode keeps, in order.
+    pub fn kept(&self, turns: &[Turn]) -> Vec<usize> {
+        let hides = self.hides_kinds();
+        (0..turns.len()).filter(|&i| !hides || self.keep_turn(&turns[i])).collect()
+    }
+
+    /// The turns a window renders in this mode, borrowed from `turns` in order.
+    pub fn apply<'a>(&self, turns: &'a [Turn]) -> Vec<&'a Turn> {
+        self.kept(turns).into_iter().map(|i| &turns[i]).collect()
+    }
+
+    /// Whether a kept turn draws anything: a reply whose blocks all draw nothing (thinking alone, or a call a pending
+    /// request card stands in for, per `waiting`) has no header until one does.
+    pub fn turn_draws(&self, turn: &Turn, waiting: impl Fn(&str) -> bool) -> bool {
+        let TurnKind::Assistant { blocks, .. } = &turn.kind else { return true };
+        blocks.iter().any(|b| {
+            let waits = matches!(b, Block::ToolCall { id, result: None, .. } if waiting(id));
+            !waits && self.block_shown(b) == Some(true)
+        })
+    }
+
+    /// The knob governing a tool call's input: diffs for an edit or write, else `tool_input`.
+    pub fn input_part(&self, tool_name: &str) -> Part<Fold> {
+        if is_diff_tool(tool_name) { self.diffs } else { self.tool_input }
+    }
+}

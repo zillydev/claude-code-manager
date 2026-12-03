@@ -22,6 +22,16 @@ fn a_reused_label_gets_a_new_key() {
 }
 
 #[test]
+fn a_key_parses_back_from_its_contract_string() {
+    let mut keys = WindowKeys::new();
+    let key = keys.open("a#b");
+    assert_eq!(WindowKey::parse(&key.to_string()), Some(key));
+    for bad in ["", "main", "main#", "#1", "main#0", "main#+1", "main#01", "main#x", "main#1 "] {
+        assert_eq!(WindowKey::parse(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
 fn open_keys_list_oldest_first() {
     let mut keys = WindowKeys::new();
     let (a, b, c) = (keys.open("main"), keys.open("window"), keys.open("a-session"));
@@ -73,6 +83,7 @@ proptest! {
                 Op::Open(label) => {
                     let key = keys.open(LABELS[label]);
                     prop_assert!(issued.insert(key.to_string()), "{key} was issued twice");
+                    prop_assert_eq!(WindowKey::parse(&key.to_string()), Some(key.clone()));
                     open.push(key);
                 }
                 Op::Close(n) if !open.is_empty() => {

@@ -51,7 +51,7 @@ pub fn on_quit(s: &mut State, _tx: &mut Tx) {
     }
 }
 
-/// `App::on_open_url`: a `ccm://session/<id>` link selects that session; anything else is refused and shown.
+/// `App::on_open_url`: a `claude-code-manager://session/<id>` link selects that session; anything else is refused and shown.
 pub fn open_url(s: &mut State, url: &str, _tx: &mut Tx) {
     s.link = Some(match DeepLink::parse(url) {
         Ok(DeepLink::Session(id)) => {

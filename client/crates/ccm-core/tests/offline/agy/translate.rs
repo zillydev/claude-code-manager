@@ -1,0 +1,232 @@
+//! The sans-IO translator against scripted lines: what it writes and reports for each, with no process.
+
+use ccm_core::agy::{Output, Translator};
+use ccm_core::driver::{DriverError, DriverInput};
+use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage, RunState};
+use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
+use serde_json::{Value, json};
+
+fn parsed(lines: &[String]) -> Vec<Value> {
+    lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+}
+
+fn line(v: Value) -> String {
+    v.to_string()
+}
+
+fn prompt(id: &str, text: &str) -> DriverInput {
+    DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind: false }
+}
+
+/// A translator through the handshake, as agy `version` answers it.
+fn opened(version: &str) -> Translator {
+    let dir = std::env::temp_dir();
+    let mut t = Translator::new(super::spec(&dir, false));
+    t.start();
+    t.on_line(&line(json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": version}}})), 0);
+    let modes = [json!({"id": "default"}), json!({"id": "plan"}), json!({"id": "yolo"})];
+    let result = json!({"sessionId": "s-1", "modes": {"currentModeId": "default", "availableModes": modes},
+        "models": {"currentModelId": "m-high", "availableModels": [{"modelId": "m-high", "name": "M (High)"}]}});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 2, "result": result})), 0);
+    assert!(out.events.iter().any(|e| matches!(e, ChatEvent::Info { .. })));
+    assert!(t.live());
+    t
+}
+
+fn input(t: &mut Translator, input: DriverInput) -> Output {
+    t.input(input, 0).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn the_handshake_never_offers_file_writes_and_resumes_without_replay() {
+    let dir = std::env::temp_dir();
+    let mut t = Translator::new(super::spec(&dir, true));
+    let start = parsed(&t.start().lines);
+    assert_eq!(start[0]["method"], "initialize");
+    assert_eq!(start[0]["params"]["protocolVersion"], 1);
+    assert_eq!(start[0]["params"]["clientCapabilities"]["fs"], json!({"readTextFile": false, "writeTextFile": false}));
+    assert_eq!(start[0]["params"]["clientCapabilities"]["terminal"], false);
+    assert_eq!(start[0]["params"]["clientCapabilities"]["elicitation"], json!({"form": {}}));
+    // A prompt before the session opens waits for it.
+    assert_eq!(input(&mut t, prompt("p1", "hi")), Output::default());
+    let open = parsed(&t.on_line(&line(json!({"jsonrpc": "2.0", "id": 1, "result": {}})), 0).lines);
+    assert_eq!(open[0]["method"], "session/resume");
+    assert_eq!(open[0]["params"]["sessionId"], super::MINTED);
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": super::MINTED}})), 0);
+    let sent = parsed(&out.lines);
+    assert_eq!(sent[0]["method"], "session/prompt");
+    assert_eq!(sent[0]["params"]["prompt"], json!([{"type": "text", "text": "hi"}]));
+}
+
+#[test]
+fn cancel_waits_for_the_prompt_reply() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let cancel = input(&mut t, DriverInput::Interrupt { for_prompts: vec![PromptId("p1".into())] });
+    assert_eq!(parsed(&cancel.lines), [json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}})]);
+    assert!(cancel.events.is_empty(), "the turn goes on until the prompt replies: {:?}", cancel.events);
+    assert!(t.in_turn());
+    let late = t.on_line(&line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "1\n2"}}}})), 0);
+    assert!(late.events.iter().any(|e| matches!(e, ChatEvent::Delta { .. })), "updates still belong to the turn");
+    let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}})), 0);
+    assert!(end.events.contains(&ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: Some("1\n2".into()) }));
+    assert!(end.events.contains(&ChatEvent::Prompt { prompt: PromptId("p1".into()), stage: PromptStage::Cancelled }));
+    assert!(!t.in_turn());
+}
+
+#[test]
+fn a_steer_needs_agy_1_5_and_replies_can_come_in_any_order() {
+    let mut old = opened("1.4.9");
+    input(&mut old, prompt("p1", "hi"));
+    assert!(matches!(old.input(prompt("p2", "more"), 0), Err(DriverError::Unsupported(_))));
+
+    let mut t = opened("1.5.0");
+    input(&mut t, prompt("p1", "hi"));
+    let steer = input(&mut t, prompt("p2", "more"));
+    assert_eq!(steer.events, [ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Steered }]);
+    // The newer prompt answers first here; the turn ends only with the last reply.
+    let first = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})), 0);
+    assert!(!first.events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { .. })));
+    let last = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
+    assert_eq!(last.events.iter().filter(|e| matches!(e, ChatEvent::TurnEnded { ok: true, .. })).count(), 1);
+}
+
+#[test]
+fn refusal_is_quota_and_an_rpc_error_fails_the_turn() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "refusal"}})), 0);
+    assert!(out.events.iter().any(
+        |e| matches!(e, ChatEvent::Failure { failure } if failure.kind == "quota_exhausted" && failure.prompts == [PromptId("p1".into())])
+    ));
+    assert!(out.events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { ok: false, interrupted: false, .. })));
+    input(&mut t, prompt("p2", "hi"));
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32603, "message": "boom"}})), 0);
+    assert!(out.events.iter().any(|e| matches!(e, ChatEvent::Failure { failure } if failure.message.contains("boom"))));
+}
+
+#[test]
+fn modes_are_set_only_when_advertised_and_never_yolo() {
+    let mut t = opened("1.5.22");
+    for mode in ["yolo", "auto_edit", "auto"] {
+        assert!(matches!(t.input(DriverInput::SetMode { mode: mode.into() }, 0), Err(DriverError::Unsupported(_))), "{mode}");
+    }
+    let set = parsed(&input(&mut t, DriverInput::SetMode { mode: "plan".into() }).lines);
+    assert_eq!(set[0]["method"], "session/set_mode");
+    let model = parsed(&input(&mut t, DriverInput::SetModel { model: Some("m-low".into()) }).lines);
+    assert_eq!(model[0]["params"], json!({"sessionId": "s-1", "modelId": "m-low"}));
+    // The replies arrive out of order; each settles its own request.
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {}})), 0);
+    assert!(out.events.contains(&ChatEvent::Settings { model: Some("m-low".into()), effort: None, mode: Some("default".into()) }));
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {}})), 0);
+    assert!(out.events.contains(&ChatEvent::Settings { model: Some("m-low".into()), effort: None, mode: Some("plan".into()) }));
+}
+
+#[test]
+fn agent_requests_for_files_or_terminals_are_refused() {
+    let mut t = opened("1.5.22");
+    for (id, method) in [(json!(7), "fs/read_text_file"), (json!("8"), "fs/write_text_file"), (json!("9"), "terminal/create")] {
+        let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}})), 0);
+        let reply = parsed(&out.lines);
+        assert_eq!((&reply[0]["id"], &reply[0]["error"]["code"]), (&id, &json!(-32601)), "{method}");
+        assert!(out.events.is_empty());
+    }
+}
+
+#[test]
+fn an_ask_with_no_prompt_in_flight_is_detached_work() {
+    let mut t = opened("1.5.22");
+    let params = json!({"sessionId": "s-1", "toolCall": {"toolCallId": "call_9", "title": "rm x"},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": params})), 0);
+    assert_eq!(out.events[0], ChatEvent::Detached { active: true });
+    assert!(out.events.iter().any(|e| matches!(e, ChatEvent::Request { .. })));
+    assert!(out.events.contains(&ChatEvent::Run { run: RunState::RequiresAction }));
+    let usage = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "usage_update", "used": 5}}});
+    assert!(t.on_line(&line(usage), 0).events.contains(&ChatEvent::Detached { active: false }));
+}
+
+#[test]
+fn form_fields_in_lexical_order_become_numbered_questions() {
+    let mut t = opened("1.5.22");
+    let field = |title: &str| json!({"type": "string", "title": title, "oneOf": [{"const": "1", "title": "A"}]});
+    let mut props = serde_json::Map::new();
+    for key in ["q1", "q10", "q10_other", "q1_other", "q2", "q9"] {
+        props.insert(key.into(), if key.ends_with("_other") { json!({"type": "string", "title": "Other"}) } else { field(key) });
+    }
+    let params = json!({"mode": "form", "requestedSchema": {"type": "object", "properties": props}});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "5", "method": "elicitation/create", "params": params})), 0);
+    let Some(ChatEvent::Request { card }) = out.events.iter().find(|e| matches!(e, ChatEvent::Request { .. })) else { panic!() };
+    let RequestBody::Questions { questions } = &card.body else { panic!() };
+    let keys: Vec<_> = questions.iter().map(|q| (q.key.as_str(), q.other.as_deref())).collect();
+    assert_eq!(keys, [("q1", Some("q1_other")), ("q2", None), ("q9", None), ("q10", Some("q10_other"))]);
+    let decline = input(
+        &mut t,
+        DriverInput::Answer {
+            card: card.clone(),
+            answer: ccm_domain::backend::request::RequestAnswer::Dismiss { reason: None, interrupt: false },
+        },
+    );
+    assert_eq!(parsed(&decline.lines)[0]["result"], json!({"action": "decline"}));
+}
+
+/// Forms no recording reaches: a field with no choices takes typed text under its own key, a lone `qN_other` is a
+/// question of its own, and a form with no `qN` field is declined rather than shown as an empty card.
+#[test]
+fn a_text_only_field_is_answered_by_typing_and_an_empty_form_is_declined() {
+    let mut t = opened("1.5.22");
+    let props = json!({"q1": {"type": "string", "title": "Name?"}, "q3_other": {"type": "string", "title": "Other", "description": "Say"}});
+    let params = json!({"mode": "form", "requestedSchema": {"type": "object", "properties": props}});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "6", "method": "elicitation/create", "params": params})), 0);
+    let Some(ChatEvent::Request { card }) = out.events.iter().find(|e| matches!(e, ChatEvent::Request { .. })) else { panic!() };
+    let RequestBody::Questions { questions } = &card.body else { panic!() };
+    let shape: Vec<_> = questions.iter().map(|q| (q.key.as_str(), q.text.as_str(), q.other.as_deref())).collect();
+    assert_eq!(shape, [("q1", "Name?", Some("q1")), ("q3_other", "Other", Some("q3_other"))]);
+    let typed = |text: &str| Answer { chosen: Vec::new(), typed: Some(text.into()) };
+    let answers = vec![("q1".to_string(), typed(" Ada ")), ("q3_other".to_string(), typed("more"))];
+    let sent = input(&mut t, DriverInput::Answer { card: card.clone(), answer: RequestAnswer::Answers { answers } });
+    assert_eq!(parsed(&sent.lines)[0]["result"], json!({"action": "accept", "content": {"q1": "Ada", "q3_other": "more"}}));
+
+    let params = json!({"mode": "form", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "7", "method": "elicitation/create", "params": params})), 0);
+    assert!(out.events.is_empty(), "{:?}", out.events);
+    assert_eq!(parsed(&out.lines), [json!({"jsonrpc": "2.0", "id": "7", "result": {"action": "decline"}})]);
+}
+
+fn update(update: Value) -> String {
+    line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": update}}))
+}
+
+#[test]
+fn a_detached_card_outlives_the_next_turn_and_its_answer_leaves_the_run_idle() {
+    let mut t = opened("1.5.22");
+    let bg = t.on_line(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "bg"}})), 0);
+    assert_eq!(bg.events[0], ChatEvent::Detached { active: true });
+    let params = json!({"toolCall": {"toolCallId": "call_9", "title": "rm x"}, "options": [{"optionId": "allow", "kind": "allow_once"}]});
+    let ask = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": params})), 0);
+    let Some(ChatEvent::Request { card }) = ask.events.iter().find(|e| matches!(e, ChatEvent::Request { .. })).cloned() else { panic!() };
+    // A prompt takes over from the detached stretch, in a message of its own.
+    let start = input(&mut t, prompt("p1", "hi"));
+    assert!(start.events.contains(&ChatEvent::Detached { active: false }), "{:?}", start.events);
+    assert!(start.events.iter().any(|e| matches!(e, ChatEvent::BlockStop { .. })), "the detached message's block is closed");
+    let turn = t.on_line(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "t"}})), 0);
+    assert!(turn.events.iter().any(|e| matches!(e, ChatEvent::StreamStart { prompts, .. } if *prompts == [PromptId("p1".into())])));
+    let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
+    assert!(!end.events.iter().any(|e| matches!(e, ChatEvent::RequestCancelled { .. })), "{:?}", end.events);
+    let answered = input(&mut t, DriverInput::Answer { card, answer: RequestAnswer::Permit { option: "allow".into(), reason: None } });
+    assert_eq!(parsed(&answered.lines)[0]["result"], json!({"outcome": {"outcome": "selected", "optionId": "allow"}}));
+    assert_eq!(answered.events.last(), Some(&ChatEvent::Run { run: RunState::Idle }));
+}
+
+#[test]
+fn stop_over_an_open_form_cancels_it_and_the_turn_runs_on() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let params = json!({"mode": "form", "requestedSchema": {"type": "object", "properties": {"q1": {"type": "string", "title": "Why?"}}}});
+    t.on_line(&line(json!({"jsonrpc": "2.0", "id": "2", "method": "elicitation/create", "params": params})), 0);
+    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new() });
+    let lines = parsed(&stop.lines);
+    assert_eq!(lines[0]["method"], "session/cancel");
+    assert_eq!((&lines[1]["id"], &lines[1]["result"]), (&json!("2"), &json!({"action": "cancel"})));
+    assert_eq!(stop.events, [ChatEvent::RequestCancelled { request: "2".into() }, ChatEvent::Run { run: RunState::Running }]);
+}

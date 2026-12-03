@@ -589,7 +589,12 @@ version = "0.0.1"
 dependencies = [
  "ccm-domain",
  "claude-code-manager-core",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -597,6 +602,8 @@ name = "ccm-domain"
 version = "0.0.1"
 dependencies = [
  "proptest",
+ "regex",
+ "serde",
 ]
 
 [[package]]

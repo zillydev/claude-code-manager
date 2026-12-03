@@ -99,7 +99,7 @@ query_in_ui() {
   relock
 }
 domain_dep() {
-  add_line crates/ccm-domain/Cargo.toml '[dependencies]' 'regex = "1"'
+  add_line crates/ccm-domain/Cargo.toml '[dependencies]' 'libc = "0.2"'
   relock
 }
 lint_attr() {
@@ -134,7 +134,7 @@ cases=(
   "shared-core-in-domain 1 shared_core_in_domain|only ccm-core may leave client/|    ccm-domain -> claude-code-manager-core (dev,"
   "shared-core-in-ui 1 shared_core_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-core (normal,"
   "query-in-ui 1 query_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-query (normal,"
-  "domain-dep 1 domain_dep|ccm-domain depends on more than std|    regex"
+  "domain-dep 1 domain_dep|ccm-domain depends on more than std|    libc"
   "lint-attr 1 lint_attr|crates/ccm-ui/src/lib.rs must carry the crate-level deny"
   "rune-debug-assertions-off 2 rune_debug_assertions_off|turns off debug assertions for rune|profile.dev.package.rune.debug-assertions = false"
   "dotted-debug-assertions-off 2 dotted_debug_assertions_off|turns off debug assertions for rune|profile.test.package.rune.debug-assertions = false"

@@ -14,9 +14,31 @@ pub struct WindowKey {
     nonce: u64,
 }
 
+/// The bootstrap window's label; link routing and the quit prompt prefer it.
+pub const MAIN_LABEL: &str = "main";
+
 impl WindowKey {
+    /// What the window is for; several instances may share it over time.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// This instance's number, unique among every key ever issued.
     pub fn nonce(&self) -> u64 {
         self.nonce
+    }
+
+    /// The bootstrap window's instance.
+    pub fn is_main(&self) -> bool {
+        self.label == MAIN_LABEL
+    }
+
+    /// Reads back the `label#nonce` string the contract carries; `None` for anything `Display` never writes.
+    pub fn parse(key: &str) -> Option<WindowKey> {
+        let (label, nonce) = key.rsplit_once('#')?;
+        let parsed = WindowKey { label: label.to_owned(), nonce: nonce.parse().ok()? };
+        // Round-tripping rejects what `u64::from_str` alone lets through (`+5`, `05`), so one window has one string.
+        (!label.is_empty() && parsed.nonce > 0 && parsed.to_string() == key).then_some(parsed)
     }
 }
 

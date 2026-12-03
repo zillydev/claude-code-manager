@@ -56,7 +56,9 @@ impl Shared {
                     catalog.rows = rows;
                     catalog.error = None;
                 }
-                Event::Failed(error) => catalog.error = Some(error),
+                Event::Failed { what, error } => catalog.error = Some(format!("{what}: {error}")),
+                // The shell shows only the session list; the other views come with their own phases.
+                _ => continue,
             }
             catalog.version += 1;
         }

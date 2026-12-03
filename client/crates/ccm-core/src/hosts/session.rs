@@ -1,0 +1,130 @@
+//! One session's host-side state: its machines (queue, request lock, the backend's live fold), what its CLI last said,
+//! and the driver while one runs. A snapshot for a window attaching mid-turn is built from it.
+
+use std::path::PathBuf;
+
+use ccm_domain::backend::chat::{Activity, ChatEvent, ChatInfo, ChatSnapshot, HostPhase, PromptStage, RunState, TurnFailure};
+use ccm_domain::machines::host::LiveTurn;
+use ccm_domain::machines::queue::{Capabilities, Queue, Stage};
+use ccm_domain::machines::request::RequestLock;
+use ccm_domain::session::{Provider, SessionState};
+
+use super::agy::AgySteps;
+use super::launch::Wants;
+use crate::driver::ChatDriver;
+
+pub(super) struct Session {
+    pub(super) provider: Provider,
+    pub(super) cwd: PathBuf,
+    pub(super) queue: Queue,
+    pub(super) lock: RequestLock,
+    /// The current turn as the CLI streamed it, for snapshots; reset when the turn ends (the file holds it then).
+    pub(super) live: LiveTurn,
+    pub(super) run: RunState,
+    pub(super) activity: Activity,
+    pub(super) failure: Option<TurnFailure>,
+    pub(super) settings: (Option<String>, Option<String>, Option<String>),
+    pub(super) info: Option<ChatInfo>,
+    /// Model, effort and mode chosen before a host runs, applied when it starts.
+    pub(super) wants: Wants,
+    /// The CLI's driver while it runs; taken when the host is closed, dropped when it exits.
+    pub(super) driver: Option<Box<dyn ChatDriver>>,
+    /// What this Agy host read of its session's steps.
+    pub(super) agy: AgySteps,
+}
+
+impl Session {
+    pub(super) fn new(provider: Provider, cwd: PathBuf) -> Session {
+        Session {
+            provider,
+            cwd,
+            queue: Queue::new(Capabilities::for_provider(provider, None)),
+            lock: RequestLock::new(),
+            live: LiveTurn::new(),
+            run: RunState::Idle,
+            activity: Activity::default(),
+            failure: None,
+            settings: (None, None, None),
+            info: None,
+            wants: Wants::default(),
+            driver: None,
+            agy: AgySteps::default(),
+        }
+    }
+
+    /// The host is gone: what only that host knew goes with it.
+    pub(super) fn host_ended(&mut self) {
+        self.live = LiveTurn::new();
+        self.run = RunState::Idle;
+        self.activity = Activity::default();
+        self.agy = AgySteps::default();
+        self.driver = None;
+    }
+
+    /// What the session list and the close guard read: asked while a card pends or an answer is in flight, running
+    /// from the moment a turn's first prompt is written (the CLI says `Running` only once it starts it).
+    pub(super) fn state(&self) -> SessionState {
+        match self.run {
+            _ if !self.lock.may_close_idle() => SessionState::AwaitingInput,
+            RunState::RequiresAction => SessionState::AwaitingInput,
+            RunState::Running => SessionState::Running,
+            RunState::Idle if self.queue.turn_active() => SessionState::Running,
+            RunState::Idle => SessionState::Idle,
+        }
+    }
+
+    /// Whether the user is asked something: Close without `force` is refused then.
+    pub(super) fn awaits_user(&self) -> bool {
+        self.state() == SessionState::AwaitingInput
+    }
+
+    pub(super) fn snapshot(&self, phase: HostPhase) -> ChatSnapshot {
+        let prompts = self.queue.prompts().iter().map(|p| (p.id.clone(), p.text.clone(), stage(p.stage))).collect();
+        ChatSnapshot {
+            phase,
+            run: self.run,
+            prompts,
+            requests: self.lock.cards().map(|(card, _)| card.clone()).collect(),
+            stream: stream(&self.live),
+            activity: self.activity.clone(),
+            failure: self.failure.clone(),
+            settings: self.settings.clone(),
+            info: self.info.clone(),
+        }
+    }
+}
+
+fn stage(stage: Stage) -> PromptStage {
+    match stage {
+        Stage::Held | Stage::Sending => PromptStage::Sending,
+        Stage::Queued => PromptStage::Queued,
+        Stage::Taken => PromptStage::Started,
+    }
+}
+
+/// The live turn replayed compactly: each block's start, its whole text as one delta, its stop and settle, then the
+/// command outputs.
+fn stream(live: &LiveTurn) -> Vec<ChatEvent> {
+    let mut out = Vec::new();
+    let mut message: Option<&str> = None;
+    for b in live.blocks() {
+        if message != Some(b.message_id.as_str()) {
+            message = Some(b.message_id.as_str());
+            out.push(ChatEvent::StreamStart { message_id: b.message_id.clone(), model: b.model.clone(), prompts: Vec::new() });
+        }
+        let (message_id, index) = (b.message_id.clone(), b.index);
+        let (tool_name, tool_id) = (b.tool_name.clone(), b.tool_id.clone());
+        out.push(ChatEvent::BlockStart { message_id: message_id.clone(), index, block: b.kind, tool_name, tool_id });
+        if !b.text.is_empty() {
+            out.push(ChatEvent::Delta { message_id: message_id.clone(), index, text: b.text.clone() });
+        }
+        if b.done {
+            out.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
+        }
+        if let Some(uuid) = &b.uuid {
+            out.push(ChatEvent::Settled { message_id, index, uuid: uuid.clone() });
+        }
+    }
+    out.extend(live.outputs().iter().map(|o| ChatEvent::CommandOutput { uuid: o.uuid.clone(), text: o.text.clone() }));
+    out
+}

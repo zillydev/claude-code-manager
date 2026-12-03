@@ -1,0 +1,371 @@
+//! Random interleavings of user inputs and CLI events, for Claude and for Agy before and from 1.5.0, through
+//! `Queue::apply`, against a fake CLI that only ever speaks of prompts it was written. Every invariant is checked after
+//! every step. The fake Agy holds what it is written until its session opens, and works detached or asks on a card
+//! with no prompt RPC open, so a Stop there gets no `TurnEnded`.
+
+use std::collections::BTreeSet;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::backend::chat::{ChatInfo, HostExit, PromptStage, RunState};
+
+mod checks;
+mod cli;
+
+#[derive(Clone, Copy, Debug)]
+enum Cli {
+    Claude,
+    /// Agy with this version in its `Info` (`None`: no `Info` heard), and whether that version steers.
+    Agy(Option<&'static str>, bool),
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Submit {
+        blank: bool,
+    },
+    /// More prompts in a row than a Stop names.
+    Flood,
+    SendNow,
+    Arm(usize),
+    Withdraw(usize),
+    Stop,
+    Edit(usize),
+    Close,
+    Quit,
+    /// Claude queues the n-th prompt written and not yet heard of (it says `queued` for every prompt it reads).
+    CliQueue(usize),
+    /// The CLI starts (or Agy steers in) the n-th waiting prompt.
+    CliStart(usize),
+    /// The CLI takes every waiting prompt into the turn at once (Claude at a tool's end, or merged at a turn's start).
+    CliTakeAll,
+    /// Claude puts a started prompt written behind back in its queue.
+    CliPutBack(usize),
+    /// Claude cancels the n-th prompt it holds (a withdraw's answer, a failed turn); Agy cancels only at a turn's end.
+    CliCancel(usize),
+    CliStream,
+    CliEnd {
+        interrupted: bool,
+    },
+    CliIdle,
+    /// Claude runs a turn of its own (a background task's end) with no prompt of ours: running, a stream, `TurnEnded`.
+    CliOwnTurn,
+    CliExit,
+    /// Agy's `session/new|resume` replied: it takes the prompts written so far, in order.
+    CliOpen,
+    /// Agy's background work asks on a card with no prompt RPC open (`Run{RequiresAction}`).
+    CliDetachedCard,
+    /// Agy's background work starts or ends with no prompt RPC open.
+    CliDetached,
+}
+
+const DRAFTS: [&str; 4] = ["", "x", "  ", "draft\nline two"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wire {
+    Sent,
+    Queued,
+    Started,
+}
+
+struct Written {
+    id: PromptId,
+    wire: Wire,
+    behind: bool,
+}
+
+struct Harness {
+    agy: bool,
+    steers: bool,
+    q: Queue,
+    // The fake CLI.
+    written: Vec<Written>,
+    running: bool,
+    turn: Vec<PromptId>,
+    turn_open: bool,
+    /// Agy: the session opened (Claude takes prompts at once).
+    open: bool,
+    /// Agy: a detached card is open.
+    card: bool,
+    /// Agy: detached work runs.
+    detached: bool,
+    /// Agy: an interrupt was written; it waits for a `TurnEnded` while a prompt RPC is open.
+    cancel_sent: bool,
+    /// What the CLI says about an input, heard once the input's own effects are carried out.
+    later: Vec<ChatEvent>,
+    /// The input being applied is the user's Send now or ⌃Enter, not a CLI event.
+    user_send_now: bool,
+    // The ledger.
+    submitted: Vec<(PromptId, String)>,
+    ever_written: BTreeSet<PromptId>,
+    consumed: BTreeSet<PromptId>,
+    returned: Vec<PromptId>,
+    draft: String,
+}
+
+impl Harness {
+    fn new(cli: Cli) -> Harness {
+        let (caps, agy, steers) = match cli {
+            Cli::Claude => (Capabilities::claude(), false, true),
+            Cli::Agy(_, steers) => (Capabilities::agy(None), true, steers),
+        };
+        let mut h = Harness {
+            agy,
+            steers,
+            q: Queue::new(caps),
+            written: Vec::new(),
+            running: false,
+            turn: Vec::new(),
+            turn_open: false,
+            open: !agy,
+            card: false,
+            detached: false,
+            cancel_sent: false,
+            later: Vec::new(),
+            user_send_now: false,
+            submitted: Vec::new(),
+            ever_written: BTreeSet::new(),
+            consumed: BTreeSet::new(),
+            returned: Vec::new(),
+            draft: String::new(),
+        };
+        if let Cli::Agy(Some(version), _) = cli {
+            h.feed(ChatEvent::Info { info: ChatInfo { provider: Provider::Agy, version: Some(version.into()), ..ChatInfo::default() } });
+        }
+        h
+    }
+
+    fn input(&mut self, input: QueueInput) {
+        let effects = self.q.apply(input, self.submitted.len() as u64);
+        for effect in effects {
+            self.effect(effect);
+        }
+        for event in std::mem::take(&mut self.later) {
+            self.feed(event);
+        }
+    }
+
+    fn feed(&mut self, event: ChatEvent) {
+        self.input(QueueInput::Event(event));
+    }
+
+    fn stage(&mut self, id: PromptId, stage: PromptStage) {
+        self.feed(ChatEvent::Prompt { prompt: id, stage });
+    }
+
+    fn cli_busy(&self) -> bool {
+        self.running || self.card || self.written.iter().any(|w| w.wire != Wire::Started)
+    }
+
+    /// A turn runs or its first prompt is on its way.
+    fn turn_running(&self) -> bool {
+        self.running || self.written.iter().any(|w| w.wire != Wire::Started && !w.behind)
+    }
+
+    fn cli_turn_active(&self) -> bool {
+        self.turn_running() || self.card
+    }
+
+    /// Agy has a prompt RPC open that will reply: a turn runs, or a prompt went out once the session was open.
+    fn rpc_open(&self) -> bool {
+        self.agy && self.open && (self.running || self.written.iter().any(|w| w.wire != Wire::Started))
+    }
+
+    /// Agy's cancel waits for a reply.
+    fn awaiting_end(&self) -> bool {
+        self.cancel_sent && self.rpc_open()
+    }
+
+    fn pick(&self, n: usize, keep: impl Fn(&Written) -> bool) -> Option<usize> {
+        let hits: Vec<usize> = (0..self.written.len()).filter(|&i| keep(&self.written[i])).collect();
+        (!hits.is_empty()).then(|| hits[n % hits.len()])
+    }
+
+    fn start_turn_if_closed(&mut self) {
+        if !self.turn_open {
+            self.turn.clear();
+            self.turn_open = true;
+        }
+    }
+
+    fn host_gone(&mut self) {
+        self.written.clear();
+        self.running = false;
+        self.turn.clear();
+        self.turn_open = false;
+        self.open = !self.agy;
+        self.card = false;
+        self.detached = false;
+        self.cancel_sent = false;
+    }
+
+    fn step(&mut self, op: &Op) {
+        let closed = self.agy && !self.open;
+        let chosen = |n: usize| (!self.submitted.is_empty()).then(|| self.submitted[n % self.submitted.len()].0.clone());
+        match *op {
+            Op::Submit { blank } => {
+                let n = self.submitted.len();
+                let (id, text) = (PromptId(format!("q{n}")), if blank { "  ".to_string() } else { format!("p{n}") });
+                self.submitted.push((id.clone(), text.clone()));
+                self.draft.clear();
+                self.input(QueueInput::Submit { prompt: id, text, images: Vec::new() });
+            }
+            Op::Flood => {
+                for _ in 0..=STOP_NAMES {
+                    self.step(&Op::Submit { blank: false });
+                }
+            }
+            Op::SendNow => {
+                self.user_send_now = true;
+                self.input(QueueInput::SendNow);
+                self.user_send_now = false;
+            }
+            Op::Arm(n) => {
+                if let Some(prompt) = chosen(n) {
+                    self.user_send_now = true;
+                    self.input(QueueInput::Arm { prompt });
+                    self.user_send_now = false;
+                }
+            }
+            Op::Withdraw(n) => {
+                if let Some(prompt) = chosen(n) {
+                    self.input(QueueInput::Withdraw { prompt });
+                }
+            }
+            Op::Stop => self.input(QueueInput::Stop),
+            Op::Edit(n) => {
+                self.draft = DRAFTS[n % DRAFTS.len()].to_string();
+                self.input(QueueInput::EditDraft { text: self.draft.clone() });
+            }
+            Op::Close | Op::Quit => {
+                self.host_gone();
+                self.input(if matches!(op, Op::Close) { QueueInput::Close } else { QueueInput::Quit });
+                let closed = HostExit { code: Some(0), stderr_tail: Vec::new(), closed: true, at_start: false, during_turn: false };
+                let effects = self.q.apply(QueueInput::Event(ChatEvent::Exit { exit: closed }), 0);
+                assert_eq!(effects, Vec::new(), "the closed host's exit after Close/Quit");
+            }
+            Op::CliOpen if closed => self.open(),
+            Op::CliStart(_) | Op::CliTakeAll | Op::CliEnd { .. } | Op::CliIdle | Op::CliDetachedCard | Op::CliDetached if closed => {}
+            Op::CliDetachedCard if self.agy && !self.running && !self.card && self.written.is_empty() => {
+                self.card = true;
+                self.feed(ChatEvent::Run { run: RunState::RequiresAction });
+            }
+            Op::CliDetached if self.agy && !self.running && self.written.is_empty() => {
+                self.detached = !self.detached;
+                self.feed(ChatEvent::Detached { active: self.detached });
+            }
+            Op::CliQueue(n) if !self.agy => {
+                let Some(i) = self.pick(n, |w| w.wire == Wire::Sent) else { return };
+                self.written[i].wire = Wire::Queued;
+                self.stage(self.written[i].id.clone(), PromptStage::Queued);
+            }
+            Op::CliStart(n) => {
+                if let Some(i) = self.pick(n, |w| w.wire != Wire::Started) {
+                    self.start(i);
+                }
+            }
+            Op::CliTakeAll => {
+                while let Some(i) = self.pick(0, |w| w.wire != Wire::Started) {
+                    self.start(i);
+                }
+            }
+            Op::CliPutBack(n) if !self.agy && self.running => {
+                let Some(i) = self.pick(n, |w| w.wire == Wire::Started && w.behind) else { return };
+                let id = self.written[i].id.clone();
+                self.written[i].wire = Wire::Queued;
+                self.consumed.remove(&id);
+                self.turn.retain(|t| t != &id);
+                self.stage(id, PromptStage::Queued);
+            }
+            Op::CliCancel(n) if !self.agy => {
+                let Some(i) = self.pick(n, |_| true) else { return };
+                let w = self.written.remove(i);
+                if w.wire != Wire::Started {
+                    self.turn.retain(|t| t != &w.id);
+                }
+                self.stage(w.id, PromptStage::Cancelled);
+            }
+            Op::CliStream if self.running => {
+                self.feed(ChatEvent::StreamStart { message_id: "m".into(), model: None, prompts: self.turn.clone() })
+            }
+            Op::CliEnd { interrupted } if self.turn_running() => self.end_turn(interrupted),
+            Op::CliIdle if !self.running && self.written.is_empty() => {
+                self.card = false;
+                self.turn.clear();
+                self.turn_open = false;
+                self.feed(ChatEvent::Run { run: RunState::Idle });
+            }
+            Op::CliOwnTurn if !self.agy && !self.running => {
+                self.feed(ChatEvent::Run { run: RunState::Running });
+                self.feed(ChatEvent::StreamStart { message_id: "own".into(), model: None, prompts: Vec::new() });
+                self.feed(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+                if !self.turn_open {
+                    self.turn.clear();
+                }
+            }
+            Op::CliExit => {
+                self.host_gone();
+                let crash = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+                self.feed(ChatEvent::Exit { exit: crash });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let n = 0..8usize;
+    prop_oneof![
+        4 => Just(Op::Submit { blank: false }),
+        1 => Just(Op::Submit { blank: true }),
+        1 => Just(Op::Flood),
+        1 => Just(Op::SendNow),
+        1 => n.clone().prop_map(Op::Arm),
+        1 => n.clone().prop_map(Op::Withdraw),
+        2 => Just(Op::Stop),
+        1 => n.clone().prop_map(Op::Edit),
+        1 => prop_oneof![Just(Op::Close), Just(Op::Quit), Just(Op::CliExit)],
+        2 => n.clone().prop_map(Op::CliQueue),
+        3 => n.clone().prop_map(Op::CliStart),
+        1 => Just(Op::CliTakeAll),
+        1 => n.clone().prop_map(Op::CliPutBack),
+        1 => n.prop_map(Op::CliCancel),
+        1 => Just(Op::CliStream),
+        2 => any::<bool>().prop_map(|interrupted| Op::CliEnd { interrupted }),
+        1 => Just(Op::CliIdle),
+        1 => Just(Op::CliOwnTurn),
+        2 => Just(Op::CliOpen),
+        1 => Just(Op::CliDetachedCard),
+        1 => Just(Op::CliDetached),
+    ]
+}
+
+fn cli() -> impl Strategy<Value = Cli> {
+    prop_oneof![
+        2 => Just(Cli::Claude),
+        1 => Just(Cli::Agy(Some("1.5.21"), true)),
+        1 => Just(Cli::Agy(Some("1.4.3"), false)),
+        1 => Just(Cli::Agy(None, false)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn every_prompt_is_taken_or_returned_exactly_once(
+        cli in cli(),
+        ops in prop::collection::vec(op(), 0..64),
+        end in prop_oneof![Just(Op::Close), Just(Op::Quit), Just(Op::CliExit)],
+    ) {
+        let mut h = Harness::new(cli);
+        for op in ops.iter().chain([&end]) {
+            h.step(op);
+            h.check(op);
+        }
+        for (id, _) in &h.submitted {
+            prop_assert!(h.returned.contains(id) != h.consumed.contains(id), "{:?} must end taken or returned, once", id);
+        }
+    }
+}

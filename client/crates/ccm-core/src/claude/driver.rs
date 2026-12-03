@@ -1,0 +1,185 @@
+//! `ClaudeDriver`, the process shell around the `Translator`: the CLI runs in a `ChildGroup`; a writer thread owns its
+//! stdin (a large prompt never blocks the caller, and nothing is written under a lock), a reader thread feeds stdout
+//! to the translator and writes its replies back before the sink hears the line's events, and the exit is reported
+//! once stdout has drained (bounded by `timing::PIPE_DRAIN`).
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::process::{ChildStdin, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use ccm_domain::Provider;
+use ccm_domain::backend::chat::{ChatEvent, HostExit, RunState};
+
+use super::translator::Translator;
+use super::{ENV, wire};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use crate::process::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
+use crate::timing;
+use crate::util::{lock, now_ms, thread};
+
+/// One `claude -p` host for one session; dropping it ends the CLI's group as `close` does.
+pub struct ClaudeDriver {
+    group: ChildGroup,
+    lines: Sender<String>,
+    translator: Arc<Mutex<Translator>>,
+    closed: Arc<AtomicBool>,
+}
+
+/// What the reader threads and the exit share.
+#[derive(Clone)]
+struct Shared {
+    translator: Arc<Mutex<Translator>>,
+    sink: Sink,
+    closed: Arc<AtomicBool>,
+    /// Set once `Exit` is out (or the start failed): no event may follow it.
+    reported: Arc<Mutex<bool>>,
+    tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl ClaudeDriver {
+    /// Spawns `spec`'s CLI and writes the init burst; every later event, `Exit` last, goes to `sink`.
+    pub fn start(spec: DriverSpec, sink: Sink) -> Result<ClaudeDriver, DriverError> {
+        let session = spec.session.as_str();
+        if session.starts_with('-') {
+            return Err(DriverError::Spawn(format!("session id {session:?} would read as a flag")));
+        }
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.program_args)
+            .args(wire::args(session, spec.resume, spec.model.as_deref(), spec.effort.as_deref()))
+            .current_dir(&spec.cwd);
+        for key in &spec.env_remove {
+            command.env_remove(key);
+        }
+        command.envs(ENV.iter().copied()).envs(spec.env.iter().map(|(k, v)| (k, v)));
+
+        let shared = Shared {
+            translator: Arc::new(Mutex::new(Translator::new(&spec.session, spec.mode.clone()))),
+            sink,
+            closed: Arc::new(AtomicBool::new(false)),
+            reported: Arc::new(Mutex::new(false)),
+            tail: Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL))),
+        };
+        let (out_done, out_ended) = mpsc::channel::<()>();
+        let (err_done, err_ended) = mpsc::channel::<()>();
+        let on_exit = {
+            let shared = shared.clone();
+            move |status| report_exit(&shared, status, &out_ended, &err_ended)
+        };
+        let Spawned { mut group, stdin, stdout, stderr } =
+            ChildGroup::spawn(command, on_exit).map_err(|e| DriverError::Spawn(format!("{}: {e}", spec.program.display())))?;
+        let (lines, queue) = mpsc::channel::<String>();
+        let threads = thread("ccm-claude-stdin", move || write_lines(stdin, queue))
+            .and_then(|()| {
+                let tail = Arc::clone(&shared.tail);
+                thread("ccm-claude-stderr", move || {
+                    keep_tail(stderr, &tail);
+                    drop(err_done);
+                })
+            })
+            .and_then(|()| {
+                let (shared, replies) = (shared.clone(), lines.clone());
+                thread("ccm-claude-stdout", move || read_lines(stdout, &shared, &replies, out_done))
+            });
+        if let Err(e) = threads {
+            *lock(&shared.reported) = true;
+            group.terminate();
+            return Err(DriverError::Spawn(format!("could not start the CLI's threads: {e}")));
+        }
+        for line in lock(&shared.translator).start() {
+            lines.send(line).ok();
+        }
+        Ok(ClaudeDriver { group, lines, translator: shared.translator, closed: shared.closed })
+    }
+}
+
+impl ChatDriver for ClaudeDriver {
+    fn provider(&self) -> Provider {
+        Provider::Claude
+    }
+
+    fn input(&mut self, input: DriverInput) -> Result<(), DriverError> {
+        if self.group.status().is_some() {
+            return Err(DriverError::Gone);
+        }
+        let lines = lock(&self.translator).input(input)?;
+        for line in lines {
+            self.lines.send(line).map_err(|_| DriverError::Gone)?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.group.terminate();
+    }
+
+    fn pgid(&self) -> Option<i32> {
+        self.group.status().is_none().then(|| self.group.pgid())
+    }
+}
+
+impl Drop for ClaudeDriver {
+    /// The owner let go of the host: its `Exit` reads as closed, and the group's own drop kills it.
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Starts Claude hosts; any other provider is refused.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClaudeDriverFactory;
+
+impl DriverFactory for ClaudeDriverFactory {
+    fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
+        match provider {
+            Provider::Claude => Ok(Box::new(ClaudeDriver::start(spec, sink)?)),
+            other => Err(DriverError::Unsupported(format!("a {} session (this factory starts Claude)", other.as_str()))),
+        }
+    }
+}
+
+/// Runs on `ChildGroup`'s waiter once the CLI is reaped: waits for stdout (then stderr) to drain, so every line the
+/// CLI wrote is reported first, settles the blocks whose lines Claude wrote, then sends `Exit`.
+fn report_exit(shared: &Shared, status: ExitStatus, out_ended: &Receiver<()>, err_ended: &Receiver<()>) {
+    let deadline = Instant::now() + timing::PIPE_DRAIN;
+    out_ended.recv_timeout(timing::PIPE_DRAIN).ok();
+    err_ended.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+    let (settled, at_start, during_turn) = {
+        let mut t = lock(&shared.translator);
+        (t.finish(), !t.live(), t.run() != RunState::Idle)
+    };
+    let stderr_tail = lock(&shared.tail).iter().cloned().collect();
+    let exit = HostExit { code: status.code(), stderr_tail, closed: shared.closed.load(Ordering::SeqCst), at_start, during_turn };
+    let mut reported = lock(&shared.reported);
+    if !std::mem::replace(&mut *reported, true) {
+        settled.into_iter().for_each(|e| (shared.sink)(e));
+        (shared.sink)(ChatEvent::Exit { exit });
+    }
+}
+
+fn write_lines(mut stdin: ChildStdin, queue: Receiver<String>) {
+    for line in queue {
+        if stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Each stdout line: its replies go to the writer first, then its events to the sink (never after `Exit`).
+fn read_lines(stdout: impl Read, shared: &Shared, replies: &Sender<String>, _done: Sender<()>) {
+    each_line(stdout, |line| {
+        let fed = lock(&shared.translator).feed(line, now_ms());
+        for reply in fed.replies {
+            replies.send(reply).ok();
+        }
+        let reported = lock(&shared.reported);
+        if !*reported {
+            fed.events.into_iter().for_each(|e| (shared.sink)(e));
+        }
+    });
+}

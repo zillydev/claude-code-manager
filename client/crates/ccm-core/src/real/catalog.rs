@@ -1,0 +1,89 @@
+//! The session list: what discovery found last, re-discovered when the roots' signature moves, sent with each session's
+//! state laid over its row (its host's, else core's verdict on the poller's last probe), and only when what the windows
+//! would see changed (a `LoadSessions` always answers).
+
+use std::sync::Mutex;
+
+use ccm_domain::backend::SessionActivity;
+use ccm_domain::{Event, SessionId, SessionRow};
+
+use crate::persist::Outside;
+use crate::util::{lock, now_ms};
+
+use super::shared::Shared;
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    listing: Mutex<Listing>,
+}
+
+#[derive(Default)]
+struct Listing {
+    /// The roots' signature the rows were discovered at.
+    signature: Option<u64>,
+    /// Discovery's rows, every one idle.
+    rows: Vec<SessionRow>,
+    warnings: Vec<String>,
+    sent_rows: Option<Vec<SessionRow>>,
+    sent_warnings: Option<Vec<String>>,
+}
+
+impl Shared {
+    /// Re-discovers when `answer` asks (a `LoadSessions`) or the roots changed, then sends `Sessions` and `Warnings`:
+    /// always when answering, else only what changed. One lock covers both, so two passes never send out of order.
+    pub(super) fn refresh(&self, answer: bool) {
+        let mut listing = lock(&self.catalog.listing);
+        let signature = self.store.signature();
+        if answer || listing.signature != Some(signature) {
+            match self.store.discover() {
+                Ok(found) => {
+                    self.hosts.learn(&found.rows);
+                    listing.signature = Some(signature);
+                    listing.rows = found.rows;
+                    listing.warnings = found.warnings;
+                }
+                Err(error) if answer => return self.failed("load sessions", error),
+                Err(error) => eprintln!("ccm-core: discovering sessions: {error}"),
+            }
+        }
+        let activity = self.hosts.activity();
+        let outside = self.outside(&mut lock(&self.status));
+        let rows = overlaid(&listing.rows, &activity, &outside, now_ms());
+        let mut events = Vec::new();
+        if answer || listing.sent_rows.as_ref() != Some(&rows) {
+            events.push(Event::Sessions(rows.clone()));
+            listing.sent_rows = Some(rows);
+        }
+        if answer || listing.sent_warnings.as_ref() != Some(&listing.warnings) {
+            events.push(Event::Warnings(listing.warnings.clone()));
+            listing.sent_warnings = Some(listing.warnings.clone());
+        }
+        if !events.is_empty() {
+            self.push(events);
+        }
+    }
+
+    /// Discovery's rows as last found.
+    pub(super) fn rows(&self) -> Vec<SessionRow> {
+        lock(&self.catalog.listing).rows.clone()
+    }
+
+    /// `session`'s row, discovering again first when the roots changed since (a file written a moment ago).
+    pub(super) fn row(&self, session: &SessionId) -> Option<SessionRow> {
+        let find = |s: &Shared| lock(&s.catalog.listing).rows.iter().find(|r| &r.id == session).cloned();
+        find(self).or_else(|| {
+            self.refresh(false);
+            find(self)
+        })
+    }
+}
+
+/// `rows` with each session's state: its host's, else what `outside` says at `now_ms`.
+fn overlaid(rows: &[SessionRow], activity: &[SessionActivity], outside: &Outside, now_ms: i64) -> Vec<SessionRow> {
+    rows.iter()
+        .map(|row| {
+            let state = activity.iter().find(|a| a.session == row.id).map_or_else(|| outside.state(row, now_ms), |host| host.state);
+            SessionRow { state, ..row.clone() }
+        })
+        .collect()
+}

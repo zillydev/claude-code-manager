@@ -10,8 +10,9 @@ MAX_LINES=400
 # Crates that must build without any UI toolkit, so the state machines and backends survive a Rune bump or swap.
 RUNE_FREE="ccm-domain ccm-core"
 LINT_ATTR='#![deny(clippy::unwrap_used, clippy::expect_used)]'
-# The only normal dependencies ccm-domain may have: none beyond std, so it stays free of I/O and async.
-DOMAIN_DEPS=""
+# The only normal dependencies ccm-domain may have, both pure computation: serde (the Backend DTOs are serializable)
+# and regex (in-session find's regex mode). Nothing that reads, writes, spawns or awaits.
+DOMAIN_DEPS="serde regex"
 # The shared session store (../crates/core), and the one client crate that may name it.
 SHARED_CORE="claude-code-manager-core"
 SHARED_CORE_OWNER="ccm-core"

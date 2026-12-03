@@ -1,0 +1,75 @@
+//! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes and bookmarks
+//! (`<config>/session-meta.json`, the Tauri app's format). Writes are a 3-way merge against the caller's `base`, so two
+//! windows editing at once both land.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::session::SessionId;
+
+/// A partial file fills the missing fields from `Default`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetaDoc {
+    pub version: u32,
+    pub tags: Vec<TagDef>,
+    /// Keyed by session id.
+    pub sessions: BTreeMap<String, SessionMeta>,
+}
+
+impl Default for MetaDoc {
+    fn default() -> MetaDoc {
+        MetaDoc { version: 1, tags: Vec::new(), sessions: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagDef {
+    pub name: String,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Message uuids (a turn's head uuid), in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MetaCommand {
+    /// Answered by `Event::Meta` with the stored document.
+    Load,
+    /// Store `next`, merged against `base` (the document the caller edited) and whatever is stored now.
+    Save {
+        base: MetaDoc,
+        next: MetaDoc,
+    },
+    /// Shorthands built on `Save` by the backend for one session.
+    SetAlias {
+        session: SessionId,
+        alias: Option<String>,
+    },
+    SetNote {
+        session: SessionId,
+        note: Option<String>,
+    },
+    SetTags {
+        session: SessionId,
+        tags: Vec<String>,
+    },
+    ToggleBookmark {
+        session: SessionId,
+        message: String,
+    },
+}

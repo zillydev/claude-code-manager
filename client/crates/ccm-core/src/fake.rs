@@ -1,68 +1,154 @@
-//! `FakeBackend`: deterministic in-memory scenarios for views, L3 tests and `--fake-scenario` runs.
+//! `FakeBackend`: the backend for views, L3 tests and `--fake-scenario` runs, deterministic and in memory. It runs the
+//! very `hosts::Hosts` the real backend runs (the domain machines: lazy spawn, queue/steer/return, the request lock,
+//! close refusal, router and link routing, the close guard) over `FakeDriverFactory`'s scripted drivers, beside an
+//! in-memory store whose files are the drivers' `Disk`. Its pieces:
+//!
+//! - `script`, `driver`, `hooks`: `FakeDriverFactory` / `FakeDriver`, scripted in-memory hosts behind the real driver
+//!   contract, with points a test can hold and release, and injected events and exits.
+//! - `disk`: the in-memory session files those drivers write, and a tail that turns their growth into deltas.
+//! - `data`: the named scenarios (`scenario_data`): rows, transcripts, meta, settings, scripts and mid-turn starts.
+//! - `store`: rows, transcripts, meta, settings, lineage, find, fork and delete over the disk; `serve` answers commands.
+//! - `inject`: `BackendHooks`, a test's handle on the drivers and the store.
+
+pub mod data;
+pub mod disk;
+mod driver;
+pub mod hooks;
+mod inject;
+pub mod script;
+mod serve;
+mod store;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use ccm_domain::{SessionId, SessionRow, SessionState};
+pub use data::{DATA_SCENARIOS, LiveStart, SESSION_IDS, ScenarioData, scenario_data};
+pub use disk::{Disk, DiskTail};
+pub use driver::{FakeDriver, FakeDriverFactory};
+pub use hooks::FakeHooks;
+pub use inject::BackendHooks;
+pub use script::{Beat, DriverScript, Reply, Start};
 
-use crate::outbox::Outbox;
+use crate::hosts::Hosts;
+use crate::persist::RecordingOpener;
+use crate::util::lock;
 use crate::{Backend, Command, Event, Waker};
+use serve::Shared;
 
-/// Every scenario `FakeBackend::scenario` knows. `idle`: three idle sessions. `busy`: the same with the
-/// first one running, so a window hosting it refuses to close.
-pub const SCENARIOS: [&str; 2] = ["idle", "busy"];
+/// Every scenario `FakeBackend::scenario` builds: the shell's `idle` (three idle sessions) and `busy` (the same with
+/// the first one's turn running, so a window hosting it refuses to close), then every one of `DATA_SCENARIOS`.
+pub const SCENARIOS: [&str; 16] = [
+    "idle",
+    "busy",
+    "inbox",
+    "empty",
+    "long-session",
+    "claude-streaming",
+    "agy-streaming",
+    "claude-question",
+    "agy-interaction-question",
+    "agy-elicitation-form",
+    "permission-warning",
+    "queued-three",
+    "error-states",
+    "torture-formatting",
+    "lineage-family",
+    "rewound-branch",
+];
 
-/// The ids the scenarios list, in order.
-pub const SESSION_IDS: [&str; 3] =
-    ["0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "5f0d9a64-2c1b-4f53-8a77-0c6e3d1b9e21", "9a1e7b30-4d2c-4b8e-b5f6-7e8d9c0a1b32"];
-
-const TITLES: [(&str, &str); 3] =
-    [("Fix the flaky login test", "web-app"), ("Add dark mode to settings", "web-app"), ("Profile the discovery cache", "core")];
+/// The window a scenario's mid-turn sessions were started from, so it owns their hosts: the key the app's first
+/// window gets (`WindowKeys` numbers from 1).
+pub const SCENARIO_WINDOW: &str = "main#1";
 
 /// What `Backend::shutdown` prints on stderr, so a binary run shows its quit hook reached the backend.
 pub const SHUTDOWN_MARK: &str = "ccm-core: fake backend shut down";
 
 pub struct FakeBackend {
-    rows: Vec<SessionRow>,
+    hosts: Hosts,
+    factory: FakeDriverFactory,
+    shared: Arc<Shared>,
+    zed: RecordingOpener,
     sent: Mutex<Vec<Command>>,
     shut_down: AtomicBool,
-    outbox: Outbox,
 }
 
 impl FakeBackend {
     /// The `idle` scenario.
     pub fn new() -> FakeBackend {
-        FakeBackend::with_states([SessionState::Idle; 3])
+        FakeBackend::from_data(data::idle())
     }
 
+    /// The scenario `name`, one of `SCENARIOS`, its mid-turn sessions already where it shows them.
     pub fn scenario(name: &str) -> Option<FakeBackend> {
-        match name {
-            "idle" => Some(FakeBackend::new()),
-            "busy" => Some(FakeBackend::with_states([SessionState::Running, SessionState::Idle, SessionState::Idle])),
-            _ => None,
-        }
+        scenario_data(name).map(FakeBackend::from_data)
     }
 
-    fn with_states(states: [SessionState; 3]) -> FakeBackend {
-        let rows = SESSION_IDS
-            .iter()
-            .zip(TITLES)
-            .zip(states)
-            .filter_map(|((id, (title, project)), state)| {
-                Some(SessionRow { id: SessionId::new(*id).ok()?, title: title.to_owned(), project: project.to_owned(), state })
-            })
-            .collect();
-        FakeBackend { rows, sent: Mutex::new(Vec::new()), shut_down: AtomicBool::new(false), outbox: Outbox::default() }
+    /// A backend over `data`: its rows listed, its files on the disk, its scripts playing, and each of its `live`
+    /// sessions started from `SCENARIO_WINDOW` and parked where the scenario says before this returns.
+    pub fn from_data(data: ScenarioData) -> FakeBackend {
+        let factory = FakeDriverFactory::from_scenario(&data);
+        let (shared, hosts) = serve::wire(&data, &factory);
+        let backend = FakeBackend {
+            hosts,
+            factory,
+            shared,
+            zed: RecordingOpener::new(),
+            sent: Mutex::new(Vec::new()),
+            shut_down: AtomicBool::new(false),
+        };
+        backend.start_live(&data.live);
+        backend
     }
 
     /// Every command sent so far, oldest first.
     pub fn sent(&self) -> Vec<Command> {
-        self.sent.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        lock(&self.sent).clone()
     }
 
     /// Whether `Backend::shutdown` ran.
     pub fn is_shut_down(&self) -> bool {
         self.shut_down.load(Ordering::SeqCst)
+    }
+
+    /// A test's handle on the scripted drivers (hold, release, inject, wait) and on the store's files and list.
+    pub fn hooks(&self) -> BackendHooks {
+        BackendHooks::new(self.factory.hooks(), Arc::clone(&self.shared), self.hosts.clone())
+    }
+
+    /// Every folder `Command::OpenInZed` opened, oldest first (the fake opens nothing).
+    pub fn zed_opens(&self) -> Vec<String> {
+        self.zed.effects().into_iter().map(|(_, dir)| dir).collect()
+    }
+
+    /// Starts each of `live`'s sessions as a window would, and waits until it parks where the scenario says.
+    fn start_live(&self, live: &[LiveStart]) {
+        if live.is_empty() {
+            return;
+        }
+        self.serve(Command::WindowOpened { key: SCENARIO_WINDOW.to_owned(), window_number: None });
+        let hooks = self.factory.hooks();
+        for start in live {
+            for point in &start.hold {
+                hooks.hold(&start.session, point);
+            }
+            // Each prompt goes out once the last one parked, so the first starts the turn and the rest queue or steer.
+            for (prompt, text) in &start.prompts {
+                let send = ccm_domain::backend::ChatCommand::Send { prompt: prompt.clone(), text: text.clone(), images: Vec::new() };
+                self.serve(Command::Chat { session: start.session.clone(), window: SCENARIO_WINDOW.to_owned(), command: send });
+                self.settle(&start.session);
+            }
+        }
+    }
+
+    /// Waits until `session`'s driver has taken every input and parked (or ended); a CLI that never started has none.
+    fn settle(&self, session: &ccm_domain::SessionId) {
+        let hooks = self.factory.hooks();
+        if !hooks.started(session) {
+            return;
+        }
+        if hooks.wait_settled(session, crate::timing::FAKE_SCENARIO_START).is_none() {
+            eprintln!("ccm-core: fake session {session} never parked where its scenario starts it");
+        }
     }
 }
 
@@ -74,44 +160,52 @@ impl Default for FakeBackend {
 
 impl Backend for FakeBackend {
     fn add_waker(&self, waker: Waker) {
-        self.outbox.add_waker(waker);
+        self.shared.add_waker(waker);
     }
 
     fn send(&self, command: Command) {
-        self.sent.lock().unwrap_or_else(PoisonError::into_inner).push(command.clone());
-        match command {
-            Command::LoadSessions => self.outbox.push([Event::Sessions(self.rows.clone())]),
-        }
+        lock(&self.sent).push(command.clone());
+        self.serve(command);
+    }
+
+    fn guard(&self, window: Option<&str>) -> ccm_domain::CloseDecision {
+        self.hosts.guard(window)
     }
 
     fn drain(&self) -> Vec<Event> {
-        self.outbox.drain()
+        self.shared.drain()
     }
 
+    /// The quit: every host closes and hands back what it never read (the hosts' quit runs once however often this is
+    /// called), and the mark is printed on every call, so a binary run shows how often its quit hook ran.
     fn shutdown(&self) {
-        eprintln!("{SHUTDOWN_MARK}");
         self.shut_down.store(true, Ordering::SeqCst);
+        self.hosts.shutdown();
+        eprintln!("{SHUTDOWN_MARK}");
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ccm_domain::SessionRow;
 
     use super::*;
 
     fn sessions(backend: &FakeBackend) -> Vec<SessionRow> {
+        backend.drain();
         backend.send(Command::LoadSessions);
-        match backend.drain().as_slice() {
-            [Event::Sessions(rows)] => rows.clone(),
-            other => panic!("expected one Sessions event, got {other:?}"),
-        }
+        let events = backend.drain();
+        let Some(Event::Sessions(rows)) = events.first() else { panic!("expected Sessions first, got {events:?}") };
+        rows.clone()
     }
 
     #[test]
-    fn every_scenario_lists_all_three_sessions() {
-        for name in SCENARIOS {
+    fn scenarios_are_the_shell_then_every_data_scenario_and_each_builds() {
+        assert_eq!(SCENARIOS[..2], ["idle", "busy"]);
+        assert_eq!(SCENARIOS[2..], DATA_SCENARIOS);
+        for name in ["idle", "busy"] {
             let Some(backend) = FakeBackend::scenario(name) else { panic!("{name} is listed but not built") };
             let ids: Vec<String> = sessions(&backend).iter().map(|r| r.id.to_string()).collect();
             assert_eq!(ids, SESSION_IDS, "{name}");

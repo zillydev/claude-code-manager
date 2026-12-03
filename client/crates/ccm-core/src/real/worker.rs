@@ -1,0 +1,105 @@
+//! The worker: takes every command in the order the windows sent them, so a send before a delete reaches the host
+//! first, and does the disk and process work `send` must never do on the UI thread. Every answer goes through the
+//! outbox.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+
+use ccm_domain::lineage::build_tree;
+use ccm_domain::{Command, Event, SessionId};
+
+use crate::persist::open_in_zed;
+use crate::store::SessionFile;
+use crate::util::lock;
+
+use super::shared::Shared;
+
+pub(super) enum Job {
+    Command(Box<Command>),
+    /// Ends the worker once the commands sent before it are done.
+    Stop,
+}
+
+/// Runs `jobs` until `Job::Stop`, then says so on `done`.
+pub(super) fn run(shared: &Arc<Shared>, jobs: &Receiver<Job>, done: &Sender<()>) {
+    shared.init();
+    for job in jobs {
+        match job {
+            Job::Command(command) => shared.handle(*command),
+            Job::Stop => break,
+        }
+    }
+    done.send(()).ok();
+}
+
+impl Shared {
+    fn handle(&self, command: Command) {
+        let window_change = matches!(command, Command::WindowOpened { .. } | Command::WindowShows { .. } | Command::WindowClosed { .. });
+        if window_change {
+            let looked_at = lock(&self.windows).apply(&command);
+            self.viewed(&looked_at);
+        }
+        let Some(command) = self.hosts.handle(command) else {
+            if window_change {
+                self.watch.wake(super::watch::Wake::Poke);
+            }
+            return;
+        };
+        // Once the quit began, only what writes the user's own data still runs.
+        if self.stopping() && !matches!(command, Command::Meta(_) | Command::SaveSettings(_)) {
+            return;
+        }
+        match command {
+            Command::LoadSessions => self.refresh(true),
+            Command::OpenTranscript { view, session, branch } => self.open_transcript(view, &session, branch.as_deref()),
+            Command::CloseTranscript { view } => self.views.close(view),
+            Command::GlobalFind { query, page } => self.global_find(&query, page),
+            Command::Meta(meta) => match self.meta.apply(meta) {
+                Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
+                Err(error) => self.failed("meta", error.to_string()),
+            },
+            Command::Fork { session, at_message } => self.fork(&session, &at_message),
+            Command::Delete { sessions } => self.delete(sessions),
+            Command::Lineage { session } => {
+                // Lists a session written a moment ago before the tree is built.
+                self.row(&session);
+                let nodes = build_tree(&self.rows(), &session);
+                self.push([Event::Lineage { session, nodes }]);
+            }
+            Command::LoadSettings => {
+                let config = self.settings.load();
+                self.use_settings(config.clone());
+                self.push([Event::Settings(config)]);
+            }
+            Command::SaveSettings(config) => match self.settings.save(config) {
+                Ok(saved) => {
+                    self.use_settings(saved.clone());
+                    self.push([Event::Settings(saved)]);
+                    self.watch.wake(super::watch::Wake::Poke);
+                }
+                Err(error) => self.failed("save settings", error.to_string()),
+            },
+            Command::OpenInZed { dir } => {
+                if let Err(error) = open_in_zed(&*self.opener, &dir) {
+                    self.failed("open in zed", error);
+                }
+            }
+            other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
+        }
+    }
+
+    /// Copies `session` up to `at_message`; the list is sent again first, so the window can open the copy at once.
+    fn fork(&self, session: &SessionId, at_message: &str) {
+        let Some(row) = self.row(session) else { return self.failed("fork", format!("no session {session} is listed")) };
+        match self.store.fork(&SessionFile::from(&row), at_message) {
+            Ok(forked) => {
+                for repair in forked.repairs {
+                    eprintln!("ccm-core: fork of {session}: {repair}");
+                }
+                self.refresh(false);
+                self.push([Event::Forked { from: session.clone(), session: forked.session }]);
+            }
+            Err(error) => self.failed("fork", error),
+        }
+    }
+}
