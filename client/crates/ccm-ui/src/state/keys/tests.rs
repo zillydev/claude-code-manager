@@ -1,0 +1,46 @@
+//! The keymap's chords, on any keyboard layout.
+
+use rune::{Key, KeyEvent, Mods};
+
+use super::{Action, action};
+use crate::state::Tab;
+
+fn chord(key: Key, shift: bool) -> KeyEvent {
+    KeyEvent { key, mods: Mods { cmd: true, shift, ..Mods::default() } }
+}
+
+#[test]
+fn every_shortcut_maps_to_its_action() {
+    let cases = [
+        ('1', false, Action::Tab(Tab::Sessions)),
+        ('2', false, Action::Tab(Tab::Bookmarks)),
+        ('3', false, Action::Find),
+        ('f', true, Action::Find),
+        ('F', true, Action::Find),
+        ('4', false, Action::Tab(Tab::Open)),
+        ('b', false, Action::ToggleSidebar),
+        (',', false, Action::Settings),
+        ('n', false, Action::NewWindow),
+        ('.', false, Action::Stop),
+    ];
+    for (c, shift, expected) in cases {
+        assert_eq!(action(&chord(Key::Command(c), shift), None), Some(expected), "{c} shift {shift}");
+    }
+}
+
+#[test]
+fn keys_that_are_no_shortcut_pass() {
+    assert_eq!(action(&chord(Key::Command('f'), false), None), None, "⌘F belongs to the in-session find bar");
+    assert_eq!(action(&chord(Key::Command('5'), false), None), None);
+    assert_eq!(action(&KeyEvent { key: Key::Text("b".into()), mods: Mods::default() }, None), None, "no ⌘, no chord");
+    let opt = KeyEvent { key: Key::Command('b'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+    assert_eq!(action(&opt, None), None);
+}
+
+#[test]
+fn a_non_latin_layout_falls_back_to_the_base_key() {
+    // ⌘B on a Russian layout types 'и' on the B key.
+    assert_eq!(action(&chord(Key::Command('и'), false), Some('b')), Some(Action::ToggleSidebar));
+    // A typed Latin letter wins over the base (Dvorak - QWERTY ⌘ reports the QWERTY base).
+    assert_eq!(action(&chord(Key::Command('n'), false), Some('b')), Some(Action::NewWindow));
+}

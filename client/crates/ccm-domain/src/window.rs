@@ -90,7 +90,7 @@ pub struct BlockReason {
 }
 
 impl BlockReason {
-    /// What the window is waiting for, as the user reads it (`1 session running, 2 sessions awaiting input`).
+    /// What the window is waiting for, as the user reads it (`1 session running, 2 sessions waiting for you`).
     pub fn summary(&self) -> String {
         let part = |n: usize, what: &str| match n {
             0 => None,
@@ -98,7 +98,7 @@ impl BlockReason {
             n => Some(format!("{n} sessions {what}")),
         };
         let parts: Vec<String> =
-            [part(self.running.len(), "running"), part(self.awaiting_input.len(), "awaiting input")].into_iter().flatten().collect();
+            [part(self.running.len(), "running"), part(self.awaiting_input.len(), "waiting for you")].into_iter().flatten().collect();
         parts.join(", ")
     }
 }

@@ -47,8 +47,11 @@ fn text_matches_both_providers_with_the_match_located_in_the_snippet() {
     assert_eq!((page.query.as_str(), page.page, page.truncated), ("TESTS PASS", 0, false));
     assert_eq!(sessions(&page), HashSet::from([RICH_ID.to_owned(), agy.clone()]));
     for hit in &page.hits {
-        let (start, end) = (hit.range.0 as usize, hit.range.1 as usize);
-        assert_eq!(hit.snippet.get(start..end).map(str::to_lowercase).as_deref(), Some("tests pass"), "{hit:?}");
+        assert!(!hit.ranges.is_empty(), "{hit:?}");
+        for &(start, end) in &hit.ranges {
+            assert_eq!(hit.snippet.get(start as usize..end as usize).map(str::to_lowercase).as_deref(), Some("tests pass"), "{hit:?}");
+        }
+        assert!(hit.match_count as usize >= hit.ranges.len(), "{hit:?}");
         assert!(!hit.message_uuid.is_empty() && hit.at_ms.is_some(), "{hit:?}");
     }
     let rich = page.hits.iter().find(|h| h.session.as_str() == RICH_ID && h.role == "assistant");

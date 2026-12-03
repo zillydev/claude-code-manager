@@ -1,32 +1,221 @@
-//! Small pieces the views share.
+//! Small pieces the views share: buttons that leave keyboard focus where it was, glyphs, status dots, chips, names,
+//! text fields, notices, popovers and dialogs.
 
-use rune::{El, row, text};
+use ccm_domain::Provider;
+use rune::{Align, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune_kit::{ScrollBar, ScrollBarStyle};
 
-use crate::tokens::{Palette, Tone, font, radii, size, spacing};
+use crate::state::{State, keys};
+use crate::tokens::glyphs::{self, CLOSE, PULSE, Status};
+use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, radii, size};
 
-/// A labelled button that leaves keyboard focus where it was.
-pub(super) fn button(key: &str, label: &str, p: Palette) -> El {
-    row()
-        .key(key)
-        .label(label)
-        .keyboard_focus_only()
-        .px(spacing::MD)
-        .py(spacing::XS)
-        .radius(radii::CONTROL)
-        .fill(p.control)
-        .child(text(label.to_owned()).font(font::LABEL).color(p.text))
+/// A Tab stop a click never focuses, so keys after the click still reach the window's router; Return presses it.
+pub(super) fn button(el: El) -> El {
+    el.role("button").focusable(true).keyboard_focus_only().press_on_return()
 }
 
-/// A one-line notice across the window, its text in `tone`.
-pub(super) fn notice(key: &str, message: &str, tone: Tone, p: Palette) -> El {
+/// An icon. Unsnapped, so paint kept across a scroll never draws it a pixel off (Rune rounds a resting icon onto the
+/// device grid apart from its row's scroll step).
+pub(super) fn glyph(i: &'static Icon, edge: f32) -> El {
+    icon(i, edge).pixel_snap(false)
+}
+
+/// A square button holding a glyph, labelled for assistive tools.
+pub(super) fn tool(key: &str, label: &str, i: &'static Icon, t: &Theme) -> El {
+    button(row().key(key).label(label).size(size::TOOL, size::TOOL).center().radius(radii::CONTROL).hover_fill(t.p.hover))
+        .child(glyph(i, size::TOOL_ICON).color(t.p.muted))
+}
+
+/// A labelled text button: bordered, its text dim.
+pub(super) fn text_button(key: &str, label: &str, t: &Theme) -> El {
+    button(row().key(key).label(label).px(t.space.md).py(t.space.xs).radius(radii::CONTROL).border(size::BORDER, t.p.border))
+        .hover_fill(t.p.hover)
+        .focus_border(t.p.accent)
+        .child(text(label.to_owned()).font(t.font.control).color(t.p.muted))
+}
+
+/// A dialog's main action, filled in `tone`'s emphasis (Save in the accent, Delete in danger).
+pub(super) fn filled_button(key: &str, label: &str, tone: Tone, t: &Theme) -> El {
+    button(row().key(key).label(label).px(t.space.md).py(t.space.xs).radius(radii::CONTROL).fill(t.p.emphasis(tone)))
+        .child(text(label.to_owned()).font(t.font.control).color(t.p.on_accent))
+}
+
+/// A small bordered text button (`text-[10px] px-1.5 py-0.5`, its text dim) whose `label` says more than its text, for
+/// assistive tools.
+pub(super) fn small_button(key: &str, text_: &str, label: &str, t: &Theme) -> El {
+    let pad = t.space.xs + t.space.xxs;
+    button(row().key(key).label(label).px(pad).py(t.space.xxs).radius(radii::CONTROL).border(size::BORDER, t.p.border))
+        .hover_border(t.p.accent)
+        .child(text(text_.to_owned()).font(t.font.caption).color(t.p.muted))
+}
+
+/// A session's status dot `edge` points across, pulsing while it runs; an idle session's is an empty slot as wide.
+pub(super) fn dot(status: Status, edge: f32, t: &Theme) -> El {
+    let slot = el().key("status").label(status.label()).size(edge, edge).radius(radii::PILL);
+    match (status, status.color(t.p)) {
+        (Status::Running, Some(c)) => slot.fill(c).cycle(PULSE),
+        (_, Some(c)) => slot.fill(c),
+        (_, None) => slot,
+    }
+}
+
+/// The capsule of tag `name` (stored colour `stored`) as the Tauri app's `TagChip`: tinted in its colour and ringed in
+/// it, its name in `font.caption` going in, and in the tag editor the × after it.
+pub(super) fn chip_shell(key: String, name: &str, stored: &str, t: &Theme) -> El {
+    let c = t.p.tag(stored, name);
     row()
+        .key(key)
+        .px(t.chip_pad())
+        .py(t.space.xxs)
+        .gap(t.space.xxs)
+        .center_y()
+        .radius(radii::PILL)
+        .fill(t.p.tag_fill(c))
+        .border(size::BORDER, t.p.tag_border(c))
+}
+
+/// A tag's chip in its colour, its name giving way to the row inside the drawn pill.
+pub(super) fn chip(name: &str, stored: &str, t: &Theme) -> El {
+    let says = text(name.to_owned()).font(t.font.caption).color(t.p.tag(stored, name));
+    let says = if short(name) { says } else { says.truncate().min_w(t.chip_text_w()) };
+    let shell = chip_shell(format!("tag:{name}"), name, stored, t);
+    if short(name) { shell.child(says) } else { shell.shrink().min_w(t.chip_min_w()).child(says) }
+}
+
+/// A fact's text `says` (saying `name`) that gives way to its row down to a few letters and an ellipsis; a name short
+/// enough to fit that never shrinks.
+pub(super) fn giving_way(says: El, name: &str, t: &Theme) -> El {
+    if short(name) { says } else { says.truncate().min_w(t.min_text_w()) }
+}
+
+/// A project named at the end of a group's header, beside the session's name it gives way to.
+pub(super) fn side_project(project: &str, t: &Theme) -> El {
+    let says = giving_way(text(project.to_owned()), project, t).key("project").max_w(size::PROJECT_MAX_W).align(Align::End);
+    says.font(t.font.control).color(t.p.muted)
+}
+
+fn short(name: &str) -> bool {
+    name.chars().count() <= SHORT_TEXT_CHARS
+}
+
+/// A session's name or prompt, laid out in its own direction (a Hebrew title never mirrors the row around it) and
+/// truncated at its logical end; the caller colours it.
+pub(super) fn name_text(name: impl Into<String>, key: &str, font: TextStyle) -> El {
+    text(name.into()).key(key).dir(Direction::Auto).shrink().truncate().font(font)
+}
+
+/// A text field's input as every field draws it, unboxed (a growing note puts the box round its scroller); the caller
+/// adds what it does.
+pub(super) fn input(edit: &TextEdit, font: TextStyle, key: &str, label: &str, placeholder: &str, t: &Theme) -> El {
+    text_input(edit, font)
+        .key(key)
+        .label(label)
+        .py(t.space.xs)
+        .px(t.space.sm)
+        .color(t.p.text)
+        .selection_color(t.p.text_selection)
+        .placeholder(placeholder, t.p.dim)
+}
+
+/// A field's box: the inset fill and border.
+pub(super) fn boxed(el: El, t: &Theme) -> El {
+    el.radius(radii::CONTROL).fill(t.p.inset).border(size::BORDER, t.p.border)
+}
+
+/// A single-line text field in its box.
+pub(super) fn field(edit: &TextEdit, font: TextStyle, key: &str, label: &str, placeholder: &str, t: &Theme) -> El {
+    boxed(input(edit, font, key, label, placeholder, t).single_line(), t)
+}
+
+/// A one-line notice across the main pane, its text in `tone`; with `dismiss`, a ✕ that takes it away.
+pub(super) fn notice(key: &str, message: &str, tone: Tone, dismiss: Option<fn(&mut State)>, t: &Theme) -> El {
+    let says = text(message.to_owned()).key("text").wrap().grow(size::FILL).min_w(size::ZERO).font(t.font.control).color(t.p.tone(tone));
+    let line = row()
         .key(key)
         .role("status")
         .w_full()
-        .px(spacing::MD)
-        .py(spacing::SM)
+        .px(t.space.md)
+        .py(t.space.sm)
+        .gap(t.space.sm)
+        .center_y()
         .radius(radii::CARD)
-        .fill(p.card)
-        .border(size::BORDER, p.border)
-        .child(text(message.to_owned()).key("text").wrap().shrink().font(font::BODY).color(p.tone(tone)))
+        .fill(t.p.surface)
+        .border(size::BORDER, t.p.border)
+        .child(says);
+    match dismiss {
+        Some(dismiss) => line.child(tool(&format!("{key}-dismiss"), "Dismiss", &CLOSE, t).on_press(dismiss)),
+        None => line,
+    }
+}
+
+/// A menu or popover's surface: raised, bordered and shadowed over what it hangs from.
+pub(super) fn popover(el: El, t: &Theme) -> El {
+    el.padding(t.space.xs).radius(radii::CARD).fill(t.p.raised).border(size::BORDER, t.p.border).shadow(
+        size::SHADOW_Y,
+        size::SHADOW_BLUR,
+        t.p.shadow,
+    )
+}
+
+/// A drawn menu's surface: `rounded`, its items reaching both edges, a focusable modal a press outside or Escape
+/// closes, presses inside leaving focus where it was.
+pub(super) fn menu_surface(el: El, t: &Theme) -> El {
+    el.py(t.space.xs)
+        .radius(radii::CONTROL)
+        .fill(t.p.raised)
+        .border(size::BORDER, t.p.border)
+        .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
+        .focusable(true)
+        .no_focus_ring()
+        .preserve_focus_on_press(true)
+        .modal_tx(true, |s: &mut State, _tx: &mut Tx| s.close_menu())
+}
+
+/// A dialog's card: `width` wide, focusable and modal (a press outside and Escape call `dismiss`), with the keymap's
+/// preview, since previews inside a modal walk only its focused ancestors.
+pub(super) fn dialog(key: &str, role: &'static str, label: impl Into<String>, width: f32, dismiss: fn(&mut State), t: &Theme) -> El {
+    col()
+        .key(key)
+        .role(role)
+        .label(label)
+        .w(width)
+        .padding(t.space.lg)
+        .gap(t.space.md)
+        .radius(radii::CARD)
+        .fill(t.p.raised)
+        .border(size::BORDER, t.p.border)
+        .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
+        .focusable(true)
+        .no_focus_ring()
+        .modal_tx(true, move |s: &mut State, _tx: &mut Tx| dismiss(s))
+        .on_key_preview(keys::on_preview)
+}
+
+/// The scrim a dialog's `card` sits centred on, over the whole window.
+pub(super) fn scrim(key: &str, card: El, t: &Theme) -> El {
+    col().key(key).absolute(size::ZERO, size::ZERO).w_full().h_full().center().fill(t.p.scrim).child(card)
+}
+
+/// A vertical scroll viewport with its affordances: edges that fade while content hides past them, and a scroll bar
+/// that follows the system's "Show scroll bars".
+#[track_caller]
+pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
+    let bar = ScrollBarStyle::neutral(t.p.dark).thumb(t.p.scroll_thumb).thumb_hover(t.p.scroll_thumb_hover);
+    viewport.scroll(ScrollSpec::default()).scroll_edge_fade(size::SCROLL_FADE).scroll_bar_styled(bar)
+}
+
+/// A session's provider mark in `tone`, small and monochrome as the Tauri app's `ProviderIcon` beside a project.
+pub(super) fn mono_provider(provider: Provider, tone: Tone, t: &Theme) -> El {
+    provider_glyph(provider, size::PROVIDER_SMALL, tone, t)
+}
+
+/// A provider's mark `edge` points across in `tone`, named for assistive tools.
+pub(super) fn provider_glyph(provider: Provider, edge: f32, tone: Tone, t: &Theme) -> El {
+    let (mark, name) = glyphs::provider(provider);
+    glyph(mark, edge).color(t.p.tone(tone)).key("provider").label(name)
+}
+
+/// A one-pixel rule across its parent, in the border colour as the Tauri app draws its `border-b`s.
+pub(super) fn hairline(t: &Theme) -> El {
+    el().w_full().h(size::BORDER).fill(t.p.border)
 }

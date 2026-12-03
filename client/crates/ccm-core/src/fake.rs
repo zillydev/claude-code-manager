@@ -19,7 +19,7 @@ pub mod script;
 mod serve;
 mod store;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use data::{DATA_SCENARIOS, LiveStart, SESSION_IDS, ScenarioData, scenario_data};
@@ -28,9 +28,10 @@ pub use driver::{FakeDriver, FakeDriverFactory};
 pub use hooks::FakeHooks;
 pub use inject::BackendHooks;
 pub use script::{Beat, DriverScript, Reply, Start};
+pub use store::FAKE_AGY;
 
 use crate::hosts::Hosts;
-use crate::persist::RecordingOpener;
+use crate::persist::{Opener, RecordingOpener};
 use crate::util::lock;
 use crate::{Backend, Command, Event, Waker};
 use serve::Shared;
@@ -63,11 +64,20 @@ pub const SCENARIO_WINDOW: &str = "main#1";
 /// What `Backend::shutdown` prints on stderr, so a binary run shows its quit hook reached the backend.
 pub const SHUTDOWN_MARK: &str = "ccm-core: fake backend shut down";
 
+/// How far past a scenario's newest turn the fake's clock reads, so its rows say "1h", "2d" and so on.
+pub const FAKE_NOW_AFTER_MS: i64 = 3_600_000;
+
 pub struct FakeBackend {
     hosts: Hosts,
     factory: FakeDriverFactory,
     shared: Arc<Shared>,
     zed: RecordingOpener,
+    /// Set by `fail_zed`: every later `OpenInZed` fails with it.
+    zed_error: Mutex<Option<String>>,
+    /// Set by `fail_previews`: every later `MessagePreviews` fails with it.
+    previews_error: Mutex<Option<String>>,
+    /// The clock: an hour past the scenario's newest turn, until a test moves it on.
+    now_ms: AtomicI64,
     sent: Mutex<Vec<Command>>,
     shut_down: AtomicBool,
 }
@@ -88,11 +98,15 @@ impl FakeBackend {
     pub fn from_data(data: ScenarioData) -> FakeBackend {
         let factory = FakeDriverFactory::from_scenario(&data);
         let (shared, hosts) = serve::wire(&data, &factory);
+        let newest = data.rows.iter().filter_map(|r| r.last_event_ms.or(Some(r.mtime_ms))).max().unwrap_or(data::BASE_MS);
         let backend = FakeBackend {
             hosts,
             factory,
             shared,
             zed: RecordingOpener::new(),
+            zed_error: Mutex::new(None),
+            previews_error: Mutex::new(None),
+            now_ms: AtomicI64::new(newest + FAKE_NOW_AFTER_MS),
             sent: Mutex::new(Vec::new()),
             shut_down: AtomicBool::new(false),
         };
@@ -103,6 +117,11 @@ impl FakeBackend {
     /// Every command sent so far, oldest first.
     pub fn sent(&self) -> Vec<Command> {
         lock(&self.sent).clone()
+    }
+
+    /// Moves the clock on by `ms`, as time passing would.
+    pub fn advance_clock(&self, ms: i64) {
+        self.now_ms.fetch_add(ms, Ordering::SeqCst);
     }
 
     /// Whether `Backend::shutdown` ran.
@@ -118,6 +137,28 @@ impl FakeBackend {
     /// Every folder `Command::OpenInZed` opened, oldest first (the fake opens nothing).
     pub fn zed_opens(&self) -> Vec<String> {
         self.zed.effects().into_iter().map(|(_, dir)| dir).collect()
+    }
+
+    /// Makes every later `OpenInZed` answer `Event::Failed` with `error`, as a Mac without Zed would; `None` opens again.
+    pub fn fail_zed(&self, error: Option<String>) {
+        *lock(&self.zed_error) = error;
+    }
+
+    /// Makes every later `MessagePreviews` answer `Event::Failed`, as an unreadable file would; `None` reads again.
+    pub fn fail_previews(&self, error: Option<String>) {
+        *lock(&self.previews_error) = error;
+    }
+
+    /// Why a previews ask fails now, if `fail_previews` said so.
+    fn previews_error(&self) -> Option<String> {
+        lock(&self.previews_error).clone()
+    }
+
+    fn open_zed(&self, dir: &str) -> Result<(), String> {
+        match lock(&self.zed_error).clone() {
+            Some(error) => Err(error),
+            None => self.zed.open_zed(std::path::Path::new(dir)),
+        }
     }
 
     /// Starts each of `live`'s sessions as a window would, and waits until it parks where the scenario says.
@@ -176,6 +217,18 @@ impl Backend for FakeBackend {
         self.shared.drain()
     }
 
+    fn now_ms(&self) -> i64 {
+        self.now_ms.load(Ordering::SeqCst)
+    }
+
+    fn utc_offset_min(&self, _at_ms: i64) -> i32 {
+        0
+    }
+
+    fn paths(&self) -> Option<crate::DataPaths> {
+        None
+    }
+
     /// The quit: every host closes and hands back what it never read (the hosts' quit runs once however often this is
     /// called), and the mark is printed on every call, so a binary run shows how often its quit hook ran.
     fn shutdown(&self) {
@@ -231,8 +284,37 @@ mod tests {
         }
         backend.send(Command::LoadSessions);
         assert_eq!(woke.load(Ordering::SeqCst), 2);
-        assert_eq!(backend.drain().len(), 1);
+        let answer = backend.drain();
+        assert!(matches!(&answer[..], [Event::Sessions(_), Event::Tools { .. }]), "the list and its tools: {answer:?}");
         assert!(backend.drain().is_empty());
         assert_eq!(backend.sent(), vec![Command::LoadSessions]);
+    }
+
+    #[test]
+    fn the_clock_reads_an_hour_past_the_newest_turn_and_zed_fails_once_told() {
+        let backend = FakeBackend::new();
+        let newest = sessions(&backend).iter().filter_map(|r| r.last_event_ms).max().unwrap_or_default();
+        assert_eq!(backend.now_ms(), newest + FAKE_NOW_AFTER_MS);
+        backend.advance_clock(1_000);
+        assert_eq!(backend.now_ms(), newest + FAKE_NOW_AFTER_MS + 1_000, "a test moves it on");
+        backend.send(Command::OpenInZed { dir: "/fake/code/web-app".into() });
+        backend.fail_zed(Some("Zed isn't installed".into()));
+        backend.send(Command::OpenInZed { dir: "/fake/code/core".into() });
+        assert_eq!(backend.zed_opens(), ["/fake/code/web-app"]);
+        let failed = backend.drain().into_iter().find(|e| matches!(e, Event::Failed { .. }));
+        assert_eq!(failed, Some(Event::Failed { what: "open in zed".into(), error: "Zed isn't installed".into() }));
+    }
+
+    #[test]
+    fn previews_fail_once_told_and_read_again_after() {
+        let backend = FakeBackend::new();
+        let session = sessions(&backend)[0].id.clone();
+        backend.fail_previews(Some("unreadable".into()));
+        backend.send(Command::MessagePreviews { session: session.clone(), messages: vec!["m".into()] });
+        let failed = backend.drain().into_iter().find(|e| matches!(e, Event::Failed { .. }));
+        assert_eq!(failed, Some(Event::Failed { what: "message previews".into(), error: "unreadable".into() }));
+        backend.fail_previews(None);
+        backend.send(Command::MessagePreviews { session, messages: vec!["m".into()] });
+        assert!(backend.drain().iter().any(|e| matches!(e, Event::MessagePreviews { .. })));
     }
 }

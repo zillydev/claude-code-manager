@@ -110,6 +110,27 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_rune_colour_module_is_refused_in_views_and_the_word_tok_in_copy_passes(self) -> None:
+        self.use_repo_rule("rust-ui-color-literal")
+        views = "client/crates/ccm-ui/src/views"
+        offenders = {
+            f"{views}/a.rs": "use rune::tok;\n",
+            f"{views}/b.rs": "use rune::{El, tok as palette};\n",
+            f"{views}/c.rs": "let s = tok::TextStyle::new(12.0, 400.0);\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1)
+        for path in offenders:
+            self.assertIn(f"{path}:1", out.stdout)
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("client/crates/ccm-ui/src/state/names.rs", 'fn a(n: u64) -> String {\n    format!("{} tok", n)\n}\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_cache_dir_resolves_only_through_the_sandbox_aware_helpers(self) -> None:
         self.use_repo_rule("cache-dir")
         offenders = {

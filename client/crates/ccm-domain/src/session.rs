@@ -96,7 +96,7 @@ impl SessionState {
         match self {
             SessionState::Idle => "idle",
             SessionState::Running => "running",
-            SessionState::AwaitingInput => "awaiting input",
+            SessionState::AwaitingInput => "waiting for you",
         }
     }
 }

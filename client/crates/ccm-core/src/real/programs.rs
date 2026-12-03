@@ -159,6 +159,11 @@ pub(super) struct Programs {
 }
 
 impl Programs {
+    /// `Event::AgyProgram`'s answer: the `agy` a start would run now, or why none would.
+    pub(super) fn agy_program(&self) -> Result<String, String> {
+        self.find(Provider::Agy).map(|found| found.program.display().to_string())
+    }
+
     fn find(&self, provider: Provider) -> Result<Found, String> {
         let login = self.login.get();
         match provider {

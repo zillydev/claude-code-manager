@@ -46,10 +46,15 @@ fn settings_save_clamped_and_load_back() {
     let mut config = Config::default();
     config.typography.font_size = 99;
     fb.send(Command::SaveSettings(config.clone()));
-    let saved = Event::Settings(config.clamped());
+    let saved = Event::Settings(config.clone().clamped());
     assert_eq!(fb.until("saved", |e| matches!(e, Event::Settings(_))), saved);
     fb.send(Command::LoadSettings);
     assert_eq!(fb.until("reloaded", |e| matches!(e, Event::Settings(_))), saved);
+    let agy = |fb: &mut Fb| fb.until("where agy is", |e| matches!(e, Event::AgyProgram { .. }));
+    assert_eq!(agy(&mut fb), Event::AgyProgram { found: Ok(ccm_core::fake::FAKE_AGY.to_owned()) }, "found in an install folder");
+    config.sessions.agy.binary_path = "/nope/agy".into();
+    fb.send(Command::SaveSettings(config));
+    assert!(matches!(agy(&mut fb), Event::AgyProgram { found: Err(e) } if e.contains("/nope/agy is not an executable")));
 }
 
 fn find(fb: &mut Fb, query: &str, page: u32) -> FindPage {
@@ -61,13 +66,23 @@ fn find(fb: &mut Fb, query: &str, page: u32) -> FindPage {
 }
 
 #[test]
+fn the_list_comes_with_every_tool_its_sessions_called_most_used_first() {
+    let mut fb = Fb::new("inbox");
+    fb.send(Command::LoadSessions);
+    let Event::Tools { tools } = fb.until("the tools", |e| matches!(e, Event::Tools { .. })) else { panic!("no tools") };
+    assert!(!tools.is_empty(), "inbox's replies call tools");
+    assert!(tools.windows(2).all(|w| w[0].1 >= w[1].1), "most used first: {tools:?}");
+}
+
+#[test]
 fn global_find_filters_pages_and_refuses_a_malformed_query() {
     let mut fb = Fb::new("inbox");
     let cookie = find(&mut fb, "Cookie", 0);
     let [hit] = <[_; 1]>::try_from(cookie.hits).unwrap_or_else(|h| panic!("one hit, got {h:?}"));
     assert_eq!((hit.session, hit.role.as_str()), (sid(0x101), "assistant"));
-    let (from, to) = (hit.range.0 as usize, hit.range.1 as usize);
-    assert_eq!(hit.snippet[from..to].to_lowercase(), "cookie");
+    let matched: Vec<String> = hit.ranges.iter().map(|&(from, to)| hit.snippet[from as usize..to as usize].to_lowercase()).collect();
+    assert!(!matched.is_empty() && matched.iter().all(|m| m == "cookie"), "{matched:?}");
+    assert_eq!(hit.match_count as usize, matched.len(), "the one window holds every match of this short reply");
     assert!(find(&mut fb, "from:user cookie", 0).hits.is_empty());
     let docs = find(&mut fb, "tag:docs", 0);
     assert!(!docs.hits.is_empty() && docs.hits.iter().all(|h| h.session == sid(0x107)));
@@ -209,4 +224,30 @@ fn a_turn_lifts_its_row_and_reaches_only_the_views_still_open() {
     fb.send(Command::OpenTranscript { view: 3, session: unknown, branch: None });
     let failed = fb.until("the failure", |e| matches!(e, Event::Failed { .. } | Event::Transcript { view: 3, .. }));
     assert!(matches!(&failed, Event::Failed { what, .. } if what == "open transcript"), "{failed:?}");
+}
+
+#[test]
+fn message_previews_answer_in_the_order_asked_and_leave_out_what_no_turn_holds() {
+    let mut fb = Fb::new("inbox");
+    let session = sid(0x104);
+    let turns = data("inbox").transcripts[&session].turns.clone();
+    let (Some(asked), Some(reply)) = (turns.first(), turns.last()) else { panic!("0x104 has turns") };
+    // A line inside the reply (its tool call's) previews the whole turn, by its text.
+    let inside = reply.uuids[1].clone();
+    let messages = vec![inside.clone(), "00000000-0000-4000-8000-00000000dead".into(), asked.uuid.clone()];
+    fb.send(Command::MessagePreviews { session: session.clone(), messages });
+    let Event::MessagePreviews { session: answered, previews } = fb.until("the previews", |e| matches!(e, Event::MessagePreviews { .. }))
+    else {
+        panic!("not previews")
+    };
+    assert_eq!(answered, session);
+    let seen: Vec<(&str, Option<&str>, &str, bool)> =
+        previews.iter().map(|p| (p.message_uuid.as_str(), p.role.as_deref(), p.text.as_str(), p.at_ms.is_some())).collect();
+    assert_eq!(
+        seen,
+        [
+            (inside.as_str(), Some("assistant"), "The hot path is discover().", true),
+            (asked.uuid.as_str(), Some("user"), "Profile discovery.", true)
+        ]
+    );
 }

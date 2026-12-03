@@ -1,0 +1,323 @@
+//! Bounding-box invariants every picture case meets, read off the laid-out tree (`Runtime::elements`), so they run on
+//! every case whether or not PNGs are written:
+//!
+//! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
+//!   status dot, clipped as drawn) cross unless one holds the other or they sit in different surfaces of the overlay
+//!   stack under `app-root`, which stack on purpose;
+//! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
+//!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
+//!   as short as `SHORT_TEXT_CHARS` is never cut (`core` read as `c…`);
+//! - overflow: inside each session row and the main header, every descendant's ink stays within the row's width
+//!   inside its padding, cut only by a clip inside the row;
+//! - chip ×: every tag chip's remove button lies whole inside its chip and the visible viewport;
+//! - cut control: no control or tag chip in view is cut across its width by a clip (a pane edge, a strip that fades
+//!   out), as scrolling cuts only rows; a chip that does not fit is counted in its row's "+N" instead;
+//! - scroll bar: every vertical scroll viewport outside a text field sits in its scroll area beside a scroll bar, as
+//!   `parts::scrolling` builds it, so a pane whose content runs past it shows that it scrolls;
+//! - internal ids: no text says a window's key (`main#1`), which is for tests and logs;
+//! - window: everything drawn lies inside the window (rows scrolled away draw nothing).
+
+use std::collections::HashMap;
+
+use ccm_ui::tokens::SHORT_TEXT_CHARS;
+use rune::ElementInfo;
+
+/// How far a rect may stray before it counts, for sub-point rounding.
+const TOL: f32 = 0.5;
+/// The narrowest one glyph of the smallest style draws (an `i`); a text laid out narrower has collapsed.
+pub const GLYPH_MIN_W: f32 = 3.0;
+/// The narrowest a cut text shows a glyph and its ellipsis in the smallest style; narrower, it says nothing.
+pub const TRUNCATED_MIN_W: f32 = 14.0;
+
+/// The parts of a laid-out element the invariants read.
+#[derive(Clone, Debug, Default)]
+pub struct Node {
+    pub key: Option<String>,
+    pub path: String,
+    pub text: Option<String>,
+    pub focusable: bool,
+    pub role: &'static str,
+    /// Fills its box with a visible colour.
+    pub paints: bool,
+    /// A text field, whose text scrolls inside its box rather than inking past it.
+    pub field: bool,
+    /// x, y, w, h in window points.
+    pub rect: [f32; 4],
+    /// The part of `rect` its ancestors' clips leave.
+    pub visible: [f32; 4],
+    /// The laid-out text's size and the padding around it, for ink past the box.
+    pub text_size: Option<[f32; 2]>,
+    pub inset: [f32; 4],
+    /// Truncates, fades or line-clamps on purpose.
+    pub truncate: bool,
+    /// Truncation cut or faded it on the last frame.
+    pub text_cut: bool,
+    pub clips: bool,
+    /// Scrolls vertically.
+    pub scrolls_y: bool,
+    /// Not exiting, not faded out, not a virtual list's estimated extent.
+    pub live: bool,
+}
+
+impl Node {
+    pub fn from_info(e: ElementInfo) -> Node {
+        Node {
+            live: !e.exiting && e.opacity > 0.0 && !e.virtual_extent,
+            key: e.key,
+            path: e.path,
+            text: e.text.filter(|t| !t.trim().is_empty()),
+            focusable: e.focusable,
+            role: e.role,
+            paints: e.fill.a > 0.0,
+            field: e.role == "textbox",
+            rect: e.rect,
+            visible: e.visible,
+            text_size: e.text_size,
+            inset: e.inset,
+            truncate: e.truncate,
+            text_cut: e.text_cut,
+            clips: e.clips,
+            scrolls_y: e.scroll_axes[1],
+        }
+    }
+
+    fn name(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.path)
+    }
+
+    /// Where it draws: its box, widened by text that does not fit it and is not cut on purpose.
+    fn ink(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.rect;
+        match (self.text_size, self.truncate || self.field) {
+            (Some([tw, th]), false) => {
+                let [l, t, r, b] = self.inset;
+                [x, y, w.max(l + tw + r), h.max(t + th + b)]
+            }
+            _ => self.rect,
+        }
+    }
+}
+
+fn right(r: [f32; 4]) -> f32 {
+    r[0] + r[2]
+}
+
+fn bottom(r: [f32; 4]) -> f32 {
+    r[1] + r[3]
+}
+
+fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
+    [x0, y0, (right(a).min(right(b)) - x0).max(0.0), (bottom(a).min(bottom(b)) - y0).max(0.0)]
+}
+
+fn empty(r: [f32; 4]) -> bool {
+    r[2] <= 0.0 || r[3] <= 0.0
+}
+
+fn within(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] - TOL && inner[1] >= outer[1] - TOL && right(inner) <= right(outer) + TOL && bottom(inner) <= bottom(outer) + TOL
+}
+
+/// The tree's parent links, by path (Rune's own `parent` indexes nodes it does not list).
+struct Tree<'a> {
+    nodes: &'a [Node],
+    parent: Vec<Option<usize>>,
+    leaf: Vec<bool>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(nodes: &'a [Node]) -> Tree<'a> {
+        let by_path: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.as_str(), i)).collect();
+        let parent: Vec<Option<usize>> =
+            nodes.iter().map(|n| n.path.rsplit_once('/').and_then(|(up, _)| by_path.get(up).copied())).collect();
+        let mut leaf = vec![true; nodes.len()];
+        parent.iter().flatten().for_each(|&p| leaf[p] = false);
+        Tree { nodes, parent, leaf }
+    }
+
+    /// Draws something a crossing would hide: text, a control, an icon, or a leaf that paints (a status dot).
+    fn content(&self, i: usize) -> bool {
+        let n = &self.nodes[i];
+        n.live && (n.text.is_some() || n.focusable || n.role == "icon" || (n.paints && self.leaf[i]))
+    }
+
+    fn ancestors(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.parent[i], |&p| self.parent[p])
+    }
+
+    /// Ink as drawn: cut to every clipping ancestor below `stop` (all of them when `stop` is None).
+    fn drawn(&self, i: usize, stop: Option<usize>) -> [f32; 4] {
+        self.cut(i, self.nodes[i].ink(), stop)
+    }
+
+    /// `rect` cut to every clipping ancestor of `i` below `stop`.
+    fn cut(&self, i: usize, rect: [f32; 4], stop: Option<usize>) -> [f32; 4] {
+        let mut ink = rect;
+        for a in self.ancestors(i).take_while(|&a| Some(a) != stop) {
+            if self.nodes[a].clips {
+                ink = intersect(ink, self.nodes[a].rect);
+            }
+        }
+        ink
+    }
+
+    fn below(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let prefix = format!("{}/", self.nodes[i].path);
+        (0..self.nodes.len()).filter(move |&j| self.nodes[j].path.starts_with(&prefix))
+    }
+}
+
+/// Every broken invariant on `nodes` in a window `size` big whose app has windows keyed `ids`, one line each naming the
+/// elements.
+pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<String> {
+    let tree = Tree::new(nodes);
+    let mut out = Vec::new();
+    overlap(&tree, &mut out);
+    collapse(&tree, &mut out);
+    overflow(&tree, &mut out);
+    chip_close(&tree, size, &mut out);
+    cut_control(&tree, &mut out);
+    scroll_bar(&tree, &mut out);
+    internal_ids(&tree, ids, &mut out);
+    window(&tree, size, &mut out);
+    out
+}
+
+/// The root whose children are the shell and the surfaces stacked over it on purpose.
+const STACK: &str = "app-root";
+
+fn overlap(tree: &Tree, out: &mut Vec<String>) {
+    let content: Vec<(&Node, [f32; 4])> = (0..tree.nodes.len())
+        .filter(|&i| tree.content(i))
+        .map(|i| (&tree.nodes[i], tree.drawn(i, None)))
+        .filter(|(_, drawn)| !empty(*drawn))
+        .collect();
+    for (at, (a, ra)) in content.iter().enumerate() {
+        for (b, rb) in &content[at + 1..] {
+            let cross = intersect(*ra, *rb);
+            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) {
+                continue;
+            }
+            let common = common_path(&a.path, &b.path);
+            if common != STACK {
+                out.push(format!("overlap: under {common}, {} {ra:?} crosses {} {rb:?}", a.name(), b.name()));
+            }
+        }
+    }
+}
+
+fn holds(outer: &Node, inner: &Node) -> bool {
+    inner.path.strip_prefix(&outer.path).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The path of the nearest element holding both.
+fn common_path<'a>(a: &'a str, b: &str) -> &'a str {
+    let mut end = 0;
+    for ((at, x), y) in a
+        .split('/')
+        .scan(0, |pos, part| {
+            let start = *pos;
+            *pos += part.len() + 1;
+            Some((start + part.len(), part))
+        })
+        .zip(b.split('/'))
+    {
+        if x != y {
+            break;
+        }
+        end = at;
+    }
+    &a[..end]
+}
+
+/// A text is in view when a glyph-sized probe at its place survives its ancestors' clips, whatever its own size, so
+/// a text squeezed to zero width (which draws nothing) is judged where it sits.
+fn collapse(tree: &Tree, out: &mut Vec<String>) {
+    for (i, n) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && n.text.is_some()) {
+        let [x, y, w, h] = n.rect;
+        if empty(tree.cut(i, [x, y, w.max(GLYPH_MIN_W), h.max(1.0)], None)) {
+            continue;
+        }
+        let short = n.text.as_deref().is_some_and(|t| t.chars().count() <= SHORT_TEXT_CHARS);
+        let squeezed = w < GLYPH_MIN_W || h <= 0.0 || (n.text_cut && (w < TRUNCATED_MIN_W || short));
+        if squeezed {
+            out.push(format!("collapse: {} {:?} is {:?}", n.name(), n.text.as_deref().unwrap_or_default(), n.rect));
+        }
+    }
+}
+
+fn is_row(n: &Node) -> bool {
+    n.key.as_deref().is_some_and(|k| k.starts_with("session:") || k == "session-header")
+}
+
+fn overflow(tree: &Tree, out: &mut Vec<String>) {
+    for (r, row) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && is_row(n)) {
+        // Inside its padding: content pushed into it has already spilled past the row's own layout.
+        let (left, end) = (row.rect[0] + row.inset[0], right(row.rect) - row.inset[2]);
+        for d in tree.below(r).filter(|&d| tree.nodes[d].live) {
+            let drawn = tree.drawn(d, Some(r));
+            if !empty(drawn) && (drawn[0] < left - TOL || right(drawn) > end + TOL) {
+                out.push(format!("overflow: {} {drawn:?} past {} [{left}, {end}]", tree.nodes[d].name(), row.name()));
+            }
+        }
+    }
+}
+
+fn chip_close(tree: &Tree, (w, h): (f32, f32), out: &mut Vec<String>) {
+    let chips = tree.nodes.iter().enumerate().filter(|(_, n)| n.live && n.key.as_deref().is_some_and(|k| k.starts_with("chip:")));
+    for (c, chip) in chips {
+        let remove = tree.below(c).find(|&d| tree.nodes[d].live && tree.nodes[d].key.as_deref() == Some("remove"));
+        let Some(x) = remove.map(|d| &tree.nodes[d]) else {
+            out.push(format!("chip ×: {} has no remove button", chip.name()));
+            continue;
+        };
+        let whole = within(x.rect, x.visible) && within(x.rect, [0.0, 0.0, w, h]);
+        if !within(x.rect, chip.rect) || !whole {
+            out.push(format!("chip ×: {}'s remove {:?} (visible {:?}) not whole in {:?}", chip.name(), x.rect, x.visible, chip.rect));
+        }
+    }
+}
+
+fn is_tag_chip(n: &Node) -> bool {
+    n.key.as_deref().is_some_and(|k| k.starts_with("tag:"))
+}
+
+fn cut_control(tree: &Tree, out: &mut Vec<String>) {
+    let shown = |n: &&Node| n.live && (n.focusable || is_tag_chip(n)) && n.visible[3] > 0.0 && n.visible[2] > 0.0;
+    for n in tree.nodes.iter().filter(shown) {
+        if n.visible[2] + TOL < n.rect[2] {
+            out.push(format!("cut control: {} {:?} shows only {:?}", n.name(), n.rect, n.visible));
+        }
+    }
+}
+
+fn scroll_bar(tree: &Tree, out: &mut Vec<String>) {
+    for (i, n) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && n.scrolls_y) {
+        if n.field || tree.below(i).any(|d| tree.nodes[d].field) || tree.ancestors(i).any(|a| tree.nodes[a].field) {
+            continue;
+        }
+        let area = tree.parent[i].filter(|&p| tree.nodes[p].key.as_deref() == Some(format!("{}-scroll-area", n.name()).as_str()));
+        let bar = area.is_some_and(|p| tree.below(p).any(|d| tree.nodes[d].key.as_deref() == Some("scroll-bar")));
+        if !bar {
+            out.push(format!("scroll bar: {} scrolls with no scroll bar; build it with parts::scrolling", n.name()));
+        }
+    }
+}
+
+fn internal_ids(tree: &Tree, ids: &[String], out: &mut Vec<String>) {
+    for n in tree.nodes.iter().filter(|n| n.live) {
+        if let Some(said) = n.text.as_deref().filter(|said| ids.iter().any(|id| said.contains(id.as_str()))) {
+            out.push(format!("internal ids: {} says {said:?}", n.name()));
+        }
+    }
+}
+
+fn window(tree: &Tree, (w, h): (f32, f32), out: &mut Vec<String>) {
+    for (i, n) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live) {
+        let drawn = tree.drawn(i, None);
+        if !empty(drawn) && !within(drawn, [0.0, 0.0, w, h]) {
+            out.push(format!("window: {} {drawn:?} outside {w}x{h}", n.name()));
+        }
+    }
+}

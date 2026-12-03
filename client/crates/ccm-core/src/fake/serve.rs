@@ -18,7 +18,6 @@ use super::store::{DeletePlan, Store};
 use crate::Waker;
 use crate::hosts::{Cli, EventSink, Hosts, Launch, ReturnedPrompts};
 use crate::outbox::Outbox;
-use crate::persist::Opener;
 use crate::util::lock;
 
 /// Where the fake's CLIs think home is: no such folder exists, so no session resumes a real file and no settle reads
@@ -92,6 +91,7 @@ impl FakeBackend {
         match command {
             Command::LoadSessions => shared.with(|s, out| {
                 out.push(s.listed());
+                out.push(s.tools());
                 if !s.activity().is_empty() {
                     out.push(Event::Activity(s.activity().to_vec()));
                 }
@@ -100,13 +100,19 @@ impl FakeBackend {
             Command::CloseTranscript { view } => shared.with(|s, _| s.close(view)),
             Command::GlobalFind { query, page } => shared.with(|s, out| out.push(s.find(&query, page))),
             Command::Meta(meta) => shared.with(|s, out| out.push(s.meta(meta))),
+            Command::MessagePreviews { session, messages } => match self.previews_error() {
+                Some(error) => shared.with(|_, out| out.push(Event::Failed { what: "message previews".into(), error })),
+                None => shared.with(|s, out| out.push(s.previews(&session, &messages))),
+            },
             Command::Fork { session, at_message } => self.fork(session, &at_message),
             Command::Delete { sessions } => self.delete(&sessions),
             Command::Lineage { session } => shared.with(|s, out| out.push(s.lineage(&session))),
-            Command::LoadSettings => shared.with(|s, out| out.push(s.settings())),
-            Command::SaveSettings(config) => shared.with(|s, out| out.push(s.save_settings(config))),
+            Command::LoadSettings => shared.with(|s, out| out.extend([s.settings(), s.agy_program(Path::new(FAKE_HOME))])),
+            Command::SaveSettings(config) => {
+                shared.with(|s, out| out.extend([s.save_settings(config), s.agy_program(Path::new(FAKE_HOME))]));
+            }
             Command::OpenInZed { dir } => {
-                if let Err(error) = self.zed.open_zed(Path::new(&dir)) {
+                if let Err(error) = self.open_zed(&dir) {
                     shared.with(|_, out| out.push(Event::Failed { what: "open in zed".to_owned(), error }));
                 }
             }

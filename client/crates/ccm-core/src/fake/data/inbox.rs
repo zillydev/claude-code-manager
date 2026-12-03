@@ -1,5 +1,6 @@
 //! `inbox`: a dozen sessions across three projects and both CLIs, in every state the sidebar draws (running, awaiting
-//! input, unread, idle), with tags, aliases, a note and bookmarks.
+//! input, unread, idle), with tags (one long, one archived, four on one session), aliases (one in Hebrew), a note and
+//! bookmarks.
 
 use ccm_domain::backend::meta::{SessionMeta, TagDef};
 use ccm_domain::backend::request::RequestCard;
@@ -76,6 +77,7 @@ fn meta(scene: &mut Scene, ids: &[SessionId]) {
         TagDef { name: "feature".into(), color: "#3fb950".into(), archived: false },
         TagDef { name: "docs".into(), color: "#58a6ff".into(), archived: false },
         TagDef { name: "q3".into(), color: "#d29922".into(), archived: true },
+        TagDef { name: "needs-a-long-investigation-before-the-release".into(), color: "#a371f7".into(), archived: false },
     ];
     let entries = [
         (0, SessionMeta { tags: vec!["bug".into()], ..SessionMeta::default() }),
@@ -90,6 +92,14 @@ fn meta(scene: &mut Scene, ids: &[SessionId]) {
             SessionMeta {
                 tags: vec!["feature".into(), "bug".into()],
                 bookmarks: vec![bookmark(0x10a, 1), bookmark(0x10a, 4)],
+                ..SessionMeta::default()
+            },
+        ),
+        (7, SessionMeta { alias: Some("תיקון קישורים שבורים".into()), ..SessionMeta::default() }),
+        (
+            10,
+            SessionMeta {
+                tags: vec!["needs-a-long-investigation-before-the-release".into(), "bug".into(), "q3".into(), "feature".into()],
                 ..SessionMeta::default()
             },
         ),

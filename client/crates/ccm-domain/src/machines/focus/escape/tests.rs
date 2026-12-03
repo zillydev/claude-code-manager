@@ -84,6 +84,14 @@ fn the_pane_stops_only_inside_a_turn() {
 }
 
 #[test]
+fn esc_in_another_control_never_stops_the_turn() {
+    let s = EscSnapshot { focus: KeyFocus::Other, ..running() };
+    assert_eq!((escape_layer(&s), resolve_escape(&s)), (None, EscAction::Nothing));
+    let s = EscSnapshot { focus: KeyFocus::Body, ..running() };
+    assert_eq!(resolve_escape(&s), EscAction::Stop, "with nothing focused the pane still stops it");
+}
+
+#[test]
 fn ime_and_esc_local_fields_keep_their_esc() {
     let s = EscSnapshot { overlays: vec![modal(1)], ime_composing: true, focus: KeyFocus::Composer, ..running() };
     assert_eq!(resolve_escape(&s), EscAction::Nothing);
@@ -164,7 +172,7 @@ fn expected_layer(s: &EscSnapshot) -> Option<EscLayer> {
         (s.find_open && s.focus == KeyFocus::FindField, EscLayer::FindBar),
         (s.card_shown && running, EscLayer::RequestCard),
         (s.focus == KeyFocus::Composer, EscLayer::Composer),
-        (running, EscLayer::Pane),
+        (running && s.focus != KeyFocus::Other, EscLayer::Pane),
     ];
     layers.into_iter().find(|(present, _)| *present).map(|(_, layer)| layer)
 }

@@ -1,0 +1,5 @@
+[
+  {"t": 0.1, "close_request": true},
+  {"t": 0.3, "type": "key", "name": "Escape"},
+  {"t": 0.5, "type": "mark", "name": "end"}
+]

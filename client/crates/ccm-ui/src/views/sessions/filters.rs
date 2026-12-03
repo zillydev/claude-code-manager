@@ -1,0 +1,141 @@
+//! The list's controls over a hairline: the name box with Settings and Hide sidebar beside it, then one wrapping line
+//! of the "+ Claude ▾" split button (its main part starts the last-picked CLI where the list points, its ▾ picks the
+//! CLI and then the folder), the project selector with Open in Zed while it names one folder, the tag filter, the time
+//! and provider filters behind their glyphs, and one ✕ that clears every filter.
+
+use ccm_domain::machines::focus::escape::KeyFocus;
+use rune::{Direction, El, Icon, Tx, col, row, text};
+
+use super::super::parts::{button, field, glyph, hairline, provider_glyph, tool};
+use crate::list::projects::{choices, pick_label};
+use crate::state::menus::{provider_filter_label, provider_name};
+use crate::state::{Menu, State};
+use crate::tokens::glyphs::{CHEVRON_DOWN, CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
+use crate::tokens::{Theme, Tone, radii, size};
+
+/// The name box's key.
+const FILTER_FIELD: &str = "session-filter";
+
+pub(super) fn bar(s: &State, t: &Theme) -> El {
+    let top = row().key("filter-top").w_full().gap(t.space.xs).center_y().child(name_box(s, t)).child(sidebar_tools(t));
+    let mut bar = col().key("filter-bar").w_full().padding(t.space.sm).gap(t.space.xs).child(top).child(controls(s, t));
+    if let Some(failure) = s.zed_error() {
+        bar = bar.child(text(failure.error.clone()).key("zed-error").role("alert").wrap().w_full().font(t.font.caption).color(t.p.danger));
+    }
+    col().w_full().child(bar).child(hairline(t))
+}
+
+fn name_box(s: &State, t: &Theme) -> El {
+    field(&s.filters.text, t.font.control, FILTER_FIELD, "Filter sessions by name or project", "Filter sessions…", t)
+        .grow(size::FILL)
+        .min_w(size::ZERO)
+        .on_edit(|s: &mut State| &mut s.filters.text)
+        .on_input_change(|s: &mut State, _tx: &mut Tx| s.filters_changed())
+        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused))
+}
+
+/// Settings (⌘,) and Hide sidebar (⌘B), unboxed beside the name box.
+fn sidebar_tools(t: &Theme) -> El {
+    let plain = |key: &str, label: &str, i: &'static Icon| {
+        button(row().key(key).label(label).size(size::TOOL, size::TOOL).center().radius(radii::CONTROL).hover_fill(t.p.hover))
+            .child(glyph(i, size::TAB_ICON).color(t.p.muted))
+    };
+    row()
+        .key("sidebar-tools")
+        .gap(t.space.xxs)
+        .center_y()
+        .child(plain("open-settings", "Settings (⌘,)", &SETTINGS).on_press(State::open_settings))
+        .child(plain("sidebar-collapse", "Hide sidebar (⌘B)", &COLLAPSE).on_press(State::toggle_sidebar))
+}
+
+/// The split button, then the filters' triggers and the ✕ while any filter is set; a narrow sidebar wraps them.
+fn controls(s: &State, t: &Theme) -> El {
+    let f = &s.filters;
+    let tags = if f.tags.is_empty() { "Tags".to_owned() } else { format!("Tags · {}", f.tags.len()) };
+    let time = format!("Time: {}", f.window.map_or("Any time", |w| w.label()));
+    let provider = match f.provider {
+        Some(p) => provider_glyph(p, size::FILTER_ICON, Tone::Accent, t),
+        None => glyph(&LAYERS, size::FILTER_ICON).color(t.p.muted),
+    };
+    let mut line =
+        row()
+            .key("filter-controls")
+            .w_full()
+            .flex_wrap()
+            .gap(t.space.xs)
+            .center_y()
+            .child(split(s, t))
+            .child(project(s, t))
+            .child(boxed_trigger(Menu::Tags, "Tag filter", !f.tags.is_empty(), t).child(control_text(tags, !f.tags.is_empty(), t)))
+            .child(
+                boxed_trigger(Menu::Time, &time, f.window.is_some(), t)
+                    .child(glyph(&CLOCK, size::FILTER_ICON).color(if f.window.is_some() { t.p.accent } else { t.p.muted })),
+            )
+            .child(
+                boxed_trigger(Menu::Provider, &format!("Provider: {}", provider_filter_label(f.provider)), f.provider.is_some(), t)
+                    .child(provider),
+            );
+    if !f.is_empty() {
+        line = line.child(tool("filters-clear", "Clear every filter", &CLOSE, t).on_press(State::clear_filters));
+    }
+    line
+}
+
+/// "+ Claude" filled in the accent, and its ▾ past a rule.
+fn split(s: &State, t: &Theme) -> El {
+    let name = provider_name(s.new_provider());
+    let start = button(row().key("new-session").label(format!("New {name} session")).px(t.space.xs).py(t.space.xs).center_y())
+        .hover_fill(t.p.on_accent_hover)
+        .on_press(State::new_session_here)
+        .child(text(format!("+ {name}")).key("value").font(t.font.control).color(t.p.on_accent));
+    let choose = button(row().key(Menu::NewProvider.anchor()).label("Start a session with…").px(t.space.xxs).self_stretch().center_y())
+        .hover_fill(t.p.on_accent_hover)
+        .on_press(|s: &mut State| s.open_menu(Menu::NewProvider))
+        .child(glyph(&CHEVRON_DOWN, size::SPLIT_CHEVRON).color(t.p.on_accent));
+    row()
+        .key("new-session-split")
+        .clip_rounded(radii::CONTROL)
+        .radius(radii::CONTROL)
+        .fill(t.p.accent_emphasis)
+        .child(start)
+        .child(rune::el().w(size::BORDER).self_stretch().fill(t.p.on_accent_rule))
+        .child(choose)
+}
+
+/// The project selector, and Open in Zed beside it while the filter names exactly one folder; one unit, so a wrap
+/// never parts them.
+fn project(s: &State, t: &Theme) -> El {
+    let home = s.shared().home();
+    let set = s.filters.project.is_some();
+    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &choices(s.rows(), home), home));
+    let folder = s.filter_folder();
+    let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
+    let picker = boxed_trigger(Menu::Project, "Project filter", set, t)
+        .shrink()
+        .min_w(size::ZERO)
+        .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(widest).truncate());
+    let unit = row().key("project-unit").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(picker);
+    match folder {
+        Some(folder) => {
+            let zed = boxed(row().key("open-in-zed").label(format!("Open {folder} in Zed")), false, t)
+                .on_press(State::open_in_zed)
+                .child(glyph(&ZED, size::FILTER_ICON).color(t.p.muted));
+            unit.child(zed)
+        }
+        None => unit,
+    }
+}
+
+/// A bordered trigger that opens `menu`, in the accent while its filter is `set`.
+fn boxed_trigger(menu: Menu, label: &str, set: bool, t: &Theme) -> El {
+    boxed(row().key(menu.anchor()).label(label), set, t).on_press(move |s: &mut State| s.open_menu(menu))
+}
+
+fn boxed(el: El, set: bool, t: &Theme) -> El {
+    let edge = if set { t.p.accent } else { t.p.border };
+    button(el.px(t.space.xs).py(t.space.xs).center_y().radius(radii::CONTROL).fill(t.p.bg).border(size::BORDER, edge)).hover_fill(t.p.hover)
+}
+
+fn control_text(says: String, set: bool, t: &Theme) -> El {
+    text(says).key("value").font(t.font.control).color(if set { t.p.accent } else { t.p.text })
+}

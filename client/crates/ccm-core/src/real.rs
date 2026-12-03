@@ -32,13 +32,14 @@ pub use programs::{FALLBACK_DIRS, Found, LoginPath, find_program, is_runnable, s
 pub use zone::{OffsetAt, offset_at, os_offset_at};
 
 use crate::util::lock;
-use crate::{Backend, Command, Event, Waker, timing};
+use crate::{Backend, Command, DataPaths, Event, Waker, timing};
 use shared::Shared;
 use watch::Wake;
 use worker::Job;
 
 pub struct RealBackend {
     shared: Arc<Shared>,
+    paths: DataPaths,
     jobs: Sender<Job>,
     threads: Mutex<Vec<Thread>>,
 }
@@ -53,6 +54,8 @@ impl RealBackend {
     /// A backend over exactly what `config` names; its threads start now, and nothing is read until the worker's
     /// first job.
     pub fn new(config: RealConfig) -> Result<RealBackend, String> {
+        let paths =
+            DataPaths { config_dir: config.config_dir.path().to_path_buf(), status_file: config.config_dir.status_json(config.dev_build) };
         let (wake, wakes) = mpsc::channel();
         let shared = Arc::new(Shared::new(config, wake));
         let (jobs, queue) = mpsc::channel();
@@ -65,7 +68,7 @@ impl RealBackend {
                 return Err(err);
             }
         };
-        Ok(RealBackend { shared, jobs, threads: Mutex::new(vec![worker, poller]) })
+        Ok(RealBackend { shared, paths, jobs, threads: Mutex::new(vec![worker, poller]) })
     }
 
     /// The app's backend: the user's own roots, config dir and discovery cache, as the environment names them.
@@ -113,6 +116,18 @@ impl Backend for RealBackend {
 
     fn drain(&self) -> Vec<Event> {
         self.shared.outbox.drain()
+    }
+
+    fn now_ms(&self) -> i64 {
+        crate::util::now_ms()
+    }
+
+    fn utc_offset_min(&self, at_ms: i64) -> i32 {
+        zone::offset_at_instant(at_ms.div_euclid(1000), &*self.shared.offset_at)
+    }
+
+    fn paths(&self) -> Option<DataPaths> {
+        Some(self.paths.clone())
     }
 
     /// Stops the poller and the followers, closes every host (unread prompts go back to their open window or into

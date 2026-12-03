@@ -1,0 +1,144 @@
+//! The tokens' rules: which palette a theme setting picks, how typography and density scale, and how the sidebar
+//! fits a window.
+
+use ccm_domain::Provider;
+use ccm_domain::backend::settings::Config;
+use rune::tok::Family;
+
+use super::glyphs::{AGY, CLAUDE, Status, provider};
+use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
+use super::typography::{mono_family, ui_family};
+use super::{Density, color_scheme, is_dark, palette, theme};
+use rune::ColorScheme;
+
+fn config(edit: impl FnOnce(&mut Config)) -> Config {
+    let mut c = Config::default();
+    edit(&mut c);
+    c
+}
+
+#[test]
+fn the_theme_setting_picks_github_dark_light_or_the_system() {
+    for (setting, system_dark, dark) in
+        [("github-dark", false, true), ("light", true, false), ("system", true, true), ("system", false, false), ("solarized", false, true)]
+    {
+        assert_eq!(is_dark(setting, system_dark), dark, "{setting} with the system dark: {system_dark}");
+        let t = theme(&config(|c| c.theme = setting.into()), system_dark);
+        assert_eq!(t.p.dark, dark);
+        assert_eq!(*t.p, *palette(dark));
+    }
+    assert_ne!(palette(true).bg, palette(false).bg);
+    let schemes = ["github-dark", "light", "system", "solarized"].map(color_scheme);
+    assert_eq!(schemes, [ColorScheme::Dark, ColorScheme::Light, ColorScheme::System, ColorScheme::Dark], "native chrome follows the pref");
+}
+
+#[test]
+fn font_size_scales_every_style_and_is_clamped() {
+    let small = theme(&config(|c| c.typography.font_size = 12), true).font;
+    let large = theme(&config(|c| c.typography.font_size = 18), true).font;
+    assert_eq!((small.body.size, large.body.size), (12.0, 18.0));
+    assert!(large.body.size > large.dialog_title.size && large.dialog_title.size > large.control.size);
+    let past = theme(&config(|c| c.typography.font_size = 40), true).font;
+    assert_eq!(past.body.size, 18.0, "a hand-edited size past the range draws at the range's end");
+}
+
+#[test]
+fn compact_density_shrinks_spacing_and_rows() {
+    let comfortable = theme(&Config::default(), true);
+    let compact = theme(&config(|c| c.typography.density = "compact".into()), true);
+    assert_eq!(Density::from_setting("compact"), Density::Compact);
+    assert!(compact.space.md < comfortable.space.md);
+    assert!(compact.row_h < comfortable.row_h && compact.tab_strip_h < comfortable.tab_strip_h);
+}
+
+#[test]
+fn font_preferences_name_rune_families() {
+    assert_eq!(ui_family("system"), Family::Sans);
+    assert_eq!(ui_family("inter"), Family::Named("Inter"));
+    assert_eq!(ui_family("Avenir Next"), Family::Named("Avenir Next"));
+    assert_eq!(mono_family("system"), Family::SystemMono);
+    assert_eq!(mono_family("jetbrains-mono"), Family::Named("JetBrains Mono"));
+    assert_eq!(mono_family("Iosevka"), Family::Named("\"Iosevka\", Menlo"));
+    let Family::Named(a) = ui_family("Avenir Next") else { panic!("a custom family is named") };
+    let Family::Named(b) = ui_family("Avenir Next") else { panic!("a custom family is named") };
+    assert!(std::ptr::eq(a, b), "a custom family is interned once");
+}
+
+#[test]
+fn the_sidebar_fits_the_window_shrinking_before_the_main_pane() {
+    assert_eq!(sidebar_room(None), SIDEBAR_MAX);
+    assert_eq!(sidebar_drawn(320, Some(1280.0)), 320);
+    // 820 wide leaves 820 - 420 - 6 = 394 for the sidebar.
+    assert_eq!(sidebar_room(Some(820.0)), 394);
+    assert_eq!(sidebar_drawn(560, Some(820.0)), 394);
+    // Below the sum of the minimums the sidebar holds its minimum and the main pane gives way.
+    assert_eq!(sidebar_drawn(320, Some(560.0)), SIDEBAR_MIN);
+    assert_eq!(sidebar_dragged(320, -500.0, Some(1280.0)), SIDEBAR_MIN);
+    assert_eq!(sidebar_dragged(320, 500.0, Some(1280.0)), SIDEBAR_MAX);
+    assert_eq!(sidebar_dragged(320, 40.4, Some(1280.0)), 360);
+}
+
+#[test]
+fn a_tag_takes_its_stored_colour_else_one_picked_by_its_name() {
+    let p = palette(true);
+    assert_eq!(p.tag("#f85149", "bug"), p.tags[0]);
+    let picked = p.tag("not a colour", "docs");
+    assert!(p.tags.contains(&picked));
+    assert_eq!(picked, p.tag("", "docs"), "the same name always picks the same colour");
+}
+
+#[test]
+fn each_provider_has_its_own_mark_and_name() {
+    let (claude, agy) = (provider(Provider::Claude), provider(Provider::Agy));
+    assert!(std::ptr::eq(claude.0, &CLAUDE) && std::ptr::eq(agy.0, &AGY));
+    assert_eq!((claude.1, agy.1), ("claude", "agy"));
+}
+
+#[test]
+fn status_dots_run_green_wait_amber_and_read_unread_in_the_accent() {
+    let p = palette(true);
+    let colors = [Status::Running, Status::Waiting, Status::Unread, Status::Idle].map(|s| s.color(p));
+    assert_eq!(colors, [Some(p.working), Some(p.warning), Some(p.accent), None]);
+}
+
+/// WCAG's contrast ratio between two opaque colours (Rune's are linear sRGB, so luminance is a weighted sum).
+fn contrast(a: rune::Color, b: rune::Color) -> f32 {
+    let (hi, lo) = (a.luminance().max(b.luminance()), a.luminance().min(b.luminance()));
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[test]
+fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        for fill in [p.accent_emphasis, p.danger_emphasis] {
+            assert!(contrast(p.on_accent, fill) >= 4.5, "dark: {dark}: {:.2}", contrast(p.on_accent, fill));
+        }
+        // Tauri's surface-hover steps away from the surface toward the text, in either appearance.
+        let toward_text = (p.hover.luminance() > p.surface.luminance()) == dark;
+        assert!(toward_text && contrast(p.hover, p.surface) >= 1.05, "dark: {dark}: {:.3}", contrast(p.hover, p.surface));
+    }
+}
+
+#[test]
+fn a_row_draws_as_many_tag_chips_as_its_width_leaves_room_for() {
+    let t = theme(&Config::default(), true);
+    assert_eq!(t.row_tags(SIDEBAR_MIN as f32), 1, "the narrowest sidebar still shows one");
+    assert_eq!(t.row_tags(Config::default().ui.sidebar_width as f32), super::ROW_TAGS);
+    let counts: Vec<usize> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_tags(w as f32)).collect();
+    assert!(counts.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never shows fewer");
+    let large = theme(&config(|c| c.typography.font_size = 18), true);
+    assert!(large.row_tags(320.0) <= t.row_tags(320.0), "larger type fits fewer");
+}
+
+#[test]
+fn the_sidebar_and_header_bands_sit_on_the_surface_apart_from_the_canvas() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        assert_ne!(p.surface, p.bg, "dark: {dark}: the sidebar reads apart from the main pane");
+        assert!(contrast(p.border, p.surface) > contrast(p.hover, p.surface), "dark: {dark}: a hairline outranks a hover");
+        for role in [p.user, p.assistant, p.accent, p.muted] {
+            assert!(contrast(role, p.bg) >= 3.0, "dark: {dark}: a role colour reads on the canvas");
+        }
+    }
+}

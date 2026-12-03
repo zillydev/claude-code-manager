@@ -1,0 +1,245 @@
+//! Every design value the views use: GitHub Dark and Light palettes, type and density from Settings, spacing, radii,
+//! sizes, the shell's geometry and the glyphs. Views read a `Theme` derived from the Config, never literals, so one
+//! edit here restyles the app.
+
+pub mod glyphs;
+pub mod layout;
+pub mod palette;
+pub mod typography;
+
+#[cfg(test)]
+mod tests;
+
+use ccm_domain::backend::settings::Config;
+use rune::ColorScheme;
+
+pub use palette::{Palette, Tone, palette};
+pub use typography::{Density, Fonts, Space};
+
+/// The window's opening and smallest sizes, in points.
+pub const WINDOW: (f32, f32) = (1280.0, 800.0);
+pub const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+
+pub mod radii {
+    /// Tailwind's `rounded`, as the Tauri app rounds its buttons, fields and menus.
+    pub const CONTROL: f32 = 4.0;
+    /// Tailwind's `rounded-md`: a find result's card and Load more.
+    pub const MEDIUM: f32 = 6.0;
+    /// Tailwind's `rounded-lg`: dialogs, popovers and notices.
+    pub const CARD: f32 = 8.0;
+    pub const CHECKBOX: f32 = 3.0;
+    /// Rounds any chip or dot into a capsule.
+    pub const PILL: f32 = 999.0;
+}
+
+pub mod size {
+    /// Pins and insets that sit flush, and a flex child's minimum so a pane can shrink below its content.
+    pub const ZERO: f32 = 0.0;
+    /// `grow` weight for the pane that takes the remaining room.
+    pub const FILL: f32 = 1.0;
+    pub const BORDER: f32 = 1.0;
+    /// A sidebar tab's glyph, and the settings and hide-sidebar buttons' beside the name box.
+    pub const TAB_ICON: f32 = 15.0;
+    /// The Open tab's count badge: its height and narrowest width, and where it sits over its glyph's top right corner
+    /// (`left-1/2 ml-1.5`, `top-0.5`): from the glyph's left edge, and how far above the glyph's top.
+    pub const BADGE: f32 = 12.0;
+    pub const BADGE_LEFT: f32 = 13.5;
+    pub const BADGE_RISE: f32 = 4.0;
+    /// The time and provider filters' glyphs, and the new-session button's ▾.
+    pub const FILTER_ICON: f32 = 14.0;
+    pub const SPLIT_CHEVRON: f32 = 11.0;
+    /// A tool button's square (the sidebar toggle, a dialog's close) and its glyph.
+    pub const TOOL: f32 = 24.0;
+    pub const TOOL_ICON: f32 = 14.0;
+    /// A provider's mark beside a session row's or the header's project, as the Tauri app's 12-point `ProviderIcon`.
+    pub const PROVIDER_SMALL: f32 = 12.0;
+    pub const META_ICON: f32 = 12.0;
+    /// A session row's status dot (`h-1.5`), the open row's accent edge (`border-l-[3px]`) and the gutter both sit in.
+    pub const ROW_DOT: f32 = 6.0;
+    pub const ROW_RAIL: f32 = 3.0;
+    pub const ROW_GUTTER: f32 = 14.0;
+    /// The widest the header's project draws before it truncates (`max-w-[16rem]`).
+    pub const HEADER_PROJECT_MAX_W: f32 = 224.0;
+    /// The header's Details popover (`chat-popover`'s 40 rem) and its label column.
+    pub const DETAILS_W: f32 = 560.0;
+    pub const DETAILS_LABEL_W: f32 = 64.0;
+    /// The gutter left of an Open tab card's title, where its running dot sits.
+    pub const OPEN_GUTTER: f32 = 12.0;
+    /// The empty state's glyph.
+    pub const EMPTY_ICON: f32 = 40.0;
+    /// A checkbox's square and its check.
+    pub const CHECKBOX: f32 = 14.0;
+    pub const CHECKBOX_ICON: f32 = 10.0;
+    pub const SHADOW_Y: f32 = 8.0;
+    pub const SHADOW_BLUR: f32 = 24.0;
+    /// A tag's swatch in the tag menu.
+    pub const SWATCH: f32 = 8.0;
+    /// A drawn menu's widest, and its gap under the trigger.
+    pub const MENU_MAX_W: f32 = 360.0;
+    pub const MENU_GAP: f32 = 4.0;
+    /// The project selector's widest label before it truncates, and narrower beside Open in Zed so the filters keep
+    /// to one line.
+    pub const PICKER_MAX_W: f32 = 140.0;
+    pub const PICKER_BESIDE_ZED_W: f32 = 77.0;
+    /// The widest a project name draws beside a session's name, which it gives way to.
+    pub const PROJECT_MAX_W: f32 = 96.0;
+    /// A row's ⋯ button and its glyph.
+    pub const MORE: f32 = 20.0;
+    pub const MORE_ICON: f32 = 14.0;
+    /// A removable chip's × and its glyph.
+    pub const CHIP_CLOSE: f32 = 14.0;
+    pub const CHIP_CLOSE_ICON: f32 = 10.0;
+    /// The tag editor's suggestions' tallest before they scroll.
+    pub const SUGGESTIONS_MAX_H: f32 = 132.0;
+    /// A MiniCalendar day's square.
+    pub const CAL_CELL: f32 = 28.0;
+    /// The find legend's operator column.
+    pub const LEGEND_KEY_W: f32 = 72.0;
+    /// How far a find match's fill reaches past its text.
+    pub const MATCH_PAD: f32 = 1.0;
+    /// A find hit's estimated height for the virtual list.
+    pub const HIT_ESTIMATE: f32 = 72.0;
+    /// The find field's clear ✕ and its glyph.
+    pub const FIELD_TOOL: f32 = 18.0;
+    pub const FIELD_TOOL_ICON: f32 = 12.0;
+    /// The MiniCalendar's time field.
+    pub const CAL_TIME_W: f32 = 72.0;
+    /// How far a scrolling pane fades its edge while content is hidden past it.
+    pub const SCROLL_FADE: f32 = 24.0;
+}
+
+/// Widths the Tauri app sets in rems, in ems of the body size (`Theme::em`).
+pub mod ems {
+    /// A dialog (`max-w-sm`) and Settings (`max-w-md`).
+    pub const DIALOG: f32 = 24.0;
+    pub const SETTINGS: f32 = 28.0;
+    /// A drawn menu's narrowest (`min-w-44`), and the header's mode menu (`w-64`).
+    pub const MENU_MIN: f32 = 11.0;
+    pub const MODE_MENU: f32 = 16.0;
+    /// The widest a Settings picker draws (`max-w-48`), the agy binary field (`w-52`) and a custom font's (`w-44`).
+    pub const PICKER_MAX: f32 = 12.0;
+    pub const BINARY_FIELD: f32 = 13.0;
+    pub const FONT_FIELD: f32 = 11.0;
+    /// The font size stepper's buttons (`w-6 h-6`) and its value (`w-10`).
+    pub const STEP: f32 = 1.5;
+    pub const STEP_VALUE: f32 = 2.5;
+}
+
+/// The most lines a find hit's snippet wraps to.
+pub const SNIPPET_LINES: usize = 3;
+
+/// Opacities for what a row's hover reveals or hides, and for a disabled control.
+pub mod opacity {
+    pub const HIDDEN: f32 = 0.0;
+    pub const SHOWN: f32 = 1.0;
+    /// A control that cannot act now (`disabled:opacity-40`).
+    pub const DISABLED: f32 = 0.4;
+}
+
+/// The note editor's height in lines, before it scrolls.
+pub const NOTE_LINES: (usize, usize) = (5, 12);
+
+/// The most tag chips a row draws before it says "+N".
+pub const ROW_TAGS: usize = 3;
+/// The narrowest a long tag or project name in a row's facts truncates to, in ems of the small style: a few letters
+/// and the ellipsis. Names of `SHORT_TEXT_CHARS` or fewer fit it whole, so they never shrink.
+const MIN_TEXT_EMS: f32 = 3.5;
+pub const SHORT_TEXT_CHARS: usize = 5;
+/// The share of a row's facts line its chips may take at their narrowest, leaving the rest to the project, lineage
+/// and context size.
+const TAGS_SHARE: f32 = 0.6;
+/// How many sessions the delete confirm names before "and N more".
+pub const CONFIRM_NAMED: usize = 8;
+
+/// Settings' centred reading column, in ems of the body size (the Tauri app's 56 rem).
+const READING_EMS: f32 = 56.0;
+
+/// Comfortable heights, which the compact density scales.
+const SESSION_ROW: f32 = 72.0;
+const TAB_STRIP: f32 = 36.0;
+const HEADER: f32 = 44.0;
+
+/// What a window's views draw with: the palette for its appearance, and type, spacing and row heights for its
+/// typography settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub p: &'static Palette,
+    pub font: Fonts,
+    pub space: Space,
+    /// A session row's height estimate for the virtual list.
+    pub row_h: f32,
+    pub tab_strip_h: f32,
+    /// The session header's bar.
+    pub header_h: f32,
+    /// The centred reading column's width; `None` when Settings asks for the whole pane.
+    pub reading_w: Option<f32>,
+}
+
+/// Settings' theme: `light`, `system` (the window's appearance) or GitHub Dark (`github-dark` and anything unknown).
+pub fn is_dark(theme: &str, system_dark: bool) -> bool {
+    match theme {
+        "light" => false,
+        "system" => system_dark,
+        _ => true,
+    }
+}
+
+/// The native chrome (titlebar, traffic lights) for Settings' theme, so it matches the palette the views draw in.
+pub fn color_scheme(theme: &str) -> ColorScheme {
+    match theme {
+        "light" => ColorScheme::Light,
+        "system" => ColorScheme::System,
+        _ => ColorScheme::Dark,
+    }
+}
+
+impl Theme {
+    /// `ems` of the body size: a width the Tauri app gives in rems at its root size.
+    pub fn em(&self, ems: f32) -> f32 {
+        ems * self.font.body.size
+    }
+
+    /// The narrowest a long tag or project name truncates to.
+    pub fn min_text_w(&self) -> f32 {
+        MIN_TEXT_EMS * self.font.small.size
+    }
+
+    /// A tag chip's padding either side of its name (`px-1.5`).
+    pub fn chip_pad(&self) -> f32 {
+        self.space.xs + self.space.xxs
+    }
+
+    /// The narrowest a long tag's name truncates to in its chip's caption style.
+    pub fn chip_text_w(&self) -> f32 {
+        MIN_TEXT_EMS * self.font.caption.size
+    }
+
+    /// The narrowest a long tag's chip gets: its truncated name inside the pill's padding and border.
+    pub fn chip_min_w(&self) -> f32 {
+        self.chip_text_w() + 2.0 * (self.chip_pad() + size::BORDER)
+    }
+
+    /// How many tag chips a session row draws in a sidebar `sidebar_w` wide: as many as fit `TAGS_SHARE` of its facts
+    /// line at their narrowest (right of the open row's edge and the status gutter, left of the ⋯), at least one and at
+    /// most `ROW_TAGS`; the rest go to "+N", so no chip is ever cut by the row.
+    pub fn row_tags(&self, sidebar_w: f32) -> usize {
+        let facts = sidebar_w - size::ROW_RAIL - size::ROW_GUTTER - self.space.sm - size::MORE - self.space.xs;
+        let chip = self.chip_min_w() + self.space.xs;
+        ((facts * TAGS_SHARE / chip).floor().max(0.0) as usize).clamp(1, ROW_TAGS)
+    }
+}
+
+pub fn theme(config: &Config, system_dark: bool) -> Theme {
+    let t = &config.typography;
+    let density = Density::from_setting(&t.density);
+    let dense = |points| typography::dense(points, density);
+    Theme {
+        p: palette(is_dark(&config.theme, system_dark)),
+        font: typography::fonts(t),
+        space: typography::space(density),
+        row_h: dense(SESSION_ROW),
+        tab_strip_h: dense(TAB_STRIP),
+        header_h: dense(HEADER),
+        reading_w: (config.ui.reading_column != "wide").then(|| READING_EMS * typography::base_size(t)),
+    }
+}

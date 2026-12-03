@@ -1,6 +1,7 @@
 //! Global find over the fake's files: the real store's request and selection (`store::search_request`,
 //! `Selection::keeps`), its message filters (`from:`, `after:`/`before:`, `tool:`, `has:link`) applied to each turn, a
-//! case-insensitive substring over the text a turn shows, and `store::FIND_PAGE` hits a page. Dates read as UTC, so a
+//! case-insensitive substring over the text a turn shows, and `store::FIND_PAGE` hits a page. A snippet is one window
+//! round the first match; every match in it is ranged and every match in the turn counted. Dates read as UTC, so a
 //! scenario finds the same on every machine.
 
 use ccm_domain::backend::find::{FindHit, FindPage};
@@ -8,7 +9,7 @@ use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 use ccm_domain::{Event, SessionRow};
 
 use super::Store;
-use crate::store::{FIND_PAGE, SearchRequest, find_ci, search_request};
+use crate::store::{FIND_PAGE, SearchRequest, find_ci, match_ranges, search_request};
 
 /// Context kept around a match in a snippet, in characters.
 const BEFORE: usize = 40;
@@ -75,15 +76,15 @@ fn hit(q: &SearchRequest, row: &SessionRow, turn: &Turn) -> Option<FindHit> {
         return None;
     }
     let snippet = snippet(&text, &q.text)?;
-    let range = find_ci(&snippet, &q.text).unwrap_or((0, 0));
-    let offset = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+    let match_count = u32::try_from(match_ranges(&text, &q.text).len()).unwrap_or(u32::MAX);
     Some(FindHit {
         session: row.id.clone(),
         message_uuid: turn.uuid.clone(),
         role: role.to_owned(),
         at_ms: turn.at_ms,
+        ranges: match_ranges(&snippet, &q.text),
+        match_count,
         snippet,
-        range: (offset(range.0), offset(range.1)),
     })
 }
 

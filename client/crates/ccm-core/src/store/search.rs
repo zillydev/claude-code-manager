@@ -114,15 +114,26 @@ fn candidate(row: &SessionRow, request: &SearchRequest) -> Option<SearchFile> {
 }
 
 fn hit(h: MessageHit, text: &str) -> Option<FindHit> {
-    let range = find_ci(&h.snippet, text).unwrap_or((0, 0));
     Some(FindHit {
         session: SessionId::new(h.session_id.to_string()).ok()?,
         message_uuid: h.uuid.map(|u| u.to_string()).unwrap_or_default(),
         role: h.role,
         at_ms: h.ts.map(|s| s.saturating_mul(1000)),
-        range: (offset(range.0), offset(range.1)),
+        ranges: match_ranges(&h.snippet, text),
+        match_count: offset(h.match_count),
         snippet: h.snippet,
     })
+}
+
+/// The byte range of every case-insensitive, non-overlapping occurrence of `needle` in `haystack`, in order.
+pub(crate) fn match_ranges(haystack: &str, needle: &str) -> Vec<(u32, u32)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some((start, end)) = haystack.get(from..).and_then(|rest| find_ci(rest, needle)) {
+        found.push((offset(from + start), offset(from + end)));
+        from += end;
+    }
+    found
 }
 
 /// The byte range of `needle`'s first case-insensitive occurrence in `haystack`; `None` for an empty needle.
@@ -146,4 +157,20 @@ pub(crate) fn find_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
 
 fn offset(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_ranges;
+
+    #[test]
+    fn every_match_is_ranged_without_case_and_without_overlap() {
+        let snippet = "Cookie here … the cookie again, COOKIE";
+        let ranges = match_ranges(snippet, "cookie");
+        let found: Vec<&str> = ranges.iter().map(|&(a, b)| &snippet[a as usize..b as usize]).collect();
+        assert_eq!(found, ["Cookie", "cookie", "COOKIE"]);
+        assert_eq!(match_ranges("aaaa", "aa"), [(0, 2), (2, 4)]);
+        assert!(match_ranges("anything", "").is_empty());
+        assert_eq!(match_ranges("é … É", "é"), [(0, 2), (7, 9)], "byte ranges on character boundaries");
+    }
 }

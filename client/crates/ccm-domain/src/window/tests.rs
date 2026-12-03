@@ -47,7 +47,7 @@ fn a_window_closes_only_when_nothing_it_hosts_is_busy() {
     let blocked = close_decision([(&a, SessionState::Running), (&b, SessionState::Idle), (&c, SessionState::AwaitingInput)]);
     let CloseDecision::Block(reason) = blocked else { panic!("a running session must block: {blocked:?}") };
     assert_eq!(reason, BlockReason { running: vec![a], awaiting_input: vec![c] });
-    assert_eq!(reason.summary(), "1 session running, 1 session awaiting input");
+    assert_eq!(reason.summary(), "1 session running, 1 session waiting for you");
 }
 
 #[test]

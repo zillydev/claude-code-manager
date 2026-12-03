@@ -6,8 +6,11 @@ pub struct Element {
     pub key: Option<String>,
     pub path: String,
     pub text: Option<String>,
-    /// The top edge of its layout rect.
+    /// What it says to assistive tools: a dot's status, a glyph's meaning.
+    pub label: Option<String>,
+    /// The top edge and the width of its layout rect.
     pub top: f64,
+    pub width: f64,
     /// Still animating out, so no longer part of what the view shows.
     pub exiting: bool,
 }
@@ -28,6 +31,11 @@ impl Elements {
         self.element(key).is_some()
     }
 
+    /// The label of the element keyed `key` itself.
+    pub fn label(&self, key: &str) -> Option<&str> {
+        self.element(key)?.label.as_deref()
+    }
+
     /// The text of the element keyed `key` itself.
     pub fn text(&self, key: &str) -> Option<&str> {
         self.element(key)?.text.as_deref()
@@ -42,6 +50,15 @@ impl Elements {
     /// The text of the element keyed `child` under the element keyed `scope`.
     pub fn text_in(&self, scope: &str, child: &str) -> Option<&str> {
         self.under(scope).find(|e| e.key.as_deref() == Some(child))?.text.as_deref()
+    }
+
+    /// The label of the element keyed `child` under the element keyed `scope`.
+    pub fn label_in(&self, scope: &str, child: &str) -> Option<&str> {
+        self.under(scope).find(|e| e.key.as_deref() == Some(child))?.label.as_deref()
+    }
+
+    pub fn width(&self, key: &str) -> Option<f64> {
+        Some(self.element(key)?.width)
     }
 
     /// Every text drawn under the element keyed `scope`, in tree order.

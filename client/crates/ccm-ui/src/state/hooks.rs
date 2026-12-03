@@ -1,44 +1,38 @@
-//! The App hooks every window registers: the close and quit guards, the window's close, the quit
-//! teardown, and links the system opens the app with. Each is a plain `fn`, as Rune's hooks are.
+//! The App hooks every window registers: the close and quit guards, the window's close and focus, the quit teardown,
+//! and links the system opens the app with. Each is a plain `fn`, as Rune's hooks are.
 
-use ccm_domain::{CloseDecision, DeepLink, close_decision};
+use ccm_core::Command;
 use rune::{CloseResponse, QuitResponse, Tx};
 
-use super::{LinkOutcome, State};
+use super::State;
 
-/// `App::on_close_request` and `WindowSpec::on_close_request`: the window stays open while a session
-/// it hosts is running or waits for an answer, and says why.
+/// `App::on_close_request`: ⌘W, the close button and Window › Close. The window stays open while a host it owns is
+/// running or waits for an answer, and its dialog asks.
 pub fn close_request(s: &mut State, _tx: &mut Tx) -> CloseResponse {
-    match close_decision(s.hosted()) {
-        CloseDecision::Allow => {
-            s.close_notice = None;
-            CloseResponse::Close
-        }
-        CloseDecision::Block(reason) => {
-            s.close_notice = Some(format!("Close blocked: {}", reason.summary()));
-            CloseResponse::Defer
-        }
-    }
+    if s.may_close() { CloseResponse::Close } else { CloseResponse::Defer }
 }
 
-/// `App::on_quit_request`: quitting ends every session's host, so it waits on every listed session.
+/// `App::on_quit_request`: quitting ends every host, so any busy one in the app holds it.
 pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
-    let catalog = s.shared.catalog();
-    let decision = close_decision(catalog.rows.iter().map(|r| (&r.id, r.state)));
-    drop(catalog);
-    match decision {
-        CloseDecision::Allow => QuitResponse::Quit,
-        CloseDecision::Block(reason) => {
-            s.close_notice = Some(format!("Quit blocked: {}", reason.summary()));
-            QuitResponse::Defer
-        }
-    }
+    if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer }
 }
 
-/// `App::on_close`: the window is going, so its key leaves the open set.
+/// `App::on_close`: the router releases the window's hosts, and its key and slot leave the shared registry.
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
-    let key = s.key.clone();
-    s.shared.keys().close(&key);
+    s.shared.send(Command::WindowClosed { key: s.key.to_string() });
+    s.shared.close_window(&s.key);
+}
+
+/// `App::on_focus`: a link with no better window goes to the window focused last, and so does a blocked quit's dialog.
+/// A window losing focus closes its menus, as native menus do.
+pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    if focused {
+        s.shared.focused(&s.key);
+        s.shared.send(Command::WindowFocused { key: s.key.to_string() });
+    } else {
+        s.close_menu();
+    }
+    tx.live_only();
 }
 
 /// `App::on_quit`, once in every open window: it runs on the UI thread before any window closes and before
@@ -51,13 +45,7 @@ pub fn on_quit(s: &mut State, _tx: &mut Tx) {
     }
 }
 
-/// `App::on_open_url`: a `claude-code-manager://session/<id>` link selects that session; anything else is refused and shown.
+/// `App::on_open_url`: the backend's router parses the link and answers with the window to show it in, or a refusal.
 pub fn open_url(s: &mut State, url: &str, _tx: &mut Tx) {
-    s.link = Some(match DeepLink::parse(url) {
-        Ok(DeepLink::Session(id)) => {
-            s.select(&id);
-            LinkOutcome::Opened(id)
-        }
-        Err(err) => LinkOutcome::Refused(format!("{url}: {err}")),
-    });
+    s.shared.send(Command::OpenUrl { url: url.to_owned() });
 }

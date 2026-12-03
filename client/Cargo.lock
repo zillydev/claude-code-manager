@@ -604,6 +604,7 @@ dependencies = [
  "proptest",
  "regex",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

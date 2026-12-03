@@ -58,6 +58,7 @@ impl Shared {
                 Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("meta", error.to_string()),
             },
+            Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message } => self.fork(&session, &at_message),
             Command::Delete { sessions } => self.delete(sessions),
             Command::Lineage { session } => {
@@ -69,12 +70,12 @@ impl Shared {
             Command::LoadSettings => {
                 let config = self.settings.load();
                 self.use_settings(config.clone());
-                self.push([Event::Settings(config)]);
+                self.push([Event::Settings(config), Event::AgyProgram { found: self.programs.agy_program() }]);
             }
             Command::SaveSettings(config) => match self.settings.save(config) {
                 Ok(saved) => {
                     self.use_settings(saved.clone());
-                    self.push([Event::Settings(saved)]);
+                    self.push([Event::Settings(saved), Event::AgyProgram { found: self.programs.agy_program() }]);
                     self.watch.wake(super::watch::Wake::Poke);
                 }
                 Err(error) => self.failed("save settings", error.to_string()),
@@ -86,6 +87,13 @@ impl Shared {
             }
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
         }
+    }
+
+    /// Previews of `messages` in `session`'s file, which is listed again first when it was written a moment ago.
+    fn previews(&self, session: SessionId, messages: &[String]) {
+        let Some(row) = self.row(&session) else { return self.failed("message previews", format!("no session {session} is listed")) };
+        let previews = self.store.previews(&SessionFile::from(&row), messages);
+        self.push([Event::MessagePreviews { session, previews }]);
     }
 
     /// Copies `session` up to `at_message`; the list is sent again first, so the window can open the copy at once.

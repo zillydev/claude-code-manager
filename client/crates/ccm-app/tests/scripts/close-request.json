@@ -1,4 +1,5 @@
 [
   {"t": 0.1, "close_request": true},
-  {"t": 0.3, "type": "mark", "name": "end"}
+  {"t": 0.2, "type": "key", "name": "4", "cmd": true},
+  {"t": 0.4, "type": "mark", "name": "end"}
 ]

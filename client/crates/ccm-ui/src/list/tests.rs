@@ -1,0 +1,225 @@
+//! The list rules' unit tests.
+
+use std::collections::BTreeSet;
+
+use ccm_domain::backend::MetaDoc;
+use ccm_domain::backend::meta::SessionMeta;
+use ccm_domain::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
+
+use super::filter::{Column, Filters, Sort, range};
+use super::lineage::child_counts;
+use super::paths::{abbreviate, absolute, expand, recent_folders};
+use super::projects::{ProjectChoice, ProjectPick, choices, listed, pick_label};
+use super::time::{DAY_MS, HOUR_MS, MINUTE_MS, TimeWindow, ago};
+use super::unread::{is_unread, seed};
+
+const HOME: Option<&str> = Some("/Users/me");
+const NOW: i64 = 1_800_000_000_000;
+
+fn id(n: u32) -> SessionId {
+    SessionId::new(format!("s{n}")).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Session `n` in `project` at `cwd`, its last turn `ago_ms` before `NOW`.
+fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, ago_ms: i64) -> SessionRow {
+    SessionRow {
+        id: id(n),
+        title: format!("Session {n}"),
+        project: project.to_owned(),
+        state: SessionState::Idle,
+        provider,
+        cwd: cwd.map(str::to_owned),
+        git_branch: None,
+        file_path: format!("/f/{n}"),
+        mtime_ms: NOW - ago_ms,
+        last_event_ms: Some(NOW - ago_ms),
+        latest_prompt: None,
+        awaiting_input: false,
+        total_tokens: u64::from(n) * 1000,
+        lineage: LineageRefs::default(),
+    }
+}
+
+fn rows() -> Vec<SessionRow> {
+    vec![
+        row(1, "web", Some("/Users/me/code/web"), Provider::Claude, HOUR_MS),
+        row(2, "api", Some("/Users/me/code/api"), Provider::Agy, 3 * DAY_MS),
+        row(3, "web", Some("/srv/web"), Provider::Claude, 10 * DAY_MS),
+        row(4, "web", Some("/Users/me/code/web"), Provider::Agy, 40 * DAY_MS),
+    ]
+}
+
+fn admitted(f: &Filters, rows: &[SessionRow], meta: &MetaDoc) -> Vec<u32> {
+    rows.iter().filter(|r| f.admits(r, meta, NOW)).filter_map(|r| r.id.as_str()[1..].parse().ok()).collect()
+}
+
+#[test]
+fn ago_names_the_largest_whole_unit_and_the_future_is_now() {
+    let cases = [(0, "now"), (59_999, "now"), (MINUTE_MS, "1m"), (5 * HOUR_MS, "5h"), (2 * DAY_MS, "2d"), (15 * DAY_MS, "2w")];
+    for (gone, want) in cases {
+        assert_eq!(ago(NOW, NOW - gone), want, "{gone} ms");
+    }
+    assert_eq!(ago(NOW, NOW - 65 * DAY_MS), "2mo");
+    assert_eq!(ago(NOW, NOW - 800 * DAY_MS), "2y");
+    assert_eq!(ago(NOW, NOW + HOUR_MS), "now");
+}
+
+#[test]
+fn each_filter_narrows_and_together_they_intersect() {
+    let rows = rows();
+    let mut meta = MetaDoc::default();
+    meta.sessions.insert("s2".into(), SessionMeta { tags: vec!["bug".into()], ..SessionMeta::default() });
+    meta.sessions.insert("s3".into(), SessionMeta { tags: vec!["perf".into()], alias: Some("Cache".into()), ..SessionMeta::default() });
+    let mut f = Filters::default();
+    assert!(f.is_empty());
+    assert_eq!(admitted(&f, &rows, &meta), [1, 2, 3, 4]);
+    f.provider = Some(Provider::Agy);
+    assert_eq!(admitted(&f, &rows, &meta), [2, 4]);
+    f.provider = None;
+    f.window = Some(TimeWindow::Week);
+    assert_eq!(admitted(&f, &rows, &meta), [1, 2]);
+    f.window = Some(TimeWindow::Month);
+    assert_eq!(admitted(&f, &rows, &meta), [1, 2, 3]);
+    f.window = None;
+    f.tags = BTreeSet::from(["bug".to_owned(), "perf".to_owned()]);
+    assert_eq!(admitted(&f, &rows, &meta), [2, 3], "any of the tags");
+    f.project = Some(ProjectPick::Name("web".into()));
+    assert_eq!(admitted(&f, &rows, &meta), [3]);
+    f.tags.clear();
+    f.project = Some(ProjectPick::Dir("/Users/me/code/web".into()));
+    assert_eq!(admitted(&f, &rows, &meta), [1, 4]);
+    f.project = None;
+    f.text.replace_text("cache");
+    assert_eq!(admitted(&f, &rows, &meta), [3], "the name box matches the alias");
+    assert!(!f.is_empty());
+    f.clear();
+    assert!(f.is_empty() && f.text.text.is_empty());
+}
+
+#[test]
+fn sorts_order_the_admitted_rows_and_ties_stay_newest_first() {
+    let mut rows = rows();
+    rows[2].total_tokens = rows[3].total_tokens;
+    let mut meta = MetaDoc::default();
+    meta.sessions.insert("s4".into(), SessionMeta { alias: Some("Alpha".into()), ..SessionMeta::default() });
+    let order = |sort: Sort| {
+        let mut at: Vec<usize> = (0..rows.len()).rev().collect();
+        sort.order(&mut at, &rows, &meta);
+        at.iter().map(|i| i + 1).collect::<Vec<_>>()
+    };
+    let by = |column: Column, descending: bool| order(Sort { column, descending });
+    assert_eq!(Sort::default(), Sort { column: Column::Updated, descending: true }, "newest first");
+    assert_eq!(by(Column::Updated, true), [1, 2, 3, 4]);
+    assert_eq!(by(Column::Updated, false), [4, 3, 2, 1]);
+    assert_eq!(by(Column::Title, false), [4, 1, 2, 3], "the alias names it");
+    assert_eq!(by(Column::Title, true), [3, 2, 1, 4]);
+    assert_eq!(by(Column::Tokens, true), [4, 3, 2, 1], "a tie keeps the order it came in");
+    assert_eq!(by(Column::Tokens, false), [1, 2, 4, 3], "either way");
+    assert_eq!(by(Column::Project, false), [2, 4, 3, 1]);
+}
+
+#[test]
+fn a_header_press_flips_its_column_or_sorts_another_descending() {
+    let sort = Sort::default();
+    assert_eq!(sort.pressed(Column::Updated), Sort { column: Column::Updated, descending: false });
+    assert_eq!(sort.pressed(Column::Updated).pressed(Column::Updated), sort);
+    assert_eq!(sort.pressed(Column::Updated).pressed(Column::Title), Sort { column: Column::Title, descending: true });
+}
+
+#[test]
+fn a_range_runs_between_anchor_and_target_either_way() {
+    let ids: Vec<SessionId> = (1..=5).map(id).collect();
+    let order: Vec<&SessionId> = ids.iter().collect();
+    assert_eq!(range(&order, Some(&id(2)), &id(4)), [id(2), id(3), id(4)]);
+    assert_eq!(range(&order, Some(&id(5)), &id(3)), [id(3), id(4), id(5)]);
+    assert_eq!(range(&order, Some(&id(9)), &id(3)), [id(3)], "an anchor the filters hide");
+    assert_eq!(range(&order, None, &id(1)), [id(1)]);
+}
+
+#[test]
+fn tilde_paths_expand_and_home_abbreviates() {
+    assert_eq!(expand("~/code/web", HOME), "/Users/me/code/web");
+    assert_eq!(expand(" ~ ", HOME), "/Users/me");
+    assert_eq!(expand("~bob/x", HOME), "~bob/x", "another user's home is left alone");
+    assert_eq!(absolute("~/x", HOME).as_deref(), Some("/Users/me/x"));
+    assert_eq!(absolute("~bob/x", HOME), None, "another user's home is no folder to start in");
+    assert_eq!((absolute("code/web", HOME), absolute("~/x", None)), (None, None));
+    assert_eq!(expand("~/x", None), "~/x");
+    assert_eq!(expand("/srv/web", HOME), "/srv/web");
+    assert_eq!(abbreviate("/Users/me/code", HOME), "~/code");
+    assert_eq!(abbreviate("/Users/meg/code", HOME), "/Users/meg/code");
+    assert_eq!(recent_folders(&rows(), 2), ["/Users/me/code/web", "/Users/me/code/api"]);
+    assert_eq!(recent_folders(&rows(), 9).len(), 3, "each folder once");
+}
+
+#[test]
+fn every_listed_session_starts_read_and_only_a_newer_turn_is_unread() {
+    let mut rows = rows();
+    rows[1].awaiting_input = true;
+    let viewed = seed(&rows);
+    for r in &rows {
+        assert!(!is_unread(r, viewed.get(&r.id).copied()), "{} was read at launch, a finished reply included", r.id);
+    }
+    let mut newer = rows[1].clone();
+    newer.last_event_ms = newer.last_event_ms.map(|t| t + 1);
+    assert!(is_unread(&newer, viewed.get(&newer.id).copied()));
+    let mut later = row(9, "web", None, Provider::Claude, 0);
+    later.awaiting_input = true;
+    assert!(!is_unread(&later, None), "a session no window showed is never unread, as the status file says");
+}
+
+#[test]
+fn children_count_forks_and_copies_under_their_parent() {
+    let mut rows = rows();
+    rows[1].lineage.forked_from = Some(id(1));
+    rows[2].lineage.copied_from = Some(id(1));
+    rows[3].lineage.forked_from = Some(id(2));
+    let counts = child_counts(&rows);
+    assert_eq!((counts.get(&id(1)), counts.get(&id(2)), counts.get(&id(3))), (Some(&2), Some(&1), None));
+}
+
+#[test]
+fn the_default_project_setting_names_a_project_or_a_folder() {
+    assert_eq!(ProjectPick::parse("name:web", HOME), Some(ProjectPick::Name("web".into())));
+    assert_eq!(ProjectPick::parse("dir:~/code/web", HOME), Some(ProjectPick::Dir("/Users/me/code/web".into())));
+    for none in ["", "name:", "web", "path:/x"] {
+        assert_eq!(ProjectPick::parse(none, HOME), None, "{none:?}");
+    }
+    for pick in [ProjectPick::Name("web".into()), ProjectPick::Dir("/srv/web".into())] {
+        assert_eq!(ProjectPick::parse(&pick.setting(), HOME), Some(pick), "Settings stores what it reads back");
+    }
+}
+
+#[test]
+fn a_shared_name_splits_into_its_folders_and_a_pick_names_one_folder_only_when_unambiguous() {
+    let rows = rows();
+    let all = choices(&rows, HOME);
+    let picks: Vec<&ProjectPick> = all.iter().map(|c| &c.pick).collect();
+    assert_eq!(
+        picks,
+        [&ProjectPick::Dir("/Users/me/code/web".into()), &ProjectPick::Dir("/srv/web".into()), &ProjectPick::Name("api".into())]
+    );
+    assert_eq!(all[0], ProjectChoice { pick: picks[0].clone(), name: "web".into(), folder: Some("~/code/web".into()), sessions: 2 });
+    assert_eq!(ProjectPick::Name("api".into()).folder(&rows).as_deref(), Some("/Users/me/code/api"));
+    assert_eq!(ProjectPick::Name("web".into()).folder(&rows), None, "two folders");
+    assert_eq!(ProjectPick::Dir("/srv/web".into()).folder(&rows).as_deref(), Some("/srv/web"));
+    assert_eq!(pick_label(&ProjectPick::Dir("/srv/web".into()), &all, HOME), "web · /srv/web");
+    assert_eq!(pick_label(&ProjectPick::Name("api".into()), &all, HOME), "api");
+}
+
+#[test]
+fn the_selector_pins_the_selected_project_and_filters_by_name_or_folder() {
+    let all = choices(&rows(), HOME);
+    let names = |l: Vec<&ProjectChoice>| l.into_iter().map(|c| c.folder.clone().unwrap_or_default()).collect::<Vec<_>>();
+    let api = ProjectPick::Name("api".into());
+    assert_eq!(names(listed(&all, Some(&api), "")), ["~/code/api", "~/code/web", "/srv/web"]);
+    assert_eq!(names(listed(&all, Some(&api), "SRV")), ["/srv/web"]);
+    assert_eq!(names(listed(&all, None, "web")), ["~/code/web", "/srv/web"]);
+}
+
+#[test]
+fn time_windows_count_back_from_now() {
+    assert!(TimeWindow::Day.admits(NOW - DAY_MS, NOW));
+    assert!(!TimeWindow::Day.admits(NOW - DAY_MS - 1, NOW));
+    assert_eq!(TimeWindow::ALL.map(TimeWindow::label), ["Last 24 hours", "Last 7 days", "Last 30 days"]);
+}

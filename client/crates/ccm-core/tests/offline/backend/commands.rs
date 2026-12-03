@@ -1,6 +1,7 @@
 //! Every command that is not a chat's, answered with its events: transcripts and branches, find, meta, fork, lineage,
 //! delete, settings, Zed, windows and links, and the failures each names.
 
+use ccm_core::Backend;
 use ccm_core::persist::ConfigStore;
 use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::meta::MetaCommand;
@@ -17,6 +18,13 @@ fn rich() -> Rig {
     rig.send(Command::LoadSessions);
     rig.sessions_until("the rich session", |rows| rows.iter().any(|r| r.id.as_str() == RICH_ID));
     rig
+}
+
+#[test]
+fn the_list_comes_with_every_tool_its_sessions_called() {
+    let mut rig = rich();
+    let Event::Tools { tools } = rig.until("the tools", |e| matches!(e, Event::Tools { .. })) else { panic!() };
+    assert_eq!(tools, [("Bash".to_owned(), 1)]);
 }
 
 #[test]
@@ -124,11 +132,24 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
 }
 
 #[test]
+fn the_backend_names_its_config_folder_and_status_file() {
+    let rig = Rig::new();
+    let Some(paths) = rig.backend.paths() else { panic!("a real backend keeps its files on disk") };
+    assert_eq!(paths.config_dir, rig.dirs().config);
+    assert_eq!(paths.status_file, rig.dirs().config.join("session-status.rune.json"), "a release build's own status file");
+    let dev = Rig::with(|_, config| config.dev_build = true);
+    let Some(paths) = dev.backend.paths() else { panic!("a real backend keeps its files on disk") };
+    assert_eq!(paths.status_file, dev.dirs().config.join("session-status.rune.dev.json"));
+}
+
+#[test]
 fn settings_reach_every_window_and_the_next_cli_start() {
     let mut rig = Rig::new();
     rig.send(Command::LoadSettings);
     let Event::Settings(config) = rig.until("the settings", |e| matches!(e, Event::Settings(_))) else { panic!() };
     assert!(config.sessions.agy.binary_path.ends_with("fake-agy-acp"), "the file the rig wrote");
+    let Event::AgyProgram { found } = rig.until("where agy is", |e| matches!(e, Event::AgyProgram { .. })) else { panic!() };
+    assert_eq!(found, Ok(config.sessions.agy.binary_path.clone()), "the explicit binary resolves to itself");
     let mut next = config.clone();
     next.theme = "light".into();
     next.typography.font_size = 99;
@@ -141,10 +162,12 @@ fn settings_reach_every_window_and_the_next_cli_start() {
     moved.sessions.agy.binary_path = "~/gone/agy".into();
     rig.send(Command::SaveSettings(moved));
     rig.until("the moved binary", |e| matches!(e, Event::Settings(c) if c.sessions.agy.binary_path == "~/gone/agy"));
+    let gone = rig.dir.join("gone/agy").display().to_string();
+    let Event::AgyProgram { found } = rig.until("the moved agy", |e| matches!(e, Event::AgyProgram { .. })) else { panic!() };
+    assert!(found.as_ref().is_err_and(|e| e.contains(&format!("{gone} is not an executable"))), "{found:?}");
     rig.window(MAIN);
     let s = rig.new_session(Provider::Agy);
     rig.prompt(&s, "hello");
-    let gone = rig.dir.join("gone/agy").display().to_string();
     let exit = rig.chat_until(&s, "the failed start", |e| matches!(e, ChatEvent::Exit { exit } if exit.at_start));
     let ChatEvent::Exit { exit } = exit.event else { panic!() };
     assert!(exit.stderr_tail.iter().any(|l| l.contains(&format!("{gone} is not an executable"))), "the next start used it: {exit:?}");
@@ -174,4 +197,20 @@ fn windows_route_links_and_new_sessions_are_minted() {
     rig.send(Command::NewSession { provider: Provider::Agy, cwd: work.clone() });
     rig.until("the new session", |e| matches!(e, Event::SessionCreated { provider: Provider::Agy, cwd, .. } if *cwd == work));
     rig.send(Command::WindowClosed { key: MAIN.into() });
+}
+
+#[test]
+fn message_previews_read_the_file_in_the_order_asked_and_an_unlisted_session_fails() {
+    let mut rig = rich();
+    let messages = vec![u(5), "not-a-uuid".into(), u(1)];
+    rig.send(Command::MessagePreviews { session: sid(RICH_ID), messages });
+    let Event::MessagePreviews { session, previews } = rig.until("the previews", |e| matches!(e, Event::MessagePreviews { .. })) else {
+        panic!()
+    };
+    assert_eq!(session.as_str(), RICH_ID);
+    let asked: Vec<&str> = previews.iter().map(|p| p.message_uuid.as_str()).collect();
+    assert_eq!(asked, [u(5), u(1)], "{previews:#?}");
+    assert!(previews.iter().all(|p| !p.text.is_empty() && p.at_ms.is_some() && p.text.chars().count() <= 60), "{previews:#?}");
+    rig.send(Command::MessagePreviews { session: sid("99999999-9999-4999-8999-999999999999"), messages: vec![u(1)] });
+    rig.until("the failed previews", |e| failed(e, "message previews"));
 }

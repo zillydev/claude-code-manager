@@ -6,6 +6,7 @@
 mod discover;
 mod follow;
 mod mutate;
+mod previews;
 mod search;
 mod tail;
 mod transcript;
@@ -13,6 +14,7 @@ mod turns;
 
 use std::path::{Component, Path, PathBuf};
 
+use ccm_domain::backend::MessagePreview;
 use ccm_domain::backend::find::FindPage;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
@@ -21,8 +23,8 @@ pub use claude_code_manager_core::store::{DiscoverCache, External};
 pub use discover::{Activity, Discovered};
 pub use follow::Follower;
 pub use mutate::{Deleted, Forked};
-pub(crate) use search::find_ci;
 pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
+pub(crate) use search::{find_ci, match_ranges};
 pub use tail::Tail;
 pub use transcript::Opened;
 
@@ -92,6 +94,11 @@ impl Store {
     /// process holds it open. One refusal never stops the rest.
     pub fn delete(&self, files: &[SessionFile]) -> Deleted {
         mutate::delete(&self.roots, files)
+    }
+
+    /// One-line previews of `messages` in `file`, in the order asked; a message the file does not hold is left out.
+    pub fn previews(&self, file: &SessionFile, messages: &[String]) -> Vec<MessagePreview> {
+        previews::previews(file, messages)
     }
 
     /// Global find over the sessions `rows` lists, narrowed by `request`; see [`SearchRequest`].

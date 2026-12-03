@@ -1,0 +1,198 @@
+//! The Tauri app's GitHub Dark and Light themes (its `THEMES` in `frontend/src/lib/config.ts`), by role, and `Tone`:
+//! how views name a text colour by meaning. Every colour the views draw comes from here.
+
+use std::sync::LazyLock;
+
+use rune::Color;
+use rune::color::hex;
+
+/// One appearance's colours, by role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    /// The main pane's canvas, the sort header's band and a bordered control's fill.
+    pub bg: Color,
+    /// The sidebar, the session header's band and cards.
+    pub surface: Color,
+    /// Menus, popovers and dialogs.
+    pub raised: Color,
+    /// Text fields.
+    pub inset: Color,
+    pub border: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub dim: Color,
+    pub accent: Color,
+    /// Text on an accent fill.
+    pub on_accent: Color,
+    /// The fills `on_accent` text sits on (a primary or destructive button, a chosen segment): `accent` and `danger`
+    /// are foreground tones, too light in GitHub Dark for white text.
+    pub accent_emphasis: Color,
+    pub danger_emphasis: Color,
+    /// An accent fill under the pointer, and the rule between an accent split button's parts.
+    pub on_accent_hover: Color,
+    pub on_accent_rule: Color,
+    /// The open session's row (the accent at 16%).
+    pub selection: Color,
+    /// A picked row in the sessions list (the accent at 9%).
+    pub picked: Color,
+    /// The accent at 70%, as a row's branch and fork count draw it.
+    pub accent_soft: Color,
+    /// Selected text, in a field or a selectable value; visible on every surface of its appearance.
+    pub text_selection: Color,
+    /// Tauri's surface-hover: a control or row under the pointer, and the selected sidebar tab.
+    pub hover: Color,
+    /// A scroll bar's thumb at rest and under the pointer.
+    pub scroll_thumb: Color,
+    pub scroll_thumb_hover: Color,
+    pub danger: Color,
+    pub warning: Color,
+    /// A CLI mid-turn: the running dot and the Open tab's badge, Tailwind's green-500 in both appearances as the Tauri
+    /// app draws them.
+    pub working: Color,
+    pub scrim: Color,
+    pub shadow: Color,
+    /// Transcript roles: who wrote a message.
+    pub user: Color,
+    pub assistant: Color,
+    /// Under a find hit's matched text: the system tone at 35%, as the Tauri app mixes it.
+    pub match_bg: Color,
+    /// Tag chips whose stored colour does not parse, picked by the tag's name.
+    pub tags: [Color; 8],
+}
+
+/// Which palette colour a text takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Text,
+    Muted,
+    Accent,
+    Danger,
+    Warning,
+}
+
+impl Palette {
+    pub fn tone(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Text => self.text,
+            Tone::Muted => self.muted,
+            Tone::Accent => self.accent,
+            Tone::Danger => self.danger,
+            Tone::Warning => self.warning,
+        }
+    }
+
+    /// The fill under `on_accent` text in `tone`: the emphasis variant of an accent or danger tone.
+    pub fn emphasis(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Accent => self.accent_emphasis,
+            Tone::Danger => self.danger_emphasis,
+            other => self.tone(other),
+        }
+    }
+
+    /// A find card's role label, as the Tauri app colours it: the user's in `user`, anyone else's in `assistant`.
+    pub fn role(&self, role: &str) -> Color {
+        if role == "user" { self.user } else { self.assistant }
+    }
+
+    /// A tag's chip colour: its stored `#rrggbb`, else one of `tags` chosen by its name.
+    pub fn tag(&self, stored: &str, name: &str) -> Color {
+        hex(stored).unwrap_or_else(|| {
+            let at = name.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
+            self.tags[at % self.tags.len()]
+        })
+    }
+
+    /// A tag chip's fill under its text.
+    pub fn tag_fill(&self, tag: Color) -> Color {
+        tag.alpha(TAG_FILL_ALPHA)
+    }
+
+    /// A tag chip's border.
+    pub fn tag_border(&self, tag: Color) -> Color {
+        tag.alpha(TAG_BORDER_ALPHA)
+    }
+}
+
+/// The Tauri app's `TagChip`: its colour at `1f` under the name and `66` round it.
+const TAG_FILL_ALPHA: f32 = 0.12;
+const TAG_BORDER_ALPHA: f32 = 0.4;
+
+/// A Primer hex; every one below is well formed, so the fallback never draws.
+fn c(s: &str) -> Color {
+    hex(s).unwrap_or(Color::BLACK)
+}
+
+static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
+    dark: true,
+    bg: c("#0d1117"),
+    surface: c("#161b22"),
+    raised: c("#161b22"),
+    inset: c("#0d1117"),
+    border: c("#30363d"),
+    text: c("#c9d1d9"),
+    muted: c("#8b949e"),
+    dim: c("#6e7681"),
+    accent: c("#58a6ff"),
+    on_accent: c("#ffffff"),
+    accent_emphasis: c("#1f6feb"),
+    danger_emphasis: c("#da3633"),
+    on_accent_hover: c("#ffffff1a"),
+    on_accent_rule: c("#ffffff40"),
+    selection: c("#58a6ff29"),
+    picked: c("#58a6ff17"),
+    accent_soft: c("#58a6ffb3"),
+    text_selection: c("#388bfd66"),
+    hover: c("#1c2128"),
+    scroll_thumb: c("#6e768166"),
+    scroll_thumb_hover: c("#8b949e99"),
+    danger: c("#f85149"),
+    warning: c("#d29922"),
+    working: c("#00c950"),
+    scrim: c("#010409b3"),
+    shadow: c("#010409cc"),
+    user: c("#79c0ff"),
+    assistant: c("#7ee787"),
+    match_bg: c("#d2992259"),
+    tags: ["#f85149", "#db6d28", "#d29922", "#3fb950", "#39c5cf", "#58a6ff", "#a371f7", "#db61a2"].map(c),
+});
+
+static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
+    dark: false,
+    bg: c("#ffffff"),
+    surface: c("#f6f8fa"),
+    raised: c("#f6f8fa"),
+    inset: c("#ffffff"),
+    border: c("#d0d7de"),
+    text: c("#1f2328"),
+    muted: c("#656d76"),
+    dim: c("#6e7781"),
+    accent: c("#0969da"),
+    on_accent: c("#ffffff"),
+    accent_emphasis: c("#0969da"),
+    danger_emphasis: c("#cf222e"),
+    on_accent_hover: c("#ffffff1a"),
+    on_accent_rule: c("#ffffff40"),
+    selection: c("#0969da29"),
+    picked: c("#0969da17"),
+    accent_soft: c("#0969dab3"),
+    text_selection: c("#0969da40"),
+    hover: c("#eaeef2"),
+    scroll_thumb: c("#8c959f66"),
+    scroll_thumb_hover: c("#6e7781aa"),
+    danger: c("#cf222e"),
+    warning: c("#9a6700"),
+    working: c("#00c950"),
+    scrim: c("#1f232866"),
+    shadow: c("#1f232833"),
+    user: c("#0550ae"),
+    assistant: c("#1a7f37"),
+    match_bg: c("#9a670059"),
+    tags: ["#cf222e", "#bc4c00", "#9a6700", "#1a7f37", "#1b7c83", "#0969da", "#8250df", "#bf3989"].map(c),
+});
+
+/// GitHub Dark or GitHub Light.
+pub fn palette(dark: bool) -> &'static Palette {
+    if dark { &DARK } else { &LIGHT }
+}

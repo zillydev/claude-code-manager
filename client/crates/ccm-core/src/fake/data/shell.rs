@@ -1,10 +1,12 @@
-//! The shell's scenarios: `idle`, three idle Claude sessions, and `busy`, the same with the first one's turn running
-//! (held mid-stream), so a window hosting it refuses to close and the app refuses to quit.
+//! The shell's scenarios: `idle`, three idle Claude sessions with a tag, a bookmark, a note and an alias in their meta,
+//! and `busy`, the same with the first one's turn running (held mid-stream), so a window hosting it refuses to close and
+//! the app refuses to quit.
 
+use ccm_domain::backend::meta::{SessionMeta, TagDef};
 use ccm_domain::{Provider, SessionId};
 
 use super::ScenarioData;
-use super::build::{Scene, chat, working};
+use super::build::{Scene, chat, line, working};
 use crate::fake::hooks::STREAM;
 use crate::fake::script::DriverScript;
 
@@ -36,6 +38,20 @@ fn shell(name: &'static str) -> Scene {
     let mut scene = Scene::new(name);
     for (raw, (ns, title, project, exchange)) in SESSION_IDS.into_iter().zip(SESSIONS) {
         scene.session_as(id(raw), Provider::Claude, title, project, chat(ns, &[exchange]).turns());
+    }
+    let meta = scene.meta();
+    meta.tags = vec![
+        TagDef { name: "bug".into(), color: "#f85149".into(), archived: false },
+        TagDef { name: "perf".into(), color: "#d29922".into(), archived: false },
+    ];
+    let (first, ..) = SESSIONS[0];
+    let entries = [
+        SessionMeta { tags: vec!["bug".into()], bookmarks: vec![line(first, 2)], ..SessionMeta::default() },
+        SessionMeta { note: Some("Ship it behind the settings flag.".into()), ..SessionMeta::default() },
+        SessionMeta { alias: Some("Discovery cache profile".into()), tags: vec!["perf".into()], ..SessionMeta::default() },
+    ];
+    for (raw, entry) in SESSION_IDS.into_iter().zip(entries) {
+        meta.sessions.insert(raw.to_owned(), entry);
     }
     scene
 }

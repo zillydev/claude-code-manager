@@ -24,13 +24,17 @@ struct Listing {
     /// Discovery's rows, every one idle.
     rows: Vec<SessionRow>,
     warnings: Vec<String>,
+    /// Every tool the sessions called, most used first.
+    tools: Vec<(String, u64)>,
     sent_rows: Option<Vec<SessionRow>>,
     sent_warnings: Option<Vec<String>>,
+    sent_tools: Option<Vec<(String, u64)>>,
 }
 
 impl Shared {
-    /// Re-discovers when `answer` asks (a `LoadSessions`) or the roots changed, then sends `Sessions` and `Warnings`:
-    /// always when answering, else only what changed. One lock covers both, so two passes never send out of order.
+    /// Re-discovers when `answer` asks (a `LoadSessions`) or the roots changed, then sends `Sessions`, `Warnings` and
+    /// `Tools`: always when answering, else only what changed. One lock covers them all, so two passes never send out of
+    /// order.
     pub(super) fn refresh(&self, answer: bool) {
         let mut listing = lock(&self.catalog.listing);
         let signature = self.store.signature();
@@ -41,6 +45,7 @@ impl Shared {
                     listing.signature = Some(signature);
                     listing.rows = found.rows;
                     listing.warnings = found.warnings;
+                    listing.tools = found.tools.into_iter().map(|(name, n)| (name, u64::try_from(n).unwrap_or(u64::MAX))).collect();
                 }
                 Err(error) if answer => return self.failed("load sessions", error),
                 Err(error) => eprintln!("ccm-core: discovering sessions: {error}"),
@@ -57,6 +62,10 @@ impl Shared {
         if answer || listing.sent_warnings.as_ref() != Some(&listing.warnings) {
             events.push(Event::Warnings(listing.warnings.clone()));
             listing.sent_warnings = Some(listing.warnings.clone());
+        }
+        if answer || listing.sent_tools.as_ref() != Some(&listing.tools) {
+            events.push(Event::Tools { tools: listing.tools.clone() });
+            listing.sent_tools = Some(listing.tools.clone());
         }
         if !events.is_empty() {
             self.push(events);

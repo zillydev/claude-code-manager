@@ -5,6 +5,7 @@
 pub mod chat;
 pub mod find;
 pub mod meta;
+pub mod preview;
 pub mod request;
 pub mod settings;
 pub mod status;
@@ -17,6 +18,7 @@ use crate::session::{Provider, SessionId, SessionRow};
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
 pub use find::{FindHit, FindPage};
 pub use meta::{MetaCommand, MetaDoc};
+pub use preview::MessagePreview;
 pub use request::{RequestAnswer, RequestCard};
 pub use settings::Config;
 pub use status::StatusDoc;
@@ -35,8 +37,9 @@ pub struct SessionActivity {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
-    /// Discover every session (both providers), answered by `Event::Sessions`. The backend also sends `Sessions` on its
-    /// own whenever discovery changes (a new file, a rename) and `Activity` whenever a session's state changes.
+    /// Discover every session (both providers), answered by `Event::Sessions`, `Event::Warnings` and `Event::Tools`. The
+    /// backend also sends them on its own whenever discovery changes (a new file, a rename) and `Activity` whenever a
+    /// session's state changes.
     LoadSessions,
     /// Render a session and follow it: `Event::Transcript`, then a `TranscriptDelta` per change on disk, until
     /// `CloseTranscript` for the same `view`. `branch` is a message uuid naming a rewound branch's leaf (read-only, not
@@ -70,6 +73,12 @@ pub enum Command {
         page: u32,
     },
     Meta(MetaCommand),
+    /// One-line previews of `messages` (message uuids) in `session`; answered by `Event::MessagePreviews` in the order
+    /// asked, leaving out a message the file does not hold.
+    MessagePreviews {
+        session: SessionId,
+        messages: Vec<String>,
+    },
     /// Copy `session` up to and including `at_message` into a new session; answered by `Event::Forked`.
     Fork {
         session: SessionId,
@@ -127,6 +136,11 @@ pub enum Event {
     Activity(Vec<SessionActivity>),
     /// Discovery's non-fatal warnings (an unreadable file, a root that failed while another worked).
     Warnings(Vec<String>),
+    /// Every tool the listed sessions called and how often, most used first: global find's `tool:` suggestions. Sent
+    /// with the list when it changed (a `LoadSessions` always answers it).
+    Tools {
+        tools: Vec<(String, u64)>,
+    },
     Transcript {
         view: u64,
         transcript: Transcript,
@@ -156,6 +170,10 @@ pub enum Event {
         rev: u64,
         doc: MetaDoc,
     },
+    MessagePreviews {
+        session: SessionId,
+        previews: Vec<MessagePreview>,
+    },
     Forked {
         from: SessionId,
         session: SessionId,
@@ -170,6 +188,11 @@ pub enum Event {
         nodes: Vec<crate::lineage::LineageNode>,
     },
     Settings(Config),
+    /// The `agy` a new Antigravity session would run under the stored settings (its path), or why none would; sent with
+    /// every `Settings` a load or save answers.
+    AgyProgram {
+        found: Result<String, String>,
+    },
     /// Show `session` in window `window` (a window key), or in a new window when `None`.
     OpenSession {
         window: Option<String>,
@@ -185,3 +208,6 @@ pub enum Event {
         error: String,
     },
 }
+
+#[cfg(test)]
+mod tests;

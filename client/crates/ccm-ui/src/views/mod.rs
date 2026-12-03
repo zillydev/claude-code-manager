@@ -1,64 +1,46 @@
-//! The window's view: a header naming the window, the notices a close guard or a link left, the
-//! session list beside its detail, and the windows this one opened.
+//! The window's views: the shell (sidebar, resize handle, main pane) over the overlay layer, all under a root whose
+//! key preview routes shortcuts while something has focus (`AppSpec::on_key` routes them while nothing does). Keys
+//! here are what tests and `--script` runs aim at.
 
-mod detail;
+mod bookmarks;
+mod find;
+mod guard;
+mod header;
+mod main_pane;
+mod open;
 mod parts;
 mod sessions;
-mod windows;
+mod settings;
+mod shell;
+mod sidebar;
 
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, col, el};
 
-use crate::state::{LinkOutcome, State};
-use crate::tokens::{Palette, Tone, font, palette, size, spacing};
+use crate::state::{State, Surface, keys};
+use crate::tokens::theme;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = palette(cx.system_dark());
-    let mut root = col().key("root").w_full().h_full().fill(p.bg).padding(spacing::LG).gap(spacing::MD).child(header(s, p));
-    if let Some(notice) = s.close_notice() {
-        root = root.child(parts::notice("close-notice", notice, Tone::Busy, p));
-    }
-    match s.link() {
-        Some(LinkOutcome::Opened(id)) => root = root.child(parts::notice("deep-link", &format!("Opened session {id}"), Tone::Text, p)),
-        Some(LinkOutcome::Refused(why)) => root = root.child(parts::notice("deep-link", &format!("Link refused: {why}"), Tone::Busy, p)),
-        None => {}
-    }
-    if let Some(error) = s.load_error() {
-        root = root.child(parts::notice("load-error", error, Tone::Busy, p));
-    }
-    if !s.opened().is_empty() {
-        root = root.child(windows::opened(s, p));
-    }
-    root.child(
-        row().key("body").w_full().grow(size::FILL).min_h(size::ZERO).gap(spacing::MD).child(sessions::list(s, p)).child(detail::pane(
-            s,
-            cx.system_dark(),
-            p,
-        )),
-    )
-}
-
-/// Every window open across the app; a window leaves the list when Rune runs its `on_close`.
-fn open_keys(s: &State) -> String {
-    let keys: Vec<String> = s.open_window_keys().iter().map(ToString::to_string).collect();
-    if keys.is_empty() { "Open: none".to_owned() } else { format!("Open: {}", keys.join(", ")) }
-}
-
-fn header(s: &State, p: Palette) -> El {
-    let number = match s.window_number() {
-        Some(n) => format!("native window {n}"),
-        None => "no native window".to_owned(),
-    };
-    row()
-        .key("header")
+    let t = theme(s.config(), cx.system_dark());
+    let base = col()
+        .key("root")
         .w_full()
-        .gap(spacing::MD)
-        .center_y()
-        .child(text(crate::TITLE).key("app-title").font(font::TITLE).color(p.text))
-        .child(text(format!("Window {}", s.key())).key("window-key").font(font::CAPTION).color(p.muted))
-        .child(text(number).key("window-number").font(font::CAPTION).color(p.muted))
-        .child(text(open_keys(s)).key("window-keys").font(font::CAPTION).color(p.muted))
-        .child(el().grow(size::FILL))
-        .child(parts::button("new-window", "New window", p).on_press(|s: &mut State| {
-            s.open_window();
-        }))
+        .h_full()
+        .fill(t.p.bg)
+        .on_key_preview(keys::on_preview)
+        .on_layout_tx(State::window_at)
+        .on_mount(State::mounted)
+        .child(shell::shell(s, &t));
+    // The find popup is not modal and sits under every surface; Rune's active modal is the last mounted one, so
+    // surfaces follow it in the order they stack.
+    let popup = find::popup(s, cx, &t);
+    let overlays = s.overlays.layers().iter().flat_map(|layer| match &layer.surface {
+        Surface::Settings => vec![settings::settings(s, &t)],
+        Surface::Guard(g) => vec![guard::dialog_for(s, g, &t)],
+        Surface::Menu(menu) => vec![sessions::menu(s, *menu, &t)],
+        Surface::RowMenu(menu) => sessions::row_menu(s, menu, &t),
+        Surface::Details => header::details(s, &t).into_iter().collect(),
+        Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
+        Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],
+    });
+    el().key("app-root").w_full().h_full().child(base).children(popup).children(overlays)
 }

@@ -25,13 +25,27 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// One headless run: `--fake-scenario=<scenario>`, an optional script from `tests/scripts/`, and a PNG
-/// unless `tree_only`. `name` names the run's folder and must be unique in the target.
+/// One headless run: `--fake-scenario=<scenario>`, an optional script from `tests/scripts/`, a PNG unless
+/// `tree_only`, and the window's `--size` when not the opening one. `name` names the run's folder and must be unique
+/// in the target.
 pub struct Job<'a> {
     pub name: &'a str,
     pub scenario: &'a str,
     pub script: Option<&'a str>,
     pub tree_only: bool,
+    pub size: Option<&'a str>,
+}
+
+impl<'a> Job<'a> {
+    /// `script` on `scenario`, its tree only.
+    pub fn walk(name: &'a str, scenario: &'a str, script: &'a str) -> Job<'a> {
+        Job { name, scenario, script: Some(script), tree_only: true, size: None }
+    }
+
+    /// The first frame of `scenario` at `size` (`WxH` in points, or the opening size), as a PNG and its tree.
+    pub fn snap(name: &'a str, scenario: &'a str, size: Option<&'a str>) -> Job<'a> {
+        Job { name, scenario, script: None, tree_only: false, size }
+    }
 }
 
 pub fn script(name: &str) -> PathBuf {
@@ -87,6 +101,9 @@ pub fn render(job: &Job) -> Run {
         }
         if !job.tree_only {
             command.arg("--snap").arg(&png);
+        }
+        if let Some(size) = job.size {
+            command.arg("--size").arg(size);
         }
         command.arg("--tree").arg(&tree);
     });
@@ -147,7 +164,9 @@ pub fn parse_tree(raw: &str) -> Elements {
                 key: text(&e["key"]),
                 path: text(&e["path"]).unwrap_or_default(),
                 text: text(&e["text"]),
+                label: text(&e["label"]),
                 top: e["rect"][1].as_f64().unwrap_or_default(),
+                width: e["rect"][2].as_f64().unwrap_or_default(),
                 exiting: e["exiting"] == true,
             })
             .collect(),

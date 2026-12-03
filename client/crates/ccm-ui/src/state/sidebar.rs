@@ -1,0 +1,158 @@
+//! The sidebar: its four tabs, its width (requested by Settings or a drag, drawn within what the window leaves the
+//! main pane) and whether it is collapsed. Width and collapse start from Settings' `ui` and are remembered there.
+
+use ccm_domain::backend::settings::UiConfig;
+use rune::{Drag, Phase, Tx};
+
+use super::State;
+use crate::tokens::layout::{sidebar_dragged, sidebar_drawn};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Sessions,
+    Bookmarks,
+    Find,
+    Open,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Sessions, Tab::Bookmarks, Tab::Find, Tab::Open];
+
+    /// The tab button's key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tab::Sessions => "tab-sessions",
+            Tab::Bookmarks => "tab-bookmarks",
+            Tab::Find => "tab-find",
+            Tab::Open => "tab-open",
+        }
+    }
+
+    /// The pane's key.
+    pub fn pane(self) -> &'static str {
+        match self {
+            Tab::Sessions => "pane-sessions",
+            Tab::Bookmarks => "pane-bookmarks",
+            Tab::Find => "pane-find",
+            Tab::Open => "pane-open",
+        }
+    }
+
+    /// The button's label, with its shortcut.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Sessions => "Sessions (⌘1)",
+            Tab::Bookmarks => "Bookmarks (⌘2)",
+            Tab::Find => "Find (⌘3, ⇧⌘F)",
+            Tab::Open => "Open (⌘4)",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sidebar {
+    pub tab: Tab,
+    pub collapsed: bool,
+    requested: u32,
+    /// The window's width once laid out.
+    window_w: Option<f32>,
+    /// While the handle drags: the width drawn when it was pressed, which the drag moves from, and the width asked for
+    /// then (wider than drawn in a narrow window), which a drag that never moves the edge keeps.
+    drag_from: Option<(u32, u32)>,
+    /// Settings arrived and seeded the width and collapse.
+    seeded: bool,
+}
+
+impl Sidebar {
+    pub(super) fn new(ui: &UiConfig) -> Sidebar {
+        Sidebar {
+            tab: Tab::Sessions,
+            collapsed: ui.sidebar_collapsed,
+            requested: ui.sidebar_width,
+            window_w: None,
+            drag_from: None,
+            seeded: false,
+        }
+    }
+
+    /// Settings' width and collapse, once: later saves are this window's own or another window's, which keeps its own.
+    pub(super) fn seed(&mut self, ui: &UiConfig) {
+        if !self.seeded {
+            *self = Sidebar { tab: self.tab, window_w: self.window_w, seeded: true, ..Sidebar::new(ui) };
+        }
+    }
+
+    /// The width drawn in the window as last laid out.
+    pub fn width(&self) -> u32 {
+        sidebar_drawn(self.requested, self.window_w)
+    }
+
+    pub fn requested(&self) -> u32 {
+        self.requested
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag_from.is_some()
+    }
+
+    /// One phase of a drag on the handle; the width to remember once it ends having moved the edge. A cancelled drag, or
+    /// one that leaves the edge where it was, puts back the width asked for before it.
+    fn drag(&mut self, drag: &Drag) -> Option<u32> {
+        match drag.phase {
+            Phase::Down => self.drag_from = Some((self.width(), self.requested)),
+            Phase::Move => {
+                if let Some((drawn, asked)) = self.drag_from {
+                    let to = sidebar_dragged(drawn, drag.dx, self.window_w);
+                    self.requested = if to == drawn { asked } else { to };
+                }
+            }
+            Phase::Up => {
+                let (_, asked) = self.drag_from.take()?;
+                if drag.cancelled() || self.requested == asked {
+                    self.requested = asked;
+                } else {
+                    return Some(self.requested);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl State {
+    /// Shows `tab`'s pane, bringing a collapsed sidebar back; a menu anchored in the pane it leaves closes.
+    pub fn show_tab(&mut self, tab: Tab) {
+        if tab != self.sidebar.tab {
+            self.close_menu();
+        }
+        self.sidebar.tab = tab;
+        if self.sidebar.collapsed {
+            self.toggle_sidebar();
+        }
+        self.want_previews(false);
+    }
+
+    /// ⌘B: collapses or expands the sidebar, and remembers it.
+    pub fn toggle_sidebar(&mut self) {
+        self.close_menu();
+        self.sidebar.collapsed = !self.sidebar.collapsed;
+        let collapsed = self.sidebar.collapsed;
+        self.save_settings(|c| c.ui.sidebar_collapsed = collapsed);
+    }
+
+    /// The handle's `on_drag`: the sidebar follows the pointer within its range and the window, and its width is
+    /// remembered when the drag ends.
+    pub fn drag_handle(&mut self, drag: &mut Drag, _tx: &mut Tx) {
+        if let Some(width) = self.sidebar.drag(drag) {
+            self.save_settings(|c| c.ui.sidebar_width = width);
+        }
+    }
+
+    /// The root's `on_layout_tx`: the window's width, which bounds the sidebar. Only a new width runs the view.
+    pub fn window_at(&mut self, [_, _, w, _]: [f32; 4], tx: &mut Tx) {
+        if self.sidebar.window_w == Some(w) {
+            return tx.live_only();
+        }
+        self.sidebar.window_w = Some(w);
+    }
+}

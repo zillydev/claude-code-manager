@@ -208,19 +208,19 @@ A comment line runs past rustfmt's max_width of 140, which `cargo fmt` never rew
 id = "rust-ui-float-literal"
 pattern = '(?<![\w.])\d[\d_]*(?:\.\d|\.(?![\d.\w])|_?f(?:32|64)\b|[eE][+-]?\d|_?[ui](?:8|16|32|64|128|size)\b|\s*\.\s*into\s*\()|\bas\s+f(?:32|64)\b|\bf(?:32|64)::|\bDuration::from_(?:secs|millis|micros|nanos)(?:_f32|_f64)?\s*\(\s*\d'
 include = ["client/crates/ccm-ui/src/**/*.rs"]
-exclude = ["client/crates/ccm-ui/src/tokens.rs", "client/crates/ccm-ui/src/**/tests.rs"]
+exclude = ["client/crates/ccm-ui/src/tokens/**", "client/crates/ccm-ui/src/**/tests.rs"]
 message = """
 Spacing, sizes, radii, font sizes and durations come from the tokens module, so one change restyles every
-view. Name the value there (ccm-ui/src/tokens.rs) and use the constant; a cast or conversion (16 as f32,
+view. Name the value there (ccm-ui/src/tokens/) and use the constant; a cast or conversion (16 as f32,
 f32::from(12u8), 4u16.into()) is a literal too, and so is Duration::from_millis(300). Test geometry (viewport sizes, frame steps) belongs in a test
 module in its own tests.rs file (#[cfg(test)] mod tests;) or under ccm-ui/tests/.
 """
 
 [[rule]]
 id = "rust-ui-color-literal"
-pattern = '\bColor\b|\bcolor\s*(?:::|as\b)|\brune::color\b|\boklcha?(?:_wide)?\b|\btok\b|\.(?:with_alpha|mix|from_oklab)\s*\(|\b0x[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b|"#[0-9a-fA-F]{3,8}"|concat!\s*\(\s*"#'
+pattern = '\bColor\b|\bcolor\s*(?:::|as\b)|\brune::color\b|\boklcha?(?:_wide)?\b|\btok\s*::|\brune::tok\b|\buse\b[^;]*\{[^}]*\btok\b|\.(?:with_alpha|mix|from_oklab)\s*\(|\b0x[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?\b|"#[0-9a-fA-F]{3,8}"|concat!\s*\(\s*"#'
 include = ["client/crates/ccm-ui/src/**/*.rs"]
-exclude = ["client/crates/ccm-ui/src/tokens.rs", "client/crates/ccm-ui/src/**/tests.rs"]
+exclude = ["client/crates/ccm-ui/src/tokens/**", "client/crates/ccm-ui/src/**/tests.rs"]
 message = """
 Colors come from the tokens module's palette, so dark and light stay in one place: views never name rune's
 Color type, its color module or tok (aliases included), never build or mix a color, and never spell a hex

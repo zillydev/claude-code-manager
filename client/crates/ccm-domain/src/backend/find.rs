@@ -21,7 +21,12 @@ pub struct FindHit {
     pub message_uuid: String,
     pub role: String,
     pub at_ms: Option<i64>,
-    /// The matched text with some context, and the match's byte range in it.
+    /// The matched text with some context: up to three excerpt windows, adjacent ones merged and the rest joined by
+    /// ` … `.
     pub snippet: String,
-    pub range: (u32, u32),
+    /// The byte range of every match the snippet shows, in order.
+    pub ranges: Vec<(u32, u32)>,
+    /// The query's occurrences across the whole message, which may be more than the snippet shows (0 for a hit of a
+    /// query with no text).
+    pub match_count: u32,
 }

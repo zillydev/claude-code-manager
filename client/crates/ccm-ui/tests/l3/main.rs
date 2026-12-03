@@ -3,9 +3,27 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod bookmarks;
 mod cheatsheet;
+mod editors;
+mod find;
+mod find_field;
+mod find_popup;
 mod guards;
-mod kit;
+mod header;
+mod open_tab;
+mod pictures;
 mod render;
+mod resize;
+mod routing;
+mod row_menu;
+mod session_filters;
+mod session_new;
+mod session_rows;
+mod session_select;
+mod settings;
+mod settings_live;
+mod shell;
 mod support;
+mod theme;
 mod windows;

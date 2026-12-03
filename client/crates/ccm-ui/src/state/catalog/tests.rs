@@ -1,0 +1,216 @@
+//! The catalog takes in every event addressed to no window, each into its own part with its own version, and hands
+//! back the ones addressed to a window.
+
+use ccm_domain::backend::meta::SessionMeta;
+use ccm_domain::backend::transcript::TurnStats;
+use ccm_domain::backend::{Config, FindPage, MessagePreview, MetaDoc, Transcript, TranscriptDelta};
+use ccm_domain::{Event, LineageRefs, Provider, SessionId, SessionRow, SessionState};
+
+use super::{Data, Preview};
+
+fn sid(raw: &str) -> SessionId {
+    SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn meta(note: &str) -> MetaDoc {
+    let mut doc = MetaDoc::default();
+    doc.sessions.insert("s".into(), SessionMeta { note: Some(note.into()), ..SessionMeta::default() });
+    doc
+}
+
+#[test]
+fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
+    let mut data = Data::default();
+    let s = sid("s");
+    let preview = MessagePreview { message_uuid: "m".into(), role: None, text: "hi".into(), at_ms: None };
+    let events = vec![
+        Event::Sessions(Vec::new()),
+        Event::Activity(Vec::new()),
+        Event::Warnings(vec!["unreadable".into()]),
+        Event::Tools { tools: vec![("Bash".into(), 3)] },
+        Event::AgyProgram { found: Ok("/usr/local/bin/agy".into()) },
+        Event::Meta { rev: 1, doc: meta("a") },
+        Event::Settings(Config::default()),
+        Event::MessagePreviews { session: s.clone(), previews: vec![preview] },
+        Event::Lineage { session: s.clone(), nodes: Vec::new() },
+        Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
+        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into() },
+        Event::Forked { from: s.clone(), session: sid("f") },
+        Event::SessionRekeyed { from: s.clone(), to: sid("t") },
+        Event::Failed { what: "fork".into(), error: "gone".into() },
+    ];
+    for event in events {
+        let before = data.versions;
+        let shown = format!("{event:?}");
+        assert_eq!(data.absorb(event), None, "{shown} is the catalog's");
+        assert_ne!(data.versions, before, "{shown} bumps a version");
+    }
+    assert!(matches!(data.preview(&s, "m"), Some(Preview::Ready(p)) if p.text == "hi"));
+    assert_eq!(data.rekeyed.get(&s), Some(&sid("t")));
+    assert_eq!(data.failure.as_ref().map(ToString::to_string).as_deref(), Some("fork: gone"));
+    data.absorb(Event::Sessions(Vec::new()));
+    assert_eq!(data.failure, None, "a fresh list clears the failure");
+}
+
+#[test]
+fn window_events_come_back_for_routing() {
+    let mut data = Data::default();
+    let s = sid("s");
+    let transcript = Transcript {
+        session: s.clone(),
+        provider: Provider::Claude,
+        title: String::new(),
+        latest_prompt: None,
+        turns: Vec::new(),
+        branch: None,
+        stats: TurnStats::default(),
+    };
+    for event in [
+        Event::OpenSession { window: None, session: s.clone() },
+        Event::LinkRefused { url: "x".into(), reason: "y".into() },
+        Event::Transcript { view: 1, transcript },
+        Event::TranscriptDelta { view: 1, delta: TranscriptDelta::default() },
+        Event::FindResults(FindPage::default()),
+        Event::FindRefused { errors: vec!["bad date".into()] },
+    ] {
+        assert_eq!(data.absorb(event.clone()), Some(event));
+    }
+    assert_eq!(data.versions, super::Versions::default());
+}
+
+#[test]
+fn the_newest_meta_rev_wins() {
+    let mut data = Data::default();
+    data.absorb(Event::Meta { rev: 3, doc: meta("new") });
+    data.absorb(Event::Meta { rev: 2, doc: meta("stale") });
+    assert_eq!((data.meta_rev, data.meta.sessions["s"].note.as_deref()), (Some(3), Some("new")));
+    data.absorb(Event::Meta { rev: 3, doc: meta("same rev, rewritten") });
+    assert_eq!(data.meta.sessions["s"].note.as_deref(), Some("same rev, rewritten"));
+}
+
+fn row(id: &str) -> SessionRow {
+    SessionRow {
+        id: sid(id),
+        title: id.to_owned(),
+        project: "p".into(),
+        state: SessionState::Idle,
+        provider: Provider::Claude,
+        cwd: None,
+        git_branch: None,
+        file_path: format!("/f/{id}"),
+        mtime_ms: 0,
+        last_event_ms: None,
+        latest_prompt: None,
+        awaiting_input: false,
+        total_tokens: 0,
+        lineage: LineageRefs::default(),
+    }
+}
+
+fn marked(marks: &[(&str, &[&str])]) -> MetaDoc {
+    let mut doc = MetaDoc::default();
+    for (session, bookmarks) in marks {
+        let bookmarks = bookmarks.iter().map(|m| (*m).to_owned()).collect();
+        doc.sessions.insert((*session).to_owned(), SessionMeta { bookmarks, ..SessionMeta::default() });
+    }
+    doc
+}
+
+fn ready(message: &str) -> MessagePreview {
+    MessagePreview { message_uuid: message.into(), role: Some("user".into()), text: format!("text of {message}"), at_ms: None }
+}
+
+#[test]
+fn previews_are_asked_once_per_session_and_what_the_answer_lacks_is_missing() {
+    let mut data = Data::default();
+    data.absorb(Event::Sessions(vec![row("a"), row("b"), row("unmarked")]));
+    data.absorb(Event::Meta { rev: 1, doc: marked(&[("a", &["a1", "a2"]), ("b", &["b1"]), ("gone", &["g1"])]) });
+    let asks = data.ask_previews(false);
+    assert_eq!(asks, [(sid("a"), vec!["a1".to_owned(), "a2".to_owned()]), (sid("b"), vec!["b1".to_owned()])], "listed sessions only");
+    assert!(data.ask_previews(false).is_empty(), "asked already");
+    data.absorb(Event::Meta { rev: 2, doc: marked(&[("a", &["a1", "a2", "a3"]), ("b", &["b1"])]) });
+    assert!(data.ask_previews(false).is_empty(), "a session waits for its answer in flight");
+    data.absorb(Event::MessagePreviews { session: sid("a"), previews: vec![ready("a1")] });
+    assert!(matches!(data.preview(&sid("a"), "a1"), Some(Preview::Ready(_))));
+    assert_eq!(data.preview(&sid("a"), "a2"), Some(&Preview::Missing), "asked and not in the answer");
+    assert_eq!(data.ask_previews(false), [(sid("a"), vec!["a3".to_owned()])], "the answer lets the next ask go");
+    data.absorb(Event::Failed { what: "message previews".into(), error: "no session b is listed".into() });
+    assert_eq!(data.preview(&sid("b"), "b1"), Some(&Preview::Failed), "a failed ask stops waiting, and is not called missing");
+    assert!(data.ask_previews(false).iter().all(|(s, _)| *s != sid("b")), "a previews answer alone never retries it");
+    assert!(data.ask_previews(true).contains(&(sid("b"), vec!["b1".to_owned()])), "the next list or meta change asks again");
+}
+
+#[test]
+fn a_missing_preview_is_asked_again_once_its_file_changes() {
+    let mut data = Data::default();
+    data.absorb(Event::Sessions(vec![row("a")]));
+    data.absorb(Event::Meta { rev: 1, doc: marked(&[("a", &["a1"])]) });
+    data.ask_previews(false);
+    data.absorb(Event::MessagePreviews { session: sid("a"), previews: Vec::new() });
+    assert_eq!(data.preview(&sid("a"), "a1"), Some(&Preview::Missing));
+    data.absorb(Event::Sessions(vec![row("a")]));
+    assert_eq!(data.preview(&sid("a"), "a1"), Some(&Preview::Missing), "an unchanged file still lacks it");
+    let mut grown = row("a");
+    grown.mtime_ms += 1;
+    data.absorb(Event::Sessions(vec![grown]));
+    assert_eq!(data.ask_previews(false), [(sid("a"), vec!["a1".to_owned()])]);
+}
+
+#[test]
+fn a_meta_write_shows_at_once_and_only_the_last_answer_replaces_it() {
+    use ccm_domain::backend::MetaCommand;
+    let mut data = Data::default();
+    data.sending_meta(&MetaCommand::Load);
+    data.absorb(Event::Meta { rev: 1, doc: MetaDoc::default() });
+    let tags = |data: &Data| data.meta.sessions.get("s").map(|m| m.tags.clone()).unwrap_or_default();
+    data.sending_meta(&MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into()] });
+    assert_eq!(tags(&data), ["a"], "shown before the backend answers");
+    data.sending_meta(&MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into(), "b".into()] });
+    data.absorb(Event::Meta { rev: 2, doc: marked_tags(&["a"]) });
+    assert_eq!(tags(&data), ["a", "b"], "the first answer does not undo the second edit");
+    data.absorb(Event::Meta { rev: 3, doc: marked_tags(&["a", "b"]) });
+    assert_eq!((tags(&data), data.meta_rev), (vec!["a".to_owned(), "b".to_owned()], Some(3)));
+}
+
+fn marked_tags(tags: &[&str]) -> MetaDoc {
+    let mut doc = MetaDoc::default();
+    doc.sessions.insert("s".into(), SessionMeta { tags: tags.iter().map(|t| (*t).to_owned()).collect(), ..SessionMeta::default() });
+    doc
+}
+
+#[test]
+fn a_removed_bookmark_drops_its_preview() {
+    let mut data = Data::default();
+    data.absorb(Event::Sessions(vec![row("a")]));
+    data.absorb(Event::Meta { rev: 1, doc: marked(&[("a", &["a1", "a2"])]) });
+    data.ask_previews(false);
+    data.absorb(Event::MessagePreviews { session: sid("a"), previews: vec![ready("a1"), ready("a2")] });
+    let before = data.versions.previews;
+    data.absorb(Event::Meta { rev: 2, doc: marked(&[("a", &["a2"])]) });
+    assert_eq!(data.preview(&sid("a"), "a1"), None);
+    assert!(data.preview(&sid("a"), "a2").is_some());
+    assert!(data.versions.previews > before);
+    assert_eq!(data.bookmarked().map(|(r, b)| (r.id.as_str(), b.len())).collect::<Vec<_>>(), [("a", 1)]);
+}
+
+#[test]
+fn a_save_shows_at_once_and_only_the_last_answer_replaces_it() {
+    let mut data = Data::default();
+    data.absorb(Event::Settings(Config::default()));
+    let with = |size: u32| Config {
+        typography: ccm_domain::backend::settings::Typography { font_size: size, ..Default::default() },
+        ..Config::default()
+    };
+    data.saving(with(15));
+    data.saving(with(16));
+    let size = |d: &Data| d.settings.as_ref().map(|c| c.typography.font_size);
+    assert_eq!(size(&data), Some(16), "the newest save shows before any answer");
+    data.absorb(Event::Settings(with(15)));
+    assert_eq!(size(&data), Some(16), "the first save's answer is stale by now");
+    data.absorb(Event::Settings(with(16)));
+    assert_eq!(size(&data), Some(16));
+    data.saving(with(17));
+    data.absorb(Event::Failed { what: super::SETTINGS_FAILURE.into(), error: "read-only".into() });
+    data.absorb(Event::Settings(with(16)));
+    assert_eq!(size(&data), Some(16), "after a failed save the stored settings, read again, win");
+}

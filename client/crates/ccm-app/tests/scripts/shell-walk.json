@@ -1,0 +1,10 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "key", "name": "b", "cmd": true},
+  {"t": 0.3, "type": "key", "name": "b", "cmd": true},
+  {"t": 0.5, "type": "drag", "key": "sidebar-handle", "dx": 80, "dur": 0.2},
+  {"t": 1.0, "type": "key", "name": ",", "cmd": true},
+  {"t": 1.2, "type": "key", "name": "Escape"},
+  {"t": 1.4, "type": "key", "name": "2", "cmd": true},
+  {"t": 1.8, "type": "mark", "name": "end"}
+]

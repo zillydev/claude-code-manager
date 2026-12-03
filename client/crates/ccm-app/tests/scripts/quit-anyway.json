@@ -1,0 +1,5 @@
+[
+  {"t": 0.1, "quit_request": true},
+  {"t": 0.3, "type": "tap", "key": "guard-confirm", "wait_s": 1},
+  {"t": 0.6, "type": "mark", "name": "end"}
+]

@@ -123,6 +123,38 @@ fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit()
     assert_eq!(std::fs::read_to_string(&tauri).ok().as_deref(), Some("the Tauri app's file"), "the Tauri app's file is never touched");
 }
 
+#[test]
+fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
+    let mut rig = Rig::with(|dirs, _| {
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut config = store.load();
+        config.integrations.publish_status = true;
+        store.save(config).unwrap_or_else(|e| panic!("settings: {e}"));
+    });
+    let path = rig.dirs().config.join("session-status.rune.json");
+    // A window announces itself on mount with no number, and again once the OS gave it one.
+    rig.send(Command::WindowOpened { key: MAIN.into(), window_number: None });
+    rig.send(Command::WindowListening { key: MAIN.into() });
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "hold");
+    rig.host_state(&s, SessionState::Running);
+    rig.backend.poll_now();
+    let window = |path: &Path| {
+        let (_, doc) = status(path).unwrap_or_else(|| panic!("no status file"));
+        (doc["sessions"][s.as_str()]["hosted"].as_bool(), doc["sessions"][s.as_str()]["window"].as_i64())
+    };
+    assert_eq!(window(&path), (Some(true), None), "hosted, with no number yet");
+    rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(77) });
+    // The worker takes commands in order, so once the settings asked after it arrive, the number has landed.
+    rig.send(Command::LoadSettings);
+    rig.until("the settings asked after the window number", |e| matches!(e, Event::Settings(_)));
+    rig.backend.poll_now();
+    assert_eq!(window(&path), (Some(true), Some(77)));
+    rig.chat(&s, ChatCommand::Stop);
+    rig.host_state(&s, SessionState::Idle);
+    rig.backend.shutdown();
+}
+
 /// A prompt line written `ago` seconds before now, so its turn is the CLI's move.
 fn prompt_line(session: &str, ago: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

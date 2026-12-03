@@ -1,0 +1,67 @@
+//! The Sessions tab (⌘1): the name box, the new-session button and the filters, then the sort header over the session
+//! list, one row per session the filters admit in the sort's order, and the footer counting them. With rows picked,
+//! the footer offers to delete them; the answer is reported over the list until dismissed. The tab's menus, a
+//! session's actions menu, its editors and the delete confirm draw in the overlay layer.
+
+mod chrome;
+mod confirm;
+mod editors;
+mod filters;
+mod menu;
+mod row;
+mod row_menu;
+mod tag_editor;
+
+use std::borrow::Cow;
+
+use rune::{El, GrowthSpec, col, el, row, text};
+
+use super::parts::{scrolling, tool};
+use crate::state::{Deleted, State};
+use crate::tokens::glyphs::CLOSE;
+use crate::tokens::{Theme, Tone, size};
+
+pub(super) use confirm::confirm;
+pub(super) use editors::editor;
+pub(super) use menu::menu;
+use row::row_key;
+pub(super) use row_menu::row_menu;
+
+pub(super) fn pane(s: &State, t: &Theme) -> El {
+    let theme = *t;
+    let rows = col()
+        .key("session-list")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            s.visible_len(),
+            t.row_h,
+            |s: &State, at| s.visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(r))),
+            move |s: &State, at| s.visible_row(at).map_or_else(el, |r| row::session_row(s, r, &theme)),
+        )
+        .virtual_rows_version(s.list_version());
+    let list = scrolling(col().key("session-rows").role("listbox").w_full().grow(size::FILL).min_h(size::ZERO).child(rows), t);
+    let mut pane = col().child(filters::bar(s, t)).child(chrome::sort_bar(s, t));
+    if let Some(report) = s.delete_report() {
+        pane = pane.child(delete_report(s, report, t));
+    }
+    pane.child(list).child(chrome::footer(s, t))
+}
+
+/// What the backend said to this window's delete: what went, what was refused and why, and its warnings.
+fn delete_report(s: &State, report: &Deleted, t: &Theme) -> El {
+    let gone = match report.sessions.len() {
+        1 => "Deleted 1 session.".to_owned(),
+        n => format!("Deleted {n} sessions."),
+    };
+    let refused = report.refused.iter().map(|(id, why)| line(&format!("Not deleted: {} ({why})", s.data().name_of(id)), Tone::Warning, t));
+    let warnings = report.warnings.iter().map(|w| line(w, Tone::Warning, t));
+    let dismiss = tool("delete-report-dismiss", "Dismiss", &CLOSE, t).on_press(State::dismiss_delete_report);
+    let lines =
+        col().grow(size::FILL).min_w(size::ZERO).gap(t.space.xxs).child(line(&gone, Tone::Text, t)).children(refused).children(warnings);
+    row().key("delete-report").role("status").w_full().px(t.space.sm).py(t.space.xs).gap(t.space.xs).child(lines).child(dismiss)
+}
+
+fn line(message: &str, tone: Tone, t: &Theme) -> El {
+    text(message.to_owned()).wrap().w_full().font(t.font.control).color(t.p.tone(tone))
+}

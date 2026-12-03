@@ -7,18 +7,24 @@
 
 mod find;
 mod fork;
+mod previews;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::meta::{MetaCommand, MetaDoc};
 use ccm_domain::backend::settings::Config;
-use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, Turn, TurnStats};
+use ccm_domain::backend::transcript::{Block, Transcript, TranscriptDelta, Turn, TurnKind, TurnStats};
 use ccm_domain::{Event, LineageRefs, Provider, SessionId, SessionRow, SessionState};
 
 use super::data::{ScenarioData, hands_over, latest_prompt};
 use super::disk::{Disk, DiskTail, apply_delta};
+use crate::real::find_program;
+
+/// The one `agy` the fake's machine has, in an install folder the lookup falls back to.
+pub const FAKE_AGY: &str = "/usr/local/bin/agy";
 
 /// What a delete does: the sessions to remove (with the window owning an idle host to close first), and the refusals.
 #[derive(Default)]
@@ -78,6 +84,24 @@ impl Store {
     pub(super) fn listed(&mut self) -> Event {
         self.relist = false;
         Event::Sessions(self.rows())
+    }
+
+    /// `Event::Tools`: every tool the listed sessions' turns call, most used first, ties by name.
+    pub(super) fn tools(&self) -> Event {
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        for row in &self.rows {
+            for turn in self.disk.turns(&row.id) {
+                let TurnKind::Assistant { blocks, .. } = &turn.kind else { continue };
+                for block in blocks {
+                    if let Block::ToolCall { name, .. } = block {
+                        *counts.entry(name.clone()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let mut tools: Vec<(String, u64)> = counts.into_iter().collect();
+        tools.sort_by_key(|t| std::cmp::Reverse(t.1));
+        Event::Tools { tools }
     }
 
     /// `Event::Sessions` when the list changed since it was last sent.
@@ -230,6 +254,12 @@ impl Store {
     pub(super) fn save_settings(&mut self, config: Config) -> Event {
         self.settings = config.clamped();
         self.settings()
+    }
+
+    /// `Event::AgyProgram`: the real lookup, over a fake machine whose only `agy` is `FAKE_AGY`.
+    pub(super) fn agy_program(&self, home: &Path) -> Event {
+        let found = find_program("agy", &self.settings.sessions.agy.binary_path, Some(home), None, |p| p == Path::new(FAKE_AGY));
+        Event::AgyProgram { found: found.map(|f| f.program.display().to_string()) }
     }
 
     pub(super) fn lineage(&self, session: &SessionId) -> Event {

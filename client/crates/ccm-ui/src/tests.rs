@@ -22,3 +22,12 @@ fn every_window_is_built_by_the_one_hooked_constructor() {
     assert_eq!(builders.len(), 1, "one App::new, in lib.rs's window(): {builders:?}");
     assert!(builders[0].ends_with("src/lib.rs"), "{builders:?}");
 }
+
+/// About names the Rune it runs on: the short rev must be the one `client/Cargo.toml` pins, so a Rune bump updates it.
+#[test]
+fn about_names_the_pinned_rune_rev() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+    let pin = text.lines().find(|l| l.starts_with("rune = ")).unwrap_or_else(|| panic!("no rune pin in {}", manifest.display()));
+    assert!(pin.contains(&format!("rev = \"{}", crate::RUNE_REV)), "set ccm_ui::RUNE_REV to the pinned rev's first 8 characters: {pin}");
+}

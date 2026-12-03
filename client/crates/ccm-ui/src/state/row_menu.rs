@@ -1,0 +1,123 @@
+//! A session's actions menu, opened by a right-click on its row or the open session's header, or by the row's ⋯: Rename,
+//! Tags…, Note…, Copy link and Delete. On a row inside a pick of several, Delete takes the whole pick, as Finder does.
+
+use ccm_domain::SessionId;
+use ccm_domain::deep_link::DeepLink;
+use rune::{KeyEvent, PointerPress, Tx};
+
+use super::editors::Edit;
+use super::menus::navigate;
+use super::overlays::Surface;
+use super::{State, keys};
+
+/// What the menu opens under.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuAnchor {
+    /// Where a right-click landed, in window points.
+    Point(PointerPress),
+    /// The row's ⋯.
+    More,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowMenu {
+    pub session: SessionId,
+    pub anchor: MenuAnchor,
+}
+
+/// The element a right-click's menu anchors to, mounted at the press.
+pub const POINT_KEY: &str = "row-menu-point";
+
+/// A row's ⋯, keyed by its session so the menu anchors under the right one.
+pub fn more_key(session: &SessionId) -> String {
+    format!("more:{session}")
+}
+
+impl RowMenu {
+    pub fn anchor_key(&self) -> String {
+        match self.anchor {
+            MenuAnchor::Point(_) => POINT_KEY.to_owned(),
+            MenuAnchor::More => more_key(&self.session),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Rename,
+    Tags,
+    Note,
+    CopyLink,
+    Delete(Vec<SessionId>),
+}
+
+impl RowAction {
+    pub fn key(&self) -> &'static str {
+        match self {
+            RowAction::Rename => "action-rename",
+            RowAction::Tags => "action-tags",
+            RowAction::Note => "action-note",
+            RowAction::CopyLink => "action-copy-link",
+            RowAction::Delete(_) => "action-delete",
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            RowAction::Rename => "Rename".to_owned(),
+            RowAction::Tags => "Tags…".to_owned(),
+            RowAction::Note => "Note…".to_owned(),
+            RowAction::CopyLink => "Copy link".to_owned(),
+            RowAction::Delete(sessions) if sessions.len() > 1 => format!("Delete {} sessions…", sessions.len()),
+            RowAction::Delete(_) => "Delete…".to_owned(),
+        }
+    }
+}
+
+impl State {
+    /// Opens `session`'s actions in place of any other menu.
+    pub fn open_row_menu(&mut self, session: SessionId, anchor: MenuAnchor) {
+        self.open_menu_surface(Surface::RowMenu(RowMenu { session, anchor }));
+    }
+
+    pub fn row_menu(&self) -> Option<&RowMenu> {
+        self.overlays.layers().iter().rev().find_map(|l| match &l.surface {
+            Surface::RowMenu(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The menu's actions for `session`; Delete takes the pick when the session is one of several picked.
+    pub fn row_actions(&self, session: &SessionId) -> Vec<RowAction> {
+        let pick = self.selection.len() > 1 && self.selection.contains(session);
+        let deleting = if pick { self.selection.iter().cloned().collect() } else { vec![session.clone()] };
+        vec![RowAction::Rename, RowAction::Tags, RowAction::Note, RowAction::CopyLink, RowAction::Delete(deleting)]
+    }
+
+    /// Takes `action` on `session` and closes the menu.
+    pub fn take_row_action(&mut self, session: SessionId, action: RowAction, tx: &mut Tx) {
+        self.close_menu();
+        match action {
+            RowAction::Rename => self.open_editor(session, Edit::Rename),
+            RowAction::Tags => self.open_editor(session, Edit::Tags),
+            RowAction::Note => self.open_editor(session, Edit::Note),
+            RowAction::CopyLink => tx.copy(DeepLink::Session(session).to_url()),
+            RowAction::Delete(sessions) => {
+                self.overlays.open(Surface::ConfirmDelete(sessions));
+            }
+        }
+    }
+}
+
+/// The actions menu's `on_key_preview`: ↑/↓ and Return work it, and every other key goes to the window's keymap.
+pub fn on_row_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(session) = s.row_menu().map(|m| m.session.clone()) else { return keys::on_preview(s, ev, tx) };
+    let actions = s.row_actions(&session);
+    let keys: Vec<&'static str> = actions.iter().map(RowAction::key).collect();
+    let key = move |at: usize| keys.get(at).copied().unwrap_or_default().to_owned();
+    navigate(s, ev, tx, actions.len(), key, |s, at, tx| {
+        if let Some(action) = actions.into_iter().nth(at) {
+            s.take_row_action(session, action, tx);
+        }
+    })
+}

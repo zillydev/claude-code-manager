@@ -122,7 +122,7 @@ fn a_card_refuses_close_until_answered_and_a_form_asks_in_number_order() {
     let keys: Vec<&str> = questions.iter().map(|q| q.key.as_str()).collect();
     assert_eq!(keys, ["q1", "q2", "q10"], "numbered, though agy sent them as q1, q10, q2");
     let CloseDecision::Block(reason) = fb.backend.guard(Some(MAIN)) else { panic!("a window may close on an open card") };
-    assert_eq!(reason.summary(), "1 session awaiting input");
+    assert_eq!(reason.summary(), "1 session waiting for you");
     fb.chat(&s, ChatCommand::Close { force: false });
     fb.chat_until(&s, "the refusal", |e| matches!(e, ChatEvent::CloseRefused { .. }));
     let answer = crate::fake::first_choice(&card);

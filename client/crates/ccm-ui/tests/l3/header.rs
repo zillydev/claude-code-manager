@@ -1,0 +1,123 @@
+//! The session header through Rune's real input: it names the session, then its latest prompt when that says more;
+//! Details opens a popover under itself naming the session's id, folder, branch and context size (a press outside,
+//! Escape, a second press on Details or another session's row closes it; copy resume puts the CLI's resume command on
+//! the clipboard), and the mode trigger's menu sets this window's appearance mode, which the trigger then names in the
+//! accent.
+
+use std::sync::Arc;
+
+use ccm_core::FakeBackend;
+use ccm_domain::SessionRow;
+use ccm_ui::State;
+use ccm_ui::state::display_name;
+use ccm_ui::tokens::palette;
+use rune::Runtime;
+
+use crate::support::{TALL, click, elements, escape, menu_item, rect, runtime_with, settle};
+
+fn inbox() -> Runtime<State> {
+    runtime_with(Arc::new(FakeBackend::scenario("inbox").unwrap_or_else(|| panic!("inbox"))), TALL, true)
+}
+
+/// The first listed session with both a folder and a branch, opened by a click on its row.
+fn open_one(rt: &mut Runtime<State>) -> SessionRow {
+    let Some(r) = rt.state.visible().find(|r| r.cwd.is_some() && r.git_branch.is_some()).cloned() else {
+        panic!("no session with a branch")
+    };
+    click(rt, &format!("session:{}", r.id));
+    r
+}
+
+fn details_open(rt: &Runtime<State>) -> bool {
+    rt.state.details_open() && elements(rt).has("details")
+}
+
+#[test]
+fn details_opens_under_its_button_with_the_sessions_folder_branch_and_context() {
+    let mut rt = inbox();
+    let r = open_one(&mut rt);
+    assert!(!elements(&rt).has("details"), "closed until asked");
+    click(&mut rt, "header-details");
+    assert!(details_open(&rt));
+    let tree = elements(&rt);
+    let home = rt.state.shared().home().map(str::to_owned);
+    let cwd = r.cwd.as_deref().map(|c| ccm_ui::list::paths::abbreviate(c, home.as_deref()));
+    assert_eq!(tree.text("details-cwd").map(str::to_owned), cwd);
+    assert_eq!(tree.text("details-branch"), r.git_branch.as_deref());
+    assert_eq!(tree.text("details-session").map(str::to_owned), Some(r.id.to_string()));
+    let context = format!("{} tokens", ccm_ui::state::tokens_label(r.total_tokens));
+    assert_eq!(tree.text("details-context"), Some(context.as_str()));
+    let ([bx, by, bw, bh], [px, py, pw, _]) = (rect(&rt, "header-details"), rect(&rt, "details"));
+    assert!(py >= by + bh && (px + pw - (bx + bw)).abs() < 1.0, "hangs under Details, flush with its right edge");
+    settle(&mut rt);
+    let edge = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("header-details")).and_then(|e| e.border_color);
+    assert_eq!(edge, Some(palette(true).accent), "Details reads as on while its popover shows");
+    escape(&mut rt);
+    assert!(!details_open(&rt), "Escape closes it");
+}
+
+#[test]
+fn a_press_outside_or_on_details_again_or_another_session_closes_the_popover() {
+    let mut rt = inbox();
+    open_one(&mut rt);
+    click(&mut rt, "header-details");
+    click(&mut rt, "transcript");
+    assert!(!details_open(&rt), "a press outside");
+    click(&mut rt, "header-details");
+    click(&mut rt, "header-details");
+    assert!(!details_open(&rt), "a second press on Details");
+    click(&mut rt, "header-details");
+    let Some(other) = rt.state.visible().find(|r| Some(&r.id) != rt.state.active_id()).map(|r| r.id.clone()) else { panic!("one session") };
+    click(&mut rt, &format!("session:{other}"));
+    if rt.state.active_id() != Some(&other) {
+        assert!(!details_open(&rt), "the first press outside dismisses the popover");
+        click(&mut rt, &format!("session:{other}"));
+    }
+    assert_eq!(rt.state.active_id(), Some(&other), "the pressed row opens");
+    assert!(!details_open(&rt), "another session shows");
+}
+
+#[test]
+fn the_header_says_the_latest_prompt_after_the_name_when_it_says_more() {
+    let mut rt = inbox();
+    let meta = rt.state.data().meta.sessions.clone();
+    let named = |r: &SessionRow| display_name(r, meta.get(r.id.as_str()));
+    let Some((r, prompt)) = rt.state.visible().find_map(|r| named(r).1.map(|p| (r.clone(), p))) else { panic!("a row with a prompt") };
+    click(&mut rt, &format!("session:{}", r.id));
+    let tree = elements(&rt);
+    assert_eq!(tree.text_in("session-header", "session-name"), Some(named(&r).0.as_str()));
+    assert_eq!(tree.text_in("session-header", "session-prompt"), Some(format!("› {prompt}").as_str()));
+}
+
+#[test]
+fn copy_resume_puts_the_clis_resume_command_on_the_clipboard() {
+    let mut rt = inbox();
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let r = open_one(&mut rt);
+    click(&mut rt, "header-details");
+    click(&mut rt, "details-copy-resume");
+    rt.frame(0.0);
+    assert_eq!(board.text().map(|t| t.to_string()), Some(ccm_ui::state::resume_command(r.provider, &r.id)));
+}
+
+#[test]
+fn the_mode_trigger_picks_this_windows_appearance_mode() {
+    let mut rt = inbox();
+    open_one(&mut rt);
+    assert_eq!(elements(&rt).text_in("header-mode", "value"), Some("Default"));
+    click(&mut rt, "header-mode");
+    let ([tx, ty, tw, th], [mx, my, mw, _]) = (rect(&rt, "header-mode"), rect(&rt, "menu"));
+    assert!(my >= ty + th && (mx + mw - (tx + tw)).abs() < 1.0, "hangs leftward under the trigger");
+    let item = menu_item(&rt, "Conversation");
+    click(&mut rt, &item);
+    assert_eq!(rt.state.mode().name, "Conversation");
+    assert!(!elements(&rt).has("menu"), "picking closes the menu");
+    assert_eq!(elements(&rt).text_in("header-mode", "value"), Some("Conversation"), "the trigger names the mode");
+    settle(&mut rt);
+    let accent = rt
+        .elements()
+        .into_iter()
+        .any(|e| e.path.contains("/header-mode/") && e.key.as_deref() == Some("value") && e.text_color == Some(palette(true).accent));
+    assert!(accent, "a mode other than Default draws in the accent");
+}
