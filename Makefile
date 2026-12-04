@@ -1,4 +1,4 @@
-.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client pyramid-client print clean
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
 .DEFAULT_GOAL := help
@@ -24,6 +24,10 @@ help:
 	  proofs 'replay every scripts/proofs/*.sh on a fresh agent copy' \
 	  smoke-real 'the installed claude and agy in the hidden copy (real model turns)' \
 	  smoke-real-core "ccm-core's L2 tests against the installed claude and agy on the lanes (real model turns)" \
+	  test-client "the Rust client's fmt, clippy, L1, L2 offline, L3 and script tests, under the heavy-test lock" \
+	  test-client-l4 "the Rust client's L4: ccm-app --realtime on the installed claude and agy on the lanes (real model turns)" \
+	  perf-client "the Rust client's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
+	  pyramid-client 'L1, L2 offline, L3 and L4 timed against the < 2 min budget (real model turns)' \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output and node_modules'
 
@@ -113,10 +117,61 @@ proofs:
 smoke-real:
 	scripts/smoke-real.sh
 
+# The Rust client's targets run their _<target> body under this Mac's one heavy-test lock (scripts/test-lock.sh): another
+# checkout's suite waits instead of sharing the cores, and the real-lane and L4 runs never claim the lanes at once.
+HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
+
 # The Rust client's opt-in real-lane L2 tests (client/scripts/real-lane-tests.sh): RealBackend driving the installed
 # claude and agy on the agents' lanes. Real model turns, so never part of `test` or `proofs`.
 smoke-real-core:
+	@+$(HEAVY)
+_smoke-real-core:
 	client/scripts/real-lane-tests.sh
+
+# The Rust client (client/): the prebuild keeps compile time out of the sampled run, then L1, L2 offline and in-process
+# L3 run under the window sampler, and the binary's L3 only through app-tests.sh. perf/* and l4/* are built, not run.
+test-client:
+	@+$(HEAVY)
+_test-client:
+	cd client && cargo fmt --check
+	cd client && cargo clippy --workspace --all-targets --locked -- -D warnings
+	cd client && cargo test --workspace --locked --no-run
+	cd client && scripts/window-sampler.sh --expect l3- cargo test --workspace --exclude ccm-app --locked
+	client/scripts/app-tests.sh
+	bash client/scripts/tests/check_structure_test.sh </dev/null
+	bash client/scripts/tests/window_sampler_test.sh </dev/null
+	bash client/scripts/tests/live_tests_test.sh </dev/null
+	bash client/scripts/tests/pyramid_test.sh </dev/null
+
+# L4: ccm-app --realtime walks on the installed claude and agy on the lanes (client/scripts/live-tests.sh); the largest
+# cargo `finished in` must stay under the budget. Real model turns, so never part of `test` or `proofs`.
+L4_BUDGET_S := 45
+test-client-l4:
+	@+$(HEAVY)
+_test-client-l4:
+	client/scripts/live-tests.sh --budget $(L4_BUDGET_S)
+
+# The perf gates one test at a time, since load moves p90; never --workspace with --ignored, which runs the real-lane
+# tests. The memory gate gets its own process, so the other gates' allocator high-water mark is not its baseline.
+PERF_MEMORY := memory::a_second_window_and_five_open_close_cycles_keep_phys_footprint_bounded
+PERF_FOOTPRINT := footprint::a_long_session_walk_keeps_its_phys_footprint_bounded
+# $(call ran,COMMAND,TEST): libtest exits 0 on `running 0 tests`, so a renamed gate fails here rather than passing unrun.
+ran = out=$$($(1) 2>&1); status=$$?; printf '%s\n' "$$out"; [ $$status -eq 0 ] || exit $$status; \
+	case "$$out" in *'test $(2) ... ok'*) ;; *) echo 'perf-client: $(2) did not run; update its name here' >&2; exit 1;; esac
+perf-client:
+	@+$(HEAVY)
+_perf-client:
+	cd client && cargo test -p ccm-ui --test perf --locked --no-run
+	cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY)
+	@$(call ran,cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --exact $(PERF_MEMORY) --show-output,$(PERF_MEMORY))
+	@$(call ran,client/scripts/app-tests.sh $(PERF_FOOTPRINT) -- --ignored --exact --show-output,$(PERF_FOOTPRINT))
+
+# Each layer's summed cargo `finished in`, held to the whole pyramid's budget (client/scripts/pyramid.sh).
+PYRAMID_BUDGET_S := 120
+pyramid-client:
+	@+$(HEAVY)
+_pyramid-client:
+	client/scripts/pyramid.sh --budget $(PYRAMID_BUDGET_S) --l4-budget $(L4_BUDGET_S)
 
 # Print session list (quick smoke test of the CLI, core and the cross-session store)
 print:

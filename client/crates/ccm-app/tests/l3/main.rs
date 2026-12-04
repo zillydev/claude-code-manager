@@ -8,4 +8,5 @@ mod support;
 
 mod chat;
 mod guards;
+mod live_dry;
 mod walks;

@@ -2,8 +2,8 @@
 # test-lock.sh on a throwaway lock path: a second holder waits (naming the first) and runs after it, the command's
 # exit status comes back, a dead or recycled holder pid and a nameless lock are reclaimed with exactly one waiter in at
 # a time while a failing ps never frees a live lock, TERM, INT, HUP and QUIT stop the whole command (one sent during the
-# spawn too) and release the lock after its last process, an unmakeable lock path fails, and a nested call under the
-# holder runs straight through.
+# spawn too) and release the lock after its last process, an unmakeable lock path fails, a nested call under the
+# holder runs straight through, and the Makefile's heavy client targets run their bodies only through it.
 set -euo pipefail
 
 LOCK_SH="$(cd "$(dirname "$0")/../.." && pwd -P)/scripts/test-lock.sh"
@@ -211,5 +211,26 @@ wait "$p" || fail "the nested call failed"
 [ "$(cat "$TMP/nested")" = inner ] || fail "the nested call did not run"
 CCM_HEAVY_LOCK_HELD="$(dead_pid)" "$LOCK_SH" sh -c "test -f '$LOCK/holder.'\$CCM_HEAVY_LOCK_HELD" \
 	|| fail "a stale CCM_HEAVY_LOCK_HELD skipped the lock"
+
+# Each heavy client target runs its _<target> body only through test-lock.sh, labelled `make <target>`: against a stub
+# lock that runs nothing, a recipe that bypasses the lock fails here or leaves a cargo marker.
+fx="$TMP/make"
+mkdir -p "$fx/scripts" "$fx/bin" "$fx/client"
+cp "$(dirname "$LOCK_SH")/../Makefile" "$fx/Makefile"
+printf '#!/bin/sh\necho "$*" >"%s/lock-args"\n' "$fx" >"$fx/scripts/test-lock.sh"
+printf '#!/bin/sh\necho "cargo $*" >>"%s/cargo-ran"\n' "$fx" >"$fx/bin/cargo"
+chmod +x "$fx/scripts/test-lock.sh" "$fx/bin/cargo"
+for t in test-client test-client-l4 perf-client pyramid-client smoke-real-core; do
+	rm -f "$fx/lock-args"
+	out="$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL PATH="$fx/bin:$PATH" make -s -C "$fx" "$t" </dev/null 2>&1)" \
+		|| fail "make $t failed against the stub lock; its recipe must be only @+\$(HEAVY): $out"
+	[ -f "$fx/lock-args" ] || fail "make $t did not go through scripts/test-lock.sh; make its recipe @+\$(HEAVY): $out"
+	args="$(cat "$fx/lock-args")"
+	case "$args" in
+	"--label make $t "*" --no-print-directory _$t") ;;
+	*) fail "make $t ran test-lock.sh with '$args', not --label 'make $t' MAKE --no-print-directory _$t" ;;
+	esac
+done
+[ ! -e "$fx/cargo-ran" ] || fail "a client target ran cargo outside the heavy-test lock: $(cat "$fx/cargo-ran")"
 
 echo "test_lock_test: ok"

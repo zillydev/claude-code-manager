@@ -2,6 +2,7 @@
 //! ended), its figures after ` · `, and the turn's clock at the right. The row keeps its height empty or not, so the box
 //! never jumps; a 1 Hz wake (`State::flush_chat`) moves its clocks.
 
+use ccm_domain::backend::chat::TurnOutcome;
 use rune::{El, el, row, text};
 
 use crate::chat::activity::{Icon, RowLine};
@@ -17,7 +18,7 @@ pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     let p = t.p;
     let figure = |key: &str, says: &str| text(format!(" · {says}")).key(key).font(t.font.t.meta).color(p.muted);
     // Keyed by whether the turn ended, so a script can wait for the end.
-    let key = if line.ended { "activity-ended" } else { "activity-line" };
+    let key = if line.ended.is_some() { "activity-ended" } else { "activity-line" };
     let mut words = row().key(key).shrink().min_w(size::ZERO).center_y().help(line.tooltip()).children(phrase(&line, t));
     let wide = |f: &Option<String>| if narrow { None } else { f.clone() };
     words = words.children(wide(&line.tokens).map(|f| figure("activity-tokens", &f)));
@@ -25,13 +26,21 @@ pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     words = words.children(line.step_time.as_ref().map(|f| figure("activity-step", f).font(t.font.t.tabular)));
     words = words.children(line.background.as_ref().map(|f| figure("activity-background", f).shrink().truncate()));
     words = words.children(s.chat_steered().map(|f| figure("activity-steered", &f).shrink().truncate()));
+    // Keyed so a script can wait until a reply streams, or until a Stop cut it.
+    words = words.children(line.writing.then(|| marker("activity-writing")));
+    words = words.children((line.ended == Some(TurnOutcome::Stopped)).then(|| marker("activity-stopped")));
     let clock = line.turn_time.map(|f| text(f).key("activity-turn").font(t.font.t.tabular).color(p.muted));
     slot.child(mark(line.icon, t)).child(words).child(el().grow(size::FILL).min_w(size::ZERO)).children(clock)
 }
 
+/// A zero-size element that only carries `key`, for a script to wait on a state.
+pub(super) fn marker(key: &str) -> El {
+    el().key(key).size(size::ZERO, size::ZERO)
+}
+
 /// The phrase (dim once the turn ended), a retry's countdown in tabular figures where it sits in the words.
 fn phrase(line: &RowLine, t: &Theme) -> Vec<El> {
-    let ink = if line.ended { t.p.muted } else { t.p.text };
+    let ink = if line.ended.is_some() { t.p.muted } else { t.p.text };
     let says = |s: &str, key: &str| text(s.to_owned()).key(key).font(t.font.t.meta).color(ink);
     let split = line.countdown.as_deref().and_then(|c| Some((line.phrase.find(c)?, c)));
     let Some((at, countdown)) = split else { return vec![says(&line.phrase, "activity-phrase").shrink().truncate()] };

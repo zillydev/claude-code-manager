@@ -1,7 +1,8 @@
 //! The header's and find's picture cases: the find bar over `long-session` with its matches painted and the ruler
 //! beside the scroll; find inside an opened card (`cards`, tool calls included) and on an edit's diff line, selected;
 //! the Details popover with the
-//! transcript's figures for a Claude and an Agy session; the mode menu; and the lineage tree over `long-session`.
+//! transcript's figures for a Claude and an Agy session; the mode menu; and the lineage tree over `long-session` and from
+//! three levels down `lineage-family`, whose two loop sessions fork from each other.
 
 use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
@@ -10,7 +11,7 @@ use super::Case;
 use super::transcript::{open, plain};
 use crate::support::{click, settle};
 
-pub const CASES: [Case; 7] = [
+pub const CASES: [Case; 8] = [
     Case {
         name: "find-long",
         scenario: "long-session",
@@ -39,6 +40,7 @@ pub const CASES: [Case; 7] = [
         sidebar: false,
     },
     Case { name: "lineage-family", scenario: "long-session", data: plain, setup: lineage, shows: &["lineage", "you"], sidebar: false },
+    Case { name: "lineage-deep", scenario: "lineage-family", data: plain, setup: lineage_deep, shows: &["lineage", "you"], sidebar: false },
 ];
 
 /// ⌘F, `query`, and the typing pause.
@@ -96,6 +98,13 @@ fn details_agy(rt: &mut Runtime<State>, _: (f32, f32)) {
 
 fn lineage(rt: &mut Runtime<State>, _: (f32, f32)) {
     open(rt, 0xa01);
+    click(rt, "header-tree");
+    settle(rt);
+}
+
+/// The tree from `0xc05`, a fork of a fork of the root.
+fn lineage_deep(rt: &mut Runtime<State>, _: (f32, f32)) {
+    crate::transcript::open(rt, &crate::session_rows::ns(0xc05));
     click(rt, "header-tree");
     settle(rt);
 }

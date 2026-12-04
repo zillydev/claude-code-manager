@@ -10,6 +10,7 @@ mod catalog;
 mod config;
 mod delete;
 mod find;
+pub mod lanes;
 mod poller;
 mod programs;
 mod shared;

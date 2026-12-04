@@ -76,12 +76,12 @@ impl Pic {
     }
 }
 
-/// The clipboard's picture, also written to `CCM_PICTURES` as `capture-<name>.png` for the visual pass.
+/// The clipboard's picture, also written as snap `capture-<name>` for the visual pass (`support::snap_path`).
 fn png(board: &MemoryClipboard, name: &str) -> Pic {
     let Some(image) = board.content().and_then(|c| c.image().cloned()) else { panic!("no image on the clipboard") };
-    if let Some(dir) = std::env::var_os("CCM_PICTURES").map(std::path::PathBuf::from) {
-        let path = dir.join(format!("capture-{name}.png"));
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, image.png())).unwrap_or_else(|e| panic!("{e}"));
+    if let Some(path) = crate::support::snap_path(&format!("capture-{name}")) {
+        let dir = path.parent().unwrap_or_else(|| panic!("{} has no folder", path.display()));
+        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, image.png())).unwrap_or_else(|e| panic!("{e}"));
     }
     let decoded = rune::image::png_rgba8(image.png()).unwrap_or_else(|e| panic!("not a PNG: {e}"));
     Pic { width: decoded.width(), height: decoded.height(), rgba: decoded.into_raw() }

@@ -6,20 +6,20 @@ use std::collections::HashSet;
 
 use ccm_core::process::wait_group_gone;
 use ccm_core::timing;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, PromptStage};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
 use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 use ccm_domain::machines::host::ViewItem;
 use ccm_domain::{Event, Provider};
 
-use crate::rig::Rig;
+use crate::rig::{Ended, Rig};
 
 const OK: &str = "Reply with exactly: ok";
-const AFTER: &str = "Reply with exactly: after";
+pub const AFTER: &str = "Reply with exactly: after";
 const AGAIN: &str = "Reply with exactly: again";
-const SLOW: &str = "Count slowly from 1 to 200, one number per line.";
+pub const SLOW: &str = "Count slowly from 1 to 200, one number per line.";
 
 /// Whether `transcript` holds `prompt` as a user turn and, after it, a reply whose text holds `reply`.
-fn answered(transcript: &Transcript, prompt: &str, reply: &str) -> bool {
+pub fn answered(transcript: &Transcript, prompt: &str, reply: &str) -> bool {
     let Some(asked) = transcript.turns.iter().position(|t| matches!(&t.kind, TurnKind::User { text, .. } if text.contains(prompt))) else {
         return false;
     };
@@ -31,7 +31,7 @@ fn says(block: &Block, reply: &str) -> bool {
 }
 
 /// How many user turns hold `prompt`.
-fn asked(transcript: &Transcript, prompt: &str) -> usize {
+pub fn asked(transcript: &Transcript, prompt: &str) -> usize {
     transcript.turns.iter().filter(|t| matches!(&t.kind, TurnKind::User { text, .. } if text.contains(prompt))).count()
 }
 
@@ -41,17 +41,48 @@ fn is_delta(e: &ChatEvent) -> bool {
 
 /// NewSession, one prompt, the host live and the turn ended well; the file exists, the transcript holds the prompt (for
 /// Claude under the uuid sent) and the reply, and a window's live fold over it draws nothing twice and nothing below.
+/// Along the way: the CLI's commands and models arrive and are cached, the prompt leaves `pending.json` once taken,
+/// Claude holds the prompt until `initialize` is answered, and Agy's `end_turn` settles the prompt with no failure.
 pub fn create(provider: Provider) {
     let mut rig = Rig::new("create", provider);
     let from = rig.mark();
     let prompt = rig.prompt(OK);
-    rig.chat_wait(from, "the host going live", |e| *e == ChatEvent::Phase { phase: HostPhase::Live });
+    let (live, _) = rig.chat_wait_at(from, "the host going live", |e| *e == ChatEvent::Phase { phase: HostPhase::Live });
     let end = rig.turn_end(from);
     assert!(end.ok && !end.interrupted, "the turn failed: {:#?}", rig.chats(from));
     let streamed = rig.streamed(from, end.at);
     assert!(streamed.to_lowercase().contains("ok"), "streamed {streamed:?} before the turn ended");
     rig.note_group();
     assert_eq!(rig.session_files().len(), 1, "one session file for {}", rig.session());
+    match provider {
+        Provider::Claude => handshake_held(&rig, &prompt, from, live),
+        Provider::Agy => ended_on_end_turn(&mut rig, &prompt, &end),
+    }
+    let info = rig.chat_wait(
+        from,
+        "the CLI's commands and models",
+        |e| matches!(e, ChatEvent::Info { info } if !info.commands.is_empty() && !info.models.is_empty()),
+    );
+    let ChatEvent::Info { info } = info.event else { panic!("not an Info") };
+    match provider {
+        Provider::Claude => {
+            assert!(info.version.is_some(), "Claude's initialize names its version: {info:#?}");
+            assert!(info.commands.iter().any(|c| c.builtin), "Claude marks its own commands builtin: {:#?}", info.commands);
+            assert!(info.models.iter().any(|m| m.description.is_some()), "Claude describes its models: {:#?}", info.models);
+        }
+        Provider::Agy => {
+            let bad: Vec<_> = info.commands.iter().filter(|c| !c.builtin || c.name.starts_with('/')).collect();
+            assert!(bad.is_empty(), "Agy's commands are builtin and named without the slash: {bad:#?}");
+        }
+    }
+    let pending = rig.pending_ids();
+    assert!(pending.is_empty(), "pending.json still holds the taken prompt for {pending:?}");
+    let cached = rig.cached_infos();
+    assert!(
+        cached.get(&provider).is_some_and(|c| !c.commands.is_empty()),
+        "chat-info.rune.json caches {}'s commands: {cached:#?}",
+        provider.as_str()
+    );
 
     let transcript = rig.transcript(1, "the reply in the file", |t| answered(t, OK, "ok"));
     assert_eq!(asked(&transcript, OK), 1, "the prompt once: {:#?}", transcript.turns);
@@ -72,6 +103,37 @@ pub fn create(provider: Provider) {
     rig.finish();
 }
 
+/// Claude's first prompt waits for `initialize`'s answer: the host goes live, then the CLI takes the prompt (once), then
+/// the reply streams, and nothing refuses `initialize`.
+fn handshake_held(rig: &Rig, prompt: &PromptId, from: usize, live: usize) {
+    let indices = |keep: &dyn Fn(&ChatEvent) -> bool| -> Vec<usize> {
+        (from..rig.seen.len())
+            .filter(|&at| matches!(&rig.seen[at], Event::Chat(env) if rig.named(&env.session) && keep(&env.event)))
+            .collect()
+    };
+    let started = |e: &ChatEvent| matches!(e, ChatEvent::Prompt { prompt: p, stage: PromptStage::Started } if p == prompt);
+    let starts = indices(&started);
+    let [start] = starts[..] else { panic!("one Started for the prompt, at {starts:?}: {:#?}", rig.chats(from)) };
+    let Some(&delta) = indices(&is_delta).first() else { panic!("no delta: {:#?}", rig.chats(from)) };
+    assert!(
+        live < start && start < delta,
+        "live ({live}) < the prompt taken ({start}) < the first delta ({delta}): {:#?}",
+        rig.chats(from)
+    );
+    let refused = indices(&|e: &ChatEvent| matches!(e, ChatEvent::Refused { what, .. } if what == "initialize"));
+    assert!(refused.is_empty(), "Claude refused initialize: {:#?}", rig.chats(from));
+    eprintln!("real-lane: claude live in {} ms, first delta in {} ms", rig.ms_after(prompt, live), rig.ms_after(prompt, delta));
+}
+
+/// Agy's `end_turn`: the prompt settles as completed and the run goes idle after the turn, with no failure.
+fn ended_on_end_turn(rig: &mut Rig, prompt: &PromptId, end: &Ended) {
+    let completed = ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Completed };
+    let (settled, _) = rig.chat_wait_at(end.at, "the prompt settled as completed", |e| *e == completed);
+    rig.chat_wait_at(settled, "the run idle after the turn", |e| *e == ChatEvent::Run { run: RunState::Idle });
+    let failures: Vec<_> = rig.chats(0).into_iter().filter(|env| matches!(env.event, ChatEvent::Failure { .. })).collect();
+    assert!(failures.is_empty(), "end_turn reported a failure: {failures:#?}");
+}
+
 /// A Stop once the reply streams ends the turn as interrupted (Agy: on the prompt RPC's `cancelled` reply), the host
 /// stays up, and the next prompt is answered in the same host by its own turn, with nothing of the stopped one in it.
 pub fn interrupt(provider: Provider) {
@@ -86,8 +148,11 @@ pub fn interrupt(provider: Provider) {
     assert_eq!(end.host, first.host, "the same host ended the turn");
     if provider == Provider::Agy {
         // agy's started prompt settles as Cancelled only on its prompt RPC's `cancelled` reply: the turn waited for it.
+        assert!(end.ok, "agy's `cancelled` stop reason ends the turn ok: {:#?}", rig.chats(from));
         let cancelled = ChatEvent::Prompt { prompt: slow, stage: PromptStage::Cancelled };
         rig.chat_wait(from, "the stopped prompt settled as cancelled", |e| *e == cancelled);
+        let failures: Vec<_> = rig.chats(from).into_iter().filter(|env| matches!(env.event, ChatEvent::Failure { .. })).collect();
+        assert!(failures.is_empty(), "the `cancelled` stop reason reported a failure: {failures:#?}");
     }
     let pgid = rig.note_group();
 
@@ -124,6 +189,9 @@ pub fn resume(provider: Provider) {
     let exit = rig.chat_wait(closing, "the host's exit", |e| matches!(e, ChatEvent::Exit { .. }));
     assert!(matches!(&exit.event, ChatEvent::Exit { exit } if exit.closed), "the host did not end as closed: {exit:#?}");
     assert!(wait_group_gone(pgid, timing::HOST_END), "process group {pgid} outlived the Close");
+    let snapshot = rig.snapshot(&session);
+    let closed = matches!(snapshot.exit, Some(HostExit { closed: true, at_start: false, during_turn: false, .. }));
+    assert!(closed && snapshot.returned == 0, "the snapshot keeps the Close as a clean exit: {:#?}", (snapshot.exit, snapshot.returned));
 
     let again = rig.mark();
     rig.prompt(AGAIN);

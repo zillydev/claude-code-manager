@@ -1,6 +1,7 @@
 //! A runtime per test over a named fake scenario, its elements for the shared lookups, and Rune's real input paths:
 //! clicks, keys and drags.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ccm_core::fake::{ScenarioData, scenario_data};
@@ -21,6 +22,13 @@ pub const NARROW: (f32, f32) = (820.0, 560.0);
 pub const SCALE: f32 = 2.0;
 /// A window every `inbox` row fits in.
 pub const TALL: (f32, f32) = (1280.0, 1400.0);
+
+/// Where picture `name` is written for a visual pass, `$CARGO_TARGET_TMPDIR/snaps/<name>.png`, only under
+/// `CCM_WRITE_SNAPS=1`: the dev-profile PNG encoder costs about 50 ms a picture, so a plain run writes none.
+pub fn snap_path(name: &str) -> Option<PathBuf> {
+    let on = std::env::var("CCM_WRITE_SNAPS").as_deref() == Ok("1");
+    on.then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("snaps").join(format!("{name}.png")))
+}
 
 /// The app on scenario `name` at the window's opening size, dark.
 pub fn runtime(name: &str) -> Runtime<State> {

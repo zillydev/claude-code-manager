@@ -5,11 +5,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod backend;
+mod live;
 mod platform;
 
 /// Flags only a test or snapshot run passes, matched on the raw command line (also in `--flag=value` form),
 /// so a build whose Rune parses no tooling flags still knows it was asked for a headless run.
-const TEST_RUN_FLAGS: [&str; 6] = ["--snap", "--tree", "--script", "--realtime", backend::FAKE_FLAG, backend::SCENARIO_FLAG];
+const TEST_RUN_FLAGS: [&str; 7] =
+    ["--snap", "--tree", "--script", "--realtime", backend::FAKE_FLAG, backend::SCENARIO_FLAG, backend::LIVE_FLAG];
 
 /// Whether `args` (without the program name) ask for a test or snapshot run.
 fn asks_for_test_run(args: impl IntoIterator<Item = String>) -> bool {
@@ -98,10 +100,12 @@ mod tests {
             &["--script", "s.json"],
             &["--script=s.json"],
             &["--realtime"],
+            &["--live-lanes"],
+            &["--live-lanes=1"],
         ] {
             assert!(asks_for_test_run(args(asks)), "{asks:?}");
         }
-        for plain in [&[][..], &["--snapshot-dir", "x"], &["--fake"], &["ccm://session/x"], &["--trees"]] {
+        for plain in [&[][..], &["--snapshot-dir", "x"], &["--fake"], &["ccm://session/x"], &["--trees"], &["--live"]] {
             assert!(!asks_for_test_run(args(plain)), "{plain:?}");
         }
     }
@@ -110,6 +114,7 @@ mod tests {
     fn a_test_run_that_rune_does_not_see_as_headless_is_refused() {
         assert!(refusal(args(&["--fake-scenario=idle", "--snap", "x.png"]), false).is_some());
         assert!(refusal(args(&["--script=s.json"]), false).is_some());
+        assert!(refusal(args(&["--live-lanes"]), false).is_some(), "a live run Rune does not see as headless");
         assert_eq!(refusal(args(&["--fake-scenario=idle", "--snap", "x.png"]), true), None, "a headless test run goes ahead");
         assert_eq!(refusal(args(&[]), false), None, "a plain launch goes ahead");
     }

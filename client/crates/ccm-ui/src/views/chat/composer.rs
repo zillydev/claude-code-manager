@@ -5,6 +5,7 @@
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};
 
+use super::activity::marker;
 use super::{COMPOSER, COMPOSER_BOX};
 use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{CONTEXT_TOOLTIP, Glyph, context_label};
@@ -65,7 +66,9 @@ pub(super) fn composer(s: &State, narrow: bool, max_h: f32, floor: Option<usize>
         })
         .accepts_files(is_image_path)
         .on_drop_hover(|s: &mut State, over: bool, _tx: &mut Tx| s.chat_drop_hover(over));
-    card.children(attachments(s, t)).child(field).child(toolbar(s, narrow, t))
+    // Keyed so a script can wait for the turn to settle before it quits (the quit guard asks while one runs).
+    let idle = (!s.chat().is_some_and(|c| c.busy())).then(|| marker("chat-idle"));
+    card.children(attachments(s, t)).child(field).child(toolbar(s, narrow, t)).children(idle)
 }
 
 /// The images waiting for the next send, each a thumbnail, its name and size, and its ×.

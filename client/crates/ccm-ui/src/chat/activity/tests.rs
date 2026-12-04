@@ -59,6 +59,17 @@ fn a_step_shows_its_phrase_and_both_clocks() {
 }
 
 #[test]
+fn only_a_turn_writing_its_reply_is_writing() {
+    assert!(line(&turn(Some("responding")), 17_000).writing);
+    for label in [None, Some("thinking"), Some("tool:Bash"), Some("retrying"), Some("background")] {
+        assert!(!line(&turn(label), 17_000).writing, "{label:?}");
+    }
+    let waiting = live(&turn(Some("responding")), RunState::RequiresAction, 17_000).unwrap_or_else(|| panic!("a row"));
+    assert!(!waiting.writing, "waiting on a card");
+    assert!(!line(&ended(TurnOutcome::Done, 1), 0).writing, "an ended turn");
+}
+
+#[test]
 fn a_retry_counts_down_then_up() {
     let retry = Activity {
         retry: Some((2, 10)),
@@ -93,10 +104,10 @@ fn ended(outcome: TurnOutcome, background: u32) -> Activity {
 #[test]
 fn a_finished_turn_says_how_it_ended_without_clocks() {
     let done = line(&ended(TurnOutcome::Done, 0), 99_000);
-    assert_eq!((done.icon, done.phrase.as_str(), done.ended), (Icon::Done, "Done in 1m 04s", true));
+    assert_eq!((done.icon, done.phrase.as_str(), done.ended), (Icon::Done, "Done in 1m 04s", Some(TurnOutcome::Done)));
     assert_eq!((done.next_tick_ms(99_000), done.step_time, done.turn_time), (None, None, None));
     let stopped = line(&ended(TurnOutcome::Stopped, 0), 99_000);
-    assert_eq!((stopped.icon, stopped.phrase.as_str()), (Icon::None, "Stopped after 1m 04s"));
+    assert_eq!((stopped.icon, stopped.phrase.as_str(), stopped.ended), (Icon::None, "Stopped after 1m 04s", Some(TurnOutcome::Stopped)));
     let failed = line(&ended(TurnOutcome::Failed, 0), 99_000);
     assert_eq!((failed.icon, failed.phrase.as_str()), (Icon::None, "Failed after 1m 04s"));
     let busy = live(&ended(TurnOutcome::Done, 1), RunState::Running, 0).unwrap_or_else(|| panic!("a row"));

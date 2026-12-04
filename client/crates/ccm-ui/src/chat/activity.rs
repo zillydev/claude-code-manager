@@ -37,8 +37,10 @@ pub struct RowLine {
     /// Right-aligned: the whole turn's clock.
     pub turn_time: Option<String>,
     pub background: Option<String>,
-    /// A finished turn's line: its phrase draws dim rather than in the text colour.
-    pub ended: bool,
+    /// How the finished turn ended, on its line: its phrase draws dim rather than in the text colour.
+    pub ended: Option<TurnOutcome>,
+    /// The turn is writing its reply (the `responding` step).
+    pub writing: bool,
     ticks: Vec<Tick>,
 }
 
@@ -53,7 +55,8 @@ impl RowLine {
             step_time: None,
             turn_time: None,
             background: None,
-            ended: false,
+            ended: None,
+            writing: false,
             ticks: Vec::new(),
         }
     }
@@ -148,7 +151,7 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
         (_, Some("compacting")) => Some(Step::Phrase("Compacting the conversation".into())),
         (_, Some("background")) => Some(Step::Phrase(format!("{} is working in the background", provider.who()))),
         (_, Some("thinking")) => Some(Step::Thinking),
-        (_, Some("responding")) => Some(Step::Phrase("Writing".into())),
+        (_, Some("responding")) => Some(Step::Writing),
         (_, Some(l)) if l.starts_with("tool:") => Some(Step::Phrase(format!("Running {}", pretty_name(&l["tool:".len()..])))),
         _ if a.turn_since_ms.is_some() => Some(Step::Phrase("Working".into())),
         _ => None,
@@ -189,6 +192,11 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
             line.tokens = a.tokens.map(|n| format!("{} tokens", grouped(n)));
             step_since.into_iter().for_each(|from| clock(&mut line, from));
         }
+        Step::Writing => {
+            line.phrase = "Writing".into();
+            line.writing = true;
+            step_since.into_iter().for_each(|from| clock(&mut line, from));
+        }
         Step::Phrase(phrase) => {
             line.phrase = phrase;
             step_since.into_iter().for_each(|from| clock(&mut line, from));
@@ -211,6 +219,7 @@ enum Step {
     Waiting,
     Retrying,
     Thinking,
+    Writing,
     Phrase(String),
 }
 
@@ -227,7 +236,7 @@ fn ended(a: &Activity, run: RunState) -> Option<RowLine> {
     };
     let mut line = RowLine::new(icon, end_line(end.outcome, end.took_ms));
     line.background = background;
-    line.ended = true;
+    line.ended = Some(end.outcome);
     Some(line)
 }
 

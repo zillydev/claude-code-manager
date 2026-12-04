@@ -88,7 +88,7 @@ The scroll holds the reading column (centred at the column token, or the pane's 
   - Copy as image (a PNG on the memory clipboard, no hover chrome);
   - the lightbox;
   - drag-select across rows with ⌘C.
-- Gates (`tests/l3/transcript_gates/` plus `tests/perf.rs`, its own binary):
+- Gates (`tests/l3/transcript_gates/` plus `tests/perf/scroll.rs`, `#[ignore]`d in its own binary and run by `make perf-client`):
   - fast-scroll over `long-session` and the 2,000-turn torture session at 1/120 s gives `p90 < 8 ms`, with the distance moved within 1 % and every row passed presented;
   - 0 px drift (within 0.5 pt on every frame) across a resize and a sidebar toggle and drag, and a resize at the bottom stays there;
   - `set_paint_keep_strict(true)` holds throughout, a fractional fast scroll over the cards and torture included;

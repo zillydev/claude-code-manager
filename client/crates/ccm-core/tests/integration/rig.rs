@@ -1,30 +1,48 @@
 //! One conversation on a real CLI through `RealBackend`: the lane's folders as the roots, a scratch working folder and a
-//! config dir of its own, every event kept in order, and every wait for an event itself (drained after the waker), bounded
-//! by `timing::REAL_CLI_EVENT`.
+//! config dir of its own, every event kept in order with when it was drained, and every wait for an event itself
+//! (drained after the waker), bounded by `timing::REAL_CLI_EVENT`.
+
+mod files;
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use ccm_core::Backend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
-use ccm_core::real::{LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::real::lanes::{self, Lanes};
+use ccm_core::real::{LoginPath, RealBackend, RealConfig};
 use ccm_core::timing;
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId};
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
 pub const MAIN: &str = "main#1";
 
-/// A lane folder the wrapper exported; a bare `cargo test -- --ignored` stops here rather than touch the user's own.
-fn lane(var: &str) -> PathBuf {
-    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| {
-        panic!("{var} names no folder: run client/scripts/real-lane-tests.sh (make smoke-real-core), which claims the lanes")
-    })
+/// The lanes this run's wrapper claimed, fail-closed: a bare `cargo test -- --ignored` stops here rather than touch the
+/// user's own `~/.claude` or `~/.gemini`.
+fn lanes() -> Lanes {
+    lanes::claimed().unwrap_or_else(|reason| panic!("real-lane: {reason}"))
+}
+
+/// `$CCM_REAL_RUN`, where the wrapper reads the groups and sessions to check once every test is done: a run that could
+/// not record them never starts.
+fn run_dir() -> PathBuf {
+    std::env::var_os("CCM_REAL_RUN")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| panic!("real-lane: CCM_REAL_RUN names no folder: run client/scripts/real-lane-tests.sh (make smoke-real-core)"))
+}
+
+/// A prompt sent: how many events were seen before it (so a live fold replays it where it happened), and when.
+struct Sent {
+    at: usize,
+    prompt: PromptId,
+    text: String,
+    when: Instant,
 }
 
 /// How a turn ended, the host generation that ended it, and the `TurnEnded`'s index in `Rig::seen`.
@@ -40,38 +58,44 @@ pub struct Rig {
     pub provider: Provider,
     wakes: mpsc::Receiver<()>,
     pub seen: Vec<Event>,
+    /// When each of `seen` was drained, for ordering and latency.
+    pub seen_at: Vec<Instant>,
     /// The conversation's ids, oldest first: the one `NewSession` minted, then any agy named it (`SessionRekeyed`).
     ids: Vec<SessionId>,
-    /// Each prompt sent, with how many events were seen before it, so a live fold replays it where it happened.
-    sends: Vec<(usize, PromptId, String)>,
+    sends: Vec<Sent>,
     /// Every process group a host of the conversation ran in.
     groups: BTreeSet<i32>,
     pub claude_dir: PathBuf,
     pub agy_home: PathBuf,
     pub cwd: PathBuf,
+    run: PathBuf,
     name: &'static str,
     started: Instant,
     _scratch: tempfile::TempDir,
-    _config: tempfile::TempDir,
+    config: tempfile::TempDir,
 }
 
 impl Rig {
     /// A backend over the lanes, with a window open and listening, and a new `provider` conversation in a scratch folder
     /// inside that provider's sandbox.
     pub fn new(name: &'static str, provider: Provider) -> Rig {
-        let (claude_dir, agy_home) = (lane("CCM_REAL_CLAUDE_DIR"), lane("CCM_REAL_AGY_HOME"));
-        let sandbox = match provider {
-            Provider::Claude => &claude_dir,
-            Provider::Agy => &agy_home,
-        };
+        let (lanes, run) = (lanes(), run_dir());
+        let sandbox = lanes.of(provider);
         let scratch = tempfile::Builder::new().prefix("ccm-integ-").tempdir_in(sandbox).unwrap_or_else(|e| panic!("scratch: {e}"));
         let cwd = scratch.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
+        assert!(
+            lanes::inside(sandbox, &cwd),
+            "real-lane: the scratch folder {} is not inside the lane {}",
+            cwd.display(),
+            sandbox.display()
+        );
+        let (claude_dir, agy_home) = (lanes.claude.clone(), lanes.agy_home.clone());
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("config dir: {e}"));
         let path = std::env::var("PATH").ok();
         let cfg = RealConfig {
             claude_root: claude_dir.clone(),
             claude_config_dir: Some(claude_dir.clone()),
-            agy_root: agy_store(&agy_home),
+            agy_root: lanes.agy_store(),
             agy_home: Ok(agy_home.clone()),
             config_dir: ConfigDir::new(config.path()),
             cache_dir: None,
@@ -92,16 +116,18 @@ impl Rig {
             provider,
             wakes,
             seen: Vec::new(),
+            seen_at: Vec::new(),
             ids: Vec::new(),
             sends: Vec::new(),
             groups: BTreeSet::new(),
             claude_dir,
             agy_home,
             cwd,
+            run,
             name,
             started: Instant::now(),
             _scratch: scratch,
-            _config: config,
+            config,
         };
         rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
         rig.send(Command::WindowListening { key: MAIN.into() });
@@ -128,7 +154,7 @@ impl Rig {
     }
 
     fn learn(&mut self, id: SessionId) {
-        record("sessions", id.as_str());
+        self.record("sessions", id.as_str());
         self.ids.push(id);
     }
 
@@ -142,6 +168,7 @@ impl Rig {
                 self.learn(to.clone());
             }
             self.seen.push(event);
+            self.seen_at.push(Instant::now());
         }
     }
 
@@ -219,9 +246,29 @@ impl Rig {
     pub fn prompt(&mut self, text: &str) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
         let at = self.mark();
-        self.sends.push((at, prompt.clone(), text.to_owned()));
+        self.sends.push(Sent { at, prompt: prompt.clone(), text: text.to_owned(), when: Instant::now() });
         self.chat(ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() });
         prompt
+    }
+
+    /// How long after `prompt` was sent the event at `seen[at]` was drained, in ms.
+    pub fn ms_after(&self, prompt: &PromptId, at: usize) -> u128 {
+        let sent = self.sends.iter().find(|s| s.prompt == *prompt).unwrap_or_else(|| panic!("{prompt:?} was never sent"));
+        self.seen_at[at].saturating_duration_since(sent.when).as_millis()
+    }
+
+    /// The session's snapshot, as a window attaching now would get it.
+    pub fn snapshot(&mut self, session: &SessionId) -> ChatSnapshot {
+        let from = self.mark();
+        self.send(Command::Chat { session: session.clone(), window: MAIN.into(), command: ChatCommand::Snapshot });
+        let env = self.chat_wait(from, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
+        let ChatEvent::Snapshot { snapshot } = env.event else { panic!("not a Snapshot") };
+        *snapshot
+    }
+
+    /// The backend's own config dir: `pending.json`, `chat-info.rune.json` and the rest.
+    pub fn config_path(&self) -> PathBuf {
+        self.config.path().to_path_buf()
     }
 
     /// The conversation's first `TurnEnded` at or after `from`.
@@ -235,23 +282,9 @@ impl Rig {
     pub fn note_group(&mut self) -> i32 {
         let pgid = self.backend.pgid(&self.session()).unwrap_or_else(|| panic!("{}: no CLI runs for {}", self.name, self.session()));
         if self.groups.insert(pgid) {
-            record("groups", &pgid.to_string());
+            self.record("groups", &pgid.to_string());
         }
         pgid
-    }
-
-    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`.
-    pub fn session_files(&self) -> Vec<PathBuf> {
-        let id = self.session();
-        match self.provider {
-            Provider::Claude => {
-                let projects = std::fs::read_dir(self.claude_dir.join("projects")).unwrap_or_else(|e| panic!("projects/: {e}"));
-                projects.filter_map(Result::ok).map(|p| p.path().join(format!("{id}.jsonl"))).filter(|p| p.is_file()).collect()
-            }
-            Provider::Agy => {
-                Some(agy_store(&self.agy_home).join("conversations").join(format!("{id}.db"))).filter(|p| p.is_file()).into_iter().collect()
-            }
-        }
     }
 
     /// Opens the conversation's transcript as `view` and follows its deltas until `done` accepts it.
@@ -280,8 +313,8 @@ impl Rig {
     pub fn live(&self) -> LiveTurn {
         let mut live = LiveTurn::new();
         for (at, event) in self.seen.iter().enumerate() {
-            for (_, prompt, text) in self.sends.iter().filter(|(sent, ..)| *sent == at) {
-                live.sent(prompt.clone(), text.clone(), false);
+            for sent in self.sends.iter().filter(|s| s.at == at) {
+                live.sent(sent.prompt.clone(), sent.text.clone(), false);
             }
             if let Event::Chat(env) = event
                 && self.named(&env.session)
@@ -320,12 +353,4 @@ impl Rig {
 fn naming(id: &str) -> Vec<String> {
     let out = std::process::Command::new("pgrep").args(["-lf", id]).output().unwrap_or_else(|e| panic!("pgrep: {e}"));
     String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect()
-}
-
-/// Appends `line` to `$CCM_REAL_RUN/<file>`, where the wrapper reads what to check once every test is done.
-fn record(file: &str, line: &str) {
-    let Some(dir) = std::env::var_os("CCM_REAL_RUN") else { return };
-    let path = Path::new(&dir).join(file);
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    writeln!(f, "{line}").unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }

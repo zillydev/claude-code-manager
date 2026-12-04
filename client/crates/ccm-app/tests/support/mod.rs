@@ -1,6 +1,7 @@
 //! Headless runs of the real binary on the fake backend. Rune's `--script --snap --tree` renders
 //! offscreen on the virtual clock, so there is no window, and nothing reads or writes the user's data:
 //! each run gets its own HOME, Rune dirs root and Claude config folder under the test's temp folder.
+//! `live` streams `--realtime` runs instead, on the fake or, for L4, on the agents' lanes alone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,9 @@ use serde_json::Value;
 
 #[path = "../../../ccm-ui/tests/shared/elements.rs"]
 mod shared;
+// l3's dry run spawns the live walks on the fake and leaves the lanes' checks to l4.
+#[allow(dead_code)]
+pub mod live;
 use shared::Element;
 pub use shared::Elements;
 
@@ -124,7 +128,20 @@ pub fn render(job: &Job) -> Run {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{} run failed ({}): {stderr}", job.name, out.status);
     let read = |path: &Path| std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    if !job.tree_only {
+        keep_snap(job.name, &png);
+    }
     Run { png: if job.tree_only { Vec::new() } else { read(&png) }, tree: parse_tree(&String::from_utf8_lossy(&read(&tree))), stderr }
+}
+
+/// Under `CCM_WRITE_SNAPS=1`, a copy of run `name`'s picture in `$CARGO_TARGET_TMPDIR/snaps/`, beside ccm-ui's.
+fn keep_snap(name: &str, png: &Path) {
+    if std::env::var("CCM_WRITE_SNAPS").is_ok_and(|v| v == "1") {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("snaps");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        let to = dir.join(format!("app-{name}.png"));
+        std::fs::copy(png, &to).unwrap_or_else(|e| panic!("{} to {}: {e}", png.display(), to.display()));
+    }
 }
 
 /// Runs every job on its own thread, each a separate process taking one of the target's slots.

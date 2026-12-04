@@ -1,25 +1,30 @@
-//! The picture matrix: each case (`cases.rs`) built in its own runtime at both window sizes and in both appearances (a sidebar case once
-//! more with the sidebar at its narrowest; `chat::SHORT` only at the smallest window), its finished replies landed while it runs so they
-//! read as unread, brought to its state through Rune's real input, settled, checked for the keys it must show and for every layout
-//! invariant (`invariants.rs`), then drawn offscreen on one shared GPU device. With `CCM_PICTURES=<dir>` each picture is also written there
-//! as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` for the visual pass; the dev-profile PNG encoder costs about a second a picture, so a
-//! plain run skips it. `CCM_PICTURES_ONLY=<prefix>,…` runs only the cases whose names start so.
+//! The picture matrix: each case (`cases.rs` and the files beside it) built in its own runtime at both window sizes and in
+//! both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the smallest window and
+//! the narrow one), its finished replies landed while it runs so they read as unread, brought to its state through Rune's
+//! real input, settled, checked for the keys it must show and for every layout invariant (`invariants.rs`), then drawn
+//! offscreen on one shared GPU device. Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
+//! in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. `CCM_WRITE_SNAPS=1` also writes each picture as
+//! `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under `target/tmp/snaps/` (`support::snap_path`) for the visual pass;
+//! `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose names start so.
 
 mod cards;
 mod cases;
 mod chat;
 mod chat_cards;
 mod chat_menus;
+mod dialogs;
 mod find;
 mod invariants;
 mod marks;
 mod negative;
 mod negative_transcript;
+mod notices;
 mod select;
+mod sidebar_states;
 mod transcript;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -31,7 +36,7 @@ use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 
 use ccm_ui::tokens::layout::SIDEBAR_MIN;
 
-use crate::support::{NARROW, SCALE, data, fresh_replies, runtime_with};
+use crate::support::{NARROW, SCALE, data, fresh_replies, runtime_with, snap_path};
 use invariants::{Node, violations};
 
 /// What the dark pictures of each mode's card stops show of each card, by mode and size.
@@ -39,6 +44,25 @@ type Coverage = BTreeMap<String, cards::Seen>;
 
 /// The window's opening size and the narrow one.
 const SIZES: [(f32, f32); 2] = [ccm_ui::tokens::WINDOW, NARROW];
+/// `chat::SHORT`'s sizes: the smallest window, which squeezes the header and the box, and the narrow one.
+const SHORT_SIZES: [(f32, f32); 2] = [ccm_ui::tokens::MIN_WINDOW, NARROW];
+/// Every case run at `SIZES`, one line a file.
+const GROUPS: &[&[Case]] = &[
+    &cases::CASES,
+    &transcript::CASES,
+    &cards::EVERYTHING,
+    &cards::DEFAULT,
+    &cards::CASES,
+    &find::CASES,
+    &marks::CASES,
+    &select::CASES,
+    &chat::CASES,
+    &chat_cards::CASES,
+    &chat_menus::CASES,
+    &dialogs::CASES,
+    &sidebar_states::CASES,
+    &notices::CASES,
+];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.
 const HOVERS: [&str; 1] = ["turn-actions"];
@@ -94,12 +118,24 @@ fn staged(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool) -> Runti
     let backend = Arc::new(FakeBackend::from_data(d));
     let mut rt = runtime_with(Arc::clone(&backend), size, dark);
     fresh_replies(&mut rt, &backend);
+    STAGED.set(Some(backend));
     (case.setup)(&mut rt, size);
+    STAGED.set(None);
     if !HOVERS.contains(&case.name) {
         rt.pointer_leave();
     }
     rest(&mut rt);
     rt
+}
+
+thread_local! {
+    /// The backend of the case this worker is staging, for a setup that steers the fake itself.
+    static STAGED: RefCell<Option<Arc<FakeBackend>>> = const { RefCell::new(None) };
+}
+
+/// The fake under the case being staged on this thread: a held point, a failure the next command meets.
+pub fn backend() -> Arc<FakeBackend> {
+    STAGED.with_borrow(Clone::clone).unwrap_or_else(|| panic!("backend() outside a case's setup"))
 }
 
 /// Frames until nothing moves, or `SETTLE_S` of them while a running dot keeps pulsing.
@@ -111,16 +147,14 @@ fn rest(rt: &mut Runtime<State>) {
 }
 
 /// Draws the runtime offscreen with its own renderer (a glyph atlas uploads only what changed since its last
-/// render), writing the PNG only on request.
+/// render), writing the PNG only under `CCM_WRITE_SNAPS=1`.
 fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
     let target = Offscreen::new(&gpu.device, pw, ph);
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
-    let Some(dir) = std::env::var_os("CCM_PICTURES").map(PathBuf::from) else { return };
+    let Some(path) = snap_path(name) else { return };
     let rgba = target.read(&gpu.device);
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(format!("{name}.png"));
     write_png(&path, pw, ph, &rgba).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
@@ -128,39 +162,36 @@ fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
 fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"));
     let variants = |case: &'static Case| if case.sidebar { vec![false, true] } else { vec![false] };
-    // A visual pass over a few cases: `CCM_PICTURES_ONLY=chat-,find-` keeps the cases so named, and the card coverage,
-    // which needs every stop, goes unchecked.
-    let only = std::env::var("CCM_PICTURES_ONLY").ok();
-    let runs: Vec<(&Case, (f32, f32), bool, bool)> = cases::CASES
-        .iter()
-        .chain(transcript::CASES.iter())
-        .chain(cards::EVERYTHING.iter())
-        .chain(cards::DEFAULT.iter())
-        .chain(cards::CASES.iter())
-        .chain(find::CASES.iter())
-        .chain(marks::CASES.iter())
-        .chain(select::CASES.iter())
-        .chain(chat::CASES.iter())
-        .chain(chat_cards::CASES.iter())
-        .chain(chat_menus::CASES.iter())
-        .flat_map(|case| {
+    let each = |sizes: [(f32, f32); 2]| {
+        move |case: &'static Case| {
             variants(case)
                 .into_iter()
-                .flat_map(move |min| SIZES.into_iter().flat_map(move |size| [true, false].map(|dark| (case, size, dark, min))))
-        })
-        .chain(chat::SHORT.iter().flat_map(|case| [true, false].map(|dark| (case, ccm_ui::tokens::MIN_WINDOW, dark, false))))
+                .flat_map(move |min| sizes.into_iter().flat_map(move |size| [true, false].map(|dark| (case, size, dark, min))))
+        }
+    };
+    // A visual pass over a few cases: `CCM_SNAPS_ONLY=chat-,find-` keeps the cases so named, and the card coverage,
+    // which needs every stop, goes unchecked.
+    let only = std::env::var("CCM_SNAPS_ONLY").ok();
+    let runs: Vec<(&Case, (f32, f32), bool, bool)> = GROUPS
+        .iter()
+        .flat_map(|group| group.iter())
+        .flat_map(each(SIZES))
+        .chain(chat::SHORT.iter().flat_map(each(SHORT_SIZES)))
         .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
         .collect();
     if let Some(names) = &only {
         // A typo or stale prefix would otherwise pass having rendered nothing.
-        assert!(!runs.is_empty(), "CCM_PICTURES_ONLY={names} names no case");
+        assert!(!runs.is_empty(), "CCM_SNAPS_ONLY={names} names no case");
         let mut kept: Vec<&str> = runs.iter().map(|(case, ..)| case.name).collect();
         kept.dedup();
-        eprintln!("CCM_PICTURES_ONLY={names}: {} renders of {}", runs.len(), kept.join(", "));
+        eprintln!("CCM_SNAPS_ONLY={names}: {} renders of {}", runs.len(), kept.join(", "));
     }
     let next = AtomicUsize::new(0);
     let seen = Mutex::new(Coverage::new());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // Half the cores, so the window sampler's probe still gets the CPU it needs to watch every 100 ms.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).max(1);
+    let cases: std::collections::BTreeSet<&str> = runs.iter().map(|(case, ..)| case.name).collect();
+    eprintln!("{} cases, {} renders on {workers} workers", cases.len(), runs.len());
     let failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {

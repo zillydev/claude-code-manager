@@ -1,4 +1,4 @@
-//! The transcript's exit gates beside `tests/perf.rs`: no drift of the reader's place across a width change (I5), the
+//! The transcript's exit gates beside `tests/perf/scroll.rs`: no drift of the reader's place across a width change (I5), the
 //! bottom kept through a resize, a fast fractional scroll over the cards and the torture session with every kept
 //! paint checked, and one drag-selection across every body surface copied with ⌘C. Helpers to place the reader and
 //! read the first block on screen.

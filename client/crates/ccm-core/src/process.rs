@@ -203,6 +203,46 @@ pub fn process_alive(pid: i32) -> bool {
 /// process; `None` where the system will not say.
 #[cfg(target_os = "macos")]
 pub fn process_started(pid: i32) -> Option<u64> {
+    let info = bsd_info(pid)?;
+    Some(info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+}
+
+/// When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field).
+#[cfg(not(target_os = "macos"))]
+pub fn process_started(pid: i32) -> Option<u64> {
+    proc_stat_field(pid, 22)?.parse().ok()
+}
+
+/// The parent of process `pid`; `None` once it is gone or where the system will not say.
+#[cfg(target_os = "macos")]
+pub fn parent_pid(pid: i32) -> Option<i32> {
+    i32::try_from(bsd_info(pid)?.pbi_ppid).ok()
+}
+
+/// The parent of process `pid` (`/proc/<pid>/stat`'s 4th field).
+#[cfg(not(target_os = "macos"))]
+pub fn parent_pid(pid: i32) -> Option<i32> {
+    proc_stat_field(pid, 4)?.parse().ok()
+}
+
+/// What process `pid` costs in memory, in bytes: the footprint Activity Monitor shows, compressed and swapped pages
+/// included; `None` where the system will not say.
+#[cfg(target_os = "macos")]
+pub fn phys_footprint(pid: i32) -> Option<u64> {
+    // SAFETY: an all-zero rusage_info_v4 is a valid out-parameter for proc_pid_rusage(2).
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: for RUSAGE_INFO_V4, proc_pid_rusage(2) writes one rusage_info_v4 into `info`, which lives for the call.
+    let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast()) };
+    (rc == 0).then_some(info.ri_phys_footprint)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn phys_footprint(_pid: i32) -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
     // SAFETY: proc_pidinfo(2) writes at most `size` bytes into `info`, which lives for the call.
@@ -211,15 +251,15 @@ pub fn process_started(pid: i32) -> Option<u64> {
         return None;
     }
     // SAFETY: the call filled the whole struct, and all-zero is a valid proc_bsdinfo besides.
-    let info = unsafe { info.assume_init() };
-    Some(info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+    Some(unsafe { info.assume_init() })
 }
 
-/// When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field).
+/// Field `n` (1-based, as proc(5) counts) of `/proc/<pid>/stat`; split after the last `)` since the command name
+/// may hold spaces and parentheses.
 #[cfg(not(target_os = "macos"))]
-pub fn process_started(pid: i32) -> Option<u64> {
+fn proc_stat_field(pid: i32, n: usize) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+    stat.rsplit_once(')')?.1.split_whitespace().nth(n.checked_sub(3)?).map(str::to_owned)
 }
 
 /// Whether any process (a zombie not yet reaped included) is still in process group `pgid`.
@@ -264,4 +304,33 @@ pub(crate) fn keep_tail(stderr: impl Read, tail: &Mutex<VecDeque<String>>) {
         }
         tail.push_back(line.to_string());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parent_pid;
+
+    fn own_pid() -> i32 {
+        i32::try_from(std::process::id()).unwrap_or_else(|e| panic!("own pid: {e}"))
+    }
+
+    #[test]
+    fn parent_pid_names_this_process_parent() {
+        // SAFETY: getppid(2) takes no arguments and cannot fail.
+        let ppid = unsafe { libc::getppid() };
+        assert!(ppid > 0);
+        assert_eq!(parent_pid(own_pid()), Some(ppid));
+    }
+
+    #[test]
+    fn parent_pid_of_no_process_is_none() {
+        assert_eq!(parent_pid(-1), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn phys_footprint_of_this_process_is_over_a_mebibyte() {
+        let bytes = super::phys_footprint(own_pid()).unwrap_or_else(|| panic!("no footprint for this process"));
+        assert!(bytes > 1 << 20, "footprint {bytes} bytes");
+    }
 }
