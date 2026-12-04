@@ -76,3 +76,48 @@ scripts/ui click '[data-seg-id] img'
 scripts/ui wait '.cursor-zoom-out img' --timeout 5
 scripts/ui key Escape
 scripts/ui wait '.cursor-zoom-out' --gone --timeout 5
+
+# Overwriting the same image path on disk and naming it again in the next turn shows the updated image, not the cached v1.
+python3 -I - "$file" "$shots/plain-bullet.png" "$sid" <<'PY'
+import json, struct, sys, uuid, zlib
+from datetime import datetime, timedelta, timezone
+
+jsonl, path, sid = sys.argv[1], sys.argv[2], sys.argv[3]
+w, h, rgb = 120, 80, (168, 85, 247)
+raw = (b"\x00" + bytes(rgb) * w) * h
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+with open(path, "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+with open(jsonl) as f:
+    last = [json.loads(l) for l in f.read().splitlines() if '"uuid"' in l][-1]
+t1 = datetime.now(timezone.utc) + timedelta(seconds=1)
+t2 = t1 + timedelta(seconds=1)
+u_id = str(uuid.uuid4())
+a_id = str(uuid.uuid4())
+user = {
+    "uuid": u_id, "parentUuid": last["uuid"], "sessionId": sid, "cwd": last["cwd"],
+    "timestamp": t1.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "isSidechain": False,
+    "type": "user", "message": {"role": "user", "content": "update the screenshot"},
+}
+reply = {
+    "uuid": a_id, "parentUuid": u_id, "sessionId": sid, "cwd": last["cwd"],
+    "timestamp": t2.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "isSidechain": False,
+    "type": "assistant", "message": {
+        "role": "assistant", "model": "claude-opus-4-8", "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": f"Updated screenshot:\n- {path}"}],
+    },
+}
+with open(jsonl, "a") as f:
+    f.write(json.dumps(user) + "\n" + json.dumps(reply) + "\n")
+PY
+
+scripts/ui wait 'text=Updated screenshot:' --timeout 10
+scripts/ui until '(() => {
+  const imgs = [...document.querySelectorAll("[data-seg-id] img")];
+  if (imgs.length !== 4) return false;
+  const prev = imgs[2], next = imgs[3];
+  return next.complete && next.naturalWidth === 120 && next.naturalHeight === 80 && next.src !== prev.src;
+})()' --timeout 10

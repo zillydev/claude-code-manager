@@ -19,7 +19,7 @@ interface ImagePathCtx {
 
 export const ImagePathContext = createContext<ImagePathCtx>({ saved: new Map(), cwd: null, load: null });
 
-/** The provider value for one open session; the read cache lives as long as the session stays open. */
+/** The provider value for one open session; concurrent reads of the same path share one IPC call. */
 export function useImagePathCtx(sessionId: string, turns: RenderedTurn[], cwd: string | null): ImagePathCtx {
   const saved = useMemo(() => savedImagePaths(turns), [turns]);
   const load = useMemo(() => makeImageLoader((cmd, args) => invoke<RenderedImage>(cmd, args)), [sessionId]);

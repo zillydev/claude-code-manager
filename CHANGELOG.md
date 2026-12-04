@@ -61,6 +61,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Re-written screenshots at the same path refresh in later turns.** Inline image reads no longer stay cached for the whole session, so when an agent overwrites an image at the same path and names it again in a later turn, the new turn renders the updated image instead of the earlier one.
 - **The "Scroll to top" (↑) button stays visible when scrolled all the way to the bottom** of a long transcript, with enough bottom clearance that it never covers the newest line.
 - **Copy link (and other text copy buttons) work reliably in the installed app.** Text copies now write straight to the macOS pasteboard from the backend instead of relying on WKWebView's `navigator.clipboard`, and a row's open `⋯` menu stays above the row below it during its fade-in so clicking lower items like Copy link never lands on the neighbouring row instead.
 - **Tags, aliases, notes and bookmarks set in two windows at once both stay.** An edit saved from one window could undo one another window had just saved.

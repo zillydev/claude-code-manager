@@ -134,12 +134,25 @@ describe("savedImagePaths", () => {
 });
 
 describe("makeImageLoader", () => {
-  it("reads each path once", async () => {
+  it("deduplicates concurrent reads of the same path", async () => {
     const invoke = vi.fn(async () => img("X"));
     const load = makeImageLoader(invoke);
     const [a, b] = await Promise.all([load("/a.png"), load("/a.png")]);
     expect(a).toBe(b);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith("read_image_file", { path: "/a.png" });
+  });
+
+  it("re-reads the path on a later call after the file is updated or created", async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValueOnce("not_found")
+      .mockResolvedValueOnce(img("V1"))
+      .mockResolvedValueOnce(img("V2"));
+    const load = makeImageLoader(invoke);
+    await expect(load("/a.png")).rejects.toBe("not_found");
+    expect((await load("/a.png")).data).toBe("V1");
+    expect((await load("/a.png")).data).toBe("V2");
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });

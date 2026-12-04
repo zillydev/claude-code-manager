@@ -115,16 +115,19 @@ export function savedImagePaths(turns: RenderedTurn[]): Map<string, RenderedImag
 
 export type ImageLoader = (path: string) => Promise<RenderedImage>;
 
-/** Reads through the `read_image_file` command, once per path. */
+/** Reads through `read_image_file`, deduplicating concurrent reads of the same path without caching stale bytes
+ *  across turns (an overwritten or newly created file is re-read when a later turn names it). */
 export function makeImageLoader(
   invoke: (cmd: string, args: Record<string, unknown>) => Promise<RenderedImage>,
 ): ImageLoader {
-  const cache = new Map<string, Promise<RenderedImage>>();
+  const inFlight = new Map<string, Promise<RenderedImage>>();
   return (path) => {
-    let p = cache.get(path);
+    let p = inFlight.get(path);
     if (!p) {
-      p = invoke("read_image_file", { path });
-      cache.set(path, p);
+      p = invoke("read_image_file", { path }).finally(() => {
+        if (inFlight.get(path) === p) inFlight.delete(path);
+      });
+      inFlight.set(path, p);
     }
     return p;
   };
