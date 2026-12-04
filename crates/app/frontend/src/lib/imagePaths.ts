@@ -35,28 +35,42 @@ export function codeImagePath(text: string): string | null {
   return IMAGE_EXT.test(p) ? p : null;
 }
 
+/** A `file://` link href naming an absolute or `~/` image path, decoded and without any `#fragment`. */
+export function fileLinkImagePath(href: unknown): string | null {
+  if (typeof href !== "string") return null;
+  const trimmed = href.trim();
+  if (!trimmed.startsWith("file://")) return null;
+  const hash = trimmed.indexOf("#");
+  const raw = trimmed.slice("file://".length, hash < 0 ? undefined : hash);
+  return codeImagePath(decode(raw));
+}
+
 /** The hast shape react-markdown hands its components. */
 interface HastNode {
   type: string;
   tagName?: string;
   value?: string;
+  properties?: { href?: unknown };
   children?: unknown[];
 }
 
 const BLOCK_TAGS = new Set(["p", "ul", "ol", "li", "pre", "blockquote", "table"]);
 
-/** Image paths in a paragraph's or list item's own inline code; nested blocks render their own. */
-export function codeImagePaths(node: unknown): string[] {
+/** Image paths in a paragraph's or list item's own inline code or `file://` links; nested blocks render their own. */
+export function inlineImagePaths(node: unknown): string[] {
   const out: string[] = [];
+  const add = (p: string | null) => {
+    if (p && !out.includes(p)) out.push(p);
+  };
   const walk = (n: HastNode, root: boolean) => {
     if (n.type !== "element" && n.type !== "root") return;
     if (!root && n.tagName && BLOCK_TAGS.has(n.tagName)) return;
     if (n.tagName === "code") {
       const text = (n.children ?? []).map((c) => (c as HastNode).value ?? "").join("");
-      const p = codeImagePath(text);
-      if (p && !out.includes(p)) out.push(p);
+      add(codeImagePath(text));
       return;
     }
+    if (n.tagName === "a") add(fileLinkImagePath(n.properties?.href));
     for (const c of n.children ?? []) walk(c as HastNode, false);
   };
   if (node) walk(node as HastNode, true);

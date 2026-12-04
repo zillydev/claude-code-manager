@@ -80,3 +80,22 @@ describe("backticked image paths", () => {
     expect(html).toMatch(/<li>shot: <code>\/var\/f\/s-1.png<\/code><span[^>]*><img/);
   });
 });
+
+describe("file:// image links", () => {
+  it("renders the link label and a thumbnail under a tight list item when the image resolves", () => {
+    const html = render("- Normal width: [shot.png](file:///repo/screenshots/shot.png)", new Map([["/repo/screenshots/shot.png", shot]]));
+    expect(html).toContain("screenshots/shot.png");
+    expect(html).not.toContain("<a");
+    expect(html).toMatch(/<li>Normal width: <span[^>]*>screenshots\/shot\.png<\/span><span[^>]*><img[^>]*src="data:image\/png;base64,QUJD"/);
+  });
+
+  it("renders a thumbnail under a paragraph and skips missing or non-image file:// links", () => {
+    const ok = render("See [shot.png](file:///var/f/s-1.png).", new Map([["/var/f/s-1.png", shot]]));
+    expect(ok).toMatch(/<\/p><span[^>]*><img[^>]*src="data:image\/png;base64,QUJD"/);
+
+    const missing = render("See [gone.png](file:///var/f/gone.png) and [doc.md](file:///repo/doc.md).");
+    expect(missing).not.toContain("<img");
+    expect(missing).toContain("/var/f/gone.png");
+    expect(missing).toContain("doc.md");
+  });
+});

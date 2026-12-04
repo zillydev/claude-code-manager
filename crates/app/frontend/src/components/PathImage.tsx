@@ -5,7 +5,7 @@ import { Check, Copy, ImageOff } from "lucide-react";
 import { copyText } from "../lib/clipboard";
 import { useFlash } from "../hooks/useFlash";
 import InlineImage from "./InlineImage";
-import { codeImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, type ImageLoader } from "../lib/imagePaths";
+import { inlineImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, type ImageLoader } from "../lib/imagePaths";
 import { fileLinkLabel } from "../lib/fileLink";
 import { ExternalLink } from "./markdown";
 import type { RenderedImage, RenderedTurn } from "../types";
@@ -111,8 +111,8 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
   );
 }
 
-/** A small preview of a backticked path; nothing at all unless it resolves. */
-function CodePathThumb({ path }: { path: string }) {
+/** A small preview of a backticked or `file://`-linked image path; nothing at all unless it resolves. */
+function InlinePathThumb({ path }: { path: string }) {
   const status = useLocalImage(path);
   if (status.kind !== "ok") return null;
   return (
@@ -122,15 +122,15 @@ function CodePathThumb({ path }: { path: string }) {
   );
 }
 
-function CodePathThumbs({ node }: ExtraProps) {
-  return codeImagePaths(node).map((p) => <CodePathThumb key={p} path={p} />);
+function InlinePathThumbs({ node }: ExtraProps) {
+  return inlineImagePaths(node).map((p) => <InlinePathThumb key={p} path={p} />);
 }
 
 function Paragraph({ node, children, ...rest }: ComponentProps<"p"> & ExtraProps): ReactNode {
   return (
     <>
       <p {...rest}>{children}</p>
-      <CodePathThumbs node={node} />
+      <InlinePathThumbs node={node} />
     </>
   );
 }
@@ -139,7 +139,7 @@ function ListItem({ node, children, ...rest }: ComponentProps<"li"> & ExtraProps
   return (
     <li {...rest}>
       {children}
-      <CodePathThumbs node={node} />
+      <InlinePathThumbs node={node} />
     </li>
   );
 }
