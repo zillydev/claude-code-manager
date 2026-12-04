@@ -11,6 +11,7 @@ import { turnUuids } from "../../lib/jumpTarget";
 import { OutcomeRow } from "../OutcomeRow";
 import CommandOutput from "../CommandOutput";
 import { shortModel } from "../../lib/modelLabel";
+import { copyText } from "../../lib/clipboard";
 import { useFlash } from "../../hooks/useFlash";
 import { BlockRenderer, NO_WAITING, ShellOutput, SummaryBlock, TaskNotificationBlock } from "./TurnBlocks";
 
@@ -396,7 +397,12 @@ function TurnActions({
       )}
       {messageId && (
         <button
-          onClick={() => navigator.clipboard.writeText(messageId).then(() => flashCopied(true), () => {})}
+          onClick={() =>
+            copyText(messageId).then(
+              () => flashCopied(true),
+              (err) => console.error("copy id failed:", err),
+            )
+          }
           className={btn}
           disabled={live}
           title={`Copy message id: ${messageId}`}

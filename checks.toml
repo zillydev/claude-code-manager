@@ -147,6 +147,16 @@ shows a blank name. Only a rename field's draft reads the raw alias, from the se
 """
 
 [[rule]]
+id = "navigator-clipboard"
+pattern = '''\bnavigator\.clipboard\b'''
+include = ["crates/app/frontend/src/**"]
+exclude = ["**/*.test.*"]
+message = """
+Copy text through copyText() from src/lib/clipboard.ts (the copy_text Rust command), not navigator.clipboard:
+WKWebView blocks navigator.clipboard on tauri://localhost in the bundled macOS app, so writes fail silently.
+"""
+
+[[rule]]
 id = "cache-dir"
 pattern = '''\bdefault_cache_dir\s*\(|\bdirs::cache_dir\s*\(|\bDiscoverCache::in_dir\s*\('''
 include = ["crates/**/*.rs"]

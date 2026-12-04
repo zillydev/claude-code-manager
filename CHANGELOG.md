@@ -60,6 +60,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **The "Scroll to top" (↑) button stays visible when scrolled all the way to the bottom** of a long transcript, with enough bottom clearance that it never covers the newest line.
+- **Copy link (and other text copy buttons) work reliably in the installed app.** Text copies now write straight to the macOS pasteboard from the backend instead of relying on WKWebView's `navigator.clipboard`, and a row's open `⋯` menu stays above the row below it during its fade-in so clicking lower items like Copy link never lands on the neighbouring row instead.
 - **Tags, aliases, notes and bookmarks set in two windows at once both stay.** An edit saved from one window could undo one another window had just saved.
 - **A new Antigravity session's first reply shows in the Manager view as it arrives.** A session started with `+ Agy` could stay empty ("(untitled)") through its whole first turn until something else changed, most often the first time `agy` ran in a fresh home.
 - **The end of a Claude Code turn no longer goes missing from the sidebar and a parent's fork list.** When Claude Code wrote a turn's last lines within the second the app last looked, they could stay unseen until the next write: a fork kept showing "(no prompt yet)" under its parent after its first prompt.

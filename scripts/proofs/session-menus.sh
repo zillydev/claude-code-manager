@@ -20,10 +20,30 @@ scripts/ui click 'text=Rename'
 scripts/ui wait "$(row B) input" --timeout 5
 scripts/ui key Escape
 
+scripts/ui clipboard --clear
+pasteboard_before="$(scripts/ui pasteboard)"
+scripts/ui js "document.querySelector('$(row B) button[title=\"Session actions\"]').click()"
+scripts/ui until "$(shown "'$(row B) [role=menu]'")" --timeout 5
+scripts/ui click 'text=Copy link'
+scripts/ui until "document.querySelector('$(row B)')?.innerText.includes('link copied ✓')" --timeout 5
+
 scripts/ui click --right "$(row B)"
 scripts/ui wait 'text=Copy link' --timeout 5
 scripts/ui key Escape
 scripts/ui wait '[role=menu]' --gone --timeout 5
+
+scripts/ui click --right "$(row B)"
+scripts/ui click 'text=Copy link'
+scripts/ui wait '[role=menu]' --gone --timeout 5
+scripts/ui until "document.querySelector('$(row B)')?.innerText.includes('link copied ✓')" --timeout 5
+[[ "$(scripts/ui pasteboard)" == "$pasteboard_before" ]]
+clip="$(scripts/ui clipboard)"
+python3 -I - "$clip" "$(uid session-B)" <<'PY'
+import json, sys
+want = ("copy_text", f"claude-code-manager://session/{sys.argv[2]}")
+entries = [(e["via"], e["text"]) for e in json.loads(sys.argv[1])]
+assert entries == [want, want], entries
+PY
 
 scripts/ui click "$(row B)"
 scripts/ui wait "$(msg B-u1)" --timeout 10

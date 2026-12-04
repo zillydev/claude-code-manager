@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type Component
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, ImageOff } from "lucide-react";
+import { copyText } from "../lib/clipboard";
 import { useFlash } from "../hooks/useFlash";
 import InlineImage from "./InlineImage";
 import { codeImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, type ImageLoader } from "../lib/imagePaths";
@@ -51,7 +52,12 @@ function CopyPath({ path }: { path: string }) {
   return (
     <button
       type="button"
-      onClick={() => navigator.clipboard.writeText(path).then(() => flashCopied(true), () => {})}
+      onClick={() =>
+        copyText(path).then(
+          () => flashCopied(true),
+          (err) => console.error("copy path failed:", err),
+        )
+      }
       className="shrink-0 inline-flex h-[1lh] items-center text-[var(--color-text-dim)] hover:text-[var(--color-accent)] transition-colors"
       title="Copy path"
     >

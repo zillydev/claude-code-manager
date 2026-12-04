@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { RenderedSession, SessionStats, Provider } from "../../types";
+import { copyText } from "../../lib/clipboard";
 import { resumeCommand } from "../../lib/provider";
 import { contextTokensOf } from "../../lib/dock";
 import Dropdown, { menuItemClass } from "../Dropdown";
@@ -160,7 +161,11 @@ function StatsPanel({
   const context = contextTokensOf(stats);
   // Antigravity reports no cache writes, so its sessions leave the figure out instead of showing a zero.
   const cacheWrites = provider === "agy" && stats.tokens.cache_creation === 0 ? "" : ` · ${compact(stats.tokens.cache_creation)} cache-w`;
-  const copyResume = () => navigator.clipboard.writeText(resumeCmd).then(() => flashCopied(true), () => {});
+  const copyResume = () =>
+    copyText(resumeCmd).then(
+      () => flashCopied(true),
+      (err) => console.error("copy resume failed:", err),
+    );
 
   return (
     <div className="px-4 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface)] text-xs shrink-0">

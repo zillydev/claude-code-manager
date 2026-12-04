@@ -124,7 +124,11 @@ search 'step 7 of the build'
 scripts/ui click 'text=Question 7: how does step 7 of the build work?'
 landed A-u7
 miss_long
-shows long-a16 false false
+shows long-a16 true false
+scripts/ui click 'button[title="Scroll to top"]'
+shows long-u0 false true
+scripts/ui click 'button[title="Scroll to latest"]'
+shows long-a16 true false
 scripts/ui scroll 'text=The last long answer.' --by -900
 # Settled mid-way, with both jump buttons: the message across the viewport's middle is where it was left.
 scripts/ui until "!!document.querySelector('button[title=\"Scroll to top\"]') && !!document.querySelector('button[title=\"Scroll to latest\"]')" --timeout 10

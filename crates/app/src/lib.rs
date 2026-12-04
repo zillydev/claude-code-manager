@@ -3,7 +3,7 @@ mod agent_bridge;
 mod agy_terminal;
 mod cache_dir;
 mod chat;
-mod clipboard_image;
+mod clipboard;
 mod close_guard;
 mod commands;
 mod config;
@@ -307,7 +307,8 @@ pub fn run() {
             chat::commands::chat_take_returned,
             agy_terminal::check_agy_binary,
             zed::open_in_zed,
-            clipboard_image::copy_image_png,
+            clipboard::copy_text,
+            clipboard::copy_image_png,
             close_guard::confirm_close,
             close_guard::confirm_quit,
             session_link::link_listener_ready,

@@ -446,7 +446,7 @@ export default function Transcript({
       <div
         ref={turnsRef}
         tabIndex={-1}
-        className="chat-scroller no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 py-4 outline-none"
+        className="chat-scroller no-native-scrollbar h-full overflow-y-auto overflow-x-hidden pl-4 pr-5 pt-4 pb-10 outline-none"
         style={hasLane ? { paddingRight: `calc(var(--spacing) * 5 + ${LANE_PX}px)` } : undefined}
       >
         {/* The last turn keeps the gap below it that every other turn has, as a margin its own folds into. */}
@@ -496,9 +496,9 @@ export default function Transcript({
         </div>
       )}
 
-      {/* Jump to top / latest, absolute so they take no layout. Only a reader away from the bottom sees them, so nothing
-          floats over the newest line; a column keeps ↓ in place when ↑ appears above it. */}
-      {!atBottom && (
+      {/* Jump to top / latest, absolute so they take no layout. ↑ shows whenever scrolled away from the top
+          (including at the bottom); ↓ shows when away from the bottom; a column keeps ↓ in place when ↑ sits above it. */}
+      {(!atTop || !atBottom) && (
         <div
           className="chat-jump absolute bottom-4 z-[var(--z-lane)] flex flex-col gap-2"
           style={{ "--lane": hasLane ? `${LANE_PX}px` : "0px" } as CSSProperties}

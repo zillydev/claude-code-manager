@@ -1,4 +1,5 @@
 import type { CommitResult } from "../types";
+import { copyText } from "../lib/clipboard";
 import { providerOf, resumeCommand } from "../lib/provider";
 
 export default function CommitResultBanner({
@@ -27,7 +28,7 @@ export default function CommitResultBanner({
           {cmd}
         </code>
         <button
-          onClick={() => navigator.clipboard.writeText(cmd)}
+          onClick={() => void copyText(cmd).catch((err) => console.error("copy failed:", err))}
           className="text-xs px-2 py-1 rounded border border-[var(--color-border)] hover:border-[var(--color-accent)]"
         >
           copy

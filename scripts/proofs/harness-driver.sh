@@ -98,6 +98,7 @@ scripts/ui clipboard --clear
 pasteboard_before="$(scripts/ui pasteboard)"
 scripts/ui click --right "$(row B)"
 scripts/ui click 'text=Copy link'
+scripts/ui wait 'text=link copied ✓' --timeout 5
 scripts/ui click "$filter"
 scripts/ui type 'copied'
 scripts/ui key cmd+a
@@ -113,7 +114,7 @@ clip="$(scripts/ui clipboard)"
 python3 -I - "$clip" "$(uid session-B)" <<'PY'
 import json, sys
 entries = [(e["via"], e["text"]) for e in json.loads(sys.argv[1])]
-assert entries == [("writeText", f"claude-code-manager://session/{sys.argv[2]}"), ("⌘C", "copied"), ("⌘X", "ed")], entries
+assert entries == [("copy_text", f"claude-code-manager://session/{sys.argv[2]}"), ("⌘C", "copied"), ("⌘X", "ed")], entries
 PY
 
 # A pasted text lands as ⌘V's does, so a short textarea shows its end: the caret's line is scrolled into view.

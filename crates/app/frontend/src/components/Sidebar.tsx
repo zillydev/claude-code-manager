@@ -21,6 +21,7 @@ import { useSessionList } from "../hooks/useSessionList";
 import { useSessionLineage } from "../hooks/useSessionLineage";
 import { useSessionSelection } from "../hooks/useSessionSelection";
 import { sessionTitle } from "../lib/sessionMeta";
+import { copyText } from "../lib/clipboard";
 import { sessionLink } from "../lib/sessionLink";
 import { useOpenSessions } from "../hooks/useOpenSessions";
 import type { LiveActivity } from "../hooks/useActivity";
@@ -77,7 +78,11 @@ export default function Sidebar({
   const [noteFor, setNoteFor] = useState<SessionSummary | null>(null);
   // The row whose link was just copied; its time label confirms, since the menu closes on click.
   const [linkCopiedId, flashLinkCopied] = useFlash<string>(1200);
-  const copyLink = (id: string) => navigator.clipboard.writeText(sessionLink(id)).then(() => flashLinkCopied(id), () => {});
+  const copyLink = (id: string) =>
+    copyText(sessionLink(id)).then(
+      () => flashLinkCopied(id),
+      (err) => console.error("copy link failed:", err),
+    );
   // Right-click menu for a row — the ⋯ menu's actions plus the ones that only
   // make sense from a pointer (open in terminal, copy ids, reveal in Finder).
   const rowMenu = useContextMenu<SessionSummary>();

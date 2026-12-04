@@ -1,10 +1,26 @@
-//! "Copy as image": puts a PNG the frontend rendered from a message onto the pasteboard.
+//! Pasteboard writes: plain text (`copy_text`) and rendered turn PNGs (`copy_image_png`).
+//! Both write straight to AppKit's `NSPasteboard` because WKWebView blocks `navigator.clipboard` on `tauri://localhost`.
 
 use std::path::{Path, PathBuf};
 
 use tauri::ipc::{InvokeBody, Request};
 
 use crate::{agent_bridge, config};
+
+/// Puts UTF-8 text on the pasteboard, or records it for `scripts/ui clipboard` in the agent copy.
+#[tauri::command]
+pub fn copy_text(text: String) -> Result<(), String> {
+    if agent_bridge::enabled() {
+        agent_bridge::record_clipboard(serde_json::json!({
+            "via": "copy_text",
+            "types": ["text/plain"],
+            "text": text,
+            "bytes": text.len(),
+        }));
+        return Ok(());
+    }
+    write_pasteboard_text(&text)
+}
 
 /// Takes the PNG as a raw IPC body. Returns the file written instead, in the agent copy.
 #[tauri::command]
@@ -20,7 +36,7 @@ pub fn copy_image_png(request: Request<'_>) -> Result<Option<String>, String> {
         );
         return Ok(Some(path.display().to_string()));
     }
-    write_pasteboard(png)?;
+    write_pasteboard_png(png)?;
     Ok(None)
 }
 
@@ -38,7 +54,7 @@ fn agent_target(agent: bool, config_dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn write_pasteboard(png: &[u8]) -> Result<(), String> {
+fn with_general_pasteboard<T>(f: impl FnOnce(&objc2::runtime::AnyObject) -> Result<T, String>) -> Result<T, String> {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
@@ -46,8 +62,18 @@ fn write_pasteboard(png: &[u8]) -> Result<(), String> {
     unsafe {
         let cls = AnyClass::get(c"NSPasteboard").ok_or("NSPasteboard missing")?;
         let board: Option<Retained<AnyObject>> = msg_send![cls, generalPasteboard];
-        mac::write_to(&*board.ok_or("no general pasteboard")?, png)
+        f(&*board.ok_or("no general pasteboard")?)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn write_pasteboard_text(text: &str) -> Result<(), String> {
+    with_general_pasteboard(|board| unsafe { mac::write_text_to(board, text) })
+}
+
+#[cfg(target_os = "macos")]
+fn write_pasteboard_png(png: &[u8]) -> Result<(), String> {
+    with_general_pasteboard(|board| unsafe { mac::write_png_to(board, png) })
 }
 
 #[cfg(target_os = "macos")]
@@ -58,6 +84,8 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
 
+    const NS_UTF8_STRING_ENCODING: usize = 4;
+
     fn class(name: &CStr) -> Result<&'static AnyClass, String> {
         AnyClass::get(name).ok_or_else(|| format!("{name:?} missing"))
     }
@@ -67,8 +95,30 @@ mod mac {
         r.ok_or_else(|| "NSString failed".into())
     }
 
+    unsafe fn ns_string_from_str(s: &str) -> Result<Retained<AnyObject>, String> {
+        let r: Option<Retained<AnyObject>> = msg_send![
+            msg_send![class(c"NSString")?, alloc],
+            initWithBytes: s.as_ptr().cast::<c_void>(),
+            length: s.len(),
+            encoding: NS_UTF8_STRING_ENCODING
+        ];
+        r.ok_or_else(|| "NSString failed".into())
+    }
+
+    pub(super) unsafe fn write_text_to(board: &AnyObject, text: &str) -> Result<(), String> {
+        let value = ns_string_from_str(text)?;
+        let ty = ns_string(c"public.utf8-plain-text")?;
+        let _: isize = msg_send![board, clearContents];
+        let ok: bool = msg_send![board, setString: &*value, forType: &*ty];
+        if ok {
+            Ok(())
+        } else {
+            Err("the pasteboard refused the text".into())
+        }
+    }
+
     /// PNG plus a TIFF flavour: some apps only read TIFF from the pasteboard.
-    pub(super) unsafe fn write_to(board: &AnyObject, png: &[u8]) -> Result<(), String> {
+    pub(super) unsafe fn write_png_to(board: &AnyObject, png: &[u8]) -> Result<(), String> {
         let data: Option<Retained<AnyObject>> =
             msg_send![class(c"NSData")?, dataWithBytes: png.as_ptr().cast::<c_void>(), length: png.len()];
         let data = data.ok_or("could not wrap the PNG")?;
@@ -94,7 +144,12 @@ mod mac {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_pasteboard(_: &[u8]) -> Result<(), String> {
+fn write_pasteboard_text(_: &str) -> Result<(), String> {
+    Err("Clipboard write is macOS-only".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_pasteboard_png(_: &[u8]) -> Result<(), String> {
     Err("Copy as image is macOS-only".into())
 }
 
@@ -121,6 +176,30 @@ mod tests {
     /// Runs the real AppKit calls against a private pasteboard, never the user's clipboard.
     #[cfg(target_os = "macos")]
     #[test]
+    fn writes_utf8_text() {
+        use std::ffi::{c_char, CStr};
+
+        use objc2::msg_send;
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject};
+
+        unsafe {
+            let cls = AnyClass::get(c"NSPasteboard").unwrap();
+            let board: Retained<AnyObject> = msg_send![cls, pasteboardWithUniqueName];
+            for want in ["claude-code-manager://session/0dd9d545-8a0a-44cc-a85b-23bb6896da97", "café 日本語", ""] {
+                super::mac::write_text_to(&board, want).unwrap();
+                let got: Option<Retained<AnyObject>> =
+                    msg_send![&*board, stringForType: &*super::mac::ns_string(c"public.utf8-plain-text").unwrap()];
+                let ptr: *const c_char = msg_send![&*got.unwrap(), UTF8String];
+                assert_eq!(CStr::from_ptr(ptr).to_str().unwrap(), want);
+            }
+            let _: () = msg_send![&*board, releaseGlobally];
+        }
+    }
+
+    /// Runs the real AppKit calls against a private pasteboard, never the user's clipboard.
+    #[cfg(target_os = "macos")]
+    #[test]
     fn writes_png_and_tiff_flavours() {
         use base64::Engine;
         use objc2::msg_send;
@@ -133,7 +212,7 @@ mod tests {
         unsafe {
             let cls = AnyClass::get(c"NSPasteboard").unwrap();
             let board: Retained<AnyObject> = msg_send![cls, pasteboardWithUniqueName];
-            super::mac::write_to(&board, &png).unwrap();
+            super::mac::write_png_to(&board, &png).unwrap();
             let len = |ty: &std::ffi::CStr| -> usize {
                 let d: Option<Retained<AnyObject>> = msg_send![&*board, dataForType: &*super::mac::ns_string(ty).unwrap()];
                 d.map_or(0, |d| msg_send![&*d, length])

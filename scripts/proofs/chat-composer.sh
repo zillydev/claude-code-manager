@@ -68,7 +68,7 @@ scripts/ui type "git push --force 'origin' \"main\"" >/dev/null
 value_is "git push --force 'origin' \"main\""
 clear_box
 
-# Nothing floats over the newest line for a reader at the bottom.
+# A short session that fits the viewport shows no jump buttons.
 [[ "$(scripts/ui js 'document.querySelectorAll("button[title=\"Scroll to top\"], button[title=\"Scroll to latest\"]").length')" == 0 ]]
 
 # Recall: ↑ from an empty box brings back the previous prompt, ↓ past the newest empties it.
