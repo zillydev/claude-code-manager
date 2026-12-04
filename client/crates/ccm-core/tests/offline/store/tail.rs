@@ -206,3 +206,38 @@ fn an_agy_tail_with_nothing_new_stays_quiet() {
     let [Turn { kind: TurnKind::Assistant { blocks, .. }, .. }] = d.turns.as_slice() else { panic!("{d:?}") };
     assert!(matches!(&blocks[..], [Block::ToolCall { result: Some(_), .. }, Block::Text { .. }]), "{blocks:?}");
 }
+
+fn bash_line(content: &str, n: u8, parent: u8, second: u32) -> String {
+    line(user(content), ID, n, Some(parent), second)
+}
+
+fn printed(turn: &Turn) -> (&str, Option<&str>, Option<&str>) {
+    let TurnKind::Bash { command, output, stderr } = &turn.kind else { panic!("{turn:?}") };
+    (command.as_str(), output.as_deref(), stderr.as_deref())
+}
+
+#[test]
+fn a_bang_command_keeps_stdout_and_stderr_apart_whether_its_output_lands_with_it_or_later() {
+    let (_tmp, root) = temp();
+    let both = bash_line("<bash-input>ls nope</bash-input>", 2, 1, 1)
+        + &bash_line("<bash-stdout>a.rs</bash-stdout><bash-stderr>ls: nope: No such file</bash-stderr>", 3, 2, 2);
+    let path = write_session(&root, "-work-app", ID, &(line(user("one"), ID, 1, None, 0) + &both));
+    let (shown, mut tail) = opened(&claude_file(&path));
+    let [_, bash] = shown.as_slice() else { panic!("{shown:?}") };
+    assert_eq!(printed(bash), ("ls nope", Some("a.rs"), Some("ls: nope: No such file")));
+    assert_eq!(bash.uuids, [u(2), u(3)]);
+
+    // The command alone draws waiting; its output in the next batch fills that turn rather than adding one.
+    append(&path, &bash_line("<bash-input>cat gone</bash-input>", 4, 3, 3));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    assert_eq!(d.from, 2);
+    let [waiting] = d.turns.as_slice() else { panic!("{d:?}") };
+    assert_eq!(printed(waiting), ("cat gone", None, None));
+
+    append(&path, &bash_line("<bash-stdout>partial</bash-stdout><bash-stderr>cat: gone: No such file</bash-stderr>", 5, 4, 4));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    assert_eq!(d.from, 2, "the waiting command is replaced, not followed");
+    let [done] = d.turns.as_slice() else { panic!("{d:?}") };
+    assert_eq!(printed(done), ("cat gone", Some("partial"), Some("cat: gone: No such file")));
+    assert_eq!(done.uuids, [u(4), u(5)]);
+}

@@ -2,14 +2,20 @@
 //! window registry). Backend events reach the UI thread through `setup`'s waker and `poll`'s drain.
 
 mod bookmarks;
+pub mod capture;
 pub mod catalog;
+mod details;
 pub mod editors;
 pub mod find;
+pub mod find_bar;
+pub mod fork;
 mod guard;
 mod hooks;
 pub mod hosts;
 pub mod keys;
+pub mod lineage;
 pub mod menus;
+mod moment;
 mod names;
 mod overlays;
 pub mod row_menu;
@@ -17,6 +23,9 @@ mod sessions;
 pub mod settings;
 mod shared;
 pub mod sidebar;
+mod stats;
+pub mod transcript;
+pub mod turn_menu;
 mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,8 +33,8 @@ use std::sync::{Arc, OnceLock};
 
 use ccm_core::Command;
 use ccm_domain::appearance::{self, Mode};
+use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::settings::Config;
-use ccm_domain::backend::{SessionActivity, Transcript};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::{Provider, SessionId, SessionRow, WindowKey};
 use rune::ColorScheme;
@@ -33,16 +42,20 @@ use rune::ColorScheme;
 pub use catalog::{Data, Deleted, Failure, Preview, Versions};
 pub use editors::{Edit, Editor, EditorState};
 pub use find::{FindState, ResultRow};
+pub use find_bar::{FindBar, Toggle};
 pub use guard::{Closing, Guard};
 pub use hooks::{close_request, on_close, on_focus, on_quit, open_url, quit_request};
 pub use hosts::OpenHost;
 pub use menus::{Menu, MenuItem, MenuState, Pick};
-pub use names::{display_name, resume_command, row_tokens_label, state_status, status, tokens_label};
+pub use names::{display_name, resume_command, row_tokens_label, state_status, status};
 pub use overlays::{Layer, Overlays, Surface};
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
 pub use settings::{FontKind, SettingsDrafts, TextSetting};
 pub use shared::{Shared, WindowEvent};
 pub use sidebar::{Sidebar, Tab};
+pub use stats::ViewStats;
+pub use transcript::TranscriptView;
+pub use turn_menu::{TurnAction, TurnMenu};
 pub use windows::{poll, setup};
 
 use crate::list::filter::last_turn_ms;
@@ -96,15 +109,25 @@ pub struct State {
     pending_new: Option<(Provider, String, Option<SessionId>)>,
     pub overlays: Overlays,
     /// The in-session find bar.
-    find_bar: bool,
+    pub find_bar: FindBar,
     focus: KeyFocus,
     /// `data.rows`' indices the filters admit, in list order, and a count of its changes for the virtual list.
     visible: Vec<usize>,
     list_version: u64,
-    /// The latest transcript this window opened, kept current by its deltas.
-    transcript: Option<(u64, Transcript)>,
+    /// The open session's transcript: its view, turns, rows, folds and scroll.
+    transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
     link_refused: Option<String>,
+    /// The resume command went to the clipboard: for a moment, Details says so.
+    copied: Option<moment::Moment<()>>,
+    /// The fork this window asked for, and what came of the last one.
+    fork: fork::Forking,
+    /// Copy as image: the capture running, and for a moment how the last one went.
+    capture: capture::Capture,
+    /// The row whose message id went to the clipboard, for a moment.
+    id_copied: Option<moment::Moment<String>>,
+    /// View runs and row bodies built, which tests hold scroll paths and resizes to.
+    pub view_stats: ViewStats,
 }
 
 impl State {
@@ -139,12 +162,17 @@ impl State {
             delete_report: None,
             pending_new: None,
             overlays: Overlays::default(),
-            find_bar: false,
+            find_bar: FindBar::default(),
             focus: KeyFocus::Body,
             visible: Vec::new(),
             list_version: 0,
-            transcript: None,
+            transcript: TranscriptView::default(),
             link_refused: None,
+            copied: None,
+            fork: fork::Forking::default(),
+            capture: capture::Capture::default(),
+            id_copied: None,
+            view_stats: ViewStats::default(),
         };
         state.refresh();
         state
@@ -193,7 +221,7 @@ impl State {
         self.data.activity_of(session)
     }
 
-    /// The last failed command, but Open in Zed, whose failure shows under the filters.
+    /// The last failed command, but Open in Zed's, which shows under the filters.
     pub fn load_error(&self) -> Option<&Failure> {
         self.data.failure.as_ref().filter(|f| f.what != ZED_FAILURE)
     }
@@ -210,17 +238,26 @@ impl State {
         self.mode
     }
 
-    /// This window's appearance mode, by its preset's id.
+    /// This window's appearance mode, by its preset's id: the reader's folds go, as the mode sets every part afresh.
     pub fn set_mode(&mut self, id: &str) {
-        self.mode = appearance::by_id(id);
+        if self.adopt_mode(id) {
+            self.rebuild_rows();
+        }
+    }
+
+    /// Takes mode `id`, resetting the transcript's folds when it changes; the caller rebuilds the rows.
+    fn adopt_mode(&mut self, id: &str) -> bool {
+        let mode = appearance::by_id(id);
+        let changed = mode.id != self.mode.id;
+        if changed {
+            self.mode = mode;
+            self.transcript.mode_changed();
+        }
+        changed
     }
 
     pub fn selection(&self) -> &BTreeSet<SessionId> {
         &self.selection
-    }
-
-    pub fn transcript(&self) -> Option<&Transcript> {
-        self.transcript.as_ref().map(|(_, t)| t)
     }
 
     /// The native chrome this window asked for.
@@ -252,7 +289,9 @@ impl State {
             self.overlays.close_surface(&Surface::Details);
             self.scroll_target = None;
             self.link_refused = None;
+            self.shut_find();
             self.shared.send(Command::WindowShows { key: self.key.to_string(), session });
+            self.open_transcript();
             self.seen_active();
         }
     }

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 45ccdaa850afedb35b56751ee06b54d7f22258f629d6d65c3054f642b5d0490e # shrinks to turns = [], delta = TranscriptDelta { from: 1, turns: [Turn { uuid: "a", uuids: ["a"], sent_as: None, merged_uuids: [], message_ids: [], fork_uuid: None, at_ms: None, kind: User { text: "a", images: [] } }], results: [], title: None, latest_prompt: None, stats: None }
+cc 6ec04747402981d63228cedb0f726dc1e61fbbe73d2d95237a35021066727fd9 # shrinks to turns = [Turn { uuid: "a", uuids: ["a"], sent_as: None, merged_uuids: [], message_ids: [], fork_uuid: None, at_ms: None, kind: Assistant { model: None, effort: None, blocks: [ToolCall { id: "t2", name: "Bash", input_json: "{}", summary: "", result: None }] } }], delta = TranscriptDelta { from: 1, turns: [], results: [ToolResult { tool_id: "t2", text: "", is_error: false, images: [], file_changes: None }, ToolResult { tool_id: "t2", text: "a", is_error: false, images: [], file_changes: None }], title: None, latest_prompt: None, stats: None }

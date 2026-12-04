@@ -12,6 +12,7 @@ use super::editors::Editor;
 use super::guard::Guard;
 use super::menus::Menu;
 use super::row_menu::RowMenu;
+use super::turn_menu::TurnMenu;
 
 /// Something drawn over the shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,19 +24,30 @@ pub enum Surface {
     Menu(Menu),
     /// A session's actions, under a right-click or its ⋯.
     RowMenu(RowMenu),
+    /// A transcript turn's actions, under a right-click on it or its head's ⋯.
+    TurnMenu(TurnMenu),
     /// The open session's details, under the header's Details button.
     Details,
     /// Rename, Tags… or Note… for one session.
     Editor(Editor),
     /// Asks before deleting these sessions.
     ConfirmDelete(Vec<SessionId>),
+    /// A transcript image (by its id in the transcript's images) shown as large as the window lets it.
+    Lightbox(u64),
+    /// The fork and copy family of a session.
+    Lineage(SessionId),
 }
 
 impl Surface {
     fn kind(&self) -> OverlayKind {
         match self {
-            Surface::Settings | Surface::Guard(_) | Surface::Editor(_) | Surface::ConfirmDelete(_) => OverlayKind::Modal,
-            Surface::Menu(_) | Surface::RowMenu(_) | Surface::Details => OverlayKind::Menu,
+            Surface::Settings
+            | Surface::Guard(_)
+            | Surface::Editor(_)
+            | Surface::ConfirmDelete(_)
+            | Surface::Lightbox(_)
+            | Surface::Lineage(_) => OverlayKind::Modal,
+            Surface::Menu(_) | Surface::RowMenu(_) | Surface::TurnMenu(_) | Surface::Details => OverlayKind::Menu,
         }
     }
 
@@ -122,7 +134,7 @@ impl State {
         let layers = self.overlays.stack.iter().map(|l| Overlay { kind: l.surface.kind(), id: l.id });
         EscSnapshot {
             overlays: selection.into_iter().chain(popup).chain(layers).collect(),
-            find_open: self.find_bar,
+            find_open: self.find_bar.is_open(),
             focus: self.focus,
             turn: self.turn(),
             ..EscSnapshot::default()
@@ -153,10 +165,7 @@ impl State {
                 self.selection.clear();
                 true
             }
-            EscAction::CloseFind => {
-                self.find_bar = false;
-                true
-            }
+            EscAction::CloseFind => self.close_find(tx),
             EscAction::Stop => self.stop(),
             EscAction::BlurComposer => {
                 tx.blur();

@@ -22,6 +22,14 @@ fn every_shortcut_maps_to_its_action() {
         (',', false, Action::Settings),
         ('n', false, Action::NewWindow),
         ('.', false, Action::Stop),
+        ('f', false, Action::FindInSession),
+        ('g', false, Action::FindNext),
+        ('g', true, Action::FindPrevious),
+        ('G', true, Action::FindPrevious),
+        ('d', true, Action::CycleMode),
+        ('D', true, Action::CycleMode),
+        (']', false, Action::NextMark),
+        ('[', false, Action::PreviousMark),
     ];
     for (c, shift, expected) in cases {
         assert_eq!(action(&chord(Key::Command(c), shift), None), Some(expected), "{c} shift {shift}");
@@ -30,8 +38,9 @@ fn every_shortcut_maps_to_its_action() {
 
 #[test]
 fn keys_that_are_no_shortcut_pass() {
-    assert_eq!(action(&chord(Key::Command('f'), false), None), None, "⌘F belongs to the in-session find bar");
+    assert_eq!(action(&chord(Key::Command('d'), false), None), None, "⌘D alone is no shortcut");
     assert_eq!(action(&chord(Key::Command('5'), false), None), None);
+    assert_eq!(action(&chord(Key::Command('}'), true), None), None, "⇧⌘] is no step");
     assert_eq!(action(&KeyEvent { key: Key::Text("b".into()), mods: Mods::default() }, None), None, "no ⌘, no chord");
     let opt = KeyEvent { key: Key::Command('b'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
     assert_eq!(action(&opt, None), None);

@@ -12,6 +12,7 @@ use ccm_domain::{Event, Provider, SessionId, SessionRow};
 
 use super::names::display_name;
 use crate::list::unread::{self, Viewed};
+pub use pictures::Picture;
 
 /// Each part's count of changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub struct Versions {
     pub settings: u64,
     pub agy: u64,
     pub previews: u64,
+    pub pictures: u64,
     pub lineage: u64,
     /// Deletes, new sessions, forks and rekeys.
     pub outcomes: u64,
@@ -38,6 +40,8 @@ const PREVIEWS_FAILURE: &str = "message previews";
 pub const SETTINGS_FAILURE: &str = "save settings";
 /// `Event::Failed`'s `what` for a meta write.
 pub const META_FAILURE: &str = "meta";
+/// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
+const FORKS_KEPT: usize = 16;
 
 /// A bookmarked message's preview: asked for, in, not in its session's file, or the ask failed (asked again when the
 /// list or the meta changes).
@@ -92,11 +96,13 @@ pub struct Data {
     pub agy: Option<Result<String, String>>,
     /// Per session, per message uuid: only bookmarked messages'.
     pub previews: Arc<BTreeMap<SessionId, BTreeMap<String, Preview>>>,
+    /// The image files replies name, by path: asked for once app-wide.
+    pub pictures: Arc<BTreeMap<String, Picture>>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     pub deleted: Option<Arc<Deleted>>,
     pub created: Option<(SessionId, Provider, String)>,
-    /// The last fork: its parent and the new session.
-    pub forked: Option<(SessionId, SessionId)>,
+    /// The latest forks' answers by ask: the session each made, or why it failed.
+    pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
     pub rekeyed: Arc<BTreeMap<SessionId, SessionId>>,
     /// Every host event per session, in order.
@@ -165,6 +171,10 @@ impl Data {
                 known.values_mut().filter(|p| **p == Preview::Asked).for_each(|p| *p = Preview::Missing);
                 v.previews += 1;
             }
+            Event::ImageRead { path, read } => {
+                Arc::make_mut(&mut self.pictures).insert(path, read.map_or_else(Picture::Missing, Picture::Read));
+                v.pictures += 1;
+            }
             Event::Lineage { session, nodes } => {
                 Arc::make_mut(&mut self.lineage).insert(session, nodes);
                 v.lineage += 1;
@@ -177,8 +187,12 @@ impl Data {
                 self.created = Some((session, provider, cwd));
                 v.outcomes += 1;
             }
-            Event::Forked { from, session } => {
-                self.forked = Some((from, session));
+            Event::Forked { ask, made, .. } => {
+                let forked = Arc::make_mut(&mut self.forked);
+                forked.insert(ask, made);
+                while forked.len() > FORKS_KEPT {
+                    forked.pop_first();
+                }
                 v.outcomes += 1;
             }
             Event::SessionRekeyed { from, to } => {
@@ -286,16 +300,22 @@ impl Data {
     /// Marks the bookmarks with no preview (and, on `retry`, those whose ask failed) as asked and hands back what to ask,
     /// per session; a session with an ask in flight waits for its answer, whose arrival asks again.
     pub(super) fn ask_previews(&mut self, retry: bool) -> Vec<(SessionId, Vec<String>)> {
+        let wanted: Vec<(SessionId, Vec<String>)> = self.bookmarked().map(|(r, marks)| (r.id.clone(), marks.to_vec())).collect();
+        self.ask_for(wanted, retry)
+    }
+
+    /// `ask_previews` for any messages: the lineage tree's branch points.
+    pub(super) fn ask_for(&mut self, wanted: Vec<(SessionId, Vec<String>)>, retry: bool) -> Vec<(SessionId, Vec<String>)> {
         let mut asks = Vec::new();
-        for (row, marks) in self.bookmarked() {
-            let known = self.previews.get(&row.id);
+        for (session, marks) in &wanted {
+            let known = self.previews.get(session);
             if known.is_some_and(|k| k.values().any(|p| *p == Preview::Asked)) {
                 continue;
             }
             let ask = |m: &&String| known.and_then(|k| k.get(*m)).is_none_or(|p| retry && *p == Preview::Failed);
             let new: Vec<String> = marks.iter().filter(ask).cloned().collect();
             if !new.is_empty() {
-                asks.push((row.id.clone(), new));
+                asks.push((session.clone(), new));
             }
         }
         let previews = Arc::make_mut(&mut self.previews);
@@ -339,5 +359,6 @@ impl Data {
     }
 }
 
+mod pictures;
 #[cfg(test)]
 mod tests;

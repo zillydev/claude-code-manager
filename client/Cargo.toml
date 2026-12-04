@@ -20,12 +20,16 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Decodes the images a session file carries inline (base64) for the transcript's thumbnails.
+base64 = "0.22"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"
 proptest = { version = "1", default-features = false, features = ["std"] }
+# The parser rune-kit's Markdown is built on (the same 0.13 in the lock): ccm-ui reads where a table's source lies.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # Cargo does not inherit a dependency's [patch]; these are Rune's forks at the same rev as `rune` above.
 [patch.crates-io]

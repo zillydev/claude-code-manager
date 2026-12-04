@@ -56,7 +56,7 @@ fn assert_well_formed(text: &str, spans: &[Span]) -> Result<(), TestCaseError> {
 fn block() -> impl Strategy<Value = Block> {
     prop_oneof![
         haystack().prop_map(|text| Block::Text { text }),
-        haystack().prop_map(|text| Block::Thinking { text }),
+        haystack().prop_map(Block::thinking),
         haystack().prop_map(|text| Block::Narration { text }),
         (haystack(), haystack(), haystack(), prop::option::of(haystack())).prop_map(|(n, s, i, r)| tool(&n, &s, &i, r.as_deref())),
     ]
@@ -66,7 +66,8 @@ fn any_turn() -> impl Strategy<Value = crate::backend::transcript::Turn> {
     prop_oneof![
         haystack().prop_map(|text| turn(TurnKind::User { text, images: Vec::new() })),
         prop::collection::vec(block(), 0..4).prop_map(|blocks| turn(TurnKind::Assistant { model: None, effort: None, blocks })),
-        (haystack(), prop::option::of(haystack())).prop_map(|(command, output)| turn(TurnKind::Bash { command, output })),
+        (haystack(), prop::option::of(haystack()), prop::option::of(haystack()))
+            .prop_map(|(command, output, stderr)| turn(TurnKind::Bash { command, output, stderr })),
         (haystack(), haystack()).prop_map(|(from, text)| turn(TurnKind::PeerMessage {
             kind: PeerKind::Session,
             from,

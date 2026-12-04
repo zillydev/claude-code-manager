@@ -59,6 +59,39 @@ pub struct Palette {
     pub match_bg: Color,
     /// Tag chips whose stored colour does not parse, picked by the tag's name.
     pub tags: [Color; 8],
+    /// A tool's name and chevron, a tool input's rule, `$` and a `!` command (Tauri's `--color-tool`).
+    pub tool: Color,
+    /// A tool body's fill: the canvas in GitHub Dark, the hover grey in Light (`--color-tool-result-bg`).
+    pub tool_body: Color,
+    /// A narration's `· summary` (`--color-thinking`).
+    pub thinking: Color,
+    /// In-session find's current match: its fill and the text on it.
+    pub find_active: Color,
+    pub find_active_text: Color,
+    /// The transcript's scroll thumb: the dim text at 40%, 65% under the pointer.
+    pub thumb: Color,
+    pub thumb_hover: Color,
+    /// The lineage tree's backdrop (black at 50%) and the image lightbox's (black at 80%).
+    pub scrim_dim: Color,
+    pub scrim_dark: Color,
+    /// The small shadow under a jump button (`shadow-md`) and the lightbox image's (`shadow-2xl`).
+    pub shadow_small: Color,
+    pub shadow_deep: Color,
+    /// Highlighted code (Tauri's `--syn-*`, highlight.js classes mapped in `index.css`).
+    pub syn: Syntax,
+    /// The 16 ANSI colours in SGR order (black … bright white), as `lib/terminalTheme.ts` pushes them.
+    pub ansi: [Color; 16],
+}
+
+/// Code colours by role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Syntax {
+    pub keyword: Color,
+    pub func: Color,
+    pub string: Color,
+    pub comment: Color,
+    pub constant: Color,
+    pub tag: Color,
 }
 
 /// Which palette colour a text takes.
@@ -69,6 +102,8 @@ pub enum Tone {
     Accent,
     Danger,
     Warning,
+    /// A tool's name and chevron.
+    Tool,
 }
 
 impl Palette {
@@ -79,6 +114,7 @@ impl Palette {
             Tone::Accent => self.accent,
             Tone::Danger => self.danger,
             Tone::Warning => self.warning,
+            Tone::Tool => self.tool,
         }
     }
 
@@ -156,6 +192,30 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     assistant: c("#7ee787"),
     match_bg: c("#d2992259"),
     tags: ["#f85149", "#db6d28", "#d29922", "#3fb950", "#39c5cf", "#58a6ff", "#a371f7", "#db61a2"].map(c),
+    tool: c("#d2a8ff"),
+    tool_body: c("#0d1117"),
+    thinking: c("#484f58"),
+    find_active: c("#f0883e"),
+    find_active_text: c("#0d1117"),
+    thumb: c("#8b949e66"),
+    thumb_hover: c("#8b949ea6"),
+    scrim_dim: c("#00000080"),
+    scrim_dark: c("#000000cc"),
+    shadow_small: c("#0000001a"),
+    shadow_deep: c("#00000040"),
+    syn: Syntax {
+        keyword: c("#ff7b72"),
+        func: c("#d2a8ff"),
+        string: c("#a5d6ff"),
+        comment: c("#8b949e"),
+        constant: c("#79c0ff"),
+        tag: c("#7ee787"),
+    },
+    ansi: [
+        "#484f58", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4", "#6e7681", "#ffa198", "#56d364", "#e3b341",
+        "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
+    ]
+    .map(c),
 });
 
 static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
@@ -190,9 +250,50 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     assistant: c("#1a7f37"),
     match_bg: c("#9a670059"),
     tags: ["#cf222e", "#bc4c00", "#9a6700", "#1a7f37", "#1b7c83", "#0969da", "#8250df", "#bf3989"].map(c),
+    tool: c("#8250df"),
+    tool_body: c("#eaeef2"),
+    thinking: c("#afb8c1"),
+    find_active: c("#fb8f44"),
+    find_active_text: c("#1f2328"),
+    thumb: c("#656d7666"),
+    thumb_hover: c("#656d76a6"),
+    scrim_dim: c("#00000080"),
+    scrim_dark: c("#000000cc"),
+    shadow_small: c("#0000001a"),
+    shadow_deep: c("#00000040"),
+    syn: Syntax {
+        keyword: c("#cf222e"),
+        func: c("#8250df"),
+        string: c("#0a3069"),
+        comment: c("#6e7781"),
+        constant: c("#0550ae"),
+        tag: c("#116329"),
+    },
+    ansi: [
+        "#24292f", "#cf222e", "#116329", "#4d2d00", "#0969da", "#8250df", "#1b7c83", "#6e7781", "#57606a", "#a40e26", "#1a7f37", "#633c01",
+        "#218bff", "#a475f9", "#3192aa", "#8c959f",
+    ]
+    .map(c),
 });
 
 /// GitHub Dark or GitHub Light.
 pub fn palette(dark: bool) -> &'static Palette {
     if dark { &DARK } else { &LIGHT }
+}
+
+/// An agent team's colours (`PeerMessage.tsx`), the same in both appearances, by the name a teammate's config gives.
+const TEAM: [(&str, &str); 8] = [
+    ("red", "#f85149"),
+    ("blue", "#58a6ff"),
+    ("green", "#7ee787"),
+    ("yellow", "#d29922"),
+    ("purple", "#d2a8ff"),
+    ("orange", "#ffa657"),
+    ("pink", "#f778ba"),
+    ("cyan", "#76e3ea"),
+];
+
+/// A teammate's team colour by name; `None` for a name the team palette lacks.
+pub fn team(name: &str) -> Option<Color> {
+    TEAM.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, hex)| c(hex))
 }

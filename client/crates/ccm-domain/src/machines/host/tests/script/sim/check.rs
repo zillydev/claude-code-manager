@@ -28,7 +28,7 @@ pub(in crate::machines::host::tests) fn render(lines: &[Line]) -> Vec<Turn> {
             Line::Block { uuid, message_id, kind, text } => {
                 let block = match kind {
                     BlockKind::Text => Block::Text { text: text.clone() },
-                    BlockKind::Thinking => Block::Thinking { text: text.clone() },
+                    BlockKind::Thinking => Block::thinking(text.clone()),
                     BlockKind::ToolUse => Block::ToolCall {
                         id: String::new(),
                         name: String::new(),
@@ -68,7 +68,7 @@ pub(in crate::machines::host::tests) enum Key {
 
 fn block_text(block: &Block) -> &str {
     match block {
-        Block::Text { text } | Block::Thinking { text } | Block::Narration { text } => text,
+        Block::Text { text } | Block::Thinking { text, .. } | Block::Narration { text } => text,
         Block::ToolCall { input_json, .. } => input_json,
     }
 }

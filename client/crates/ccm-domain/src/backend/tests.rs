@@ -55,3 +55,16 @@ fn tools_agy_program_and_find_hits_round_trip() {
     let (back, json) = round_trip(&hit);
     assert_eq!((back, &json["match_count"]), (hit, &serde_json::json!(3)));
 }
+
+#[test]
+fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
+    let command = Command::ReadImage { path: "~/shots/after.png".into() };
+    let (back, json) = round_trip(&command);
+    assert_eq!((back, &json["cmd"]), (command, &serde_json::json!("read_image")));
+    let image = super::chat::ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0KGgo=".into() };
+    for read in [Ok(image), Err("too_large".to_owned())] {
+        let event = Event::ImageRead { path: "/tmp/shot.png".into(), read };
+        let (back, json) = round_trip(&event);
+        assert_eq!((back, &json["event"]), (event, &serde_json::json!("image_read")));
+    }
+}

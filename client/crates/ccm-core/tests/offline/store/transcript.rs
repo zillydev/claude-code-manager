@@ -3,12 +3,12 @@
 
 use ccm_core::store::{Opened, SessionFile};
 use ccm_domain::Provider;
-use ccm_domain::backend::transcript::{Block, ToolResult, Turn, TurnKind, TurnStats};
+use ccm_domain::backend::transcript::{Block, EffortUsage, ModelUsage, ToolResult, Turn, TurnKind, TurnStats};
 
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use serde_json::json;
 
-use super::{RICH, RICH_ID, file, line, rows, store, temp, u, user, write_session};
+use super::{RICH, RICH_ID, file, line, rows, store, temp, text_reply, u, user, write_session};
 use crate::sid;
 
 fn open(branch: Option<&str>) -> Opened {
@@ -58,7 +58,8 @@ fn the_live_branch_maps_every_turn_with_its_ids() {
     assert_eq!(reply.fork_uuid.as_deref(), Some(u(5).as_str()), "a fork takes the whole reply");
     let TurnKind::Assistant { model, blocks, .. } = &reply.kind else { panic!("{reply:?}") };
     assert_eq!(model.as_deref(), Some("claude-opus-5-5"));
-    let [Block::Thinking { .. }, Block::ToolCall { id, name, input_json, summary, result }, Block::Text { text }] = blocks.as_slice()
+    let [Block::Thinking { summarized: false, .. }, Block::ToolCall { id, name, input_json, summary, result }, Block::Text { text }] =
+        blocks.as_slice()
     else {
         panic!("{blocks:?}")
     };
@@ -81,12 +82,25 @@ fn the_live_branch_maps_every_turn_with_its_ids() {
     assert_eq!((compaction.uuid.as_str(), compaction.fork_uuid.as_deref()), (u(12).as_str(), Some(u(12).as_str())));
 
     let bash = &t.turns[6];
-    assert!(matches!(&bash.kind, TurnKind::Bash { command, output } if command == "ls" && output.as_deref() == Some("Cargo.toml")));
+    assert!(
+        matches!(&bash.kind, TurnKind::Bash { command, output, stderr: None } if command == "ls" && output.as_deref() == Some("Cargo.toml"))
+    );
     assert_eq!(bash.uuids, [u(13), u(14)]);
 
-    // The header counts the active path (after the compaction) only, each API message's usage once; input counts the
-    // cache reads and writes (5 + 0 + 200).
-    assert_eq!(t.stats, TurnStats { input_tokens: 205, output_tokens: 3, context_tokens: 205, messages: 16 });
+    // The header counts the active path (from the compaction's boundary on, 10:00:10 to 10:00:15) only, each API
+    // message's usage once; input counts the cache reads and writes (5 + 0 + 200).
+    let opus = ModelUsage { model: "claude-opus-5-5".into(), lines: 1, efforts: Vec::new() };
+    let stats = TurnStats {
+        input_tokens: 205,
+        output_tokens: 3,
+        context_tokens: 205,
+        messages: 16,
+        cache_write_tokens: 0,
+        cache_read_tokens: 200,
+        duration_secs: Some(5),
+        models: vec![opus],
+    };
+    assert_eq!(t.stats, stats);
 }
 
 #[test]
@@ -131,7 +145,8 @@ fn an_agy_session_maps_its_thinking_and_its_checkpoint_divider() {
     assert_eq!(t.provider, Provider::Agy);
     assert_eq!(kinds(&t.turns), ["user", "assistant", "compaction", "user"], "{:#?}", t.turns);
     let TurnKind::Assistant { blocks, .. } = &t.turns[1].kind else { panic!("{:?}", t.turns[1]) };
-    assert!(matches!(&blocks[..], [Block::Thinking { text }, Block::Text { .. }] if text == "Reading first."), "{blocks:?}");
+    let summary = Block::Thinking { text: "Reading first.".into(), summarized: true };
+    assert!(matches!(&blocks[..], [thought, Block::Text { .. }] if *thought == summary), "every Agy thought is a summary: {blocks:?}");
     assert!(matches!(&t.turns[2].kind, TurnKind::Compaction { summary: Some(s), .. } if s == "We read it."), "{:?}", t.turns[2]);
 }
 
@@ -143,6 +158,38 @@ fn a_task_notification_reads_as_its_summary_status_and_result() {
     let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path, project: "app".to_owned() };
     let t = store(None, None).open(&file, None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
     let [turn] = t.turns.as_slice() else { panic!("{:#?}", t.turns) };
-    assert!(matches!(&turn.kind, TurnKind::TaskNotification { text } if text == "Agent did a thing (completed)\n\nthe body"), "{turn:?}");
+    let want =
+        TurnKind::TaskNotification { text: "the body".into(), status: Some("completed".into()), summary: Some("Agent did a thing".into()) };
+    assert_eq!(turn.kind, want);
     assert_eq!((turn.uuid.clone(), turn.uuids.clone()), (u(1), vec![u(1)]));
+}
+
+#[test]
+fn the_stats_split_cache_writes_from_reads_and_count_each_models_efforts() {
+    let (_tmp, root) = temp();
+    // One assistant line per API message: opus twice at `high` and once at `max`, sonnet once with no effort recorded.
+    let answer = |n: u8, model: &str, effort: Option<&str>, cache_write: u64| {
+        let mut v = text_reply(&format!("msg_{n}"), "Done.");
+        v["message"]["model"] = json!(model);
+        v["message"]["usage"]["cache_creation_input_tokens"] = json!(cache_write);
+        if let Some(e) = effort {
+            v["effort"] = json!(e);
+        }
+        line(v, RICH_ID, n, Some(n - 1), u32::from(n))
+    };
+    let lines = [
+        line(user("Go."), RICH_ID, 1, None, 1),
+        answer(2, "claude-opus-5-5", Some("high"), 40),
+        answer(3, "claude-opus-5-5", Some("max"), 0),
+        answer(4, "claude-opus-5-5", Some("high"), 2),
+        answer(5, "claude-sonnet-5", None, 7),
+    ];
+    let path = write_session(&root, "-work-app", RICH_ID, &lines.concat());
+    let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path, project: "app".to_owned() };
+    let stats = store(None, None).open(&file, None).unwrap_or_else(|e| panic!("open: {e}")).transcript.stats;
+    assert_eq!((stats.cache_write_tokens, stats.cache_read_tokens), (49, 400));
+    let effort = |effort: &str, lines| EffortUsage { effort: effort.into(), lines };
+    let opus = ModelUsage { model: "claude-opus-5-5".into(), lines: 3, efforts: vec![effort("high", 2), effort("max", 1)] };
+    let sonnet = ModelUsage { model: "claude-sonnet-5".into(), lines: 1, efforts: Vec::new() };
+    assert_eq!(stats.models, [opus, sonnet]);
 }

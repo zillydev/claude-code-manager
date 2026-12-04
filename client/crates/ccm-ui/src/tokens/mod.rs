@@ -3,8 +3,11 @@
 //! edit here restyles the app.
 
 pub mod glyphs;
+pub mod ink;
 pub mod layout;
+pub mod markdown;
 pub mod palette;
+pub mod transcript;
 pub mod typography;
 
 #[cfg(test)]
@@ -14,7 +17,8 @@ use ccm_domain::backend::settings::Config;
 use rune::ColorScheme;
 
 pub use palette::{Palette, Tone, palette};
-pub use typography::{Density, Fonts, Space};
+pub use transcript::Chat;
+pub use typography::{Density, Fonts, Space, TranscriptFonts};
 
 /// The window's opening and smallest sizes, in points.
 pub const WINDOW: (f32, f32) = (1280.0, 800.0);
@@ -28,6 +32,8 @@ pub mod radii {
     /// Tailwind's `rounded-lg`: dialogs, popovers and notices.
     pub const CARD: f32 = 8.0;
     pub const CHECKBOX: f32 = 3.0;
+    /// A changed word's tint in a diff line (`rounded-[2px]`).
+    pub const EMPH: f32 = 2.0;
     /// Rounds any chip or dot into a capsule.
     pub const PILL: f32 = 999.0;
 }
@@ -58,11 +64,18 @@ pub mod size {
     pub const ROW_DOT: f32 = 6.0;
     pub const ROW_RAIL: f32 = 3.0;
     pub const ROW_GUTTER: f32 = 14.0;
-    /// The widest the header's project draws before it truncates (`max-w-[16rem]`).
+    /// The widest the header's project draws before it truncates (`max-w-[16rem]`), and the heading at its narrowest
+    /// before the controls wrap under it (`min(100%, 16rem)`).
     pub const HEADER_PROJECT_MAX_W: f32 = 224.0;
+    pub const HEADING_MIN_W: f32 = 224.0;
     /// The header's Details popover (`chat-popover`'s 40 rem) and its label column.
     pub const DETAILS_W: f32 = 560.0;
-    pub const DETAILS_LABEL_W: f32 = 64.0;
+    /// How much narrower than the pane the popover stays at most (`100% - 24px`).
+    pub const DETAILS_INSET: f32 = 24.0;
+    /// The Details popover's inset from the header's right edge (`right-3`), past the mark lane under it.
+    pub const DETAILS_RIGHT: f32 = 10.5;
+    /// How far inside the window Rune keeps an anchored overlay (`rune::anchor_rect`).
+    pub const ANCHOR_INSET: f32 = 8.0;
     /// The gutter left of an Open tab card's title, where its running dot sits.
     pub const OPEN_GUTTER: f32 = 12.0;
     /// The empty state's glyph.
@@ -134,6 +147,16 @@ pub mod opacity {
     pub const SHOWN: f32 = 1.0;
     /// A control that cannot act now (`disabled:opacity-40`).
     pub const DISABLED: f32 = 0.4;
+    /// A turn's action or menu item that cannot act now (`disabled:opacity-50`).
+    pub const DISABLED_SOFT: f32 = 0.5;
+    /// A `system:` line (`opacity-70`), ANSI dim text, an answer's description and a Details label.
+    pub const SYSTEM: f32 = 0.7;
+    pub const ANSI_DIM: f32 = 0.65;
+    pub const DESCRIPTION: f32 = 0.75;
+    pub const LABEL: f32 = 0.8;
+    /// The mark lane while the find bar is open, and the find ruler's other ticks.
+    pub const LANE_DIMMED: f32 = 0.45;
+    pub const RULER_TICK: f32 = 0.55;
 }
 
 /// The note editor's height in lines, before it scrolls.

@@ -31,7 +31,7 @@ fn rows_go_by_alias_then_title_then_prompt_and_show_the_prompt_only_when_it_diff
     assert_eq!(tree.text_in(&row(SESSION_IDS[1]), "title"), Some("Add a dark mode toggle."), "the prompt names an untitled one");
     assert_eq!(tree.text_in(&row(SESSION_IDS[1]), "prompt"), None, "and is not said twice");
     assert_eq!(tree.text_in(&row(SESSION_IDS[0]), "updated"), Some("1h"), "the fake's clock is an hour past its newest turn");
-    assert_eq!(tree.text_in(&row(SESSION_IDS[0]), "tokens"), Some("2.4k tok"));
+    assert_eq!(tree.text_in(&row(SESSION_IDS[0]), "tokens"), Some("2k tok"), "floored as Tauri's compactTokens");
     assert_eq!(tree.text_in(&row(SESSION_IDS[0]), "project"), Some("web-app"), "the project heads the row");
 }
 

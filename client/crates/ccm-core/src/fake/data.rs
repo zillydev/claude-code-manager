@@ -3,6 +3,7 @@
 //! state on every run.
 
 mod build;
+mod cards;
 mod family;
 mod inbox;
 mod live;
@@ -14,7 +15,7 @@ mod torture;
 
 use std::collections::BTreeMap;
 
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{ImageAttachment, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::Transcript;
@@ -28,7 +29,7 @@ pub use shell::SESSION_IDS;
 pub(super) use shell::idle;
 
 /// Every scenario `scenario_data` builds.
-pub const DATA_SCENARIOS: [&str; 14] = [
+pub const DATA_SCENARIOS: [&str; 15] = [
     "inbox",
     "empty",
     "long-session",
@@ -43,6 +44,7 @@ pub const DATA_SCENARIOS: [&str; 14] = [
     "torture-formatting",
     "lineage-family",
     "rewound-branch",
+    "cards",
 ];
 
 /// One scenario: what discovery lists, what each file renders to, the user's meta and settings, and how each session's
@@ -62,6 +64,8 @@ pub struct ScenarioData {
     pub scripts: BTreeMap<SessionId, DriverScript>,
     /// Sessions the scenario shows mid-turn: their prompts go out as it loads.
     pub live: Vec<LiveStart>,
+    /// The image files on the fake's disk, by path: what `Command::ReadImage` reads.
+    pub images: BTreeMap<String, ImageAttachment>,
 }
 
 /// A session a scenario starts on load: the held points are set first, then the first prompt is sent with nothing
@@ -92,6 +96,7 @@ pub fn scenario_data(name: &str) -> Option<ScenarioData> {
         "torture-formatting" => torture::torture_formatting(),
         "lineage-family" => family::lineage_family(),
         "rewound-branch" => family::rewound_branch(),
+        "cards" => cards::cards(),
         _ => return None,
     })
 }

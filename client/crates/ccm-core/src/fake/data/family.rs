@@ -17,7 +17,7 @@ const EXCHANGES: [(&str, &str); 4] = [
 
 /// A child of `parent_turns` cut after `cut` turns: a fork re-ids the copied turns (it is a new file), a copy keeps them
 /// (shared uuids are how a copy is found). Then its own `exchanges`.
-fn child(ns: u32, parent_turns: &[Turn], cut: usize, keep_ids: bool, exchanges: &[(&str, &str)]) -> (Vec<Turn>, String) {
+pub(super) fn child(ns: u32, parent_turns: &[Turn], cut: usize, keep_ids: bool, exchanges: &[(&str, &str)]) -> (Vec<Turn>, String) {
     let mut book = Book::new(ns);
     for turn in &parent_turns[..cut.min(parent_turns.len())] {
         book.copy(turn, keep_ids);
@@ -29,7 +29,7 @@ fn child(ns: u32, parent_turns: &[Turn], cut: usize, keep_ids: bool, exchanges: 
     (book.turns(), boundary)
 }
 
-fn refs(parent: u32, message: String, boundary: String, fork: bool, overlap: u32, label: &str) -> LineageRefs {
+pub(super) fn refs(parent: u32, message: String, boundary: String, fork: bool, overlap: u32, label: &str) -> LineageRefs {
     let parent = Some(sid(parent));
     let label = Some(label.to_owned());
     match fork {

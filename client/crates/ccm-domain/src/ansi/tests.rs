@@ -1,0 +1,53 @@
+use super::{Ink, Run, Style, has_escapes, parse, strip};
+
+fn runs(raw: &str) -> Vec<(String, Style)> {
+    let s = parse(raw);
+    s.runs.iter().map(|Run { start, end, style }| (s.text[*start..*end].to_owned(), *style)).collect()
+}
+
+#[test]
+fn escapes_go_and_a_redrawn_line_keeps_its_last_drawing() {
+    assert_eq!(strip("\u{1b}[31mred\u{1b}[0m and \u{1b}[1;32mgreen\u{1b}[m"), "red and green");
+    assert_eq!(strip("\u{1b}]0;title\u{7}after"), "after");
+    assert_eq!(strip("\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{1b}\\"), "link");
+    assert_eq!(strip("10%\r50%\r100%\ndone\r\n"), "100%\ndone\n");
+    assert_eq!(strip("\u{1b}[?25lhidden cursor\u{1b}[2K\u{1b}(Bx\u{1b}7y"), "hidden cursorxy");
+    assert_eq!(strip("cut \u{1b}["), "cut ");
+    assert_eq!(strip("plain"), "plain");
+    assert!(has_escapes("\u{1b}[0m") && !has_escapes("plain"));
+}
+
+#[test]
+fn sgr_styles_runs_and_resets_end_them() {
+    let red = Style { fg: Some(Ink::Slot(1)), ..Style::default() };
+    let bold_green = Style { fg: Some(Ink::Slot(2)), bold: true, ..Style::default() };
+    assert_eq!(runs("\u{1b}[31mred\u{1b}[0m and \u{1b}[1;32mgreen\u{1b}[m"), [("red".into(), red), ("green".into(), bold_green)]);
+    let bright = Style { fg: Some(Ink::Slot(9)), bg: Some(Ink::Slot(12)), ..Style::default() };
+    assert_eq!(runs("\u{1b}[91;104mx"), [("x".into(), bright)]);
+    let rest = Style { italic: true, underline: true, inverse: true, strike: true, ..Style::default() };
+    assert_eq!(runs("\u{1b}[1;2;3;4;7;9;22mx"), [("x".into(), rest)], "22 ends bold and dim alike");
+    assert_eq!(runs("\u{1b}[31ma\u{1b}[39mb"), [("a".into(), red)]);
+    assert_eq!(runs("\u{1b}[31ma\u{1b}[31mb"), [("ab".into(), red)], "one style, one run");
+    assert_eq!(runs("\u{1b}[?31mplain"), [], "a private mode set is no style");
+}
+
+#[test]
+fn extended_colours_read_as_the_cube_the_greys_or_exact_rgb() {
+    let fg = |raw: &str| runs(raw).first().and_then(|(_, s)| s.fg);
+    assert_eq!(fg("\u{1b}[38;5;3mx"), Some(Ink::Slot(3)));
+    assert_eq!(fg("\u{1b}[38;5;196mx"), Some(Ink::Rgb([255, 0, 0])));
+    assert_eq!(fg("\u{1b}[38;5;244mx"), Some(Ink::Rgb([128, 128, 128])));
+    assert_eq!(fg("\u{1b}[38;2;1;2;3mx"), Some(Ink::Rgb([1, 2, 3])));
+    assert_eq!(fg("\u{1b}[38;2;1;2;300;1mx"), None, "an out-of-range channel sets nothing, and the 1 after it is skipped");
+    let bg = runs("\u{1b}[48;5;16;1mx");
+    assert_eq!(bg, [("x".into(), Style { bg: Some(Ink::Rgb([0, 0, 0])), bold: true, ..Style::default() })]);
+}
+
+#[test]
+fn a_redraw_drops_the_styled_runs_it_erases() {
+    let red = Style { fg: Some(Ink::Slot(1)), ..Style::default() };
+    let s = parse("\u{1b}[31m10%\u{1b}[0m\r\u{1b}[32m100%\u{1b}[0m\ndone");
+    assert_eq!(s.text, "100%\ndone");
+    assert_eq!(s.runs, [Run { start: 0, end: 4, style: Style { fg: Some(Ink::Slot(2)), ..Style::default() } }]);
+    assert_eq!(runs("\u{1b}[31mok\r\n"), [("ok\n".into(), red)], "a \\r before the newline erases nothing");
+}

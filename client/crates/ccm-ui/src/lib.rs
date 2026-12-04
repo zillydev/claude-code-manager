@@ -7,6 +7,7 @@ pub mod list;
 pub mod search;
 pub mod state;
 pub mod tokens;
+pub mod transcript;
 pub mod views;
 
 #[cfg(test)]
@@ -28,7 +29,12 @@ pub const RUNE_REV: &str = "86df731b";
 /// The app on `backend`: its first window, keyed `main#<nonce>`, whose `on_ready` hands its native handle to the
 /// shared registry. The binary runs it; tests call `headless_runtime` on it.
 pub fn app(backend: Arc<dyn Backend>) -> App<State> {
-    let shared = Shared::new(backend);
+    app_drawing(backend, views::transcript::capture::render)
+}
+
+/// `app` with Copy as image drawn by `draw`.
+pub fn app_drawing(backend: Arc<dyn Backend>, draw: state::capture::Draw) -> App<State> {
+    let shared = Shared::new(backend, draw);
     let key = shared.open_window(MAIN_LABEL, None);
     let (registry, ready) = (Arc::clone(&shared), key.clone());
     window(move || State::new(shared, key, None)).on_ready(move |handle| registry.set_handle(&ready, handle.clone()))
@@ -67,7 +73,7 @@ fn spec() -> AppSpec<State> {
 
 /// `AppSpec` needs a capture-free first state; `App::init` replaces it with the real one.
 fn detached() -> State {
-    let shared = Shared::new(Arc::new(FakeBackend::new()));
+    let shared = Shared::new(Arc::new(FakeBackend::new()), views::transcript::capture::render);
     let key = shared.open_window(MAIN_LABEL, None);
     State::new(shared, key, None)
 }

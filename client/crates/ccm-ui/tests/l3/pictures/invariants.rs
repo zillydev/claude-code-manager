@@ -2,13 +2,20 @@
 //! every case whether or not PNGs are written:
 //!
 //! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
-//!   status dot, clipped as drawn) cross unless one holds the other or they sit in different surfaces of the overlay
-//!   stack under `app-root`, which stack on purpose;
+//!   status dot, clipped as drawn) cross unless one holds the other, they sit in different surfaces of the overlay
+//!   stack under `app-root`, or one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
+//!   ruler over the scroll bar);
 //! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
 //!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
 //!   as short as `SHORT_TEXT_CHARS` is never cut (`core` read as `c…`);
-//! - overflow: inside each session row and the main header, every descendant's ink stays within the row's width
-//!   inside its padding, cut only by a clip inside the row;
+//! - overflow: inside each session row, transcript row and the main header, every descendant's ink stays within the
+//!   row's width inside its padding, cut only by a clip inside the row (inside a transcript row's sideways-clipping
+//!   body column, which would otherwise hide every overflow), bar Markdown nested past `DEEP_NESTING` blocks;
+//! - cut text: no text in a transcript row runs past the row's edge into a clip inside it (a table's cells, its frame)
+//!   unless a sideways scroll holds it, so what runs past the column can be scrolled to rather than lost;
+//! - sideways bar: every sideways scroll in a transcript row whose content runs past it shows a bar at rest (`live`:
+//!   drawn, not faded out), so a table cut at the column's edge reads as one that scrolls, not as a whole table;
+//! - cards: every tool card lies whole inside its row, and every diff box has a definite height its diff view fills;
 //! - chip ×: every tag chip's remove button lies whole inside its chip and the visible viewport;
 //! - cut control: no control or tag chip in view is cut across its width by a clip (a pane edge, a strip that fades
 //!   out), as scrolling cuts only rows; a chip that does not fit is counted in its row's "+N" instead;
@@ -16,6 +23,9 @@
 //!   `parts::scrolling` builds it, so a pane whose content runs past it shows that it scrolls;
 //! - internal ids: no text says a window's key (`main#1`), which is for tests and logs;
 //! - window: everything drawn lies inside the window (rows scrolled away draw nothing).
+
+mod cards;
+mod sideways;
 
 use std::collections::HashMap;
 
@@ -53,7 +63,8 @@ pub struct Node {
     /// Truncation cut or faded it on the last frame.
     pub text_cut: bool,
     pub clips: bool,
-    /// Scrolls vertically.
+    /// Scrolls sideways, and vertically.
+    pub scrolls_x: bool,
     pub scrolls_y: bool,
     /// Not exiting, not faded out, not a virtual list's estimated extent.
     pub live: bool,
@@ -77,6 +88,7 @@ impl Node {
             truncate: e.truncate,
             text_cut: e.text_cut,
             clips: e.clips,
+            scrolls_x: e.scroll_axes[0],
             scrolls_y: e.scroll_axes[1],
         }
     }
@@ -129,8 +141,10 @@ struct Tree<'a> {
 impl<'a> Tree<'a> {
     fn new(nodes: &'a [Node]) -> Tree<'a> {
         let by_path: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.as_str(), i)).collect();
-        let parent: Vec<Option<usize>> =
-            nodes.iter().map(|n| n.path.rsplit_once('/').and_then(|(up, _)| by_path.get(up).copied())).collect();
+        let parent: Vec<Option<usize>> = nodes
+            .iter()
+            .map(|n| inline_in(&n.path).or_else(|| n.path.rsplit_once('/')).and_then(|(up, _)| by_path.get(up).copied()))
+            .collect();
         let mut leaf = vec![true; nodes.len()];
         parent.iter().flatten().for_each(|&p| leaf[p] = false);
         Tree { nodes, parent, leaf }
@@ -176,6 +190,11 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
     overlap(&tree, &mut out);
     collapse(&tree, &mut out);
     overflow(&tree, &mut out);
+    sideways::cut_text(&tree, &mut out);
+    sideways::sideways_bar(&tree, &mut out);
+    cards::cards_in_rows(&tree, &mut out);
+    cards::diff_boxes(&tree, &mut out);
+    cards::fades(&tree, &mut out);
     chip_close(&tree, size, &mut out);
     cut_control(&tree, &mut out);
     scroll_bar(&tree, &mut out);
@@ -186,6 +205,13 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
 
 /// The root whose children are the shell and the surfaces stacked over it on purpose.
 const STACK: &str = "app-root";
+/// Elements that float over a pane's content on purpose, as the Tauri app's do.
+const FLOATS: [&str; 2] = ["transcript-jump", "find-ruler"];
+
+/// Whether `n` is or sits inside a floating element.
+fn floats(n: &Node) -> bool {
+    n.path.split('/').any(|part| FLOATS.contains(&part))
+}
 
 fn overlap(tree: &Tree, out: &mut Vec<String>) {
     let content: Vec<(&Node, [f32; 4])> = (0..tree.nodes.len())
@@ -196,7 +222,7 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     for (at, (a, ra)) in content.iter().enumerate() {
         for (b, rb) in &content[at + 1..] {
             let cross = intersect(*ra, *rb);
-            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) {
+            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) || floats(a) != floats(b) {
                 continue;
             }
             let common = common_path(&a.path, &b.path);
@@ -207,8 +233,17 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     }
 }
 
+/// What Rune reports a text's inline link and paint-only highlight (a find match) as: `<text path>#link-k`,
+/// `<text path>#mark-k`, both inside their text.
+const INLINE: [&str; 2] = ["#link-", "#mark-"];
+
+/// `path` split at its inline link's or highlight's mark, when it names one.
+fn inline_in(path: &str) -> Option<(&str, &str)> {
+    INLINE.iter().find_map(|i| path.rsplit_once(i))
+}
+
 fn holds(outer: &Node, inner: &Node) -> bool {
-    inner.path.strip_prefix(&outer.path).is_some_and(|rest| rest.starts_with('/'))
+    inner.path.strip_prefix(&outer.path).is_some_and(|rest| rest.starts_with('/') || INLINE.iter().any(|i| rest.starts_with(i)))
 }
 
 /// The path of the nearest element holding both.
@@ -247,16 +282,38 @@ fn collapse(tree: &Tree, out: &mut Vec<String>) {
     }
 }
 
+/// Keys of the rows whose content must stay inside them: session rows, the header, and the transcript's turn, fork
+/// chip and origin rows.
+const ROWS: [&str; 4] = ["session:", "turn:", "forks:", "origin:"];
+/// The column each transcript row's body sits in, which clips sideways as the Tauri scroller does; its clip is the
+/// last resort, not a licence, so the check looks through it.
+const BODY: &str = "body:";
+/// Blocks (`b{n}`, rune-kit's Markdown keys) nested deeper than this, lists and quotes inside each other, may run past
+/// the row: each level's marker or rule keeps its width, so Markdown nested deeper than the column is wide overflows,
+/// and Tauri's scroller clips it the same way.
+pub const DEEP_NESTING: usize = 16;
+
+fn deeply_nested(path: &str) -> bool {
+    let block = |part: &&str| part.strip_prefix('b').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    path.split('/').filter(block).count() > DEEP_NESTING
+}
+
 fn is_row(n: &Node) -> bool {
-    n.key.as_deref().is_some_and(|k| k.starts_with("session:") || k == "session-header")
+    n.key.as_deref().is_some_and(|k| ROWS.iter().any(|p| k.starts_with(p)) || k == "session-header")
+}
+
+/// A live transcript row: a turn, fork chip or origin row (`ROWS` past the session rows).
+fn is_transcript_row(n: &Node) -> bool {
+    n.live && n.key.as_deref().is_some_and(|k| ROWS[1..].iter().any(|p| k.starts_with(p)))
 }
 
 fn overflow(tree: &Tree, out: &mut Vec<String>) {
     for (r, row) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && is_row(n)) {
         // Inside its padding: content pushed into it has already spilled past the row's own layout.
         let (left, end) = (row.rect[0] + row.inset[0], right(row.rect) - row.inset[2]);
-        for d in tree.below(r).filter(|&d| tree.nodes[d].live) {
-            let drawn = tree.drawn(d, Some(r));
+        let body = tree.below(r).find(|&d| tree.nodes[d].key.as_deref().is_some_and(|k| k.starts_with(BODY)));
+        for d in tree.below(r).filter(|&d| tree.nodes[d].live && !deeply_nested(&tree.nodes[d].path)) {
+            let drawn = tree.drawn(d, Some(body.unwrap_or(r)));
             if !empty(drawn) && (drawn[0] < left - TOL || right(drawn) > end + TOL) {
                 out.push(format!("overflow: {} {drawn:?} past {} [{left}, {end}]", tree.nodes[d].name(), row.name()));
             }

@@ -43,16 +43,7 @@ pub fn resume_command(provider: Provider, id: &SessionId) -> String {
     }
 }
 
-/// A row's context size: `2.4k tok`.
+/// A row's context size: `2k tok`.
 pub fn row_tokens_label(n: u64) -> String {
-    format!("{} tok", tokens_label(n))
-}
-
-/// A token count as the Details popover shows it: `950`, `12.3k`, `1.2M`.
-pub fn tokens_label(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{}.{}k", n / 1_000, n % 1_000 / 100),
-        _ => format!("{}.{}M", n / 1_000_000, n % 1_000_000 / 100_000),
-    }
+    format!("{} tok", ccm_domain::details::compact_tokens(n))
 }

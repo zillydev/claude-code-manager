@@ -27,10 +27,10 @@ fn texts(data: &ScenarioData) -> Vec<String> {
         match &turn.kind {
             TurnKind::User { text, .. } => out.push(text.clone()),
             TurnKind::Assistant { blocks, .. } => out.extend(blocks.iter().map(|b| match b {
-                Block::Text { text } | Block::Thinking { text } | Block::Narration { text } => text.clone(),
+                Block::Text { text } | Block::Thinking { text, .. } | Block::Narration { text } => text.clone(),
                 Block::ToolCall { result, .. } => result.as_ref().map(|r| r.text.clone()).unwrap_or_default(),
             })),
-            TurnKind::Bash { output, .. } => out.extend(output.clone()),
+            TurnKind::Bash { output, stderr, .. } => out.extend(output.iter().chain(stderr).cloned()),
             _ => {}
         }
     }

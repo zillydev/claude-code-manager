@@ -89,6 +89,5 @@ impl DiskTail {
 
 /// `turns` with `delta` applied, as a view applies it.
 pub fn apply_delta(turns: &mut Vec<Turn>, delta: &TranscriptDelta) {
-    turns.truncate(usize::try_from(delta.from).unwrap_or(usize::MAX));
-    turns.extend(delta.turns.iter().cloned());
+    delta.apply_turns(turns);
 }

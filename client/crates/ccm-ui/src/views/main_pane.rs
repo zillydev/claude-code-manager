@@ -1,11 +1,11 @@
 //! The main pane on the canvas: the notices a refused link or a failed command left, then the open session's header
-//! bar over the reading column its transcript draws in, a new session's bar over where it starts, or the empty state
-//! when no session is open.
+//! bar, its find bar and banners over the reading column its transcript draws in, a new session's bar over where it
+//! starts, or the empty state when no session is open.
 
 use rune::{El, col, row, text};
 
-use super::header;
 use super::parts::{glyph, hairline, notice};
+use super::{header, lineage, transcript};
 use crate::state::State;
 use crate::tokens::glyphs::{FOLDER, SESSIONS};
 use crate::tokens::{Theme, Tone, size};
@@ -21,7 +21,18 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
     }
     pane = pane.child(notices.px(t.space.md));
     match (s.active(), s.fresh_session()) {
-        (Some(r), _) => pane.child(header::header(s, r, t)).child(hairline(t)).child(reading_column(t)),
+        (Some(r), _) => {
+            let pane = match lineage::banner(s, t) {
+                Some(banner) => pane.child(banner).child(hairline(t)),
+                None => pane,
+            };
+            let pane = pane.child(header::header(s, r, t)).child(hairline(t));
+            let pane = match transcript::find_bar::bar(s, t) {
+                Some(bar) => pane.child(bar).child(hairline(t)),
+                None => pane,
+            };
+            pane.children(transcript::banners::banners(s, t)).child(transcript::transcript(s, t))
+        }
         (None, Some((provider, cwd))) => pane.child(header::fresh(provider, cwd, t)).child(hairline(t)).child(fresh_body(cwd, t)),
         (None, None) => pane.child(empty(s, t)),
     }
@@ -44,16 +55,6 @@ fn fresh_body(cwd: &str, t: &Theme) -> El {
         .gap(t.space.xs)
         .child(folder)
         .child(text("It starts with its first prompt.").key("new-session-hint").font(t.font.control).color(t.p.muted))
-}
-
-/// Settings' reading column, centred or the pane's whole width, where the transcript draws.
-fn reading_column(t: &Theme) -> El {
-    let column = col().key("reading-column").w_full();
-    let column = match t.reading_w {
-        Some(w) => column.max_w(w),
-        None => column,
-    };
-    col().key("transcript").w_full().grow(size::FILL).min_h(size::ZERO).items_center().child(column)
 }
 
 fn empty(s: &State, t: &Theme) -> El {

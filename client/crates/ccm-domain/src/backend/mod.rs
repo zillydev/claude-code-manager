@@ -79,10 +79,12 @@ pub enum Command {
         session: SessionId,
         messages: Vec<String>,
     },
-    /// Copy `session` up to and including `at_message` into a new session; answered by `Event::Forked`.
+    /// Copy `session` up to and including `at_message` into a new session; answered by `Event::Forked` under the
+    /// same `ask`, so only the window that asked takes the answer.
     Fork {
         session: SessionId,
         at_message: String,
+        ask: u64,
     },
     /// Delete sessions (Claude's to its trash, Agy's permanently). A session whose host is busy is refused, not
     /// closed; an idle host is closed first. Answered by `Event::Deleted`.
@@ -124,6 +126,11 @@ pub enum Command {
     /// Open a folder in Zed (`zed -n <dir>`); a failure answers `Event::Failed`.
     OpenInZed {
         dir: String,
+    },
+    /// The image file at `path` (absolute, or `~/…` against the user's home) that a reply names; answered by
+    /// `Event::ImageRead`.
+    ReadImage {
+        path: String,
     },
 }
 
@@ -174,9 +181,11 @@ pub enum Event {
         session: SessionId,
         previews: Vec<MessagePreview>,
     },
+    /// A fork's answer: the session it made, or why it failed.
     Forked {
         from: SessionId,
-        session: SessionId,
+        ask: u64,
+        made: Result<SessionId, String>,
     },
     Deleted {
         sessions: Vec<SessionId>,
@@ -201,6 +210,11 @@ pub enum Event {
     LinkRefused {
         url: String,
         reason: String,
+    },
+    /// An image file's bytes, or why there are none (`not_found`, `not_image`, `too_large`).
+    ImageRead {
+        path: String,
+        read: Result<chat::ImageAttachment, String>,
     },
     /// A command failed; `what` names it (`load sessions`, `fork`, `open in zed`) and `error` says why.
     Failed {

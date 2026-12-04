@@ -11,6 +11,10 @@ ccm-core.workspace = true
 rune.workspace = true
 # `markdown` adds rune_kit::Markdown; DiffView is in the default build.
 rune-kit = { workspace = true, features = ["markdown"] }
+pulldown-cmark.workspace = true
+# Tool cards read the calls' JSON input; images arrive base64 in the session file.
+serde_json.workspace = true
+base64.workspace = true
 
 [lints]
 workspace = true

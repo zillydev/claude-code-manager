@@ -173,11 +173,14 @@ impl State {
         self.find.errors = errors;
     }
 
-    /// Opens a hit's session in this window, the pane staying on Find.
+    /// Opens a hit's session in this window at its message, the pane staying on Find; the find bar opens there on the
+    /// query's free text.
     pub fn open_hit(&mut self, at: usize) {
         let Some(hit) = self.find.hits.get(at) else { return };
         let (session, message) = (hit.session.clone(), hit.message_uuid.clone());
-        self.open_at(&session, message);
+        let term = self.find.submitted.as_deref().map(|q| SearchQuery::parse(q, 0).text).unwrap_or_default();
+        self.open_at(&session, message.clone());
+        self.find_from_hit(session, message, term);
     }
 
     /// The popup at the caret, while the field has focus on the Find tab and Escape has not closed it.

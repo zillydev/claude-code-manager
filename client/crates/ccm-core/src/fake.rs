@@ -38,7 +38,7 @@ use serve::Shared;
 
 /// Every scenario `FakeBackend::scenario` builds: the shell's `idle` (three idle sessions) and `busy` (the same with
 /// the first one's turn running, so a window hosting it refuses to close), then every one of `DATA_SCENARIOS`.
-pub const SCENARIOS: [&str; 16] = [
+pub const SCENARIOS: [&str; 17] = [
     "idle",
     "busy",
     "inbox",
@@ -55,6 +55,7 @@ pub const SCENARIOS: [&str; 16] = [
     "torture-formatting",
     "lineage-family",
     "rewound-branch",
+    "cards",
 ];
 
 /// The window a scenario's mid-turn sessions were started from, so it owns their hosts: the key the app's first

@@ -73,9 +73,10 @@ pub struct Mode {
     pub compaction_summary: Part<SummaryFold>,
     /// `!` shell-mode stdout and stderr.
     pub shell_output: Height,
-    /// Claude's summarized-thinking lines (`Block::Narration`).
+    /// Summaries of the reasoning: Claude's `· summary` lines (`Block::Narration`) and `∴` lines (summarized
+    /// `Block::Thinking`).
     pub narration: Visibility,
-    /// Thinking text: one clipped line, or the whole text.
+    /// A `∴` line: one clipped line, or the whole text.
     pub thinking: Fold,
     pub system_lines: Visibility,
 }

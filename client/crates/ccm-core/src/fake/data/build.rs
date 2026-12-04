@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{ImageAttachment, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
-use ccm_domain::backend::transcript::{Block, ToolResult, Transcript, Turn, TurnKind, TurnStats};
+use ccm_domain::backend::transcript::{Block, FileChanges, ToolResult, Transcript, Turn, TurnKind, TurnStats};
+use ccm_domain::details::{duration_from_turns, models_from_turns};
 use ccm_domain::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 
 use super::{LiveStart, ScenarioData};
@@ -14,6 +15,9 @@ use crate::fake::script::{Beat, DriverScript, Reply};
 
 /// 2026-12-03T00:00:00Z: every scenario turn is stamped from here.
 pub const BASE_MS: i64 = 1_796_256_000_000;
+
+/// The model and effort a Claude reply records unless a scenario names others.
+pub(super) const OPUS: &str = "claude-opus-4-5";
 
 /// How far apart a session's turns are, and its sessions' first turns.
 const TURN_GAP_MS: i64 = 60_000;
@@ -42,13 +46,21 @@ pub(super) fn line(ns: u32, n: u64) -> String {
 pub(super) struct Book {
     ns: u32,
     n: u64,
+    /// Tool calls minted, for their ids.
+    calls: u64,
     at: i64,
     turns: Vec<Turn>,
 }
 
 impl Book {
     pub(super) fn new(ns: u32) -> Book {
-        Book { ns, n: 0, at: BASE_MS + i64::from(ns % 1000) * SESSION_GAP_MS, turns: Vec::new() }
+        Book { ns, n: 0, calls: 0, at: BASE_MS + i64::from(ns % 1000) * SESSION_GAP_MS, turns: Vec::new() }
+    }
+
+    /// The book's clock started `turns` turn gaps earlier, so a long book can end before its scenario's other sessions.
+    pub(super) fn rewound(mut self, turns: usize) -> Book {
+        self.at = self.at.saturating_sub(i64::try_from(turns).unwrap_or(i64::MAX).saturating_mul(TURN_GAP_MS));
+        self
     }
 
     /// A new line uuid of this session's file.
@@ -79,8 +91,18 @@ impl Book {
         self.push(TurnKind::User { text: text.to_owned(), images: Vec::new() })
     }
 
-    /// An assistant reply of one API message: a line per block, and a result line after each call that has one.
+    /// A prompt with pasted images.
+    pub(super) fn user_with(&mut self, text: &str, images: Vec<ImageAttachment>) -> &mut Book {
+        self.push(TurnKind::User { text: text.to_owned(), images })
+    }
+
+    /// An assistant reply of one API message from Opus at high effort.
     pub(super) fn reply(&mut self, blocks: Vec<Block>) -> &mut Book {
+        self.reply_as(OPUS, Some("high"), blocks)
+    }
+
+    /// An assistant reply of one API message: a line per block, and a result line after each call that has one.
+    pub(super) fn reply_as(&mut self, model: &str, effort: Option<&str>, blocks: Vec<Block>) -> &mut Book {
         let message = format!("msg_{:08x}_{:06}", self.ns, self.n + 1);
         let (mut uuids, mut message_ids) = (Vec::new(), Vec::new());
         for block in &blocks {
@@ -92,7 +114,7 @@ impl Book {
         }
         self.at += TURN_GAP_MS;
         let (Some(uuid), Some(last)) = (uuids.first().cloned(), uuids.last().cloned()) else { return self };
-        let kind = TurnKind::Assistant { model: Some("claude-opus-4-5".to_owned()), effort: Some("high".to_owned()), blocks };
+        let kind = TurnKind::Assistant { model: Some(model.to_owned()), effort: effort.map(str::to_owned), blocks };
         let turn =
             Turn { uuid, uuids, sent_as: None, merged_uuids: Vec::new(), message_ids, fork_uuid: Some(last), at_ms: Some(self.at), kind };
         self.turns.push(turn);
@@ -101,10 +123,19 @@ impl Book {
 
     /// A tool call with its result.
     pub(super) fn tool(&mut self, name: &str, input_json: &str, output: &str, is_error: bool) -> Block {
-        let id = format!("toolu_{:08x}_{:06}", self.ns, self.n + 1);
-        let result = Some(ToolResult::text(id.clone(), output, is_error));
-        let summary = input_json.lines().next().unwrap_or_default().chars().take(80).collect();
-        Block::ToolCall { id, name: name.to_owned(), input_json: input_json.to_owned(), summary, result }
+        let mut call = self.pending(name, input_json);
+        if let Block::ToolCall { id, result, .. } = &mut call {
+            *result = Some(ToolResult::text(id.clone(), output, is_error));
+        }
+        call
+    }
+
+    /// A tool call that never got a result, headed as the store heads it.
+    pub(super) fn pending(&mut self, name: &str, input_json: &str) -> Block {
+        self.calls += 1;
+        let id = format!("toolu_{:08x}_{:06}", self.ns, self.calls);
+        let summary = crate::store::tool_summary(name, input_json);
+        Block::ToolCall { id, name: name.to_owned(), input_json: input_json.to_owned(), summary, result: None }
     }
 
     /// Adds `turn`, keeping its ids (a copy shares its parent's uuids) or giving every line a new one of this file.
@@ -140,8 +171,29 @@ pub(super) fn text(text: &str) -> Block {
     Block::Text { text: text.to_owned() }
 }
 
+/// A `∴` summary, or real thinking when `text` is blank.
 pub(super) fn thinking(text: &str) -> Block {
-    Block::Thinking { text: text.to_owned() }
+    Block::thinking(text)
+}
+
+pub(super) fn narration(text: &str) -> Block {
+    Block::Narration { text: text.to_owned() }
+}
+
+/// `call` with `images` on its result.
+pub(super) fn with_images(mut call: Block, images: Vec<ImageAttachment>) -> Block {
+    if let Block::ToolCall { result: Some(r), .. } = &mut call {
+        r.images = images;
+    }
+    call
+}
+
+/// `call` with the files its command changed on its result.
+pub(super) fn with_changes(mut call: Block, changes: FileChanges) -> Block {
+    if let Block::ToolCall { result: Some(r), .. } = &mut call {
+        r.file_changes = Some(changes);
+    }
+    call
 }
 
 /// A scenario under construction.
@@ -164,6 +216,7 @@ impl Scene {
             settings,
             scripts: BTreeMap::new(),
             live: Vec::new(),
+            images: BTreeMap::new(),
         };
         Scene { data }
     }
@@ -203,7 +256,17 @@ impl Scene {
             lineage: LineageRefs::default(),
         };
         let messages = u32::try_from(turns.len()).unwrap_or(u32::MAX);
-        let stats = TurnStats { input_tokens: total_tokens * 3, output_tokens: total_tokens / 4, context_tokens: total_tokens, messages };
+        let stats = TurnStats {
+            input_tokens: total_tokens * 3,
+            output_tokens: total_tokens / 4,
+            context_tokens: total_tokens,
+            messages,
+            // Agy records no cache writes, so its Details line leaves them out.
+            cache_write_tokens: if provider == Provider::Agy { 0 } else { total_tokens / 2 },
+            cache_read_tokens: total_tokens * 2,
+            duration_secs: duration_from_turns(&turns),
+            models: models_from_turns(&turns),
+        };
         let transcript = Transcript { session: id.clone(), provider, title: title.to_owned(), latest_prompt, turns, branch: None, stats };
         self.data.transcripts.insert(id.clone(), transcript);
         self.data.rows.push(row);
@@ -237,6 +300,11 @@ impl Scene {
         &mut self.data.meta
     }
 
+    /// An image file at `path` on the fake's disk.
+    pub(super) fn image(&mut self, path: &str, image: ImageAttachment) {
+        self.data.images.insert(path.to_owned(), image);
+    }
+
     pub(super) fn branch(&mut self, transcript: Transcript) {
         self.data.branches.push(transcript);
     }
@@ -261,11 +329,14 @@ pub(in crate::fake) fn hands_over(turns: &[Turn]) -> bool {
     matches!(turns.last(), Some(Turn { kind: TurnKind::Assistant { .. }, .. }))
 }
 
-/// `turn` as the Agy store renders it: steps carry no API message ids, and a Gemini model answers.
+/// `turn` as the Agy store renders it: steps carry no API message ids, and a Gemini model answers a reply built for
+/// Claude.
 fn as_agy(turn: &mut Turn) {
     turn.message_ids.clear();
-    if let TurnKind::Assistant { model, .. } = &mut turn.kind {
-        *model = Some("gemini-3-pro-high".to_owned());
+    if let TurnKind::Assistant { model: Some(model), .. } = &mut turn.kind
+        && model.starts_with("claude-")
+    {
+        *model = "gemini-3-pro-high".to_owned();
     }
 }
 

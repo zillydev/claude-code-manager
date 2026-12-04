@@ -16,7 +16,11 @@ pub enum SegField {
     /// A slash command or a `!` shell command.
     Command,
     CommandOutput,
+    /// What a `!` shell command wrote to stderr.
+    Stderr,
     System,
+    TaskSummary,
+    /// A task notification's result.
     TaskText,
     ApiError,
     /// A compaction's kept summary.
@@ -29,14 +33,16 @@ pub enum SegField {
     PeerBody,
 }
 
-const FIELDS: [SegField; 16] = [
+const FIELDS: [SegField; 18] = [
     SegField::UserText,
     SegField::AssistantText,
     SegField::Thinking,
     SegField::Narration,
     SegField::Command,
     SegField::CommandOutput,
+    SegField::Stderr,
     SegField::System,
+    SegField::TaskSummary,
     SegField::TaskText,
     SegField::ApiError,
     SegField::Summary,
@@ -58,7 +64,9 @@ impl SegField {
             SegField::Narration => "narration",
             SegField::Command => "command",
             SegField::CommandOutput => "command-output",
+            SegField::Stderr => "stderr",
             SegField::System => "system",
+            SegField::TaskSummary => "task-summary",
             SegField::TaskText => "task-text",
             SegField::ApiError => "api-error",
             SegField::Summary => "summary",
@@ -77,11 +85,12 @@ impl SegField {
     }
 
     /// Top-to-bottom position within its turn or block: a tool call draws name, summary, input, then result; a
-    /// command its output below it; a peer message its sender above the body.
+    /// command its output (then stderr) below it; a task its summary above the result; a peer message its sender
+    /// above the body.
     pub fn rank(self) -> u8 {
         match self {
-            SegField::CommandOutput | SegField::ToolSummary | SegField::PeerBody => 1,
-            SegField::ToolInput => 2,
+            SegField::CommandOutput | SegField::ToolSummary | SegField::PeerBody | SegField::TaskText => 1,
+            SegField::ToolInput | SegField::Stderr => 2,
             SegField::ToolResult => 3,
             _ => 0,
         }
@@ -170,12 +179,18 @@ fn fields(turn: &Turn, scope: FindScope) -> Vec<(Option<usize>, SegField, &str)>
     let whole = |field, text| seg(None, field, text);
     match &turn.kind {
         TurnKind::User { text, .. } => vec![whole(SegField::UserText, text)],
-        TurnKind::Command { command, output } | TurnKind::Bash { command, output } => {
+        TurnKind::Command { command, output } => {
+            std::iter::once(whole(SegField::Command, command)).chain(output.iter().map(|o| whole(SegField::CommandOutput, o))).collect()
+        }
+        TurnKind::Bash { command, output, stderr } => {
             let output = output.iter().map(|o| whole(SegField::CommandOutput, o));
-            std::iter::once(whole(SegField::Command, command)).chain(output).collect()
+            let stderr = stderr.iter().map(|e| whole(SegField::Stderr, e));
+            std::iter::once(whole(SegField::Command, command)).chain(output).chain(stderr).collect()
         }
         TurnKind::System { text } => vec![whole(SegField::System, text)],
-        TurnKind::TaskNotification { text } => vec![whole(SegField::TaskText, text)],
+        TurnKind::TaskNotification { text, summary, .. } => {
+            summary.iter().map(|s| whole(SegField::TaskSummary, s)).chain([whole(SegField::TaskText, text)]).collect()
+        }
         TurnKind::ApiError { text } => vec![whole(SegField::ApiError, text)],
         TurnKind::PeerMessage { from, text, .. } => vec![whole(SegField::PeerFrom, from), whole(SegField::PeerBody, text)],
         TurnKind::Compaction { summary, .. } => summary.iter().map(|s| whole(SegField::Summary, s)).collect(),
@@ -192,7 +207,7 @@ fn block_fields(bi: usize, block: &Block, scope: FindScope) -> Vec<(Option<usize
     let at = |field, text| seg(Some(bi), field, text);
     match block {
         Block::Text { text } => vec![at(SegField::AssistantText, text)],
-        Block::Thinking { text } => vec![at(SegField::Thinking, text)],
+        Block::Thinking { text, .. } => vec![at(SegField::Thinking, text)],
         Block::Narration { text } => vec![at(SegField::Narration, text)],
         Block::ToolCall { .. } if scope.hide_tool_calls => Vec::new(),
         Block::ToolCall { name, .. } if !scope.tools => vec![at(SegField::ToolName, name)],

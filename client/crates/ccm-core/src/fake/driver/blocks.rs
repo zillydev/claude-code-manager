@@ -128,12 +128,12 @@ impl Player {
     pub(super) fn write_block(&mut self, message_id: &str, kind: BlockKind, body: String, call: Option<Call<'_>>) -> String {
         let uuid = self.line();
         let block = match (kind, call) {
-            (BlockKind::Thinking, _) => Block::Thinking { text: body },
+            (BlockKind::Thinking, _) => Block::thinking(body),
             (BlockKind::ToolUse, Some(call)) => Block::ToolCall {
                 id: call.id.to_owned(),
                 name: call.name.to_owned(),
                 input_json: call.input_json.to_owned(),
-                summary: call.input_json.lines().next().unwrap_or_default().chars().take(80).collect(),
+                summary: crate::store::tool_summary(call.name, call.input_json),
                 result: None,
             },
             _ => Block::Text { text: body },

@@ -1,0 +1,243 @@
+use std::path::PathBuf;
+
+use rune_kit::markdown::Style;
+
+use super::inline::{first_line, paragraphs};
+use super::insight::{Segment, split};
+use super::paths::{Target, is_path, target};
+use super::tables::{BREAK, Kind, breakable, parts};
+
+#[test]
+fn insight_blocks_split_out_and_an_unclosed_one_stays_prose() {
+    let text = "Before.\n`★ Insight ─────`\n- one\n- two\n`─────────`\nAfter.";
+    assert_eq!(
+        split(text),
+        [Segment::Markdown("Before.".into()), Segment::Insight("- one\n- two".into()), Segment::Markdown("After.".into())]
+    );
+    assert_eq!(split("`★ Insight`\nno close"), [Segment::Markdown("`★ Insight`\nno close".into())]);
+    assert!(split("").is_empty());
+}
+
+#[test]
+fn inline_code_names_a_file_when_it_reads_as_a_path() {
+    for path in ["src/lib.rs", "~/notes.md", "Cargo.toml", "crates/ccm-ui/", "./run.sh", "a.b.json"] {
+        assert!(is_path(path), "{path}");
+    }
+    for code in ["cargo test", "https://x.dev/a", "fn main()", "1.5", "--flag", "x", "foo.", "Vec<u8>", "//"] {
+        assert!(!is_path(code), "{code}");
+    }
+}
+
+#[test]
+fn markdown_on_one_line_keeps_its_inline_styles() {
+    let line = first_line("**Checking the cache** before `editing`\nthen more");
+    let words: Vec<String> = line.text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect()).collect();
+    assert_eq!(words, ["Checking", "the", "cache", "before", "editing"], "{line:?}");
+    assert!(line.spans.iter().any(|&(a, b, st)| st == Style::Strong && &line.text[a..b] == "Checking the cache"), "{line:?}");
+    assert!(line.spans.iter().any(|&(a, b, st)| st == Style::Code && line.text[a..b].contains("editing")), "{line:?}");
+    assert_eq!(first_line("- first item\n- second").text, "first item");
+    assert_eq!(first_line("```rust\nlet x = 1;\nlet y;\n```").text, "let x = 1;");
+
+    let flowing = paragraphs("Checked *both* caches.\n\nThen ran it.").unwrap_or_else(|| panic!("paragraphs only"));
+    assert_eq!(flowing.text, "Checked both caches. Then ran it.");
+    assert!(flowing.spans.iter().any(|&(a, b, st)| st == Style::Em && &flowing.text[a..b] == "both"), "{flowing:?}");
+    assert!(paragraphs("Text\n\n- a list").is_none(), "a list needs the whole renderer");
+}
+
+#[test]
+fn a_link_opens_on_the_web_or_resolves_to_a_file_in_the_sessions_folder() {
+    let (cwd, home) = (Some("/work/app"), Some("/Users/me"));
+    let file = |p: &str| Some(Target::File(PathBuf::from(p)));
+    assert_eq!(target("https://x.dev/a", cwd, home), Some(Target::Web("https://x.dev/a".into())));
+    assert_eq!(target("mailto:me@x.dev", cwd, home), Some(Target::Web("mailto:me@x.dev".into())));
+    assert_eq!(target("src/lib.rs", cwd, home), file("/work/app/src/lib.rs"));
+    assert_eq!(target("./run.sh", cwd, home), file("/work/app/run.sh"));
+    assert_eq!(target("src/lib.rs:12", cwd, home), file("/work/app/src/lib.rs"));
+    assert_eq!(target("src/lib.rs:12:4", cwd, home), file("/work/app/src/lib.rs"));
+    assert_eq!(target("src/lib.rs:10-20", cwd, home), file("/work/app/src/lib.rs"));
+    assert_eq!(target("~/notes.md", cwd, home), file("/Users/me/notes.md"));
+    assert_eq!(target("/etc/hosts#L3", cwd, home), file("/etc/hosts"));
+    assert_eq!(target("file:///work/My%20App/a.rs:7", cwd, home), file("/work/My App/a.rs"));
+    assert_eq!(target("file://localhost/tmp/x", cwd, home), file("/tmp/x"));
+    assert_eq!(target("ccm://open/x", cwd, home), None, "another app's scheme");
+    assert_eq!(target("HTTPS://x.dev/A", cwd, home), Some(Target::Web("https://x.dev/A".into())), "a scheme in any case");
+    assert_eq!(target("FILE:///tmp/x", cwd, home), file("/tmp/x"));
+    assert_eq!(target("file://build-box/tmp/x", cwd, home), None, "another machine's file");
+    assert_eq!(target("file://localhostile/x", cwd, home), None);
+    assert_eq!(target("~/notes.md", cwd, None), None, "no home to expand `~` against");
+    for other in ["tel:5551234", "sms:+15551234", "data:text/plain,hi", "javascript:alert(1)", "TEL:12"] {
+        assert_eq!(target(other, cwd, home), None, "{other} is no file");
+    }
+    assert_eq!(target("Makefile:12", cwd, home), file("/work/app/Makefile"), "a file with a line, not a scheme");
+    assert_eq!(target("src/lib.rs", None, home), None, "a relative path needs the session's folder");
+    assert_eq!(target("", cwd, home), None);
+}
+
+#[test]
+fn a_table_cells_long_path_takes_breaks_and_nothing_else_does() {
+    let path = "/fake/code/deeply/nested/directory/file_0.rs";
+    let src = format!(
+        "Outside {path} stays.\n\n| Path | Code | Link | Short |\n|---|---|---|---|\n| {path} | `code_span_that_does_not_break` | https://example.com/a/very/long/link | a b |\n"
+    );
+    let out = breakable(&src);
+    let unbroken = out.replace(BREAK, "");
+    assert_eq!(unbroken, src, "only breaks are added");
+    assert!(out.starts_with(&format!("Outside {path} stays.")), "prose outside a table keeps its path whole");
+    assert!(out.contains(&format!("/{BREAK}fake/{BREAK}code/{BREAK}deeply")), "{out}");
+    assert!(out.contains(&format!("code_{BREAK}span_{BREAK}that")), "code breaks after its separators: {out}");
+    assert!(out.contains("https://example.com/a/very/long/link"), "a bare link stays whole: {out}");
+    assert!(out.contains("| a b |"));
+    let run = breakable("| x |\n|---|\n| abcdefghijklmnopqrstuvwxyz |\n").replace(BREAK, "^");
+    assert!(run.contains("abcdefghijkl^mnopqrstuvwx^yz"), "a long word breaks every run: {run}");
+    assert!(matches!(breakable("no tables here"), std::borrow::Cow::Borrowed(_)));
+}
+
+#[test]
+fn a_document_splits_into_runs_around_its_top_level_tables() {
+    let src = "## Head\n\nBefore.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- after\n\n> quoted\n\n| c |\n|---|\n| 3 |\n";
+    let got = parts(src);
+    let shape: Vec<(bool, Kind, Kind)> = got.iter().map(|p| (p.table, p.first, p.last)).collect();
+    assert_eq!(
+        shape,
+        [
+            (false, Kind::Heading(2), Kind::Para),
+            (true, Kind::Table, Kind::Table),
+            (false, Kind::List, Kind::Quote),
+            (true, Kind::Table, Kind::Table)
+        ]
+    );
+    assert_eq!(got[0].src, "## Head\n\nBefore.\n");
+    assert!(got[1].src.starts_with("| a | b |") && got[1].src.contains("| 1 | 2 |"), "{:?}", got[1].src);
+    assert!(got[2].src.starts_with("- after") && got[2].src.trim_end().ends_with("> quoted"), "{:?}", got[2].src);
+    assert_eq!(parts("> | in | quote |\n> |---|---|\n> | 1 | 2 |\n").len(), 1, "a table inside a quote stays in its run");
+}
+
+#[test]
+fn find_matches_markdown_as_drawn_and_maps_each_match_to_the_source_it_draws() {
+    use ccm_domain::find::matcher::{FindOpts, Matcher};
+
+    use super::find::Text;
+    let m = |q: &str| Matcher::compile(q, FindOpts::default()).unwrap_or_else(|e| panic!("{e}"));
+    let doc = Text::markdown("An **alpha** and [a link](https://x.dev/alpha).");
+    let Text::Markdown { src, .. } = &doc else { panic!("markdown") };
+    let found = doc.find(&m("alpha and a"));
+    assert_eq!(found.len(), 1, "one match across the bold and the link text");
+    let drawn: String = found[0].ranges.iter().map(|r| &src[r.clone()]).collect();
+    assert_eq!(drawn, "alpha and a", "no `**`, no `[`: {:?}", found[0]);
+    assert_eq!(found[0].shown, Some((0, 3..14)), "and where it sits in the paragraph's drawn text");
+    assert_eq!(doc.find(&m("x.dev")).len(), 0, "a link's target is not drawn");
+    let path = "/srv/very/long/path/to/some/module/file.rs";
+    let table = Text::markdown(&format!("| a | b |\n|---|---|\n| {path} | x |\n"));
+    let Text::Markdown { src, .. } = &table else { panic!("markdown") };
+    assert!(src.contains(super::tables::BREAK), "the cell's path takes breaks");
+    let found = table.find(&m("module/file"));
+    assert_eq!(found.len(), 1, "a match runs across a break");
+    let drawn: String = found[0].ranges.iter().map(|r| &src[r.clone()]).collect::<String>().replace(super::tables::BREAK, "");
+    assert_eq!(drawn, "module/file");
+    let plain = Text::Plain("x alpha".into()).find(&m("alpha"));
+    assert_eq!(
+        plain.iter().map(|f| (f.ranges.clone(), f.shown.clone())).collect::<Vec<_>>(),
+        [(std::iter::once(2..7).collect::<Vec<_>>(), None)]
+    );
+}
+
+#[test]
+fn a_copied_turn_draws_at_twice_its_size_until_it_would_pass_the_texture_limit() {
+    use super::capture_scale;
+    assert_eq!(capture_scale(400.0, 16384.0), Some(2.0));
+    assert_eq!(capture_scale(16384.0, 16384.0), Some(1.0));
+    assert_eq!(capture_scale(32768.0, 16384.0), Some(0.5), "half scale still captures");
+    assert_eq!(capture_scale(32769.0, 16384.0), None, "past half scale it is too tall");
+    assert_eq!(capture_scale(0.0, 16384.0), Some(2.0));
+}
+
+/// The torture session's "Mix quotes and lists." reply parses as lists inside quotes inside lists all the way down,
+/// never as indented code (a line indented past its container's content reads as code).
+#[test]
+fn the_torture_mix_nests_lists_and_quotes_in_each_other_all_the_way_down() {
+    use ccm_domain::backend::transcript::{Block, TurnKind};
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+
+    let Some(d) = ccm_core::fake::scenario_data("torture-formatting") else { panic!("no torture scenario") };
+    let turns = d.transcripts.values().flat_map(|t| &t.turns);
+    let mut after_prompt = false;
+    let mut mix = None;
+    for turn in turns {
+        match &turn.kind {
+            TurnKind::User { text, .. } => after_prompt = text == "Mix quotes and lists.",
+            TurnKind::Assistant { blocks, .. } if after_prompt => {
+                mix = blocks.iter().find_map(|b| if let Block::Text { text } = b { Some(text.clone()) } else { None });
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(mix) = mix else { panic!("no mix reply") };
+    let (mut depth, mut deepest, mut indented, mut items) = (0, 0, 0, 0);
+    for event in Parser::new_ext(&mix, pulldown_cmark::Options::all()) {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => indented += 1,
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_)) => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => depth -= 1,
+            Event::Start(Tag::Item) => items += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(indented, 0, "no line of the mix reads as indented code");
+    assert_eq!(items, 24, "every item is a list item");
+    // The outer quote, a list per item and a quote in every other item.
+    assert_eq!(deepest, 1 + 24 + 12, "lists and quotes nest in each other down the mix");
+}
+
+#[test]
+fn a_reply_names_its_local_images_and_the_image_paths_in_its_prose_code() {
+    use super::shots::{code_path, named, resolve};
+    assert_eq!(resolve("/tmp/a.PNG", None).as_deref(), Some("/tmp/a.PNG"));
+    assert_eq!(resolve("file:///tmp/my%20shot.png", None).as_deref(), Some("/tmp/my shot.png"));
+    assert_eq!(resolve("./shots/b.jpg", Some("/work/app/")).as_deref(), Some("/work/app/shots/b.jpg"));
+    assert_eq!(resolve("~/c.webp", None).as_deref(), Some("~/c.webp"));
+    for remote in ["https://x.dev/a.png", "data:image/png;base64,AA", "//cdn/a.png", "/tmp/notes.txt", "b.png"] {
+        assert_eq!(resolve(remote, None), None, "{remote}");
+    }
+    assert_eq!(code_path(" /tmp/x.gif "), Some("/tmp/x.gif"));
+    assert_eq!([code_path("docs/x.png"), code_path("//x.png"), code_path("/tmp/x.rs")], [None, None, None]);
+    let src = "![a](/s/a.png) and `/s/b.png`, `/s/b.png` again\n\n- item `~/c.png`\n\n# `/s/heading.png`\n\n```\n/s/fence.png\n```\n\n\
+| `/s/cell.png` |\n|---|\n| x |\n\n> `/s/quoted.png`";
+    let n = named(src);
+    assert_eq!(n.images, ["/s/a.png"]);
+    assert_eq!(n.code, ["/s/b.png", "~/c.png", "/s/quoted.png"], "a paragraph's and an item's own code, each once");
+}
+
+#[test]
+fn a_saved_screenshot_pairs_with_the_path_its_tool_said() {
+    use ccm_domain::backend::chat::ImageAttachment;
+    use ccm_domain::backend::transcript::{Block, ToolResult, Turn, TurnKind};
+    let img = |n: &str| ImageAttachment { media_type: "image/png".into(), base64: n.into() };
+    let call = |text: &str, images: Vec<ImageAttachment>| Block::ToolCall {
+        id: "t".into(),
+        name: "mcp__claude-in-chrome__computer".into(),
+        input_json: "{}".into(),
+        summary: String::new(),
+        result: Some(ToolResult { tool_id: "t".into(), text: text.into(), is_error: false, images, file_changes: None }),
+    };
+    let blocks = vec![
+        call("Took it.\n  Screenshot saved to: /tmp/one.png\n", vec![img("1")]),
+        call("Screenshot saved to: /tmp/a.png\nScreenshot saved to: /tmp/b.png", vec![img("2")]),
+    ];
+    let turn = Turn {
+        uuid: "a".into(),
+        uuids: vec![],
+        sent_as: None,
+        merged_uuids: vec![],
+        message_ids: vec![],
+        fork_uuid: None,
+        at_ms: None,
+        kind: TurnKind::Assistant { model: None, effort: None, blocks },
+    };
+    let saved = super::shots::saved(&[turn]);
+    assert_eq!(saved.get("/tmp/one.png"), Some(&img("1")));
+    assert_eq!(saved.len(), 1, "two paths for one image pair with neither");
+}

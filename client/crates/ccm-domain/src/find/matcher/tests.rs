@@ -103,7 +103,7 @@ fn sample() -> Vec<Turn> {
             model: None,
             effort: None,
             blocks: vec![
-                Block::Thinking { text: s("a bug?") },
+                Block::thinking(s("a bug?")),
                 tool("bug-tool", "bug summary", r#"{"q":"bug"}"#, Some("bug bug")),
                 Block::Text { text: s("fixed the bug") },
             ],
@@ -157,13 +157,22 @@ fn every_drawn_text_field_is_searched() {
     let s = || String::from("hit");
     let turns = vec![
         turn(TurnKind::Assistant { model: None, effort: None, blocks: vec![Block::Narration { text: s() }] }),
-        turn(TurnKind::Bash { command: s(), output: Some(s()) }),
+        turn(TurnKind::Bash { command: s(), output: Some(s()), stderr: Some(s()) }),
         turn(TurnKind::System { text: s() }),
-        turn(TurnKind::TaskNotification { text: s() }),
+        turn(TurnKind::TaskNotification { text: s(), status: Some(s()), summary: Some(s()) }),
         turn(TurnKind::ApiError { text: s() }),
     ];
     let all = transcript_matches(&turns, &matcher("hit", PLAIN), FindScope::default());
-    let expected = ["0:0:narration@0", "1:-:command@0", "1:-:command-output@0", "2:-:system@0", "3:-:task-text@0", "4:-:api-error@0"];
+    let expected = [
+        "0:0:narration@0",
+        "1:-:command@0",
+        "1:-:command-output@0",
+        "1:-:stderr@0",
+        "2:-:system@0",
+        "3:-:task-summary@0",
+        "3:-:task-text@0",
+        "4:-:api-error@0",
+    ];
     assert_eq!(ids(&all), expected);
 }
 
@@ -196,7 +205,7 @@ fn the_bar_starts_in_the_opened_turn_or_after_it() {
     assert_eq!(start_match_index(&[at(1, 0), at(4, 10), at(4, 50), at(9, 0)], 4), 1);
     assert_eq!(start_match_index(&[at(1, 0), at(6, 0), at(9, 0)], 4), 1, "falls forward");
     assert_eq!(start_match_index(&[at(1, 0), at(2, 0)], 4), 1, "falls back to the last");
-    assert_eq!(start_match_index(&[], 4), 0);
+    assert_eq!(start_match_index::<FindMatch>(&[], 4), 0);
 }
 
 #[test]
@@ -215,5 +224,5 @@ fn the_active_match_after_a_search() {
     assert_eq!(active_index_after_search(2, &all, true, None), 0, "a fresh query starts over");
     assert_eq!(active_index_after_search(1, &all, false, None), 1, "otherwise keeps its place");
     assert_eq!(active_index_after_search(7, &all, false, None), 2, "clamped");
-    assert_eq!(active_index_after_search(3, &[], false, None), 0);
+    assert_eq!(active_index_after_search::<FindMatch>(3, &[], false, None), 0);
 }

@@ -1,0 +1,13 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:00000a01-5e55-4000-8000-000000000a01", "wait_s": 1},
+  {"t": 1.0, "type": "key", "name": "]", "cmd": true},
+  {"t": 1.4, "type": "key", "name": "]", "cmd": true},
+  {"t": 2.0, "type": "mark", "name": "stepped"},
+  {"t": 2.2, "type": "key", "name": "d", "cmd": true, "shift": true},
+  {"t": 2.6, "type": "key", "name": "f", "cmd": true},
+  {"t": 2.8, "type": "type", "text": "module 12."},
+  {"t": 3.4, "type": "mark", "name": "found"},
+  {"t": 3.6, "type": "key", "name": "g", "cmd": true},
+  {"t": 4.2, "type": "mark", "name": "end"}
+]

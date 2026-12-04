@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ccm_core::store::{SessionFile, Tail};
 use ccm_domain::Provider;
-use ccm_domain::backend::transcript::{Block, Transcript, TranscriptDelta, TurnKind, TurnStats};
+use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, TurnStats};
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use serde_json::json;
 
@@ -19,29 +19,8 @@ struct View {
 
 impl View {
     fn apply(&mut self, d: TranscriptDelta) {
-        let from = usize::try_from(d.from).unwrap_or(usize::MAX);
-        assert!(from <= self.t.turns.len(), "a delta starts inside the view: {} > {}", d.from, self.t.turns.len());
-        self.t.turns.truncate(from);
-        self.t.turns.extend(d.turns);
-        for r in d.results {
-            for turn in &mut self.t.turns {
-                let TurnKind::Assistant { blocks, .. } = &mut turn.kind else { continue };
-                for b in blocks {
-                    if let Block::ToolCall { id, result, .. } = b
-                        && *id == r.tool_id
-                    {
-                        *result = Some(r.clone());
-                    }
-                }
-            }
-        }
-        if let Some(title) = d.title {
-            self.t.title = title;
-            self.t.latest_prompt = d.latest_prompt;
-        }
-        if let Some(stats) = d.stats {
-            self.t.stats = stats;
-        }
+        assert!(d.from as usize <= self.t.turns.len(), "a delta starts inside the view: {} > {}", d.from, self.t.turns.len());
+        self.t.apply(d);
     }
 
     fn drain(&mut self, tail: &mut Tail) {

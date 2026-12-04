@@ -5,8 +5,10 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
+use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::lineage::build_tree;
 use ccm_domain::{Command, Event, SessionId};
+use claude_code_manager_core::image_file;
 
 use crate::persist::open_in_zed;
 use crate::store::SessionFile;
@@ -59,7 +61,7 @@ impl Shared {
                 Err(error) => self.failed("meta", error.to_string()),
             },
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
-            Command::Fork { session, at_message } => self.fork(&session, &at_message),
+            Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
             Command::Delete { sessions } => self.delete(sessions),
             Command::Lineage { session } => {
                 // Lists a session written a moment ago before the tree is built.
@@ -85,6 +87,11 @@ impl Shared {
                     self.failed("open in zed", error);
                 }
             }
+            Command::ReadImage { path } => {
+                let read = image_file::read_image_at(&path, self.programs.home.as_deref(), image_file::MAX_IMAGE_BYTES);
+                let read = read.map(|i| ImageAttachment { media_type: i.media_type, base64: i.data });
+                self.push([Event::ImageRead { path, read }]);
+            }
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
         }
     }
@@ -97,17 +104,18 @@ impl Shared {
     }
 
     /// Copies `session` up to `at_message`; the list is sent again first, so the window can open the copy at once.
-    fn fork(&self, session: &SessionId, at_message: &str) {
-        let Some(row) = self.row(session) else { return self.failed("fork", format!("no session {session} is listed")) };
+    fn fork(&self, session: &SessionId, at_message: &str, ask: u64) {
+        let answer = |made| Event::Forked { from: session.clone(), ask, made };
+        let Some(row) = self.row(session) else { return self.push([answer(Err(format!("no session {session} is listed")))]) };
         match self.store.fork(&SessionFile::from(&row), at_message) {
             Ok(forked) => {
                 for repair in forked.repairs {
                     eprintln!("ccm-core: fork of {session}: {repair}");
                 }
                 self.refresh(false);
-                self.push([Event::Forked { from: session.clone(), session: forked.session }]);
+                self.push([answer(Ok(forked.session))]);
             }
-            Err(error) => self.failed("fork", error),
+            Err(error) => self.push([answer(Err(error))]),
         }
     }
 }

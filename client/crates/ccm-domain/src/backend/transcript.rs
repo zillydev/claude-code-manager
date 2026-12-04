@@ -19,7 +19,8 @@ pub struct Transcript {
 }
 
 /// What the live tail found since the last delta. `turns` replaces the transcript's turns from `from` on (the last
-/// turn may have grown); `results` settle tool calls already shown.
+/// turn may have grown); `results` settle tool calls already shown. `title` and `latest_prompt` are the heading and
+/// change together: a delta with a title carries the latest prompt as it now stands.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptDelta {
     pub from: u32,
@@ -32,10 +33,36 @@ pub struct TranscriptDelta {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnStats {
+    /// Every input token the API processed, cache reads and writes included.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub context_tokens: u64,
     pub messages: u32,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// From the first line's time to the last's.
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
+    /// Most used first.
+    #[serde(default)]
+    pub models: Vec<ModelUsage>,
+}
+
+/// How many reply lines one model wrote, and at which reasoning efforts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub model: String,
+    pub lines: u32,
+    /// Most used first; lines that recorded no effort are left out.
+    pub efforts: Vec<EffortUsage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortUsage {
+    pub effort: String,
+    pub lines: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,16 +101,24 @@ pub enum TurnKind {
         command: String,
         output: Option<String>,
     },
-    /// A `!` shell command typed in the TUI.
+    /// A `!` shell command typed in the TUI; `output` is its stdout.
     Bash {
         command: String,
         output: Option<String>,
+        #[serde(default)]
+        stderr: Option<String>,
     },
     System {
         text: String,
     },
+    /// A background task's end: `summary` heads it, `status` chips it (`completed`, `failed`, `stopped`) and `text` is
+    /// the task's result.
     TaskNotification {
         text: String,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        summary: Option<String>,
     },
     /// A message another Claude session sent this one.
     PeerMessage {
@@ -113,10 +148,14 @@ pub enum Block {
     Text {
         text: String,
     },
+    /// `summarized`: a `∴` summary of the reasoning (Claude 2.1.326+, every Agy thought), which `Mode::narration`
+    /// governs. Otherwise real thinking, which Claude persists empty and nothing draws.
     Thinking {
         text: String,
+        #[serde(default)]
+        summarized: bool,
     },
-    /// Claude's summarized-thinking line.
+    /// Claude's `· summary` line: a thinking block carrying a short summary of the reasoning.
     Narration {
         text: String,
     },
@@ -138,6 +177,77 @@ pub struct ToolResult {
     pub images: Vec<ImageAttachment>,
     /// The files a shell command changed (Claude Code's `bashEditDiff`).
     pub file_changes: Option<FileChanges>,
+}
+
+impl Transcript {
+    /// Folds a delta in as the contract says: turns replace from `from`, results settle their calls, a new heading
+    /// replaces title and latest prompt together. Folding the same delta twice changes nothing. Returns the indexes of
+    /// the turns whose content changed, as `TranscriptDelta::apply_turns` does.
+    pub fn apply(&mut self, delta: TranscriptDelta) -> Vec<usize> {
+        let changed = delta.apply_turns(&mut self.turns);
+        if let Some(title) = delta.title {
+            self.title = title;
+            self.latest_prompt = delta.latest_prompt;
+        }
+        if let Some(stats) = delta.stats {
+            self.stats = stats;
+        }
+        changed
+    }
+}
+
+impl TranscriptDelta {
+    /// The delta's turns and results folded into `turns`: the indexes of turns whose content changed, ascending. Turns
+    /// starting past the end would leave a gap (no tail sends that), so only the results of such a delta land.
+    pub fn apply_turns(&self, turns: &mut Vec<Turn>) -> Vec<usize> {
+        let from = usize::try_from(self.from).unwrap_or(usize::MAX);
+        let mut changed = Vec::new();
+        if from <= turns.len() {
+            turns.truncate(from);
+            turns.extend(self.turns.iter().cloned());
+            changed.extend(from..turns.len());
+        }
+        let from = from.min(turns.len());
+        // A call settled twice in one delta keeps the last result, as applying them in order would leave it.
+        let mut seen = std::collections::HashSet::new();
+        let last: Vec<&ToolResult> = self.results.iter().rev().filter(|r| seen.insert(r.tool_id.as_str())).collect();
+        for result in last {
+            for (at, turn) in turns.iter_mut().enumerate().take(from) {
+                if turn.settle(result) && !changed.contains(&at) {
+                    changed.push(at);
+                }
+            }
+        }
+        changed.sort_unstable();
+        changed
+    }
+}
+
+impl Turn {
+    /// Shows `result` under the call it answers, if this turn made that call; true when that changed the turn.
+    pub fn settle(&mut self, result: &ToolResult) -> bool {
+        let TurnKind::Assistant { blocks, .. } = &mut self.kind else { return false };
+        let mut changed = false;
+        for b in blocks {
+            if let Block::ToolCall { id, result: slot, .. } = b
+                && *id == result.tool_id
+                && slot.as_ref() != Some(result)
+            {
+                *slot = Some(result.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+impl Block {
+    /// A thinking block as a file holds it: Claude persists real thinking as an empty string, so any text is a summary.
+    pub fn thinking(text: impl Into<String>) -> Block {
+        let text = text.into();
+        let summarized = !text.trim().is_empty();
+        Block::Thinking { text, summarized }
+    }
 }
 
 impl ToolResult {
@@ -180,3 +290,6 @@ pub struct Hunk {
     pub new_lines: u64,
     pub lines: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests;

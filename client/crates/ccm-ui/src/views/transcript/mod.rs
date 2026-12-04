@@ -1,0 +1,146 @@
+//! The open session's transcript under its header: one scroll across the pane holding the reading column (centred
+//! at Settings' width, or the pane's), its rows a virtual list keyed by turn that sticks to the bottom while the reader
+//! is there, keeps the reader's place when the width changes, and makes one selection of every body (copied without
+//! the break opportunities a table cell's long path takes); and the ↑/↓ buttons floating over its bottom right.
+//!
+//! Every row is built by `row::build` from its row model and a `RowCtx`, never from `State`; the diffs its cards hold
+//! and its head's hover actions come through `embed::Embed`, which the window's state implements (a `DiffView` reads
+//! its state there). The list wraps each row in its gap, its jump flash, the report that feeds the height cache, its
+//! hover and its right-click menu. Over the scroll's right edge sit the mark lane (the scroll making room for it) and
+//! find's ruler; the fork this window just made sits over the first row.
+
+mod actions;
+pub mod banners;
+mod body;
+pub mod capture;
+pub mod cards;
+pub mod ctx;
+pub mod embed;
+pub mod find_bar;
+mod jump;
+mod lane;
+pub mod lightbox;
+mod marks;
+mod notes;
+mod prose;
+mod reply;
+pub mod row;
+mod ruler;
+mod shots;
+pub mod turn_menu;
+mod user;
+
+use std::borrow::Cow;
+use std::rc::Rc;
+
+use rune::{El, GrowthSpec, PointerPress, ScrollSpec, Tx, col, memo};
+
+use crate::state::State;
+use crate::state::row_menu::MenuAnchor;
+use crate::state::transcript::SCROLL;
+use crate::tokens::opacity;
+use crate::tokens::transcript::{FLASH_RING, estimate};
+use crate::tokens::{Theme, radii, size};
+use crate::transcript::tables::BREAK;
+use crate::views::parts::transcript_scrolling;
+use ctx::RowCtx;
+
+/// The rows' column, which the reading width bounds.
+pub const ROWS: &str = "reading-column";
+
+pub(super) fn transcript(s: &State, t: &Theme) -> El {
+    let tv = s.transcript_view();
+    let c = t.chat();
+    let shows_lane = !tv.lane().is_empty();
+    let cx = Rc::new(RowCtx::new(t, s.mode(), tv.text_w(t), tv.tables()));
+    let build = Rc::clone(&cx);
+    let mut rows = col()
+        .key(ROWS)
+        .w_full()
+        .pt(c.pad_top)
+        .pb(c.pad_bottom)
+        .growth(GrowthSpec::default())
+        .selection_group(true)
+        .selection_copy(|sel| sel.text().contains(BREAK).then(|| sel.text().replace(BREAK, "")))
+        .virtual_rows(
+            tv.rows().len(),
+            estimate::ROW,
+            |s: &State, at| Cow::Borrowed(s.transcript_view().row_key(at)),
+            move |s: &State, at| row_at(s, at, &build),
+        )
+        .virtual_rows_version(tv.version())
+        .on_visible_rows(|s: &mut State, rows| s.transcript_showing(rows))
+        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_content(rect, tx));
+    if let Some(w) = t.reading_w {
+        rows = rows.max_w(w);
+    }
+    let viewport = col()
+        .key(SCROLL)
+        .w_full()
+        .grow(size::FILL)
+        .min_h(size::ZERO)
+        .pl(c.pad_left)
+        .pr(tv.pad_right(t))
+        .items_center()
+        .scroll_anchor()
+        .on_at_bottom_if(|s: &mut State, at| s.transcript_at_bottom(at))
+        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_viewport(rect, tx))
+        .children(banners::fork(s, t).map(|b| fork_slot(b, t)))
+        .child(rows);
+    let pane_w = tv.scroll.viewport().map_or(size::ZERO, |v| v[2]);
+    let jump = jump::buttons(tv.scroll.buttons(), t.jump_right(pane_w, shows_lane), &cx);
+    let ruler = tv.scroll.viewport().and_then(|v| ruler::ruler(tv, v[3], &cx));
+    let lane = lane::lane(tv, s.find_bar.is_open(), &cx);
+    col()
+        .key("transcript")
+        .w_full()
+        .grow(size::FILL)
+        .min_h(size::ZERO)
+        .child(transcript_scrolling(viewport, ScrollSpec::stick_bottom(), t))
+        .children(lane)
+        .children(ruler)
+        .children(jump)
+}
+
+/// The fork banner as the reading column's first piece, above the rows' own top padding.
+fn fork_slot(banner: El, t: &Theme) -> El {
+    let slot = col().key("fork-slot").w_full().pt(t.chat().pad_top).child(banner);
+    match t.reading_w {
+        Some(w) => slot.max_w(w),
+        None => slot,
+    }
+}
+
+/// Row `at` in its gap, ringed while a jump flashes it, reporting its height to the cache; its body is memoised on
+/// `RowCtx::version`.
+fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
+    let tv = s.transcript_view();
+    let Some((row, turn)) = tv.row(at).and_then(|r| Some((r, tv.turns().get(r.turn)?))) else { return col() };
+    // The memo keys the root it wraps, so the builder's own root keeps its key one level down; the column clips what
+    // runs past it sideways (a list nested deeper than the column is wide), as the Tauri scroller's `overflow-x-hidden`.
+    // The head's actions read the window's menus and copies beyond the row, so they join the memo's version.
+    let version = (cx.version(row), actions::chrome(s, &row.key));
+    let body = memo(format!("body:{}", row.key), version, || {
+        s.view_stats.row_built();
+        col().w_full().clip_rounded(size::ZERO).child(row::build(row, turn, cx, s))
+    });
+    let ring = col().key("ring").w_full().radius(radii::CONTROL).child(body);
+    let ring = if tv.flashing() == Some(row.key.as_str()) { ring.outline(FLASH_RING, size::ZERO, cx.t.p.accent) } else { ring };
+    let (key, menu_key, dark) = (row.key.clone(), row.key.clone(), cx.t.p.dark);
+    let wrapper = col()
+        .w_full()
+        .pt(row::gap(row.gap, &cx.c))
+        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.row_measured(&key, rect, tx))
+        .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
+            s.open_turn_menu(menu_key.clone(), MenuAnchor::Point(at), dark);
+        })
+        .child(ring);
+    match tv.hover(&row.key).cloned() {
+        // Live, so rows moving under a still pointer as the list scrolls never run the view.
+        Some(hover) => wrapper.on_hover_change_any(move |inside, tx| {
+            hover.set(if inside { opacity::SHOWN } else { opacity::HIDDEN });
+            tx.live_only();
+        }),
+        None => wrapper,
+    }
+}

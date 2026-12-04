@@ -6,6 +6,10 @@ use super::testkit::{assistant, call, text, turn, user};
 use super::*;
 use crate::backend::transcript::{Block, Turn, TurnKind};
 
+fn real_thinking() -> Block {
+    Block::Thinking { text: String::new(), summarized: false }
+}
+
 fn ids() -> Vec<&'static str> {
     MODES.iter().map(|m| m.id).collect()
 }
@@ -80,12 +84,14 @@ fn conversation_keeps_the_prose() {
         assistant(&["a1"], vec![call("Bash", Some("ok"))]),
         assistant(&["a2"], vec![text("done"), call("Bash", Some("ok"))]),
         turn(&["s1"], TurnKind::System { text: "compacting".into() }),
-        turn(&["t1"], TurnKind::TaskNotification { text: "agent done".into() }),
-        assistant(&["a3"], vec![Block::Thinking { text: "hmm".into() }]),
+        turn(&["t1"], TurnKind::TaskNotification { text: "agent done".into(), status: None, summary: None }),
+        assistant(&["a3"], vec![real_thinking()]),
         assistant(&["a4"], vec![Block::Narration { text: "looking".into() }]),
+        assistant(&["a5"], vec![Block::thinking("Compare the caches.")]),
+        assistant(&["a6"], vec![Block::thinking("Read first."), text("Read.")]),
     ];
     let kept = by_id("conversation").kept(&turns);
-    assert_eq!(kept, [0, 2, 5], "a thinking-only reply renders as it does in the default");
+    assert_eq!(kept, [0, 2, 5, 8], "a reply of real thinking alone renders as in the default; one of summaries alone drops");
     assert_eq!(by_id("default").kept(&turns), (0..turns.len()).collect::<Vec<_>>());
     let applied = by_id("conversation").apply(&turns);
     assert!(std::ptr::eq(applied[1], &turns[2]), "apply borrows the original turns");
@@ -116,7 +122,10 @@ fn an_answered_question_stays_when_tool_calls_are_hidden() {
 fn a_reply_draws_only_once_a_block_does() {
     let m = by_id("default");
     let waiting = |id: &str| id == "t-AskUserQuestion";
-    assert!(!m.turn_draws(&assistant(&["a"], vec![Block::Thinking { text: "x".into() }]), waiting));
+    assert!(!m.turn_draws(&assistant(&["a"], vec![real_thinking()]), waiting));
+    let summary = assistant(&["a"], vec![Block::thinking("Read the cache first.")]);
+    assert!(m.turn_draws(&summary, waiting), "a ∴ line draws");
+    assert!(!by_id("conversation").turn_draws(&summary, waiting), "hidden with narration");
     assert!(!m.turn_draws(&assistant(&["a"], vec![call("AskUserQuestion", None)]), waiting));
     assert!(m.turn_draws(&assistant(&["a"], vec![call("AskUserQuestion", None), text("hi")]), waiting));
     assert!(m.turn_draws(&user("u", "hi"), waiting));
@@ -146,13 +155,26 @@ fn any_one_hiding_knob_makes_a_mode_drop_turns() {
         assistant(&["a"], vec![call("Bash", Some("ok"))]),
         assistant(&["n"], vec![Block::Narration { text: "n".into() }]),
         turn(&["s"], TurnKind::System { text: "s".into() }),
-        turn(&["t"], TurnKind::TaskNotification { text: "t".into() }),
+        turn(&["t"], TurnKind::TaskNotification { text: "t".into(), status: None, summary: None }),
         turn(&["c"], TurnKind::Compaction { messages_before: 1, summary: None }),
     ];
     for (i, mode) in one_knob.iter().enumerate() {
         assert!(mode.hides_kinds(), "knob {i}");
         let dropped: Vec<usize> = (0..turns.len()).filter(|j| !mode.kept(&turns).contains(j)).collect();
         assert_eq!(dropped, [i], "knob {i} drops only its own kind");
+    }
+}
+
+#[test]
+fn summarized_thinking_follows_narration_and_real_thinking_never_draws() {
+    let summary = Block::thinking("Check the callers.");
+    assert_eq!(summary, Block::Thinking { text: "Check the callers.".into(), summarized: true });
+    assert_eq!(Block::thinking("  \n"), Block::Thinking { text: "  \n".into(), summarized: false });
+    for mode in MODES.iter() {
+        let shown = mode.narration == Visibility::Shown;
+        assert_eq!(mode.block_shown(&summary), Some(shown), "{}", mode.id);
+        assert_eq!(mode.block_shown(&Block::Narration { text: "n".into() }), Some(shown), "{}", mode.id);
+        assert_eq!(mode.block_shown(&real_thinking()), None, "{}", mode.id);
     }
 }
 
@@ -167,7 +189,8 @@ fn line_counts_and_clamp_labels() {
 fn block() -> impl Strategy<Value = Block> {
     prop_oneof![
         Just(text("t")),
-        Just(Block::Thinking { text: "th".into() }),
+        Just(real_thinking()),
+        Just(Block::thinking("th")),
         Just(Block::Narration { text: "n".into() }),
         Just(call("Bash", Some("ok"))),
         Just(call("AskUserQuestion", Some("\"q\"=\"a\""))),
@@ -180,7 +203,7 @@ fn any_turn() -> impl Strategy<Value = Turn> {
         Just(TurnKind::User { text: "u".into(), images: Vec::new() }),
         prop::collection::vec(block(), 0..4).prop_map(|blocks| TurnKind::Assistant { model: None, effort: None, blocks }),
         Just(TurnKind::System { text: "s".into() }),
-        Just(TurnKind::TaskNotification { text: "t".into() }),
+        Just(TurnKind::TaskNotification { text: "t".into(), status: Some("completed".into()), summary: Some("s".into()) }),
         Just(TurnKind::Interrupted),
         Just(TurnKind::Compaction { messages_before: 3, summary: None }),
         Just(TurnKind::Command { command: "/x".into(), output: None }),

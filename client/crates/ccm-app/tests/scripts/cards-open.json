@@ -1,0 +1,5 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:00000e01-5e55-4000-8000-000000000e01", "wait_s": 1},
+  {"t": 1.0, "type": "mark", "name": "end"}
+]

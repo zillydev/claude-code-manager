@@ -109,9 +109,11 @@ fn a_fork_copies_up_to_its_cut_under_new_ids_and_joins_the_family() {
     let mut fb = Fb::new("lineage-family");
     let root = sid(0xc01);
     let cut = format!("{:08x}-0000-4000-8000-{:012x}", 0xc01, 4);
-    fb.send(Command::Fork { session: root.clone(), at_message: cut.clone() });
-    let Event::Forked { from, session } = fb.until("the fork", |e| matches!(e, Event::Forked { .. })) else { panic!("no fork") };
-    assert_eq!(from, root);
+    fb.send(Command::Fork { session: root.clone(), at_message: cut.clone(), ask: 1 });
+    let Event::Forked { from, ask, made: Ok(session) } = fb.until("the fork", |e| matches!(e, Event::Forked { .. })) else {
+        panic!("no fork")
+    };
+    assert_eq!((from, ask), (root.clone(), 1));
     let Event::Sessions(rows) = fb.until("the list", |e| matches!(e, Event::Sessions(_))) else { panic!("no list") };
     let row = rows.iter().find(|r| r.id == session).unwrap_or_else(|| panic!("the fork is not listed"));
     assert_eq!((row.lineage.forked_from.as_ref(), row.lineage.forked_from_message.as_deref()), (Some(&root), Some(cut.as_str())));
@@ -125,8 +127,8 @@ fn a_fork_copies_up_to_its_cut_under_new_ids_and_joins_the_family() {
     assert!(nodes.iter().any(|n| n.session == session && n.parent.as_ref() == Some(&root)));
     let answered = answers(&mut fb, &session);
     assert!(matches!(answered, ChatEvent::TurnEnded { ok: true, .. }), "the hosts know the fork: {answered:?}");
-    fb.send(Command::Fork { session: root, at_message: "not-a-line".into() });
-    assert!(matches!(fb.until("the failure", |e| matches!(e, Event::Failed { .. })), Event::Failed { what, .. } if what == "fork"));
+    fb.send(Command::Fork { session: root, at_message: "not-a-line".into(), ask: 2 });
+    assert!(matches!(fb.until("the failure", |e| matches!(e, Event::Forked { .. })), Event::Forked { ask: 2, made: Err(_), .. }));
 }
 
 #[test]
@@ -250,4 +252,17 @@ fn message_previews_answer_in_the_order_asked_and_leave_out_what_no_turn_holds()
             (asked.uuid.as_str(), Some("user"), "Profile discovery.", true)
         ]
     );
+}
+
+#[test]
+fn an_image_the_scenario_holds_reads_and_any_other_is_not_found() {
+    let mut fb = Fb::new("cards");
+    for (path, found) in [("/fake/shots/after.png", true), ("/fake/shots/gone.png", false)] {
+        fb.send(Command::ReadImage { path: path.into() });
+        let Event::ImageRead { path: read_path, read } = fb.until("the image", |e| matches!(e, Event::ImageRead { .. })) else {
+            panic!("no image")
+        };
+        assert_eq!(read_path, path);
+        assert_eq!(read.is_ok(), found, "{path}: {read:?}");
+    }
 }

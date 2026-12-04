@@ -611,10 +611,13 @@ dependencies = [
 name = "ccm-ui"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "ccm-core",
  "ccm-domain",
+ "pulldown-cmark",
  "rune",
  "rune-kit",
+ "serde_json",
 ]
 
 [[package]]

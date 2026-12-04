@@ -142,3 +142,18 @@ fn the_sidebar_and_header_bands_sit_on_the_surface_apart_from_the_canvas() {
         }
     }
 }
+
+#[test]
+fn a_terminal_run_takes_its_theme_slot_and_inverse_and_dim_follow_the_tauri_app() {
+    use ccm_domain::ansi::{Ink, Run, Style};
+    let p = palette(true);
+    let run = |style: Style| p.term_span(&Run { start: 0, end: 1, style }, p.muted);
+    let red = run(Style { fg: Some(Ink::Slot(1)), bold: true, ..Style::default() });
+    assert_eq!((red.color, red.bg, red.weight), (Some(p.ansi(1)), None, Some(600.0)));
+    let plain = run(Style { underline: true, ..Style::default() });
+    assert_eq!((plain.color, plain.underline), (Some(p.muted), Some(p.muted)), "no colour set reads as the text's");
+    let inverse = run(Style { inverse: true, ..Style::default() });
+    assert_eq!((inverse.color, inverse.bg), (Some(p.tool_body), Some(p.muted)), "inverse paints the text colour behind the body's");
+    let dim = run(Style { fg: Some(Ink::Rgb([255, 0, 0])), dim: true, ..Style::default() });
+    assert_eq!(dim.color.map(|c| c.a), Some(super::opacity::ANSI_DIM));
+}

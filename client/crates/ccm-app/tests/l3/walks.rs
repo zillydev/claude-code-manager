@@ -76,3 +76,66 @@ fn tab_shortcuts_and_cmd_n_reach_the_window_with_nothing_focused() {
     assert!(open.tree.has("pane-open"), "⌘3, ⌘2, then ⌘4");
     assert_eq!(open.tree.label("open-head"), Some("4 open, 2 windows"), "⌘N opened a second window");
 }
+
+#[test]
+fn a_walk_finds_in_the_open_transcript_and_steps_the_mode() {
+    let [run] =
+        <[_; 1]>::try_from(render_all(&[walk("transcript-walk", "transcript-walk.json")])).unwrap_or_else(|_| panic!("one job, one run"));
+    assert!(run.tree.has("find-bar"), "⌘F opened the find bar");
+    assert_eq!(run.tree.text("find-bar-field"), Some("the"), "the text typed after ⌘F landed in its field");
+    let total = run.tree.text("find-bar-total").unwrap_or_default().to_owned();
+    assert!(total.starts_with('/') && total != "/0", "it found matches: {total:?}");
+    assert_eq!(run.tree.text_in("header-mode", "value"), Some("Conversation"), "⇧⌘D stepped the mode");
+}
+
+#[test]
+fn a_walk_steps_back_from_the_bottom_to_the_previous_bookmark() {
+    let [run] = <[_; 1]>::try_from(render_all(&[Job::walk("lane-walk", "long-session", "lane-walk.json")]))
+        .unwrap_or_else(|_| panic!("one job, one run"));
+    assert!(run.tree.has("mark-lane"), "the marks' ticks beside the scroll");
+    // The session opens at its bottom, where no ↓ shows; ⌘[ lands on a bookmark above it, centred.
+    assert!(run.tree.has("jump-latest"), "⌘[ scrolled away from the bottom");
+    let top = |key: &str| run.tree.element(key).map(|e| e.top).unwrap_or_else(|| panic!("no {key}"));
+    let at = top("bookmark-flag");
+    assert!(at > top("mark-lane") && at < top("jump-latest"), "the bookmarked turn it landed on shows: {at}");
+}
+
+#[test]
+fn a_walk_steps_to_a_mark_then_finds_and_steps_the_mode_in_the_open_transcript() {
+    let at = |name, mark| Job::walk_at(name, "long-session", "marks-find-walk.json", mark);
+    let jobs = [at("marks-find-stepped", "stepped"), at("marks-find-found", "found"), at("marks-find-end", "end")];
+    let [stepped, found, end] = <[_; 3]>::try_from(render_all(&jobs)).unwrap_or_else(|_| panic!("three jobs, three runs"));
+    // From the bottom, ⌘] goes to the last bookmark already in view, and again wraps to the first, near the top.
+    assert!(stepped.tree.has("jump-latest") && stepped.tree.has("jump-top"), "⌘] twice left the bottom for the first mark");
+    let top = |key: &str| stepped.tree.element(key).map(|e| e.top).unwrap_or_else(|| panic!("no {key}"));
+    let at = top("bookmark-flag");
+    assert!(at > top("mark-lane") && at < top("jump-latest"), "the bookmarked turn it landed on shows: {at}");
+    assert_eq!(end.tree.text("find-bar-field"), Some("module 12."), "the text typed after ⌘F landed in its field");
+    assert_eq!(end.tree.text("find-bar-total"), found.tree.text("find-bar-total"), "⌘G kept the matches");
+    let total = end.tree.text("find-bar-total").unwrap_or_default();
+    assert!(total.starts_with('/') && total.len() > 2, "it found several matches: {total:?}");
+    let row = |run: &crate::support::Run| {
+        let Some(mark) = run.tree.element("find-active") else { panic!("no active match drawn") };
+        mark.path.split('/').find(|s| s.starts_with("turn:")).map(str::to_owned).unwrap_or_else(|| panic!("{} is in no row", mark.path))
+    };
+    assert_ne!(row(&found), row(&end), "⌘G stepped the active match to the next turn holding one");
+    assert_eq!(end.tree.text_in("header-mode", "value"), Some("Conversation"), "⇧⌘D stepped the mode");
+}
+
+#[test]
+fn the_cards_session_snaps_open_at_both_window_sizes() {
+    let jobs = [
+        Job::shot("cards-snap", "cards", "cards-open.json", None),
+        Job::shot("cards-narrow-snap", "cards", "cards-open.json", Some("820x560")),
+    ];
+    let [wide, narrow] = <[_; 2]>::try_from(render_all(&jobs)).unwrap_or_else(|_| panic!("two jobs, two runs"));
+    for (run, px) in [(&wide, (2560, 1600)), (&narrow, (1640, 1120))] {
+        assert_eq!(png_size(&run.png), Some(px), "the window at scale 2");
+        assert_eq!(run.tree.text("session-name"), Some("Every Claude card"), "the tapped session is open");
+        assert!(run.tree.has("reading-column") && run.tree.has("transcript-scroll"), "its transcript shows");
+        // Rows Rune measures off screen stay in the tree, so the last reply is the text drawn lowest, not the last listed.
+        let drawn = run.tree.0.iter().filter(|e| !e.exiting && e.text.is_some() && e.path.contains("/reading-column/"));
+        let lowest = drawn.max_by(|a, b| a.top.total_cmp(&b.top)).and_then(|e| e.text.as_deref());
+        assert_eq!(lowest, Some("The cache port is done; the docs remain."), "it opened at its last reply");
+    }
+}

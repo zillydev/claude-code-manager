@@ -5,6 +5,7 @@
 
 mod agy;
 mod backend;
+mod cards;
 mod claude;
 mod content;
 mod hooks;

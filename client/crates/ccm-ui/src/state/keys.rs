@@ -2,7 +2,9 @@
 //! root's `on_key_preview` while something does, and from each modal surface's own preview (previews inside a modal
 //! walk only its focused element's ancestors). Escape goes to the domain's resolver.
 
+use ccm_domain::appearance;
 use ccm_domain::machines::focus::escape::{StopChord, stop_chord};
+use ccm_domain::marks::StepDir;
 use rune::{Key, KeyEvent, Tx};
 
 use super::State;
@@ -23,6 +25,16 @@ pub enum Action {
     NewWindow,
     /// ⌘.: stops the window's running turn.
     Stop,
+    /// ⌘F: the in-session find bar, its field focused.
+    FindInSession,
+    /// ⌘G and ⇧⌘G: the find bar's next and previous match, wherever focus is.
+    FindNext,
+    FindPrevious,
+    /// ⇧⌘D: the next appearance mode, wrapping.
+    CycleMode,
+    /// ⌘] and ⌘[: the transcript's next and previous mark, wrapping, outside text fields.
+    NextMark,
+    PreviousMark,
 }
 
 /// The ⌘ chord's character: the typed Latin letter, digit or punctuation, else the layout's base character, as
@@ -50,6 +62,12 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         (',', false) => Action::Settings,
         ('n', false) => Action::NewWindow,
         ('.', false) => Action::Stop,
+        ('f', false) => Action::FindInSession,
+        ('g', false) => Action::FindNext,
+        ('g', true) => Action::FindPrevious,
+        ('d', true) => Action::CycleMode,
+        (']', false) => Action::NextMark,
+        ('[', false) => Action::PreviousMark,
         _ => return None,
     })
 }
@@ -89,6 +107,12 @@ impl State {
                 self.open_window();
             }
             Action::Stop => return self.take(stop_chord(StopChord::CmdPeriod, &self.esc_snapshot()), tx),
+            Action::FindInSession => return self.open_find(tx),
+            Action::FindNext => return self.find_step(true),
+            Action::FindPrevious => return self.find_step(false),
+            Action::CycleMode => self.set_mode(appearance::next(self.mode().id).id),
+            Action::NextMark => return self.step_mark(StepDir::Next),
+            Action::PreviousMark => return self.step_mark(StepDir::Prev),
         }
         true
     }

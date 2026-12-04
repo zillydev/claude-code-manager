@@ -44,6 +44,11 @@ pub fn runtime_with(backend: Arc<FakeBackend>, size: (f32, f32), dark: bool) -> 
     mounted(strict(ccm_ui::app(backend), size, dark))
 }
 
+/// `app` (built on any backend) at the window's opening size, dark, its first frames run.
+pub fn runtime_for(app: App<State>) -> Runtime<State> {
+    mounted(strict(app, ccm_ui::tokens::WINDOW, true))
+}
+
 /// The app on `backend` with its setup run and no frame yet: the view has not mounted, so the window is open to the
 /// router but not listening for links.
 pub fn unmounted(backend: Arc<FakeBackend>) -> Runtime<State> {

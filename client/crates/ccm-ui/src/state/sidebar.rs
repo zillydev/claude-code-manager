@@ -148,8 +148,10 @@ impl State {
         }
     }
 
-    /// The root's `on_layout_tx`: the window's width, which bounds the sidebar. Only a new width runs the view.
-    pub fn window_at(&mut self, [_, _, w, _]: [f32; 4], tx: &mut Tx) {
+    /// The root's `on_layout_tx`: the window's width, which bounds the sidebar, and its height, which a transcript
+    /// landing before its scroll lays out reads. Only a new width runs the view.
+    pub fn window_at(&mut self, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
+        self.transcript.scroll.window_at(h);
         if self.sidebar.window_w == Some(w) {
             return tx.live_only();
         }

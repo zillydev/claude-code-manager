@@ -90,13 +90,18 @@ impl Month {
 /// A message's moment as a find card shows it, `Oct 20, 07:19 PM`: the short month and day, then a 12-hour time.
 pub fn stamp(at: LocalDateTime) -> String {
     let month = MONTHS.get(usize::from(at.month.saturating_sub(1))).copied().unwrap_or("");
+    format!("{month} {}, {}", at.day, clock(at))
+}
+
+/// A turn's time as the transcript shows it, `07:19 PM` (`toLocaleTimeString` with two-digit hour and minute).
+pub fn clock(at: LocalDateTime) -> String {
     let (hour, half) = match at.hour {
         0 => (12, "AM"),
         h @ 1..12 => (h, "AM"),
         12 => (12, "PM"),
         h => (h - 12, "PM"),
     };
-    format!("{month} {}, {hour:02}:{:02} {half}", at.day, at.minute)
+    format!("{hour:02}:{:02} {half}", at.minute)
 }
 
 /// `typed` as a value's time, `hh:mm` on a 24-hour clock (a single-digit hour padded); `None` when it is not one.

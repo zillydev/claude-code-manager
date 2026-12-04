@@ -7,6 +7,7 @@ use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use crate::state::{State, keys};
 use crate::tokens::glyphs::{self, CLOSE, PULSE, Status};
+use crate::tokens::transcript::{SCROLL_THUMB_INSET, SCROLL_THUMB_MIN, SCROLL_THUMB_W};
 use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, radii, size};
 
 /// A Tab stop a click never focuses, so keys after the click still reach the window's router; Return presses it.
@@ -40,13 +41,13 @@ pub(super) fn filled_button(key: &str, label: &str, tone: Tone, t: &Theme) -> El
         .child(text(label.to_owned()).font(t.font.control).color(t.p.on_accent))
 }
 
-/// A small bordered text button (`text-[10px] px-1.5 py-0.5`, its text dim) whose `label` says more than its text, for
-/// assistive tools.
+/// A small bordered text button (`text-[10px] px-1.5 py-0.5`, its text dim; its border and text in the accent under
+/// the pointer) whose `label` says more than its text, for assistive tools.
 pub(super) fn small_button(key: &str, text_: &str, label: &str, t: &Theme) -> El {
     let pad = t.space.xs + t.space.xxs;
-    button(row().key(key).label(label).px(pad).py(t.space.xxs).radius(radii::CONTROL).border(size::BORDER, t.p.border))
+    button(row().key(key).label(label).px(pad).py(t.space.xxs).radius(radii::CONTROL).border(size::BORDER, t.p.border).hover_group())
         .hover_border(t.p.accent)
-        .child(text(text_.to_owned()).font(t.font.caption).color(t.p.muted))
+        .child(text(text_.to_owned()).font(t.font.caption).color(t.p.muted).group_color(t.p.accent))
 }
 
 /// A session's status dot `edge` points across, pulsing while it runs; an idle session's is an empty slot as wide.
@@ -202,6 +203,22 @@ pub(super) fn scrim(key: &str, card: El, t: &Theme) -> El {
 pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
     let bar = ScrollBarStyle::neutral(t.p.dark).thumb(t.p.scroll_thumb).thumb_hover(t.p.scroll_thumb_hover);
     viewport.scroll(ScrollSpec::default()).scroll_edge_fade(size::SCROLL_FADE).scroll_bar_styled(bar)
+}
+
+/// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
+/// edges and the transcript's scroll bar, as the Tauri app's `CustomScrollbar` draws it: shown whenever the content
+/// overflows, whatever the system's "Show scroll bars", so the reader always sees where they are.
+#[track_caller]
+pub(super) fn transcript_scrolling(viewport: El, spec: ScrollSpec, t: &Theme) -> El {
+    let bar = ScrollBarStyle::neutral(t.p.dark)
+        .thumb(t.p.thumb)
+        .thumb_hover(t.p.thumb_hover)
+        .always_visible()
+        .width(SCROLL_THUMB_W)
+        .hover_width(SCROLL_THUMB_W)
+        .track_inset(SCROLL_THUMB_INSET)
+        .min_thumb(SCROLL_THUMB_MIN);
+    viewport.scroll(spec).scroll_bar_styled(bar)
 }
 
 /// A session's provider mark in `tone`, small and monochrome as the Tauri app's `ProviderIcon` beside a project.

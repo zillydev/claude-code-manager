@@ -25,26 +25,37 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// One headless run: `--fake-scenario=<scenario>`, an optional script from `tests/scripts/`, a PNG unless
-/// `tree_only`, and the window's `--size` when not the opening one. `name` names the run's folder and must be unique
-/// in the target.
+/// One headless run: `--fake-scenario=<scenario>`, an optional script from `tests/scripts/` read at the end or at its
+/// mark `at`, a PNG unless `tree_only`, and the window's `--size` when not the opening one. `name` names the run's
+/// folder and must be unique in the target.
 pub struct Job<'a> {
     pub name: &'a str,
     pub scenario: &'a str,
     pub script: Option<&'a str>,
     pub tree_only: bool,
     pub size: Option<&'a str>,
+    pub at: Option<&'a str>,
 }
 
 impl<'a> Job<'a> {
     /// `script` on `scenario`, its tree only.
     pub fn walk(name: &'a str, scenario: &'a str, script: &'a str) -> Job<'a> {
-        Job { name, scenario, script: Some(script), tree_only: true, size: None }
+        Job { name, scenario, script: Some(script), tree_only: true, size: None, at: None }
+    }
+
+    /// `walk`, read at the script's mark `mark`.
+    pub fn walk_at(name: &'a str, scenario: &'a str, script: &'a str, mark: &'a str) -> Job<'a> {
+        Job { at: Some(mark), ..Job::walk(name, scenario, script) }
+    }
+
+    /// `script` on `scenario` at `size`, as a PNG and its tree.
+    pub fn shot(name: &'a str, scenario: &'a str, script: &'a str, size: Option<&'a str>) -> Job<'a> {
+        Job { name, scenario, script: Some(script), tree_only: false, size, at: None }
     }
 
     /// The first frame of `scenario` at `size` (`WxH` in points, or the opening size), as a PNG and its tree.
     pub fn snap(name: &'a str, scenario: &'a str, size: Option<&'a str>) -> Job<'a> {
-        Job { name, scenario, script: None, tree_only: false, size }
+        Job { name, scenario, script: None, tree_only: false, size, at: None }
     }
 }
 
@@ -104,6 +115,9 @@ pub fn render(job: &Job) -> Run {
         }
         if let Some(size) = job.size {
             command.arg("--size").arg(size);
+        }
+        if let Some(mark) = job.at {
+            command.arg("--at").arg(format!("mark:{mark}"));
         }
         command.arg("--tree").arg(&tree);
     });

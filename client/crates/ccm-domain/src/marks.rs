@@ -5,7 +5,7 @@ mod lane;
 #[cfg(test)]
 mod tests;
 
-pub use lane::{LANE_PX, LastStep, MIN_GAP_PX, StepDir, TICK_PX, merge_ticks, step_target, tick_fraction};
+pub use lane::{LANE_PX, LastStep, MIN_GAP_PX, STILL_PX, StepDir, TICK_PX, merge_ticks, step_target, tick_fraction};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -159,6 +159,18 @@ pub fn collect_marks(input: MarkInput<'_>) -> Marks {
 
 fn slot<'m>(found: &'m mut BTreeMap<usize, TurnRows>, index_of: &HashMap<&str, usize>, id: &str) -> Option<&'m mut TurnRows> {
     index_of.get(id).map(|&i| found.entry(i).or_default())
+}
+
+/// The bookmarks one toggle on a turn flips: every one its lines hold (head `uuid` and the `uuids` it covers), so a
+/// merged reply bookmarked at any line clears in one go, else its head alone.
+pub fn bookmark_toggles(uuid: &str, uuids: &[String], bookmarks: &[String]) -> Vec<String> {
+    let mut held: Vec<String> = Vec::new();
+    for id in std::iter::once(uuid).chain(uuids.iter().map(String::as_str)) {
+        if bookmarks.iter().any(|b| b == id) && !held.iter().any(|h| h == id) {
+            held.push(id.to_owned());
+        }
+    }
+    if held.is_empty() { vec![uuid.to_owned()] } else { held }
 }
 
 /// A tick's tooltip and accessible label; `mode_name` names the mode that hides a hidden mark's message.

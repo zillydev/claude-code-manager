@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ccm_core::Command;
 use ccm_domain::backend::settings::UiConfig;
-use ccm_domain::{SessionId, WindowKey, appearance};
+use ccm_domain::{SessionId, WindowKey};
 use rune::{Tx, WindowSpec};
 
 use super::State;
@@ -21,18 +21,24 @@ use crate::list::lineage::child_counts;
 /// when it opened for a link); the first window asks for the list, settings and meta.
 pub fn setup(s: &mut State, waker: rune::Waker) {
     s.shared.backend().add_waker(waker.clone());
+    s.transcript.images.wake_with(waker.clone());
     s.shared.set_waker(&s.key, waker);
     s.shared.send(Command::WindowOpened { key: s.key.to_string(), window_number: None });
     if let Some(session) = s.active.clone() {
         s.shared.send(Command::WindowShows { key: s.key.to_string(), session: Some(session) });
+        s.open_transcript();
     }
     s.shared.load_once();
 }
 
 /// `AppSpec::poll`, at the start of every frame: what changed, the native chrome Settings' theme asks for, and the time
 /// filter's next relist when a row ages out.
-pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.refresh();
+    changed |= s.flush_transcript(now, tx);
+    changed |= s.flush_find(now, tx);
+    changed |= s.flush_copied(now, tx);
+    changed |= s.flush_turn_actions(now, tx);
     let scheme = crate::tokens::color_scheme(&s.config().theme);
     if s.scheme != Some(scheme) {
         s.scheme = Some(scheme);
@@ -120,35 +126,39 @@ impl State {
         self.data = data;
         self.seen = now;
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
-        if let Some(config) = &seeded {
-            self.seed(&config.ui, &config.appearance.default_mode);
-        }
+        let remoded = seeded.as_ref().is_some_and(|config| self.seed(&config.ui, &config.appearance.default_mode));
         if now.settings != was.settings {
             self.sync_drafts();
         }
         if now.outcomes != was.outcomes {
             self.follow_outcomes();
+            self.follow_fork();
         }
         if now.sessions != was.sessions {
             self.children = child_counts(&self.data.rows);
             self.seen_active();
         }
         self.check_default_project();
-        if now.sessions != was.sessions || now.meta != was.meta || seeded.is_some() {
+        let listed = now.sessions != was.sessions || now.meta != was.meta;
+        if listed || seeded.is_some() {
             self.relist();
         }
-        let retry = now.sessions != was.sessions || now.meta != was.meta;
-        if retry || now.previews != was.previews {
-            self.want_previews(retry);
+        if listed || remoded || now.pictures != was.pictures {
+            self.rebuild_rows();
+        }
+        if listed || now.previews != was.previews {
+            self.want_previews(listed);
         }
     }
 
-    /// A window's first settings: its sidebar, appearance mode and project filter start from them.
-    fn seed(&mut self, ui: &UiConfig, mode: &str) {
+    /// A window's first settings: its sidebar, appearance mode and project filter start from them. Whether the mode
+    /// changed, so the rows rebuild once with the rest.
+    fn seed(&mut self, ui: &UiConfig, mode: &str) -> bool {
         self.sidebar.seed(ui);
-        self.mode = appearance::by_id(mode);
+        let remoded = self.adopt_mode(mode);
         self.filters.project = ProjectPick::parse(&ui.default_project, self.shared.home());
         self.default_unchecked = self.filters.project.is_some();
+        remoded
     }
 
     /// Once the list is in, a default project with no sessions left is dropped, so a stale default never empties it.
@@ -203,19 +213,8 @@ impl State {
             WindowEvent::AskQuit(reason) => self.ask(Closing::App, reason),
             WindowEvent::FindResults(page) => self.found(page),
             WindowEvent::FindRefused(errors) => self.find_refused(errors),
-            WindowEvent::Transcript { view, transcript } => self.transcript = Some((view, *transcript)),
-            WindowEvent::TranscriptDelta { view, delta } => {
-                let Some((_, t)) = self.transcript.as_mut().filter(|(open, _)| *open == view) else { return };
-                t.turns.truncate(usize::try_from(delta.from).unwrap_or(usize::MAX));
-                t.turns.extend(delta.turns);
-                if let Some(title) = delta.title {
-                    t.title = title;
-                }
-                if let Some(stats) = delta.stats {
-                    t.stats = stats;
-                }
-                t.latest_prompt = delta.latest_prompt.or(t.latest_prompt.take());
-            }
+            WindowEvent::Transcript { view, transcript } => self.transcript_opened(view, *transcript),
+            WindowEvent::TranscriptDelta { view, delta } => self.transcript_delta(view, delta),
         }
     }
 }

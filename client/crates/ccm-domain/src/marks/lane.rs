@@ -9,7 +9,7 @@ pub const MIN_GAP_PX: f32 = 12.0;
 /// A mark this close to the view's top counts as already reached, so a step moves past it.
 const REACHED_PX: f32 = 4.0;
 /// A view that moved no more than this since the last step has not moved (the last mark could not scroll to the top).
-const STILL_PX: f32 = 2.0;
+pub const STILL_PX: f32 = 2.0;
 
 /// Groups of indexes into `tops` (ascending) whose ticks sit closer than `min_gap`; a run of close ticks chains into
 /// one group however long it is.

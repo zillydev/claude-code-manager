@@ -69,7 +69,9 @@ impl ClaudeTail {
         // A slow tool's result lands in a later batch than its call: it settles the shown call, turns or not.
         let results: Vec<ToolResult> = tool_result_updates(&events).iter().map(turns::result).collect();
         if let Some(last) = &mut self.last {
-            results.iter().for_each(|r| turns::settle(last, r));
+            results.iter().for_each(|r| {
+                last.settle(r);
+            });
         }
         let rendered = render_appended(&events, &mut self.seam);
         let compact = turns::compact_summaries(&events);

@@ -5,7 +5,9 @@
 use std::collections::HashSet;
 
 use ccm_domain::backend::chat::ImageAttachment;
-use ccm_domain::backend::transcript::{Block, FileChange, FileChanges, Hunk, PeerKind, ToolResult, Turn, TurnKind, TurnStats};
+use ccm_domain::backend::transcript::{
+    Block, EffortUsage, FileChange, FileChanges, Hunk, ModelUsage, PeerKind, ToolResult, Turn, TurnKind, TurnStats,
+};
 use claude_code_manager_core::session::display;
 use claude_code_manager_core::session::event::{Event, MessageContent, UserBlock};
 use claude_code_manager_core::session::file_changes;
@@ -45,8 +47,8 @@ pub(super) fn push(turns: &mut Vec<Turn>, t: &RenderedTurn, compact: &HashSet<St
         }
         // A `!` command's output read in a later batch than the command: the full render makes the two lines one turn.
         RenderedTurn::Bash { command: None, stdout, stderr, uuids, .. } if awaits_output(turns.last()) => {
-            if let Some(Turn { uuids: had, kind: TurnKind::Bash { output, .. }, .. }) = turns.last_mut() {
-                *output = bash_output(stdout, stderr);
+            if let Some(Turn { uuids: had, kind: TurnKind::Bash { output, stderr: err, .. }, .. }) = turns.last_mut() {
+                (*output, *err) = (printed(stdout), printed(stderr));
                 had.extend(uuids.iter().cloned());
             }
         }
@@ -95,7 +97,7 @@ fn answers_only(e: &Event) -> bool {
 
 /// A `!` command still on its one line, which its output line joins.
 fn awaits_output(turn: Option<&Turn>) -> bool {
-    matches!(turn, Some(Turn { uuids, kind: TurnKind::Bash { output: None, .. }, .. }) if uuids.len() == 1)
+    matches!(turn, Some(Turn { uuids, kind: TurnKind::Bash { output: None, stderr: None, .. }, .. }) if uuids.len() == 1)
 }
 
 fn is_reply(t: &Turn) -> bool {
@@ -181,17 +183,14 @@ fn turn(t: &RenderedTurn) -> Turn {
             head(uuids),
             uuids.clone(),
             at_ms,
-            TurnKind::Bash { command: command.clone().unwrap_or_default(), output: bash_output(stdout, stderr) },
+            TurnKind::Bash { command: command.clone().unwrap_or_default(), output: printed(stdout), stderr: printed(stderr) },
         ),
         RenderedTurn::System { content, .. } | RenderedTurn::Summary { content, .. } => {
             bare(String::new(), Vec::new(), at_ms, TurnKind::System { text: content.clone() })
         }
         RenderedTurn::TaskNotification { uuid, status, summary, result, .. } => {
-            let mut text = if status.is_empty() { summary.clone() } else { format!("{summary} ({status})") };
-            if !result.is_empty() {
-                text = format!("{text}\n\n{result}");
-            }
-            bare(uuid.clone(), own(uuid), at_ms, TurnKind::TaskNotification { text })
+            let kind = TurnKind::TaskNotification { text: result.clone(), status: printed(status), summary: printed(summary) };
+            bare(uuid.clone(), own(uuid), at_ms, kind)
         }
         RenderedTurn::PeerMessage { uuid, kind, from, color, tag, body, .. } => {
             let kind = match kind {
@@ -218,17 +217,22 @@ fn turn(t: &RenderedTurn) -> Turn {
     }
 }
 
-/// What a `!` command printed: stdout, then stderr, each only when non-empty.
-fn bash_output(stdout: &str, stderr: &str) -> Option<String> {
-    let printed: Vec<&str> = [stdout, stderr].into_iter().filter(|s| !s.is_empty()).collect();
-    (!printed.is_empty()).then(|| printed.join("\n"))
+/// A field core leaves empty when absent.
+fn printed(s: &str) -> Option<String> {
+    Some(s.to_owned()).filter(|s| !s.is_empty())
+}
+
+/// A tool call's header line from its input, by the rule core's renders use; input that is not JSON reads as a string.
+pub(crate) fn tool_summary(name: &str, input_json: &str) -> String {
+    let input = serde_json::from_str(input_json).unwrap_or_else(|_| serde_json::Value::String(input_json.to_owned()));
+    display::tool_input_summary(name, &input)
 }
 
 fn block(b: &RenderedBlock) -> Block {
     match b {
         RenderedBlock::Text { text } => Block::Text { text: text.clone() },
-        RenderedBlock::Thinking { thinking } => Block::Thinking { text: thinking.clone() },
-        RenderedBlock::ThinkingSummary { text } => Block::Thinking { text: text.clone() },
+        RenderedBlock::Thinking { thinking } => Block::Thinking { text: thinking.clone(), summarized: false },
+        RenderedBlock::ThinkingSummary { text } => Block::Thinking { text: text.clone(), summarized: true },
         RenderedBlock::Narration { text } => Block::Narration { text: text.clone() },
         RenderedBlock::ToolCall { id, name, input_summary, input_full, result } => Block::ToolCall {
             id: id.clone(),
@@ -246,13 +250,20 @@ fn block(b: &RenderedBlock) -> Block {
     }
 }
 
-/// The header's figures: `input_tokens` counts every input token the API processed, cache reads and writes included.
+/// The header's and Details' figures.
 pub(super) fn stats(s: &SessionStats, events: usize) -> TurnStats {
+    let efforts = |m: &claude_code_manager_core::session::render::ModelUsage| {
+        m.efforts.iter().map(|e| EffortUsage { effort: e.effort.clone(), lines: e.turn_count }).collect()
+    };
     TurnStats {
         input_tokens: s.tokens.input + s.tokens.cache_creation + s.tokens.cache_read,
         output_tokens: s.tokens.output,
         context_tokens: s.context_tokens,
         messages: u32::try_from(events).unwrap_or(u32::MAX),
+        cache_write_tokens: s.tokens.cache_creation,
+        cache_read_tokens: s.tokens.cache_read,
+        duration_secs: s.duration_secs.and_then(|d| u64::try_from(d).ok()),
+        models: s.models.iter().map(|m| ModelUsage { model: m.model.clone(), lines: m.turn_count, efforts: efforts(m) }).collect(),
     }
 }
 
@@ -281,16 +292,4 @@ fn changes(c: &file_changes::FileChanges) -> FileChanges {
     let file =
         |f: &file_changes::FileChange| FileChange { path: f.path.clone(), created: f.created, hunks: f.hunks.iter().map(hunk).collect() };
     FileChanges { files: c.files.iter().map(file).collect(), more: u64::try_from(c.more).unwrap_or(u64::MAX) }
-}
-
-/// Shows `r` under its call in `turn`, if `turn` made that call.
-pub(super) fn settle(turn: &mut Turn, r: &ToolResult) {
-    let TurnKind::Assistant { blocks, .. } = &mut turn.kind else { return };
-    for b in blocks {
-        if let Block::ToolCall { id, result, .. } = b
-            && *id == r.tool_id
-        {
-            *result = Some(r.clone());
-        }
-    }
 }

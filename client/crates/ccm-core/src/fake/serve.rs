@@ -104,7 +104,7 @@ impl FakeBackend {
                 Some(error) => shared.with(|_, out| out.push(Event::Failed { what: "message previews".into(), error })),
                 None => shared.with(|s, out| out.push(s.previews(&session, &messages))),
             },
-            Command::Fork { session, at_message } => self.fork(session, &at_message),
+            Command::Fork { session, at_message, ask } => self.fork(session, &at_message, ask),
             Command::Delete { sessions } => self.delete(&sessions),
             Command::Lineage { session } => shared.with(|s, out| out.push(s.lineage(&session))),
             Command::LoadSettings => shared.with(|s, out| out.extend([s.settings(), s.agy_program(Path::new(FAKE_HOME))])),
@@ -116,6 +116,7 @@ impl FakeBackend {
                     shared.with(|_, out| out.push(Event::Failed { what: "open in zed".to_owned(), error }));
                 }
             }
+            Command::ReadImage { path } => shared.with(|s, out| out.push(s.read_image(path))),
             // `Hosts::handle` takes every one of these.
             Command::NewSession { .. }
             | Command::Chat { .. }
@@ -129,16 +130,16 @@ impl FakeBackend {
     }
 
     /// The fork is listed, and the hosts learn it, before `Forked` goes out.
-    fn fork(&self, from: SessionId, at_message: &str) {
+    fn fork(&self, from: SessionId, at_message: &str, ask: u64) {
         match self.shared.with(|s, _| s.fork(&from, at_message)) {
             Ok(row) => {
                 self.hosts.learn(std::slice::from_ref(&row));
                 self.shared.with(|s, out| {
-                    out.push(Event::Forked { from, session: row.id });
+                    out.push(Event::Forked { from, ask, made: Ok(row.id) });
                     out.push(s.listed());
                 });
             }
-            Err(error) => self.shared.with(|_, out| out.push(Event::Failed { what: "fork".to_owned(), error })),
+            Err(error) => self.shared.with(|_, out| out.push(Event::Forked { from, ask, made: Err(error) })),
         }
     }
 

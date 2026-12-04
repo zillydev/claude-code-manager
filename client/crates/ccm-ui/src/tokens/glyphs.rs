@@ -8,12 +8,16 @@ use rune::{Cycle, Icon};
 
 use super::palette::Palette;
 
-macro_rules! line_icon {
-    ($name:literal, $body:literal) => {
+/// A Lucide glyph drawn at `$stroke`: 2 for most, 1.75 where the Tauri app draws lighter, 2.25 in the mark lane and
+/// 2.75 for a picked answer's mark.
+macro_rules! stroked_icon {
+    ($name:literal, $stroke:literal, $body:literal) => {
         Icon::svg(
             $name,
             concat!(
-                r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width=""#,
+                $stroke,
+                r#"" stroke-linecap="round" stroke-linejoin="round">"#,
                 $body,
                 "</g></svg>"
             ),
@@ -21,17 +25,16 @@ macro_rules! line_icon {
     };
 }
 
+macro_rules! line_icon {
+    ($name:literal, $body:literal) => {
+        stroked_icon!($name, "2", $body)
+    };
+}
+
 /// The sidebar's tab and tool glyphs, drawn at Lucide's lighter 1.75 stroke as the Tauri app draws them.
 macro_rules! thin_icon {
     ($name:literal, $body:literal) => {
-        Icon::svg(
-            $name,
-            concat!(
-                r#"<svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">"#,
-                $body,
-                "</g></svg>"
-            ),
-        )
+        stroked_icon!($name, "1.75", $body)
     };
 }
 
@@ -99,7 +102,75 @@ pub static ZED: Icon = Icon::svg(
     r#"<svg viewBox="-2 -2 28 28"><path fill="currentColor" d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/></svg>"#,
 );
 
-/// A row's actions menu: ⋯.
+/// The transcript's ↑/↓ jump buttons and find's previous/next.
+pub static ARROW_UP: Icon = thin_icon!("arrow-up", r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#);
+pub static ARROW_DOWN: Icon = thin_icon!("arrow-down", r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#);
+pub static CHEVRON_LEFT: Icon = thin_icon!("chevron-left", r#"<path d="m15 18-6-6 6-6"/>"#);
+pub static CHEVRON_RIGHT: Icon = thin_icon!("chevron-right", r#"<path d="m9 18 6-6-6-6"/>"#);
+/// The mark lane's ticks: a bookmark's flag, a fork's branch and where this fork began.
+pub static FLAG: Icon = stroked_icon!(
+    "flag",
+    "2.25",
+    r#"<path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/>"#
+);
+pub static FORK_LANE: Icon = stroked_icon!(
+    "fork-lane",
+    "2.25",
+    r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
+);
+pub static UNDO: Icon =
+    stroked_icon!("undo", "2.25", r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>"#);
+/// The header's Tree button: the fork glyph at the lighter stroke.
+pub static FORK_THIN: Icon = thin_icon!(
+    "fork-thin",
+    r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
+);
+/// The find bar's toggles (match case, whole word, regex, include tools), its hand-off to global find and its close.
+pub static CASE: Icon = thin_icon!(
+    "case",
+    r#"<path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/>"#
+);
+pub static WHOLE_WORD: Icon = thin_icon!(
+    "whole-word",
+    r#"<circle cx="7" cy="12" r="3"/><path d="M10 9v6"/><circle cx="17" cy="12" r="3"/><path d="M14 7v8"/><path d="M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1"/>"#
+);
+pub static REGEX: Icon = thin_icon!(
+    "regex",
+    r#"<path d="M17 3v10"/><path d="m12.67 5.5 8.66 5"/><path d="m12.67 10.5 8.66-5"/><path d="M9 17a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-2z"/>"#
+);
+pub static WRENCH: Icon = thin_icon!(
+    "wrench",
+    r#"<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>"#
+);
+pub static GLOBE: Icon = thin_icon!(
+    "globe",
+    r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
+);
+pub static CLOSE_THIN: Icon = thin_icon!("close-thin", r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#);
+/// An answered question's marks: a single choice's circle, a multiple choice's square, a typed answer's pen and the
+/// picked one's heavy check.
+pub static CIRCLE: Icon = line_icon!("circle", r#"<circle cx="12" cy="12" r="10"/>"#);
+pub static SQUARE: Icon = line_icon!("square", r#"<rect width="18" height="18" x="3" y="3" rx="2"/>"#);
+pub static PEN_LINE: Icon = stroked_icon!(
+    "pen-line",
+    "2.75",
+    r#"<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>"#
+);
+pub static CHECK_HEAVY: Icon = stroked_icon!("check-heavy", "2.75", r#"<path d="M20 6 9 17l-5-5"/>"#);
+/// `⎿` before what a command printed or how a turn ended: drawn, since the UI font has no U+23BF and its fallback is a
+/// low half-height mark. On a `text-sm` line's box it runs from the cap height down to the baseline.
+pub static OUTCOME: Icon = stroked_icon!("outcome", "1.25", r#"<path d="M9 6v12h7"/>"#);
+/// A path chip's copy button, and an image that is not there.
+pub static COPY: Icon = line_icon!(
+    "copy",
+    r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+);
+pub static IMAGE_OFF: Icon = line_icon!(
+    "image-off",
+    r#"<line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/>"#
+);
+
+/// A row's actions menu, and a turn's: ⋯.
 pub static MORE: Icon =
     line_icon!("more", r#"<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>"#);
 

@@ -35,9 +35,9 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::Lineage { session: s.clone(), nodes: Vec::new() },
         Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
         Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into() },
-        Event::Forked { from: s.clone(), session: sid("f") },
+        Event::Forked { from: s.clone(), ask: 1, made: Ok(sid("f")) },
         Event::SessionRekeyed { from: s.clone(), to: sid("t") },
-        Event::Failed { what: "fork".into(), error: "gone".into() },
+        Event::Failed { what: "delete".into(), error: "gone".into() },
     ];
     for event in events {
         let before = data.versions;
@@ -47,7 +47,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
     }
     assert!(matches!(data.preview(&s, "m"), Some(Preview::Ready(p)) if p.text == "hi"));
     assert_eq!(data.rekeyed.get(&s), Some(&sid("t")));
-    assert_eq!(data.failure.as_ref().map(ToString::to_string).as_deref(), Some("fork: gone"));
+    assert_eq!(data.failure.as_ref().map(ToString::to_string).as_deref(), Some("delete: gone"));
     data.absorb(Event::Sessions(Vec::new()));
     assert_eq!(data.failure, None, "a fresh list clears the failure");
 }

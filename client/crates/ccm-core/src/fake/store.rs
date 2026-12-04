@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use ccm_domain::backend::SessionActivity;
+use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::meta::{MetaCommand, MetaDoc};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::{Block, Transcript, TranscriptDelta, Turn, TurnKind, TurnStats};
@@ -52,6 +53,7 @@ pub(super) struct Store {
     minted: BTreeMap<SessionId, (Provider, String)>,
     /// Each open view's session and the tail following it.
     views: BTreeMap<u64, (SessionId, DiskTail)>,
+    images: BTreeMap<String, ImageAttachment>,
 }
 
 impl Store {
@@ -71,7 +73,14 @@ impl Store {
             relist: false,
             minted: BTreeMap::new(),
             views: BTreeMap::new(),
+            images: data.images.clone(),
         }
+    }
+
+    /// `Event::ImageRead`: the image file at `path`, or `not_found`.
+    pub(super) fn read_image(&self, path: String) -> Event {
+        let read = self.images.get(&path).cloned().ok_or_else(|| "not_found".to_owned());
+        Event::ImageRead { path, read }
     }
 
     /// Every listed session, most recently changed first, in its host's state.

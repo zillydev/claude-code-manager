@@ -91,17 +91,17 @@ fn meta_answers_with_the_stored_document_and_its_rev() {
 #[test]
 fn a_fork_is_listed_before_it_is_answered_and_joins_the_lineage() {
     let mut rig = rich();
-    rig.send(Command::Fork { session: sid(RICH_ID), at_message: u(5) });
-    let Event::Forked { from, session } = rig.until("the fork", |e| matches!(e, Event::Forked { .. })) else { panic!() };
-    assert_eq!(from.as_str(), RICH_ID);
+    rig.send(Command::Fork { session: sid(RICH_ID), at_message: u(5), ask: 7 });
+    let Event::Forked { from, ask, made: Ok(session) } = rig.until("the fork", |e| matches!(e, Event::Forked { .. })) else { panic!() };
+    assert_eq!((from.as_str(), ask), (RICH_ID, 7));
     let listed = rig.seen.iter().any(|e| matches!(e, Event::Sessions(rows) if rows.iter().any(|r| r.id == session)));
     assert!(listed, "the copy is listed before the window hears of it");
     rig.send(Command::Lineage { session: session.clone() });
     let Event::Lineage { nodes, .. } = rig.until("the tree", |e| matches!(e, Event::Lineage { .. })) else { panic!() };
     let tree: Vec<(&str, LineageEdge, u32)> = nodes.iter().map(|n| (n.session.as_str(), n.edge, n.depth)).collect();
     assert_eq!(tree, [(RICH_ID, LineageEdge::Root, 0), (session.as_str(), LineageEdge::Forked, 1)]);
-    rig.send(Command::Fork { session: sid(RICH_ID), at_message: "not-a-uuid".into() });
-    rig.until("the failed fork", |e| failed(e, "fork"));
+    rig.send(Command::Fork { session: sid(RICH_ID), at_message: "not-a-uuid".into(), ask: 8 });
+    rig.until("the failed fork", |e| matches!(e, Event::Forked { ask: 8, made: Err(_), .. }));
 }
 
 #[test]
@@ -213,4 +213,22 @@ fn message_previews_read_the_file_in_the_order_asked_and_an_unlisted_session_fai
     assert!(previews.iter().all(|p| !p.text.is_empty() && p.at_ms.is_some() && p.text.chars().count() <= 60), "{previews:#?}");
     rig.send(Command::MessagePreviews { session: sid("99999999-9999-4999-8999-999999999999"), messages: vec![u(1)] });
     rig.until("the failed previews", |e| failed(e, "message previews"));
+}
+
+#[test]
+fn an_image_file_reads_by_path_or_from_home_and_a_missing_one_says_why() {
+    let mut rig = Rig::new();
+    let shot = rig.dirs().work.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG data").unwrap_or_else(|e| panic!("{e}"));
+    for path in [shot.display().to_string(), "~/work/shot.png".to_owned()] {
+        rig.send(Command::ReadImage { path: path.clone() });
+        let Event::ImageRead { read, .. } = rig.until("the image", |e| matches!(e, Event::ImageRead { path: p, .. } if *p == path)) else {
+            panic!()
+        };
+        let image = read.unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!((image.media_type.as_str(), image.base64.as_str()), ("image/png", "iVBORyBkYXRh"));
+    }
+    rig.send(Command::ReadImage { path: "/nowhere/gone.png".into() });
+    let gone = rig.until("the missing one", |e| matches!(e, Event::ImageRead { path, .. } if path == "/nowhere/gone.png"));
+    assert!(matches!(gone, Event::ImageRead { read: Err(why), .. } if why == "not_found"));
 }

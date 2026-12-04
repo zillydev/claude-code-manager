@@ -19,6 +19,7 @@ pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
 
 /// `App::on_close`: the router releases the window's hosts, and its key and slot leave the shared registry.
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
+    s.close_transcript();
     s.shared.send(Command::WindowClosed { key: s.key.to_string() });
     s.shared.close_window(&s.key);
 }

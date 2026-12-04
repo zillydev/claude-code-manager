@@ -1,0 +1,192 @@
+//! Colours the transcript mixes from the palette, as the Tauri app's `color-mix(in srgb, X N%, transparent)` does: diff line tints, chip
+//! borders, an answer's picked row, the Insight callout's rules, the mark lane's and find
+//! ruler's ticks by role, and terminal output's styled runs.
+
+use ccm_domain::ansi::{Ink, Run};
+use rune::color::hex;
+use rune::{Color, Span};
+
+use super::opacity::{ANSI_DIM, DESCRIPTION};
+use super::size;
+
+use super::palette::Palette;
+
+/// A status chip's border (`ToolCall.tsx`, `TurnBlocks.tsx`).
+const CHIP_BORDER_ALPHA: f32 = 0.45;
+/// An answered question's picked row (`AskAnswer.tsx`) and a question body's picked line (`AskBody`).
+const PICKED_ALPHA: f32 = 0.14;
+const ASK_LINE_ALPHA: f32 = 0.12;
+/// The ★ Insight callout's rules.
+const INSIGHT_RULE_ALPHA: f32 = 0.5;
+
+impl Palette {
+    /// A status chip's border in `tone`'s colour.
+    pub fn chip_border(&self, status: ChipTone) -> Color {
+        match status {
+            ChipTone::Running => self.accent.alpha(CHIP_BORDER_ALPHA),
+            ChipTone::Failed => self.danger.alpha(CHIP_BORDER_ALPHA),
+            ChipTone::Completed => self.assistant.alpha(CHIP_BORDER_ALPHA),
+            ChipTone::Other => self.border,
+        }
+    }
+
+    /// A status chip's text.
+    pub fn chip_ink(&self, status: ChipTone) -> Color {
+        match status {
+            ChipTone::Running => self.accent,
+            ChipTone::Failed => self.danger,
+            ChipTone::Completed => self.assistant,
+            ChipTone::Other => self.muted,
+        }
+    }
+
+    pub fn ask_picked(&self) -> Color {
+        self.accent.alpha(PICKED_ALPHA)
+    }
+
+    /// An answer option's description after its label, softened (`opacity-75`).
+    pub fn described(&self, c: Color) -> Color {
+        c.alpha(c.a * DESCRIPTION)
+    }
+
+    pub fn ask_line(&self) -> Color {
+        self.accent.alpha(ASK_LINE_ALPHA)
+    }
+
+    pub fn insight_rule(&self) -> Color {
+        self.accent.alpha(INSIGHT_RULE_ALPHA)
+    }
+
+    /// A peer sender's colour: a session's in `user`, a teammate's team colour, anyone else's in `tool`.
+    pub fn peer(&self, session: bool, team: Option<&str>) -> Color {
+        if session {
+            return self.user;
+        }
+        team.and_then(super::palette::team).unwrap_or(self.tool)
+    }
+
+    /// Mark lane ticks: a fork's, a bookmark's and where this fork began.
+    pub fn mark_fork(&self) -> Color {
+        self.accent
+    }
+
+    pub fn mark_bookmark(&self) -> Color {
+        self.assistant
+    }
+
+    pub fn mark_origin(&self) -> Color {
+        self.muted
+    }
+
+    /// The find ruler's tick for another match (the system tone, drawn at `opacity::RULER_TICK`).
+    pub fn ruler_tick(&self) -> Color {
+        self.warning
+    }
+
+    /// An ANSI colour by its SGR index (0–15); out of range reads as the text colour.
+    pub fn ansi(&self, index: usize) -> Color {
+        self.ansi.get(index).copied().unwrap_or(self.text)
+    }
+
+    /// A terminal run's span over text drawn in `base` (`AnsiText.tsx`): inverse swaps the colours (a default
+    /// foreground becomes `base`, a default background the tool body's), and dim fades both.
+    pub fn term_span(&self, run: &Run, base: Color) -> Span {
+        let s = run.style;
+        let ink = |i: Ink| match i {
+            Ink::Slot(n) => self.ansi(usize::from(n)),
+            Ink::Rgb([r, g, b]) => hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or(base),
+        };
+        let (fg, bg) = (s.fg.map(ink), s.bg.map(ink));
+        let (fg, bg) = if s.inverse { (bg.unwrap_or(self.tool_body), Some(fg.unwrap_or(base))) } else { (fg.unwrap_or(base), bg) };
+        let fade = |c: Color| if s.dim { c.alpha(c.a * ANSI_DIM) } else { c };
+        let mut span = Span::new(run.start, run.end).color(fade(fg));
+        if let Some(bg) = bg {
+            span = span.bg(fade(bg), size::ZERO);
+        }
+        if s.bold {
+            span = span.bold();
+        }
+        if s.italic {
+            span = span.italic();
+        }
+        if s.underline {
+            span = span.underline(fade(fg));
+        }
+        span
+    }
+}
+
+/// The fill a clamped body's box draws on, which its fade ends in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// A tool's or task's body box.
+    ToolBody,
+    /// A compaction summary, a command's terminal output.
+    Bg,
+    /// A `!` command's output in its bubble.
+    Surface,
+}
+
+impl Palette {
+    pub fn ground(&self, g: Ground) -> Color {
+        match g {
+            Ground::ToolBody => self.tool_body,
+            Ground::Bg => self.bg,
+            Ground::Surface => self.surface,
+        }
+    }
+
+    /// A clamp's fade over the cut: from clear to the box's fill.
+    pub fn fade(&self, g: Ground) -> (Color, Color) {
+        let c = self.ground(g);
+        (c.alpha(FADE_CLEAR), c)
+    }
+}
+
+/// Where a clamp's fade starts: the box's fill at no opacity.
+const FADE_CLEAR: f32 = 0.0;
+
+/// A chip's text and border colours together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pair {
+    pub ink: Color,
+    pub edge: Color,
+}
+
+impl Palette {
+    /// A status chip's colours.
+    pub fn status_pair(&self, status: ChipTone) -> Pair {
+        Pair { ink: self.chip_ink(status), edge: self.chip_border(status) }
+    }
+
+    /// A plain chip: dim text in a border.
+    pub fn plain_pair(&self) -> Pair {
+        Pair { ink: self.muted, edge: self.border }
+    }
+
+    /// A peer sender's chip, all in the sender's colour.
+    pub fn peer_pair(&self, session: bool, team: Option<&str>) -> Pair {
+        let c = self.peer(session, team);
+        Pair { ink: c, edge: c }
+    }
+}
+
+/// What a status chip says, by colour: `in_progress`/`running`, `failed`, `completed`, anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipTone {
+    Running,
+    Failed,
+    Completed,
+    Other,
+}
+
+impl ChipTone {
+    pub fn of(status: &str) -> ChipTone {
+        match status {
+            "in_progress" | "running" => ChipTone::Running,
+            "failed" => ChipTone::Failed,
+            "completed" => ChipTone::Completed,
+            _ => ChipTone::Other,
+        }
+    }
+}

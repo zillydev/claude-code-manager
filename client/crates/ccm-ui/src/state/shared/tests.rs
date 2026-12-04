@@ -9,7 +9,7 @@ use super::{Shared, Versions, WindowEvent};
 
 #[test]
 fn each_find_answer_reaches_the_window_that_asked() {
-    let shared = Shared::new(Arc::new(FakeBackend::scenario("inbox").unwrap_or_else(|| panic!("inbox"))));
+    let shared = Shared::new(Arc::new(FakeBackend::scenario("inbox").unwrap_or_else(|| panic!("inbox"))), no_draw);
     let (a, b) = (shared.open_window("main", None), shared.open_window("window", None));
     shared.global_find(&a, "before:someday".into(), 0);
     shared.global_find(&b, "cookie".into(), 0);
@@ -29,7 +29,7 @@ fn each_find_answer_reaches_the_window_that_asked() {
 #[test]
 fn a_second_save_before_the_first_is_answered_keeps_both_edits() {
     let backend = Arc::new(FakeBackend::new());
-    let shared = Shared::new(Arc::clone(&backend) as Arc<dyn Backend>);
+    let shared = Shared::new(Arc::clone(&backend) as Arc<dyn Backend>, no_draw);
     shared.save_settings(|c| c.sessions.agy.sandbox = true);
     assert!(backend.sent().is_empty(), "nothing is saved before the settings load");
     shared.load_once();
@@ -47,7 +47,7 @@ fn a_second_save_before_the_first_is_answered_keeps_both_edits() {
 #[test]
 fn a_session_shown_in_one_window_wakes_the_others_to_read_it_as_read() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let shared = Shared::new(Arc::new(FakeBackend::new()));
+    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
     let (a, b) = (shared.open_window("main", None), shared.open_window("window", None));
     let woken = |key| {
         let count = Arc::new(AtomicUsize::new(0));
@@ -66,4 +66,8 @@ fn a_session_shown_in_one_window_wakes_the_others_to_read_it_as_read() {
     assert_eq!((wakes_a.load(Ordering::SeqCst), wakes_b.load(Ordering::SeqCst)), (0, 1), "the other window redraws");
     shared.viewed(&b, &session, 10);
     assert_eq!(wakes_a.load(Ordering::SeqCst), 0, "seen that far already: nothing to redraw");
+}
+
+fn no_draw(_: crate::state::capture::Job) -> Result<rune::ClipboardImage, String> {
+    Err("no pictures here".to_owned())
 }

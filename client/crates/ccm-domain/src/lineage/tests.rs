@@ -29,6 +29,23 @@ fn a_deep_child_roots_at_its_oldest_ancestor() {
 }
 
 #[test]
+fn a_session_has_lineage_when_it_came_from_one_or_one_came_from_it() {
+    let rows = [
+        row("root", LineageRefs::default()),
+        row("fork", forked("root", "m1")),
+        row("copy", copied("fork", "m2")),
+        row("alone", LineageRefs::default()),
+    ];
+    for id in ["root", "fork", "copy"] {
+        assert!(has_lineage(&rows, &sid(id)), "{id}");
+    }
+    assert!(!has_lineage(&rows, &sid("alone")));
+    assert!(!has_lineage(&rows, &sid("unlisted")));
+    let orphan = [row("o", forked("gone", "m"))];
+    assert!(has_lineage(&orphan, &sid("o")), "a fork of an unlisted parent still came from one");
+}
+
+#[test]
 fn a_fork_wins_over_a_copy_and_a_missing_parent_makes_a_root() {
     let both = LineageRefs { copied_from: Some(sid("b")), copied_from_message: Some("cm".into()), ..forked("a", "fm") };
     let rows = [row("a", LineageRefs::default()), row("b", LineageRefs::default()), row("child", both)];

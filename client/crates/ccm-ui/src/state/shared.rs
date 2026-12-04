@@ -8,43 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ccm_core::{Backend, Command, Event, Waker};
-use ccm_domain::backend::{Config, FindPage, MetaCommand, Transcript, TranscriptDelta};
-use ccm_domain::{BlockReason, SessionId, WindowKey, WindowKeys};
+use ccm_domain::backend::{Config, MetaCommand};
+use ccm_domain::{SessionId, WindowKey, WindowKeys};
 use rune::WindowHandle;
 
+pub use self::route::WindowEvent;
+use super::capture::Draw;
 use super::catalog::{Data, META_FAILURE, SETTINGS_FAILURE, Versions};
-
-/// An event for one window.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WindowEvent {
-    /// A link to show `session`: here, or in a window this one opens when the router named none.
-    OpenSession {
-        session: SessionId,
-        new_window: bool,
-    },
-    LinkRefused {
-        url: String,
-        reason: String,
-    },
-    /// Another window's Open tab switched here to show `session`.
-    Show {
-        session: SessionId,
-    },
-    /// A quit another window was asked for is blocked: this window, focused last, asks about it.
-    AskQuit(BlockReason),
-    Transcript {
-        view: u64,
-        transcript: Box<Transcript>,
-    },
-    TranscriptDelta {
-        view: u64,
-        delta: TranscriptDelta,
-    },
-    /// A page of this window's global find.
-    FindResults(FindPage),
-    /// This window's global find had errors and never ran.
-    FindRefused(Vec<String>),
-}
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -55,6 +25,8 @@ pub struct Shared {
     loaded: AtomicBool,
     /// The user's home folder, which `~` in a typed or configured folder means.
     home: Option<String>,
+    /// How Copy as image draws a turn: the views' offscreen render.
+    draw: Draw,
 }
 
 /// One open window's slot.
@@ -76,7 +48,8 @@ struct Registry {
     windows: BTreeMap<WindowKey, Slot>,
     /// Which window opened each transcript view.
     views: BTreeMap<u64, WindowKey>,
-    next_view: u64,
+    /// The last number handed out: transcript views and fork asks each take the next, so none is ever reused.
+    numbers: u64,
     /// Global finds in flight, oldest first: the window that asked, the query and the page.
     finds: Vec<(WindowKey, String, u32)>,
     last_focused: Option<WindowKey>,
@@ -91,7 +64,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    pub fn new(backend: Arc<dyn Backend>) -> Arc<Shared> {
+    pub fn new(backend: Arc<dyn Backend>, draw: Draw) -> Arc<Shared> {
         Arc::new(Shared {
             backend,
             keys: Mutex::new(WindowKeys::new()),
@@ -99,7 +72,12 @@ impl Shared {
             registry: Mutex::new(Registry::default()),
             loaded: AtomicBool::new(false),
             home: std::env::home_dir().map(|h| h.display().to_string()),
+            draw,
         })
+    }
+
+    pub(crate) fn draw(&self) -> Draw {
+        self.draw
     }
 
     pub fn send(&self, command: Command) {
@@ -265,11 +243,29 @@ impl Shared {
 
     /// A transcript view number for `window`: its `Transcript` and deltas arrive in that window's inbox.
     pub fn claim_view(&self, window: &WindowKey) -> u64 {
-        let mut registry = lock(&self.registry);
-        registry.next_view += 1;
-        let view = registry.next_view;
-        registry.views.insert(view, window.clone());
+        let view = self.next_number();
+        lock(&self.registry).views.insert(view, window.clone());
         view
+    }
+
+    /// A number no view or fork ask has had: a fork's answer names its ask.
+    pub(super) fn next_number(&self) -> u64 {
+        let mut registry = lock(&self.registry);
+        registry.numbers += 1;
+        registry.numbers
+    }
+
+    /// Wakes `key`'s window, so its next poll runs.
+    pub(super) fn wake(&self, key: &WindowKey) {
+        let waker = lock(&self.registry).windows.get(key).and_then(|slot| slot.waker.clone());
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+
+    /// `view` is closed: its late events have no window to go to.
+    pub fn release_view(&self, view: u64) {
+        lock(&self.registry).views.remove(&view);
     }
 
     /// Global find for `window`: the backend answers finds in order, so the answer goes back to the window that asked.
@@ -298,12 +294,23 @@ impl Shared {
         self.wake_all(None);
     }
 
-    /// Asks for the previews of every listed session's bookmarks the catalog has none of, and on `retry` those whose ask
-    /// failed.
-    pub(super) fn want_previews(&self, retry: bool) {
-        let asks = lock(&self.catalog).ask_previews(retry);
+    /// Previews not yet known or asked: of `wanted` messages, or (`None`) of the bookmarks, asking again on `retry` those
+    /// whose ask failed.
+    pub(super) fn want_previews(&self, wanted: Option<Vec<(SessionId, Vec<String>)>>, retry: bool) {
+        let asks = match wanted {
+            Some(wanted) => lock(&self.catalog).ask_for(wanted, retry),
+            None => lock(&self.catalog).ask_previews(retry),
+        };
         for (session, messages) in asks {
             self.send(Command::MessagePreviews { session, messages });
+        }
+    }
+
+    /// Reads of the image files `paths` that no window has asked for yet.
+    pub(super) fn want_pictures(&self, paths: std::collections::BTreeSet<String>) {
+        let asks = lock(&self.catalog).ask_pictures(paths);
+        for path in asks {
+            self.send(Command::ReadImage { path });
         }
     }
 
@@ -346,37 +353,7 @@ impl Shared {
     }
 }
 
-impl Registry {
-    /// A link goes to the window the router named, or to the oldest open window (which opens a new one when none was
-    /// named); a refused link to the window focused last; a transcript event to the window that opened its view; a find's
-    /// answer to the window that asked (a refusal names no query, so it answers the oldest find).
-    fn route(&mut self, event: Event, oldest: Option<&WindowKey>) -> Option<(WindowKey, WindowEvent)> {
-        let (to, event) = match event {
-            Event::OpenSession { window, session } => {
-                let named = window.as_deref().and_then(WindowKey::parse).filter(|k| self.windows.contains_key(k));
-                let new_window = window.is_none();
-                (named.or_else(|| oldest.cloned()), WindowEvent::OpenSession { session, new_window })
-            }
-            Event::LinkRefused { url, reason } => {
-                (self.last_focused.clone().or_else(|| oldest.cloned()), WindowEvent::LinkRefused { url, reason })
-            }
-            Event::Transcript { view, transcript } => {
-                (self.views.get(&view).cloned(), WindowEvent::Transcript { view, transcript: Box::new(transcript) })
-            }
-            Event::TranscriptDelta { view, delta } => (self.views.get(&view).cloned(), WindowEvent::TranscriptDelta { view, delta }),
-            Event::FindResults(page) => {
-                let at = self.finds.iter().position(|(_, query, p)| *query == page.query && *p == page.page)?;
-                (Some(self.finds.remove(at).0), WindowEvent::FindResults(page))
-            }
-            Event::FindRefused { errors } => {
-                let asked = (!self.finds.is_empty()).then(|| self.finds.remove(0).0);
-                (asked, WindowEvent::FindRefused(errors))
-            }
-            _ => return None,
-        };
-        Some((to?, event))
-    }
-}
+mod route;
 
 #[cfg(test)]
 mod tests;

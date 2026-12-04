@@ -3,9 +3,11 @@
 //! here are what tests and `--script` runs aim at.
 
 mod bookmarks;
+mod details;
 mod find;
 mod guard;
 mod header;
+mod lineage;
 mod main_pane;
 mod open;
 mod parts;
@@ -13,6 +15,7 @@ mod sessions;
 mod settings;
 mod shell;
 mod sidebar;
+pub mod transcript;
 
 use rune::{Cx, El, col, el};
 
@@ -20,6 +23,7 @@ use crate::state::{State, Surface, keys};
 use crate::tokens::theme;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.view_stats.view_ran();
     let t = theme(s.config(), cx.system_dark());
     let base = col()
         .key("root")
@@ -38,9 +42,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::Guard(g) => vec![guard::dialog_for(s, g, &t)],
         Surface::Menu(menu) => vec![sessions::menu(s, *menu, &t)],
         Surface::RowMenu(menu) => sessions::row_menu(s, menu, &t),
-        Surface::Details => header::details(s, &t).into_iter().collect(),
+        Surface::TurnMenu(menu) => transcript::turn_menu::turn_menu(s, menu, &t),
+        Surface::Details => details::details(s, &t).into_iter().collect(),
         Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
         Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],
+        Surface::Lightbox(id) => transcript::lightbox::lightbox(s, *id, &t).into_iter().collect(),
+        Surface::Lineage(focus) => vec![lineage::tree(s, focus, &t)],
     });
     el().key("app-root").w_full().h_full().child(base).children(popup).children(overlays)
 }

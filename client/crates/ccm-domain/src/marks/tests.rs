@@ -147,7 +147,16 @@ fn titles_and_snippets() {
     assert_eq!(turn_snippet(&assistant(&["a"], vec![call("Bash", None), text("said")])), "said");
     assert_eq!(turn_snippet(&assistant(&["a"], vec![call("Bash", None)])), "Bash");
     assert_eq!(turn_snippet(&turn(&["c"], TurnKind::Command { command: "/clear".into(), output: None })), "/clear");
-    assert_eq!(turn_snippet(&turn(&["b"], TurnKind::Bash { command: "ls".into(), output: None })), "! ls");
+    assert_eq!(turn_snippet(&turn(&["b"], TurnKind::Bash { command: "ls".into(), output: None, stderr: None })), "! ls");
+}
+
+#[test]
+fn a_bookmark_toggle_clears_every_line_a_turn_holds_or_sets_its_head() {
+    let lines = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+    assert_eq!(bookmark_toggles("a1", &lines(&["a1", "a1b"]), &lines(&["a1b"])), ["a1b"], "one toggle clears a merged reply");
+    assert_eq!(bookmark_toggles("a1", &lines(&["a1", "a1b"]), &lines(&["a1", "a1b", "z"])), ["a1", "a1b"]);
+    assert_eq!(bookmark_toggles("a1", &lines(&["a1", "a1b"]), &lines(&["z"])), ["a1"], "an unmarked turn marks its head");
+    assert_eq!(bookmark_toggles("c", &[], &[]), ["c"], "a turn of no lines still marks its head");
 }
 
 proptest! {

@@ -1,8 +1,8 @@
 //! The session header through Rune's real input: it names the session, then its latest prompt when that says more;
-//! Details opens a popover under itself naming the session's id, folder, branch and context size (a press outside,
-//! Escape, a second press on Details or another session's row closes it; copy resume puts the CLI's resume command on
-//! the clipboard), and the mode trigger's menu sets this window's appearance mode, which the trigger then names in the
-//! accent.
+//! Details opens a popover under the header, `right-3` in from its edge, naming the session's id, folder, branch and
+//! context size (a press outside, Escape, a second press on Details or another session's row closes it; copy resume
+//! puts the CLI's resume command on the clipboard), and the mode trigger's menu sets this window's appearance mode,
+//! which the trigger then names in the accent.
 
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ fn details_open(rt: &Runtime<State>) -> bool {
 }
 
 #[test]
-fn details_opens_under_its_button_with_the_sessions_folder_branch_and_context() {
+fn details_opens_under_the_header_with_the_sessions_folder_branch_and_context() {
     let mut rt = inbox();
     let r = open_one(&mut rt);
     assert!(!elements(&rt).has("details"), "closed until asked");
@@ -45,11 +45,19 @@ fn details_opens_under_its_button_with_the_sessions_folder_branch_and_context() 
     assert_eq!(tree.text("details-cwd").map(str::to_owned), cwd);
     assert_eq!(tree.text("details-branch"), r.git_branch.as_deref());
     assert_eq!(tree.text("details-session").map(str::to_owned), Some(r.id.to_string()));
-    let context = format!("{} tokens", ccm_ui::state::tokens_label(r.total_tokens));
+    let context = format!("{} tokens", ccm_domain::details::compact_tokens(r.total_tokens));
     assert_eq!(tree.text("details-context"), Some(context.as_str()));
-    let ([bx, by, bw, bh], [px, py, pw, _]) = (rect(&rt, "header-details"), rect(&rt, "details"));
-    assert!(py >= by + bh && (px + pw - (bx + bw)).abs() < 1.0, "hangs under Details, flush with its right edge");
+    let ([hx, hy, hw, hh], [px, py, pw, _]) = (rect(&rt, "session-header"), rect(&rt, "details"));
+    let inset = hx + hw - (px + pw);
+    assert!(py >= hy + hh && (inset - ccm_ui::tokens::size::DETAILS_RIGHT).abs() < 0.5, "under the header, right-3 in: {inset}");
     settle(&mut rt);
+    let all = rt.elements();
+    let columns: Vec<f32> = all.iter().filter(|e| e.key.as_deref() == Some("label-column")).map(|e| e.rect[2]).collect();
+    let labels: Vec<f32> =
+        all.iter().filter(|e| e.key.as_deref() == Some("label") && e.path.contains("/details/")).map(|e| e.rect[2]).collect();
+    let widest = labels.iter().copied().fold(0.0, f32::max);
+    assert!(labels.len() >= 4 && columns.len() == labels.len(), "a label per line: {labels:?}");
+    assert!(columns.iter().all(|w| (w - widest).abs() < 0.5), "the labels' column is the widest label's {widest}: {columns:?}");
     let edge = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("header-details")).and_then(|e| e.border_color);
     assert_eq!(edge, Some(palette(true).accent), "Details reads as on while its popover shows");
     escape(&mut rt);

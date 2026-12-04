@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use ccm_core::fake::SESSION_IDS;
 use ccm_core::{Backend, Command, FakeBackend};
-use ccm_domain::WindowKey;
 use ccm_domain::backend::MetaCommand;
 use ccm_ui::State;
 use ccm_ui::state::{Preview, open_url};
@@ -99,20 +98,6 @@ fn a_refused_link_shows_in_the_window_focused_last() {
     assert!(elements(&other).has("deep-link"));
     click(&mut other, &format!("session:{}", SESSION_IDS[0]));
     assert!(!elements(&other).has("deep-link"), "a session shown since takes the notice away");
-}
-
-#[test]
-fn a_transcript_reaches_the_window_that_claimed_its_view() {
-    let mut rt = runtime("idle");
-    let shared = Arc::clone(rt.state.shared());
-    let view = shared.claim_view(rt.state.key());
-    let other = shared.claim_view(&WindowKey::parse("window#9").unwrap_or_else(|| panic!("a key")));
-    shared.send(Command::OpenTranscript { view: other, session: sid(SESSION_IDS[1]), branch: None });
-    shared.send(Command::OpenTranscript { view, session: sid(SESSION_IDS[0]), branch: None });
-    rt.frame(0.0);
-    let Some(t) = rt.state.transcript() else { panic!("no transcript") };
-    assert_eq!(t.session.as_str(), SESSION_IDS[0], "only this window's view arrives here");
-    assert!(!t.turns.is_empty());
 }
 
 #[test]

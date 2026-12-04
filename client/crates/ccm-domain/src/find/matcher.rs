@@ -9,7 +9,7 @@ mod proptests;
 #[cfg(test)]
 mod tests;
 
-pub use handoff::{active_index_after_search, seed_query, start_match_index};
+pub use handoff::{AtTurn, active_index_after_search, seed_query, start_match_index};
 pub use transcript::{FindMatch, FindScope, SegField, parse_seg_id, seg_id, transcript_matches};
 
 use regex::{Regex, RegexBuilder};

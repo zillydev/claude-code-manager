@@ -35,6 +35,18 @@ pub fn parent_of(row: &SessionRow) -> Option<&SessionId> {
     row.lineage.forked_from.as_ref().or(row.lineage.copied_from.as_ref())
 }
 
+/// Whether `focus` has a family to show: it was forked or copied from a session, or a listed session was forked or
+/// copied from it (the header's Tree button shows only then).
+pub fn has_lineage(rows: &[SessionRow], focus: &SessionId) -> bool {
+    rows.iter().any(|r| {
+        if &r.id == focus {
+            parent_of(r).is_some()
+        } else {
+            r.lineage.forked_from.as_ref() == Some(focus) || r.lineage.copied_from.as_ref() == Some(focus)
+        }
+    })
+}
+
 /// The whole fork/copy family of `focus`, rooted at its oldest ancestor among `rows`, flattened depth-first. Empty
 /// when `focus` is not among `rows`. A parent cycle stops the walk up at the last session not yet seen, and every
 /// session appears at most once.

@@ -69,13 +69,13 @@ impl Mode {
             || self.tool_calls == Visibility::Hidden
     }
 
-    /// Whether a block draws: `None` for a block no knob governs (thinking, which folds but never hides).
+    /// Whether a block draws: `None` for real thinking, which never draws in any mode.
     pub fn block_shown(&self, block: &Block) -> Option<bool> {
         match block {
             Block::Text { .. } => Some(true),
-            Block::Narration { .. } => Some(self.narration == Visibility::Shown),
+            Block::Narration { .. } | Block::Thinking { summarized: true, .. } => Some(self.narration == Visibility::Shown),
             Block::ToolCall { name, result, .. } => Some(self.tool_call_shown(name, result.as_ref())),
-            Block::Thinking { .. } => None,
+            Block::Thinking { summarized: false, .. } => None,
         }
     }
 
@@ -85,7 +85,7 @@ impl Mode {
     }
 
     /// Whether `turn` stays in the list. An interrupt line always does; an assistant turn stays when the mode hides
-    /// none of its blocks (a thinking-only reply renders as in the default) or shows at least one.
+    /// none of its blocks (a reply of real thinking alone renders as in the default) or shows at least one.
     pub fn keep_turn(&self, turn: &Turn) -> bool {
         match &turn.kind {
             TurnKind::System { .. } => self.system_lines == Visibility::Shown,
@@ -115,8 +115,8 @@ impl Mode {
         self.kept(turns).into_iter().map(|i| &turns[i]).collect()
     }
 
-    /// Whether a kept turn draws anything: a reply whose blocks all draw nothing (thinking alone, or a call a pending
-    /// request card stands in for, per `waiting`) has no header until one does.
+    /// Whether a kept turn draws anything: a reply whose blocks all draw nothing (real thinking alone, or a call a
+    /// pending request card stands in for, per `waiting`) has no header until one does.
     pub fn turn_draws(&self, turn: &Turn, waiting: impl Fn(&str) -> bool) -> bool {
         let TurnKind::Assistant { blocks, .. } = &turn.kind else { return true };
         blocks.iter().any(|b| {
