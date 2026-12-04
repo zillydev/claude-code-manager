@@ -2,6 +2,7 @@
 //! sizes, the shell's geometry and the glyphs. Views read a `Theme` derived from the Config, never literals, so one
 //! edit here restyles the app.
 
+pub mod chat;
 pub mod glyphs;
 pub mod ink;
 pub mod layout;

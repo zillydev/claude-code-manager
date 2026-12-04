@@ -23,6 +23,9 @@ pub struct Styles {
     pub muted: Doc,
     /// A tool's or task's prose body and a peer message's (`PROSE_BOX`).
     pub prose_box: Doc,
+    /// A question option's preview (`PlainMarkdown` in `text-xs`, no `prose` class): its code blocks plain mono text,
+    /// never a framed box inside the preview's own.
+    pub preview: Doc,
     /// A hash of the theme these were built for: a row's memo version holds it, so a theme change rebuilds rows.
     pub theme_rev: u64,
 }
@@ -135,7 +138,21 @@ fn build(t: &Theme) -> Styles {
     let mut h = DefaultHasher::new();
     format!("{t:?}").hash(&mut h);
     let doc = |style, margins| Doc { style, margins };
-    Styles { prose: doc(prose, margins), muted: doc(muted, margins), prose_box: doc(prose_box, box_margins), theme_rev: h.finish() }
+    let preview = box_margins.apply(
+        prose_box
+            .clone()
+            .body_font(t.font.t.meta)
+            .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
+            .code_block_padding(size::ZERO, size::ZERO)
+            .code_block_radius(size::ZERO),
+    );
+    Styles {
+        prose: doc(prose, margins),
+        muted: doc(muted, margins),
+        prose_box: doc(prose_box, box_margins),
+        preview: doc(preview, box_margins),
+        theme_rev: h.finish(),
+    }
 }
 
 fn base(t: &Theme) -> MarkdownStyle {

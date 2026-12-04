@@ -47,6 +47,9 @@ pub(super) fn parse(text: &str, now_ms: u64) -> TurnFailure {
         resets_at: resets_at(text, now_ms),
         action_url: VALIDATION_URL.captures(text).map(|c| c[1].to_string()),
         prompts: Vec::new(),
+        texts: Vec::new(),
+        stop_reason: None,
+        limit: None,
     }
 }
 

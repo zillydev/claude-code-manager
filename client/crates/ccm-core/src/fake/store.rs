@@ -1,6 +1,7 @@
 //! `FakeBackend`'s in-memory store, the fake of `store` and `persist` together: the listed rows, each file's header
 //! with its turns on the fake `Disk` (so what a scripted CLI writes is what a view opens and its tail follows), meta
-//! under the same 3-way merge and rev as `persist::MetaStore`, settings, lineage, global find, fork and delete.
+//! under the same 3-way merge and rev as `persist::MetaStore`, the composer's drafts and picks as `persist::ComposerStore`
+//! keeps them, settings, lineage, global find, fork and delete.
 //!
 //! A row's state is never stored: it is the hosts' last `Event::Activity` for the session, else idle, as discovery
 //! sees a file with no live host.
@@ -15,6 +16,7 @@ use std::sync::mpsc::Receiver;
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::ImageAttachment;
+use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc};
 use ccm_domain::backend::meta::{MetaCommand, MetaDoc};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::{Block, Transcript, TranscriptDelta, Turn, TurnKind, TurnStats};
@@ -45,6 +47,8 @@ pub(super) struct Store {
     branches: Vec<Transcript>,
     meta: MetaDoc,
     rev: u64,
+    composer: ComposerDoc,
+    composer_rev: u64,
     settings: Config,
     activity: Vec<SessionActivity>,
     /// The list changed since it was last sent.
@@ -68,6 +72,8 @@ impl Store {
             branches: data.branches.clone(),
             meta: data.meta.clone(),
             rev: 0,
+            composer: data.composer.clone(),
+            composer_rev: 0,
             settings: data.settings.clone(),
             activity: Vec::new(),
             relist: false,
@@ -130,8 +136,13 @@ impl Store {
                 self.activity.clone_from(now);
                 self.relist = true;
             }
-            Event::SessionCreated { session, provider, cwd } => {
+            Event::SessionCreated { session, provider, cwd, .. } => {
                 self.minted.insert(session.clone(), (*provider, cwd.clone()));
+            }
+            Event::SessionRekeyed { from, to } => {
+                if let Some(made) = self.minted.remove(from) {
+                    self.minted.insert(to.clone(), made);
+                }
             }
             _ => {}
         }
@@ -243,6 +254,25 @@ impl Store {
 
     pub(super) fn close(&mut self, view: u64) {
         self.views.remove(&view);
+    }
+
+    /// `Command::Composer` at `now_ms`: the stored document after the command (a load sweeps), its rev raised when it
+    /// changed.
+    pub(super) fn composer(&mut self, command: ComposerCommand, now_ms: i64) -> Event {
+        let next = match command {
+            ComposerCommand::Load => self.composer.swept(now_ms),
+            edit => self.composer.edited(edit, now_ms),
+        };
+        if next != self.composer {
+            self.composer = next;
+            self.composer_rev += 1;
+        }
+        Event::Composer { rev: self.composer_rev, doc: self.composer.clone() }
+    }
+
+    /// The stored drafts and picks.
+    pub(super) fn composer_doc(&self) -> &ComposerDoc {
+        &self.composer
     }
 
     /// `Command::Meta`: the stored document after the command, its rev raised when it changed.

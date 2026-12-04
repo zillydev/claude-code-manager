@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ccm_core::persist::edited;
-use ccm_domain::backend::{ChatEnvelope, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
+use ccm_domain::backend::{ComposerCommand, ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
+use ccm_domain::machines::host::Floors;
 use ccm_domain::{Event, Provider, SessionId, SessionRow};
 
 use super::names::display_name;
 use crate::list::unread::{self, Viewed};
+pub use chat::{Handed, SessionChat};
 pub use pictures::Picture;
 
 /// Each part's count of changes.
@@ -30,6 +32,7 @@ pub struct Versions {
     /// Deletes, new sessions, forks and rekeys.
     pub outcomes: u64,
     pub chat: u64,
+    pub composer: u64,
     pub failure: u64,
     pub viewed: u64,
 }
@@ -40,6 +43,8 @@ const PREVIEWS_FAILURE: &str = "message previews";
 pub const SETTINGS_FAILURE: &str = "save settings";
 /// `Event::Failed`'s `what` for a meta write.
 pub const META_FAILURE: &str = "meta";
+/// `Event::Failed`'s `what` for a drafts or picks write.
+const COMPOSER_FAILURE: &str = "composer";
 /// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
 const FORKS_KEPT: usize = 16;
 
@@ -100,13 +105,20 @@ pub struct Data {
     pub pictures: Arc<BTreeMap<String, Picture>>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     pub deleted: Option<Arc<Deleted>>,
-    pub created: Option<(SessionId, Provider, String)>,
+    pub created: Option<(SessionId, Provider, String, Option<String>)>,
     /// The latest forks' answers by ask: the session each made, or why it failed.
     pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
     pub rekeyed: Arc<BTreeMap<SessionId, SessionId>>,
-    /// Every host event per session, in order.
-    pub chat: Arc<BTreeMap<SessionId, Arc<Vec<ChatEnvelope>>>>,
+    /// Every session's host events, folded once (`chat::SessionChat`) past the floors that drop stale ones.
+    pub chat: Arc<BTreeMap<SessionId, Arc<SessionChat>>>,
+    chat_floors: Floors,
+    /// The stored drafts and picks with this app's writes not yet answered already applied.
+    pub composer: Arc<ComposerDoc>,
+    composer_pending: usize,
+    composer_out: Vec<ComposerCommand>,
+    /// The backend's clock as the last drain read it, which folded events are stamped with.
+    pub(super) now_ms: i64,
     /// The last command that failed; a fresh session list clears it.
     pub failure: Option<Failure>,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
@@ -183,8 +195,8 @@ impl Data {
                 self.deleted = Some(Arc::new(Deleted { sessions, refused, warnings }));
                 v.outcomes += 1;
             }
-            Event::SessionCreated { session, provider, cwd } => {
-                self.created = Some((session, provider, cwd));
+            Event::SessionCreated { session, provider, cwd, branch } => {
+                self.created = Some((session, provider, cwd, branch));
                 v.outcomes += 1;
             }
             Event::Forked { ask, made, .. } => {
@@ -196,17 +208,23 @@ impl Data {
                 v.outcomes += 1;
             }
             Event::SessionRekeyed { from, to } => {
-                let chat = Arc::make_mut(&mut self.chat);
-                if let Some(log) = chat.remove(&from) {
-                    chat.insert(to.clone(), log);
-                }
+                self.rekey_chat(&from, &to);
                 Arc::make_mut(&mut self.rekeyed).insert(from, to);
-                v.outcomes += 1;
+                self.versions.outcomes += 1;
             }
             Event::Chat(envelope) => {
-                let log = Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default();
-                Arc::make_mut(log).push(envelope);
-                v.chat += 1;
+                if self.chat_floors.admit(&envelope) {
+                    let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
+                    session.apply(envelope.event, self.now_ms);
+                    v.chat += 1;
+                }
+            }
+            Event::Composer { doc, .. } => {
+                self.composer_pending = self.composer_pending.saturating_sub(1);
+                if self.composer_pending == 0 {
+                    self.composer = Arc::new(doc);
+                    v.composer += 1;
+                }
             }
             Event::Failed { what, error } => {
                 if what == PREVIEWS_FAILURE {
@@ -219,6 +237,9 @@ impl Data {
                 }
                 if what == META_FAILURE {
                     self.meta_pending = self.meta_pending.saturating_sub(1);
+                }
+                if what == COMPOSER_FAILURE {
+                    self.composer_pending = self.composer_pending.saturating_sub(1);
                 }
                 self.failure = Some(Failure { what, error });
                 v.failure += 1;
@@ -359,6 +380,7 @@ impl Data {
     }
 }
 
+mod chat;
 mod pictures;
 #[cfg(test)]
 mod tests;

@@ -193,8 +193,14 @@ impl Step<'_> {
         if let Some(s) = self.st.sessions.remove(from) {
             self.st.sessions.insert(to.clone(), s);
         }
+        if let Err(err) = self.inner.stores.pending.rekey(from, to) {
+            self.emit(Event::Failed { what: "keep pending prompts".into(), error: err.to_string() });
+        }
         if let Some(entry) = self.st.catalog.remove(from) {
             self.st.catalog.insert(to.clone(), entry);
+        }
+        if self.st.minted.remove(from) {
+            self.st.minted.insert(to.clone());
         }
         self.st.generations.insert(host, to.clone());
         let owner = self.st.router.host_owner(from).cloned();

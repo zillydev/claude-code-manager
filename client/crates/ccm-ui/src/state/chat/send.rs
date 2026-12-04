@@ -1,0 +1,190 @@
+//! What leaves the box: a prompt (after the `/` verdict, `/model` and `/effort` opening the menu instead), a line break,
+//! ↑/↓ recall, pasted and dropped images, the queue's take-back and Send now, and a failure notice's actions.
+
+use ccm_core::hosts::new_prompt_id;
+use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::machines::queue::{Direction, history_entries, recall_step, session_prompts};
+
+use super::{Attached, Line};
+use crate::chat::attach::{attachment, refusal_line};
+use crate::chat::model::model_command;
+use crate::chat::notice::{RETRY_PROMPT, edit_into};
+use crate::chat::slash::{Verdict, list, verdict};
+use crate::state::State;
+use crate::state::catalog::Picture;
+
+impl State {
+    /// Enter in the box with no card to answer: `/model` and `/effort` open the menu, a refused command says why on the
+    /// line, anything else is sent. Returns the prompt sent, if one was.
+    pub fn submit(&mut self, anyway: bool) -> Option<ccm_domain::backend::chat::PromptId> {
+        let text = self.chat.draft.text.trim().to_owned();
+        let provider = self.chat_provider()?;
+        if let Some(part) = model_command(&text, provider) {
+            self.set_box(String::new());
+            self.store_draft();
+            self.open_model_menu(part);
+            return None;
+        }
+        if text.is_empty() && self.chat.attachments.is_empty() {
+            return None;
+        }
+        if !anyway {
+            let chat = self.chat();
+            let commands = list(chat.and_then(|c| c.info.as_ref()), chat.is_some_and(|c| c.own_info));
+            if let Verdict::Refuse(refusal) = verdict(&text, commands.as_ref(), provider) {
+                self.chat.line = Some(Line { text: refusal.text, send_anyway: refusal.send_anyway });
+                return None;
+            }
+        }
+        let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
+        self.chat.recall = None;
+        self.set_box(String::new());
+        self.store_draft();
+        Some(self.send_prompt(text, images))
+    }
+
+    /// The line's Send anyway: the box goes as typed.
+    pub fn send_anyway(&mut self) {
+        self.chat.line = None;
+        self.submit(true);
+    }
+
+    /// `text` to the shown session as a new prompt; the start screen is done with.
+    fn send_prompt(
+        &mut self,
+        text: String,
+        images: Vec<ccm_domain::backend::chat::ImageAttachment>,
+    ) -> ccm_domain::backend::chat::PromptId {
+        let prompt = new_prompt_id();
+        self.chat.fresh = None;
+        self.chat.line = None;
+        self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images });
+        prompt
+    }
+
+    /// ⇧Enter, ⌥Enter and ⌃J: a line break at the selection.
+    pub fn newline(&mut self) {
+        self.chat.draft.insert("\n");
+        self.box_edited();
+    }
+
+    /// `\` then Enter: the backslash before the caret (or before the selection, which goes too) becomes the line break.
+    pub fn backslash_newline(&mut self) {
+        let (start, end) = self.chat.draft.range();
+        if self.chat.draft.text.get(..start).is_some_and(|before| before.ends_with('\\')) {
+            self.chat.draft.set_selection(start - 1, end);
+        }
+        self.newline();
+    }
+
+    /// ↑ or ↓ through the session's prompts (the transcript's, those sent since, those withdrawn); false when the key
+    /// belongs to the field (a selection, the caret off the first or last line, nothing to step to).
+    pub fn recall(&mut self, dir: Direction) -> bool {
+        let turns = self.transcript.turns();
+        let chat = self.chat();
+        let pending: Vec<String> =
+            chat.map(|c| c.live.prompts().iter().filter(|p| p.is_taken()).map(|p| p.text.clone()).collect()).unwrap_or_default();
+        let timed = chat.map(|c| c.timed.as_slice()).unwrap_or_default();
+        let entries = history_entries(session_prompts(turns, &pending, timed));
+        let range = self.chat.draft.range();
+        let Some(step) = recall_step(dir, &self.chat.draft.text, range, &entries, self.chat.recall.as_ref()) else { return false };
+        self.chat.draft.replace_text(step.text);
+        self.chat.recall = step.recall;
+        self.chat.slash = None;
+        self.box_edited();
+        true
+    }
+
+    /// ↑ in an empty box with prompts queued: every waiting prompt comes back, oldest first, ahead of the box's text.
+    pub fn take_back(&mut self) -> bool {
+        let mut ids = self.chat().map(|c| c.withdrawable()).unwrap_or_default();
+        ids.retain(|id| !self.chat.taking_back(id));
+        let text = |id: &PromptId| self.chat().and_then(|c| c.queued().find(|p| p.prompt == *id).map(|p| p.text.clone()));
+        let taking: Vec<(PromptId, String)> = ids.iter().filter_map(|id| Some((id.clone(), text(id)?))).collect();
+        self.chat.taking.extend(taking);
+        for prompt in &ids {
+            self.send_chat(ChatCommand::Withdraw { prompt: prompt.clone() });
+        }
+        !ids.is_empty()
+    }
+
+    /// ⌃Enter: stop the reply so the queued prompts run now; with text, send it first and run it the moment it queues.
+    pub fn send_now(&mut self, with_text: bool) {
+        let armed = if with_text { self.submit(false) } else { None };
+        if with_text && armed.is_none() {
+            return;
+        }
+        self.send_chat(ChatCommand::SendNow { prompt: armed });
+    }
+
+    /// An image's bytes pasted or read from a dropped file: attached, or the line says why not.
+    pub fn attach(&mut self, name: Option<String>, bytes: &[u8]) {
+        match attachment(bytes) {
+            Ok(image) => {
+                let thumb = self.transcript.images.request(&image);
+                self.chat.attachments.push(Attached { name, bytes: bytes.len(), image, thumb });
+            }
+            Err(why) => self.chat.line = Some(Line { text: refusal_line(why, name.as_deref()), send_anyway: false }),
+        }
+    }
+
+    /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read.
+    pub fn attach_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        let paths: Vec<String> = paths.into_iter().map(|p| p.display().to_string()).collect();
+        self.shared.want_pictures(paths.iter().cloned().collect());
+        self.chat.files.extend(paths);
+        self.chat_files();
+    }
+
+    /// Dropped files whose read came back attach, in the order dropped; a failed read says why.
+    pub(super) fn chat_files(&mut self) {
+        let files = std::mem::take(&mut self.chat.files);
+        for path in files {
+            let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+            match self.data.pictures.get(&path).cloned() {
+                Some(Picture::Read(image)) => {
+                    use base64::Engine;
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(&image.base64).unwrap_or_default();
+                    self.attach(name, &bytes);
+                }
+                Some(Picture::Missing(why)) => {
+                    self.chat.line = Some(Line { text: format!("{}: {why}", name.unwrap_or(path)), send_anyway: false })
+                }
+                Some(Picture::Asked) | None => self.chat.files.push(path),
+            }
+        }
+    }
+
+    pub fn remove_attachment(&mut self, at: usize) {
+        if at < self.chat.attachments.len() {
+            self.chat.attachments.remove(at);
+        }
+    }
+
+    /// A failure notice's Retry: the turn goes again as `continue`, the draft left alone and the box focused.
+    pub fn retry(&mut self) {
+        self.send_prompt(RETRY_PROMPT.to_owned(), Vec::new());
+        self.chat.draft.focused = true;
+    }
+
+    /// A failure notice's Edit: the failed turn's prompts back in the box, ahead of what it holds.
+    pub fn edit_failed(&mut self) {
+        let Some(texts) = self.chat().and_then(|c| c.failure.as_ref()).map(|f| f.texts.clone()) else { return };
+        let (text, caret) = edit_into(&self.chat.draft.text, &texts);
+        self.set_box(text);
+        self.chat.draft.set_selection(caret, caret);
+        self.chat.draft.focused = true;
+        self.dismiss_notice();
+    }
+
+    /// The notice the fold holds now goes from this window until another takes its place.
+    pub fn dismiss_notice(&mut self) {
+        let Some(id) = self.active.clone() else { return };
+        let at = self.chat().map_or(0, |c| c.notice_at);
+        self.chat.dismissed.insert((id, at));
+    }
+
+    pub fn dismiss_line(&mut self) {
+        self.chat.line = None;
+    }
+}

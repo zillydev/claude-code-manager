@@ -1,22 +1,30 @@
-//! The Manager's own files in its config dir, in the Tauri app's formats: `config.json` (settings), `session-meta.json`
-//! (tags, aliases, notes, bookmarks), `returned.json` (prompts Claude never read), the session status file (published for
-//! other tools), plus opening a folder in Zed. Every store takes an explicit path (from `ConfigDir`), never the process
-//! env, so tests run against temp dirs only. Every write goes through `file::write_atomic` under the file's lock.
+//! The Manager's own files in its config dir: in the Tauri app's formats `config.json` (settings), `session-meta.json`
+//! (tags, aliases, notes, bookmarks), `returned.json` (prompts a CLI never read) and the session status file (published
+//! for other tools); the client's own `composer.json` (drafts and model picks), `pending.json` (prompts written ahead of
+//! their CLI) and `chat-info.rune.json` (each provider's models and commands); plus opening a folder in Zed. Every store
+//! takes an explicit path (from `ConfigDir`), never the process env, so tests run against temp dirs only. Every write
+//! goes through `file::write_atomic` under the file's lock.
 
+mod composer;
 mod config;
 mod file;
+mod infos;
 mod merge;
 mod meta;
+mod pending;
 mod returned;
 mod status;
 mod zed;
 
 use std::path::{Path, PathBuf};
 
+pub use composer::{ComposerStore, StoredComposer};
 pub use config::ConfigStore;
 pub use file::{tmp_path, write_via};
+pub use infos::InfoStore;
 pub use merge::{merged, normalized};
 pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, edited, next_palette_color};
+pub use pending::PendingStore;
 pub use returned::ReturnedStore;
 pub use status::{Holder, HostedSession, Outside, Probed, Published, STATUS_VERSION, StatusInputs, StatusPublisher, status_doc};
 pub use zed::{Opener, RecordingOpener, ZedOpener, open_in_zed, zed_cli};
@@ -68,6 +76,22 @@ impl ConfigDir {
     /// The returned-prompts file.
     pub fn returned_json(&self) -> PathBuf {
         self.0.join("returned.json")
+    }
+
+    /// The drafts and model picks.
+    pub fn composer_json(&self) -> PathBuf {
+        self.0.join("composer.json")
+    }
+
+    /// Prompts written ahead of their CLI.
+    pub fn pending_json(&self) -> PathBuf {
+        self.0.join("pending.json")
+    }
+
+    /// Each provider's last `ChatInfo`: the Tauri app keeps its own per-root cache as `chat-info.json` in a shape this
+    /// one cannot read, so the two never share a name.
+    pub fn chat_info_json(&self) -> PathBuf {
+        self.0.join("chat-info.rune.json")
     }
 
     /// The status file this app publishes: its own, apart from the Tauri app's `session-status.json` and

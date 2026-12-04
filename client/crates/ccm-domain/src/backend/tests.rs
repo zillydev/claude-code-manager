@@ -68,3 +68,48 @@ fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
         assert_eq!((back, &json["event"]), (event, &serde_json::json!("image_read")));
     }
 }
+
+#[test]
+fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_defaulted() {
+    use super::chat::{Activity, ChatSnapshot, HostExit, PromptId, TurnEnd, TurnFailure, TurnOutcome};
+    use crate::session::Provider;
+
+    let activity = Activity {
+        label: Some("retrying".into()),
+        since_ms: Some(5),
+        retry: Some((2, 10)),
+        tokens: Some(9),
+        turn_since_ms: Some(1),
+        ended: Some(TurnEnd { outcome: TurnOutcome::Stopped, took_ms: 4 }),
+        retry_cause: Some("server".into()),
+        retry_at_ms: Some(30_005),
+        background: 2,
+    };
+    let exit = HostExit { code: Some(134), stderr_tail: vec!["abort".into()], closed: false, at_start: false, during_turn: true };
+    let snapshot =
+        ChatSnapshot { activity, exit: Some(exit), returned: 2, withdrawable: vec![PromptId("p2".into())], ..ChatSnapshot::default() };
+    let (back, json) = round_trip(&snapshot);
+    assert_eq!(back, snapshot);
+    assert_eq!(json["activity"]["ended"], serde_json::json!({"outcome": "stopped", "took_ms": 4}));
+
+    let older: ChatSnapshot = serde_json::from_value(serde_json::json!({
+        "phase": "live", "run": "idle", "prompts": [], "requests": [], "stream": [],
+        "activity": {"label": null, "since_ms": null, "retry": null, "tokens": null},
+        "failure": {"kind": "rate_limit", "status": 429, "message": "m", "resets_at": null, "action_url": null, "prompts": ["p1"]},
+        "settings": [null, null, null], "info": null
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((older.exit, older.returned, older.withdrawable.len(), older.activity), (None, 0, 0, Activity::default()));
+    assert_eq!(older.failure.map(|f: TurnFailure| (f.texts, f.stop_reason, f.limit)), Some((Vec::new(), None, None)));
+    let created: Event = serde_json::from_value(serde_json::json!({
+        "event": "session_created", "session": "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "provider": "claude", "cwd": "/w"
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let want = Event::SessionCreated {
+        session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
+        provider: Provider::Claude,
+        cwd: "/w".into(),
+        branch: None,
+    };
+    assert_eq!(created, want);
+}

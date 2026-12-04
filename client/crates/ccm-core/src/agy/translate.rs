@@ -157,7 +157,7 @@ impl Translator {
             }
             (Pending::Open, Ok(result)) => self.opened(out, &result, now_ms),
             (Pending::Initialize | Pending::Open, Err(err)) => {
-                out.events.push(failure("session_start", err.to_string(), Vec::new()));
+                out.events.push(failure("session_start", err.to_string(), Vec::new(), None));
                 out.fail_start = true;
             }
             (Pending::Prompt, outcome) => self.prompt_replied(out, id, outcome),
@@ -336,7 +336,8 @@ impl Translator {
     }
 
     fn activity(&mut self, out: &mut Output, label: Option<&str>, now_ms: i64) {
-        let activity = Activity { label: label.map(str::to_string), since_ms: label.map(|_| now_ms), retry: None, tokens: self.tokens };
+        let activity =
+            Activity { label: label.map(str::to_string), since_ms: label.map(|_| now_ms), tokens: self.tokens, ..Activity::default() };
         out.events.push(ChatEvent::Activity { activity });
     }
 
@@ -364,8 +365,20 @@ fn stage(prompt: PromptId, stage: PromptStage) -> ChatEvent {
     ChatEvent::Prompt { prompt, stage }
 }
 
-fn failure(kind: &str, message: String, prompts: Vec<PromptId>) -> ChatEvent {
-    let failure = TurnFailure { kind: kind.into(), status: None, message, resets_at: None, action_url: None, prompts };
+/// A failed turn; `stop_reason` is the `stopReason` agy ended it with, when it ended one.
+fn failure(kind: &str, message: String, prompts: Vec<PromptId>, stop_reason: Option<&str>) -> ChatEvent {
+    let stop_reason = stop_reason.map(str::to_string);
+    let failure = TurnFailure {
+        kind: kind.into(),
+        status: None,
+        message,
+        resets_at: None,
+        action_url: None,
+        prompts,
+        texts: Vec::new(),
+        stop_reason,
+        limit: None,
+    };
     ChatEvent::Failure { failure }
 }
 

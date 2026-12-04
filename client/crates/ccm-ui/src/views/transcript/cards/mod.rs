@@ -13,7 +13,7 @@ pub mod images;
 mod input;
 mod output;
 
-use ccm_domain::appearance::SCROLL_PX;
+use ccm_domain::appearance::{Height, SCROLL_PX};
 use rune::{El, col, row, text};
 
 use super::ctx::RowCtx;
@@ -63,6 +63,22 @@ pub fn call(row_: &Row, tr: &TurnRow, at: usize, card: &Card, cx: &RowCtx, embed
         });
     }
     col().key("card").w_full().child(head).child(body)
+}
+
+/// The turn key a waiting card's bodies draw under: no row of the transcript has it.
+const REQUEST: &str = "request";
+
+/// A call's input body, as a waiting permission shows what it would run (`ToolInput` over the box): in its own box
+/// `SCROLL_PX.tool_input` tall at most, so a long command never makes the card (and its floor) taller than that.
+pub fn whole_input(card: &Card, embed: &dyn Embed, cx: &RowCtx) -> El {
+    let lift = FoldKey::new(REQUEST, None, Part::Input);
+    let sizing = Sizing { height: Height::Scroll, scroll_px: SCROLL_PX.tool_input, lifted: true, lift, row_key: REQUEST.into(), block: 0 };
+    input::body(&card.input, card.input_lines, sizing, embed, None, cx)
+}
+
+/// A question option's Markdown preview, plain (its code unboxed) at the meta size.
+pub fn preview(md: &str, cx: &RowCtx) -> El {
+    super::prose::plain("preview", md, &cx.md.preview, cx.c.card_inset(), None, cx)
 }
 
 /// `1 line`, `12 lines`.

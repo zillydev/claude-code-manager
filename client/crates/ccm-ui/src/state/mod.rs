@@ -4,6 +4,7 @@
 mod bookmarks;
 pub mod capture;
 pub mod catalog;
+pub mod chat;
 mod details;
 pub mod editors;
 pub mod find;
@@ -128,6 +129,8 @@ pub struct State {
     id_copied: Option<moment::Moment<String>>,
     /// View runs and row bodies built, which tests hold scroll paths and resizes to.
     pub view_stats: ViewStats,
+    /// The chat pane's box, menus and lines in this window.
+    pub chat: chat::ChatPane,
 }
 
 impl State {
@@ -173,6 +176,7 @@ impl State {
             capture: capture::Capture::default(),
             id_copied: None,
             view_stats: ViewStats::default(),
+            chat: chat::ChatPane::default(),
         };
         state.refresh();
         state
@@ -285,13 +289,14 @@ impl State {
     /// What this window shows, which the backend's link router and status file follow; a refused link's notice goes.
     fn show(&mut self, session: Option<SessionId>) {
         if self.active != session {
-            self.active.clone_from(&session);
+            let was = std::mem::replace(&mut self.active, session.clone());
             self.overlays.close_surface(&Surface::Details);
             self.scroll_target = None;
             self.link_refused = None;
             self.shut_find();
             self.shared.send(Command::WindowShows { key: self.key.to_string(), session });
             self.open_transcript();
+            self.chat_shown(was);
             self.seen_active();
         }
     }

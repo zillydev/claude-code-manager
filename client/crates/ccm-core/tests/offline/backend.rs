@@ -5,6 +5,7 @@
 
 mod chat;
 mod commands;
+mod composer;
 mod list;
 mod live;
 mod worker;

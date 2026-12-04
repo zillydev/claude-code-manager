@@ -1,0 +1,94 @@
+//! The box's text as a stored draft: set by the app, edited by the user, stored after a pause, reloaded when another
+//! window stores the same session's, and parked under its folder when a start screen is left unsent.
+
+use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key};
+use ccm_domain::machines::queue::return_to_box;
+use ccm_domain::machines::request::LockInput;
+
+use super::super::State;
+use super::super::moment::Moment;
+
+impl State {
+    /// The box holds `text` now, caret at its end; edits made by the app fire no `on_input_change`, so what that would
+    /// update is updated here.
+    pub(super) fn set_box(&mut self, text: String) {
+        self.chat.draft.replace_text(text);
+        self.chat.slash = None;
+        self.box_edited();
+    }
+
+    /// The box's `on_input_change`: the user edited it, and what it holds is theirs now.
+    pub fn composer_changed(&mut self) {
+        self.chat.claimed.clear();
+        self.box_edited();
+        self.slash_follow();
+    }
+
+    /// The box's text changed: the draft is stored after a pause, the waiting card hears it, the line goes.
+    pub(super) fn box_edited(&mut self) {
+        self.chat.save = Some(Moment::new(()));
+        if let Some(session) = self.active.clone() {
+            let text = self.chat.draft.text.clone();
+            if self.chat().is_some_and(|c| c.lock.head().is_some()) {
+                self.shared.lock_input(&session, &self.key, LockInput::BoxEdited { text });
+            }
+        }
+    }
+
+    /// The box's text, stored now under its key when it changed since last stored.
+    pub(super) fn store_draft(&mut self) {
+        self.chat.save = None;
+        let Some(key) = self.chat.key.clone() else { return };
+        if self.chat.draft.text != self.chat.saved {
+            self.chat.saved.clone_from(&self.chat.draft.text);
+            self.shared.compose(ComposerCommand::SetDraft { key, text: self.chat.saved.clone() });
+        }
+    }
+
+    /// The stored drafts changed (loaded, or written by another window): a box the user has not touched since it was
+    /// last stored shows its session's stored draft. Texts handed back to this box that it still held and another
+    /// window's save left out go back in ahead of it and are stored again, so two boxes on one session never lose one.
+    pub(in crate::state) fn composer_reloaded(&mut self) {
+        let Some(key) = self.chat.key.clone() else { return };
+        if self.chat.draft.text != self.chat.saved || self.chat.save.is_some() {
+            return;
+        }
+        let stored = self.data.composer.draft(&key).to_owned();
+        if stored == self.chat.saved {
+            return;
+        }
+        let lost: Vec<String> =
+            self.chat.claimed.iter().filter(|t| self.chat.saved.contains(t.as_str()) && !stored.contains(t.as_str())).cloned().collect();
+        self.chat.draft.replace_text(return_to_box(&stored, &lost));
+        self.chat.saved = stored;
+        self.store_draft();
+    }
+
+    /// The app quits or the window closes: the box's text is stored before anything ends, an unsent start screen's
+    /// under its folder, where the next `+` in that folder finds it.
+    /// Texts handed back to this box and not yet in it go into the stored draft, as they do for any session no
+    /// window shows.
+    pub fn chat_closing(&mut self) {
+        // What the backend said and no frame took in yet (a host's last prompts handed back) is folded first.
+        self.shared.absorb();
+        self.store_draft();
+        self.park_fresh();
+        self.shared.showing(&self.key, None);
+        self.shared.chat_absorbed();
+    }
+
+    /// The start screen is left unsent: its draft and pick go back under its folder's key, its text after the text
+    /// another start screen already parked there.
+    pub(super) fn park_fresh(&mut self) {
+        let Some((fresh, cwd)) = self.chat.fresh.take() else { return };
+        let (from, to) = (session_key(&fresh), folder_key(&cwd));
+        self.shared.compose(ComposerCommand::MoveDraft { from: from.clone(), to: to.clone() });
+        let doc = self.shared.composer_doc();
+        let left = doc.draft(&from);
+        if !left.is_empty() {
+            let text = return_to_box(left, &[doc.draft(&to).to_owned()]);
+            self.shared.compose(ComposerCommand::SetDraft { key: to, text });
+            self.shared.compose(ComposerCommand::SetDraft { key: from, text: String::new() });
+        }
+    }
+}

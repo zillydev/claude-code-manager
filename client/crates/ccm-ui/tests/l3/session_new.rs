@@ -53,7 +53,7 @@ fn the_main_part_starts_in_the_filtered_folder_and_the_new_session_opens_with_th
     let tree = elements(&rt);
     assert_eq!(tree.texts_under("new-session-header"), ["core", "New session"], "the folder's name, then the session's");
     assert_eq!(tree.label_in("new-session-header", "provider"), Some("claude"));
-    assert!(tree.texts_under("new-session-body").contains(&"/fake/code/core"));
+    assert!(tree.texts_under("start-facts").contains(&"/fake/code/core"), "the start screen names the folder");
     let tagged = sent(&backend, |c| match c {
         Command::Meta(MetaCommand::SetTags { session, tags }) => Some((session, tags)),
         _ => None,

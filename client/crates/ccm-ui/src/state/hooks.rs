@@ -19,6 +19,7 @@ pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
 
 /// `App::on_close`: the router releases the window's hosts, and its key and slot leave the shared registry.
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
+    s.chat_closing();
     s.close_transcript();
     s.shared.send(Command::WindowClosed { key: s.key.to_string() });
     s.shared.close_window(&s.key);
@@ -30,6 +31,7 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     if focused {
         s.shared.focused(&s.key);
         s.shared.send(Command::WindowFocused { key: s.key.to_string() });
+        s.chat_refocused();
     } else {
         s.close_menu();
     }
@@ -39,6 +41,7 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
 /// `App::on_quit`, once in every open window: it runs on the UI thread before any window closes and before
 /// either exit path (rune app.rs:950-962, quit.rs:120-131), so the backend stops while the state is alive.
 pub fn on_quit(s: &mut State, _tx: &mut Tx) {
+    s.chat_closing();
     s.shutdown();
     // A headless `quit_request` keeps the script running, so only a real quit gets a deadline.
     if !rune::is_headless() {

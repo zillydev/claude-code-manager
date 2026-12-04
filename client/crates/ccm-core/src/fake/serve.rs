@@ -3,9 +3,8 @@
 //! deltas; locks are only ever taken hosts first, then store (the hosts' sink takes the store's), so nothing here
 //! calls into the hosts while it holds the store.
 
-use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ccm_domain::backend::ChatCommand;
@@ -16,7 +15,7 @@ use super::data::ScenarioData;
 use super::driver::FakeDriverFactory;
 use super::store::{DeletePlan, Store};
 use crate::Waker;
-use crate::hosts::{Cli, EventSink, Hosts, Launch, ReturnedPrompts};
+use crate::hosts::{Cli, EventSink, HostStores, Hosts, Launch, MemoryPrompts};
 use crate::outbox::Outbox;
 use crate::util::lock;
 
@@ -70,15 +69,33 @@ impl Shared {
     }
 }
 
-/// The store over `data` and the host manager over `factory`, sending to it.
-pub(super) fn wire(data: &ScenarioData, factory: &FakeDriverFactory) -> (Arc<Shared>, Hosts) {
+/// The store over `data` and the host manager over `factory`, sending to it, keeping prompts in `prompts` and reading
+/// the time from `clock`. A new session's branch is the one `data` lists for its folder.
+pub(super) fn wire(
+    data: &ScenarioData,
+    factory: &FakeDriverFactory,
+    prompts: &MemoryPrompts,
+    clock: &Arc<AtomicI64>,
+) -> (Arc<Shared>, Hosts) {
     let shared = Arc::new(Shared { outbox: Outbox::default(), store: Mutex::new(Store::new(data, factory.disk())) });
     let to = Arc::clone(&shared);
     let sink: EventSink = Arc::new(move |batch| to.hosts_said(batch));
     let home = PathBuf::from(FAKE_HOME);
     let cli = |program: &str| Cli { program: program.into(), ..Cli::default() };
     let launch = Launch { claude: cli("claude"), agy: cli("agy"), claude_root: home.join(".claude"), agy_home: home, ..Launch::default() };
-    let hosts = Hosts::new(Arc::new(factory.clone()), launch, sink, Arc::new(Kept::default()));
+    let mut branches = std::collections::BTreeMap::new();
+    for row in data.rows.iter().rev() {
+        if let (Some(cwd), Some(branch)) = (&row.cwd, &row.git_branch) {
+            branches.insert(PathBuf::from(cwd), branch.clone());
+        }
+    }
+    let clock = Arc::clone(clock);
+    let stores = HostStores {
+        branch_of: Arc::new(move |cwd: &Path| branches.get(cwd).cloned()),
+        clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+        ..HostStores::memory(prompts)
+    };
+    let hosts = Hosts::new(Arc::new(factory.clone()), launch, sink, stores);
     hosts.learn(&data.rows);
     (shared, hosts)
 }
@@ -100,6 +117,10 @@ impl FakeBackend {
             Command::CloseTranscript { view } => shared.with(|s, _| s.close(view)),
             Command::GlobalFind { query, page } => shared.with(|s, out| out.push(s.find(&query, page))),
             Command::Meta(meta) => shared.with(|s, out| out.push(s.meta(meta))),
+            Command::Composer(composer) => {
+                let now = crate::Backend::now_ms(self);
+                shared.with(|s, out| out.push(s.composer(composer, now)));
+            }
             Command::MessagePreviews { session, messages } => match self.previews_error() {
                 Some(error) => shared.with(|_, out| out.push(Event::Failed { what: "message previews".into(), error })),
                 None => shared.with(|s, out| out.push(s.previews(&session, &messages))),
@@ -157,23 +178,5 @@ impl FakeBackend {
             out.push(Event::Deleted { sessions, refused, warnings: Vec::new() });
             out.push(s.listed());
         });
-    }
-}
-
-/// Prompts a closed window's hosts never read, kept in memory as `persist::ReturnedStore` keeps them on disk.
-#[derive(Default)]
-struct Kept(Mutex<BTreeMap<SessionId, Vec<String>>>);
-
-impl ReturnedPrompts for Kept {
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()> {
-        let mut kept = lock(&self.0);
-        for (session, texts) in unread {
-            kept.entry(session).or_default().extend(texts);
-        }
-        Ok(())
-    }
-
-    fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
-        Ok(lock(&self.0).remove(session).unwrap_or_default())
     }
 }

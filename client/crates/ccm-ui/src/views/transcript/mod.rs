@@ -20,6 +20,7 @@ pub mod find_bar;
 mod jump;
 mod lane;
 pub mod lightbox;
+mod live;
 mod marks;
 mod notes;
 mod prose;
@@ -37,7 +38,7 @@ use rune::{El, GrowthSpec, PointerPress, ScrollSpec, Tx, col, memo};
 
 use crate::state::State;
 use crate::state::row_menu::MenuAnchor;
-use crate::state::transcript::SCROLL;
+use crate::state::transcript::{Row, RowKind, SCROLL};
 use crate::tokens::opacity;
 use crate::tokens::transcript::{FLASH_RING, estimate};
 use crate::tokens::{Theme, radii, size};
@@ -63,7 +64,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .selection_group(true)
         .selection_copy(|sel| sel.text().contains(BREAK).then(|| sel.text().replace(BREAK, "")))
         .virtual_rows(
-            tv.rows().len(),
+            tv.count(),
             estimate::ROW,
             |s: &State, at| Cow::Borrowed(s.transcript_view().row_key(at)),
             move |s: &State, at| row_at(s, at, &build),
@@ -115,14 +116,19 @@ fn fork_slot(banner: El, t: &Theme) -> El {
 /// `RowCtx::version`.
 fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
     let tv = s.transcript_view();
+    if let Some(row) = tv.entry(at).filter(|r| matches!(r.kind, RowKind::Live(_))) {
+        return live_at(s, row, cx);
+    }
     let Some((row, turn)) = tv.row(at).and_then(|r| Some((r, tv.turns().get(r.turn)?))) else { return col() };
     // The memo keys the root it wraps, so the builder's own root keeps its key one level down; the column clips what
     // runs past it sideways (a list nested deeper than the column is wide), as the Tauri scroller's `overflow-x-hidden`.
     // The head's actions read the window's menus and copies beyond the row, so they join the memo's version.
-    let version = (cx.version(row), actions::chrome(s, &row.key));
+    let extension = tv.extension(&row.key);
+    let version = (cx.version(row), actions::chrome(s, &row.key), extension.map(|e| e.rev));
     let body = memo(format!("body:{}", row.key), version, || {
         s.view_stats.row_built();
-        col().w_full().clip_rounded(size::ZERO).child(row::build(row, turn, cx, s))
+        let live = extension.map(|e| live::continued(row, turn, &e.blocks, cx, s));
+        col().w_full().clip_rounded(size::ZERO).child(row::build(row, turn, cx, s)).children(live)
     });
     let ring = col().key("ring").w_full().radius(radii::CONTROL).child(body);
     let ring = if tv.flashing() == Some(row.key.as_str()) { ring.outline(FLASH_RING, size::ZERO, cx.t.p.accent) } else { ring };
@@ -143,4 +149,19 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
         }),
         None => wrapper,
     }
+}
+
+/// A live tail row in its gap, measured like any row; its body rebuilds only when its revision moves.
+fn live_at(s: &State, row: &Row, cx: &RowCtx) -> El {
+    let RowKind::Live(live) = &row.kind else { return col() };
+    let body = memo(format!("body:{}", row.key), cx.version(row), || {
+        s.view_stats.row_built();
+        col().w_full().clip_rounded(size::ZERO).child(live::row(row, live, cx, s))
+    });
+    let key = row.key.clone();
+    col()
+        .w_full()
+        .pt(row::gap(row.gap, &cx.c))
+        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.row_measured(&key, rect, tx))
+        .child(body)
 }

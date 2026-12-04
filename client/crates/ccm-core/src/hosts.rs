@@ -12,18 +12,19 @@
 //! driver can take `timing::CLOSE_GRACE`, so it happens after the lock is released.
 
 mod agy;
+mod author;
 mod chat;
 mod launch;
 mod session;
 mod step;
+mod stores;
 mod windows;
 
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use ccm_domain::machines::focus::{GuardScope, Router};
 use ccm_domain::machines::host::HostRegistry;
 use ccm_domain::session::{Provider, SessionId, SessionRow};
@@ -31,34 +32,21 @@ use ccm_domain::window::{CloseDecision, WindowKey};
 use ccm_domain::{Command, Event};
 
 use crate::driver::{ChatDriver, DriverFactory};
-use crate::persist::ReturnedStore;
 use crate::timing;
 use crate::util::{lock, wait};
 
 pub use launch::{Cli, Launch};
 use session::Session;
 use step::Step;
+pub use stores::{BranchOf, Clock, HostStores, InfoCache, MemoryInfos, MemoryPrompts, PendingPrompts, ReturnedPrompts};
+
+/// A fresh prompt id: a UUID, as Claude writes a prompt's id as its line's `uuid` in the session file.
+pub fn new_prompt_id() -> ccm_domain::backend::chat::PromptId {
+    ccm_domain::backend::chat::PromptId(uuid::Uuid::new_v4().to_string())
+}
 
 /// Where the backend's events go, in order; called under the hosts' lock, so it must never call back into `Hosts`.
 pub type EventSink = Arc<dyn Fn(Vec<Event>) + Send + Sync>;
-
-/// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`).
-pub trait ReturnedPrompts: Send + Sync {
-    /// Appends each session's texts after any already kept.
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()>;
-    /// Removes and returns what is kept for `session`, oldest first.
-    fn take(&self, session: &SessionId) -> io::Result<Vec<String>>;
-}
-
-impl ReturnedPrompts for ReturnedStore {
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()> {
-        self.keep_all(unread)
-    }
-
-    fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
-        ReturnedStore::take(self, session)
-    }
-}
 
 /// Every session's host, app-wide. Cheap to clone; every clone is the same manager.
 #[derive(Clone)]
@@ -69,7 +57,7 @@ pub struct Hosts {
 struct Inner {
     factory: Arc<dyn DriverFactory>,
     events: EventSink,
-    returned: Arc<dyn ReturnedPrompts>,
+    stores: HostStores,
     state: Mutex<State>,
     closes: Arc<Closes>,
 }
@@ -91,20 +79,33 @@ struct State {
     generations: BTreeMap<u64, SessionId>,
     /// Provider and working folder of every session discovery listed or `NewSession` minted.
     catalog: BTreeMap<SessionId, (Provider, Option<String>)>,
+    /// Sessions `NewSession` minted whose CLI has taken no prompt yet, so it has written no file any list shows.
+    minted: std::collections::BTreeSet<SessionId>,
     /// The last `Event::Activity` sent, so an unchanged list is not sent again.
     activity: Vec<ccm_domain::backend::SessionActivity>,
     /// `shutdown` ran: windows closing now never close hosts again, and links go nowhere.
     quitting: bool,
     /// How the next host starts; a running one keeps what it started with.
     launch: Launch,
+    /// What each provider's CLI last said of itself, for snapshots of sessions with no info of their own.
+    infos: BTreeMap<Provider, ChatInfo>,
 }
 
 impl Hosts {
-    /// A manager starting drivers from `factory` as `launch` says, sending its events to `events` and keeping unread
-    /// prompts no window can take in `returned`.
-    pub fn new(factory: Arc<dyn DriverFactory>, launch: Launch, events: EventSink, returned: Arc<dyn ReturnedPrompts>) -> Hosts {
+    /// A manager starting drivers from `factory` as `launch` says, sending its events to `events` and keeping what
+    /// outlives it in `stores`. Nothing is read until `load_infos`.
+    pub fn new(factory: Arc<dyn DriverFactory>, launch: Launch, events: EventSink, stores: HostStores) -> Hosts {
         let state = Mutex::new(State { launch, ..State::default() });
-        Hosts { inner: Arc::new(Inner { factory, events, returned, state, closes: Arc::default() }) }
+        Hosts { inner: Arc::new(Inner { factory, events, stores, state, closes: Arc::default() }) }
+    }
+
+    /// Reads each provider's cached info, which snapshots of sessions with none of their own answer until a CLI says
+    /// more; it blocks on disk, so never call it on a UI thread.
+    pub fn load_infos(&self) {
+        match self.inner.stores.infos.load() {
+            Ok(infos) => self.inner.lock().infos = infos,
+            Err(err) => eprintln!("ccm-core: reading the cached chat info: {err}"),
+        }
     }
 
     /// Changes how later hosts start (Settings changed); running hosts keep what they started with.
@@ -116,6 +117,7 @@ impl Hosts {
     pub fn learn(&self, rows: &[SessionRow]) {
         let mut state = self.inner.lock();
         for row in rows {
+            state.minted.remove(&row.id);
             state.catalog.insert(row.id.clone(), (row.provider, row.cwd.clone()));
         }
     }

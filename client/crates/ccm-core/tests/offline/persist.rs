@@ -1,10 +1,13 @@
-//! `persist`: the config, meta, returned-prompts and status files against temp config dirs, and the Zed opener against
-//! a stub CLI on a temp PATH. Nothing here reads the user's own config dir or launches Zed.
+//! `persist`: the config, meta, composer, returned- and pending-prompts, chat-info and status files against temp config
+//! dirs, and the Zed opener against a stub CLI on a temp PATH. Nothing here reads the user's own config dir or launches Zed.
 
+mod composer;
 mod config;
+mod infos;
 mod meta;
 mod meta_merge;
 mod meta_props;
+mod pending;
 mod returned;
 mod status;
 mod zed;

@@ -50,6 +50,9 @@ pub trait Backend: Send + Sync {
     /// The wall clock, epoch milliseconds: views measure "3h ago" and time filters from it, and a fake answers a
     /// fixed time so they read the same on every run.
     fn now_ms(&self) -> i64;
+    /// A window's frame began at `now_s` on its clock (seconds; the virtual clock in a headless run). A fake that
+    /// follows frames (`FakeBackend::following_frames`) moves `now_ms` on by as much, so a scripted run's timers pass.
+    fn frame_clock(&self, _now_s: f64) {}
     /// The local zone's offset from UTC at `at_ms` (minutes, local minus UTC), so a view can name today's date; a fake
     /// reads UTC, as its find does.
     fn utc_offset_min(&self, at_ms: i64) -> i32;

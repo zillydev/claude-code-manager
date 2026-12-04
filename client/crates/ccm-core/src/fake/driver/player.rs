@@ -2,12 +2,11 @@
 //! themselves are in `turn`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use ccm_domain::backend::chat::{
-    Activity, ChatEvent, ChatInfo, HostExit, HostPhase, ModelChoice, PromptId, PromptStage, RunState, SlashCommand, TurnFailure,
-};
+use ccm_domain::backend::chat::{Activity, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::{Provider, SessionId};
 
@@ -15,8 +14,8 @@ use super::{Emitter, Msg};
 use crate::driver::{DriverInput, DriverSpec};
 use crate::fake::data::LIVE_CLOCK_MS;
 use crate::fake::disk::Disk;
-use crate::fake::hooks::{FakeHooks, IDLE, LIVE};
-use crate::fake::script::{DriverScript, Reply, Start};
+use crate::fake::hooks::{FakeHooks, IDLE};
+use crate::fake::script::{DriverScript, Reply};
 
 /// Why a turn stops before its reply played out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +32,22 @@ pub(super) struct Wires {
     pub(super) hooks: FakeHooks,
     pub(super) disk: Disk,
     pub(super) rx: Receiver<Msg>,
+    /// The backend's clock, read for the activity rows.
+    pub(super) clock: Option<Arc<AtomicI64>>,
 }
 
 pub(super) struct Player {
     pub(super) session: SessionId,
+    /// The session the CLI writes and names: `session`, or the id an Agy that rekeys minted for a fresh one.
+    pub(super) file: SessionId,
     pub(super) provider: Provider,
-    script: DriverScript,
+    pub(super) script: DriverScript,
     pub(super) replies: Arc<Mutex<VecDeque<Reply>>>,
     pub(super) emitter: Arc<Emitter>,
     hooks: FakeHooks,
     pub(super) disk: Disk,
     rx: Receiver<Msg>,
+    backend_clock: Option<Arc<AtomicI64>>,
     /// Model, effort, mode.
     pub(super) settings: (Option<String>, Option<String>, Option<String>),
     /// This host's number among the factory's starts, so a restarted session never reuses a line or message id.
@@ -76,10 +80,13 @@ pub(super) struct Player {
 
 impl Player {
     pub(super) fn new(host: usize, spec: &DriverSpec, script: DriverScript, replies: Arc<Mutex<VecDeque<Reply>>>, wires: Wires) -> Player {
-        let Wires { emitter, hooks, disk, rx } = wires;
+        let Wires { emitter, hooks, disk, rx, clock } = wires;
         let (model, effort, mode) = script.settings.clone();
         let settings = (spec.model.clone().or(model), spec.effort.clone().or(effort), spec.mode.clone().or(mode));
+        // agy names only a conversation it starts afresh: one with nothing on disk yet.
+        let fresh = script.rekeys && disk.turns(&spec.session).is_empty();
         Player {
+            file: if fresh { super::start::minted(&spec.session) } else { spec.session.clone() },
             session: spec.session.clone(),
             provider: script.provider,
             script,
@@ -89,6 +96,7 @@ impl Player {
             hooks,
             disk,
             rx,
+            backend_clock: clock,
             settings,
             lines: 0,
             messages: 0,
@@ -127,69 +135,6 @@ impl Player {
         self.hooks.exited(&self.session, &self.emitter);
     }
 
-    fn start(&mut self) -> bool {
-        if self.provider == Provider::Agy {
-            self.emit(ChatEvent::Phase { phase: HostPhase::Starting });
-        }
-        if let Start::ExitAtStart { code, stderr_tail } = self.script.start.clone() {
-            if self.provider == Provider::Agy {
-                let message = stderr_tail.last().cloned().unwrap_or_else(|| "agy could not open the session".to_owned());
-                let failure =
-                    TurnFailure { kind: "session_start".into(), status: None, message, resets_at: None, action_url: None, prompts: vec![] };
-                self.emit(ChatEvent::Failure { failure });
-            }
-            self.emit(ChatEvent::Exit { exit: HostExit { code, stderr_tail, closed: false, at_start: true, during_turn: false } });
-            return false;
-        }
-        if !self.point(LIVE) {
-            return false;
-        }
-        let info = ChatEvent::Info { info: self.info() };
-        let (live, settings) = (ChatEvent::Phase { phase: HostPhase::Live }, self.settings_event());
-        let events = match self.provider {
-            Provider::Claude => vec![live, info, ChatEvent::Run { run: RunState::Idle }, settings],
-            Provider::Agy => vec![info, settings, live],
-        };
-        events.into_iter().for_each(|e| self.emit(e));
-        self.emitter.status(|s| s.live = true);
-        true
-    }
-
-    fn info(&self) -> ChatInfo {
-        let model = |id: &str, label: &str, efforts: &[&str]| ModelChoice {
-            id: id.into(),
-            label: label.into(),
-            efforts: efforts.iter().map(|e| e.to_string()).collect(),
-        };
-        let command =
-            |name: &str, description: &str| SlashCommand { name: name.into(), description: description.into(), argument_hint: None };
-        let version = Some(self.script.version.clone());
-        match self.provider {
-            Provider::Claude => ChatInfo {
-                provider: Provider::Claude,
-                version,
-                models: vec![
-                    model("claude-opus-4-5", "Opus 4.5", &["low", "medium", "high"]),
-                    model("claude-sonnet-4-5", "Sonnet 4.5", &["low", "medium", "high"]),
-                    model("claude-haiku-4-5", "Haiku 4.5", &[]),
-                ],
-                commands: vec![command("compact", "Compact the conversation"), command("review", "Review the changes")],
-                modes: Vec::new(),
-                account: Some("fake@example.com".into()),
-                session: None,
-            },
-            Provider::Agy => ChatInfo {
-                provider: Provider::Agy,
-                version,
-                models: vec![model("gemini-3-pro-high", "Gemini 3 Pro (high)", &[]), model("gemini-3-flash", "Gemini 3 Flash", &[])],
-                commands: vec![command("plan", "Plan before acting")],
-                modes: ["default", "accept-edits", "plan"].map(str::to_owned).to_vec(),
-                account: None,
-                session: Some(self.session.clone()),
-            },
-        }
-    }
-
     /// Handles an input with no turn running.
     fn idle(&mut self, input: DriverInput) {
         match input {
@@ -206,8 +151,8 @@ impl Player {
     fn parked(&mut self, input: DriverInput) {
         if !self.running {
             return match (&input, self.emitter.status(|s| s.live)) {
-                // agy cancels the prompts it holds for a session not open yet.
-                (DriverInput::Interrupt { .. }, false) if self.provider == Provider::Agy => self.cancel_early(),
+                // Both CLIs cancel the prompts they hold for a session not open yet.
+                (DriverInput::Interrupt { .. }, false) => self.cancel_early(),
                 // A Stop during detached work ends it.
                 (DriverInput::Interrupt { .. }, true) => self.stop = Some(Stop::User),
                 _ => self.early.push(input),
@@ -306,7 +251,7 @@ impl Player {
         self.emit(settings);
     }
 
-    fn settings_event(&self) -> ChatEvent {
+    pub(super) fn settings_event(&self) -> ChatEvent {
         let (model, effort, mode) = self.settings.clone();
         ChatEvent::Settings { model, effort, mode }
     }
@@ -352,8 +297,16 @@ impl Player {
     }
 
     pub(super) fn activity(&mut self, label: Option<&str>) {
-        let since_ms = label.map(|_| self.tick());
-        self.emit(ChatEvent::Activity { activity: Activity { label: label.map(str::to_owned), since_ms, retry: None, tokens: None } });
+        let since_ms = label.map(|_| self.now());
+        self.emit(ChatEvent::Activity { activity: Activity { label: label.map(str::to_owned), since_ms, ..Activity::default() } });
+    }
+
+    /// What the activity rows stamp: the backend's clock, else this driver's own.
+    pub(super) fn now(&mut self) -> i64 {
+        match &self.backend_clock {
+            Some(clock) => clock.load(Ordering::SeqCst),
+            None => self.tick(),
+        }
     }
 
     pub(super) fn set_running(&mut self, running: bool) {

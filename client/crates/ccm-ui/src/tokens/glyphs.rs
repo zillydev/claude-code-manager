@@ -38,6 +38,8 @@ macro_rules! thin_icon {
     };
 }
 
+pub mod chat;
+
 /// The empty state: two speech bubbles.
 pub static SESSIONS: Icon = line_icon!(
     "sessions",

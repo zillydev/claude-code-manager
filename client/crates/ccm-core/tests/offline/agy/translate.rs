@@ -97,7 +97,8 @@ fn refusal_is_quota_and_an_rpc_error_fails_the_turn() {
     input(&mut t, prompt("p1", "hi"));
     let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "refusal"}})), 0);
     assert!(out.events.iter().any(
-        |e| matches!(e, ChatEvent::Failure { failure } if failure.kind == "quota_exhausted" && failure.prompts == [PromptId("p1".into())])
+        |e| matches!(e, ChatEvent::Failure { failure } if failure.kind == "quota_exhausted" && failure.prompts == [PromptId("p1".into())]
+            && failure.stop_reason.as_deref() == Some("refusal"))
     ));
     assert!(out.events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { ok: false, interrupted: false, .. })));
     input(&mut t, prompt("p2", "hi"));

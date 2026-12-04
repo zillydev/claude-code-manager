@@ -115,8 +115,8 @@ pub fn resolve_escape(s: &EscSnapshot) -> EscAction {
 }
 
 /// A find bar takes Esc only while its field has focus, so Esc in the composer still stops a reply with the bar open;
-/// a card takes it only inside a turn, since stopping is how a card is dismissed; the pane stops a turn only while focus
-/// is in the chat or on nothing, so Esc leaving a sidebar field never ends one.
+/// a card takes it only inside a turn, since stopping is how a card is dismissed; neither a card nor the pane stops a turn
+/// while focus is elsewhere (a sidebar field, a control outside the chat), so Esc leaving a sidebar field never ends one.
 fn resolve(s: &EscSnapshot) -> Option<(EscLayer, EscAction)> {
     if s.ime_composing || s.focus == KeyFocus::EscLocal {
         return None;
@@ -130,7 +130,7 @@ fn resolve(s: &EscSnapshot) -> Option<(EscLayer, EscAction)> {
         })
     } else if s.find_open && s.focus == KeyFocus::FindField {
         Some((EscLayer::FindBar, EscAction::CloseFind))
-    } else if s.card_shown && running {
+    } else if s.card_shown && running && s.focus != KeyFocus::Other {
         Some((EscLayer::RequestCard, EscAction::Stop))
     } else if s.focus == KeyFocus::Composer {
         Some((EscLayer::Composer, if running { EscAction::Stop } else { EscAction::BlurComposer }))

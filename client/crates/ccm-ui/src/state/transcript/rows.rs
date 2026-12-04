@@ -106,6 +106,8 @@ pub enum RowKind {
         listed: bool,
         message: Option<String>,
     },
+    /// What the host streams or was sent and the file does not hold yet (`live::LiveRow`).
+    Live(super::live::LiveRow),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

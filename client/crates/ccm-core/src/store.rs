@@ -3,6 +3,7 @@
 //! call blocks on disk, so the backend runs them on worker threads; nothing here reads the user's default roots: the
 //! caller names both roots and the discovery cache.
 
+mod branch;
 mod discover;
 mod follow;
 mod mutate;
@@ -18,6 +19,7 @@ use ccm_domain::backend::MessagePreview;
 use ccm_domain::backend::find::FindPage;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
+pub use branch::branch_of;
 pub use claude_code_manager_core::store::paths::Roots;
 pub use claude_code_manager_core::store::{DiscoverCache, External};
 pub use discover::{Activity, Discovered};
@@ -27,7 +29,7 @@ pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
 pub(crate) use search::{find_ci, match_ranges};
 pub use tail::Tail;
 pub use transcript::Opened;
-pub(crate) use turns::tool_summary;
+pub use turns::tool_summary;
 
 /// One session's file, as an operation needs it: what discovery listed, or what a caller resolved itself.
 #[derive(Clone, Debug, PartialEq, Eq)]

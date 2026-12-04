@@ -3,6 +3,7 @@
 //! command that fails answers `Event::Failed` naming it.
 
 pub mod chat;
+pub mod composer;
 pub mod find;
 pub mod meta;
 pub mod preview;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::session::{Provider, SessionId, SessionRow};
 
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
+pub use composer::{ComposerCommand, ComposerDoc};
 pub use find::{FindHit, FindPage};
 pub use meta::{MetaCommand, MetaDoc};
 pub use preview::MessagePreview;
@@ -73,6 +75,8 @@ pub enum Command {
         page: u32,
     },
     Meta(MetaCommand),
+    /// Drafts and model picks (`<config>/composer.json`); answered, like every write, by `Event::Composer`.
+    Composer(ComposerCommand),
     /// One-line previews of `messages` (message uuids) in `session`; answered by `Event::MessagePreviews` in the order
     /// asked, leaving out a message the file does not hold.
     MessagePreviews {
@@ -160,6 +164,9 @@ pub enum Event {
         session: SessionId,
         provider: Provider,
         cwd: String,
+        /// The git branch checked out in `cwd` (a short sha when detached), for the start screen.
+        #[serde(default)]
+        branch: Option<String>,
     },
     Chat(ChatEnvelope),
     /// The CLI named the session anew (agy's `session/new` mints its own id): every later event says `to`, and a window
@@ -176,6 +183,11 @@ pub enum Event {
     Meta {
         rev: u64,
         doc: MetaDoc,
+    },
+    /// The stored drafts and picks after any write (every window's), ordered by `rev`: newest wins.
+    Composer {
+        rev: u64,
+        doc: ComposerDoc,
     },
     MessagePreviews {
         session: SessionId,

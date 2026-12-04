@@ -2,12 +2,12 @@
 //! line to how the turn ends (played out, failed, local, stopped, crashed) and any detached work after it.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{BlockKind, ChatEvent, HostExit, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::chat::{Activity, BlockKind, ChatEvent, HostExit, PromptId, PromptStage, RunState, TurnFailure};
 use ccm_domain::backend::request::RequestCard;
 use ccm_domain::backend::transcript::TurnKind;
 
 use super::player::{Player, Stop};
-use crate::fake::hooks::{ASK, CANCEL_REPLY, CUT, TURN_END};
+use crate::fake::hooks::{ASK, CANCEL_REPLY, CUT, SETTLE, TURN_END};
 use crate::fake::script::{Beat, Reply};
 use crate::util::lock;
 
@@ -105,6 +105,17 @@ impl Player {
                 }
                 Beat::Command { output } => return End::Local(output.clone()),
                 Beat::Detached(_) => {}
+                Beat::Retry { attempt, max, delay_ms, cause } => {
+                    let now = self.now();
+                    let (retry, retry_cause, retry_at_ms) = (Some((*attempt, *max)), Some(cause.clone()), Some(now + delay_ms));
+                    let label = Some("retrying".to_owned());
+                    let activity = Activity { label, since_ms: Some(now), retry, retry_cause, retry_at_ms, ..Activity::default() };
+                    self.emit(ChatEvent::Activity { activity });
+                }
+                Beat::Tokens(tokens) => {
+                    let (label, since_ms) = (Some("thinking".to_owned()), Some(self.now()));
+                    self.emit(ChatEvent::Activity { activity: Activity { label, since_ms, tokens: Some(*tokens), ..Activity::default() } });
+                }
             }
         }
         End::Played
@@ -135,13 +146,19 @@ impl Player {
                 self.finish(ChatEvent::TurnEnded { ok: false, interrupted: false, local: false, text: None }, PromptStage::Completed);
             }
             End::Local(output) => {
+                // The output is printed before its line is written, which a test may hold apart (`SETTLE`): the
+                // window draws it live, then hands it over to the file's command row.
                 let ((uuid, merged), out) = (self.line_of(prompts), self.line());
-                let kind = TurnKind::Command { command: text.to_owned(), output: Some(output.clone()) };
+                self.emit(ChatEvent::CommandOutput { uuid: Some(out.clone()), text: output.clone() });
+                self.point(SETTLE);
+                if self.emitter.is_gone() || self.stop == Some(Stop::Gone) {
+                    return;
+                }
+                let kind = TurnKind::Command { command: text.to_owned(), output: Some(output) };
                 self.write(uuid, kind, |t| {
-                    t.uuids.push(out.clone());
+                    t.uuids.push(out);
                     t.merged_uuids = merged;
                 });
-                self.emit(ChatEvent::CommandOutput { uuid: Some(out), text: output });
                 self.finish(ChatEvent::TurnEnded { ok: true, interrupted: false, local: true, text: None }, PromptStage::Completed);
             }
             End::Crashed => {}

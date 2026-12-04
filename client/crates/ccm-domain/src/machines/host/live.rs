@@ -175,6 +175,27 @@ impl LiveTurn {
         self.streaming = None;
     }
 
+    /// Whether the fold holds what only ended turns left (settled blocks and outputs, prompts taken by an earlier turn),
+    /// all of which the session's file holds.
+    pub fn has_ended(&self) -> bool {
+        !self.is_streaming() && (!self.blocks.is_empty() || !self.outputs.is_empty() || self.prompts.iter().any(|p| self.ended(p)))
+    }
+
+    /// Lets go of what ended turns left, for a session no window draws: whoever shows it next reads them from its file.
+    pub fn retire_ended(&mut self) {
+        if self.is_streaming() {
+            return;
+        }
+        self.blocks.clear();
+        self.outputs.clear();
+        let turn = self.turn;
+        self.prompts.retain(|p| !ended_by(p, turn));
+    }
+
+    fn ended(&self, p: &LivePrompt) -> bool {
+        ended_by(p, self.turn)
+    }
+
     /// Whether a reply is streaming (between `StreamStart` and its end).
     pub fn is_streaming(&self) -> bool {
         self.streaming.is_some()
@@ -228,6 +249,11 @@ impl LiveTurn {
         self.last_order += 1;
         self.last_order
     }
+}
+
+/// Whether `p` was taken by a turn before `turn`, which has ended.
+fn ended_by(p: &LivePrompt, turn: u64) -> bool {
+    p.taken.is_some() && p.turn < turn
 }
 
 /// A stage at which the CLI has taken the prompt into a turn.

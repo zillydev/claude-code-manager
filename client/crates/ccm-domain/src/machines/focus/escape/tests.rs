@@ -66,6 +66,12 @@ fn a_card_inside_a_turn_is_stopped_and_an_idle_one_falls_through() {
 }
 
 #[test]
+fn esc_in_a_field_outside_the_chat_never_stops_the_turn_a_card_waits_in() {
+    let s = EscSnapshot { card_shown: true, focus: KeyFocus::Other, turn: TurnActivity::AwaitingInput, ..EscSnapshot::default() };
+    assert_eq!((escape_layer(&s), resolve_escape(&s)), (None, EscAction::Nothing));
+}
+
+#[test]
 fn the_composer_stops_a_turn_or_blurs_keeping_its_text() {
     for turn in [TurnActivity::Starting, TurnActivity::Running, TurnActivity::AwaitingInput] {
         let s = EscSnapshot { focus: KeyFocus::Composer, composer_has_text: true, turn, ..EscSnapshot::default() };
@@ -170,7 +176,7 @@ fn expected_layer(s: &EscSnapshot) -> Option<EscLayer> {
         (s.overlays.last().is_some_and(|o| o.kind == OverlayKind::Menu), EscLayer::Menu),
         (s.overlays.last().is_some_and(|o| o.kind == OverlayKind::Selection), EscLayer::Selection),
         (s.find_open && s.focus == KeyFocus::FindField, EscLayer::FindBar),
-        (s.card_shown && running, EscLayer::RequestCard),
+        (s.card_shown && running && s.focus != KeyFocus::Other, EscLayer::RequestCard),
         (s.focus == KeyFocus::Composer, EscLayer::Composer),
         (running && s.focus != KeyFocus::Other, EscLayer::Pane),
     ];

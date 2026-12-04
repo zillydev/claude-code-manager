@@ -1,0 +1,334 @@
+//! One window's chat pane: the box (its text swapped per shown session and stored as a draft), its attachments, ↑/↓
+//! recall, the menus over it, the line under it, the notices dismissed and the start screen. What every window shares
+//! (the live turn, the cards and their flight, the activity row) is the catalog's `SessionChat`; this module reads it
+//! and sends through `Shared`, so each window draws the same session the same way.
+
+mod cards;
+mod dock;
+mod draft;
+mod floor;
+mod keys;
+mod menus;
+pub mod reveal;
+mod send;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId};
+use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key};
+use ccm_domain::machines::focus::escape::KeyFocus;
+use ccm_domain::machines::queue::{Recall, return_to_box};
+use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput};
+use ccm_domain::{Provider, SessionId};
+use rune::{TextEdit, Tx};
+
+pub use dock::{Queued, Start};
+pub use floor::DockPart;
+pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, queue_row};
+pub use menus::Slash;
+
+use super::State;
+use super::catalog::SessionChat;
+use super::moment::{self, Moment};
+use crate::chat::activity::row_line;
+use crate::chat::keys::Held;
+use crate::chat::model::Menu as ModelMenu;
+use crate::chat::take_back;
+use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE};
+
+/// An image waiting in the box for the next send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attached {
+    pub name: Option<String>,
+    pub bytes: usize,
+    pub image: ImageAttachment,
+    /// Its thumbnail in the transcript's image cache.
+    pub thumb: u64,
+}
+
+/// The line under the box: why a send or a key did nothing, and whether it offers Send anyway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub send_anyway: bool,
+}
+
+#[derive(Default)]
+pub struct ChatPane {
+    /// The box. The view borrows it; its text belongs to `key`'s draft.
+    pub draft: TextEdit,
+    key: Option<String>,
+    /// The text last stored under `key`, and the pause after typing before it is stored again.
+    saved: String,
+    save: Option<Moment<()>>,
+    pub attachments: Vec<Attached>,
+    /// Dropped image files asked of the backend, by path, until their bytes arrive.
+    files: Vec<String>,
+    recall: Option<Recall>,
+    /// Prompts ↑ took back, oldest first: the box takes their texts together, in this order, once each is back.
+    taking: Vec<(PromptId, String)>,
+    /// Texts handed back that this box took since the user last edited it.
+    claimed: Vec<String>,
+    /// The card this window last showed, so the lock's dwell starts when it is drawn here.
+    shown_card: Option<String>,
+    /// The dock's parts as last laid out, which floor the card and the box in a short pane.
+    floors: floor::DockFloors,
+    /// This window asked for the shown session's snapshot and waits for it.
+    snapshot_asked: bool,
+    /// The fold's revision the live tail was last drawn from: another session's events leave the tail alone.
+    live_seen: Option<u64>,
+    /// The fold's line and box-clear numbers this window already took.
+    line_seen: u64,
+    clear_seen: u64,
+    pub slash: Option<Slash>,
+    pub model: Option<ModelMenu>,
+    held: Held,
+    /// Notices dismissed, by session and the fold's notice number.
+    dismissed: BTreeSet<(SessionId, u64)>,
+    /// The new session shown on its start screen until its first send, and its folder: its draft and pick are parked
+    /// under the folder's key again if it is left unsent.
+    fresh: Option<(SessionId, String)>,
+    pub keys_open: bool,
+    /// No control had focus when the frame began: a card arriving may give the box focus.
+    pub(in crate::state) focus_free: bool,
+    /// Shift+Tab gave the waiting card the keys.
+    pub card_focused: bool,
+    pub line: Option<Line>,
+    /// Queued rows this window asked back by Edit or Withdraw, until they leave the queue.
+    withdrawing: Vec<PromptId>,
+    /// Queued rows opened to their whole text.
+    pub queue_open: Vec<PromptId>,
+    /// Image files are dragged over the dock.
+    pub drop_hover: bool,
+    /// The pane below the header as last laid out, which caps the box and the dock and says whether it is narrow.
+    pane: [f32; 4],
+    /// When a clock on the activity row next shows another figure, and when the shown card's dwell ends, by the
+    /// backend's clock.
+    tick_at: Option<i64>,
+    dwell_until: Option<i64>,
+    /// When the shown limit notice's limit resets.
+    resets_at: Option<i64>,
+}
+
+impl ChatPane {
+    pub fn recall(&self) -> Option<&Recall> {
+        self.recall.as_ref()
+    }
+
+    /// The pane below the header as last laid out (zero before its first layout).
+    pub fn pane(&self) -> [f32; 4] {
+        self.pane
+    }
+
+    /// This window asked for queued `prompt` back and the host has not answered yet.
+    pub fn taking_back(&self, prompt: &PromptId) -> bool {
+        self.withdrawing.contains(prompt) || self.taking.iter().any(|(id, _)| id == prompt)
+    }
+
+    /// The new session waits for its first prompt: the dock is centred under its folder.
+    pub fn start_screen(&self) -> bool {
+        self.fresh.is_some()
+    }
+}
+
+impl State {
+    /// The shown session's fold, as this window last copied it.
+    pub fn chat(&self) -> Option<&SessionChat> {
+        self.data.chat_of(self.active.as_ref()?)
+    }
+
+    /// The shown session's CLI.
+    pub fn chat_provider(&self) -> Option<Provider> {
+        self.data.provider_of(self.active.as_ref()?)
+    }
+
+    /// Whether the notice the fold holds now was dismissed in this window.
+    pub fn notice_dismissed(&self) -> bool {
+        let (Some(id), Some(chat)) = (&self.active, self.chat()) else { return false };
+        self.chat.dismissed.contains(&(id.clone(), chat.notice_at))
+    }
+
+    /// The box moves to the session this window shows now (`was` before): the outgoing text is stored, the incoming
+    /// draft restored, a new session's folder draft taken over, and the host asked for prompts handed back and, when
+    /// the fold knows nothing of the session yet, its snapshot.
+    pub(super) fn chat_shown(&mut self, was: Option<SessionId>) {
+        if let (Some(from), Some(to)) = (&was, self.active.clone())
+            && self.data.rekeyed.get(from) == Some(&to)
+        {
+            return self.chat_rekeyed(to);
+        }
+        self.store_draft();
+        if self.chat.fresh.as_ref().is_some_and(|(id, _)| Some(id) == was.as_ref()) {
+            self.park_fresh();
+        }
+        self.chat.fresh = None;
+        let pane = &mut self.chat;
+        (pane.recall, pane.shown_card, pane.slash, pane.model, pane.line) = (None, None, None, None, None);
+        pane.taking.clear();
+        pane.claimed.clear();
+        pane.live_seen = None;
+        pane.attachments.clear();
+        pane.files.clear();
+        pane.held.clear();
+        pane.keys_open = false;
+        self.shared.showing(&self.key, self.active.clone());
+        let Some(session) = self.active.clone() else {
+            self.chat.key = None;
+            return;
+        };
+        if let Some((_, cwd)) = self.fresh_session() {
+            let cwd = cwd.to_owned();
+            self.shared.compose(ComposerCommand::MoveDraft { from: folder_key(&cwd), to: session_key(&session) });
+            self.chat.fresh = Some((session.clone(), cwd));
+        }
+        let key = session_key(&session);
+        let text = self.shared.composer_doc().draft(&key).to_owned();
+        self.chat.draft.replace_text(text.clone());
+        (self.chat.key, self.chat.saved) = (Some(key), text);
+        self.chat.snapshot_asked = false;
+        // A line or emptied box the fold numbered before this showing is not news here.
+        let now = self.shared.chat_now(&session);
+        let seen = |at: Option<u64>| at.unwrap_or(0);
+        self.chat.line_seen = seen(now.as_ref().and_then(|c| c.line.as_ref().map(|l| l.0)));
+        self.chat.clear_seen = seen(now.as_ref().and_then(|c| c.clear_if.as_ref().map(|c| c.0)));
+        if now.is_none() {
+            self.chat.snapshot_asked = true;
+            self.send_chat(ChatCommand::Snapshot);
+        }
+        self.send_chat(ChatCommand::TakeReturned);
+        self.follow_chat();
+    }
+
+    /// The CLI renamed the shown session: the box, its menus and recall stay as they are, now under the new id (the
+    /// fold already moved what was stored under the old one).
+    fn chat_rekeyed(&mut self, to: SessionId) {
+        if let Some(fresh) = self.chat.fresh.as_mut() {
+            fresh.0 = to.clone();
+        }
+        let stored = self.shared.composer_doc().draft(&session_key(&to)).to_owned();
+        (self.chat.key, self.chat.saved) = (Some(session_key(&to)), stored);
+        self.store_draft();
+        self.shared.showing(&self.key, Some(to));
+        self.follow_chat();
+    }
+
+    /// `command` to the shown session's host, from this window.
+    pub(super) fn send_chat(&mut self, command: ChatCommand) {
+        if let Some(session) = self.active.clone() {
+            self.shared.send_chat(&session, &self.key, command);
+        }
+    }
+
+    /// The fold moved: the box takes texts handed back to it, a line or an emptied box the host's answer left, and the
+    /// card now at the head of the lock is shown here; the transcript's live tail is drawn again.
+    pub(super) fn follow_chat(&mut self) {
+        let Some(session) = self.active.clone() else { return };
+        let Some(chat) = self.data.chat.get(&session).map(Arc::clone) else { return };
+        if !chat.needs_snapshot {
+            self.chat.snapshot_asked = false;
+        } else if !self.chat.snapshot_asked {
+            self.chat.snapshot_asked = true;
+            self.send_chat(ChatCommand::Snapshot);
+        }
+        self.chat.withdrawing.retain(|id| chat.queued().any(|p| p.prompt == *id));
+        let taken = |id: &PromptId| chat.live.prompts().iter().any(|p| p.prompt == *id && p.is_taken());
+        let pending = take_back::waiting(&self.chat.taking, &chat.unclaimed_texts(), taken);
+        let hold: Vec<String> = if pending { self.chat.taking.iter().map(|(_, t)| t.clone()).collect() } else { Vec::new() };
+        if !chat.unclaimed.is_empty() {
+            let order = if pending { Vec::new() } else { std::mem::take(&mut self.chat.taking) };
+            let texts = take_back::ordered(self.shared.claim_returned(&session, &self.key, &hold), &order);
+            if !texts.is_empty() {
+                let text = return_to_box(&self.chat.draft.text, &texts);
+                self.set_box(text);
+                self.store_draft();
+                self.chat.claimed.extend(texts);
+            }
+        }
+        if let Some((at, line)) = chat.line.as_ref().filter(|(at, _)| *at > self.chat.line_seen) {
+            self.chat.line_seen = *at;
+            self.chat.line = Some(Line { text: line.clone(), send_anyway: false });
+        }
+        if let Some((at, text)) = chat.clear_if.as_ref().filter(|(at, _)| *at > self.chat.clear_seen) {
+            self.chat.clear_seen = *at;
+            if self.chat.draft.text == *text {
+                self.set_box(String::new());
+                self.store_draft();
+            }
+        }
+        self.show_card(&session, &chat);
+        self.chat_files();
+        if self.chat.live_seen != Some(chat.rev) {
+            self.chat.live_seen = Some(chat.rev);
+            self.follow_live();
+        }
+    }
+
+    /// The lock's head card is drawn in this window: its dwell starts now, and the box's text says whether it is an
+    /// early draft.
+    fn show_card(&mut self, session: &SessionId, chat: &SessionChat) {
+        let head = chat.lock.head().map(|(card, _)| card.id.clone());
+        let unshown = chat.lock.head().is_some_and(|(_, state)| state.shown_at.is_none());
+        if head == self.chat.shown_card && !unshown {
+            return;
+        }
+        // A card that leaves while it has the keys hands them back to the box.
+        if self.chat.shown_card.is_some() && std::mem::take(&mut self.chat.card_focused) {
+            self.chat.draft.focused = true;
+        }
+        if head.is_some() && head != self.chat.shown_card {
+            // A typed `/co` is the card's write-in now, not a command to pick.
+            self.chat.slash = None;
+            // A reader with nothing focused (and nothing open) gets the box, which takes the card's keys.
+            let open = !self.overlays.layers().is_empty() || self.chat.model.is_some() || self.chat.keys_open;
+            if self.chat.focus_free && self.focus == KeyFocus::Body && !open {
+                self.chat.draft.focused = true;
+            }
+        }
+        self.chat.shown_card.clone_from(&head);
+        if head.is_some() {
+            let now_ms = self.shared.now_ms();
+            let input = LockInput::Shown { now_ms: now_ms.max(0).unsigned_abs(), box_text: self.chat.draft.text.clone() };
+            self.shared.lock_input(session, &self.key, input);
+            self.chat.dwell_until = Some(now_ms.saturating_add_unsigned(ARRIVAL_DWELL_MS));
+        }
+    }
+
+    /// The window came back to the front: a card it shows is shown afresh, so its dwell starts again.
+    pub(super) fn chat_refocused(&mut self) {
+        self.chat.shown_card = None;
+        self.follow_chat();
+    }
+
+    /// The draft's pause, the activity row's 1 Hz clock, the shown card's dwell and a limit's reset: each wakes the window when due;
+    /// true when what draws changed.
+    pub(super) fn flush_chat(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if moment::flush(&mut self.chat.save, DRAFT_SAVE, now, tx) {
+            self.store_draft();
+        }
+        let now_ms = self.shared.now_ms();
+        let mut changed = false;
+        let next = self.chat().and_then(|c| {
+            let provider = self.chat_provider()?;
+            row_line(c.activity.as_ref(), c.phase, c.run, provider, now_ms)?.next_tick_ms(now_ms)
+        });
+        let due = |at: Option<i64>| at.is_some_and(|at| now_ms >= at);
+        changed |= due(self.chat.tick_at);
+        self.chat.tick_at = next.map(|ms| now_ms + ms);
+        if due(self.chat.dwell_until) {
+            self.chat.dwell_until = None;
+            changed = true;
+        }
+        // A usage limit's notice reads differently once the limit resets.
+        let resets = self.chat_notice().and_then(|n| n.changes_at_ms);
+        changed |= due(self.chat.resets_at);
+        self.chat.resets_at = resets;
+        let soonest = [self.chat.tick_at, self.chat.dwell_until, resets].into_iter().flatten().min();
+        if let Some(at) = soonest {
+            let left = Duration::from_millis((at - now_ms).max(1).unsigned_abs());
+            tx.wake_after(left.min(CLOCK_TICK));
+        }
+        changed
+    }
+}

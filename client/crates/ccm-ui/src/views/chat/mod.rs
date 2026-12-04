@@ -1,0 +1,86 @@
+//! The chat dock under the transcript (`ComposerDock.tsx`): a column centred to the reading column plus its padding,
+//! so its content lines up with the turns, never scrolling. Top to bottom: the notices, the waiting card, the queue
+//! tray, the activity row (always its height) and the composer box; over it hang the menus and the keys sheet. A new
+//! session's start screen holds the same dock between its folder's facts and its recent sessions until the first send.
+
+mod activity;
+mod card;
+mod composer;
+mod keys;
+mod model;
+mod notice;
+mod queue;
+mod slash;
+mod start;
+
+use rune::{Cx, El, Tx, col};
+
+use crate::state::State;
+use crate::state::chat::{DOCK, DockPart};
+use crate::tokens::chat::COMPOSER_MAX_EMS;
+use crate::tokens::{Theme, size};
+
+pub use start::start;
+
+/// The box's field, which focus and the caret name.
+pub const COMPOSER: &str = "composer";
+/// The box around it, which the dock's menus anchor to.
+pub const COMPOSER_BOX: &str = "composer-box";
+
+/// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, and the ⌘/ sheet.
+pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
+    if s.chat_provider().is_none() {
+        return Vec::new();
+    }
+    let mut out = slash::ghost(s, cx, t);
+    out.extend(slash::menu(s, cx, t));
+    out.extend(model::menu(s, cx, t));
+    out.extend(keys::sheet(s, t));
+    out
+}
+
+/// The dock for the shown session, centred across the pane; none for a session no CLI answers in.
+pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
+    s.chat_provider()?;
+    let [_, _, w, h] = s.chat.pane();
+    // Before the pane's first layout its size is unknown: the dock draws wide, the box at its usual cap.
+    let narrow = w > size::ZERO && t.chat_narrow(w);
+    let max_h = if h > size::ZERO { t.composer_max_h(h) } else { t.em(COMPOSER_MAX_EMS) };
+    let dock_h = (h > size::ZERO).then(|| t.dock_max_h(h));
+    let notices = notice::notices(s, t).map(|n| n.on_layout_tx(laid(DockPart::Notices)));
+    let room = dock_h.map(|d| t.card_room(d, notices.is_some().then(|| s.notices_h())));
+    let (card, tray) = (card::card(s, (h > size::ZERO).then(|| t.request_max_h(h)), room, t), queue::tray(s, t));
+    // The queue tray gives up its rows before the box its lines (Tauri's shrink-[10] over the box's 1); a card and the
+    // box both give way down to their floors, Rune having no shrink weights to make the card go first.
+    let box_floor = (card.is_some() || tray.is_none()).then(|| {
+        let others = [notices.is_some().then(|| s.notices_h()), card.is_some().then(|| s.card_floor())];
+        t.composer_floor_lines(dock_h, &others.into_iter().flatten().collect::<Vec<_>>())
+    });
+    let slots = col()
+        .key(DOCK)
+        .w_full()
+        .px(t.dock_pad_x())
+        .pt(t.dock_pad_top())
+        .pb(t.dock_pad_bottom())
+        .gap(t.dock_gap())
+        .children(notices)
+        .children(card)
+        .children(tray)
+        .child(activity::activity(s, narrow, t))
+        .child(composer::composer(s, narrow, max_h, box_floor, t));
+    let slots = match t.dock_max_w() {
+        Some(w) => slots.max_w(w),
+        None => slots,
+    };
+    // The transcript keeps its share of a short pane; the queue tray is what shrinks to make the dock fit.
+    let slots = match dock_h {
+        Some(h) => slots.max_h(h),
+        None => slots,
+    };
+    Some(col().key("dock-row").w_full().items_center().child(slots))
+}
+
+/// The layout report of the dock's `part`, which its floors are measured from.
+fn laid(part: DockPart) -> impl Fn(&mut State, [f32; 4], &mut Tx) + 'static {
+    move |s: &mut State, rect, tx: &mut Tx| s.dock_laid(part, rect, tx)
+}

@@ -167,10 +167,15 @@ fn every_live_start_wired_as_documented_parks_where_its_scenario_shows_it() {
                 continue;
             }
             assert_eq!(at, expected, "{what}");
-            assert!(!kinds(&host.seen).contains(&"turn_ended".to_owned()), "{what}: mid-turn");
+            let detached = host.seen.contains(&ChatEvent::Detached { active: true });
+            if detached {
+                assert!(!host.seen.contains(&ChatEvent::Detached { active: false }), "{what}: the background work still runs");
+            } else {
+                assert!(!kinds(&host.seen).contains(&"turn_ended".to_owned()), "{what}: mid-turn");
+            }
             if at == ASK {
                 assert!(host.seen.iter().any(|e| matches!(e, ChatEvent::Request { .. })), "{what}: on its card");
-            } else {
+            } else if at.starts_with(STREAM) {
                 assert!(host.live.blocks().iter().any(|b| !b.done && !b.text.is_empty()), "{what}: a block half streamed");
             }
             let queued = host.live.prompts().iter().filter(|p| !p.is_taken()).count();

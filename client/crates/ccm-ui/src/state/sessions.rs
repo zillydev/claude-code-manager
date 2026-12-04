@@ -163,7 +163,7 @@ impl State {
     /// The open session when it is one just created and not listed yet: its CLI and folder.
     pub fn fresh_session(&self) -> Option<(Provider, &str)> {
         let active = self.active.as_ref()?;
-        let (id, provider, cwd) = self.data.created.as_ref().filter(|(id, ..)| self.data.row(id).is_none())?;
+        let (id, provider, cwd, _) = self.data.created.as_ref().filter(|(id, ..)| self.data.row(id).is_none())?;
         (id == active).then_some((*provider, cwd.as_str()))
     }
 

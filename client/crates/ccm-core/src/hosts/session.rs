@@ -1,10 +1,14 @@
-//! One session's host-side state: its machines (queue, request lock, the backend's live fold), what its CLI last said,
-//! and the driver while one runs. A snapshot for a window attaching mid-turn is built from it.
+//! One session's host-side state: its machines (queue, request lock, the backend's live fold, the activity clock), what
+//! its CLI last said and how its last host ended, and the driver while one runs. A snapshot for a window attaching
+//! mid-turn, or showing the session after its host is gone, is built from it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use ccm_domain::backend::chat::{Activity, ChatEvent, ChatInfo, ChatSnapshot, HostPhase, PromptStage, RunState, TurnFailure};
-use ccm_domain::machines::host::LiveTurn;
+use ccm_domain::backend::chat::{
+    Activity, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+};
+use ccm_domain::machines::host::{LiveTurn, TurnClock};
 use ccm_domain::machines::queue::{Capabilities, Queue, Stage};
 use ccm_domain::machines::request::RequestLock;
 use ccm_domain::session::{Provider, SessionState};
@@ -22,7 +26,19 @@ pub(super) struct Session {
     pub(super) live: LiveTurn,
     pub(super) run: RunState,
     pub(super) activity: Activity,
+    /// The driver's last row before the host stamped it: a re-stamp starts from it, since a stamped row's
+    /// `background` already counts detached work that may since have ended.
+    pub(super) step: Activity,
+    /// The host's half of the activity row.
+    pub(super) clock: TurnClock,
     pub(super) failure: Option<TurnFailure>,
+    /// How the last host ended and how many prompts its end handed back, until the next turn runs.
+    pub(super) exit: Option<HostExit>,
+    pub(super) returned: u32,
+    /// The prompts `pending.json` holds for this session: those the queue has and the CLI never took.
+    pub(super) pended: BTreeSet<PromptId>,
+    /// The withdrawable prompts the windows were last told.
+    pub(super) withdrawable: Vec<PromptId>,
     pub(super) settings: (Option<String>, Option<String>, Option<String>),
     pub(super) info: Option<ChatInfo>,
     /// Model, effort and mode chosen before a host runs, applied when it starts.
@@ -43,7 +59,13 @@ impl Session {
             live: LiveTurn::new(),
             run: RunState::Idle,
             activity: Activity::default(),
+            step: Activity::default(),
+            clock: TurnClock::new(),
             failure: None,
+            exit: None,
+            returned: 0,
+            pended: BTreeSet::new(),
+            withdrawable: Vec::new(),
             settings: (None, None, None),
             info: None,
             wants: Wants::default(),
@@ -57,6 +79,8 @@ impl Session {
         self.live = LiveTurn::new();
         self.run = RunState::Idle;
         self.activity = Activity::default();
+        self.step = Activity::default();
+        self.clock = TurnClock::new();
         self.agy = AgySteps::default();
         self.driver = None;
     }
@@ -78,7 +102,15 @@ impl Session {
         self.state() == SessionState::AwaitingInput
     }
 
-    pub(super) fn snapshot(&self, phase: HostPhase) -> ChatSnapshot {
+    /// The waiting prompts' texts, by id, for a failure's Edit: the queue's, else the live turn's.
+    pub(super) fn texts(&self, prompts: &[PromptId]) -> Vec<String> {
+        let queued = |id: &PromptId| self.queue.prompts().iter().find(|p| p.id == *id).map(|p| p.text.clone());
+        let live = |id: &PromptId| self.live.prompts().iter().find(|p| p.prompt == *id).map(|p| p.text.clone());
+        prompts.iter().filter_map(|id| queued(id).or_else(|| live(id))).collect()
+    }
+
+    /// `cached` is the provider's info, answered when the session has none of its own.
+    pub(super) fn snapshot(&self, phase: HostPhase, cached: Option<&ChatInfo>) -> ChatSnapshot {
         let prompts = self.queue.prompts().iter().map(|p| (p.id.clone(), p.text.clone(), stage(p.stage))).collect();
         ChatSnapshot {
             phase,
@@ -89,7 +121,10 @@ impl Session {
             activity: self.activity.clone(),
             failure: self.failure.clone(),
             settings: self.settings.clone(),
-            info: self.info.clone(),
+            info: self.info.clone().or_else(|| cached.cloned()),
+            exit: self.exit.clone(),
+            returned: self.returned,
+            withdrawable: self.queue.withdrawable(),
         }
     }
 }

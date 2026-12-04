@@ -67,7 +67,7 @@ fn a_recovered_retry_a_stop_and_rows_before_the_baseline_never_fail() {
     assert_eq!(classify_agy_turn(10, &[row(11, 17, 3, Some("boom"))], "cancelled", NOW_MS), None);
     assert_eq!(classify_agy_turn(12, &[row(12, 17, 3, Some("old"))], "end_turn", NOW_MS), None);
     let refusal = classify_agy_turn(10, &[row(11, 15, 3, None)], "refusal", NOW_MS).unwrap_or_else(|| panic!("refusal is quota"));
-    assert_eq!(refusal.kind, "quota_exhausted");
+    assert_eq!((refusal.kind.as_str(), refusal.stop_reason.as_deref()), ("quota_exhausted", Some("refusal")));
 }
 
 #[test]

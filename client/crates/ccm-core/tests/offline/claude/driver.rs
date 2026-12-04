@@ -318,3 +318,34 @@ fn the_factory_starts_claude_only() {
     let refused = factory.start(Provider::Claude, flag, sink);
     assert!(matches!(&refused, Err(DriverError::Spawn(why)) if why.contains("flag")), "an id read as a flag never reaches argv");
 }
+
+/// Runs `scripts/hold VERB start` on the stand-in in `config`, which must succeed.
+fn hold_start(config: &Path, verb: &str) {
+    let hold = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/hold");
+    let status = std::process::Command::new("python3")
+        .args(["-I", &path(&hold), verb, "start", "--sandbox", &path(config)])
+        .status()
+        .unwrap_or_else(|e| panic!("scripts/hold: {e}"));
+    assert!(status.success(), "hold {verb} start: {status}");
+}
+
+#[test]
+fn a_stop_before_claude_answers_initialize_cancels_the_prompt_it_never_read() {
+    let mut config = PathBuf::new();
+    let mut host = Host::start(|dir| {
+        config = dir.join("config");
+        std::fs::create_dir_all(config.join("fake-claude")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(config.join("fake-claude/holds"), "start\n").unwrap_or_else(|e| panic!("{e}"));
+        (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir)
+    });
+    let prompt = host.send("never read", false);
+    hold_start(&config, "wait");
+    host.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    hold_start(&config, "release");
+    let events = host.until("the cancel", stage(&prompt, PromptStage::Cancelled));
+    assert!(events.contains(&ChatEvent::Phase { phase: HostPhase::Live }), "{events:?}");
+    assert!(!events.iter().any(stage(&prompt, PromptStage::Started)), "Claude never got it: {events:?}");
+    host.send("next one", false);
+    let turn = host.until("the next turn", ended);
+    assert!(text(&turn).contains("Echo: next one") && !text(&turn).contains("never read"), "the host stays: {turn:?}");
+}

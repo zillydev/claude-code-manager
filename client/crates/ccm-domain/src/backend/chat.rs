@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::request::{RequestAnswer, RequestCard};
 use crate::session::{Provider, SessionId};
 
+mod snapshot;
+
+pub use snapshot::{Activity, ChatSnapshot, HostExit, TurnEnd, TurnFailure, TurnOutcome};
+
 /// A prompt's id: a UUID the client mints. Claude writes it as the prompt line's `uuid` in the session file, so a live
 /// prompt and its settled line match; Agy prompts keep it client-side only.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -123,52 +127,6 @@ pub enum BlockKind {
     ToolUse,
 }
 
-/// Why a turn failed, as the notice and its Retry read it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnFailure {
-    /// `rate_limit`, `server_error`, `authentication_failed`, `quota_exhausted`, `validation_required`, …
-    pub kind: String,
-    pub status: Option<u16>,
-    pub message: String,
-    /// When a usage limit resets, epoch seconds.
-    pub resets_at: Option<i64>,
-    /// A URL the user must visit (Agy `VALIDATION_REQUIRED`).
-    pub action_url: Option<String>,
-    /// The prompts the failed turn answered.
-    pub prompts: Vec<PromptId>,
-}
-
-impl TurnFailure {
-    /// The kind for an exhausted model quota: agy's `refusal` stop reason, or `QUOTA_EXHAUSTED` in its error step.
-    pub const QUOTA_EXHAUSTED: &'static str = "quota_exhausted";
-}
-
-/// The host died or never started.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostExit {
-    pub code: Option<i32>,
-    /// The last lines the CLI wrote on stderr.
-    pub stderr_tail: Vec<String>,
-    /// The client closed it (Close, window close, quit); not a crash.
-    pub closed: bool,
-    /// It exited before it was ever live.
-    pub at_start: bool,
-    /// A turn was running or parked when it went.
-    pub during_turn: bool,
-}
-
-/// What the activity row shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Activity {
-    /// `requesting`, `thinking`, `responding`, `tool:<name>`, `compacting`, `retrying`, `background` (Agy detached work).
-    pub label: Option<String>,
-    /// When the shown activity started, epoch ms, for the clock.
-    pub since_ms: Option<i64>,
-    /// `attempt/max` while an API retry waits.
-    pub retry: Option<(u32, u32)>,
-    pub tokens: Option<u64>,
-}
-
 /// What the CLI said about itself at start: models, commands, account.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatInfo {
@@ -190,6 +148,9 @@ pub struct ModelChoice {
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
+    /// What the CLI says the model is for (Claude's `description`), beside its name in the menu.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +158,12 @@ pub struct SlashCommand {
     pub name: String,
     pub description: String,
     pub argument_hint: Option<String>,
+    /// Other names that run it (Claude's `/review` runs `code-review`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// The CLI's own, not a folder's or the account's: still offered where another folder's list stands in.
+    #[serde(default)]
+    pub builtin: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -299,9 +266,17 @@ pub enum ChatEvent {
     Detached {
         active: bool,
     },
-    /// Prompts that never ran, oldest first: they go back into the composer, ahead of its draft.
+    /// Prompts that never ran, oldest first: they go back into the composer, ahead of its draft. `prompts` names
+    /// each text's prompt where the host knows it (one per text, in order), so the text goes to the box that sent or
+    /// asked for it; texts kept on disk name none.
     Returned {
         texts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prompts: Vec<PromptId>,
+    },
+    /// The waiting prompts ↑ can take back now, oldest first, whenever the host's list changes.
+    Withdrawable {
+        prompts: Vec<PromptId>,
     },
     /// `Close` without `force` on a session that awaits the user, or a busy session.
     CloseRefused {
@@ -342,19 +317,4 @@ impl AgyStep {
     /// A system notice, such as a finished background task's, rendered as its own turn.
     pub const SYSTEM_MESSAGE: i64 = 101;
     pub const STATUS_ERROR: i64 = 7;
-}
-
-/// A host's state for a window that attaches mid-turn.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ChatSnapshot {
-    pub phase: HostPhase,
-    pub run: RunState,
-    pub prompts: Vec<(PromptId, String, PromptStage)>,
-    pub requests: Vec<RequestCard>,
-    /// The live turn's events so far, in order.
-    pub stream: Vec<ChatEvent>,
-    pub activity: Activity,
-    pub failure: Option<TurnFailure>,
-    pub settings: (Option<String>, Option<String>, Option<String>),
-    pub info: Option<ChatInfo>,
 }

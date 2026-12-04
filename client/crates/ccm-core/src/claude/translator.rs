@@ -53,6 +53,11 @@ pub struct Translator {
     live: bool,
     run: RunState,
     info: Option<ChatInfo>,
+    /// Prompts sent before Claude answered `initialize`, as their lines: written once it has, so a Stop before then
+    /// cancels them unread (as agy's held prompts are).
+    held: Vec<(PromptId, String)>,
+    /// Held prompts a Stop cancelled, reported with the `initialize` answer (no event leaves before a line is read).
+    cancelled: Vec<PromptId>,
     applied: (Option<String>, Option<String>),
     mode: Option<String>,
     stream: Stream,
@@ -73,6 +78,8 @@ impl Translator {
             live: false,
             run: RunState::Idle,
             info: None,
+            held: Vec::new(),
+            cancelled: Vec::new(),
             applied: (None, None),
             mode: None,
             stream: Stream::default(),
@@ -96,11 +103,21 @@ impl Translator {
         lines
     }
 
-    /// The lines `input` writes, after the init burst when it has not gone out yet.
+    /// The lines `input` writes, after the init burst when it has not gone out yet. A prompt waits for `initialize`'s
+    /// answer; a Stop before it cancels the waiting prompts instead of interrupting.
     pub fn input(&mut self, input: DriverInput) -> Result<Vec<String>, DriverError> {
         let lines = match input {
             DriverInput::Prompt { prompt, text, images, behind } => {
-                vec![wire::user(&prompt, &self.session, &text, &images, behind)]
+                let line = wire::user(&prompt, &self.session, &text, &images, behind);
+                if !self.live {
+                    self.held.push((prompt, line));
+                    return Ok(self.start());
+                }
+                vec![line]
+            }
+            DriverInput::Interrupt { .. } if !self.live && !self.held.is_empty() => {
+                self.cancelled.extend(self.held.drain(..).map(|(prompt, _)| prompt));
+                Vec::new()
             }
             DriverInput::Interrupt { for_prompts } => vec![wire::interrupt(&self.ask(Own::Quiet), &for_prompts)],
             DriverInput::SendNow => vec![wire::send_now(&self.ask(Own::Quiet))],
@@ -268,6 +285,8 @@ impl Translator {
             (Own::Initialize, refusal) => {
                 self.live = true;
                 out.push(ChatEvent::Phase { phase: HostPhase::Live });
+                replies.extend(self.held.drain(..).map(|(_, line)| line));
+                out.extend(self.cancelled.drain(..).map(|prompt| ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled }));
                 if let Some(reason) = refusal {
                     return out.push(refused("initialize", reason));
                 }

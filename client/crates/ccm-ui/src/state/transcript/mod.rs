@@ -16,6 +16,7 @@ pub mod images;
 mod jumps;
 mod landing;
 mod lane;
+pub mod live;
 mod open;
 pub mod parts;
 pub mod rows;
@@ -118,6 +119,8 @@ pub struct TranscriptView {
     step: Option<lane::Step>,
     /// Each prompt's and reply's hover, which its head's actions draw at.
     hovers: Hovers,
+    /// The live tail after the settled rows.
+    tail: live::Tail,
 }
 
 impl TranscriptView {
@@ -150,9 +153,9 @@ impl TranscriptView {
         self.rows.get(at)
     }
 
-    /// Row `at`'s element key, or nothing past the end.
+    /// Row `at`'s element key (the live tail's after the settled rows'), or nothing past the end.
     pub fn row_key(&self, at: usize) -> &str {
-        self.rows.get(at).map_or("", |r| r.key.as_str())
+        self.entry(at).map_or("", |r| r.key.as_str())
     }
 
     pub fn kept(&self) -> &[usize] {

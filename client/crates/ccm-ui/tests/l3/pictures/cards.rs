@@ -41,11 +41,15 @@ macro_rules! stop {
     };
 }
 
-pub static EVERYTHING: [Case; 33] = [
+pub static EVERYTHING: [Case; 40] = [
     stop!("cards-claude-edits", CLAUDE, "Fix the key."),
     stop!("cards-claude-edits-2", CLAUDE, "Fix the key.", 0.7),
+    // Half stops where the dock under the transcript leaves a card between two whole ones at the narrow size.
+    stop!("cards-claude-edits-half", CLAUDE, "Fix the key.", 0.35),
+    stop!("cards-claude-edits-half-2", CLAUDE, "Fix the key.", 1.05),
     stop!("cards-claude-shell", CLAUDE, "Run the tests."),
     stop!("cards-claude-shell-2", CLAUDE, "Run the tests.", 0.7),
+    stop!("cards-claude-shell-3", CLAUDE, "Run the tests.", 1.05),
     stop!("cards-claude-reads", CLAUDE, "Look around."),
     stop!("cards-claude-reads-2", CLAUDE, "Look around.", 0.7),
     stop!("cards-claude-reads-3", CLAUDE, "Look around.", 1.4),
@@ -54,6 +58,7 @@ pub static EVERYTHING: [Case; 33] = [
     stop!("cards-claude-tasks-2", CLAUDE, "Plan the port.", 0.7),
     stop!("cards-claude-tasks-3", CLAUDE, "Plan the port.", 1.4),
     stop!("cards-claude-tasks-4", CLAUDE, "Plan the port.", 2.1),
+    stop!("cards-claude-tasks-5", CLAUDE, "Plan the port.", 2.8),
     stop!("cards-claude-agents", CLAUDE, "Get help."),
     stop!("cards-claude-agents-2", CLAUDE, "Get help.", 0.7),
     stop!("cards-claude-agents-3", CLAUDE, "Get help.", 1.4),
@@ -63,6 +68,7 @@ pub static EVERYTHING: [Case; 33] = [
     stop!("cards-claude-questions-3", CLAUDE, "Ask me what you need.", 1.4),
     stop!("cards-agy-edits", AGY, "Make the edits."),
     stop!("cards-agy-edits-2", AGY, "Make the edits.", 0.7),
+    stop!("cards-agy-edits-3", AGY, "Make the edits.", 1.4),
     stop!("cards-agy-run", AGY, "Build and look around."),
     stop!("cards-agy-run-2", AGY, "Build and look around.", 0.7),
     stop!("cards-agy-run-3", AGY, "Build and look around.", 1.4),
@@ -71,6 +77,8 @@ pub static EVERYTHING: [Case; 33] = [
     stop!("cards-agy-agents-2", AGY, "Split the work.", 0.7),
     stop!("cards-agy-agents-3", AGY, "Split the work.", 1.4),
     stop!("cards-agy-agents-4", AGY, "Split the work.", 2.1),
+    stop!("cards-agy-agents-half", AGY, "Split the work.", 2.45),
+    stop!("cards-agy-agents-5", AGY, "Split the work.", 2.8),
     stop!("cards-agy-questions", AGY, "Ask me first."),
     stop!("cards-agy-questions-2", AGY, "Ask me first.", 0.7),
     // The notes after the exchanges: a subagent's, teammates' in each colour and a session's.
@@ -78,7 +86,7 @@ pub static EVERYTHING: [Case; 33] = [
     stop!("cards-claude-peers-2", CLAUDE, "Waiting for the next task.", 0.7),
 ];
 
-pub static DEFAULT: [Case; 11] = [
+pub static DEFAULT: [Case; 13] = [
     stop!("cards-claude-default-edits", CLAUDE, "Fix the key.", 0.0, "default"),
     stop!("cards-claude-default-shell", CLAUDE, "Run the tests.", 0.0, "default"),
     stop!("cards-claude-default-reads", CLAUDE, "Look around.", 0.0, "default"),
@@ -86,10 +94,12 @@ pub static DEFAULT: [Case; 11] = [
     stop!("cards-claude-default-agents", CLAUDE, "Get help.", 0.0, "default"),
     stop!("cards-claude-default-questions", CLAUDE, "Ask me what you need.", 0.0, "default"),
     stop!("cards-claude-default-questions-2", CLAUDE, "Ask me what you need.", 0.7, "default"),
+    stop!("cards-claude-default-questions-3", CLAUDE, "Ask me what you need.", 1.4, "default"),
     stop!("cards-agy-default-edits", AGY, "Make the edits.", 0.0, "default"),
     stop!("cards-agy-default-run", AGY, "Build and look around.", 0.0, "default"),
     stop!("cards-agy-default-agents", AGY, "Split the work.", 0.0, "default"),
     stop!("cards-agy-default-questions", AGY, "Ask me first.", 0.0, "default"),
+    stop!("cards-agy-default-questions-half", AGY, "Ask me first.", 0.35, "default"),
 ];
 
 pub const CASES: [Case; 6] = [

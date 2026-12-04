@@ -16,7 +16,8 @@ use crate::util::{lock, wait};
 pub const LIVE: &str = "live";
 /// Mid-block: after the middle delta of every block. `stream-<k>` names only the turn's k-th block (from 0).
 pub const STREAM: &str = "stream";
-/// After a block's `BlockStop`, before its line is written and `Settled` names it.
+/// After a block's `BlockStop`, before its line is written and `Settled` names it; after a local command's printed
+/// output, before its line is written.
 pub const SETTLE: &str = "settle";
 /// Before a turn that played out ends (`TurnEnded`).
 pub const TURN_END: &str = "turn-end";

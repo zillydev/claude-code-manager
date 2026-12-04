@@ -1,7 +1,9 @@
 //! `ccm_core::store` against Claude and Agy roots built in temp folders: Claude from the fixture `.jsonl`s and lines
-//! written here, Agy through crates/core's `testkit` (real SQLite and protobuf, as `agy` lays them out). Nothing reads
-//! the user's `~/.claude`, `~/.gemini` or caches, and nothing waits on a clock: a live tail is awaited on its channel.
+//! written here, Agy through crates/core's `testkit` (real SQLite and protobuf, as `agy` lays them out), and a folder's
+//! git branch from temp repositories. Nothing reads the user's `~/.claude`, `~/.gemini` or caches, and nothing waits on
+//! a clock: a live tail is awaited on its channel.
 
+mod branch;
 mod discover;
 mod fidelity;
 mod mutate;

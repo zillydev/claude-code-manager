@@ -25,6 +25,39 @@ pub(super) fn hold(rev: &Mutex<u64>) -> MutexGuard<'_, u64> {
     lock(rev)
 }
 
+/// An advisory `flock` on `<file>.lock`, released when dropped: the installed app and a dev build share the config dir,
+/// so a read-modify-write that the process-wide lock serializes must also exclude the other process. Taken after
+/// `hold`; a lock file that cannot be opened leaves only the process-wide lock.
+pub(super) struct AcrossProcesses(Option<std::fs::File>);
+
+pub(super) fn hold_across(path: &Path) -> AcrossProcesses {
+    use std::os::fd::AsRawFd;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    let opened = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(sibling(path, "lock"));
+    let Ok(file) = opened else { return AcrossProcesses(None) };
+    loop {
+        // SAFETY: flock(2) on a descriptor this function owns for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return AcrossProcesses(Some(file));
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return AcrossProcesses(None);
+        }
+    }
+}
+
+impl Drop for AcrossProcesses {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        if let Some(file) = &self.0 {
+            // SAFETY: flock(2) on the descriptor this guard owns; closing it would release the lock as well.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
 /// What a store file holds. Partial JSON fills field defaults, so only a syntax or type error is `Malformed`.
 pub(super) enum OnDisk<T> {
     Doc(T),

@@ -3,6 +3,7 @@
 //! here are what tests and `--script` runs aim at.
 
 mod bookmarks;
+pub mod chat;
 mod details;
 mod find;
 mod guard;
@@ -37,6 +38,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The find popup is not modal and sits under every surface; Rune's active modal is the last mounted one, so
     // surfaces follow it in the order they stack.
     let popup = find::popup(s, cx, &t);
+    let dock = chat::overlays(s, cx, &t);
     let overlays = s.overlays.layers().iter().flat_map(|layer| match &layer.surface {
         Surface::Settings => vec![settings::settings(s, &t)],
         Surface::Guard(g) => vec![guard::dialog_for(s, g, &t)],
@@ -49,5 +51,5 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::Lightbox(id) => transcript::lightbox::lightbox(s, *id, &t).into_iter().collect(),
         Surface::Lineage(focus) => vec![lineage::tree(s, focus, &t)],
     });
-    el().key("app-root").w_full().h_full().child(base).children(popup).children(overlays)
+    el().key("app-root").w_full().h_full().child(base).children(popup).children(dock).children(overlays)
 }

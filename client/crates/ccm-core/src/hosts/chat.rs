@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostExit, ImageAttachment, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
 use ccm_domain::machines::queue::QueueInput;
-use ccm_domain::machines::request::LockInput;
+use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::window::WindowKey;
 
@@ -26,7 +26,9 @@ impl Step<'_> {
     pub(super) fn new_session(&mut self, provider: Provider, cwd: String) {
         let Ok(session) = SessionId::new(uuid::Uuid::new_v4().to_string()) else { return };
         self.st.catalog.insert(session.clone(), (provider, Some(cwd.clone())));
-        self.emit(Event::SessionCreated { session, provider, cwd });
+        self.st.minted.insert(session.clone());
+        let branch = (self.inner.stores.branch_of)(std::path::Path::new(&cwd));
+        self.emit(Event::SessionCreated { session, provider, cwd, branch });
     }
 
     pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
@@ -47,9 +49,9 @@ impl Step<'_> {
                 }
             }
             ChatCommand::Snapshot => self.snapshot(session),
-            ChatCommand::TakeReturned => match self.inner.returned.take(session) {
+            ChatCommand::TakeReturned => match self.inner.stores.returned.take(session) {
                 Ok(texts) if texts.is_empty() => {}
-                Ok(texts) => self.note(session, ChatEvent::Returned { texts }),
+                Ok(texts) => self.note(session, ChatEvent::Returned { texts, prompts: Vec::new() }),
                 Err(err) => self.emit(Event::Failed { what: "take returned prompts".into(), error: err.to_string() }),
             },
         }
@@ -58,13 +60,13 @@ impl Step<'_> {
     /// A prompt: the window's claim on the host decides whether it spawns one, reuses its own, or is refused.
     fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
         if self.st.quitting {
-            return self.refuse(session, "send", "the app is quitting");
+            return self.refuse_send(session, prompt, text, "the app is quitting", false);
         }
         let Some(owner) = WindowKey::parse(window).filter(|k| self.st.router.windows().any(|w| w == k)) else {
-            return self.refuse(session, "send", format!("window {window} is not open"));
+            return self.refuse_send(session, prompt, text, format!("window {window} is not open"), false);
         };
         if let Err(why) = self.session(session) {
-            return self.refuse(session, "send", why);
+            return self.refuse_send(session, prompt, text, why, true);
         }
         match self.st.registry.claim(session, window) {
             Claim::Spawn { host, starting } => {
@@ -79,9 +81,18 @@ impl Step<'_> {
                 }
             }
             Claim::Reuse { .. } => self.submit(session, prompt, text, images),
-            Claim::Busy { owner } => self.refuse(session, "send", format!("window {owner} hosts this session")),
-            Claim::Wait => self.refuse(session, "send", "the session's last host is still closing; send again in a moment"),
+            Claim::Busy { owner } => self.refuse_send(session, prompt, text, format!("window {owner} hosts this session"), true),
+            Claim::Wait => {
+                self.refuse_send(session, prompt, text, "the session's last host is still closing; send again in a moment", true);
+            }
         }
+    }
+
+    /// A Send the host will not take: the windows drop its row, and its text goes back to the box that sent it (or,
+    /// with no window to take it, to disk for the session's next showing); its images do not come back.
+    fn refuse_send(&mut self, session: &SessionId, prompt: PromptId, text: String, why: impl Into<String>, open: bool) {
+        self.hand_back(session, vec![text], vec![prompt], open);
+        self.refuse(session, "send", why);
     }
 
     /// The session's state, made from what discovery or `NewSession` said of it on first use.
@@ -122,22 +133,34 @@ impl Step<'_> {
     }
 
     /// An answer the window's card decided: one in flight at a time, and only to a card the host still holds.
+    /// An answer refused for a card the host no longer holds (the CLI withdrew it as the answer left, or no host runs)
+    /// settles as failed, so the window's lock, which set its flight before the answer left, lets go of it and hands
+    /// back what was typed into the card. A second answer to the card already in flight is only refused.
     fn answer_card(&mut self, session: &SessionId, request: String, answer: RequestAnswer) {
-        let Some(s) = self.st.sessions.get_mut(session) else {
-            return self.refuse(session, "answer", "no host runs for this session");
+        let (effects, flying) = match self.st.sessions.get_mut(session) {
+            Some(s) => {
+                let flying = s.lock.in_flight() == Some(request.as_str());
+                (s.lock.step(LockInput::Answer { request: request.clone(), answer }).effects, flying)
+            }
+            None => (vec![LockEffect::Refuse("no host runs for this session".into())], false),
         };
-        let effects = s.lock.step(LockInput::Answer { request, answer }).effects;
-        self.lock_effects(session, effects);
+        match effects.as_slice() {
+            [LockEffect::Refuse(error)] if !flying => {
+                self.note(session, ChatEvent::RequestSettled { request, ok: false, error: Some(error.clone()) });
+            }
+            _ => self.lock_effects(session, effects),
+        }
     }
 
     /// A setting goes to the running CLI and is kept for every later start; with none running it is only kept, and
-    /// the windows hear the settings the next start asks for.
+    /// the windows (and later snapshots) see the settings the next start asks for.
     fn set(&mut self, session: &SessionId, what: &str, input: DriverInput) {
         let Ok(s) = self.session(session) else { return self.refuse(session, what, format!("no session {session} is known")) };
         let wants = s.wants.with(s.provider, &input);
         if s.driver.is_none() {
             s.wants = wants;
             let Wants { model, effort, mode } = s.wants.clone();
+            s.settings = (model.clone(), effort.clone(), mode.clone());
             return self.note(session, ChatEvent::Settings { model, effort, mode });
         }
         match self.try_input(session, input) {
@@ -150,10 +173,16 @@ impl Step<'_> {
         }
     }
 
-    /// The host's state at the seq it covers; with no host, the session's waiting prompts and settings out of band.
+    /// The host's state at the seq it covers; with no host, out of band, what the session kept (its waiting prompts,
+    /// settings, last failure and exit). A session with no info of its own answers its provider's.
     fn snapshot(&mut self, session: &SessionId) {
         let phase = self.st.registry.phase(session);
-        let snapshot = self.st.sessions.get(session).map(|s| s.snapshot(phase)).unwrap_or_default();
+        let provider = self.st.sessions.get(session).map(|s| s.provider).or_else(|| self.st.catalog.get(session).map(|(p, _)| *p));
+        let cached = provider.and_then(|p| self.st.infos.get(&p));
+        let snapshot = match self.st.sessions.get(session) {
+            Some(s) => s.snapshot(phase, cached),
+            None => ChatSnapshot { info: cached.cloned(), ..ChatSnapshot::default() },
+        };
         let event = ChatEvent::Snapshot { snapshot: Box::new(snapshot) };
         let host = self.st.registry.slot(session).map(|slot| slot.host);
         match host.and_then(|host| self.st.registry.snapshot(session, host, event.clone())) {

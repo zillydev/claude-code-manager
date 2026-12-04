@@ -29,6 +29,8 @@ pub struct Palette {
     /// are foreground tones, too light in GitHub Dark for white text.
     pub accent_emphasis: Color,
     pub danger_emphasis: Color,
+    /// A primary button under the pointer (`brightness-110` over `accent_emphasis`).
+    pub accent_emphasis_hover: Color,
     /// An accent fill under the pointer, and the rule between an accent split button's parts.
     pub on_accent_hover: Color,
     pub on_accent_rule: Color,
@@ -40,6 +42,8 @@ pub struct Palette {
     pub accent_soft: Color,
     /// Selected text, in a field or a selectable value; visible on every surface of its appearance.
     pub text_selection: Color,
+    /// Selected text in the composer box (the accent at 35%).
+    pub composer_selection: Color,
     /// Tauri's surface-hover: a control or row under the pointer, and the selected sidebar tab.
     pub hover: Color,
     /// A scroll bar's thumb at rest and under the pointer.
@@ -71,9 +75,11 @@ pub struct Palette {
     /// The transcript's scroll thumb: the dim text at 40%, 65% under the pointer.
     pub thumb: Color,
     pub thumb_hover: Color,
-    /// The lineage tree's backdrop (black at 50%) and the image lightbox's (black at 80%).
+    /// The lineage tree's backdrop (black at 50%), the image lightbox's (black at 80%) and the chat keys sheet's
+    /// (black at 30%).
     pub scrim_dim: Color,
     pub scrim_dark: Color,
+    pub scrim_faint: Color,
     /// The small shadow under a jump button (`shadow-md`) and the lightbox image's (`shadow-2xl`).
     pub shadow_small: Color,
     pub shadow_deep: Color,
@@ -174,12 +180,14 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     on_accent: c("#ffffff"),
     accent_emphasis: c("#1f6feb"),
     danger_emphasis: c("#da3633"),
+    accent_emphasis_hover: c("#227aff"),
     on_accent_hover: c("#ffffff1a"),
     on_accent_rule: c("#ffffff40"),
     selection: c("#58a6ff29"),
     picked: c("#58a6ff17"),
     accent_soft: c("#58a6ffb3"),
     text_selection: c("#388bfd66"),
+    composer_selection: c("#58a6ff59"),
     hover: c("#1c2128"),
     scroll_thumb: c("#6e768166"),
     scroll_thumb_hover: c("#8b949e99"),
@@ -201,6 +209,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     thumb_hover: c("#8b949ea6"),
     scrim_dim: c("#00000080"),
     scrim_dark: c("#000000cc"),
+    scrim_faint: c("#0000004d"),
     shadow_small: c("#0000001a"),
     shadow_deep: c("#00000040"),
     syn: Syntax {
@@ -232,12 +241,14 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     on_accent: c("#ffffff"),
     accent_emphasis: c("#0969da"),
     danger_emphasis: c("#cf222e"),
+    accent_emphasis_hover: c("#0a74f0"),
     on_accent_hover: c("#ffffff1a"),
     on_accent_rule: c("#ffffff40"),
     selection: c("#0969da29"),
     picked: c("#0969da17"),
     accent_soft: c("#0969dab3"),
     text_selection: c("#0969da40"),
+    composer_selection: c("#0969da59"),
     hover: c("#eaeef2"),
     scroll_thumb: c("#8c959f66"),
     scroll_thumb_hover: c("#6e7781aa"),
@@ -259,6 +270,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     thumb_hover: c("#656d76a6"),
     scrim_dim: c("#00000080"),
     scrim_dark: c("#000000cc"),
+    scrim_faint: c("#0000004d"),
     shadow_small: c("#0000001a"),
     shadow_deep: c("#00000040"),
     syn: Syntax {

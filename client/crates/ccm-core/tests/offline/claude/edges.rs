@@ -126,6 +126,9 @@ fn a_result_is_a_stop_by_its_marker_or_its_terminal_reason_and_only_for_its_turn
         resets_at: None,
         action_url: None,
         prompts: Vec::new(),
+        texts: Vec::new(),
+        stop_reason: None,
+        limit: None,
     };
     assert_eq!(
         events,
@@ -164,6 +167,21 @@ fn a_failed_result_alone_names_its_kind_in_the_synthetic_messages_words() {
     assert_eq!(kind(&mut t, json!({ "is_error": true, "api_error_type": "overloaded_error" })), [("server_error".into(), None)]);
     assert_eq!(kind(&mut t, json!({ "is_error": true, "api_error_status": 400 })), [("invalid_request".into(), Some(400))]);
     assert_eq!(kind(&mut t, json!({ "is_error": true, "subtype": "error_max_turns" })), [("error_max_turns".into(), None)]);
+}
+
+#[test]
+fn a_failure_keeps_its_stop_reason_and_the_limit_it_hit() {
+    let mut t = translator();
+    let refused = json!({ "is_error": true, "stop_reason": "refusal", "result": "", "user_message_uuids": ["p1"] });
+    let events = feed(&mut t, &[result(refused)]);
+    let Some(ChatEvent::Failure { failure }) = events.first() else { panic!("{events:?}") };
+    assert_eq!((failure.stop_reason.as_deref(), failure.limit.as_deref()), (Some("refusal"), None));
+    let limit = json!({ "type": "assistant", "parent_tool_use_id": null, "uuid": "e2", "is_api_error_message": true,
+        "error": "rate_limit", "api_error_status": 429, "message": { "stop_reason": "stop_sequence", "content": [] },
+        "api_error_params": { "rate_limit_info": { "resetsAt": 1_795_672_800, "rateLimitType": "seven_day_opus" } } });
+    let events = feed(&mut t, &[limit]);
+    let Some(ChatEvent::Failure { failure }) = events.first() else { panic!("{events:?}") };
+    assert_eq!((failure.stop_reason.as_deref(), failure.limit.as_deref()), (Some("stop_sequence"), Some("seven_day_opus")));
 }
 
 /// The `request_id` of the `n`-th control request `lines` write.
@@ -253,4 +271,46 @@ fn the_activity_row_clears_a_retry_and_brackets_a_compaction() {
         rows,
         [(l("requesting"), None), (l("retrying"), Some((1, 3))), (l("responding"), None), (l("compacting"), None), (None, None)]
     );
+}
+
+#[test]
+fn a_retry_names_its_cause_and_when_it_goes_out_and_background_tasks_are_counted() {
+    let mut t = translator();
+    let system = |fields: Value| {
+        let mut line = json!({ "type": "system" });
+        for (key, value) in fields.as_object().into_iter().flatten() {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    };
+    let row = |t: &mut Translator, line: String, at: i64| {
+        let events = t.feed(&line, at).events;
+        let mut rows = events.into_iter().filter_map(|e| if let ChatEvent::Activity { activity } = e { Some(activity) } else { None });
+        rows.next_back().unwrap_or_else(|| panic!("no row for {line}"))
+    };
+    row(&mut t, system(json!({ "subtype": "status", "status": "requesting" })), 100);
+    let first = row(
+        &mut t,
+        system(json!({ "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 555, "error_status": 529 })),
+        455,
+    );
+    assert_eq!(
+        (first.retry, first.retry_cause.as_deref(), first.retry_at_ms, first.since_ms),
+        (Some((1, 10)), Some("server"), Some(1_010), Some(455))
+    );
+    let second = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 1_033 })), 1_023);
+    assert_eq!(
+        (second.retry_cause.as_deref(), second.retry_at_ms, second.since_ms),
+        (Some("unreachable"), Some(2_056), Some(1_023)),
+        "a second attempt restarts its clock"
+    );
+    let limited = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 3, "error_status": 429 })), 3_000);
+    assert_eq!(limited.retry_cause.as_deref(), Some("rate_limited"));
+    let other = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 4, "error_status": 400 })), 3_100);
+    assert_eq!(other.retry_cause.as_deref(), Some("other"));
+    t.feed(&message("m1").to_string(), 3_420);
+    let streaming = row(&mut t, block(0, "text").to_string(), 3_420);
+    assert_eq!((streaming.retry, streaming.retry_cause, streaming.retry_at_ms), (None, None, None), "the stream clears the retry");
+    let tasks = row(&mut t, system(json!({ "subtype": "background_tasks_changed", "tasks": [{}, {}] })), 3_500);
+    assert_eq!(tasks.background, 2);
 }

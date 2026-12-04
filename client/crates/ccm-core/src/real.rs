@@ -103,10 +103,14 @@ impl Backend for RealBackend {
         self.shared.outbox.add_waker(waker);
     }
 
-    /// Queues `command` for the worker; never blocks. Commands sent once the quit began are dropped.
+    /// Queues `command` for the worker; never blocks. Once the quit began, what writes the user's own data (a later
+    /// window's draft flush, the composer, meta and settings) is written at once on the caller's thread, the worker
+    /// being done or going; anything else is dropped.
     fn send(&self, command: Command) {
         if !self.shared.stopping() {
             self.jobs.send(Job::Command(Box::new(command))).ok();
+        } else if matches!(command, Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_)) {
+            self.shared.handle(command);
         }
     }
 

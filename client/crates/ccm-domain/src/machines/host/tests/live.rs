@@ -236,3 +236,21 @@ fn an_agy_detached_stretch_ends_like_a_turn_keeping_only_its_settled_blocks() {
     assert_eq!(live_part(&live, &[]), vec![('R', strs(&["build finished"]))], "the unsettled block never reaches the file");
     assert!(live_part(&live, &[line("step-3", "x", "build finished")]).is_empty(), "nothing draws twice");
 }
+
+#[test]
+fn a_session_no_window_draws_lets_go_of_ended_turns_but_never_of_the_running_one() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("p1"), "first".into(), false);
+    live.apply(&stage("p1", PromptStage::Started));
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: vec![pid("p1")] });
+    block(&mut live, "m1", 0, "a reply", Some("u1"));
+    assert!(!live.has_ended(), "the turn still streams");
+    live.retire_ended();
+    assert_eq!((live.blocks().len(), live.prompts().len()), (1, 1), "nothing of a streaming turn goes");
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+    live.sent(pid("p2"), "queued".into(), true);
+    assert!(live.has_ended());
+    live.retire_ended();
+    assert!(live.blocks().is_empty() && !live.has_ended());
+    assert_eq!(live.prompts().iter().map(|p| p.prompt.0.as_str()).collect::<Vec<_>>(), ["p2"], "a waiting prompt stays");
+}

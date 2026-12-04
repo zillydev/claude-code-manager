@@ -106,10 +106,13 @@ impl ChatDriver for ClaudeDriver {
         if self.group.status().is_some() {
             return Err(DriverError::Gone);
         }
-        let lines = lock(&self.translator).input(input)?;
-        for line in lines {
+        // Written under the translator's lock, as the reader writes its replies: a prompt held until `initialize`
+        // answers is never overtaken by one sent after it.
+        let mut translator = lock(&self.translator);
+        for line in translator.input(input)? {
             self.lines.send(line).map_err(|_| DriverError::Gone)?;
         }
+        drop(translator);
         Ok(())
     }
 
@@ -173,10 +176,12 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<String>) {
 /// Each stdout line: its replies go to the writer first, then its events to the sink (never after `Exit`).
 fn read_lines(stdout: impl Read, shared: &Shared, replies: &Sender<String>, _done: Sender<()>) {
     each_line(stdout, |line| {
-        let fed = lock(&shared.translator).feed(line, now_ms());
+        let mut translator = lock(&shared.translator);
+        let fed = translator.feed(line, now_ms());
         for reply in fed.replies {
             replies.send(reply).ok();
         }
+        drop(translator);
         let reported = lock(&shared.reported);
         if !*reported {
             fed.events.into_iter().for_each(|e| (shared.sink)(e));

@@ -207,6 +207,9 @@ fn a_refusal_reads_its_reset_time_and_text_from_the_error_step() {
         resets_at: None,
         action_url: None,
         prompts: vec![prompt.clone()],
+        texts: Vec::new(),
+        stop_reason: None,
+        limit: None,
     };
     host.say(ChatEvent::Failure { failure: generic });
     host.say(ChatEvent::TurnEnded { ok: false, interrupted: false, local: false, text: None });

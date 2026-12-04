@@ -3,8 +3,10 @@
 //! every command, and a conversation reads the same through the backend as through `Hosts` over the fake drivers.
 
 mod chat;
+mod chat_states;
 mod errors;
 mod parity;
+mod restart;
 mod scenarios;
 mod store;
 

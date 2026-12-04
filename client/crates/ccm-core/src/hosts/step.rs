@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ccm_domain::Event;
 use ccm_domain::backend::SessionActivity;
-use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, RunState};
+use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::machines::focus::{RouterEffect, RouterInput};
 use ccm_domain::machines::host::LiveTurn;
@@ -24,22 +24,28 @@ pub(super) struct Step<'a> {
     out: Vec<Event>,
     closing: Vec<Box<dyn ChatDriver>>,
     keep: Vec<(SessionId, Vec<String>)>,
+    /// A provider's info changed: the cache is saved once the pass ends.
+    pub(super) infos_changed: bool,
 }
 
 impl<'a> Step<'a> {
     pub(super) fn new(inner: &'a Arc<Inner>, st: &'a mut State) -> Step<'a> {
-        Step { inner, st, out: Vec::new(), closing: Vec::new(), keep: Vec::new() }
+        Step { inner, st, out: Vec::new(), closing: Vec::new(), keep: Vec::new(), infos_changed: false }
     }
 
-    /// Keeps the prompts no window could take, sends `Activity` if it changed, and hands back the events to send and
-    /// the drivers to end.
+    /// Keeps the prompts no window could take (before they leave `pending.json`, so a crash between the two writes
+    /// hands one back twice rather than never), writes the pending prompts and the provider infos that changed, sends
+    /// `Activity` if it changed, and hands back the events to send and the drivers to end.
     pub(super) fn finish(mut self) -> (Vec<Event>, Vec<Box<dyn ChatDriver>>) {
         let keep = std::mem::take(&mut self.keep);
         if !keep.is_empty()
-            && let Err(err) = self.inner.returned.keep(keep)
+            && let Err(err) = self.inner.stores.returned.keep(keep)
         {
             self.emit(Event::Failed { what: "keep returned prompts".into(), error: err.to_string() });
         }
+        self.sync_pending();
+        self.sync_withdrawable();
+        self.save_infos();
         self.activity();
         (self.out, self.closing)
     }
@@ -79,10 +85,15 @@ impl<'a> Step<'a> {
         }
     }
 
-    fn apply(&mut self, envelope: ChatEnvelope) {
-        let (session, host, event) = (envelope.session.clone(), envelope.host, envelope.event.clone());
+    fn apply(&mut self, mut envelope: ChatEnvelope) {
+        let session = envelope.session.clone();
+        let row = self.author(&session, &mut envelope.event);
+        let (host, event) = (envelope.host, envelope.event.clone());
         self.emit(Event::Chat(envelope));
         self.machines(&session, &event);
+        if let Some(row) = row {
+            self.note(&session, row);
+        }
         match event {
             ChatEvent::Exit { .. } => self.exited(&session, host),
             ChatEvent::Info { info } => {
@@ -96,6 +107,9 @@ impl<'a> Step<'a> {
 
     /// Runs one host event through the session's machines and carries out what they decide.
     fn machines(&mut self, session: &SessionId, event: &ChatEvent) {
+        if let ChatEvent::Info { info } = event {
+            self.cache_info(info);
+        }
         let Some(s) = self.st.sessions.get_mut(session) else { return };
         s.live.apply(event);
         let lock = match event {
@@ -109,7 +123,7 @@ impl<'a> Step<'a> {
             }
             ChatEvent::Run { run } => {
                 if *run == RunState::Running && s.run == RunState::Idle {
-                    s.failure = None;
+                    (s.failure, s.exit, s.returned) = (None, None, 0);
                 }
                 s.run = *run;
                 None
@@ -132,11 +146,18 @@ impl<'a> Step<'a> {
             ChatEvent::RequestSettled { request, ok, error } => {
                 Some(LockInput::Settled { request: request.clone(), ok: *ok, error: error.clone() })
             }
-            ChatEvent::Exit { .. } => Some(LockInput::HostExited),
+            ChatEvent::Exit { exit } => {
+                s.exit = Some(exit.clone());
+                Some(LockInput::HostExited)
+            }
             _ => None,
         };
         let lock = lock.map(|input| s.lock.step(input).effects).unwrap_or_default();
         let queue = s.queue.apply(QueueInput::Event(event.clone()), now_ms());
+        if matches!(event, ChatEvent::Exit { .. }) {
+            let texts = queue.iter().map(|e| if let QueueEffect::ReturnToComposer { texts, .. } = e { texts.len() } else { 0 });
+            s.returned = u32::try_from(texts.sum::<usize>()).unwrap_or(u32::MAX);
+        }
         self.lock_effects(session, lock);
         self.queue_effects(session, queue);
     }
@@ -152,7 +173,7 @@ impl<'a> Step<'a> {
                 QueueEffect::Interrupt { for_prompts } => self.input(session, "stop", DriverInput::Interrupt { for_prompts }),
                 QueueEffect::SendNow => self.input(session, "send now", DriverInput::SendNow),
                 QueueEffect::Withdraw { prompt } => self.input(session, "withdraw", DriverInput::Withdraw { prompt }),
-                QueueEffect::ReturnToComposer { texts, .. } => self.give_back(session, texts),
+                QueueEffect::ReturnToComposer { texts, prompts } => self.give_back(session, texts, prompts),
             }
         }
     }
@@ -161,7 +182,7 @@ impl<'a> Step<'a> {
         for effect in effects {
             match effect {
                 LockEffect::Refuse(line) => self.refuse(session, "answer", line),
-                LockEffect::ReturnToComposer(texts) => self.give_back(session, texts),
+                LockEffect::ReturnToComposer(texts) => self.give_back(session, texts, Vec::new()),
                 LockEffect::Answer { card, answer } => self.answer(session, *card, answer),
                 // The composer is the window's: its own lock clears it.
                 LockEffect::ClearBox | LockEffect::ClearBoxIf(_) => {}
@@ -198,14 +219,24 @@ impl<'a> Step<'a> {
 
     /// Prompts that never ran go back to the composer of the window owning the host while it is open; otherwise,
     /// and always while the app quits (its windows go with it), they are kept on disk for the session's next showing.
-    pub(super) fn give_back(&mut self, session: &SessionId, texts: Vec<String>) {
+    /// `prompts` names each text's prompt where it is known.
+    pub(super) fn give_back(&mut self, session: &SessionId, texts: Vec<String>, prompts: Vec<PromptId>) {
         if texts.is_empty() {
             return;
         }
         let owner = self.st.registry.slot(session).map(|slot| slot.owner.clone());
         let open = owner.as_deref().and_then(WindowKey::parse).is_some_and(|k| self.st.router.windows().any(|w| *w == k));
+        self.hand_back(session, texts, prompts, open);
+    }
+
+    /// `texts` go to the windows while `open` (and the app is not quitting), else to disk for the next showing; either
+    /// way the windows drop the rows of `prompts` (a prompt agy < 1.5 held never reached the CLI to say so).
+    pub(super) fn hand_back(&mut self, session: &SessionId, texts: Vec<String>, prompts: Vec<PromptId>, open: bool) {
+        for prompt in &prompts {
+            self.note(session, ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled });
+        }
         if open && !self.st.quitting {
-            self.note(session, ChatEvent::Returned { texts });
+            self.note(session, ChatEvent::Returned { texts, prompts });
         } else {
             self.keep.push((session.clone(), texts));
         }

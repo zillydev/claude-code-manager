@@ -6,6 +6,7 @@ mod agy;
 mod agy_steps;
 mod e2e_agy;
 mod e2e_claude;
+mod kept;
 mod launch;
 mod lifecycle;
 mod queue;
@@ -15,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use ccm_core::driver::DriverFactory;
-use ccm_core::hosts::{Hosts, Launch};
-use ccm_core::persist::ReturnedStore;
+use ccm_core::hosts::{HostStores, Hosts, Launch};
+use ccm_core::persist::{InfoStore, PendingStore, ReturnedStore};
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use ccm_domain::{Command, Event};
@@ -31,11 +32,13 @@ type Edit = dyn FnOnce(&mut Launch, &Path);
 /// A host manager and every event it sent, over temp folders.
 pub struct Harness {
     pub hosts: Hosts,
-    events: mpsc::Receiver<Event>,
+    /// Each pass's events arrive as one batch, as the backend's sink hands them on: a test never sees half a pass.
+    events: mpsc::Receiver<Vec<Event>>,
     pub seen: Vec<Event>,
     /// Where the next `until` starts looking: just after the event the last one found.
     cursor: usize,
     pub returned: ReturnedStore,
+    pub pending: PendingStore,
     pub dir: tempfile::TempDir,
 }
 
@@ -60,10 +63,16 @@ impl Harness {
             edit(&mut launch, dir.path());
         }
         let (tx, events) = mpsc::channel();
-        let sink = Arc::new(move |batch: Vec<Event>| batch.into_iter().for_each(|e| drop(tx.send(e))));
+        let sink = Arc::new(move |batch: Vec<Event>| drop(tx.send(batch)));
         let returned = ReturnedStore::new(dir.path().join("returned.json"));
-        let hosts = Hosts::new(factory, launch, sink, Arc::new(returned.clone()));
-        Harness { hosts, events, seen: Vec::new(), cursor: 0, returned, dir }
+        let pending = PendingStore::new(dir.path().join("pending.json"));
+        let stores = HostStores {
+            pending: Arc::new(pending.clone()),
+            infos: Arc::new(InfoStore::new(dir.path().join("chat-info.rune.json"))),
+            ..HostStores::returning(Arc::new(returned.clone()))
+        };
+        let hosts = Hosts::new(factory, launch, sink, stores);
+        Harness { hosts, events, seen: Vec::new(), cursor: 0, returned, pending, dir }
     }
 
     pub fn work(&self) -> PathBuf {
@@ -99,8 +108,8 @@ impl Harness {
 
     /// Every event sent so far, the ones queued now included.
     pub fn drain(&mut self) -> &[Event] {
-        while let Ok(event) = self.events.try_recv() {
-            self.seen.push(event);
+        while let Ok(batch) = self.events.try_recv() {
+            self.seen.extend(batch);
         }
         &self.seen
     }
@@ -115,8 +124,8 @@ impl Harness {
                 return self.seen[self.cursor - 1].clone();
             }
             self.cursor = self.seen.len();
-            let Ok(event) = self.events.recv_timeout(NEVER) else { panic!("no {what}; saw {:#?}", &self.seen[from..]) };
-            self.seen.push(event);
+            let Ok(batch) = self.events.recv_timeout(NEVER) else { panic!("no {what}; saw {:#?}", &self.seen[from..]) };
+            self.seen.extend(batch);
         }
     }
 
@@ -136,7 +145,8 @@ impl Harness {
 
     /// The texts of every `Returned` `session` heard so far.
     pub fn returned_texts(&mut self, session: &SessionId) -> Vec<String> {
-        let texts = self.chats(session).into_iter().filter_map(|e| if let ChatEvent::Returned { texts } = e { Some(texts) } else { None });
+        let texts =
+            self.chats(session).into_iter().filter_map(|e| if let ChatEvent::Returned { texts, .. } = e { Some(texts) } else { None });
         texts.flatten().collect()
     }
 

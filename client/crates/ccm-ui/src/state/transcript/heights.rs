@@ -59,6 +59,16 @@ impl Heights {
         moved
     }
 
+    /// Row `from` is drawn as `to` now: its measured height carries over unless `to` was measured itself.
+    pub fn hand_over(&mut self, from: &str, to: &str) {
+        if let Some(h) = self.measured.get(from).copied()
+            && !self.measured.contains_key(to)
+        {
+            self.measured.insert(to.to_owned(), h);
+            self.moves += 1;
+        }
+    }
+
     /// Where row `key` was last laid out, in window points.
     pub fn y(&self, key: &str) -> Option<f32> {
         self.ys.get(key).copied()

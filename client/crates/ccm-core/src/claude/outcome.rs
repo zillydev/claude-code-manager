@@ -37,6 +37,9 @@ impl Outcome {
             resets_at: limit.and_then(|l| l.get("resetsAt")).and_then(Value::as_i64),
             action_url: None,
             prompts: prompts(v),
+            texts: Vec::new(),
+            stop_reason: v.get("message").and_then(|m| str_at(m, "stop_reason")).map(str::to_string),
+            limit: limit.and_then(|l| str_at(l, "rateLimitType")).map(str::to_string),
         };
         self.failed = true;
         out.push(ChatEvent::Failure { failure });
@@ -101,7 +104,18 @@ impl Outcome {
             let status = status(v);
             let kind = kind_of(v, status);
             let message = text.clone().unwrap_or_default();
-            let failure = TurnFailure { kind, status, message, resets_at: None, action_url: None, prompts: prompts(v) };
+            let stop_reason = str_at(v, "stop_reason").map(str::to_string);
+            let failure = TurnFailure {
+                kind,
+                status,
+                message,
+                resets_at: None,
+                action_url: None,
+                prompts: prompts(v),
+                texts: Vec::new(),
+                stop_reason,
+                limit: None,
+            };
             out.push(ChatEvent::Failure { failure });
         }
         self.interrupted = false;

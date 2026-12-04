@@ -17,6 +17,7 @@ pub fn build(row: &Row, turn: &Turn, cx: &RowCtx, embed: &dyn Embed) -> El {
         return match &row.kind {
             RowKind::Forks(chips) => notes::forks(chips, cx),
             RowKind::Origin { parent, label, listed, .. } => notes::origin(parent, label, *listed, cx),
+            RowKind::Live(live) => super::live::row(row, live, cx, embed),
             RowKind::Turn(_) => col(),
         };
     };

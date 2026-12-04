@@ -3,7 +3,7 @@
 use ccm_core::claude::{Translator, wire};
 use ccm_core::driver::{DriverError, DriverInput};
 use ccm_domain::SessionId;
-use ccm_domain::backend::chat::{ImageAttachment, PromptId};
+use ccm_domain::backend::chat::{ChatEvent, HostPhase, ImageAttachment, PromptId, PromptStage};
 use serde_json::{Value, json};
 
 use super::{all_recordings, parsed, recording};
@@ -124,11 +124,15 @@ fn the_init_burst_goes_out_first_and_ids_count_from_one() {
     };
     assert_eq!(lines[0], renamed(recorded[0].clone(), "ccm-1"), "initialize, as the recorder wrote it");
     assert_eq!(lines[1], renamed(recorded[1].clone(), "ccm-2"), "then get_settings");
-    assert_eq!(lines[2]["type"], "user", "the prompt only after them: {lines:?}");
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 2, "the prompt waits for initialize's answer: {lines:?}");
     assert!(t.start().is_empty(), "the burst goes out once");
     let more = t.input(DriverInput::SendNow).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(parsed(&more[0])["request_id"], "ccm-3");
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "ccm-1", "response": {}}});
+    let fed = t.feed(&answer.to_string(), 0);
+    assert_eq!(fed.replies.len(), 1, "the held prompt goes out with the answer: {:?}", fed.replies);
+    assert_eq!(parsed(&fed.replies[0])["type"], "user");
+    assert_eq!(fed.events.first(), Some(&ChatEvent::Phase { phase: HostPhase::Live }));
 }
 
 #[test]
@@ -211,4 +215,25 @@ fn a_prompt_with_images_is_a_block_list_and_one_behind_asks_to_be_put_back() {
     assert_eq!(line["origin"], json!({ "kind": "human" }));
     assert_eq!(line["requeue_if_interrupted_within_ms"], json!(wire::REQUEUE_MS));
     assert!(parsed(&wire::user(&prompt("u"), "s", "x", &[], false)).get("requeue_if_interrupted_within_ms").is_none());
+}
+
+#[test]
+fn a_stop_before_initialize_answers_cancels_the_held_prompts_unwritten() {
+    let mut t = Translator::new(&session(), None);
+    let send = |t: &mut Translator, id: &str| {
+        let sent = t.input(DriverInput::Prompt { prompt: prompt(id), text: id.into(), images: Vec::new(), behind: id != "u1" });
+        sent.unwrap_or_else(|e| panic!("{e}"))
+    };
+    send(&mut t, "u1");
+    assert!(send(&mut t, "u2").is_empty(), "held too");
+    let stop = t.input(DriverInput::Interrupt { for_prompts: Vec::new() }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(stop.is_empty(), "nothing to interrupt: Claude never read them: {stop:?}");
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "ccm-1", "response": {}}});
+    let fed = t.feed(&answer.to_string(), 0);
+    assert!(fed.replies.is_empty(), "no prompt goes out: {:?}", fed.replies);
+    let cancelled: Vec<&ChatEvent> = fed.events.iter().filter(|e| matches!(e, ChatEvent::Prompt { .. })).collect();
+    let stage = |id: &str| ChatEvent::Prompt { prompt: prompt(id), stage: PromptStage::Cancelled };
+    assert_eq!(cancelled, [&stage("u1"), &stage("u2")], "both go back, oldest first");
+    let later = t.input(DriverInput::Interrupt { for_prompts: Vec::new() }).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parsed(&later[0])["request"]["subtype"], "interrupt", "live, a Stop interrupts");
 }

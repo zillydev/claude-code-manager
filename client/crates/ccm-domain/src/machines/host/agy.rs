@@ -97,6 +97,7 @@ pub fn classify_agy_turn(baseline_idx: i64, steps: &[AgyStep], stop_reason: &str
     if refusal {
         out.kind = TurnFailure::QUOTA_EXHAUSTED.to_string();
     }
+    out.stop_reason = Some(stop_reason.to_string());
     if out.message.is_empty() {
         out.message = if refusal { "The model's quota is exhausted." } else { "The model's API returned an error." }.to_string();
     }

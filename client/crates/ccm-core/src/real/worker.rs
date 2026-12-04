@@ -35,7 +35,7 @@ pub(super) fn run(shared: &Arc<Shared>, jobs: &Receiver<Job>, done: &Sender<()>)
 }
 
 impl Shared {
-    fn handle(&self, command: Command) {
+    pub(super) fn handle(&self, command: Command) {
         let window_change = matches!(command, Command::WindowOpened { .. } | Command::WindowShows { .. } | Command::WindowClosed { .. });
         if window_change {
             let looked_at = lock(&self.windows).apply(&command);
@@ -48,7 +48,7 @@ impl Shared {
             return;
         };
         // Once the quit began, only what writes the user's own data still runs.
-        if self.stopping() && !matches!(command, Command::Meta(_) | Command::SaveSettings(_)) {
+        if self.stopping() && !matches!(command, Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_)) {
             return;
         }
         match command {
@@ -59,6 +59,10 @@ impl Shared {
             Command::Meta(meta) => match self.meta.apply(meta) {
                 Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("meta", error.to_string()),
+            },
+            Command::Composer(composer) => match self.composer.apply(composer, crate::util::now_ms()) {
+                Ok(stored) => self.push([Event::Composer { rev: stored.rev, doc: stored.doc }]),
+                Err(error) => self.failed("composer", error.to_string()),
             },
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),

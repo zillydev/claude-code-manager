@@ -1,0 +1,156 @@
+//! The app-wide chat fold: each envelope once, past its floor; texts handed back wait for one box (or go to recall when
+//! a queue row withdrew them); a snapshot rebuilds the session; a host's exit hands back what its cards kept.
+
+use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState};
+use ccm_domain::backend::composer::{ComposerCommand, session_key};
+use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, RawQuestion, claude_question};
+use ccm_domain::{Event, SessionId, WindowKey};
+
+use crate::state::catalog::{Data, Handed};
+
+fn sid(raw: &str) -> SessionId {
+    SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn at(host: u64, seq: u64, event: ChatEvent) -> Event {
+    Event::Chat(ChatEnvelope { session: sid("s"), host, seq, event })
+}
+
+fn question(id: &str) -> ChatEvent {
+    let raw: RawQuestion = serde_json::from_value(serde_json::json!({"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let Some(card) = claude_question(id, vec![raw], None) else { panic!("no card") };
+    ChatEvent::Request { card }
+}
+
+#[test]
+fn an_envelope_at_or_below_the_floor_is_dropped_and_a_newer_host_supersedes() {
+    let mut data = Data::default();
+    data.absorb(at(1, 2, ChatEvent::Run { run: RunState::Running }));
+    let rev = data.chat_of(&sid("s")).map(|c| c.rev);
+    data.absorb(at(1, 2, ChatEvent::Run { run: RunState::Idle }));
+    data.absorb(at(1, 1, ChatEvent::Run { run: RunState::Idle }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert_eq!((chat.run, Some(chat.rev)), (RunState::Running, rev), "a replayed or older event changes nothing");
+    data.absorb(at(2, 1, ChatEvent::Run { run: RunState::Idle }));
+    assert_eq!(data.chat_of(&sid("s")).map(|c| c.run), Some(RunState::Idle), "a new host's first event applies");
+}
+
+fn pid(raw: &str) -> PromptId {
+    PromptId(raw.into())
+}
+
+fn returned(texts: &[&str], prompts: &[&str]) -> ChatEvent {
+    ChatEvent::Returned { texts: texts.iter().map(|t| (*t).to_owned()).collect(), prompts: prompts.iter().map(|p| pid(p)).collect() }
+}
+
+#[test]
+fn returned_texts_wait_for_the_box_that_asked_and_a_withdrawn_one_goes_to_recall() {
+    let mut data = Data { now_ms: 42, ..Data::default() };
+    let window = WindowKey::parse("main#1").unwrap_or_else(|| panic!("a key"));
+    data.chat_mut(&sid("s")).away.insert(pid("p2"));
+    data.chat_mut(&sid("s")).asked.insert(pid("p1"), window.clone());
+    data.absorb(at(0, 0, returned(&["first", "later"], &["p1", "p2"])));
+    data.absorb(at(0, 0, returned(&["second"], &[])));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    let to: Vec<(&str, Option<&WindowKey>)> = chat.unclaimed.iter().map(|h| (h.text.as_str(), h.to.as_ref())).collect();
+    assert_eq!(to, [("first", Some(&window)), ("second", None)], "out-of-band envelopes always apply, once each");
+    assert_eq!(chat.timed.iter().map(|t| (t.text.as_str(), t.at_ms)).collect::<Vec<_>>(), [("later", 42)]);
+    assert!(chat.away.is_empty() && chat.asked.is_empty());
+    assert_eq!(chat.returns, 2);
+}
+
+#[test]
+fn a_withdraw_the_cli_beat_leaves_no_trap_for_a_later_return_of_the_same_text() {
+    let mut data = Data::default();
+    data.chat_mut(&sid("s")).away.insert(pid("p1"));
+    data.chat_mut(&sid("s")).live.sent(pid("p1"), "continue".into(), true);
+    data.absorb(at(1, 1, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Started }));
+    data.absorb(at(1, 2, returned(&["continue"], &["p9"])));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert!(chat.away.is_empty() && chat.timed.is_empty(), "the CLI took it: nothing of it waits to go to recall");
+    assert_eq!(chat.unclaimed_texts(), ["continue"], "another prompt with the same text goes to the box");
+}
+
+#[test]
+fn a_refused_send_drops_its_row_and_its_text_waits_for_the_box_that_sent_it() {
+    let mut data = Data::default();
+    let window = WindowKey::parse("window#2").unwrap_or_else(|| panic!("a key"));
+    let chat = data.chat_mut(&sid("s"));
+    chat.live.sent(pid("p1"), "refactor X".into(), false);
+    chat.asked.insert(pid("p1"), window.clone());
+    data.absorb(at(0, 0, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Cancelled }));
+    data.absorb(at(0, 0, returned(&["refactor X"], &["p1"])));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert!(chat.live.prompts().is_empty(), "no ghost row in any window");
+    assert_eq!(chat.unclaimed, [Handed { text: "refactor X".into(), to: Some(window) }]);
+}
+
+#[test]
+fn an_answer_refused_after_its_card_left_clears_the_flight_and_says_so() {
+    let mut data = Data::default();
+    data.absorb(at(1, 1, question("q1")));
+    let lock = &mut data.chat_mut(&sid("s")).lock;
+    lock.step(LockInput::Shown { now_ms: 0, box_text: String::new() });
+    let step = lock.step(LockInput::Submit { text: "my own answer".into(), at_ms: 1_000 });
+    assert!(step.effects.iter().any(|e| matches!(e, LockEffect::Answer { .. })), "{step:?}");
+    data.absorb(at(1, 2, ChatEvent::RequestCancelled { request: "q1".into() }));
+    let error = Some(ANSWER_UNKNOWN.to_owned());
+    data.absorb(at(1, 3, ChatEvent::RequestSettled { request: "q1".into(), ok: false, error }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert!(chat.lock.may_close_idle(), "no flight is left to swallow the next Enter");
+    assert!(chat.line.is_some(), "the line says the answer did not reach Claude; the box still holds its text");
+}
+
+#[test]
+fn a_snapshot_rebuilds_the_session_and_keeps_what_the_composer_owes() {
+    let mut data = Data::default();
+    data.absorb(at(0, 0, returned(&["kept"], &[])));
+    let prompt = (PromptId("p".into()), "Hello.".to_owned(), PromptStage::Queued);
+    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    let snapshot = ChatSnapshot {
+        phase: HostPhase::Live,
+        run: RunState::Running,
+        prompts: vec![prompt],
+        exit: Some(exit),
+        withdrawable: vec![pid("p")],
+        ..ChatSnapshot::default()
+    };
+    data.absorb(at(3, 7, ChatEvent::Snapshot { snapshot: Box::new(snapshot) }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert_eq!((chat.phase, chat.run, chat.exit.is_some()), (HostPhase::Live, RunState::Running, true));
+    assert_eq!(chat.queued().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Hello."]);
+    assert_eq!(chat.withdrawable(), [PromptId("p".into())]);
+    assert_eq!(chat.unclaimed_texts(), ["kept"]);
+    data.absorb(at(3, 7, ChatEvent::Run { run: RunState::Idle }));
+    assert_eq!(data.chat_of(&sid("s")).map(|c| c.run), Some(RunState::Running), "the snapshot covered seq 7");
+}
+
+#[test]
+fn an_exit_drops_the_cards_and_a_new_host_clears_the_exit() {
+    let mut data = Data::default();
+    data.absorb(at(1, 1, question("q1")));
+    assert!(data.chat_of(&sid("s")).is_some_and(|c| c.lock.head().is_some()));
+    let exit = HostExit { code: None, stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    data.absorb(at(1, 2, ChatEvent::Exit { exit }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert!(chat.lock.head().is_none() && chat.exit.is_some());
+    let notice = chat.notice_at;
+    data.absorb(at(2, 1, ChatEvent::Phase { phase: HostPhase::Starting }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert!(chat.exit.is_none());
+    assert_eq!(chat.notice_at, notice, "only a new failure or exit is a new notice");
+}
+
+#[test]
+fn a_rekey_moves_the_fold_and_the_draft_and_pick() {
+    let mut data = Data::default();
+    data.compose(ComposerCommand::SetDraft { key: session_key(&sid("s")), text: "typed".into() });
+    data.absorb(at(1, 1, ChatEvent::Run { run: RunState::Running }));
+    data.absorb(Event::SessionRekeyed { from: sid("s"), to: sid("t") });
+    assert!(data.chat_of(&sid("s")).is_none());
+    assert_eq!(data.chat_of(&sid("t")).map(|c| c.run), Some(RunState::Running));
+    assert_eq!(data.composer.draft("t"), "typed");
+    let writes = data.take_composer_writes();
+    assert!(matches!(writes.last(), Some(ComposerCommand::MoveDraft { from, to }) if from == "s" && to == "t"), "{writes:?}");
+}

@@ -36,8 +36,9 @@ fn an_echo_turn_streams_and_ends_once() {
     run.until("Completed", stage("p1", PromptStage::Completed));
     let exit = run.close();
     assert!(exit.closed && !exit.during_turn && !exit.at_start, "{exit:?}");
-    let commands = run.seen.iter().rev().find_map(|e| if let ChatEvent::Info { info } = e { Some(info.commands.len()) } else { None });
-    assert_eq!(commands, Some(1), "available_commands_update re-sends Info");
+    let commands = run.seen.iter().rev().find_map(|e| if let ChatEvent::Info { info } = e { Some(info.commands.clone()) } else { None });
+    assert_eq!(commands.as_ref().map(Vec::len), Some(1), "available_commands_update re-sends Info");
+    assert!(commands.iter().flatten().all(|c| c.builtin), "agy's list is the CLI's own: a borrowed list offers it whole");
 }
 
 #[test]

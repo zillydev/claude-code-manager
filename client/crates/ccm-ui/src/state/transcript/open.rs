@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use ccm_core::Command;
+use ccm_domain::backend::chat::TurnOutcome;
 use ccm_domain::backend::transcript::{Transcript, TranscriptDelta};
 use ccm_domain::find::query::LocalDateTime;
 use ccm_domain::marks::{RefKind, derived_refs};
@@ -15,6 +16,7 @@ use rune::Tx;
 
 use super::{FoldKey, Landing, Sources, TranscriptView};
 use crate::search::calendar::clock;
+use crate::state::catalog::SessionChat;
 use crate::state::moment::{self, Moment};
 use crate::state::{State, Surface, display_name};
 use crate::tokens::size;
@@ -75,7 +77,18 @@ impl State {
     pub(in crate::state) fn transcript_delta(&mut self, view: u64, delta: TranscriptDelta) {
         if self.transcript.delta(view, delta) {
             self.rebuild_rows();
+            if let Some(id) = self.transcript.session() {
+                self.shared.hand_over(id, self.transcript.turns());
+            }
         }
+    }
+
+    /// The live tail again from the shown session's fold.
+    pub(in crate::state) fn follow_live(&mut self) {
+        let fold = self.transcript.session().and_then(|id| self.data.chat.get(id)).cloned();
+        let ended = |c: &SessionChat| c.activity.as_ref().and_then(|a| a.ended).map(|e| e.outcome);
+        let stopped = fold.as_ref().is_some_and(|c| !c.busy() && ended(c) == Some(TurnOutcome::Stopped));
+        self.transcript.live(fold.as_ref().map(|c| &c.live), stopped);
     }
 
     /// The rows again, after the turns, the mode, the folds, the bookmarks or the list's forks changed.
@@ -110,6 +123,7 @@ impl State {
         if self.transcript.relocate_miss() {
             self.shared.wake(&self.key);
         }
+        self.follow_live();
     }
 
     /// Lands the transcript where it owes (a new session's bottom, a jump's message), and ends a jump's flash; true

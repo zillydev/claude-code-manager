@@ -58,7 +58,7 @@ fn a_failed_answer_reenables_its_card_and_keeps_the_box() {
     assert_eq!(answers(&step).len(), 1);
     assert!(lock.head().is_some_and(|(_, s)| s.sending));
     let failed = settled(&mut lock, "p", false);
-    assert_eq!(failed.effects, [LockEffect::Refuse(send_failure_line(Some("boom")))]);
+    assert_eq!(failed.effects, [LockEffect::Refuse(send_failure_line("Claude", Some("boom")))]);
     assert!(lock.head().is_some_and(|(_, s)| !s.sending));
     assert!(!lock.may_close_idle());
     let ComposerEnter::Card(again) = lock.composer_enter("not that", false, ready) else { panic!("to the card") };
@@ -71,7 +71,7 @@ fn a_failed_answer_reenables_its_card_and_keeps_the_box() {
 #[test]
 fn a_card_cancelled_mid_answer_waits_for_the_outcome_before_returning_its_text() {
     let two = || claude_q("q", &[("One", &["A"], false), ("Two", &["B"], false)]);
-    let failed = vec![LockEffect::Refuse(send_failure_line(Some("boom"))), LockEffect::ReturnToComposer(vec!["first".into()])];
+    let failed = vec![LockEffect::Refuse(send_failure_line("Claude", Some("boom"))), LockEffect::ReturnToComposer(vec!["first".into()])];
     for (ok, back) in [(false, failed), (true, vec![])] {
         let mut lock = RequestLock::new();
         lock.step(LockInput::Arrived(two()));

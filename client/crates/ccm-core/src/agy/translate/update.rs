@@ -80,6 +80,10 @@ impl Translator {
                             name: str_at(c, "name")?.trim_start_matches('/').to_string(),
                             description: str_at(c, "description").unwrap_or_default().to_string(),
                             argument_hint: c.pointer("/input/hint").and_then(Value::as_str).map(str::to_string),
+                            aliases: Vec::new(),
+                            // ACP's list is the CLI's own commands and skills and names no folder's: a session in another
+                            // folder (or never hosted) is offered the same ones.
+                            builtin: true,
                         })
                     })
                     .collect();
@@ -192,7 +196,7 @@ impl Translator {
         let reason = outcome.as_ref().ok().and_then(|r| str_at(r, "stopReason")).unwrap_or("end_turn").to_string();
         let (ok, interrupted) = match (&outcome, reason.as_str()) {
             (Err(err), _) => {
-                out.events.push(failure("server_error", err.to_string(), turn.prompts.clone()));
+                out.events.push(failure("server_error", err.to_string(), turn.prompts.clone(), None));
                 (false, false)
             }
             (Ok(_), "cancelled") => (true, true),
@@ -202,11 +206,12 @@ impl Translator {
                     TurnFailure::QUOTA_EXHAUSTED,
                     "agy refused the turn: the model's quota is exhausted".into(),
                     turn.prompts.clone(),
+                    Some(&reason),
                 ));
                 (false, false)
             }
             (Ok(_), "max_tokens" | "max_turn_requests") => {
-                out.events.push(failure("max_tokens", format!("the turn stopped: {reason}"), turn.prompts.clone()));
+                out.events.push(failure("max_tokens", format!("the turn stopped: {reason}"), turn.prompts.clone(), Some(&reason)));
                 (false, false)
             }
             (Ok(_), _) => (true, false),
@@ -226,7 +231,8 @@ impl Translator {
             .iter()
             .filter_map(|m| {
                 let id = str_at(m, "modelId")?.to_string();
-                Some(ModelChoice { label: str_at(m, "name").unwrap_or(&id).to_string(), id, efforts: Vec::new() })
+                let description = str_at(m, "description").map(str::to_string);
+                Some(ModelChoice { label: str_at(m, "name").unwrap_or(&id).to_string(), id, efforts: Vec::new(), description })
             })
             .collect();
         self.model_ids = self.info.models.iter().map(|m| m.id.clone()).collect();

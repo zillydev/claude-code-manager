@@ -221,6 +221,7 @@ fn images_draw_as_thumbnails_that_open_in_the_lightbox_until_escape() {
     let d = data("cards");
     let Some(t) = d.transcripts.get(&sid(&ns(0xe01))) else { panic!("no session") };
     let mut rt2 = window(t.turns[..2].to_vec(), "default");
+    super::wheel(&mut rt2, TO_TOP);
     assert!(keyed(&rt2, "image-0").is_some(), "the prompt's image under its bubble");
     press(&mut rt2, "Image 1, click to view");
     assert!(keyed(&rt2, "lightbox-image").is_some());

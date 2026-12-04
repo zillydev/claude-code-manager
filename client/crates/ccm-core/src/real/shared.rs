@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use ccm_domain::backend::settings::Config;
 
 use crate::Event;
-use crate::hosts::{Cli, EventSink, Hosts, Launch};
+use crate::hosts::{Cli, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
-use crate::persist::{ConfigStore, MetaStore, Opener, ReturnedStore, StatusPublisher};
-use crate::store::{DiscoverCache, Roots, Store};
+use crate::persist::{ComposerStore, ConfigStore, InfoStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
+use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
 
 use super::catalog::Catalog;
@@ -26,6 +26,9 @@ pub(super) struct Shared {
     pub(super) store: Store,
     pub(super) hosts: Hosts,
     pub(super) meta: MetaStore,
+    pub(super) composer: ComposerStore,
+    pub(super) returned: ReturnedStore,
+    pub(super) pending: PendingStore,
     pub(super) settings: ConfigStore,
     /// The settings last loaded or saved.
     pub(super) config: Mutex<Config>,
@@ -60,9 +63,17 @@ impl Shared {
             home: cfg.home.clone(),
             login: Arc::clone(&cfg.login_path),
         });
-        let returned = Arc::new(ReturnedStore::new(cfg.config_dir.returned_json()));
+        let returned = ReturnedStore::new(cfg.config_dir.returned_json());
+        let pending = PendingStore::new(cfg.config_dir.pending_json());
+        let stores = HostStores {
+            returned: Arc::new(returned.clone()),
+            pending: Arc::new(pending.clone()),
+            infos: Arc::new(InfoStore::new(cfg.config_dir.chat_info_json())),
+            branch_of: Arc::new(branch_of),
+            clock: Arc::new(crate::util::now_ms::<i64>),
+        };
         let factory = Arc::new(RealFactory { programs: Arc::clone(&programs) });
-        let hosts = Hosts::new(factory, launch(&cfg), sink, returned);
+        let hosts = Hosts::new(factory, launch(&cfg), sink, stores);
         let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         Shared {
@@ -70,6 +81,9 @@ impl Shared {
             store: Store::new(roots, cache),
             hosts,
             meta: MetaStore::new(cfg.config_dir.meta_json()),
+            composer: ComposerStore::new(cfg.config_dir.composer_json()),
+            returned,
+            pending,
             settings: ConfigStore::new(cfg.config_dir.config_json()),
             config: Mutex::new(Config::default()),
             programs,
@@ -84,13 +98,18 @@ impl Shared {
         }
     }
 
-    /// The worker's first job: the login PATH (asked once, off the hosts' lock), the settings, the meta sweep.
+    /// The worker's first job: the login PATH (asked once, off the hosts' lock), the settings, the meta sweep, the
+    /// prompts a crashed run left pending handed back (before any send can write more) and the cached chat info.
     pub(super) fn init(&self) {
         self.programs.login.get();
         self.use_settings(self.settings.load());
         if let Err(err) = self.meta.startup_sweep() {
             eprintln!("ccm-core: sweeping {}: {err}", self.meta.path().display());
         }
+        if let Err(err) = self.pending.recover(&self.returned, &self.composer, crate::util::now_ms()) {
+            eprintln!("ccm-core: recovering {}: {err}", self.pending.path().display());
+        }
+        self.hosts.load_infos();
         self.watch.wake(Wake::Poke);
     }
 

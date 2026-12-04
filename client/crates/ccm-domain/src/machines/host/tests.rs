@@ -2,6 +2,7 @@
 
 mod agy;
 mod alias;
+mod clock;
 mod live;
 mod registry;
 mod script;

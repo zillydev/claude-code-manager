@@ -111,6 +111,7 @@ fn a_failed_turn_reports_its_failure_before_it_ends() {
         assert_eq!((failures[0].kind.as_str(), failures[0].status), (kind, status), "{name}");
         assert!(!failures[0].message.is_empty() && failures[0].prompts.len() == 1, "{name}: {:?}", failures[0]);
         assert_eq!(failures[0].resets_at.is_some(), kind == "rate_limit", "{name}");
+        assert_eq!(failures[0].limit.as_deref(), (kind == "rate_limit").then_some("five_hour"), "{name}: the limit Claude named");
         let shape = shape(&events).join(" ");
         let fail = format!("failure:{kind} ended:ok=false,interrupted=false,local=false prompt:Cancelled run:Idle");
         assert!(shape.contains(&fail), "{name}: {shape}");
@@ -143,6 +144,8 @@ fn initialize_and_get_settings_say_what_answers_next() {
     let Some(ChatEvent::Info { info }) = events.iter().find(|e| matches!(e, ChatEvent::Info { .. })) else { panic!("no info") };
     assert_eq!(info.version.as_deref(), Some("2.1.332"));
     assert!(info.models.iter().any(|m| m.id == "default" && m.efforts.contains(&"max".to_string())), "{:?}", info.models);
+    let default = info.models.iter().find(|m| m.id == "default").and_then(|m| m.description.as_deref());
+    assert_eq!(default, Some("Opus 5.5 · Best for everyday, complex tasks"), "the menu's words beside its name");
     assert!(info.commands.len() > 20 && info.account.is_some());
     let settings: Vec<(Option<String>, Option<String>, Option<String>)> = events
         .iter()
@@ -154,6 +157,18 @@ fn initialize_and_get_settings_say_what_answers_next() {
     let first = (Some("claude-haiku-5-5".to_string()), Some("medium".to_string()), Some("bypassPermissions".to_string()));
     assert_eq!(settings[0], first);
     assert!(settings.iter().any(|s| s.0.as_deref() == Some("claude-sonnet-5-5")), "{settings:?}");
+}
+
+#[test]
+fn the_command_list_keeps_aliases_and_which_commands_are_claudes_own() {
+    let events = events(&recording("slash-commands"));
+    let Some(ChatEvent::Info { info }) = events.iter().find(|e| matches!(e, ChatEvent::Info { .. })) else { panic!("no info") };
+    let named = |name: &str| info.commands.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no /{name}"));
+    let review = named("code-review");
+    assert_eq!((review.aliases.as_slice(), review.builtin), (["review".to_string()].as_slice(), true));
+    let project = named("slash-cmd");
+    assert_eq!((project.builtin, project.argument_hint.as_deref()), (false, Some("<word>")));
+    assert!(named("usage").aliases.contains(&"cost".to_string()));
 }
 
 #[test]

@@ -2,8 +2,11 @@
 //! session that talks, all pure and deterministic (fixed ids and timestamps), so a view or L3 test sees the same
 //! state on every run.
 
+mod agy;
+mod book;
 mod build;
 mod cards;
+mod chat;
 mod family;
 mod inbox;
 mod live;
@@ -16,10 +19,11 @@ mod torture;
 use std::collections::BTreeMap;
 
 use ccm_domain::backend::chat::{ImageAttachment, PromptId};
+use ccm_domain::backend::composer::ComposerDoc;
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::Transcript;
-use ccm_domain::{SessionId, SessionRow};
+use ccm_domain::{Provider, SessionId, SessionRow};
 
 use super::script::DriverScript;
 
@@ -29,7 +33,7 @@ pub use shell::SESSION_IDS;
 pub(super) use shell::idle;
 
 /// Every scenario `scenario_data` builds.
-pub const DATA_SCENARIOS: [&str; 15] = [
+pub const DATA_SCENARIOS: [&str; 21] = [
     "inbox",
     "empty",
     "long-session",
@@ -45,6 +49,12 @@ pub const DATA_SCENARIOS: [&str; 15] = [
     "lineage-family",
     "rewound-branch",
     "cards",
+    "slash-output",
+    "agy-detached",
+    "agy-old",
+    "activity-retry",
+    "agy-rekey",
+    "chat-start",
 ];
 
 /// One scenario: what discovery lists, what each file renders to, the user's meta and settings, and how each session's
@@ -66,6 +76,15 @@ pub struct ScenarioData {
     pub live: Vec<LiveStart>,
     /// The image files on the fake's disk, by path: what `Command::ReadImage` reads.
     pub images: BTreeMap<String, ImageAttachment>,
+    /// What a session with no script of its own (one `NewSession` minted) plays, per provider; none echoes.
+    pub fresh: BTreeMap<Provider, DriverScript>,
+    /// The stored drafts and picks (`composer.json`).
+    pub composer: ComposerDoc,
+    /// Prompts kept for each session's next showing (`returned.json`).
+    pub returned: BTreeMap<SessionId, Vec<String>>,
+    /// Prompts an earlier run sent that no CLI took (`pending.json`): the backend hands them back as a restart after a
+    /// crash would.
+    pub pending: BTreeMap<SessionId, Vec<(PromptId, String)>>,
 }
 
 /// A session a scenario starts on load: the held points are set first, then the first prompt is sent with nothing
@@ -97,6 +116,12 @@ pub fn scenario_data(name: &str) -> Option<ScenarioData> {
         "lineage-family" => family::lineage_family(),
         "rewound-branch" => family::rewound_branch(),
         "cards" => cards::cards(),
+        "slash-output" => chat::slash_output(),
+        "agy-detached" => agy::agy_detached(),
+        "agy-old" => agy::agy_old(),
+        "activity-retry" => chat::activity_retry(),
+        "agy-rekey" => agy::agy_rekey(),
+        "chat-start" => chat::chat_start(),
         _ => return None,
     })
 }

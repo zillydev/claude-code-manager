@@ -1,0 +1,273 @@
+//! The app-wide fold of every session's host envelopes: each envelope is admitted once through `Floors` (a stale or
+//! replayed one drops) and folded into its session's `SessionChat`, which every window reads. Window-local state (the
+//! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
+
+use ccm_domain::backend::chat::{
+    Activity, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+};
+use ccm_domain::backend::composer::{ComposerCommand, session_key};
+use ccm_domain::machines::host::{LivePrompt, LiveTurn};
+use ccm_domain::machines::queue::Timed;
+use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
+use ccm_domain::{Provider, SessionId, WindowKey};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::Data;
+
+/// A text handed back to the composer, for the box of `to` (the window that sent its prompt or asked it back) while
+/// that window shows the session, else for any box showing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub text: String,
+    pub to: Option<WindowKey>,
+}
+
+/// One session as its host reported it, plus what the composer owes it.
+#[derive(Clone, Debug, Default)]
+pub struct SessionChat {
+    /// The live stream and the prompts sent, until the transcript holds them.
+    pub live: LiveTurn,
+    /// The cards the CLI is parked on and the one answer in flight: one per session app-wide, so a second Enter in any
+    /// window meets the flight.
+    pub lock: RequestLock,
+    pub phase: HostPhase,
+    pub run: RunState,
+    pub activity: Option<Activity>,
+    /// The last turn's failure, until a new turn starts.
+    pub failure: Option<TurnFailure>,
+    /// How the last host ended, until another starts, and how many prompts that exit handed back.
+    pub exit: Option<HostExit>,
+    pub returned: u32,
+    pub info: Option<ChatInfo>,
+    /// The model, effort and mode that answer next.
+    pub settings: (Option<String>, Option<String>, Option<String>),
+    /// Agy's work outlives its prompt.
+    pub detached: bool,
+    /// The waiting prompts ↑ takes back, as the host last listed them (its snapshot, then each `Withdrawable`).
+    pub withdrawable: Vec<PromptId>,
+    /// Texts handed back to the composer that no window has put in its box yet.
+    pub unclaimed: Vec<Handed>,
+    /// Count of `Returned` events folded.
+    pub returns: u64,
+    /// The window each prompt's text goes back to: the one that sent it, or that last asked it back.
+    pub asked: BTreeMap<PromptId, WindowKey>,
+    /// Prompts a queue row's Withdraw took back: their `Returned` goes to recall (`timed`), not the box.
+    pub away: BTreeSet<PromptId>,
+    pub timed: Vec<Timed>,
+    /// Why the last input did nothing, numbered so a window shows each line once.
+    pub line: Option<(u64, String)>,
+    /// An answer that carried the box's text went through: a box still holding exactly it empties.
+    pub clear_if: Option<(u64, String)>,
+    /// The host named a prompt the fold never saw sent (a host started before this app drew it): only a snapshot has
+    /// its text.
+    pub needs_snapshot: bool,
+    /// The stored model pick went to the host ahead of this run's first prompt.
+    pub replayed: bool,
+    /// The `rev` the failure or exit notice last changed at: a dismissed notice stays dismissed until it does again.
+    pub notice_at: u64,
+    /// The info is the session's own CLI's, not the provider's cached list standing in.
+    pub own_info: bool,
+    /// Bumps on every change, so a window redraws only the sessions that moved.
+    pub rev: u64,
+}
+
+impl SessionChat {
+    /// Folds one admitted event at `now_ms` (the clock withdrawn texts are stamped with).
+    pub(super) fn apply(&mut self, event: ChatEvent, now_ms: i64) {
+        self.rev += 1;
+        match event {
+            ChatEvent::Phase { phase } => {
+                if matches!(phase, HostPhase::Starting) {
+                    (self.exit, self.returned) = (None, 0);
+                }
+                self.phase = phase;
+            }
+            ChatEvent::Run { run } => self.run = run,
+            ChatEvent::Prompt { ref prompt, stage } => {
+                if matches!(stage, PromptStage::Started | PromptStage::Steered) {
+                    self.failure = None;
+                    // Taken into a turn: a Withdraw that raced the CLI gets nothing back.
+                    self.away.remove(prompt);
+                }
+                if stage == PromptStage::Completed {
+                    self.asked.remove(prompt);
+                }
+                if !matches!(stage, PromptStage::Queued | PromptStage::Sending) {
+                    self.withdrawable.retain(|p| p != prompt);
+                }
+                let live = matches!(stage, PromptStage::Sending | PromptStage::Queued | PromptStage::Started | PromptStage::Steered);
+                if live && !self.live.prompts().iter().any(|p| p.prompt == *prompt) {
+                    self.needs_snapshot = true;
+                }
+                self.live.apply(&event);
+            }
+            ChatEvent::Request { card } => drop(self.lock.step(LockInput::Arrived(card))),
+            ChatEvent::RequestCancelled { request } => {
+                let step = self.lock.step(LockInput::Cancelled { request });
+                self.effects(step);
+            }
+            ChatEvent::RequestSettled { request, ok, error } => {
+                let step = self.lock.step(LockInput::Settled { request, ok, error });
+                self.effects(step);
+            }
+            ChatEvent::Failure { failure } => {
+                self.failure = Some(failure);
+                self.notice_at = self.rev;
+            }
+            ChatEvent::Exit { ref exit } => {
+                self.live.apply(&event);
+                self.exit = Some(exit.clone());
+                self.notice_at = self.rev;
+                (self.run, self.detached) = (RunState::Idle, false);
+                self.withdrawable.clear();
+                let step = self.lock.step(LockInput::HostExited);
+                self.effects(step);
+            }
+            ChatEvent::Activity { activity } => self.activity = Some(activity),
+            ChatEvent::Info { info } => (self.info, self.own_info) = (Some(info), true),
+            ChatEvent::Settings { model, effort, mode } => self.settings = (model, effort, mode),
+            ChatEvent::Detached { active } => {
+                self.detached = active;
+                self.live.apply(&event);
+            }
+            ChatEvent::Returned { texts, prompts } => self.returned_texts(texts, &prompts, now_ms),
+            ChatEvent::Withdrawable { prompts } => self.withdrawable = prompts,
+            ChatEvent::CloseRefused { reason } | ChatEvent::Refused { reason, .. } => self.say(reason),
+            ChatEvent::Snapshot { snapshot } => self.restore(&snapshot),
+            other => self.live.apply(&other),
+        }
+    }
+
+    /// A host's snapshot replaces what the fold knew of it; the composer's own debts (unclaimed texts, recall) stay.
+    fn restore(&mut self, s: &ChatSnapshot) {
+        self.live = LiveTurn::from_snapshot(s);
+        self.needs_snapshot = false;
+        // The same cards keep their state (highlight, dwell, the answer in flight).
+        if !self.lock.cards().map(|(c, _)| &c.id).eq(s.requests.iter().map(|c| &c.id)) {
+            self.lock = RequestLock::new();
+            for card in &s.requests {
+                self.lock.step(LockInput::Arrived(card.clone()));
+            }
+        }
+        (self.phase, self.run, self.activity) = (s.phase, s.run, Some(s.activity.clone()));
+        (self.failure, self.exit, self.returned) = (s.failure.clone(), s.exit.clone(), s.returned);
+        self.settings.clone_from(&s.settings);
+        if s.info.is_some() {
+            self.info.clone_from(&s.info);
+            self.own_info = self.hosted() || s.exit.is_some();
+        }
+        self.notice_at = self.rev;
+        self.withdrawable.clone_from(&s.withdrawable);
+    }
+
+    /// Texts a queue row withdrew go to recall; the rest wait for a window's box, the one that sent or asked for
+    /// their prompt where `prompts` names it.
+    fn returned_texts(&mut self, texts: Vec<String>, prompts: &[PromptId], now_ms: i64) {
+        self.returns += 1;
+        for (at, text) in texts.into_iter().enumerate() {
+            let prompt = prompts.get(at);
+            if prompt.is_some_and(|p| self.away.remove(p)) {
+                self.timed.push(Timed { text, at_ms: now_ms });
+                continue;
+            }
+            let to = prompt.and_then(|p| self.asked.remove(p));
+            self.unclaimed.push(Handed { text, to });
+        }
+    }
+
+    /// The texts waiting for a box, whichever box they are for.
+    pub fn unclaimed_texts(&self) -> Vec<String> {
+        self.unclaimed.iter().map(|h| h.text.clone()).collect()
+    }
+
+    /// What the lock's step owes the composer: lines, emptied boxes and texts handed back. Answers never come from an
+    /// event, only from a window's input.
+    pub(in crate::state) fn effects(&mut self, step: LockStep) {
+        for effect in step.effects {
+            match effect {
+                LockEffect::Refuse(line) => self.say(line),
+                LockEffect::ClearBoxIf(text) => self.clear_if = Some((self.rev, text)),
+                LockEffect::ReturnToComposer(texts) => self.unclaimed.extend(texts.into_iter().map(|text| Handed { text, to: None })),
+                LockEffect::Answer { .. } | LockEffect::ClearBox => {}
+            }
+        }
+    }
+
+    fn say(&mut self, line: String) {
+        self.line = Some((self.rev, line));
+    }
+
+    /// Prompts sent and not yet taken, oldest first: the queue tray's rows.
+    pub fn queued(&self) -> impl Iterator<Item = &LivePrompt> {
+        self.live.prompts().iter().filter(|p| !p.is_taken())
+    }
+
+    /// The prompts ↑ in an empty box takes back: those the host lists that the fold still draws in the queue.
+    pub fn withdrawable(&self) -> Vec<PromptId> {
+        self.withdrawable.iter().filter(|id| self.queued().any(|p| p.prompt == **id)).cloned().collect()
+    }
+
+    /// A host runs for the session or is on its way.
+    pub fn hosted(&self) -> bool {
+        matches!(self.phase, HostPhase::Starting | HostPhase::Live | HostPhase::Closing)
+    }
+
+    /// A turn runs, or the host starts for a sent prompt: a new prompt waits behind it.
+    pub fn busy(&self) -> bool {
+        self.run != RunState::Idle || self.starting()
+    }
+
+    /// The host starts for a prompt sent to it, no turn running yet.
+    pub fn starting(&self) -> bool {
+        self.phase == HostPhase::Starting && !self.live.prompts().is_empty()
+    }
+}
+
+impl Data {
+    /// The CLI renamed `from`: its fold, its floors' successor and its draft and pick follow it to `to`.
+    pub(super) fn rekey_chat(&mut self, from: &SessionId, to: &SessionId) {
+        let chat = Arc::make_mut(&mut self.chat);
+        if let Some(fold) = chat.remove(from) {
+            chat.insert(to.clone(), fold);
+            self.versions.chat += 1;
+        }
+        self.chat_floors.forget(from);
+        self.compose(ComposerCommand::MoveDraft { from: session_key(from), to: session_key(to) });
+    }
+
+    /// `command` applied to the stored drafts and picks at once, and queued for the backend (`take_composer_writes`).
+    pub(in crate::state) fn compose(&mut self, command: ComposerCommand) {
+        self.composer = Arc::new(self.composer.edited(command.clone(), self.now_ms));
+        self.composer_pending += 1;
+        self.composer_out.push(command);
+        self.versions.composer += 1;
+    }
+
+    /// The composer writes folded or made since the last call, for the backend.
+    pub(in crate::state) fn take_composer_writes(&mut self) -> Vec<ComposerCommand> {
+        std::mem::take(&mut self.composer_out)
+    }
+
+    /// The CLI `session` runs under: the list's, else the new session's, else what its host said.
+    pub fn provider_of(&self, session: &SessionId) -> Option<Provider> {
+        let created = self.created.as_ref().filter(|(id, ..)| id == session).map(|(_, p, ..)| *p);
+        self.row(session).map(|r| r.provider).or(created).or_else(|| Some(self.chat_of(session)?.info.as_ref()?.provider))
+    }
+
+    /// `session`'s fold, if any event or snapshot reached it.
+    pub fn chat_of(&self, session: &SessionId) -> Option<&SessionChat> {
+        self.chat.get(session).map(|c| &**c)
+    }
+
+    /// `session`'s fold to change, made if missing; the change counts for every window.
+    pub(in crate::state) fn chat_mut(&mut self, session: &SessionId) -> &mut SessionChat {
+        self.versions.chat += 1;
+        let chat = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(session.clone()).or_default());
+        chat.rev += 1;
+        chat
+    }
+}
+
+#[cfg(test)]
+mod tests;

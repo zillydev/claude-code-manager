@@ -88,6 +88,9 @@ fn route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&ev.key, Key::Escape) && bare {
         return s.escape(tx);
     }
+    if let Some(handled) = s.pane_press(ev, tx) {
+        return handled;
+    }
     let Some(action) = action(ev, tx.key_base()) else { return false };
     s.run(action, tx)
 }
@@ -106,7 +109,7 @@ impl State {
             Action::NewWindow => {
                 self.open_window();
             }
-            Action::Stop => return self.take(stop_chord(StopChord::CmdPeriod, &self.esc_snapshot()), tx),
+            Action::Stop => return self.take(stop_chord(StopChord::CmdPeriod, &self.esc_snapshot_at(tx)), tx),
             Action::FindInSession => return self.open_find(tx),
             Action::FindNext => return self.find_step(true),
             Action::FindPrevious => return self.find_step(false),

@@ -187,3 +187,21 @@ fn an_interaction_takes_only_its_options() {
     let step = key(&card, &mut s, CardKey::Enter);
     assert_eq!(step.answer, Some(RequestAnswer::Answers { answers: vec![one("interaction_7", &["no"], None)] }));
 }
+
+#[test]
+fn the_early_draft_and_failure_lines_say_tauris_words_with_the_askers_name() {
+    assert_eq!(
+        early_draft_line(&claude_perm("p", false)),
+        "Claude asked for permission while you were typing. Enter again denies the call with your text, or Shift+Tab to choose on the card and keep it."
+    );
+    assert_eq!(
+        early_draft_line(&claude_q("q", &[("One", &["A"], false)])),
+        "Claude asked while you were typing. Enter again answers with your text, or Shift+Tab to choose on the card and keep it."
+    );
+    assert!(early_draft_line(&agy_perm("a")).starts_with("Antigravity asked for permission while you were typing."));
+    assert_eq!(
+        send_failure_line("Antigravity", Some("Not waiting on request 7")),
+        "Your answer wasn't sent: Antigravity is no longer waiting for it. It's still in the box."
+    );
+    assert_eq!(send_failure_line("Claude", Some("boom")), "Your answer wasn't sent. It's still in the box.");
+}

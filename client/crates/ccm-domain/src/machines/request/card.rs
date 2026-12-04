@@ -219,10 +219,11 @@ fn permission(p: &Permission, s: &mut CardState, input: &CardInput) -> CardStep 
 
 /// Who asks, as the card's lines name it.
 pub fn asker(card: &RequestCard) -> &'static str {
-    match card.source {
-        RequestSource::ClaudeQuestion | RequestSource::ClaudePermission => "Claude",
-        _ => "Antigravity",
-    }
+    let provider = match card.source {
+        RequestSource::ClaudeQuestion | RequestSource::ClaudePermission => crate::Provider::Claude,
+        _ => crate::Provider::Agy,
+    };
+    provider.who()
 }
 
 fn is_permission(card: &RequestCard) -> bool {
@@ -234,18 +235,18 @@ pub fn early_draft_line(card: &RequestCard) -> String {
     let who = asker(card);
     if is_permission(card) {
         format!(
-            "{who} asked for permission while you were typing. Enter again denies the call with your text, or choose on the card and keep it."
+            "{who} asked for permission while you were typing. Enter again denies the call with your text, or Shift+Tab to choose on the card and keep it."
         )
     } else {
-        format!("{who} asked while you were typing. Enter again answers with your text, or choose on the card and keep it.")
+        format!("{who} asked while you were typing. Enter again answers with your text, or Shift+Tab to choose on the card and keep it.")
     }
 }
 
-/// Said when an answer did not reach the CLI; the card takes input again and the composer keeps its text.
-pub fn send_failure_line(error: Option<&str>) -> String {
+/// Said when an answer did not reach `who` (the card's `asker`); the card takes input again and the composer keeps its text.
+pub fn send_failure_line(who: &str, error: Option<&str>) -> String {
     match error {
         Some(e) if e.to_ascii_lowercase().contains("not waiting on request") => {
-            "Your answer wasn't sent: the CLI is no longer waiting for it. It's still in the box.".into()
+            format!("Your answer wasn't sent: {who} is no longer waiting for it. It's still in the box.")
         }
         _ => "Your answer wasn't sent. It's still in the box.".into(),
     }

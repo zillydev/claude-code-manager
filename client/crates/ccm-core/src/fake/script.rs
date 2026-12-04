@@ -2,7 +2,7 @@
 //! not events: the driver turns them into the `ChatEvent`s and file lines its provider's real driver and store produce.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::TurnFailure;
+use ccm_domain::backend::chat::{SlashCommand, TurnFailure};
 use ccm_domain::backend::request::RequestCard;
 
 /// One session's scripted CLI.
@@ -16,6 +16,11 @@ pub struct DriverScript {
     pub settings: (Option<String>, Option<String>, Option<String>),
     /// One reply per turn, oldest first, shared by every host of the session; past the last, a turn echoes its prompt.
     pub replies: Vec<Reply>,
+    /// Agy's `session/new` names a conversation it starts afresh: a session `NewSession` minted is renamed (its
+    /// `ChatInfo.session` differs), and its file is written under the new id.
+    pub rekeys: bool,
+    /// The slash commands its `ChatInfo` lists in place of the provider's usual few.
+    pub commands: Vec<SlashCommand>,
 }
 
 impl DriverScript {
@@ -27,6 +32,8 @@ impl DriverScript {
             start: Start::Live,
             settings: (Some("claude-opus-4-5".to_owned()), Some("high".to_owned()), Some("default".to_owned())),
             replies,
+            rekeys: false,
+            commands: Vec::new(),
         }
     }
 
@@ -38,6 +45,8 @@ impl DriverScript {
             start: Start::Live,
             settings: (Some("gemini-3-pro-high".to_owned()), Some("high".to_owned()), Some("default".to_owned())),
             replies,
+            rekeys: false,
+            commands: Vec::new(),
         }
     }
 
@@ -51,6 +60,31 @@ impl DriverScript {
 
     pub fn starting(self, start: Start) -> DriverScript {
         DriverScript { start, ..self }
+    }
+
+    /// This script with `version` (an Agy older than 1.5.0 holds mid-turn prompts client-side).
+    pub fn at_version(self, version: &str) -> DriverScript {
+        DriverScript { version: version.to_owned(), ..self }
+    }
+
+    pub fn rekeying(self) -> DriverScript {
+        DriverScript { rekeys: true, ..self }
+    }
+
+    /// This script listing `commands` (name, description, argument hint) as its slash commands: the CLI's own (a
+    /// `initialize` list's builtins), so a session never hosted is offered them from the provider's cached list.
+    pub fn with_commands(self, commands: &[(&str, &str, Option<&str>)]) -> DriverScript {
+        let commands = commands
+            .iter()
+            .map(|(name, description, hint)| SlashCommand {
+                name: (*name).to_owned(),
+                description: (*description).to_owned(),
+                argument_hint: hint.map(str::to_owned),
+                aliases: Vec::new(),
+                builtin: true,
+            })
+            .collect();
+        DriverScript { commands, ..self }
     }
 }
 
@@ -110,6 +144,11 @@ pub enum Beat {
     /// Agy work that outlives the turn (a background command, a subagent): played after the turn settles and ended on
     /// a `usage_update`.
     Detached(Vec<Beat>),
+    /// The API call failed and is retried after `delay_ms`, as Claude's `api_retry` reports it; `cause` is `server`,
+    /// `rate_limited`, `unreachable` or `other`.
+    Retry { attempt: u32, max: u32, delay_ms: i64, cause: String },
+    /// The model is thinking, with this many tokens so far (Claude's `thinking_tokens`).
+    Tokens(u64),
 }
 
 impl Beat {

@@ -101,7 +101,10 @@ fn a_fresh_session_follows_the_id_agy_minted() {
     host.say(info("1.5.22", Some(&agys)));
     assert!(h.drain().contains(&Event::SessionRekeyed { from: minted.clone(), to: agys.clone() }));
     host.say(ChatEvent::Run { run: RunState::Running });
-    assert_eq!(h.chats(&agys).last(), Some(&ChatEvent::Run { run: RunState::Running }), "later events name agy's id");
+    let chats = h.chats(&agys);
+    let last = chats.iter().rev().find(|e| !matches!(e, ChatEvent::Activity { .. }));
+    assert_eq!(last, Some(&ChatEvent::Run { run: RunState::Running }), "later events name agy's id");
+    assert!(matches!(chats.last(), Some(ChatEvent::Activity { activity }) if activity.turn_since_ms.is_some()), "the turn's clock");
     assert_eq!(h.hosts.activity()[0].session, agys);
     h.send(&agys, MAIN, "steer");
     assert_eq!(host.prompts().len(), 2, "the queue moved with it");

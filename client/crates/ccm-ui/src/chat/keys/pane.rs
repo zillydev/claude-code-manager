@@ -1,0 +1,85 @@
+//! The pane's own keys (`paneKey`): Esc and the stop chords for the resolver, the menus and lines ⌥P/⌥T/⌥O name,
+//! paging from the box, Shift+Tab to the card or the queue, and keys that send focus to the box.
+
+use ccm_domain::machines::focus::escape::{KeyFocus, StopChord};
+use rune::Key;
+
+use super::Press;
+
+/// The pane's keys (`paneKey`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneKey {
+    /// Bare Esc: the window's Escape stack (`focus::escape::resolve`).
+    Escape,
+    /// ⌘. or ⌃C: `focus::escape::stop_chord` decides.
+    Stop(StopChord),
+    KeysList,
+    ModelMenu,
+    /// ⌥T and ⌥O: `THINKING_LINE` and `FAST_LINE`.
+    Thinking,
+    Fast,
+    /// A held ⌥P, ⌥T or ⌥O.
+    Swallow,
+    PageUp,
+    PageDown,
+    FocusRequest,
+    FocusQueue,
+    /// Focus the box so the key lands there (a letter from the transcript; Enter with a card up).
+    FocusComposer,
+}
+
+/// Where the key landed, as `KeyFocus` names it, and what the pane holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneCtx {
+    pub focus: KeyFocus,
+    /// The key landed on a button or link (not a field).
+    pub control: bool,
+    pub request: bool,
+    pub queued: bool,
+}
+
+pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
+    if p.composing {
+        return None;
+    }
+    let m = p.ev.mods;
+    let elsewhere = matches!(cx.focus, KeyFocus::Other | KeyFocus::FindField | KeyFocus::EscLocal);
+    if p.is(&Key::Escape) && !(m.cmd || m.ctrl || m.alt || m.logo) {
+        return Some(PaneKey::Escape);
+    }
+    if m.cmd && !m.ctrl {
+        return match &p.ev.key {
+            Key::Command('.') => Some(PaneKey::Stop(StopChord::CmdPeriod)),
+            Key::Command('/') => Some(PaneKey::KeysList),
+            _ => None,
+        };
+    }
+    if m.ctrl && !m.alt && !m.logo && p.letter() == Some('c') && matches!(p.ev.key, Key::Text(_)) {
+        return Some(PaneKey::Stop(StopChord::CtrlC));
+    }
+    if let Some(c) = p.option_letter()
+        && !elsewhere
+    {
+        return Some(match (p.repeat, c) {
+            (true, _) => PaneKey::Swallow,
+            (false, 'p') => PaneKey::ModelMenu,
+            (false, 't') => PaneKey::Thinking,
+            (false, _) => PaneKey::Fast,
+        });
+    }
+    if cx.focus == KeyFocus::Composer {
+        return match &p.ev.key {
+            Key::PageUp if !m.ctrl => Some(PaneKey::PageUp),
+            Key::PageDown if !m.ctrl => Some(PaneKey::PageDown),
+            Key::Tab if m.shift && cx.request => Some(PaneKey::FocusRequest),
+            Key::Tab if m.shift && cx.queued => Some(PaneKey::FocusQueue),
+            _ => None,
+        };
+    }
+    let reading = cx.focus == KeyFocus::Body || (cx.focus == KeyFocus::Transcript && !cx.control);
+    if p.enter() && p.no_mods() && cx.request && reading {
+        return Some(PaneKey::FocusComposer);
+    }
+    let typed = p.printable().is_some_and(|c| c != ' ');
+    (typed && matches!(cx.focus, KeyFocus::Transcript | KeyFocus::Body)).then_some(PaneKey::FocusComposer)
+}

@@ -17,7 +17,8 @@ pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
             let label = str_at(m, "displayName").unwrap_or(&id).to_string();
             let supports = m.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false);
             let efforts = if supports { strings(m.get("supportedEffortLevels")) } else { Vec::new() };
-            Some(ModelChoice { id, label, efforts })
+            let description = str_at(m, "description").filter(|d| !d.is_empty()).map(str::to_string);
+            Some(ModelChoice { id, label, efforts, description })
         })
         .collect();
     Some(ChatInfo {
@@ -42,6 +43,8 @@ pub(super) fn commands(list: Option<&Value>) -> Vec<SlashCommand> {
                 name: str_at(c, "name")?.to_string(),
                 description: str_at(c, "description").unwrap_or_default().to_string(),
                 argument_hint: str_at(c, "argumentHint").filter(|h| !h.is_empty()).map(str::to_string),
+                aliases: strings(c.get("aliases")),
+                builtin: c.get("builtin").and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect()

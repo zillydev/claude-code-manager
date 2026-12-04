@@ -30,7 +30,7 @@ pub use inject::BackendHooks;
 pub use script::{Beat, DriverScript, Reply, Start};
 pub use store::FAKE_AGY;
 
-use crate::hosts::Hosts;
+use crate::hosts::{Hosts, MemoryPrompts};
 use crate::persist::{Opener, RecordingOpener};
 use crate::util::lock;
 use crate::{Backend, Command, Event, Waker};
@@ -38,7 +38,7 @@ use serve::Shared;
 
 /// Every scenario `FakeBackend::scenario` builds: the shell's `idle` (three idle sessions) and `busy` (the same with
 /// the first one's turn running, so a window hosting it refuses to close), then every one of `DATA_SCENARIOS`.
-pub const SCENARIOS: [&str; 17] = [
+pub const SCENARIOS: [&str; 23] = [
     "idle",
     "busy",
     "inbox",
@@ -56,6 +56,12 @@ pub const SCENARIOS: [&str; 17] = [
     "lineage-family",
     "rewound-branch",
     "cards",
+    "slash-output",
+    "agy-detached",
+    "agy-old",
+    "activity-retry",
+    "agy-rekey",
+    "chat-start",
 ];
 
 /// The window a scenario's mid-turn sessions were started from, so it owns their hosts: the key the app's first
@@ -77,10 +83,15 @@ pub struct FakeBackend {
     zed_error: Mutex<Option<String>>,
     /// Set by `fail_previews`: every later `MessagePreviews` fails with it.
     previews_error: Mutex<Option<String>>,
-    /// The clock: an hour past the scenario's newest turn, until a test moves it on.
-    now_ms: AtomicI64,
+    /// The clock: an hour past the scenario's newest turn, until a test moves it on. The hosts and the drivers'
+    /// activity rows read it too.
+    now_ms: Arc<AtomicI64>,
+    /// `returned.json` and `pending.json`, in memory.
+    prompts: MemoryPrompts,
     sent: Mutex<Vec<Command>>,
     shut_down: AtomicBool,
+    /// Set by `following_frames`: the last frame clock seen, which `frame_clock` moves `now_ms` on from.
+    frames: Option<Mutex<Option<f64>>>,
 }
 
 impl FakeBackend {
@@ -97,9 +108,12 @@ impl FakeBackend {
     /// A backend over `data`: its rows listed, its files on the disk, its scripts playing, and each of its `live`
     /// sessions started from `SCENARIO_WINDOW` and parked where the scenario says before this returns.
     pub fn from_data(data: ScenarioData) -> FakeBackend {
-        let factory = FakeDriverFactory::from_scenario(&data);
-        let (shared, hosts) = serve::wire(&data, &factory);
         let newest = data.rows.iter().filter_map(|r| r.last_event_ms.or(Some(r.mtime_ms))).max().unwrap_or(data::BASE_MS);
+        let now_ms = Arc::new(AtomicI64::new(newest + FAKE_NOW_AFTER_MS));
+        let factory = FakeDriverFactory::from_scenario(&data);
+        factory.set_clock(Arc::clone(&now_ms));
+        let prompts = MemoryPrompts::seeded(data.returned.clone(), &data.pending);
+        let (shared, hosts) = serve::wire(&data, &factory, &prompts, &now_ms);
         let backend = FakeBackend {
             hosts,
             factory,
@@ -107,12 +121,20 @@ impl FakeBackend {
             zed: RecordingOpener::new(),
             zed_error: Mutex::new(None),
             previews_error: Mutex::new(None),
-            now_ms: AtomicI64::new(newest + FAKE_NOW_AFTER_MS),
+            now_ms,
+            prompts,
             sent: Mutex::new(Vec::new()),
             shut_down: AtomicBool::new(false),
+            frames: None,
         };
         backend.start_live(&data.live);
         backend
+    }
+
+    /// This backend with its clock moved on by the windows' frame clock, as a `--script` run's virtual time passes; an
+    /// in-process test moves it with `advance_clock` instead.
+    pub fn following_frames(self) -> FakeBackend {
+        FakeBackend { frames: Some(Mutex::new(None)), ..self }
     }
 
     /// Every command sent so far, oldest first.
@@ -128,6 +150,35 @@ impl FakeBackend {
     /// Whether `Backend::shutdown` ran.
     pub fn is_shut_down(&self) -> bool {
         self.shut_down.load(Ordering::SeqCst)
+    }
+
+    /// The stored drafts and picks, as `composer.json` would hold them now.
+    pub fn composer_doc(&self) -> ccm_domain::backend::ComposerDoc {
+        self.shared.with(|store, _| store.composer_doc().clone())
+    }
+
+    /// The prompts kept for each session's next showing, as `returned.json` would hold them now.
+    pub fn returned(&self) -> std::collections::BTreeMap<ccm_domain::SessionId, Vec<String>> {
+        self.prompts.returned()
+    }
+
+    /// The prompts sent and not yet taken, as `pending.json` would hold them now.
+    pub fn pending(&self) -> std::collections::BTreeMap<ccm_domain::SessionId, Vec<(ccm_domain::backend::chat::PromptId, String)>> {
+        self.prompts.pending()
+    }
+
+    /// `data` with what this backend's stores hold now, so `from_data` of it is this backend after a restart (after
+    /// `shutdown`, a quit) or a crash (without it: what was pending comes back as returned).
+    /// A new session's pending prompts go to its folder's start-screen draft, as `PendingStore::recover` puts them.
+    pub fn restart_seed(&self, data: ScenarioData) -> ScenarioData {
+        let (mut composer, mut pending) = (self.composer_doc(), self.pending());
+        for (session, folder) in self.prompts.pending_folders() {
+            let texts: Vec<String> = pending.remove(&session).unwrap_or_default().into_iter().map(|(_, text)| text).collect();
+            let key = ccm_domain::backend::composer::folder_key(&folder);
+            let text = ccm_domain::machines::queue::return_to_box(composer.draft(&key), &texts);
+            composer = composer.edited(ccm_domain::backend::ComposerCommand::SetDraft { key, text }, self.now_ms());
+        }
+        ScenarioData { composer, returned: self.returned(), pending, ..data }
     }
 
     /// A test's handle on the scripted drivers (hold, release, inject, wait) and on the store's files and list.
@@ -222,6 +273,18 @@ impl Backend for FakeBackend {
         self.now_ms.load(Ordering::SeqCst)
     }
 
+    fn frame_clock(&self, now_s: f64) {
+        let Some(frames) = &self.frames else { return };
+        let mut last = lock(frames);
+        // Two windows share one clock, so only a frame later than any seen moves it.
+        if let Some(was) = *last
+            && now_s > was
+        {
+            self.advance_clock(((now_s - was) * 1000.0).round() as i64);
+        }
+        *last = Some(last.map_or(now_s, |was| was.max(now_s)));
+    }
+
     fn utc_offset_min(&self, _at_ms: i64) -> i32 {
         0
     }
@@ -304,6 +367,17 @@ mod tests {
         assert_eq!(backend.zed_opens(), ["/fake/code/web-app"]);
         let failed = backend.drain().into_iter().find(|e| matches!(e, Event::Failed { .. }));
         assert_eq!(failed, Some(Event::Failed { what: "open in zed".into(), error: "Zed isn't installed".into() }));
+    }
+
+    #[test]
+    fn a_fake_following_frames_moves_its_clock_with_them_and_one_that_does_not_stays() {
+        let (still, follows) = (FakeBackend::new(), FakeBackend::new().following_frames());
+        let start = follows.now_ms();
+        for now_s in [3.0, 3.5, 3.25, 4.0] {
+            still.frame_clock(now_s);
+            follows.frame_clock(now_s);
+        }
+        assert_eq!((still.now_ms(), follows.now_ms()), (start, start + 1_000), "from the first frame, never back");
     }
 
     #[test]

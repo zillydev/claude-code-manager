@@ -1,0 +1,7 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:00000c01-5e55-4000-8000-000000000c01", "wait_s": 1},
+  {"t": 0.8, "type": "tap", "key": "composer"},
+  {"t": 1.0, "type": "type", "text": "/co"},
+  {"t": 1.4, "type": "mark", "name": "end"}
+]

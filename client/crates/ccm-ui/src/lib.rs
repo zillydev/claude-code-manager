@@ -3,6 +3,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod chat;
 pub mod list;
 pub mod search;
 pub mod state;

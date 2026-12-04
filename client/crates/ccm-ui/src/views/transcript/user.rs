@@ -140,7 +140,7 @@ fn stream(raw: &str, key: &str, tone: Tone, cx: &RowCtx) -> El {
 }
 
 /// The bordered surface a prompt or a `!` command sits in, as wide as its text up to the side's width.
-fn bubble(cx: &RowCtx) -> El {
+pub(super) fn bubble(cx: &RowCtx) -> El {
     let p = cx.t.p;
     col().key("bubble").shrink().radius(radii::CARD).border(size::BORDER, p.border).fill(p.surface).px(cx.c.bubble_x).py(cx.c.bubble_y)
 }
@@ -157,6 +157,11 @@ fn head(tr: &TurnRow, actions: Option<El>, what: Option<El>, cx: &RowCtx) -> El 
         .children(actions)
         .children(time_and_flag(&tr.time, cx.t.font.t.meta, tr.bookmarked, cx))
         .children(what)
+}
+
+/// What a local command printed while the file does not hold it yet, as its settled turn draws it: dim Markdown.
+pub fn printed(out: &str, cx: &RowCtx) -> El {
+    markdown("output", out, &cx.md.muted, cx.c.outcome_inset(), None, cx)
 }
 
 /// What a command printed, or how a turn ended, under the reply's indent: `⎿` in its gutter, then `body`.

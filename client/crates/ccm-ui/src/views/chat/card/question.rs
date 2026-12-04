@@ -1,0 +1,128 @@
+//! A question card (`QuestionCard.tsx`): Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its
+//! elicitation form (`qN`, its `qN_other` the write-in). The head is the part's header chip, `‹ n of N ›` when there are
+//! several, and the question; the rows its options (a circle, or a square to tick, a check once picked, each with its
+//! description), then the own answer the box types; under them the highlighted option's preview.
+
+use std::rc::Rc;
+
+use ccm_domain::appearance::SCROLL_PX;
+use ccm_domain::backend::request::{Question, RequestCard};
+use ccm_domain::machines::request::{CardKey, CardState};
+use rune::{El, Icon, Span, col, el, rich, row, text};
+
+use super::{number, option_row};
+use crate::chat::card::{OWN_ROW, kept_row, row_tooltip};
+use crate::state::State;
+use crate::state::chat::reveal::{CARD_OWN, card_option};
+use crate::tokens::chat::CARD_ICON;
+use crate::tokens::glyphs::chat::PEN_LINE_THIN;
+use crate::tokens::glyphs::{CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CIRCLE, SQUARE};
+use crate::tokens::transcript::{LEFT_RULE, scroll_box};
+use crate::tokens::typography::MEDIUM;
+use crate::tokens::{Theme, opacity, radii, size};
+use crate::views::parts::{glyph, hard_scrolling};
+use crate::views::transcript::cards::preview;
+use crate::views::transcript::ctx::RowCtx;
+
+/// The card's head and its rows, for the part on screen.
+pub(super) fn parts(card: &RequestCard, s: &CardState, questions: &[Question], t: &Theme, cx: &dyn Fn() -> Rc<RowCtx>) -> (El, Vec<El>) {
+    let Some(q) = questions.get(s.part) else { return (el(), Vec::new()) };
+    let p = t.p;
+    let mut top = row().key("card-top").w_full().pb(t.space.xs).gap(t.space.sm).center_y();
+    if let Some(header) = &q.header {
+        let chip = text(header.clone()).key("card-header").px(t.chip_pad()).py(crate::tokens::chat::CHIP_PY);
+        top = top.child(chip.radius(radii::CONTROL).border(size::BORDER, p.border).font(t.font.t.meta).color(p.muted));
+    }
+    if questions.len() > 1 {
+        top = top.child(el().grow(size::FILL)).child(pager(s.part, questions.len(), t));
+    }
+    let says = text(q.text.clone()).key("card-question").w_full().pb(t.space.sm).wrap_anywhere();
+    let says = says.font(t.font.dialog_title.lh(t.font.t.bubble.line_height)).color(p.text);
+    let head = col().key("card-head").w_full().child(top).child(says);
+    let ticks = s.picks.get(s.part).map(Vec::as_slice).unwrap_or_default();
+    let options = q.options.iter().enumerate().map(|(i, o)| option(card, s, q, i, ticks.contains(&i), o, t));
+    let mut rows = vec![super::options(options.chain(q.other.as_ref().map(|_| own(card, s, q, t))), t)];
+    let shown = q.options.get(s.highlight).and_then(|o| o.preview.as_deref());
+    rows.extend(shown.map(|md| shown_preview(md, &cx(), t)));
+    (head, rows)
+}
+
+/// `‹ 2 of 3 ›`: the arrows step as ← and → do, each dimmed at its end.
+fn pager(part: usize, of: usize, t: &Theme) -> El {
+    let step = |key: &str, tip: &str, icon: &'static Icon, by: CardKey, off: bool| {
+        let b = row().key(key).role("button").label(tip).help(tip).h(size::MORE).px(t.space.xxs).center().radius(radii::CONTROL);
+        let b = b.preserve_focus_on_press(true).child(glyph(icon, CARD_ICON).color(t.p.muted));
+        if off {
+            b.opacity(opacity::DISABLED).disabled(true)
+        } else {
+            b.hover_fill(t.p.hover).on_press(move |s: &mut State| {
+                s.card_key(by, false);
+            })
+        }
+    };
+    row()
+        .key("card-pager")
+        .gap(t.space.xxs)
+        .center_y()
+        .child(step("card-previous", "Previous question (←)", &CHEVRON_LEFT, CardKey::Left, part == 0))
+        .child(text(format!("{} of {of}", part + 1)).font(t.font.t.tabular).color(t.p.muted))
+        .child(step("card-next", "Next question (→)", &CHEVRON_RIGHT, CardKey::Right, part + 1 == of))
+}
+
+fn option(
+    card: &RequestCard,
+    s: &CardState,
+    q: &Question,
+    i: usize,
+    picked: bool,
+    o: &ccm_domain::backend::request::QuestionOption,
+    t: &Theme,
+) -> El {
+    let p = t.p;
+    let icon = match (picked, q.multi_select) {
+        (true, _) => &CHECK,
+        (false, true) => &SQUARE,
+        (false, false) => &CIRCLE,
+    };
+    let mark = glyph(icon, CARD_ICON).key("card-mark").mt(t.card_icon_drop()).color(if picked { p.accent } else { p.muted });
+    let weight = if picked { vec![Span::new(0, o.label.len()).weight(MEDIUM)] } else { Vec::new() };
+    let label = rich(o.label.clone(), weight).key("label").w_full().wrap_anywhere().font(t.font.t.bubble).color(p.text);
+    let about = o.description.as_ref().map(|d| text(d.clone()).key("about").w_full().wrap_anywhere().font(t.font.t.meta).color(p.muted));
+    let words = col().key("words").shrink().min_w(size::ZERO).child(label).children(about);
+    option_row(card_option(i), s.highlight == i, row_tooltip(card, s, i), Some(i), t).child(number(Some(i + 1), t)).child(mark).child(words)
+}
+
+/// The own answer: what Enter with text in the box gives the part, or the answer kept for it as the card moved on.
+fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
+    let p = t.p;
+    let n = q.options.len();
+    let mark = glyph(&PEN_LINE_THIN, CARD_ICON).key("card-mark").mt(t.card_icon_drop()).color(p.muted);
+    let kept = s.typed.get(s.part).and_then(Option::as_deref);
+    let (says, press) = match kept {
+        Some(kept) => {
+            let all = kept_row(kept);
+            let at = all.len() - kept.len();
+            let words = rich(all.clone(), vec![Span::new(at, all.len()).color(p.text)]);
+            (words, Some(n))
+        }
+        None => (text(OWN_ROW), None),
+    };
+    let says = says.key("label").shrink().min_w(size::ZERO).wrap_anywhere().font(t.font.t.bubble).color(p.muted);
+    option_row(CARD_OWN.into(), s.highlight == n, row_tooltip(card, s, n), press, t).child(number(None, t)).child(mark).child(says)
+}
+
+/// The highlighted option's preview (`mt-2 rounded border-l-2 bg-tool-result-bg px-3 py-2`), scrolling on its own past
+/// `SCROLL_PX.toolInput` (`BodyBox` with `scrollPx`).
+fn shown_preview(md: &str, cx: &RowCtx, t: &Theme) -> El {
+    let ruled = col()
+        .key("card-preview")
+        .w_full()
+        .px(t.space.md)
+        .py(t.space.sm)
+        .radius(radii::CONTROL)
+        .fill(t.p.tool_body)
+        .border_sides(LEFT_RULE, t.p.border)
+        .child(preview(md, cx));
+    let viewport = col().key("card-preview-box").w_full().max_h(scroll_box(SCROLL_PX.tool_input)).child(ruled);
+    hard_scrolling(viewport, t).w_full().mt(t.space.sm)
+}

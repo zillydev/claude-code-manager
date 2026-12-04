@@ -1,13 +1,14 @@
 //! The main pane on the canvas: the notices a refused link or a failed command left, then the open session's header
-//! bar, its find bar and banners over the reading column its transcript draws in, a new session's bar over where it
-//! starts, or the empty state when no session is open.
+//! bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
+//! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
+//! state when no session is open.
 
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, text};
 
 use super::parts::{glyph, hairline, notice};
-use super::{header, lineage, transcript};
+use super::{chat, header, lineage, transcript};
 use crate::state::State;
-use crate::tokens::glyphs::{FOLDER, SESSIONS};
+use crate::tokens::glyphs::SESSIONS;
 use crate::tokens::{Theme, Tone, size};
 
 pub(super) fn main(s: &State, t: &Theme) -> El {
@@ -31,30 +32,33 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
                 Some(bar) => pane.child(bar).child(hairline(t)),
                 None => pane,
             };
-            pane.children(transcript::banners::banners(s, t)).child(transcript::transcript(s, t))
+            pane.children(transcript::banners::banners(s, t)).child(below_header(transcript::transcript(s, t), s, t))
         }
-        (None, Some((provider, cwd))) => pane.child(header::fresh(provider, cwd, t)).child(hairline(t)).child(fresh_body(cwd, t)),
+        (None, Some((provider, cwd))) => {
+            let pane = pane.child(header::fresh(provider, cwd, t)).child(hairline(t));
+            match chat::start(s, t) {
+                Some(start) => pane.child(chat_body(t).child(start)),
+                None => pane.child(below_header(transcript::transcript(s, t), s, t)),
+            }
+        }
         (None, None) => pane.child(empty(s, t)),
     }
 }
 
-/// What a new session's pane says under its header until the first prompt writes it.
-fn fresh_body(cwd: &str, t: &Theme) -> El {
-    let folder = row()
-        .key("session-cwd")
-        .w_full()
-        .gap(t.space.xs)
-        .center_y()
-        .child(glyph(&FOLDER, size::META_ICON).color(t.p.muted))
-        .child(text(cwd.to_owned()).key("value").shrink().truncate().font(t.font.mono_small).color(t.p.text));
+/// The transcript over the dock, in the pane below the header that the dock's caps are shares of (Tauri's
+/// `container-type:size` box).
+fn below_header(transcript: El, s: &State, t: &Theme) -> El {
+    chat_body(t).child(transcript).children(chat::dock(s, t))
+}
+
+fn chat_body(t: &Theme) -> El {
+    let theme = *t;
     col()
-        .key("new-session-body")
+        .key("chat-body")
         .w_full()
-        .px(t.space.lg)
-        .py(t.space.md)
-        .gap(t.space.xs)
-        .child(folder)
-        .child(text("It starts with its first prompt.").key("new-session-hint").font(t.font.control).color(t.p.muted))
+        .grow(size::FILL)
+        .min_h(size::ZERO)
+        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.chat_pane_laid(rect, &theme, tx))
 }
 
 fn empty(s: &State, t: &Theme) -> El {

@@ -192,6 +192,36 @@ fn wait_no_reap(pid: u32) {
     }
 }
 
+/// Whether process `pid` exists (one owned by another user included).
+pub fn process_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// When process `pid` started, in microseconds since the epoch, so a pid reused by a later process reads as another
+/// process; `None` where the system will not say.
+#[cfg(target_os = "macos")]
+pub fn process_started(pid: i32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: proc_pidinfo(2) writes at most `size` bytes into `info`, which lives for the call.
+    let wrote = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if wrote != size {
+        return None;
+    }
+    // SAFETY: the call filled the whole struct, and all-zero is a valid proc_bsdinfo besides.
+    let info = unsafe { info.assume_init() };
+    Some(info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+}
+
+/// When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field).
+#[cfg(not(target_os = "macos"))]
+pub fn process_started(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// Whether any process (a zombie not yet reaped included) is still in process group `pgid`.
 pub fn group_alive(pgid: i32) -> bool {
     // SAFETY: signal 0 only checks that the group exists and may be signalled.

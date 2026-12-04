@@ -3,8 +3,9 @@
 //! here.
 
 use ccm_domain::backend::ChatCommand;
+use ccm_domain::backend::chat::RunState;
 use ccm_domain::machines::focus::escape::{EscAction, EscSnapshot, KeyFocus, Overlay, OverlayKind, TurnActivity, resolve_escape};
-use ccm_domain::{Command, SessionId, SessionState};
+use ccm_domain::{SessionId, SessionState};
 use rune::Tx;
 
 use super::State;
@@ -73,6 +74,10 @@ pub struct Overlays {
 const SELECTION: u64 = 0;
 /// The find field's popup, over the selection and under every surface; never an id `Overlays::open` hands out.
 const FIND_POPUP: u64 = u64::MAX;
+/// The dock's `/` menu and model menu over the box, and the ⌘/ keys sheet over everything, like the find popup.
+const SLASH_MENU: u64 = u64::MAX - 1;
+const MODEL_MENU: u64 = u64::MAX - 2;
+const KEYS_SHEET: u64 = u64::MAX - 3;
 
 impl Overlays {
     /// Opens `surface` on top, or brings it there if open; its id.
@@ -132,18 +137,31 @@ impl State {
         let selection = (!self.selection.is_empty()).then_some(Overlay { kind: OverlayKind::Selection, id: SELECTION });
         let popup = self.find_popup_open().then_some(Overlay { kind: OverlayKind::Menu, id: FIND_POPUP });
         let layers = self.overlays.stack.iter().map(|l| Overlay { kind: l.surface.kind(), id: l.id });
+        let menu = |open: bool, id| open.then_some(Overlay { kind: OverlayKind::Menu, id });
+        let dock = menu(self.chat.slash.is_some(), SLASH_MENU).into_iter().chain(menu(self.chat.model.is_some(), MODEL_MENU));
+        let sheet = self.chat.keys_open.then_some(Overlay { kind: OverlayKind::Modal, id: KEYS_SHEET });
         EscSnapshot {
-            overlays: selection.into_iter().chain(popup).chain(layers).collect(),
+            overlays: selection.into_iter().chain(popup).chain(dock).chain(layers).chain(sheet).collect(),
             find_open: self.find_bar.is_open(),
+            card_shown: self.chat().is_some_and(|c| c.lock.head().is_some()),
             focus: self.focus,
+            composer_has_text: !self.chat.draft.text.trim().is_empty(),
+            ime_composing: self.chat.draft.is_composing(),
             turn: self.turn(),
-            ..EscSnapshot::default()
         }
     }
 
     /// What the window's session is doing, by its host's state.
     pub fn turn(&self) -> TurnActivity {
         let Some(active) = &self.active else { return TurnActivity::Idle };
+        if let Some(chat) = self.chat() {
+            match chat.run {
+                RunState::Running => return TurnActivity::Running,
+                RunState::RequiresAction => return TurnActivity::AwaitingInput,
+                RunState::Idle if chat.starting() => return TurnActivity::Starting,
+                RunState::Idle => {}
+            }
+        }
         let state = self.data.activity_of(active).map(|a| a.state).or_else(|| self.data.row(active).map(|r| r.state));
         match state {
             Some(SessionState::Running) => TurnActivity::Running,
@@ -154,12 +172,35 @@ impl State {
 
     /// Escape: the one action the resolver picks, taken; false when Escape passes on to the focused control.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
-        self.take(resolve_escape(&self.esc_snapshot()), tx)
+        self.take(resolve_escape(&self.esc_snapshot_at(tx)), tx)
+    }
+
+    /// `esc_snapshot` as a key that arrived now reads it: focus where the key landed (`key_focus`).
+    pub fn esc_snapshot_at(&self, tx: &Tx) -> EscSnapshot {
+        EscSnapshot { focus: self.key_focus(tx), ..self.esc_snapshot() }
+    }
+
+    /// Where a key landed: the focus a field, the card or a queue row reported, else, for a Tab-focused button (which
+    /// reports none), the region it sits in: the dock, the transcript, or anywhere else.
+    pub fn key_focus(&self, tx: &Tx) -> KeyFocus {
+        if self.focus != KeyFocus::Body || tx.focused().is_none() {
+            return self.focus;
+        }
+        if tx.focus_within(super::chat::DOCK) {
+            KeyFocus::Dock
+        } else if tx.focus_within(super::transcript::SCROLL) {
+            KeyFocus::Transcript
+        } else {
+            KeyFocus::Other
+        }
     }
 
     pub(super) fn take(&mut self, action: EscAction, tx: &mut Tx) -> bool {
         match action {
             EscAction::CloseMenu(FIND_POPUP) => self.dismiss_find_popup(),
+            EscAction::CloseMenu(SLASH_MENU) => self.close_slash(),
+            EscAction::CloseMenu(MODEL_MENU) => self.close_model_menu(),
+            EscAction::CloseModal(KEYS_SHEET) => std::mem::take(&mut self.chat.keys_open),
             EscAction::CloseModal(id) | EscAction::CloseMenu(id) => self.overlays.close(id),
             EscAction::ClearSelection(_) => {
                 self.selection.clear();
@@ -176,9 +217,11 @@ impl State {
     }
 
     /// Stops the active session's turn; its drafts and waiting prompts stay.
-    fn stop(&mut self) -> bool {
-        let Some(session) = self.active.clone() else { return false };
-        self.shared.send(Command::Chat { session, window: self.key.to_string(), command: ChatCommand::Stop });
+    pub(super) fn stop(&mut self) -> bool {
+        if self.active.is_none() {
+            return false;
+        }
+        self.send_chat(ChatCommand::Stop);
         true
     }
 

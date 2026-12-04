@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ccm_core::fake::SESSION_IDS;
 use ccm_core::{Command, FakeBackend};
-use ccm_domain::backend::MetaCommand;
+use ccm_domain::backend::{ComposerCommand, MetaCommand};
 use ccm_ui::State;
 use ccm_ui::state::{close_request, on_close, quit_request};
 use rune::{CloseResponse, QuitResponse, Runtime, Shell};
@@ -107,7 +107,8 @@ fn shutdown_reaches_the_backend() {
     let mut rt = runtime_on(Arc::clone(&backend));
     let window = |c: &Command| matches!(c, Command::WindowOpened { .. } | Command::WindowListening { .. });
     let loads: Vec<Command> = backend.sent().into_iter().filter(|c| !window(c)).collect();
-    assert_eq!(loads, [Command::LoadSessions, Command::LoadSettings, Command::Meta(MetaCommand::Load)], "setup asked once");
+    let composer = Command::Composer(ComposerCommand::Load);
+    assert_eq!(loads, [Command::LoadSessions, Command::LoadSettings, Command::Meta(MetaCommand::Load), composer], "setup asked once");
     rt.update(|s, _| s.shutdown());
     assert!(backend.is_shut_down());
 }

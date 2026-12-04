@@ -10,7 +10,17 @@ use super::build::{BASE_MS, Scene, chat};
 use crate::fake::script::{Beat, DriverScript, Reply, Start};
 
 fn failure(kind: &str, status: Option<u16>, message: &str) -> TurnFailure {
-    TurnFailure { kind: kind.into(), status, message: message.into(), resets_at: None, action_url: None, prompts: Vec::new() }
+    TurnFailure {
+        kind: kind.into(),
+        status,
+        message: message.into(),
+        resets_at: None,
+        action_url: None,
+        prompts: Vec::new(),
+        texts: Vec::new(),
+        stop_reason: None,
+        limit: None,
+    }
 }
 
 /// A reply that fails after a thought (Agy's live prompt only leaves the view once a block of its turn settles).

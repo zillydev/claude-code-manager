@@ -1,0 +1,152 @@
+//! The dock's other stops, for the views to bind: the waiting card (a row's press, a number, its Answer or Deny button
+//! with the box's text, its keys once Shift+Tab focused it) and the queue tray's rows (Edit, Withdraw, Send now and
+//! their keys). Every card input goes through the app-wide request lock, so a second one meets the answer in flight.
+
+use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::machines::focus::escape::KeyFocus;
+use ccm_domain::machines::request::{CardKey, LockInput};
+use rune::{KeyEvent, Tx};
+
+use super::keys::queue_row;
+use crate::chat::keys::{CardFocusKey, Press, RowKey, card_focus_key, row_key};
+use crate::state::State;
+
+impl State {
+    /// One input on the shown session's head card; false when the card did not take it.
+    fn card_input(&mut self, input: LockInput) -> bool {
+        let Some(session) = self.active.clone() else { return false };
+        let step = self.shared.lock_input(&session, &self.key, input);
+        let handled = step.handled;
+        self.lock_effects(step);
+        handled
+    }
+
+    /// A press on the card's row `row` (0 is the first).
+    pub fn card_click(&mut self, row: usize) -> bool {
+        let at_ms = self.now_at();
+        self.card_input(LockInput::Click { row, at_ms })
+    }
+
+    /// A number on the focused card (1 is the first row).
+    pub fn card_digit(&mut self, n: u32) -> bool {
+        let at_ms = self.now_at();
+        self.card_input(LockInput::Digit { n, at_ms })
+    }
+
+    /// An arrow, Space or Enter on the focused card.
+    pub fn card_key(&mut self, key: CardKey, repeat: bool) -> bool {
+        let at_ms = self.now_at();
+        self.card_input(LockInput::Key { key, repeat, at_ms })
+    }
+
+    /// The card's Answer or Deny button: the box's text goes to the card.
+    pub fn card_submit(&mut self) -> bool {
+        let (text, at_ms) = (self.chat.draft.text.clone(), self.now_at());
+        self.card_input(LockInput::Submit { text, at_ms })
+    }
+
+    /// A key on the card once Shift+Tab focused it; `on_control`: focus sits on a control inside it. A row it
+    /// highlights scrolls into view.
+    pub fn card_press(&mut self, ev: &KeyEvent, on_control: bool, tx: &mut Tx) -> bool {
+        let before = self.highlights();
+        let handled = self.card_route(ev, on_control, tx);
+        self.reveal_moved(&before, tx);
+        handled
+    }
+
+    fn card_route(&mut self, ev: &KeyEvent, on_control: bool, tx: &mut Tx) -> bool {
+        let p = Press { ev, code: tx.physical_key(), base: tx.key_base(), repeat: tx.key_repeat(), composing: false };
+        match card_focus_key(&p, on_control) {
+            Some(CardFocusKey::Back) => {
+                self.chat.draft.focused = true;
+                true
+            }
+            Some(CardFocusKey::Card(key)) => self.card_key(key, p.repeat),
+            Some(CardFocusKey::Digit(n)) => self.card_digit(n),
+            Some(CardFocusKey::Box) => self.type_into_box(ev),
+            None => false,
+        }
+    }
+
+    /// A printable key that belongs in the box: the box takes focus and the character.
+    pub(super) fn type_into_box(&mut self, ev: &KeyEvent) -> bool {
+        self.chat.draft.focused = true;
+        if let rune::Key::Text(t) = &ev.key {
+            self.chat.draft.insert(t);
+            self.box_edited();
+            self.slash_follow();
+        }
+        true
+    }
+
+    /// A queue row's Edit: the prompt comes back into the box, ahead of its text, and the box takes focus.
+    pub fn queue_edit(&mut self, prompt: PromptId) {
+        if self.chat.taking_back(&prompt) {
+            return;
+        }
+        self.chat.withdrawing.push(prompt.clone());
+        self.send_chat(ChatCommand::Withdraw { prompt });
+        self.chat.draft.focused = true;
+    }
+
+    /// A queue row's Withdraw: the prompt comes back out of the queue for ↑ recall, not into the box.
+    pub fn queue_withdraw(&mut self, prompt: PromptId) {
+        let Some(session) = self.active.clone() else { return };
+        if self.chat.taking_back(&prompt) {
+            return;
+        }
+        self.chat.withdrawing.push(prompt.clone());
+        self.shared.withdraw_away(&session, &self.key, prompt);
+    }
+
+    /// The first queue row's Send now: the reply stops so the queue runs.
+    pub fn queue_send_now(&mut self) {
+        self.send_chat(ChatCommand::SendNow { prompt: None });
+    }
+
+    /// A key on `prompt`'s queue row while it has focus: ↑/↓ move to the row before or after it, and after a Withdraw
+    /// focus goes to the row after it (or the box), by prompt, so it lands where it was meant to as rows leave.
+    pub fn queue_row_press(&mut self, prompt: &PromptId, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let p = Press { ev, code: tx.physical_key(), base: tx.key_base(), repeat: tx.key_repeat(), composing: false };
+        let rows: Vec<PromptId> = self.chat().map(|c| c.queued().map(|p| p.prompt.clone()).collect()).unwrap_or_default();
+        let request = self.chat().is_some_and(|c| c.lock.head().is_some());
+        let Some(at) = rows.iter().position(|r| r == prompt) else { return false };
+        let (before, after) = (at.checked_sub(1).and_then(|b| rows.get(b)), rows.get(at + 1));
+        match row_key(&p, request) {
+            Some(RowKey::Previous) => tx.focus(queue_row(before.unwrap_or(prompt)), true),
+            Some(RowKey::Next) => {
+                if let Some(after) = after {
+                    tx.focus(queue_row(after), true);
+                }
+            }
+            Some(RowKey::Toggle) => self.toggle_queued(prompt),
+            Some(RowKey::Swallow) => {}
+            Some(RowKey::Edit) => self.queue_edit(prompt.clone()),
+            Some(RowKey::Withdraw) => {
+                self.queue_withdraw(prompt.clone());
+                match after {
+                    Some(after) => tx.focus(queue_row(after), true),
+                    None => self.chat.draft.focused = true,
+                }
+            }
+            Some(RowKey::SendNow) => self.queue_send_now(),
+            Some(RowKey::Box) => return self.type_into_box(ev),
+            None => return false,
+        }
+        true
+    }
+
+    /// A press on a queued row's text (or its key): it opens to its whole text, or clamps again.
+    pub fn toggle_queued(&mut self, prompt: &PromptId) {
+        match self.chat.queue_open.iter().position(|p| p == prompt) {
+            Some(at) => drop(self.chat.queue_open.remove(at)),
+            None => self.chat.queue_open.push(prompt.clone()),
+        }
+    }
+
+    /// The card took the keys, or gave them up: its keys line says which keys it takes.
+    pub fn card_focus_moved(&mut self, focused: bool) {
+        self.chat.card_focused = focused;
+        self.focus_moved(KeyFocus::Dock, focused);
+    }
+}

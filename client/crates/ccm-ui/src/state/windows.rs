@@ -11,7 +11,7 @@ use ccm_domain::{SessionId, WindowKey};
 use rune::{Tx, WindowSpec};
 
 use super::State;
-use super::catalog::Data;
+use super::catalog::{Data, Versions};
 use super::guard::Closing;
 use super::shared::WindowEvent;
 use crate::list::ProjectPick;
@@ -29,16 +29,20 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
         s.open_transcript();
     }
     s.shared.load_once();
+    s.chat_shown(None);
 }
 
 /// `AppSpec::poll`, at the start of every frame: what changed, the native chrome Settings' theme asks for, and the time
 /// filter's next relist when a row ages out.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.shared.backend().frame_clock(now);
+    s.chat.focus_free = tx.focused().is_none();
     let mut changed = s.refresh();
     changed |= s.flush_transcript(now, tx);
     changed |= s.flush_find(now, tx);
     changed |= s.flush_copied(now, tx);
     changed |= s.flush_turn_actions(now, tx);
+    changed |= s.flush_chat(now, tx);
     let scheme = crate::tokens::color_scheme(&s.config().theme);
     if s.scheme != Some(scheme) {
         s.scheme = Some(scheme);
@@ -99,8 +103,7 @@ impl State {
         changed |= windows != self.seen_windows;
         self.seen_windows = windows;
         if let Some(data) = self.shared.data_since(self.seen) {
-            self.caught_up(data);
-            changed = true;
+            changed |= self.caught_up(data);
         }
         let inbox = self.shared.take_inbox(&self.key);
         changed |= !inbox.is_empty();
@@ -121,8 +124,12 @@ impl State {
         true
     }
 
-    fn caught_up(&mut self, data: Data) {
+    /// Takes the catalog's new parts; true when what this window draws moved. Another session's chat events move only
+    /// `versions.chat`, and leave the view alone unless they changed the shown session's fold.
+    fn caught_up(&mut self, data: Data) -> bool {
         let (was, now) = (self.seen, data.versions);
+        let shown = |d: &Data| self.active.as_ref().and_then(|id| d.chat.get(id)).map(|c| c.rev);
+        let drawn = Versions { chat: was.chat, ..now } != was || shown(&self.data) != shown(&data);
         self.data = data;
         self.seen = now;
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
@@ -149,6 +156,13 @@ impl State {
         if listed || now.previews != was.previews {
             self.want_previews(listed);
         }
+        if now.composer != was.composer {
+            self.composer_reloaded();
+        }
+        if now.chat != was.chat || now.composer != was.composer || now.pictures != was.pictures {
+            self.follow_chat();
+        }
+        drawn
     }
 
     /// A window's first settings: its sidebar, appearance mode and project filter start from them. Whether the mode
@@ -183,7 +197,7 @@ impl State {
             self.pending_delete = None;
             self.delete_report = Some(done);
         }
-        if let (Some((provider, cwd, before)), Some((session, made_by, made_in))) = (&self.pending_new, &self.data.created)
+        if let (Some((provider, cwd, before)), Some((session, made_by, made_in, _))) = (&self.pending_new, &self.data.created)
             && (provider, cwd) == (made_by, made_in)
             && before.as_ref() != Some(session)
         {

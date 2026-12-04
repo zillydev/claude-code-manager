@@ -30,6 +30,11 @@ pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>
         head = head.child(label(e, "effort", f.meta).color(p.muted));
     }
     head = head.children(time_and_flag(&tr.time, f.tabular, tr.bookmarked, cx)).children(slot(embed.actions(row_, cx), Hang::Right, cx));
+    col().w_full().child(head).child(body(row_, tr, blocks, cx, embed))
+}
+
+/// A reply's drawn blocks under its indent, each keyed by its index, prose and tool calls at their own gaps.
+pub fn body(row_: &Row, tr: &TurnRow, blocks: &[Block], cx: &RowCtx, embed: &dyn Embed) -> El {
     let mut body = col().key("blocks").w_full().pl(cx.c.indent);
     let mut prose_above = None;
     for &at in &tr.blocks {
@@ -42,7 +47,7 @@ pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>
         prose_above = Some(!matches!(block, Block::ToolCall { .. }));
         body = body.child(col().key(format!("b{at}")).w_full().pt(gap).child(block_el(row_, tr, at, block, cx, embed)));
     }
-    col().w_full().child(head).child(body)
+    body
 }
 
 fn block_el(row_: &Row, tr: &TurnRow, at: usize, block: &Block, cx: &RowCtx, embed: &dyn Embed) -> El {

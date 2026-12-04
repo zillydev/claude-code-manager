@@ -41,6 +41,8 @@ struct Slot {
     opened_for: Option<SessionId>,
     /// A native number a test gives a window that has no native handle.
     number_for_test: Option<u32>,
+    /// The session the window shows, whose box takes the texts handed back to it.
+    showing: Option<SessionId>,
 }
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ impl Shared {
             self.send(Command::LoadSessions);
             self.send(Command::LoadSettings);
             self.edit_meta(MetaCommand::Load);
+            self.compose(ccm_domain::backend::ComposerCommand::Load);
         }
     }
 
@@ -334,8 +337,10 @@ impl Shared {
         let (unsaved, unwritten) = (failed(SETTINGS_FAILURE), failed(META_FAILURE));
         let addressed: Vec<Event> = {
             let mut catalog = lock(&self.catalog);
+            catalog.now_ms = self.now_ms();
             events.into_iter().filter_map(|e| catalog.absorb(e)).collect()
         };
+        self.chat_absorbed();
         // Every window shows what it asked to save; what the file holds replaces it.
         if unsaved {
             self.send(Command::LoadSettings);
@@ -353,6 +358,7 @@ impl Shared {
     }
 }
 
+mod chat;
 mod route;
 
 #[cfg(test)]

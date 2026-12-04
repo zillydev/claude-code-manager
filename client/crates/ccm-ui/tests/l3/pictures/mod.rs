@@ -1,12 +1,15 @@
-//! The picture matrix: each case (`cases.rs`) built in its own runtime at both window sizes and in both appearances
-//! (a sidebar case once more with the sidebar at its narrowest), its finished replies landed while it runs so they
-//! read as unread, brought to its state through Rune's real input, settled, checked for the keys it must show and for
-//! every layout invariant (`invariants.rs`), then drawn offscreen on one shared GPU device. With `CCM_PICTURES=<dir>`
-//! each picture is also written there as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` for the visual pass; the
-//! dev-profile PNG encoder costs about a second a picture, so a plain run skips it.
+//! The picture matrix: each case (`cases.rs`) built in its own runtime at both window sizes and in both appearances (a sidebar case once
+//! more with the sidebar at its narrowest; `chat::SHORT` only at the smallest window), its finished replies landed while it runs so they
+//! read as unread, brought to its state through Rune's real input, settled, checked for the keys it must show and for every layout
+//! invariant (`invariants.rs`), then drawn offscreen on one shared GPU device. With `CCM_PICTURES=<dir>` each picture is also written there
+//! as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` for the visual pass; the dev-profile PNG encoder costs about a second a picture, so a
+//! plain run skips it. `CCM_PICTURES_ONLY=<prefix>,…` runs only the cases whose names start so.
 
 mod cards;
 mod cases;
+mod chat;
+mod chat_cards;
+mod chat_menus;
 mod find;
 mod invariants;
 mod marks;
@@ -125,6 +128,9 @@ fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
 fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"));
     let variants = |case: &'static Case| if case.sidebar { vec![false, true] } else { vec![false] };
+    // A visual pass over a few cases: `CCM_PICTURES_ONLY=chat-,find-` keeps the cases so named, and the card coverage,
+    // which needs every stop, goes unchecked.
+    let only = std::env::var("CCM_PICTURES_ONLY").ok();
     let runs: Vec<(&Case, (f32, f32), bool, bool)> = cases::CASES
         .iter()
         .chain(transcript::CASES.iter())
@@ -134,12 +140,24 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
         .chain(find::CASES.iter())
         .chain(marks::CASES.iter())
         .chain(select::CASES.iter())
+        .chain(chat::CASES.iter())
+        .chain(chat_cards::CASES.iter())
+        .chain(chat_menus::CASES.iter())
         .flat_map(|case| {
             variants(case)
                 .into_iter()
                 .flat_map(move |min| SIZES.into_iter().flat_map(move |size| [true, false].map(|dark| (case, size, dark, min))))
         })
+        .chain(chat::SHORT.iter().flat_map(|case| [true, false].map(|dark| (case, ccm_ui::tokens::MIN_WINDOW, dark, false))))
+        .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
         .collect();
+    if let Some(names) = &only {
+        // A typo or stale prefix would otherwise pass having rendered nothing.
+        assert!(!runs.is_empty(), "CCM_PICTURES_ONLY={names} names no case");
+        let mut kept: Vec<&str> = runs.iter().map(|(case, ..)| case.name).collect();
+        kept.dedup();
+        eprintln!("CCM_PICTURES_ONLY={names}: {} renders of {}", runs.len(), kept.join(", "));
+    }
     let next = AtomicUsize::new(0);
     let seen = Mutex::new(Coverage::new());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -159,6 +177,9 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     });
     assert!(failures.is_empty(), "{} layout failures:\n{}", failures.len(), failures.join("\n"));
     let seen = seen.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if only.is_some() {
+        return;
+    }
     assert_eq!(seen.len(), 2 * SIZES.len(), "each mode's stops at each size: {:?}", seen.keys().collect::<Vec<_>>());
     let unseen: Vec<String> = seen.iter().flat_map(|(what, cards)| cards::unseen(what, cards)).collect();
     assert!(unseen.is_empty(), "{} cards no picture shows whole:\n{}", unseen.len(), unseen.join("\n"));

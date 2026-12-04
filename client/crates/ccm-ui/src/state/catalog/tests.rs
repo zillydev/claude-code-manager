@@ -34,7 +34,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::MessagePreviews { session: s.clone(), previews: vec![preview] },
         Event::Lineage { session: s.clone(), nodes: Vec::new() },
         Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
-        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into() },
+        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into(), branch: None },
         Event::Forked { from: s.clone(), ask: 1, made: Ok(sid("f")) },
         Event::SessionRekeyed { from: s.clone(), to: sid("t") },
         Event::Failed { what: "delete".into(), error: "gone".into() },

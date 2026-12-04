@@ -1,0 +1,109 @@
+//! L1: the composer document's edits, its sweep and its wire shape, with Tauri's `drafts.test.ts` move cases.
+
+use super::*;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn set(key: &str, text: &str) -> ComposerCommand {
+    ComposerCommand::SetDraft { key: key.into(), text: text.into() }
+}
+
+fn moved(from: &str, to: &str) -> ComposerCommand {
+    ComposerCommand::MoveDraft { from: from.into(), to: to.into() }
+}
+
+fn pick(model: &str, at_ms: i64) -> Pick {
+    Pick { model: Some(model.into()), effort: Some("high".into()), mode: None, at_ms }
+}
+
+#[test]
+fn keys_name_a_session_a_folder_and_each_providers_default() {
+    let session = SessionId::new("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(session_key(&session), "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10");
+    assert_eq!(folder_key("/w/app"), "new:/w/app");
+    assert_eq!((default_key(Provider::Claude), default_key(Provider::Agy)), ("default:claude".into(), "default:agy".into()));
+}
+
+#[test]
+fn a_draft_is_stamped_when_it_changes_and_an_empty_one_is_removed() {
+    let doc = ComposerDoc::default().edited(set("s1", "hello"), 10);
+    assert_eq!(doc.drafts.get("s1"), Some(&Draft { text: "hello".into(), at_ms: 10 }));
+    assert_eq!(doc.edited(set("s1", "hello"), 20), doc, "the same text keeps its time");
+    assert_eq!(doc.edited(set("s1", "hello!"), 20).drafts["s1"].at_ms, 20);
+    let other = doc.edited(set("s2", "there"), 30);
+    assert_eq!((other.draft("s1"), other.draft("s2")), ("hello", "there"), "keys never clobber each other");
+    assert!(!other.edited(set("s1", ""), 40).drafts.contains_key("s1"));
+    assert_eq!(ComposerDoc::default().edited(set("s1", ""), 1), ComposerDoc::default());
+}
+
+#[test]
+fn a_draft_moves_only_into_an_empty_box_as_tauri_moves_it() {
+    let carried = ComposerDoc::default().edited(set("new:/w", "carried"), 1).edited(moved("new:/w", "s1"), 2);
+    assert_eq!((carried.draft("new:/w"), carried.draft("s1")), ("", "carried"));
+    let second = carried.edited(set("new:/w", "second"), 3);
+    assert_eq!(second.edited(moved("new:/w", "s1"), 4), second, "s1 keeps its own text and new:/w keeps \"second\"");
+    let blank = ComposerDoc::default().edited(set("a", "text"), 1).edited(set("b", "   "), 1);
+    assert_eq!(blank.edited(moved("a", "b"), 2).draft("b"), "text", "a blank box is empty");
+    assert_eq!(carried.edited(moved("s1", "s1"), 5), carried);
+    assert_eq!(ComposerDoc::default().edited(moved("x", "y"), 1), ComposerDoc::default(), "nothing to move");
+}
+
+#[test]
+fn a_pick_moves_with_the_draft_only_onto_an_unpicked_key() {
+    let doc = ComposerDoc::default()
+        .edited(ComposerCommand::SetPick { key: "old".into(), pick: Some(pick("sonnet", 5)) }, 5)
+        .edited(set("old", "draft"), 6);
+    let moved_doc = doc.edited(moved("old", "new"), 7);
+    assert_eq!(moved_doc.picks.get("new"), Some(&pick("sonnet", 5)), "the pick keeps its own time");
+    assert!(!moved_doc.picks.contains_key("old"));
+    let taken = doc.edited(ComposerCommand::SetPick { key: "new".into(), pick: Some(pick("opus", 1)) }, 1).edited(moved("old", "new"), 7);
+    assert_eq!(taken.picks["new"].model.as_deref(), Some("opus"));
+    assert_eq!(taken.picks["old"].model.as_deref(), Some("sonnet"));
+    let removed = doc.edited(ComposerCommand::SetPick { key: "old".into(), pick: None }, 8);
+    assert!(removed.picks.is_empty());
+}
+
+#[test]
+fn a_sessions_pick_wins_over_its_providers_default() {
+    let doc = ComposerDoc::default()
+        .edited(ComposerCommand::SetPick { key: default_key(Provider::Claude), pick: Some(pick("opus", 1)) }, 1)
+        .edited(ComposerCommand::SetPick { key: "s1".into(), pick: Some(pick("haiku", 2)) }, 2);
+    assert_eq!(doc.pick_for("s1", Provider::Claude).and_then(|p| p.model.as_deref()), Some("haiku"));
+    assert_eq!(doc.pick_for("s2", Provider::Claude).and_then(|p| p.model.as_deref()), Some("opus"));
+    assert_eq!(doc.pick_for("s2", Provider::Agy), None);
+}
+
+#[test]
+fn the_sweep_drops_what_is_older_than_thirty_days_but_never_a_default() {
+    let now = 100 * DAY_MS;
+    let doc = ComposerDoc::default()
+        .edited(set("fresh", "a"), now - 30 * DAY_MS)
+        .edited(set("stale", "b"), now - 30 * DAY_MS - 1)
+        .edited(ComposerCommand::SetPick { key: "old".into(), pick: Some(pick("sonnet", now - 31 * DAY_MS)) }, 0)
+        .edited(ComposerCommand::SetPick { key: "new:/w".into(), pick: Some(pick("sonnet", now)) }, 0)
+        .edited(ComposerCommand::SetPick { key: default_key(Provider::Agy), pick: Some(pick("gemini", 0)) }, 0);
+    let swept = doc.swept(now);
+    assert_eq!(swept.drafts.keys().collect::<Vec<_>>(), ["fresh"]);
+    assert_eq!(swept.picks.keys().collect::<Vec<_>>(), ["default:agy", "new:/w"]);
+    assert_eq!(swept.swept(now), swept, "a second sweep changes nothing");
+}
+
+#[test]
+fn the_document_and_its_commands_round_trip_and_a_partial_file_reads() {
+    let doc = ComposerDoc::default()
+        .edited(set("s1", "line one\nline two"), 7)
+        .edited(ComposerCommand::SetPick { key: "s1".into(), pick: Some(pick("opus", 8)) }, 8);
+    let json = serde_json::to_value(&doc).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(json["drafts"]["s1"], serde_json::json!({"text": "line one\nline two", "at_ms": 7}));
+    let back: ComposerDoc = serde_json::from_value(json).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back, doc);
+    let partial: ComposerDoc = serde_json::from_str(r#"{"picks":{"s":{"at_ms":3}}}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((partial.version, partial.picks["s"].clone()), (1, Pick { at_ms: 3, ..Pick::default() }));
+    for command in [ComposerCommand::Load, set("k", "t"), moved("a", "b"), ComposerCommand::SetPick { key: "k".into(), pick: None }] {
+        let json = serde_json::to_value(&command).unwrap_or_else(|e| panic!("{e}"));
+        let back: ComposerCommand = serde_json::from_value(json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back, command);
+    }
+    let json = serde_json::to_value(moved("a", "b")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(json["op"], "move_draft");
+}

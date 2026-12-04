@@ -10,7 +10,7 @@ pub const ANSWER_IN_FLIGHT: &str = "An answer is already on its way.";
 /// Why the host refuses an answer to a card it does not hold.
 pub const ANSWER_UNKNOWN: &str = "That question was already answered or withdrawn.";
 
-use super::card::{CardInput, CardKey, CardState, send_failure_line, step_card};
+use super::card::{CardInput, CardKey, CardState, asker, send_failure_line, step_card};
 
 /// What reaches the lock: the CLI's cards and their outcomes, the view's showing, and the user's input on the head card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +114,8 @@ struct Flight {
     sent: Option<String>,
     /// The card was cancelled meanwhile: its own answers, returned to the composer unless the answer went through.
     gone: Option<Vec<String>>,
+    /// Who asked, for the line when the answer does not go through.
+    asker: &'static str,
 }
 
 /// One session's cards and its answer in flight.
@@ -226,7 +228,7 @@ impl RequestLock {
                 CardInput::Box { text } if !text.trim().is_empty() => Some(text),
                 _ => None,
             };
-            self.flight = Some(Flight { id: head.card.id.clone(), sent, gone: None });
+            self.flight = Some(Flight { id: head.card.id.clone(), sent, gone: None, asker: asker(&head.card) });
             effects.push(LockEffect::Answer { card: Box::new(head.card.clone()), answer });
         }
         LockStep { effects, handled: step.handled }
@@ -239,7 +241,7 @@ impl RequestLock {
         }
         let Some(entry) = self.queue.iter_mut().find(|e| e.card.id == request) else { return refuse(ANSWER_UNKNOWN) };
         entry.state.sending = true;
-        self.flight = Some(Flight { id: request.to_string(), sent: None, gone: None });
+        self.flight = Some(Flight { id: request.to_string(), sent: None, gone: None, asker: asker(&entry.card) });
         LockStep { effects: vec![LockEffect::Answer { card: Box::new(entry.card.clone()), answer }], handled: true }
     }
 
@@ -258,9 +260,9 @@ impl RequestLock {
             effects.extend(flight.sent.map(LockEffect::ClearBoxIf));
         } else if let Some(entry) = at.and_then(|at| self.queue.get_mut(at)) {
             entry.state.sending = false;
-            effects.push(LockEffect::Refuse(send_failure_line(error)));
+            effects.push(LockEffect::Refuse(send_failure_line(flight.asker, error)));
         } else {
-            effects.push(LockEffect::Refuse(send_failure_line(error)));
+            effects.push(LockEffect::Refuse(send_failure_line(flight.asker, error)));
             effects.extend(returned(flight.gone.unwrap_or_default()));
         }
         LockStep { effects, handled: false }

@@ -35,6 +35,13 @@ fn parks() -> Vec<(&'static str, SessionId, Option<&'static str>)> {
         ("error-states", sid(0x908), Some(EXITED)),
     ];
     parks.extend((0x901..=0x905).map(|ns| ("error-states", sid(ns), Some(IDLE))));
+    parks.extend([
+        ("slash-output", sid(0xc01), Some(IDLE)),
+        ("agy-detached", sid(0xe01), Some("detached")),
+        ("agy-old", sid(0xe11), Some(STREAM)),
+        ("activity-retry", sid(0xa01), Some("retry")),
+        ("activity-retry", sid(0xa02), Some("tokens")),
+    ]);
     parks
 }
 
@@ -69,7 +76,8 @@ fn every_scenario_lists_opens_and_parks_its_live_sessions_where_it_says() {
             let snapshot = fb.snapshot(s);
             let (state, run) = match want {
                 Some(ASK) => (Some(SessionState::AwaitingInput), RunState::RequiresAction),
-                Some(IDLE) => (Some(SessionState::Idle), RunState::Idle),
+                // Detached work runs on with no turn.
+                Some(IDLE | "detached") => (Some(SessionState::Idle), RunState::Idle),
                 Some(EXITED) | None => (None, RunState::Idle),
                 Some(_) => (Some(SessionState::Running), RunState::Running),
             };
@@ -80,7 +88,8 @@ fn every_scenario_lists_opens_and_parks_its_live_sessions_where_it_says() {
             assert_eq!((snapshot.phase, host.map(|h| h.phase)), (live, state.map(|_| HostPhase::Live)), "{name}/{s}");
             assert_eq!(snapshot.requests.len(), usize::from(want == Some(ASK)), "{name}/{s}: cards");
             if run == RunState::Running {
-                assert!(!snapshot.stream.is_empty(), "{name}/{s}: a running turn shows what it streamed");
+                let streaming = want.is_some_and(|w| w.starts_with(STREAM));
+                assert!(!streaming || !snapshot.stream.is_empty(), "{name}/{s}: a running turn shows what it streamed");
                 assert_eq!(host.and_then(|h| h.window.as_deref()), Some(MAIN), "{name}/{s}: the scenario's window owns it");
             }
         }
@@ -142,7 +151,7 @@ fn queued_three_hands_its_three_prompts_back_on_close() {
     assert_eq!(queued, three);
     fb.chat(&s, ChatCommand::Close { force: false });
     let returned = fb.chat_until(&s, "the returned prompts", |e| matches!(e, ChatEvent::Returned { .. }));
-    assert_eq!(returned.event, ChatEvent::Returned { texts: three.map(str::to_owned).to_vec() });
+    assert!(matches!(&returned.event, ChatEvent::Returned { texts, .. } if *texts == three.map(str::to_owned)), "{returned:?}");
     fb.chat_until(&s, "the exit", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
 }
 
@@ -155,7 +164,7 @@ fn queued_three_hands_its_three_prompts_back_on_shutdown_once() {
     fb.backend.shutdown();
     assert!(fb.backend.is_shut_down());
     let returned = |fb: &mut Fb| -> Vec<String> {
-        fb.chats(&s).into_iter().flat_map(|e| if let ChatEvent::Returned { texts } = e { texts } else { Vec::new() }).collect()
+        fb.chats(&s).into_iter().flat_map(|e| if let ChatEvent::Returned { texts, .. } = e { texts } else { Vec::new() }).collect()
     };
     assert!(returned(&mut fb).is_empty(), "kept for the next launch, not handed to a window that is quitting");
     for _ in 0..2 {

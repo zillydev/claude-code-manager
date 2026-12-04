@@ -1,0 +1,10 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:00000501-5e55-4000-8000-000000000501", "wait_s": 1},
+  {"t": 0.8, "type": "tap", "key": "composer", "wait_s": 1},
+  {"t": 1.4, "type": "key", "name": "Enter"},
+  {"t": 1.6, "type": "type", "text": " "},
+  {"t": 1.8, "type": "key", "name": "Enter"},
+  {"t": 2.0, "type": "move", "key": "activity-ended", "wait_s": 5},
+  {"t": 2.2, "type": "mark", "name": "end"}
+]

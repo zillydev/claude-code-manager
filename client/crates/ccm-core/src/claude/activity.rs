@@ -25,7 +25,7 @@ impl Tracker {
                 Some("requesting") => {
                     self.turn = true;
                     set(next, Some("requesting".into()), now_ms);
-                    next.retry = None;
+                    no_retry(next);
                 }
                 Some("compacting") => set(next, Some("compacting".into()), now_ms),
                 None if v.get("compact_result").is_some_and(|r| !r.is_null()) => set(next, None, now_ms),
@@ -34,12 +34,18 @@ impl Tracker {
             "thinking_tokens" => next.tokens = v.get("estimated_tokens").and_then(Value::as_u64),
             "api_retry" => {
                 let n = |key| v.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                // A second attempt restarts the step's clock.
+                next.label = None;
                 set(next, Some("retrying".into()), now_ms);
                 next.retry = Some((n("attempt").unwrap_or(1), n("max_retries").unwrap_or(0)));
+                next.retry_cause = Some(retry_cause(v.get("error_status").and_then(Value::as_u64)).to_owned());
+                let delay = v.get("retry_delay_ms").and_then(Value::as_i64).unwrap_or(0);
+                next.retry_at_ms = Some(now_ms.saturating_add(delay));
             }
             "background_tasks_changed" => {
                 let count = v.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
                 self.background = u32::try_from(count).unwrap_or(u32::MAX);
+                next.background = self.background;
                 if !self.turn {
                     let label = (self.background > 0).then(|| "background".to_string());
                     set(next, label, now_ms);
@@ -66,14 +72,16 @@ impl Tracker {
                 ChatEvent::TurnEnded { .. } | ChatEvent::Run { run: RunState::Idle } => {
                     self.turn = false;
                     let label = (self.background > 0).then(|| "background".to_string());
-                    let mut next = Activity { tokens: None, retry: None, ..self.shown.clone() };
+                    let mut next = Activity { tokens: None, ..self.shown.clone() };
+                    no_retry(&mut next);
                     set(&mut next, label, now_ms);
                     self.shown = next;
                     continue;
                 }
                 _ => continue,
             };
-            let mut next = Activity { retry: None, ..self.shown.clone() };
+            let mut next = self.shown.clone();
+            no_retry(&mut next);
             if !matches!(event, ChatEvent::BlockStart { block: BlockKind::Thinking, .. }) {
                 next.tokens = None;
             }
@@ -85,6 +93,20 @@ impl Tracker {
     pub(super) fn shown(&self) -> &Activity {
         &self.shown
     }
+}
+
+/// Why an `api_retry` retries, by the status that failed (Tauri's `RetryCause::from_status`).
+fn retry_cause(status: Option<u64>) -> &'static str {
+    match status {
+        None => "unreachable",
+        Some(429) => "rate_limited",
+        Some(s) if s >= 500 => "server",
+        Some(_) => "other",
+    }
+}
+
+fn no_retry(activity: &mut Activity) {
+    (activity.retry, activity.retry_cause, activity.retry_at_ms) = (None, None, None);
 }
 
 /// Shows `label`, its clock restarting only when the label changes.

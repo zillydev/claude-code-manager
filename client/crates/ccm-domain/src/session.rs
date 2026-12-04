@@ -71,6 +71,14 @@ impl Provider {
             Provider::Agy => "agy",
         }
     }
+
+    /// Who the chat's copy names: "Claude", or "Antigravity".
+    pub fn who(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude",
+            Provider::Agy => "Antigravity",
+        }
+    }
 }
 
 /// What a session is doing: its live host's state, or, with no host in this app, `Running` while its file's unfinished

@@ -71,3 +71,47 @@ fn a_session_shown_in_one_window_wakes_the_others_to_read_it_as_read() {
 fn no_draw(_: crate::state::capture::Job) -> Result<rune::ClipboardImage, String> {
     Err("no pictures here".to_owned())
 }
+
+fn sid(raw: &str) -> ccm_domain::SessionId {
+    ccm_domain::SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn a_window_still_showing_a_renamed_session_keeps_its_handed_back_texts_from_the_draft() {
+    use crate::state::catalog::Handed;
+    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
+    let a = shared.open_window("main", None);
+    let (from, to) = (sid("minted"), sid("renamed"));
+    shared.showing(&a, Some(from.clone()));
+    {
+        let mut catalog = super::lock(&shared.catalog);
+        Arc::make_mut(&mut catalog.rekeyed).insert(from, to.clone());
+        catalog.chat_mut(&to).unclaimed.push(Handed { text: "held".into(), to: Some(a) });
+    }
+    shared.chat_absorbed();
+    let catalog = super::lock(&shared.catalog);
+    assert_eq!(catalog.chat_of(&to).map(|c| c.unclaimed_texts()), Some(vec!["held".to_owned()]), "the window takes it once it follows");
+    assert_eq!(catalog.composer.draft(to.as_str()), "", "never merged into a draft the window's box then overwrites");
+}
+
+#[test]
+fn a_session_no_window_shows_lets_go_of_its_ended_turns() {
+    use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
+    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
+    let a = shared.open_window("main", None);
+    let (shown, background) = (sid("shown"), sid("background"));
+    shared.showing(&a, Some(shown.clone()));
+    {
+        let mut catalog = super::lock(&shared.catalog);
+        for id in [&shown, &background] {
+            let live = &mut catalog.chat_mut(id).live;
+            live.sent(PromptId("p".into()), "go".into(), false);
+            live.apply(&ChatEvent::Prompt { prompt: PromptId("p".into()), stage: PromptStage::Started });
+            live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+        }
+    }
+    shared.chat_absorbed();
+    let catalog = super::lock(&shared.catalog);
+    let held = |id| catalog.chat_of(id).map(|c| c.live.prompts().len());
+    assert_eq!((held(&shown), held(&background)), (Some(1), Some(0)), "the shown one hands over through its transcript");
+}

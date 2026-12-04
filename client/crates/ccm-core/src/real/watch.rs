@@ -65,7 +65,7 @@ impl HostWatch {
                     seen.activity.clone_from(activity);
                     changed = true;
                 }
-                Event::SessionCreated { session, provider, cwd } => {
+                Event::SessionCreated { session, provider, cwd, .. } => {
                     seen.created.insert(session.clone(), (*provider, cwd.clone()));
                 }
                 Event::SessionRekeyed { from, to } => {

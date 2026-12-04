@@ -223,7 +223,7 @@ fn printed(s: &str) -> Option<String> {
 }
 
 /// A tool call's header line from its input, by the rule core's renders use; input that is not JSON reads as a string.
-pub(crate) fn tool_summary(name: &str, input_json: &str) -> String {
+pub fn tool_summary(name: &str, input_json: &str) -> String {
     let input = serde_json::from_str(input_json).unwrap_or_else(|_| serde_json::Value::String(input_json.to_owned()));
     display::tool_input_summary(name, &input)
 }

@@ -1,0 +1,104 @@
+//! The `/` menu over the box (`SlashMenu.tsx`) and the argument hint after the caret. The menu hangs a gap above the
+//! box from its left edge, as wide as the box up to 32 em, and never takes focus: the box keeps the caret and its keys
+//! (`chat::slash::menu`), a press on a row runs it, the pointer moves the highlight. Each row is the command in mono and
+//! the accent, the alias that matched, its description and where it comes from.
+
+use rune::{Align, Cx, El, Side, col, el, row, text};
+
+use super::COMPOSER_BOX;
+use crate::chat::slash::{self, Row, no_list_line, no_match_line, not_own_line, row_tooltip};
+use crate::state::State;
+use crate::state::chat::reveal::{SLASH_MENU, slash_row};
+use crate::tokens::chat::{DOCK_MENU_MAX_H, GHOST_GAP};
+use crate::tokens::transcript::TOP_RULE;
+use crate::tokens::{Theme, radii, size};
+use crate::views::parts::hard_scrolling;
+
+/// The menu's width: the box's, up to the menus' widest.
+pub(super) fn menu_w(s: &State, t: &Theme) -> f32 {
+    let [_, _, w, _] = s.chat.pane();
+    if w > size::ZERO { t.dock_content_w(w).min(t.dock_menu_w()) } else { t.dock_menu_w() }
+}
+
+/// The room for a menu over the box: from the pane's top (below the header) to the menu's foot, once laid out.
+pub(super) fn room(s: &State, cx: &Cx<State>) -> Option<f32> {
+    let [_, box_top, _, _] = cx.layout(COMPOSER_BOX)?;
+    let [_, pane_top, _, pane_h] = s.chat.pane();
+    (pane_h > size::ZERO).then_some(box_top - size::MENU_GAP - pane_top)
+}
+
+/// A dock menu's surface over the box (`rounded-lg border bg-surface shadow-lg`), hung from the box.
+pub(super) fn surface(key: &str, s: &State, t: &Theme) -> El {
+    col()
+        .key(key)
+        .w(menu_w(s, t))
+        .radius(radii::CARD)
+        .clip_rounded(radii::CARD)
+        .fill(t.p.raised)
+        .border(size::BORDER, t.p.border)
+        .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
+        .preserve_focus_on_press(true)
+        .anchored_fit(COMPOSER_BOX, Side::Top, Align::Start, size::MENU_GAP)
+}
+
+/// A dim line under or in place of the rows (`px-3 py-1.5 text-[11px]`).
+pub(super) fn foot(key: &str, says: String, t: &Theme) -> El {
+    text(says).key(key).w_full().px(t.space.md).py(t.queue_pad_y()).wrap_anywhere().font(t.font.detail).color(t.p.muted)
+}
+
+/// The open `/` menu, when the caret is in a command word.
+pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
+    let query = s.slash_query()?.to_owned();
+    let (chat, provider) = (s.chat()?, s.chat_provider()?);
+    let list = slash::list(chat.info.as_ref(), chat.own_info);
+    let max_h = room(s, cx).map_or(DOCK_MENU_MAX_H, |room| t.dock_menu_h(room));
+    let menu = surface(SLASH_MENU, s, t).max_h(max_h).role("listbox").label("Commands");
+    let Some(list) = list else { return Some(menu.child(foot("slash-empty", no_list_line(provider), t))) };
+    let (ranked, active) = s.slash_ranked();
+    let body = if ranked.is_empty() {
+        foot("slash-empty", no_match_line(&query), t)
+    } else {
+        let rows = ranked.iter().map(|(r, alias)| command(r, alias.as_deref(), active.as_deref() == Some(r.name.as_str()), t));
+        hard_scrolling(col().key("slash-rows").w_full().children(rows), t).w_full().shrink().min_h(size::ZERO)
+    };
+    let own = (!list.own).then(|| foot("slash-not-own", not_own_line(provider), t).border_sides(TOP_RULE, t.p.border));
+    Some(menu.child(body).children(own))
+}
+
+fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
+    let p = t.p;
+    let (run, hover) = (r.name.clone(), r.name.clone());
+    let dim = |key: &str, says: String| text(says).key(key).font(t.font.detail).color(p.muted);
+    let name = text(format!("/{}", r.name)).key("name").max_w(t.command_name_max_w()).truncate().font(t.font.t.mono_chip).color(p.accent);
+    let line = row()
+        .key(slash_row(&r.name))
+        .role("option")
+        .help(row_tooltip(&r.name))
+        .checked(active)
+        .w_full()
+        .px(t.space.md)
+        .py(t.queue_pad_y())
+        .gap(t.space.sm)
+        .center_y()
+        .on_hover(move |s: &mut State| s.slash_hover(&hover))
+        .on_press(move |s: &mut State| s.pick_slash(&run, false))
+        .child(name)
+        .children(alias.map(|a| dim("alias", format!("({a})"))))
+        .child(dim("about", r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())
+        .children(r.source.map(|src| dim("source", src.tag().to_owned())));
+    if active { line.fill(p.hover) } else { line }
+}
+
+/// The argument hint after `/name ` (`text-sm text-dim`, a gap after the caret, cut at the box's padding); the caret
+/// is read only while there is one to draw.
+pub(super) fn ghost(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
+    let Some(hint) = s.slash_ghost() else { return Vec::new() };
+    let Some([x, y, w, h]) = cx.caret(super::COMPOSER) else { return Vec::new() };
+    let left = x + w + GHOST_GAP;
+    let room = t.dock_box_right(s.chat.pane()) - t.space.md - left;
+    if room <= size::ZERO {
+        return Vec::new();
+    }
+    let says = text(hint).key("slash-ghost").truncate().font(t.font.t.prose).color(t.p.muted);
+    vec![el().key("slash-ghost-at").absolute(left, y).size(room, h).unmirrored().a11y_hidden().child(says)]
+}

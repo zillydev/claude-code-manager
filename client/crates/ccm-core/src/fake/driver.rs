@@ -8,10 +8,11 @@
 
 mod blocks;
 mod player;
+mod start;
 mod turn;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, ThreadId};
@@ -95,6 +96,10 @@ impl Emitter {
 #[derive(Clone, Default)]
 pub struct FakeDriverFactory {
     scripts: Arc<Mutex<BTreeMap<SessionId, Scripted>>>,
+    /// What a session with no script of its own plays, per provider.
+    fresh: Arc<Mutex<BTreeMap<Provider, DriverScript>>>,
+    /// The backend's clock, which the activity rows read; with none each driver keeps its own.
+    clock: Arc<Mutex<Option<Arc<AtomicI64>>>>,
     starts: Arc<Mutex<Vec<(Provider, DriverSpec)>>>,
     hooks: FakeHooks,
     disk: Disk,
@@ -122,7 +127,13 @@ impl FakeDriverFactory {
         for (session, script) in &data.scripts {
             factory.script(session.clone(), script.clone());
         }
+        lock(&factory.fresh).clone_from(&data.fresh);
         factory
+    }
+
+    /// The activity rows read `clock` (the backend's) from now on.
+    pub fn set_clock(&self, clock: Arc<AtomicI64>) {
+        *lock(&self.clock) = Some(clock);
     }
 
     /// What `session`'s hosts play from now on.
@@ -153,7 +164,13 @@ impl DriverFactory for FakeDriverFactory {
             starts.len()
         };
         let scripted = lock(&self.scripts).get(&spec.session).cloned();
-        let scripted = scripted.unwrap_or_else(|| Scripted { script: DriverScript::echo(provider), replies: Arc::default() });
+        let fresh = || {
+            let script = lock(&self.fresh).get(&provider).cloned().unwrap_or_else(|| DriverScript::echo(provider));
+            let scripted = Scripted { replies: Arc::new(Mutex::new(script.replies.iter().cloned().collect())), script };
+            lock(&self.scripts).insert(spec.session.clone(), scripted.clone());
+            scripted
+        };
+        let scripted = scripted.unwrap_or_else(fresh);
         if scripted.script.provider != provider {
             return Err(DriverError::Spawn(format!("{} is scripted as {}", spec.session, scripted.script.provider.as_str())));
         }
@@ -164,7 +181,8 @@ impl DriverFactory for FakeDriverFactory {
         let (tx, rx) = channel();
         self.hooks.attach(&spec.session, Arc::clone(&emitter), tx.clone());
         let steers = provider == Provider::Agy && steers(&scripted.script.version);
-        let wires = Wires { emitter: Arc::clone(&emitter), hooks: self.hooks.clone(), disk: self.disk.clone(), rx };
+        let clock = lock(&self.clock).clone();
+        let wires = Wires { emitter: Arc::clone(&emitter), hooks: self.hooks.clone(), disk: self.disk.clone(), rx, clock };
         let player = Player::new(host, &spec, scripted.script, scripted.replies, wires);
         let worker = std::thread::Builder::new()
             .name(format!("fake-driver-{}", spec.session))

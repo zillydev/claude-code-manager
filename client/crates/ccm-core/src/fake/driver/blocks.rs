@@ -65,7 +65,7 @@ impl Player {
         }
         let line = self.line();
         let result = ToolResult::text(id.clone(), output, is_error);
-        self.disk.write(&self.session, |turns| {
+        self.disk.write(&self.file, |turns| {
             let Some(Turn { uuids, kind: TurnKind::Assistant { blocks, .. }, .. }) = turns.last_mut() else { return };
             uuids.push(line);
             for block in blocks.iter_mut() {
@@ -146,7 +146,7 @@ impl Player {
         let (model, effort) = (self.settings.0.clone(), self.settings.1.clone());
         let fresh =
             Turn { message_ids: message_ids.clone(), ..self.turn_at(uuid.clone(), TurnKind::Assistant { model, effort, blocks: vec![] }) };
-        self.disk.write(&self.session, |turns| {
+        self.disk.write(&self.file, |turns| {
             if !matches!(turns.last(), Some(Turn { kind: TurnKind::Assistant { .. }, .. })) {
                 turns.push(Turn { uuids: Vec::new(), message_ids: Vec::new(), ..fresh });
             }
@@ -185,6 +185,6 @@ impl Player {
     pub(super) fn write(&mut self, uuid: String, kind: TurnKind, edit: impl FnOnce(&mut Turn)) {
         let mut turn = self.turn_at(uuid, kind);
         edit(&mut turn);
-        self.disk.write(&self.session, |turns| turns.push(turn));
+        self.disk.write(&self.file, |turns| turns.push(turn));
     }
 }

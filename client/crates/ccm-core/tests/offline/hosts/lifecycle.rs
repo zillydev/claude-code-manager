@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ccm_core::driver::DriverInput;
 use ccm_core::timing;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, RunState};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, PromptStage, RunState};
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{ANSWER_IN_FLIGHT, ANSWER_UNKNOWN};
 use ccm_domain::session::{Provider, SessionState};
@@ -105,7 +105,8 @@ fn a_replaced_hosts_late_events_are_dropped_and_a_failed_start_hands_the_prompt_
     old.say(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
     assert_eq!(h.chats(&s).len(), before, "the old generation says nothing any more");
     new.say(ChatEvent::Run { run: RunState::Running });
-    let last = h.drain().iter().rev().find_map(|e| if let Event::Chat(env) = e { Some(env.clone()) } else { None });
+    let chat = |e: &Event| if let Event::Chat(env) = e { Some(env.clone()) } else { None };
+    let last = h.drain().iter().rev().filter_map(chat).find(|env| !matches!(env.event, ChatEvent::Activity { .. }));
     let Some(last) = last else { panic!("a chat event") };
     assert!(last.host > 1 && last.event == ChatEvent::Run { run: RunState::Running }, "{last:?}");
 
@@ -134,10 +135,16 @@ fn one_answer_flies_at_a_time_and_each_settles_once() {
     answer(&mut h, "r2");
     let answers = host.inputs().into_iter().filter(|i| matches!(i, DriverInput::Answer { .. })).count();
     assert_eq!(answers, 1, "a double answer never reaches the CLI");
-    assert_eq!(h.refusals(&s), [("answer".into(), ANSWER_IN_FLIGHT.into()), ("answer".into(), ANSWER_IN_FLIGHT.into())]);
+    assert_eq!(h.refusals(&s), [("answer".into(), ANSWER_IN_FLIGHT.into())], "the same card's second answer");
+    let failed = |h: &mut Harness, id: &str| {
+        h.chats(&s).iter().any(|e| matches!(e, ChatEvent::RequestSettled { request, ok: false, .. } if request == id))
+    };
+    assert!(failed(&mut h, "r2"), "another card's answer, refused, settles it as failed so the window's flight clears");
     host.say(ChatEvent::RequestSettled { request: "r1".into(), ok: true, error: None });
     answer(&mut h, "r1");
-    assert_eq!(h.refusals(&s).last(), Some(&("answer".into(), ANSWER_UNKNOWN.into())), "answered once");
+    let late = h.chats(&s).into_iter().rev().find(|e| matches!(e, ChatEvent::RequestSettled { request, .. } if request == "r1"));
+    let unknown = Some(ANSWER_UNKNOWN.to_owned());
+    assert_eq!(late, Some(ChatEvent::RequestSettled { request: "r1".into(), ok: false, error: unknown }), "answered once");
 
     host.refuse_answers.store(true, std::sync::atomic::Ordering::SeqCst);
     answer(&mut h, "r2");
@@ -148,7 +155,41 @@ fn one_answer_flies_at_a_time_and_each_settles_once() {
     assert_eq!(host.inputs().into_iter().filter(|i| matches!(i, DriverInput::Answer { .. })).count(), 2, "the lock was released");
     host.crash();
     answer(&mut h, "r2");
-    assert_eq!(h.refusals(&s).last().map(|r| r.0.as_str()), Some("answer"), "the exit took every card");
+    let last = h.chats(&s).pop();
+    assert!(matches!(last, Some(ChatEvent::RequestSettled { ok: false, .. })), "the exit took every card: {last:?}");
+}
+
+#[test]
+fn an_answer_to_a_card_the_cli_withdrew_as_it_left_settles_as_failed() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.send(&s, MAIN, "go");
+    let host = next(&started);
+    host.say(ChatEvent::Request { card: card("r1") });
+    host.say(ChatEvent::RequestCancelled { request: "r1".into() });
+    h.chat(&s, MAIN, ChatCommand::Answer { request: "r1".into(), answer: allow() });
+    let settled = h.chat_until(&s, "the failed settle", |e| matches!(e, ChatEvent::RequestSettled { .. }));
+    let unknown = Some(ANSWER_UNKNOWN.to_owned());
+    assert_eq!(settled.event, ChatEvent::RequestSettled { request: "r1".into(), ok: false, error: unknown });
+    assert!(h.refusals(&s).is_empty(), "{:?}", h.refusals(&s));
+}
+
+#[test]
+fn a_send_the_host_refuses_drops_its_row_and_hands_its_text_back_to_the_box() {
+    let (factory, _started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    h.window(OTHER);
+    let s = h.session(Provider::Claude);
+    h.send(&s, MAIN, "first");
+    let refused = h.send(&s, OTHER, "refactor X");
+    let events = h.chats(&s);
+    let at = events.iter().position(|e| *e == ChatEvent::Prompt { prompt: refused.clone(), stage: PromptStage::Cancelled });
+    let back = ChatEvent::Returned { texts: vec!["refactor X".into()], prompts: vec![refused] };
+    assert!(at.is_some_and(|at| events.get(at + 1) == Some(&back)), "the row goes, then its text comes back: {events:#?}");
+    assert!(h.refusals(&s).iter().any(|(what, why)| what == "send" && why.contains("hosts this session")));
 }
 
 #[test]

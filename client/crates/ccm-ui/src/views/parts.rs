@@ -201,8 +201,15 @@ pub(super) fn scrim(key: &str, card: El, t: &Theme) -> El {
 /// that follows the system's "Show scroll bars".
 #[track_caller]
 pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
+    hard_scrolling(viewport, t).scroll_edge_fade(size::SCROLL_FADE)
+}
+
+/// A vertical scroll viewport whose edges cut content off unfaded, as the Tauri app's chat dock clips its card, queue
+/// and menus (a fade would veil a squeezed card's one row), with the system's scroll bar.
+#[track_caller]
+pub(super) fn hard_scrolling(viewport: El, t: &Theme) -> El {
     let bar = ScrollBarStyle::neutral(t.p.dark).thumb(t.p.scroll_thumb).thumb_hover(t.p.scroll_thumb_hover);
-    viewport.scroll(ScrollSpec::default()).scroll_edge_fade(size::SCROLL_FADE).scroll_bar_styled(bar)
+    viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bar)
 }
 
 /// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
