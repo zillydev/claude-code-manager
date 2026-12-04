@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { codeImagePath, fileLinkImagePath, inlineImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths } from "./imagePaths";
+import { codeImagePath, fileLinkImagePath, inlineImagePaths, makeImageLoader, resolveImageSrc, savedImagePaths, textImagePaths } from "./imagePaths";
 import type { RenderedImage, RenderedTurn } from "../types";
 
 describe("resolveImageSrc", () => {
@@ -48,6 +48,24 @@ describe("fileLinkImagePath", () => {
   });
 });
 
+describe("textImagePaths", () => {
+  it("extracts bare absolute and ~ image paths from prose and bullets", () => {
+    expect(textImagePaths("/Users/z/shots/sessions-dark-1280x800.png")).toEqual([
+      "/Users/z/shots/sessions-dark-1280x800.png",
+    ]);
+    expect(textImagePaths("Saved to /tmp/a.png. Also see (~/shots/b.PNG) and \"/tmp/c.webp\"!")).toEqual([
+      "/tmp/a.png",
+      "~/shots/b.PNG",
+      "/tmp/c.webp",
+    ]);
+  });
+
+  it("ignores URLs, relative paths, non-images, and extended suffixes", () => {
+    expect(textImagePaths("https://example.com/a.png http://host/b.jpg //cdn.x.com/c.png")).toEqual([]);
+    expect(textImagePaths("screenshots/rel.png /tmp/a.png.bak /tmp/readme.md")).toEqual([]);
+  });
+});
+
 describe("inlineImagePaths", () => {
   const text = (value: string) => ({ type: "text", value });
   const el = (tagName: string, children: unknown[], properties?: Record<string, unknown>) => ({
@@ -56,18 +74,18 @@ describe("inlineImagePaths", () => {
     ...(properties ? { properties } : {}),
     children,
   });
-  it("collects inline code and file:// image link paths, including inside emphasis, deduped", () => {
+  it("collects inline code, file:// link, and plain-text image paths, deduped", () => {
     const p = el("p", [
-      text("saved "),
+      text("saved /tmp/plain.png and "),
       el("code", [text("/tmp/a.png")]),
       el("strong", [el("code", [text("/tmp/b.jpg")])]),
       el("a", [text("a.png")], { href: "file:///tmp/a.png" }),
       el("a", [text("c.png")], { href: "file:///tmp/c%20shot.png" }),
       el("a", [text("notes.md")], { href: "file:///tmp/notes.md" }),
-      el("a", [text("web")], { href: "https://example.com/d.png" }),
+      el("a", [text("/tmp/web-label.png")], { href: "https://example.com/d.png" }),
       el("code", [text("cargo test")]),
     ]);
-    expect(inlineImagePaths(p)).toEqual(["/tmp/a.png", "/tmp/b.jpg", "/tmp/c shot.png"]);
+    expect(inlineImagePaths(p)).toEqual(["/tmp/plain.png", "/tmp/a.png", "/tmp/b.jpg", "/tmp/c shot.png"]);
   });
   it("leaves nested blocks to their own renderer", () => {
     const li = el("li", [

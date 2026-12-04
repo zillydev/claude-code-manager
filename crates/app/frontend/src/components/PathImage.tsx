@@ -111,7 +111,7 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
   );
 }
 
-/** A small preview of a backticked or `file://`-linked image path; nothing at all unless it resolves. */
+/** A small preview of a backticked, `file://`-linked, or bare plain-text image path; nothing at all unless it resolves. */
 function InlinePathThumb({ path }: { path: string }) {
   const status = useLocalImage(path);
   if (status.kind !== "ok") return null;

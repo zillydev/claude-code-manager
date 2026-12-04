@@ -2,6 +2,9 @@
 import type { RenderedImage, RenderedTurn } from "../types";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$/i;
+// Bare absolute or `~/` image paths in plain text; skips `//` URLs and `.ext.more` suffixes.
+const TEXT_IMAGE_RE =
+  /(?:^|[\s([{"'])((?:\/(?!\/)|~\/)[^\s"'`<>()[\]]+\.(?:png|jpe?g|gif|webp|bmp|svg|avif|heic))(?=$|[\s,;!?)\]}"']|\.(?!\w))/gi;
 // claude-in-chrome's wording next to the screenshot it returns; the file itself is a temp that is soon deleted.
 const SAVED_RE = /(?:^|\n)\s*Screenshot saved to:\s*(\S+)/g;
 
@@ -45,6 +48,16 @@ export function fileLinkImagePath(href: unknown): string | null {
   return codeImagePath(decode(raw));
 }
 
+/** Bare absolute or `~/` image paths found inside a plain-text node. */
+export function textImagePaths(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(TEXT_IMAGE_RE)) {
+    const p = m[1];
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 /** The hast shape react-markdown hands its components. */
 interface HastNode {
   type: string;
@@ -56,13 +69,17 @@ interface HastNode {
 
 const BLOCK_TAGS = new Set(["p", "ul", "ol", "li", "pre", "blockquote", "table"]);
 
-/** Image paths in a paragraph's or list item's own inline code or `file://` links; nested blocks render their own. */
+/** Image paths in a paragraph's or list item's own inline code, `file://` links, or plain text; nested blocks render their own. */
 export function inlineImagePaths(node: unknown): string[] {
   const out: string[] = [];
   const add = (p: string | null) => {
     if (p && !out.includes(p)) out.push(p);
   };
   const walk = (n: HastNode, root: boolean) => {
+    if (n.type === "text") {
+      if (n.value) for (const p of textImagePaths(n.value)) add(p);
+      return;
+    }
     if (n.type !== "element" && n.type !== "root") return;
     if (!root && n.tagName && BLOCK_TAGS.has(n.tagName)) return;
     if (n.tagName === "code") {
@@ -70,7 +87,10 @@ export function inlineImagePaths(node: unknown): string[] {
       add(codeImagePath(text));
       return;
     }
-    if (n.tagName === "a") add(fileLinkImagePath(n.properties?.href));
+    if (n.tagName === "a") {
+      add(fileLinkImagePath(n.properties?.href));
+      return;
+    }
     for (const c of n.children ?? []) walk(c as HastNode, false);
   };
   if (node) walk(node as HastNode, true);

@@ -99,3 +99,17 @@ describe("file:// image links", () => {
     expect(missing).toContain("doc.md");
   });
 });
+
+describe("bare plain-text image paths", () => {
+  it("renders a thumbnail under a bullet or paragraph when the file resolves", () => {
+    const bullet = render("- /repo/screenshots/shot.png", new Map([["/repo/screenshots/shot.png", shot]]));
+    expect(bullet).toMatch(/<li>\/repo\/screenshots\/shot\.png<span[^>]*><img[^>]*src="data:image\/png;base64,QUJD"/);
+
+    const para = render("Saved to /var/f/s-1.png.", new Map([["/var/f/s-1.png", shot]]));
+    expect(para).toMatch(/<\/p><span[^>]*><img[^>]*src="data:image\/png;base64,QUJD"/);
+  });
+
+  it("ignores missing bare paths and web URLs", () => {
+    expect(render("- /tmp/gone.png\n- https://example.com/a.png")).not.toContain("<img");
+  });
+});
