@@ -3,7 +3,7 @@ mod claude;
 mod claude_discover;
 pub mod discover_cache;
 pub mod lineage;
-mod par;
+pub(crate) mod par;
 pub mod paths;
 pub mod watcher;
 
@@ -20,7 +20,7 @@ use crate::session::summary::SessionSummary;
 use crate::session::tree;
 use paths::Roots;
 
-pub use claude::{open_session, search_sessions, trash_session};
+pub use claude::{agent_id, open_agent, open_session, search_sessions, trash_session};
 pub use discover_cache::{CacheStats, DiscoverCache};
 
 /// Which tool wrote a session.

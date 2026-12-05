@@ -136,7 +136,8 @@ pub enum SessionsOp {
         /// Only calls to tools whose name contains this.
         #[arg(long, value_name = "NAME")]
         tool: Option<String>,
-        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask or agent.
+        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask, agent,
+        /// workflow, swarm or message.
         #[arg(long, value_name = "OP")]
         op: Option<String>,
         /// Match the pattern literally.
@@ -230,7 +231,7 @@ pub enum SessionsOp {
     },
     /// Check that each quote in a file of `{"addr", "quote"}` lines is in the turn its address names.
     Check {
-        /// JSON lines; `addr` is `<sid> #n` or `<sid> <turn id>`.
+        /// JSON lines; `addr` is `<s> #n` or `<s> <turn id>`, where `<s>` is a session or a child's scoped address.
         file: PathBuf,
         /// Rewrite the file: a quote found on one nearby turn gets that address; any other line that fails gets a `check` field.
         #[arg(long)]
@@ -494,7 +495,7 @@ pub fn run(roots: &Roots, op: &SessionsOp) -> Result<()> {
             let text = std::fs::read_to_string(file).with_context(|| format!("could not read {}", file.display()))?;
             // A quote is checked where it is, whatever the scope and whether or not the turn is a copy.
             let s = Sessions::open(roots, &cache_dir()?, Scope { copies: true, ..Scope::default() })?;
-            let checked = check::check(s.conn(), &text)?;
+            let checked = check::check(&mut check::Sources::new(s.conn(), roots), &text)?;
             print!("{}", checked.report);
             if *fix && checked.fixed != text {
                 std::fs::write(file, &checked.fixed).with_context(|| format!("could not write {}", file.display()))?;

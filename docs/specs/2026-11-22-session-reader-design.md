@@ -53,7 +53,7 @@ next     too large to read whole (~327K tok at --detail calls)
          a question about the whole session: ccm session chunks 59a0dc6a → 7 chunks of about 50K tok
 ```
 
-`sizes` is what `read` prints at each `--detail`. `not read` also counts subagent transcripts and workflow runs. `next` has three forms: the session fits one call (up to 6K tokens at `calls`), it fits a file (up to 40K), or it needs locating and chunking. `--json` gives the same facts.
+`sizes` is what `read` prints at each `--detail`. A session with subagents, workflow runs or a swarm also prints `kind` and a `children` line (see `2026-12-05-session-reader-trees-design.md`). `next` has three forms: the session fits one call (up to 6K tokens at `calls`), it fits a file (up to 40K), or it needs locating and chunking. `--json` gives the same facts.
 
 ### `prompts <s>`
 
@@ -172,6 +172,6 @@ Each command parses and renders the whole file: about 3.2 s per call on `59a0dc6
 
 ## Later
 
-- **Subagent and workflow transcripts.** They are 45% of all transcript bytes (5,581 files, 4.3 GB) under `<session>/subagents/`, and in workflow-heavy sessions the parent holds only briefs and reports. Planned as `agents <s>` plus an `agent:<id>` session address.
+- **Subagent and workflow transcripts.** They are 45% of all transcript bytes (5,581 files, 4.3 GB) under `<session>/subagents/`, and in workflow-heavy sessions the parent holds only briefs and reports. Read as `<parent>/<child>` documents and `tree <s>`: `2026-12-05-session-reader-trees-design.md`.
 - **Digest cache.** The readers' neutral per-chunk digest does not depend on the question, so storing it by session, range and file size would let a second question about the same session skip the readers.
 - **Abandoned branches** (rewinds) as a readable address.

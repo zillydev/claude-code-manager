@@ -20,10 +20,18 @@ use super::{open_db_ro, read_meta, read_steps, stat, DbMeta, DbStep, Progress, S
 pub use render::{open, read, render, Reading};
 pub(crate) use search::{branch_snippets, previews, search_lines, search_turns};
 pub use subagents::subagent_efforts;
-pub(crate) use subagents::read_manifests;
+pub(crate) use subagents::{read_manifests, Manifest};
 pub use system::{backgrounded, spawned_conversation, system_body};
 
 pub const CANCELED_TEXT: &str = "[Canceled by user]";
+
+/// A step's progress. The row is updated in place after the line was exported, so where it has settled it wins.
+pub fn progress(line: Option<&StepLine>, row: Option<&DbStep>) -> Progress {
+    match row.map(|d| Progress::of_db(d.status)) {
+        Some(p) if p != Progress::Pending => p,
+        _ => line.map_or(Progress::Pending, |l| Progress::of_line(&l.status)),
+    }
+}
 
 /// What the database added to the export.
 #[derive(Debug, Clone, Default)]
@@ -82,12 +90,8 @@ impl StepView<'_> {
         }
     }
 
-    /// The row is updated in place after the line was exported, so where it has settled it wins.
     fn progress(&self) -> Progress {
-        match self.db.map(|d| Progress::of_db(d.status)) {
-            Some(p) if p != Progress::Pending => p,
-            _ => self.line.map_or(Progress::Pending, |l| Progress::of_line(&l.status)),
-        }
+        progress(self.line, self.db)
     }
 
     fn timestamp(&self) -> Option<DateTime<Utc>> {

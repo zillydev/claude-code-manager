@@ -285,6 +285,23 @@ pub fn open_session(file_path: PathBuf, project_label: String) -> Result<Session
         .and_then(|s| s.to_str())
         .and_then(|s| Uuid::parse_str(s).ok())
         .context("file stem is not a UUID")?;
+    read_session(file_path, project_label, id)
+}
+
+/// The agentId an agent's transcript `agent-<agentId>.jsonl` is named by: a subagent's, a teammate's or a workflow
+/// agent's, beside its session under `<session>/subagents/`.
+pub fn agent_id(file_path: &Path) -> Option<&str> {
+    let jsonl = file_path.extension().is_some_and(|x| x == "jsonl");
+    file_path.file_stem()?.to_str()?.strip_prefix("agent-").filter(|id| jsonl && !id.is_empty())
+}
+
+/// An agent's transcript, named by its [`agent_id`]. Its `Session::id` is nil: an agent has no uuid of its own.
+pub fn open_agent(file_path: PathBuf) -> Result<Session> {
+    agent_id(&file_path).context("file is not an agent's agent-<id>.jsonl")?;
+    read_session(file_path, String::new(), Uuid::nil())
+}
+
+fn read_session(file_path: PathBuf, project_label: String, id: Uuid) -> Result<Session> {
     let mtime = fs::metadata(&file_path)
         .and_then(|m| m.modified())
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);

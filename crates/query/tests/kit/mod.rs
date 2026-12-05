@@ -317,8 +317,121 @@ pub fn mixed_corpus() -> Root {
         .user("take theirs")
         .planner("", &[("ask_question", json!({ "questions": [{ "question": "Which side?", "options": ["Theirs", "Ours"] }] }))])
         .result("A1: Theirs")
-        .planner("Took theirs.", &[]);
+        .planner("Took theirs.", &[("send_message", json!({ "Message": "merged" }))])
+        .result("sent");
     f.write();
+    root
+}
+
+pub const E: &str = "eeeeeeee-0000-0000-0000-000000000005";
+pub const RUN: &str = "wf_c9ba42b7-7fd";
+pub const SUB: &str = "a70cd75ca0f100098";
+pub const NESTED: &str = "a1111111111111111";
+pub const MATE: &str = "acompanion-main-cf8c177509465845";
+pub const REVIEW: &str = "a65632894a80d0065";
+pub const FAILING: &str = "a0000000000000002";
+pub const COORD: &str = "0a572bd7-e360-4086-b660-d0cb70f429e5";
+pub const WORKER: &str = "bc96853b-0000-4000-8000-000000000001";
+pub const PERSONA: &str = "5c873c79-0000-4000-8000-000000000003";
+pub const FORK: &str = "a9d23263-a867-47d8-935f-e9c454ea6613";
+
+pub fn put(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// An agent's transcript: its prompt, a reply whose `go test` failed, and a closing message.
+pub fn agent_lines(prompt: &str) -> Lines {
+    let mut l = Lines::new("/work/fam");
+    l.at("2026-03-02T10:00:00Z")
+        .user("f1", prompt)
+        .assistant("f2", "msg_f1", "Testing.", &[("ft1", "Bash", json!({ "command": "go test ./..." }))])
+        .result("f3", "ft1", "FAIL", true)
+        .assistant("f4", "msg_f2", "Done.", &[]);
+    l
+}
+
+/// Session E, whose Workflow call ran `RUN` and whose Agent call spawned `SUB` (which spawned `NESTED`), with the
+/// teammate `MATE`; and the Antigravity coordinator `COORD`, whose swarm runs `WORKER` and whose `invoke_subagent`
+/// spawned `PERSONA`, and its fork `FORK`, which holds a copy of the swarm.
+pub fn family_corpus() -> Root {
+    let root = Root::new();
+    let mut l = Lines::new("/work/fam");
+    l.at("2026-03-02T09:00:00Z")
+        .user("a1", "review the PR")
+        .assistant("b1", "msg_e1", "", &[("t1", "Workflow", json!({ "script": "x" })), ("t2", "Agent", json!({ "prompt": "y" }))])
+        .result("c1", "t1", &format!("Task ID: w1\nRun ID: {RUN}\n"), false)
+        .result("c2", "t2", &format!("Spawned.\nagentId: {SUB} (internal ID)"), false)
+        .assistant("b2", "msg_e2", "Done.", &[]);
+    let path = root.write(E, &l);
+    let dir = path.with_extension("");
+    let sub = dir.join("subagents");
+    put(&sub.join(format!("agent-{SUB}.meta.json")), &json!({"agentType": "general-purpose", "description": "check the diff", "spawnDepth": 1}).to_string());
+    put(&sub.join(format!("agent-{SUB}.jsonl")), &agent_lines("Review the diff").text());
+    put(&sub.join(format!("agent-{NESTED}.meta.json")), &json!({"agentType": "Explore", "description": "find callers", "parentAgentId": SUB, "spawnDepth": 2}).to_string());
+    put(&sub.join(format!("agent-{NESTED}.jsonl")), &agent_lines("Find the callers").text());
+    put(
+        &sub.join(format!("agent-{MATE}.meta.json")),
+        &json!({"agentType": "companion-main", "name": "companion-main", "spawnDepth": 0, "taskKind": "in_process_teammate", "model": "fable", "spawnedAgentType": "general-purpose"}).to_string(),
+    );
+    put(&sub.join(format!("agent-{MATE}.jsonl")), &agent_lines(r#"<teammate-message teammate_id="team-lead">Track main</teammate-message>"#).text());
+    let item = |index: u64, label: &str, id: &str, state: &str| {
+        json!({"type": "workflow_agent", "index": index, "phaseIndex": 1, "label": label, "agentId": id, "model": "claude-opus-5-5",
+               "state": state, "tokens": 1200, "toolCalls": 25, "durationMs": 239721})
+    };
+    put(
+        &dir.join("workflows").join(format!("{RUN}.json")),
+        &json!({
+            "runId": RUN, "workflowName": "review-pr", "status": "completed", "durationMs": 900000, "defaultModel": "claude-opus-5-5",
+            "agentCount": 2, "totalTokens": 6000, "totalToolCalls": 50, "script": "phase('Review')", "result": {"ok": true},
+            "error": null, "summary": "2 findings", "phases": [{"title": "Review"}],
+            "workflowProgress": [item(1, "review:logic", REVIEW, "done"), item(2, "review:style", FAILING, "failed")],
+        })
+        .to_string(),
+    );
+    let agents = sub.join("workflows").join(RUN);
+    put(&agents.join("journal.jsonl"), &[json!({"type": "launched"}), json!({"type": "result", "agentId": REVIEW, "result": "ok"})].map(|j| j.to_string()).join("\n"));
+    put(&agents.join(format!("agent-{REVIEW}.jsonl")), &agent_lines("You are reviewing").text());
+    put(&agents.join(format!("agent-{REVIEW}.meta.json")), &json!({"agentType": "workflow-subagent", "workflowPhase": "Review"}).to_string());
+
+    let agy = root.agy();
+    let id = |s: &str| uuid::Uuid::parse_str(s).unwrap();
+    let fixture = |cid: &str| {
+        let mut f = claude_code_manager_core::store::agy::testkit::Fixture::new(&agy, id(cid), "/work/kb");
+        f.start = "2026-03-02T11:00:00Z".parse().unwrap();
+        f
+    };
+    let spawned = format!(r#"{{"conversationId": "{PERSONA}"}}"#);
+    let added = format!(r#"{{"status":"added","name":"stage2-integrator","conversation_id":"{WORKER}"}}"#);
+    let coord = fixture(COORD)
+        .user("audit the KB")
+        .planner("", &[("invoke_subagent", json!({ "Role": "System Cartographer" })), ("swarm", json!({ "Action": "add" }))])
+        .result(&spawned)
+        .result(&added)
+        .write();
+    fixture(WORKER).planner("Integrating.", &[("run_command", json!({ "CommandLine": "make check" }))]).failed_result("exit 2").write();
+    fixture(PERSONA).planner("Mapped the system.", &[]).write();
+    let mut fork = fixture(FORK);
+    fork.start = "2026-03-02T12:00:00Z".parse().unwrap();
+    fork.user("what did the swarm find").write();
+    for cid in [COORD, FORK] {
+        let swarm = agy.join("brain").join(cid).join(".system_generated").join("swarm");
+        put(&swarm.join("swarm.json"), &json!({"version": 1, "backend": "local", "swarm_id": COORD, "created_at": "2026-03-02T11:00:00Z"}).to_string());
+        let members = json!({"title": "KB Audit", "members": {
+            "coordinator": {"conversation_id": COORD, "role": "coordinator", "phase": "RUNNING"},
+            "stage2-integrator": {"conversation_id": WORKER, "role": "worker", "model": "gemini-4-neon-high", "phase": "KILLED", "killed": true},
+        }});
+        put(&swarm.join("members.json"), &members.to_string());
+        put(&swarm.join("plan.json"), &json!({"goal": {"title": "Audit the KB"}}).to_string());
+        let lines = [
+            json!({"seq": 2, "agent": "stage2-integrator", "text": "done, @coordinator (cc me@example.com)", "time": "2026-03-02T11:09:00Z"}),
+            json!({"seq": 1, "agent": "coordinator", "text": "@stage2-integrator go; @stage2-integrator report", "time": "2026-03-02T11:07:51Z", "kind": "brief"}),
+        ];
+        put(&swarm.join("board.jsonl"), &lines.map(|l| l.to_string()).join("\n"));
+    }
+    let manifest = |cid: &str, type_name: &str, role: &str| json!({"conversationId": cid, "subagentDescriptor": {"typeName": type_name, "role": role}, "spawnStepIndex": 1, "state": "SUBAGENT_STATE_ALIVE"}).to_string();
+    put(&coord.subagents_dir().join(format!("{WORKER}.json")), &manifest(WORKER, "worker", "Swarm Worker (stage2-integrator)"));
+    put(&coord.subagents_dir().join(format!("{PERSONA}.json")), &manifest(PERSONA, "self", "System Cartographer"));
     root
 }
 
@@ -344,6 +457,10 @@ pub fn dump(conn: &Connection) -> String {
         ("s_replies", child("s_replies", "t.n"), Some(1)),
         ("s_questions", child("s_questions", "t.n, t.k, t.q"), Some(1)),
         ("s_events", child("s_events", "t.ts, t.type, t.data"), Some(1)),
+        ("s_children", child("s_children", "t.child"), Some(1)),
+        ("s_workflows", child("s_workflows", "t.wf"), Some(1)),
+        ("s_swarms", child("s_swarms", "t.swarm_id, t.inherited"), Some(1)),
+        ("s_board", child("s_board", "t.seq"), Some(1)),
     ];
     for (name, query, skip) in tables {
         out.push_str(&format!("== {name}\n"));

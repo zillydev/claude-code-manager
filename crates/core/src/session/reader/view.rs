@@ -4,15 +4,14 @@ use std::collections::BTreeMap;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
-use regex::Regex;
 use serde_json::{json, Value};
 
-use super::{
-    call_path, call_summary, chunk, fmt_tok, input_text, one_line, op, Addr, Call, CallResult, Doc, Kind, Op,
-    Part, Slice, Turn, Unit,
-};
-use crate::store::agy::SessionFiles;
-use crate::store::Provider;
+use super::about::{self, Kin};
+use super::paging::{emit, page, Piece};
+pub use super::paging::Frame;
+pub use super::paging::LineFilter;
+pub use super::touch::{commands, files};
+use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, op, Addr, Call, CallResult, Doc, Kind, Op, Part, Slice, Turn, Unit};
 
 /// How much of each tool call `read` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,11 +74,11 @@ impl Opts {
     }
 }
 
-fn chars(s: &str) -> usize {
+pub(super) fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-fn stamp(zone: Zone, t: Option<DateTime<Utc>>, fmt: &str) -> String {
+pub(super) fn stamp(zone: Zone, t: Option<DateTime<Utc>>, fmt: &str) -> String {
     match (t, zone) {
         (None, _) => String::new(),
         (Some(t), Zone::Utc) => t.format(fmt).to_string(),
@@ -87,7 +86,7 @@ fn stamp(zone: Zone, t: Option<DateTime<Utc>>, fmt: &str) -> String {
     }
 }
 
-fn commas(n: usize) -> String {
+pub(super) fn commas(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -99,7 +98,7 @@ fn commas(n: usize) -> String {
     out
 }
 
-fn line_count(n: usize) -> String {
+pub(super) fn line_count(n: usize) -> String {
     format!("{} line{}", commas(n), if n == 1 { "" } else { "s" })
 }
 
@@ -203,15 +202,15 @@ fn capped(text: &str, cap: Option<usize>, fetch: &str) -> String {
     format!("{head}\n…[+{} · {fetch}]\n{tail}", fmt_tok(cut).trim_start_matches('~'))
 }
 
-fn render_call(turn: &Turn, c: &Call, o: &Opts) -> String {
+fn render_call(turn: &Turn, c: &Call, mark: &str, o: &Opts) -> String {
     let summary = call_summary(&c.name, &c.input);
     match o.detail {
         Detail::Prose => String::new(),
-        Detail::Calls => format!("▸{} {}: {} → {}\n", c.k, c.name, summary, status(&c.result)),
+        Detail::Calls => format!("▸{} {}: {} → {}{mark}\n", c.k, c.name, summary, status(&c.result)),
         Detail::Results | Detail::Full => {
             let cap = (o.detail == Detail::Results).then_some(o.cap);
             let fetch = format!("{} show {} {}.{}", o.cmd, o.session, turn.addr(), c.k);
-            let mut out = format!("▸{} {}: {}\n", c.k, c.name, summary);
+            let mut out = format!("▸{} {}: {}{mark}\n", c.k, c.name, summary);
             let input = input_text(&c.name, &c.input);
             if input.contains('\n') || summary.contains('…') {
                 out.push_str(&indent(&capped(&input, cap, &fetch)));
@@ -254,22 +253,10 @@ fn render_unit(doc: &Doc, u: &Unit, o: &Opts) -> String {
                 }
             }
             Part::Image => out.push_str("[image]\n"),
-            Part::Call(c) => out.push_str(&render_call(turn, c, o)),
+            Part::Call(c) => out.push_str(&render_call(turn, c, doc.origin.marks.spawn(turn.n, c.k), o)),
         }
     }
     out
-}
-
-/// One piece of output that is never split: printed whole or left for the continuation.
-struct Piece {
-    text: String,
-    /// The address a continuation starts from to begin with this piece.
-    start: String,
-    /// Ordinals of the first and last turn it covers.
-    n: usize,
-    last: usize,
-    /// What `show` takes to print this piece alone.
-    whole: String,
 }
 
 /// The text of each unit, with a turn header on the first unit of every turn.
@@ -289,59 +276,17 @@ pub(super) fn unit_texts(doc: &Doc, units: &[Unit], o: &Opts) -> Vec<String> {
     out
 }
 
-/// Print pieces up to the budget, then say what is left and the command that continues.
-fn emit(pieces: Vec<Piece>, o: &Opts, sub: &str, flags: &str) -> String {
-    let total: usize = pieces.iter().map(|p| chars(&p.text)).sum();
-    let limit = match o.budget {
-        Some(b) if total > b * 4 => b * 4,
-        _ => return pieces.into_iter().map(|p| p.text).collect(),
-    };
-    let mut out = String::new();
-    let mut used = 0usize;
-    let mut shown = 0usize;
-    for p in &pieces {
-        let size = chars(&p.text);
-        if shown == 0 && size > limit {
-            let end = p.text.char_indices().nth(limit).map_or(p.text.len(), |(i, _)| i);
-            out.push_str(p.text[..end].trim_end());
-            out.push_str(&format!(
-                "\n…[cut at the budget, +{} of this piece left · {} show {} {} -o <file>]\n\n",
-                fmt_tok(size - limit).trim_start_matches('~'),
-                o.cmd,
-                o.session,
-                p.whole
-            ));
-            used += size;
-            shown = 1;
-            break;
-        }
-        if used + size > limit {
-            break;
-        }
-        out.push_str(&p.text);
-        used += size;
-        shown += 1;
-    }
-    let range = format!("#{}–#{}", pieces[0].n, pieces[shown - 1].last);
-    match pieces.get(shown) {
-        Some(next) => out.push_str(&format!(
-            "── budget reached: {range} shown, {} left · continue: {} {sub} {} --from {}{flags} · or add -o <file> to write it all\n",
-            fmt_tok(total - used),
-            o.cmd,
-            o.session,
-            next.start
-        )),
-        None => out.push_str(&format!("── end of range: {range} shown\n")),
-    }
-    out
-}
-
 fn range_flags(doc: &Doc, to: Option<Addr>) -> String {
     to.map(|a| format!(" --to {}", doc.addr_str(a))).unwrap_or_default()
 }
 
 /// The conversation in `slices` as text.
 pub fn read(doc: &Doc, slices: &[Slice], to: Option<Addr>, o: &Opts) -> String {
+    read_framed(doc, slices, to, o, &Frame::default())
+}
+
+/// [`read`] inside `frame`.
+pub fn read_framed(doc: &Doc, slices: &[Slice], to: Option<Addr>, o: &Opts, frame: &Frame) -> String {
     let units = doc.units(slices);
     let texts = unit_texts(doc, &units, o);
     let pieces: Vec<Piece> = units
@@ -363,7 +308,7 @@ pub fn read(doc: &Doc, slices: &[Slice], to: Option<Addr>, o: &Opts) -> String {
     if o.detail == Detail::Results && o.cap != DEFAULT_CAP {
         flags.push_str(&format!(" --cap {}", o.cap));
     }
-    emit(pieces, o, "read", &flags)
+    emit(collapse::fold(doc, pieces, o, true), frame, o, "read", &flags)
 }
 
 /// Every character a turn holds: its text, tool inputs and tool results.
@@ -431,6 +376,11 @@ fn outline_entry(run: &[&Turn], preview: usize, o: &Opts) -> String {
 /// One entry per prompt and per reply: what the user asked, and for a reply (all its
 /// consecutive assistant turns) its tools, size and closing text.
 pub fn outline(doc: &Doc, slices: &[Slice], to: Option<Addr>, preview: usize, o: &Opts) -> String {
+    outline_framed(doc, slices, to, preview, o, &Frame::default())
+}
+
+/// [`outline`] inside `frame`.
+pub fn outline_framed(doc: &Doc, slices: &[Slice], to: Option<Addr>, preview: usize, o: &Opts, frame: &Frame) -> String {
     let mut pieces: Vec<Piece> = Vec::new();
     let mut segment = 0usize;
     let mut i = 0usize;
@@ -457,7 +407,7 @@ pub fn outline(doc: &Doc, slices: &[Slice], to: Option<Addr>, preview: usize, o:
     if preview != DEFAULT_PREVIEW {
         flags.push_str(&format!(" --preview {preview}"));
     }
-    emit(pieces, o, "outline", &flags)
+    emit(collapse::fold(doc, pieces, o, false), frame, o, "outline", &flags)
 }
 
 /// What the user typed: prompts, slash and `!` commands, and answers to the assistant's questions.
@@ -510,17 +460,7 @@ pub fn prompts(doc: &Doc, slices: &[Slice], to: Option<Addr>, full: bool, o: &Op
     if full {
         flags.push_str(" --full");
     }
-    emit(pieces, o, "prompts", &flags)
-}
-
-/// Which lines of a result `show` prints.
-#[derive(Debug, Clone, Default)]
-pub struct LineFilter {
-    /// 1-based inclusive `(first, last)`; no `last` runs to the end.
-    pub lines: Option<(usize, Option<usize>)>,
-    pub grep: Option<Regex>,
-    /// Lines shown around each `grep` match.
-    pub context: usize,
+    emit(pieces, &Frame::default(), o, "prompts", &flags)
 }
 
 /// One turn in full, or one tool call's input and result.
@@ -536,7 +476,8 @@ pub fn show(doc: &Doc, addr: Addr, filter: &LineFilter, o: &Opts) -> Result<Stri
     };
     let c = turn.calls().find(|c| c.k == k).expect("resolve validated the call number");
     let me = format!("{}.{k}", turn.addr());
-    let mut out = format!("── #{} {} {} · call {k} of {} · {}", turn.n, turn.kind.label(), turn.addr(), turn.call_count(), c.name);
+    let mark = doc.origin.marks.spawn(turn.n, k);
+    let mut out = format!("── #{} {} {} · call {k} of {} · {}{mark}", turn.n, turn.kind.label(), turn.addr(), turn.call_count(), c.name);
     let when = stamp(o.zone, turn.ts, "%m-%d %H:%M");
     if !when.is_empty() {
         out.push_str(&format!(" · {when}"));
@@ -552,75 +493,11 @@ pub fn show(doc: &Doc, addr: Addr, filter: &LineFilter, o: &Opts) -> Result<Stri
         out.push_str("result: (no result)\n");
         return Ok(out);
     };
-    let all: Vec<&str> = r.text.lines().collect();
     let err = if r.is_error { " · ERROR" } else { "" };
     let images = if r.images > 0 { format!(" · {} image(s)", r.images) } else { String::new() };
-    out.push_str(&format!("result{err} · {} · {}{images}:\n", fmt_tok(chars(&r.text)), line_count(all.len())));
+    out.push_str(&format!("result{err} · {} · {}{images}:\n", fmt_tok(chars(&r.text)), line_count(r.text.lines().count())));
 
-    let (first, last) = match filter.lines {
-        Some((a, b)) => (a.max(1), b.unwrap_or(all.len()).min(all.len())),
-        None => (1, all.len()),
-    };
-    if first > all.len() && !all.is_empty() {
-        bail!("--lines starts at {first} but the result has {} lines", all.len());
-    }
-    let wanted: Vec<usize> = match &filter.grep {
-        None => (first..=last).collect(),
-        Some(re) => {
-            let mut keep: Vec<usize> = Vec::new();
-            for i in first..=last {
-                if re.is_match(all[i - 1]) {
-                    let lo = i.saturating_sub(filter.context).max(first);
-                    let hi = (i + filter.context).min(last);
-                    let after = keep.last().copied().unwrap_or(0);
-                    keep.extend((lo..=hi).filter(|j| *j > after));
-                }
-            }
-            if keep.is_empty() {
-                out.push_str("    (no line matches)\n");
-            }
-            keep
-        }
-    };
-    let limit = o.budget.map(|b| b * 4);
-    let numbered = filter.grep.is_some();
-    let mut used = chars(&out);
-    let mut printed = 0usize;
-    for (idx, i) in wanted.iter().enumerate() {
-        let mut line = if numbered { format!("    {i}: {}\n", all[i - 1]) } else { format!("    {}\n", all[i - 1]) };
-        if let Some(limit) = limit {
-            let size = chars(&line);
-            if size > limit {
-                let end = line.char_indices().nth(limit).map_or(line.len(), |(j, _)| j);
-                line = format!("{}…[+{} chars of this line; -o <file> writes it whole]\n", &line[..end], commas(size - limit));
-            } else if used + size > limit && idx > 0 {
-                break;
-            }
-        }
-        used += chars(&line);
-        out.push_str(&line);
-        printed += 1;
-    }
-    if printed < wanted.len() {
-        let next = wanted[printed];
-        let mut cont = format!("{} show {} {me} --lines {next}-", o.cmd, o.session);
-        if let Some((_, Some(b))) = filter.lines {
-            cont.push_str(&b.to_string());
-        }
-        if let Some(re) = &filter.grep {
-            cont.push_str(&format!(" --grep '{}'", re.as_str()));
-            if filter.context > 0 {
-                cont.push_str(&format!(" -C {}", filter.context));
-            }
-        }
-        out.push_str(&format!(
-            "── budget reached: lines {}–{} of {} shown · continue: {cont} · or add -o <file> to write it all\n",
-            wanted[0],
-            wanted[printed - 1],
-            commas(all.len())
-        ));
-    }
-    Ok(out)
+    page(out, &r.text, filter, o, &me)
 }
 
 /// Characters `read` prints for the whole session at `detail`.
@@ -637,44 +514,12 @@ fn sizes(doc: &Doc, o: &Opts) -> [(Detail, usize); 4] {
     })
 }
 
-/// The subagent transcripts and workflow runs kept beside the session; neither is read.
-pub fn sidecars(doc: &Doc) -> (usize, usize) {
-    fn count(dir: &std::path::Path, ext: &str, deep: bool) -> usize {
-        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-        entries
-            .flatten()
-            .map(|e| e.path())
-            .map(|p| {
-                if p.is_dir() {
-                    if deep {
-                        count(&p, ext, deep)
-                    } else {
-                        0
-                    }
-                } else {
-                    // A workflow run keeps a journal.jsonl beside its agents' transcripts.
-                    let journal = p.file_name().is_some_and(|n| n == "journal.jsonl");
-                    usize::from(!journal && p.extension().is_some_and(|x| x == ext))
-                }
-            })
-            .sum()
-    }
-    if doc.provider == Provider::Agy {
-        // One manifest per subagent; Agy has no workflow runs.
-        return (SessionFiles::from_db(&doc.path).map_or(0, |f| count(&f.subagents_dir(), "json", false)), 0);
-    }
-    let dir = doc.path.with_extension("");
-    (count(&dir.join("subagents"), "jsonl", true), count(&dir.join("workflows"), "json", false))
-}
-
 struct Facts {
     span: Option<(DateTime<Utc>, DateTime<Utc>)>,
     prompts: usize,
     calls: usize,
     failed: usize,
     tools: Vec<(String, usize)>,
-    subagents: usize,
-    workflows: usize,
     sizes: [(Detail, usize); 4],
     chunks: usize,
 }
@@ -683,13 +528,12 @@ fn facts(doc: &Doc, o: &Opts) -> Facts {
     let stamps: Vec<DateTime<Utc>> = doc.turns.iter().filter_map(|t| t.ts).collect();
     let mut tools: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failed = 0usize;
-    for c in doc.turns.iter().filter(|t| t.kind == Kind::Assistant).flat_map(|t| t.calls()) {
+    for c in doc.model_calls() {
         *tools.entry(c.name.as_str()).or_default() += 1;
         failed += usize::from(c.result.as_ref().is_some_and(|r| r.is_error));
     }
     let mut tools: Vec<(String, usize)> = tools.into_iter().map(|(n, c)| (n.to_string(), c)).collect();
     tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let (subagents, workflows) = sidecars(doc);
     let all = doc.slices(None, None).unwrap_or_default();
     Facts {
         span: stamps.iter().min().copied().zip(stamps.iter().max().copied()),
@@ -697,19 +541,18 @@ fn facts(doc: &Doc, o: &Opts) -> Facts {
         calls: tools.iter().map(|(_, c)| c).sum(),
         failed,
         tools,
-        subagents,
-        workflows,
         sizes: sizes(doc, o),
         chunks: chunk::plan(doc, &all, &o.with_detail(Detail::Calls), chunk::DEFAULT_TARGET).len(),
     }
 }
 
 /// How big the session is and how to read it.
-pub fn info(doc: &Doc, o: &Opts) -> String {
+pub fn info(doc: &Doc, kin: &Kin, o: &Opts) -> String {
     let f = facts(doc, o);
     let mut out = format!(
-        "session  {}\nprovider {}\ntitle    {}\n",
+        "session  {}\n{}provider {}\ntitle    {}\n",
         doc.session_id,
+        about::origin(doc, o),
         doc.provider.as_str(),
         one_line(&doc.title, 100)
     );
@@ -746,18 +589,9 @@ pub fn info(doc: &Doc, o: &Opts) -> String {
     if !doc.models.is_empty() {
         out.push_str(&format!("models   {}\n", doc.models.join(" · ")));
     }
-    let mut unread: Vec<String> = Vec::new();
-    if f.subagents > 0 {
-        unread.push(format!("{} subagent transcripts", commas(f.subagents)));
-    }
-    if f.workflows > 0 {
-        unread.push(format!("{} workflow runs", commas(f.workflows)));
-    }
+    out.push_str(&about::children(kin, o));
     if doc.abandoned > 0 {
-        unread.push(format!("{} messages on abandoned branches", commas(doc.abandoned)));
-    }
-    if !unread.is_empty() {
-        out.push_str(&format!("not read {}\n", unread.join(" · ")));
+        out.push_str(&format!("not read {} messages on abandoned branches\n", commas(doc.abandoned)));
     }
     let size_of = |d: Detail| f.sizes.iter().find(|(x, _)| *x == d).map_or(0, |(_, n)| *n);
     out.push_str(&format!(
@@ -812,12 +646,14 @@ pub fn info(doc: &Doc, o: &Opts) -> String {
     out
 }
 
-pub fn info_json(doc: &Doc, o: &Opts) -> Value {
+pub fn info_json(doc: &Doc, kin: &Kin, o: &Opts) -> Value {
     let f = facts(doc, o);
     let sizes: serde_json::Map<String, Value> =
         f.sizes.iter().map(|(d, n)| (d.name().to_string(), json!(super::tok(*n)))).collect();
     json!({
         "session": doc.session_id,
+        "kind": doc.origin.kind.as_str(),
+        "origin": about::origin_json(doc),
         "provider": doc.provider.as_str(),
         "title": doc.title,
         "path": doc.path,
@@ -832,128 +668,18 @@ pub fn info_json(doc: &Doc, o: &Opts) -> Value {
         "failed_calls": f.failed,
         "segments": doc.segments,
         "tools": f.tools.iter().map(|(n, c)| json!({ "name": n, "count": c })).collect::<Vec<_>>(),
-        "not_read": { "subagents": f.subagents, "workflows": f.workflows, "abandoned_messages": doc.abandoned },
+        "children": about::children_json(kin),
+        "not_read": { "abandoned_messages": doc.abandoned },
         "tokens": sizes,
         "chunks_at_default_target": f.chunks,
         "file_bytes": doc.file_bytes,
     })
 }
 
-fn relative<'a>(doc: &Doc, path: &'a str) -> &'a str {
-    doc.cwd
-        .as_deref()
-        .and_then(|cwd| path.strip_prefix(cwd))
-        .map(|p| p.trim_start_matches('/'))
-        .filter(|p| !p.is_empty())
-        .unwrap_or(path)
-}
-
-/// Every file the range read, edited or wrote, in order of first touch.
-pub fn files(doc: &Doc, slices: &[Slice], o: &Opts) -> String {
-    #[derive(Default)]
-    struct Touch {
-        read: usize,
-        edit: usize,
-        write: usize,
-        turns: Vec<usize>,
-    }
-    let mut order: Vec<String> = Vec::new();
-    let mut by_path: std::collections::HashMap<String, Touch> = std::collections::HashMap::new();
-    for s in slices {
-        let turn = &doc.turns[s.turn];
-        for part in &turn.parts[s.lo..s.hi] {
-            let Part::Call(c) = part else { continue };
-            // Classified first: a tool that only names a file has not touched it.
-            let Some(kind) = op(&c.name).filter(|o| matches!(o, Op::Read | Op::Edit | Op::Write)) else { continue };
-            let Some(path) = call_path(&c.input) else { continue };
-            let touch = by_path.entry(path.to_string()).or_insert_with(|| {
-                order.push(path.to_string());
-                Touch::default()
-            });
-            match kind {
-                Op::Read => touch.read += 1,
-                Op::Write => touch.write += 1,
-                _ => touch.edit += 1,
-            }
-            if touch.turns.last() != Some(&turn.n) {
-                touch.turns.push(turn.n);
-            }
-        }
-    }
-    if order.is_empty() {
-        return "no file was read, edited or written through the file tools in this range\n".to_string();
-    }
-    let mut lines: Vec<String> = vec![format!("{} files · R read · E edit · W write (files touched only by shell commands are not listed)\n", order.len())];
-    for path in &order {
-        let t = &by_path[path];
-        let mut ops: Vec<String> = Vec::new();
-        for (tag, n) in [("R", t.read), ("E", t.edit), ("W", t.write)] {
-            if n > 0 {
-                ops.push(format!("{tag}{n}"));
-            }
-        }
-        let turns = match t.turns.as_slice() {
-            [one] => format!("#{one}"),
-            many => format!("#{}–#{} ({} turns)", many[0], many[many.len() - 1], many.len()),
-        };
-        lines.push(format!("{:<10} {}  {turns}\n", ops.join(" "), relative(doc, path)));
-    }
-    emit_lines(lines, o, "files")
-}
-
-/// The shell commands in the range, in order, with how each ended.
-pub fn commands(doc: &Doc, slices: &[Slice], failed_only: bool, o: &Opts) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for s in slices {
-        let turn = &doc.turns[s.turn];
-        for part in &turn.parts[s.lo..s.hi] {
-            let Part::Call(c) = part else { continue };
-            if op(&c.name) != Some(Op::Shell) {
-                continue;
-            }
-            let failed = c.result.as_ref().is_some_and(|r| r.is_error);
-            if failed_only && !failed {
-                continue;
-            }
-            let mark = match &c.result {
-                None => "none ",
-                Some(r) if r.is_error => "ERROR",
-                Some(_) => "ok   ",
-            };
-            let who = if c.name == "!" { " (user)" } else { "" };
-            lines.push(format!("#{} {}.{} {mark} {}{who}\n", turn.n, turn.addr(), c.k, call_summary(&c.name, &c.input)));
-        }
-    }
-    if lines.is_empty() {
-        return if failed_only { "no shell command failed in this range\n" } else { "no shell commands in this range\n" }.to_string();
-    }
-    lines.insert(0, format!("{} commands\n", lines.len()));
-    emit_lines(lines, o, if failed_only { "commands --failed" } else { "commands" })
-}
-
-/// Lines up to the budget, then how many were left out.
-pub(super) fn emit_lines(lines: Vec<String>, o: &Opts, what: &str) -> String {
-    let Some(limit) = o.budget.map(|b| b * 4) else { return lines.concat() };
-    let mut out = String::new();
-    let mut used = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        let size = chars(line);
-        if i > 1 && used + size > limit {
-            out.push_str(&format!(
-                "── budget reached: {} of {} lines shown · narrow with --from/--to, or add -o <file> to write all of `{what}`\n",
-                i,
-                lines.len()
-            ));
-            return out;
-        }
-        out.push_str(line);
-        used += size;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use regex::Regex;
+
     use super::super::testkit::*;
     use super::*;
 
@@ -1183,25 +909,20 @@ mod tests {
     }
 
     #[test]
-    fn files_and_commands_list_what_the_calls_touched() {
-        let doc = sample();
-        let o = opts(Detail::Calls);
-        let f = files(&doc, &all(&doc), &o);
-        assert!(f.contains("R1 E1      src/lib.rs  #2\n"), "{f}");
-        let c = commands(&doc, &all(&doc), false, &o);
-        assert!(c.contains("#2 b1b1b1b1.2 ERROR cargo test\n"), "{c}");
-        assert_eq!(commands(&doc, &all(&doc), true, &o).lines().count(), 2);
-    }
-
-    #[test]
     fn info_says_how_big_the_session_is_and_what_to_run_next() {
         let doc = sample();
-        let text = info(&doc, &opts(Detail::Calls));
+        let kin = Kin::default();
+        let text = info(&doc, &kin, &opts(Detail::Calls));
         assert!(text.contains("turns    4 (2 prompts) · 3 tool calls, 1 failed\n"), "{text}");
         assert!(text.contains("tools    Bash 1 · Edit 1 · Read 1\n"), "{text}");
         assert!(text.contains("span     2026-03-01 10:00 → 2026-03-01 10:09\n"), "{text}");
         assert!(text.contains("next     the whole session fits one call: ccm session read S\n"), "{text}");
-        let j = info_json(&doc, &opts(Detail::Calls));
+        assert!(text.starts_with(&format!("session  {}\nkind     session\nprovider claude\n", doc.session_id)), "{text}");
+        assert!(!text.contains("children") && !text.contains("not read"), "{text}");
+        let j = info_json(&doc, &kin, &opts(Detail::Calls));
+        assert_eq!((j["kind"].clone(), j["origin"].clone()), (json!("session"), Value::Null));
+        assert_eq!(j["not_read"], json!({ "abandoned_messages": 0 }));
+        assert_eq!(j["children"]["workflows"], 0);
         assert_eq!(j["turns"], 4);
         assert_eq!(j["failed_calls"], 1);
     }

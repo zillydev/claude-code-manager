@@ -3,6 +3,9 @@
 
 use serde_json::Value;
 
+use super::one_line;
+use crate::session::display;
+
 /// What a call does, the same for every CLI's spelling of the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -12,6 +15,9 @@ pub enum Op {
     Write,
     Ask,
     Agent,
+    Workflow,
+    Swarm,
+    Message,
 }
 
 impl Op {
@@ -23,10 +29,13 @@ impl Op {
             Op::Write => "write",
             Op::Ask => "ask",
             Op::Agent => "agent",
+            Op::Workflow => "workflow",
+            Op::Swarm => "swarm",
+            Op::Message => "message",
         }
     }
 
-    pub const ALL: [Op; 6] = [Op::Shell, Op::Read, Op::Edit, Op::Write, Op::Ask, Op::Agent];
+    pub const ALL: [Op; 9] = [Op::Shell, Op::Read, Op::Edit, Op::Write, Op::Ask, Op::Agent, Op::Workflow, Op::Swarm, Op::Message];
 
     pub fn parse(s: &str) -> Option<Op> {
         Op::ALL.into_iter().find(|o| o.as_str() == s)
@@ -41,7 +50,10 @@ pub fn op(name: &str) -> Option<Op> {
         "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => Op::Edit,
         "Write" | "write_file" | "write_to_file" => Op::Write,
         "AskUserQuestion" | "ask_question" => Op::Ask,
-        "Agent" | "Task" | "invoke_subagent" => Op::Agent,
+        "Agent" | "Task" | "invoke_subagent" | WORKFLOW_AGENT => Op::Agent,
+        "Workflow" | "run_workflow" => Op::Workflow,
+        "swarm" | "swarm_wait" | "manage_subagents" => Op::Swarm,
+        "SendMessage" | "send_message" | "post_message" | "read_board" => Op::Message,
         _ => return None,
     })
 }
@@ -52,6 +64,84 @@ pub fn call_path(input: &Value) -> Option<&str> {
     ["file_path", "notebook_path", "path", "Path", "TargetFile", "AbsolutePath"]
         .iter()
         .find_map(|k| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+}
+
+/// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.
+pub fn input_text(name: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default();
+    let edit = |path: &str, old: &str, new: &str| format!("{}\n--- old\n{}\n+++ new\n{}", s(path), s(old), s(new));
+    let write = |path: &str, content: &str| format!("{}\n{}", s(path), s(content));
+    match name {
+        "Bash" | "!" => s("command").to_string(),
+        "run_command" => s("CommandLine").to_string(),
+        "task" => s("summary").to_string(),
+        WORKFLOW_AGENT => s("prompt").to_string(),
+        "Edit" => edit("file_path", "old_string", "new_string"),
+        "edit_file" => edit("Path", "Target", "Replacement"),
+        "replace_file_content" => edit("TargetFile", "TargetContent", "ReplacementContent"),
+        "multi_replace_file_content" => {
+            let chunk = |c: &Value| {
+                let part = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default();
+                format!("\n--- old\n{}\n+++ new\n{}", part("TargetContent"), part("ReplacementContent"))
+            };
+            let chunks: String = input.get("ReplacementChunks").and_then(Value::as_array).into_iter().flatten().map(chunk).collect();
+            format!("{}{chunks}", s("TargetFile"))
+        }
+        "Write" => write("file_path", "content"),
+        "write_file" => write("Path", "Content"),
+        "write_to_file" => write("TargetFile", "CodeContent"),
+        _ => match input {
+            Value::Object(map) if map.len() == 1 => match map.values().next() {
+                Some(Value::String(v)) => v.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            },
+            Value::Object(map) => map
+                .iter()
+                .map(|(k, v)| match v {
+                    Value::String(v) if v.contains('\n') => format!("{k}:\n{v}"),
+                    Value::String(v) => format!("{k}: {v}"),
+                    v => format!("{k}: {v}"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Value::Null => String::new(),
+            v => v.to_string(),
+        },
+    }
+}
+
+/// One line naming what a call did.
+pub fn call_summary(name: &str, input: &Value) -> String {
+    match name {
+        "Bash" | "!" | "task" | "run_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
+        WORKFLOW_AGENT => workflow_agent_summary(input),
+        _ => display::tool_input_summary(name, input),
+    }
+}
+
+/// The tool name a workflow document gives each of its agents' calls.
+pub const WORKFLOW_AGENT: &str = "workflow_agent";
+
+/// `<label> [<agentId first 8> · <model> · <n> calls · <secs>s]`, leaving out what the run did not record.
+fn workflow_agent_summary(input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let n = |k: &str| input.get(k).and_then(Value::as_u64);
+    let facts: Vec<String> = [
+        s("agentId").map(|id| id.chars().take(8).collect()),
+        s("model").map(str::to_string),
+        n("toolCalls").map(|c| format!("{c} calls")),
+        n("durationMs").map(|ms| format!("{}s", (ms + 500) / 1000)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let label = s("label").unwrap_or("agent");
+    if facts.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} [{}]", facts.join(" · "))
+    }
 }
 
 /// What a question call's result says the user answered.
@@ -93,6 +183,14 @@ pub fn answers(result: &str, questions: &[&str]) -> Answers {
         }
     }
     Answers { values, skipped: !numbered.is_empty() && numbered.iter().all(|(_, v)| v == SKIPPED) }
+}
+
+/// A question call's answers, read against its input's questions; `None` for any other call or one with no result.
+pub fn call_answers(c: &super::Call) -> Option<Answers> {
+    let result = c.result.as_ref().filter(|_| op(&c.name) == Some(Op::Ask))?;
+    let questions: Vec<&str> =
+        c.input.get("questions").and_then(Value::as_array).into_iter().flatten().map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default()).collect();
+    Some(answers(&result.text, &questions))
 }
 
 /// Antigravity's answers: each `A<n>:` line opens the nth question's answer, which runs to the next one.
@@ -176,7 +274,11 @@ mod tests {
         assert_eq!(op("view_file"), Some(Op::Read));
         assert_eq!(op("multi_replace_file_content"), Some(Op::Edit));
         assert_eq!(op("ask_question"), Some(Op::Ask));
-        assert_eq!(op("invoke_subagent"), Some(Op::Agent));
+        assert_eq!([op("invoke_subagent"), op(WORKFLOW_AGENT)], [Some(Op::Agent); 2]);
+        assert_eq!(op("run_workflow"), op("Workflow"));
+        assert_eq!(op("Workflow").map(Op::as_str), Some("workflow"));
+        assert_eq!([op("swarm"), op("swarm_wait"), op("manage_subagents")], [Some(Op::Swarm); 3]);
+        assert_eq!([op("SendMessage"), op("send_message"), op("post_message"), op("read_board")], [Some(Op::Message); 4]);
         assert_eq!(op("Grep"), None);
         assert!(Op::ALL.iter().all(|o| Op::parse(o.as_str()) == Some(*o)));
     }

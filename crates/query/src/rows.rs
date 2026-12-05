@@ -6,12 +6,14 @@ use std::collections::HashMap;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
+use claude_code_manager_core::session::reader::family::Family;
 use claude_code_manager_core::session::reader::view::{self, Detail, Opts, Zone};
 use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, op, Call, Doc, Kind, Op, Part, Turn};
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::store::agy::transcript::Reading;
 use claude_code_manager_core::store::paths;
 
+use crate::children::{self, ChildRows};
 use crate::derive;
 use crate::facts::{self, CallFacts, Facts};
 
@@ -138,9 +140,10 @@ pub struct SessionRows {
     pub reply_rows: Vec<ReplyRow>,
     pub question_rows: Vec<QuestionRow>,
     pub event_rows: Vec<EventRow>,
+    pub children: ChildRows,
 }
 
-fn turn_text(turn: &Turn) -> String {
+pub(crate) fn turn_text(turn: &Turn) -> String {
     match turn.kind {
         Kind::Bash => turn.calls().next().map(|c| input_text(&c.name, &c.input)).unwrap_or_default(),
         Kind::Task => {
@@ -174,11 +177,16 @@ fn closing(turn: &Turn) -> (Option<usize>, bool) {
     (at, ends_on_text)
 }
 
+/// Whether the user declined or interrupted the call: its provider's facts say, else its result's text does.
+pub fn rejected(c: &Call, facts: Option<&CallFacts>) -> bool {
+    facts.and_then(|f| f.rejected).unwrap_or_else(|| c.result.as_ref().is_some_and(|r| derive::rejected(&r.text)))
+}
+
 fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
     let kind = op(&c.name);
     let programs = (kind == Some(Op::Shell)).then(|| derive::programs(&input_text(&c.name, &c.input)));
     let failed = c.result.as_ref().is_some_and(|r| r.is_error);
-    let rejected = facts.and_then(|f| f.rejected).unwrap_or_else(|| c.result.as_ref().is_some_and(|r| derive::rejected(&r.text)));
+    let rejected = rejected(c, facts);
     let caps = c.result.as_ref().map(|r| derive::result_caps(&r.text, failed));
     let called = facts.and_then(|f| f.called).or(turn.ts);
     let duration_ms = facts.and_then(|f| Some((f.answered? - f.called?).num_milliseconds()));
@@ -287,6 +295,15 @@ fn link_replies(turns: &mut [TurnRow], closings: &[(Option<usize>, bool)], last_
     replies
 }
 
+/// Adds `t` to `total` slot by slot; a slot the total does not report stays unreported.
+pub fn add_tokens(total: &mut [Option<u64>; 4], t: [Option<u64>; 4]) {
+    for (total, slot) in total.iter_mut().zip(t) {
+        if let (Some(total), Some(n)) = (total.as_mut(), slot) {
+            *total += n;
+        }
+    }
+}
+
 /// A session as read off disk, before its rows are built.
 pub enum Source<'a> {
     /// A Claude Code transcript, and the name of its project directory.
@@ -339,11 +356,7 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
             }
         }
         if let Some(t) = tf.tokens {
-            for (total, slot) in totals.iter_mut().zip(t) {
-                if let (Some(total), Some(n)) = (total.as_mut(), slot) {
-                    *total += n;
-                }
-            }
+            add_tokens(&mut totals, t);
         }
         let tool_ids: Vec<&str> = turn.calls().map(|c| c.id.as_str()).collect();
         let (key_text, key_ids) = if tf.key_content { (text.as_str(), &tool_ids[..]) } else { ("", &[][..]) };
@@ -388,7 +401,8 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
     }
 
     let stamps: Vec<DateTime<Utc>> = doc.turns.iter().filter_map(|t| t.ts).collect();
-    let (subagents, workflows) = view::sidecars(doc);
+    let family = Family::of(doc);
+    let counts = family.counts();
     let opts = Opts { detail: Detail::Calls, cap: view::DEFAULT_CAP, budget: None, zone: Zone::Utc, cmd: "ccm session".into(), session: "00000000".into() };
     SessionRows {
         project: cwd.as_deref().map(paths::label_from_cwd),
@@ -402,8 +416,8 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
         failed: turn_rows.iter().map(|t| t.failed).sum(),
         compactions: doc.segments.saturating_sub(1),
         abandoned: doc.abandoned,
-        subagents,
-        workflows,
+        subagents: counts.agents(),
+        workflows: counts.workflows,
         tokens: totals,
         read_chars: view::read_chars(doc, Detail::Calls, &opts),
         stamp,
@@ -413,5 +427,6 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
         reply_rows,
         question_rows: question_rows_all,
         event_rows,
+        children: children::of(doc, &family),
     }
 }

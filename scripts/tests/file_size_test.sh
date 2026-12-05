@@ -19,10 +19,9 @@ fail() { printf 'FAIL %s: %s\n' "${T-?}" "$*" >&2; exit 1; }
 # shrinks and dropped once it is ≤600, so a grandfathered file can never regrow.
 GRANDFATHERED='1208 crates/core/src/session/render.rs
 1123 crates/app/src/chat/host.rs
-954 crates/core/src/session/reader/view.rs
+678 crates/core/src/session/reader/view.rs
 767 crates/app/src/chat/protocol.rs
-758 crates/core/src/store/agy/mod.rs
-665 crates/core/src/session/reader/mod.rs'
+758 crates/core/src/store/agy/mod.rs'
 
 # Prod lines: a .rs file's lines before the #[cfg(test)] module that starts its tests, all lines of anything else. A
 # #[cfg(test)] on any other item (a helper fn, a use) counts with it. awk counts a last line with no trailing newline.

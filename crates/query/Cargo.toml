@@ -13,6 +13,7 @@ rayon = "1"
 anyhow = "1"
 chrono = "0.4"
 regex = "1"
+serde = { version = "1", features = ["derive"] }
 # preserve_order: stored JSON keeps the key order it was written in, whichever crates are built alongside
 # (the app turns the feature on for the whole workspace build; the CLI alone would not).
 serde_json = { version = "1", features = ["preserve_order"] }

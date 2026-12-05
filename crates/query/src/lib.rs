@@ -3,6 +3,7 @@
 //! The transcripts stay the only source of truth: deleting the store loses nothing.
 
 pub mod check;
+pub mod children;
 pub mod derive;
 pub mod facts;
 pub mod find;

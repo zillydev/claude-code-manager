@@ -29,9 +29,8 @@ fn fnv(text: &str) -> String {
 
 #[test]
 fn the_rows_stored_from_the_fixture_are_pinned_to_the_store_version() {
-    let root = mixed_corpus();
-    let s = root.all();
-    let hash = fnv(&format!("{}{}", store::SCHEMA, dump(s.conn())));
+    let (mixed, family) = (mixed_corpus(), family_corpus());
+    let hash = fnv(&format!("{}{}{}", store::SCHEMA, dump(mixed.all().conn()), dump(family.all().conn())));
     assert_eq!(
         hash,
         store::ROWS_HASH,
@@ -419,7 +418,7 @@ fn every_report_runs_on_the_fixture() {
         ");
     assert_eq!(run("silent"), "error  n  sessions  programs  last_seen  examples\n(no rows)\n");
     assert_eq!(report::REPORTS.len(), 12);
-    assert!(report::SCHEMA.chars().count() / 4 < 900, "the schema is meant to cost under 900 tokens");
+    assert!(report::SCHEMA.chars().count() / 4 < 1200, "the schema is meant to cost under 1,200 tokens");
 }
 
 #[test]
@@ -678,7 +677,8 @@ fn check_says_whether_each_quote_is_at_its_address() {
     ]
     .join("\n")
         + "\n";
-    let checked = check::check(s.conn(), &file).unwrap();
+    let roots = root.roots();
+    let checked = check::check(&mut check::Sources::new(s.conn(), &roots), &file).unwrap();
     insta::assert_snapshot!(checked.report, @r#"
         9 quotes · 3 ok · 2 moved · 1 ambiguous · 2 missing · 1 invalid
         L3 moved → aaaaaaaa #6  aaaaaaaa #1  "run the whole suite first, then ask me"
@@ -704,7 +704,7 @@ fn check_says_whether_each_quote_is_at_its_address() {
     let statuses: Vec<check::Status> = checked.results.iter().map(|(_, st)| st.clone()).collect();
     assert_eq!(statuses[..7], [Ok, Ok, Moved("aaaaaaaa #6".into()), Ambiguous, Missing, Moved("cccccccc #9".into()), Missing]);
     // Checking what `--fix` wrote changes nothing more.
-    assert_eq!(check::check(s.conn(), &checked.fixed).unwrap().fixed, checked.fixed);
+    assert_eq!(check::check(&mut check::Sources::new(s.conn(), &roots), &checked.fixed).unwrap().fixed, checked.fixed);
 }
 
 #[test]

@@ -41,11 +41,7 @@ pub fn result_caps(text: &str, failed: bool) -> (String, Option<String>) {
     (head(text, FAILED_HEAD).to_string(), Some(tail(text, FAILED_TAIL).to_string()))
 }
 
-/// Whether the user declined the call or interrupted it, going by the sentence the harness writes as its result.
-pub fn rejected(result: &str) -> bool {
-    result.starts_with("The user doesn't want to proceed with this tool use")
-        || result.starts_with("[Request interrupted by user for tool use]")
-}
+pub use claude_code_manager_core::session::reader::stats::rejected;
 
 const MULTIPLEXERS: &[&str] = &[
     "git", "cargo", "make", "npm", "pnpm", "yarn", "bun", "gh", "docker", "kubectl", "brew", "go", "uv", "gcloud",

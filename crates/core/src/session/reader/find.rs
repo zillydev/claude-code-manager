@@ -3,7 +3,10 @@
 use anyhow::{bail, Context, Result};
 use regex::{Regex, RegexBuilder};
 
-use super::view::{emit_lines, Opts};
+use super::paging::emit_lines;
+use super::view::Opts;
+use super::tool::WORKFLOW_AGENT;
+use super::workflow::is_preview;
 use super::{input_text, one_line, op, Doc, Kind, Op, Part, Slice};
 
 /// Which parts of the conversation a search looks at.
@@ -19,7 +22,7 @@ impl Fields {
 
     /// `--op`: what a call does, whichever CLI's tool made it.
     pub fn op(s: &str) -> Result<Op> {
-        Op::parse(s).with_context(|| format!("--op takes shell, read, edit, write, ask or agent, got '{s}'"))
+        Op::parse(s).with_context(|| format!("--op takes shell, read, edit, write, ask, agent, workflow, swarm or message, got '{s}'"))
     }
 
     /// Parse a comma-separated list of `prose`, `calls`, `results`.
@@ -67,14 +70,42 @@ pub fn pattern(text: &str, fixed: bool, case_sensitive: bool) -> Result<Regex> {
 /// One piece of text that matched: a turn's prose, a call's input or a call's result.
 #[derive(Debug, Clone)]
 pub struct Hit {
-    /// `#n <address> <field> <snippet>`, as `find` prints it.
-    pub line: String,
-    /// Matches in that piece of text.
-    pub count: usize,
-    /// `prose`, `calls` or `results`.
-    pub field: &'static str,
     /// The turn's ordinal.
     pub turn: usize,
+    /// The call's `k`, for a call's input or result.
+    pub call: Option<usize>,
+    /// The turn's or call's address: `<turn id>` or `<turn id>.<k>`.
+    pub at: String,
+    /// `prose`, `calls` or `results`.
+    pub field: &'static str,
+    /// The field's label and the text around the first match: `result  L3 <snippet>`.
+    pub text: String,
+    /// Matches in that piece of text.
+    pub count: usize,
+}
+
+impl Hit {
+    /// `#n <address> <field> <snippet>`, as `find` prints it.
+    pub fn line(&self) -> String {
+        format!("#{} {} {}", self.turn, self.at, self.what())
+    }
+
+    /// `#n` or `#n.k`: where the hit is, by ordinal.
+    pub fn loc(&self) -> String {
+        match self.call {
+            Some(k) => format!("#{}.{k}", self.turn),
+            None => format!("#{}", self.turn),
+        }
+    }
+
+    /// The field and snippet, with how many times the text matched when more than once.
+    pub fn what(&self) -> String {
+        if self.count > 1 {
+            format!("{}  ×{}", self.text, self.count)
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 /// The text around the first match, on one line.
@@ -113,26 +144,27 @@ pub fn hits(doc: &Doc, slices: &[Slice], q: &Query) -> Vec<Hit> {
             match part {
                 Part::Text(text) if q.fields.prose && tool.is_none() && q.op.is_none() => {
                     if let Some((count, snip, _)) = probe(&q.re, text) {
-                        let line = format!("#{} {} prose   {snip}", turn.n, turn.addr());
-                        hits.push(Hit { line, count, field: "prose", turn: turn.n });
+                        let text = format!("prose   {snip}");
+                        hits.push(Hit { turn: turn.n, call: None, at: turn.addr(), field: "prose", text, count });
                     }
                 }
                 Part::Call(c) => {
                     if tool.as_deref().is_some_and(|t| !c.name.to_lowercase().contains(t)) || q.op.is_some_and(|o| op(&c.name) != Some(o)) {
                         continue;
                     }
-                    let addr = format!("{}.{}", turn.addr(), c.k);
+                    let hit = |field, text, count| Hit { turn: turn.n, call: Some(c.k), at: format!("{}.{}", turn.addr(), c.k), field, text, count };
+                    // A workflow agent's prompt or result can be the run record's ~400-character preview.
+                    let preview = |text: &str| if c.name == WORKFLOW_AGENT && is_preview(text) { " (preview)" } else { "" };
                     if q.fields.calls {
-                        let text = format!("{}: {}", c.name, input_text(&c.name, &c.input));
+                        let input = input_text(&c.name, &c.input);
+                        let text = format!("{}: {input}", c.name);
                         if let Some((count, snip, _)) = probe(&q.re, &text) {
-                            let line = format!("#{} {addr} call    {snip}", turn.n);
-                            hits.push(Hit { line, count, field: "calls", turn: turn.n });
+                            hits.push(hit("calls", format!("call{}    {snip}", preview(&input)), count));
                         }
                     }
                     if let Some(r) = c.result.as_ref().filter(|_| q.fields.results) {
-                        if let Some((count, snip, at)) = probe(&q.re, &r.text) {
-                            let line = format!("#{} {addr} result  L{at} {snip}", turn.n);
-                            hits.push(Hit { line, count, field: "results", turn: turn.n });
+                        if let Some((count, snip, line)) = probe(&q.re, &r.text) {
+                            hits.push(hit("results", format!("result{}  L{line} {snip}", preview(&r.text)), count));
                         }
                     }
                 }
@@ -144,8 +176,8 @@ pub fn hits(doc: &Doc, slices: &[Slice], q: &Query) -> Vec<Hit> {
 }
 
 /// `prose N · calls N · results N`: matches by the kind of text they are in.
-pub fn tally(hits: &[Hit]) -> String {
-    let per = |field: &str| hits.iter().filter(|h| h.field == field).map(|h| h.count).sum::<usize>();
+pub fn tally<'a>(hits: impl IntoIterator<Item = &'a Hit> + Clone) -> String {
+    let per = |field: &str| hits.clone().into_iter().filter(|h| h.field == field).map(|h| h.count).sum::<usize>();
     format!("prose {} · calls {} · results {}", per("prose"), per("calls"), per("results"))
 }
 
@@ -155,32 +187,36 @@ pub fn find(doc: &Doc, slices: &[Slice], q: &Query, o: &Opts) -> String {
     if hits.is_empty() {
         return format!("no match for /{}/ in this range\n", q.re.as_str());
     }
-    let total: usize = hits.iter().map(|h| h.count).sum();
     let mut turns: Vec<usize> = hits.iter().map(|h| h.turn).collect();
     turns.dedup();
-    let mut head = format!(
-        "{total} match{} in {} turn{} ({})",
-        if total == 1 { "" } else { "es" },
-        turns.len(),
-        if turns.len() == 1 { "" } else { "s" },
-        tally(&hits)
-    );
-    if hits.len() > q.max {
-        head.push_str(&format!(
-            " · first {} of {} places shown: narrow with --in, --tool, --op, --role or --from/--to, or raise --max",
-            q.max,
-            hits.len()
-        ));
+    let lines = hits.iter().map(Hit::line).collect();
+    listing(&hits, &plural(turns.len(), "turn"), lines, q, o, "--in, --tool, --op, --role or --from/--to", "--from/--to")
+}
+
+/// `n thing` or `n things`.
+pub(super) fn plural(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The header (`5 matches in <place> (prose 2 · calls 0 · results 3)`) over the first `--max` of `lines`, one per
+/// hit (the caller may leave out the rest), up to the budget. `narrow` says how to see fewer places, `budget` fewer
+/// lines.
+pub(super) fn listing<'a>(
+    hits: impl IntoIterator<Item = &'a Hit> + Clone,
+    place: &str,
+    lines: Vec<String>,
+    q: &Query,
+    o: &Opts,
+    narrow: &str,
+    budget: &str,
+) -> String {
+    let (total, places) = hits.clone().into_iter().fold((0, 0), |(n, p), h| (n + h.count, p + 1));
+    let mut head = format!("{total} match{} in {place} ({})", if total == 1 { "" } else { "es" }, tally(hits));
+    if places > q.max {
+        head.push_str(&format!(" · first {} of {places} places shown: narrow with {narrow}, or raise --max", q.max));
     }
-    let mut lines = vec![format!("{head}\n")];
-    lines.extend(hits.iter().take(q.max).map(|h| {
-        if h.count > 1 {
-            format!("{}  ×{}\n", h.line, h.count)
-        } else {
-            format!("{}\n", h.line)
-        }
-    }));
-    emit_lines(lines, o, "find")
+    let shown = lines.into_iter().take(q.max).map(|l| l + "\n");
+    emit_lines(std::iter::once(format!("{head}\n")).chain(shown).collect(), o, "find", budget)
 }
 
 #[cfg(test)]

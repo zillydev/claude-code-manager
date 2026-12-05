@@ -8,20 +8,24 @@ description: Use when asked about a Claude Code or Antigravity CLI (`agy`) sessi
 - **Many sessions** (patterns, recurring failures, corrections, retros, "how we did X before"): read `across-sessions.md` beside this file and use `ccm sessions`. Never loop `ccm session` — fork/resume copies make up ~1/3 of transcript lines and double-count.
 - **One session, no id yet** ("my last session on this repo"): find `<s>` with `ccm sessions list --project <name> --since 7d`.
 
-Never read, grep, or jq raw session files. Claude Code `.jsonl` files are mostly base64 images, thinking signatures, and duplicated tool output. Antigravity CLI splits each session across `brain/<id>/.system_generated/logs/transcript[_full].jsonl` (step text) and `conversations/<id>.db` (Esc-canceled steps, backgrounded command final statuses, call/result pairing), so neither raw file is complete.
+Never read, grep, or jq raw session or child files (`subagents/`, `workflows/`, `swarm/`). Claude Code `.jsonl` files are mostly base64 images, thinking signatures, and duplicated tool output. Antigravity CLI splits each session across `brain/<id>/.system_generated/logs/transcript[_full].jsonl` (step text) and `conversations/<id>.db` (Esc-canceled steps, backgrounded command final statuses, call/result pairing), so neither raw file is complete.
 
 ## Target and addresses
 
 Use `ccm` (fallback: `claude-code-manager`; if neither exists, tell the user to run `cargo install --path crates/cli` in a `claude-manager` checkout and stop).
 
 - **`<s>`:** session id, unique 4+ char prefix (8 is typical), or file path (`.jsonl`, `conversations/<id>.db`, or `transcript[_full].jsonl`). Searches `~/.claude` and `~/.gemini/antigravity-cli`; `--root` / `--agy-root` (before `session`) override them and omit the other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT`) is set.
+- **Child `<s>`:** `<session>/<child>` opens what a session started (copy addresses from `tree <s>` or `[→ <addr>]`): a workflow run (`da50b299/wf_c9ba42b7`), a subagent or workflow agent (`da50b299/a6563289`), a teammate or swarm worker by name (`4493c77f/companion-latest-main`, `0a572bd7/stage2-integrator`), an Agy child uuid prefix, or the swarm board (`0a572bd7/board`). Bare child id prefixes (`wf_c9ba42b7`, `a6563289`, `bc96853b`) and direct child file paths (`agent-<id>.jsonl`, `wf_<id>.json`, `board.jsonl`, child `.db`) also work when no top-level session id shares the prefix; names and `board` require `<session>/`.
+- **Kinds:** `info` prints the document's `kind` (`session`, `subagent`, `teammate`, `workflow_agent`, `swarm_worker`, `workflow`, `swarm_board`) with its parent and spawning call. Children add turn kinds: `phase` (a workflow phase, its agents as `workflow_agent` calls) and `brief`/`post` (a board message).
 - **Turn:** printed `#n <kind> <8-char-id>` (`-` if uuid-less). Address by `n` (digits only — **no `#`**) or any unique 4+ hex prefix of a message id. Cite a turn by its id in anything kept; `#n` is a position in the current rendering. A reply is one turn however many messages and tool calls it holds; a stop is its own `interrupt` turn.
 - **Call:** `<turn>.<k>`, 1-based (`13.4`, `8fa93966.4`).
 - **Range:** `--from <addr> --to <addr>` (inclusive; either end optional; accepts `<turn>` or `<turn>.<k>`). Works on `prompts`, `outline`, `read`, `find`, `chunks`, `files`, and `commands`. Pass both when the user gives two message ids.
 
 ## Reading one session
 
-Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI and its `next` line chooses the path:
+Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI, its `children` line flags delegated work, and its `next` line sizes `<s>` itself:
+
+- **When `info` prints `children` and the question touches delegated work** (what was investigated, edited, run, or coordinated), do not stop at the parent transcript even if it fits: run `tree <s>` to locate children, open `<sid>/board` first for a swarm or `<sid>/wf_…` for a workflow, follow `[→ <addr>]` on spawning calls, or pass `--tree` to `find`/`files`/`commands`.
 
 1. **Fits (`<= 6K` tok, or `<= 40K` tok via file):** `ccm session read <s>`, or `ccm session read <s> -o <scratch-file>` and inspect with your file-reading tool. Put `-o` files in a scratch/temp dir (create parent dirs first; `-o` does not `mkdir -p`), never in the repo working tree.
 2. **Too large, targeted question:** locate, then fetch.
@@ -30,23 +34,27 @@ Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI 
 |---|---|
 | `prompts <s> [--full]` | User turns, slash/`!` commands, and question answers (`answer`). Truncated at 600 chars unless `--full`. |
 | `outline <s> [--preview N]` | One entry per prompt/reply (tools, failures, size, closing text), `task` turns, and segments. |
-| `find <s> '<regex>'` | Rust regex (`-s` case-sensitive, `-F` literal, `--max N` default 40); one line per matching block (`×N` = N matches; snippet and result `L<n>` are match 1 only). |
+| `find <s> '<regex>' [--tree]` | Rust regex (`-s` case-sensitive, `-F` literal, `--max N` default 40); one line per matching block (`×N` = N matches; snippet and result `L<n>` are match 1 only). |
 | `read <s> --from <a> --to <b>` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`). Keep `calls` and `show` specifics. |
-| `show <s> <turn>[.<k>]` | Whole turn or one call's input + result. On `<turn>.<k>` only: `--lines a-b` (or `a-`), `--grep '<regex>' -C 2`. |
-| `files <s>` | Files touched by file tools only (shell edits like `sed`/`cp`/`git` are omitted). |
-| `commands <s> [--failed]` | Shell commands in order. `--failed` checks exit status only (`cmd \| tail` can hide as `ok`; search results with `find`). |
+| `show <s> <turn>[.<k>]` | Whole turn or one call's input + result; on a workflow run, `show <wf> script\|args\|logs\|result\|error` prints one section. On `<turn>.<k>` and sections only: `--lines a-b` (or `a-`), `--grep '<regex>' -C 2`. |
+| `tree <s> [--json]` | What it started: workflow runs, its swarm (board, workers), teammates and subagents, each with its spawning `#n.k`, address and the stats the `children` view holds (model, state, turns = prompts + replies, calls, failed); for a workflow run, its phases and agents. |
+| `files <s> [--tree]` | Files touched by file tools only (shell edits like `sed`/`cp`/`git` are omitted). |
+| `commands <s> [--failed] [--tree]` | Shell commands in order. `--failed` checks exit status only (`cmd \| tail` can hide as `ok`; search results with `find`). |
 
-`find` filters: `--in prose,calls,results`, `--role user|assistant`, `--op shell|read|edit|write|ask|agent`, `--tool <name>` (`--op`/`--tool` drop prose).
+`find` filters: `--in prose,calls,results`, `--role user|assistant`, `--op shell|read|edit|write|ask|agent|workflow|swarm|message` (`agent` includes a workflow run's `workflow_agent` calls), `--tool <name>` (`--op`/`--tool` drop prose).
 
-**Evidence rule:** user turns (`prompts`, `find --role user`) prove user intent/decisions. Assistant prose is a claim; tool output or the user's reply is the fact.
+`--tree` on `find`, `files` and `commands` also reads every document `<s>` started, and theirs (subagents, teammates, workflow runs and their agents, swarm workers and board; not what a fork inherited), tagging each line `[<addr> <kind> #<turn>.<k>]`; `--from`/`--to` cut only `<s>` itself.
+
+**Evidence rule:** user turns (`prompts`, `find --role user`) prove user intent/decisions. Assistant prose — including subagent `task` reports, `board` posts, and workflow summaries — is a claim; tool output (follow `[→ <addr>]` when needed) or the user's reply is the fact.
 
 3. **Too large, whole-span question** (summary, handoff, "what went wrong"): use the workflow below.
 
 ## Output and coverage
 
-- **Budgets:** default 6K tokens (`--budget 20k` or `-o <file>` for uncut; `info`/`chunks` unbudgeted; sizes = `chars / 4`). `read`, `prompts`, `outline`, and `show <turn>.<k>` print an exact continuation command; `find`, `files`, and `commands` ask you to narrow `--from/--to` or use `-o`.
+- **Budgets:** default 6K tokens (`--budget 20k` or `-o <file>` for uncut; `info`/`chunks` unbudgeted; sizes = `chars / 4`). `read`, `prompts`, `outline`, and `show <turn>.<k>` print an exact continuation command; `find`, `files`, and `commands` ask you to narrow `--from/--to` (with `--tree`, to one document's address) or use `-o`.
 - **`recap` turns:** compaction summaries (Claude Code compaction or Agy checkpoint). `read` collapses them to one line and `find` skips them; `show <s> <turn>` prints one whole.
-- **Not read inline:** Claude Code subagent transcripts, workflow runs, and rewound branches (`info` counts them). Subagent briefs live in `Agent`/`Task`/`invoke_subagent` calls (`run_workflow` for Agy workflows). Background reports land in a later `task` turn (`outline` or `find --tool task`, then `show <s> <turn>.1`). Agy subagent `conversationId`s from `invoke_subagent` *can* be opened directly with `ccm session info <subagent-id>`.
+- **Children & board wakeups:** child documents are separate from the parent; `info` counts them on `children` and `tree <s>` lists them. In `read`/`show`, spawning calls end with `[→ <addr> · …]` (and workflow agent calls with `[→ <addr>]` for the agent's transcript). On a workflow run, `read <wf>` prints header sections, phases/agents, and the result head; `show <wf> 1.1` prints one agent's full prompt + result. In an Agy coordinator's `outline` and `read`, board-wakeup runs fold into `#15–#40 board · 9 wakeups (seq #10–#18) · ccm session read <s>/board --from 10 --to 18` (`--detail full` and `show` print the literal turns).
+- **Background reports** land in a later `task` turn (`outline` or `find --tool task`, then `show <s> <turn>.1`). Rewound branches stay unread (`info` counts them).
 
 ## Whole-span workflow
 

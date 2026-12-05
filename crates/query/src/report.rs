@@ -181,7 +181,7 @@ order by blocked desc, errors desc, runs desc, hook, event",
 
 /// The views, the conventions, the functions and six worked queries.
 pub const SCHEMA: &str = r#"Views (scope flags narrow every one; copied turns are left out unless --copies)
-sessions   sid id provider project cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows in_tok out_tok cache_write cache_read read_chars forked_from versions error
+sessions   sid id provider project cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from versions error
 turns      sid n id at ts provider project kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
 prompts    sid n at ts provider project kind source after_interrupt text chars reply_to last_call
 replies    sid n at ts provider project trigger turns calls failed out_tok duration_ms closing
@@ -190,13 +190,17 @@ questions  sid n k q at ts provider project header question options answer rejec
 events     sid n at ts provider project type data
 commands   calls where op = 'shell', plus command
 failures   calls where is_error = 1 and rejected = 0
+children   sid addr provider project child kind parent workflow call_at name role model state turns calls failed in_tok out_tok cache_write cache_read duration_ms
+workflows  sid addr project wf call_at name status summary model phases agents calls tokens duration_ms error result_head
+swarms     sid addr provider project swarm_id title goal members posts inherited
+board      sid addr at seq ts project kind agent mentions text
 
 Conventions
 - Join on (sid, n), and (sid, n, k) for one call; k numbers a call within turn #n.
 - at is what `ccm session show` takes: `ccm session show 59a0dc6a 654b9adc.1`.
 - ts is UTC ISO-8601 and compares as text: ts >= ago('14d').
 - *_tok are tokens the API reported, *_chars are characters; tok(chars) estimates tokens.
-- provider: claude or agy (Antigravity CLI). tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent.
+- provider: claude or agy (Antigravity CLI). tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent workflow swarm message.
 - Flags are 0 or 1; NULL means not recorded (no result: NULL is_error). is_error is a pipeline's last exit status: `x | tail` hides x's failure (see the `silent` report).
 - input, programs, options, versions, meta and data are JSON: json_extract(input, '$.file_path').
 - Text is capped: input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300; `show` has the rest.
@@ -204,6 +208,7 @@ Conventions
 - turns.interrupted: the user stopped the agent there (an interrupt turn, an agy turn with a canceled step).
 - events.type: turn_duration stop_hook hook compaction refusal pr_link plan_exit edited_file.
 - agy has no cache_write, version, compaction trigger (NULL) or events but turn_duration and compaction. Its skill is the …/skills/<name>/SKILL.md its reply read, even to inspect it.
+- children (kind: subagent teammate workflow_agent swarm_worker), workflows, swarms, board: what a session started (addr opens in `ccm session`; turns via `ccm session find <s> '<regex>' --tree`). call_at: `#n.k` (`ccm session show <sid> n.k`), `#n` for a forked skill, `#p.k` in its run, or empty when no call names it. children: turns = prompts + replies; model ran else alias; state from record else done/unfinished; failed = non-rejected errors. workflows: agents = record count; status 'no run record' when unrecorded. swarms: inherited = 1 skips board/worker rows.
 - A reply is the assistant's turns from one trigger (a prompt or a task notice) to the next; turns.reply_n is that trigger's n.
 
 Functions
@@ -216,6 +221,7 @@ select at, one_line(text, 100) from prompts where after_interrupt and ts >= ago(
 select skill, sum(calls) calls, sum(failed) failed from turns where skill is not null group by 1 order by 2 desc
 select p.at, one_line(p.text, 80), r.duration_ms / 60000 min from prompts p join replies r using (sid, n) order by r.duration_ms desc limit 10
 select sid, path, count(*) reads from calls where op = 'read' group by 1, 2 having reads > 3 order by reads desc
+select kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
 
 Saved queries to adapt: ccm sessions report, and ccm sessions report <name> --sql
 "#;

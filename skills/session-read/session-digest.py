@@ -116,7 +116,7 @@ Question: {ask}
 
 Write {answer_file} with your file-writing tool using "## Answer" (complete, citing turns like [412] or [8fa93966.4]), "## Evidence" (key claims first, with addresses), and "## Gaps". Return file, summary, and gaps.
 
-Rules: use only the notes; keep paths/commands/errors/ids verbatim; later chunks supersede earlier ones (note reversals and resolved "open" items); list contradictions, failed chunks, and unanswered parts under Gaps. Resolve material conflicts directly with {q(bin_cmd)} session show {q(session)} <turn or turn.k> or {q(bin_cmd)} session find {q(session)} '<regex>' (no '#' on turn numbers).
+Rules: use only the notes; keep paths/commands/errors/ids verbatim; later chunks supersede earlier ones (note reversals and resolved "open" items); list contradictions, failed chunks, and unanswered parts under Gaps. Resolve material conflicts or delegated "[→ <addr>]" items directly with {q(bin_cmd)} session show {q(session)} <turn or turn.k>, {q(bin_cmd)} session find {q(session)} '<regex>' (add --tree to include children), or {q(bin_cmd)} session read <addr> (no '#' on turn numbers).
 
 {packed}""",
     schema=ANSWER,

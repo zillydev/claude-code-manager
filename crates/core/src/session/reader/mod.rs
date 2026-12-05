@@ -1,12 +1,30 @@
 //! Read-only views of a session for agents: addressable turns and tool calls,
 //! token-budgeted text, search over the rendered conversation, and chunk plans.
 
+pub mod about;
+pub mod address;
+pub mod board;
+mod child;
 pub mod chunk;
+mod collapse;
+pub mod family;
+pub mod fanout;
 pub mod find;
+mod kind;
+pub mod marks;
+mod paging;
+pub mod sections;
+pub mod stats;
 pub mod tool;
+mod touch;
+mod text;
+pub mod tree;
 pub mod view;
+pub mod workflow;
 
-pub use tool::{call_path, op, Op};
+pub use kind::{DocKind, Kind, Origin, Section};
+pub use text::{fmt_tok, one_line, tok, tokens};
+pub use tool::{call_path, call_summary, input_text, op, Op};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,55 +39,6 @@ use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn
 use super::Session;
 use crate::store::agy::transcript::{Loaded, Reading};
 use crate::store::{paths, Provider};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    User,
-    Assistant,
-    /// A slash command the user ran.
-    Command,
-    /// A `!` shell command the user ran, with its output as the turn's one call.
-    Bash,
-    /// A background task's notice, with its report as the turn's one call.
-    Task,
-    /// A message from a teammate, a subagent or another session: `sender (kind · tag): body`.
-    Peer,
-    /// The "continued from a previous conversation" turn a compaction writes.
-    Recap,
-    ApiError,
-    System,
-    Summary,
-    /// Claude Code's `[Request interrupted by user]` line: the user stopped the reply.
-    Interrupt,
-}
-
-impl Kind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::User => "user",
-            Kind::Assistant => "assistant",
-            Kind::Command => "command",
-            Kind::Bash => "bash",
-            Kind::Task => "task",
-            Kind::Peer => "peer",
-            Kind::Recap => "recap",
-            Kind::ApiError => "error",
-            Kind::System => "system",
-            Kind::Summary => "summary",
-            Kind::Interrupt => "interrupt",
-        }
-    }
-
-    /// Whether the turn is a notice that starts a reply without the user: a task's or a peer's.
-    pub fn is_notice(self) -> bool {
-        matches!(self, Kind::Task | Kind::Peer)
-    }
-
-    /// Whether the turn is something the user did.
-    pub fn is_user_side(self) -> bool {
-        matches!(self, Kind::User | Kind::Command | Kind::Bash | Kind::Interrupt)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct CallResult {
@@ -184,6 +153,9 @@ pub struct DocMeta {
     pub abandoned: usize,
 }
 
+/// How long an agent's title, cut from its first prompt, runs.
+const TITLE_CHARS: usize = 100;
+
 #[derive(Debug, Clone)]
 pub struct Doc {
     pub session_id: String,
@@ -198,6 +170,7 @@ pub struct Doc {
     /// Messages on branches the session rewound away from; they are not read.
     pub abandoned: usize,
     pub turns: Vec<Turn>,
+    pub origin: Origin,
 }
 
 impl Doc {
@@ -206,8 +179,22 @@ impl Doc {
         let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
         match Provider::from_path(&path) {
             Provider::Agy => Ok(Doc::from_reading(crate::store::agy::transcript::read(&path)?).0),
-            Provider::Claude => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
+            Provider::Claude => match crate::store::agent_id(&path).map(str::to_string) {
+                Some(agent) => Ok(Doc::from_agent(&crate::store::open_agent(path)?, agent)),
+                None => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
+            },
         }
+    }
+
+    /// An agent's transcript, named by its agentId. Every line is a sidechain's, which never names a session, so its
+    /// first prompt is its title.
+    fn from_agent(session: &Session, agent: String) -> Doc {
+        let mut doc = Doc::from_session(session);
+        doc.session_id = agent;
+        if let Some(first) = doc.turns.iter().find(|t| t.kind == Kind::User) {
+            doc.title = one_line(&first.prose(), TITLE_CHARS);
+        }
+        doc
     }
 
     pub fn from_session(session: &Session) -> Doc {
@@ -331,7 +318,13 @@ impl Doc {
             segments: segment,
             abandoned: meta.abandoned,
             turns,
+            origin: Origin::default(),
         }
+    }
+
+    /// The calls the model made: each assistant turn's, and each workflow phase's agents.
+    pub fn model_calls(&self) -> impl Iterator<Item = &Call> {
+        self.turns.iter().filter(|t| matches!(t.kind, Kind::Assistant | Kind::Phase)).flat_map(|t| t.calls())
     }
 
     /// Resolve `<turn>` or `<turn>.<k>`, where `<turn>` is an ordinal (up to 6 digits) or a prefix of any uuid in the turn.
@@ -571,98 +564,6 @@ fn is_tool_results_only(content: &MessageContent) -> bool {
     }
 }
 
-/// Estimated tokens for `chars` characters of text.
-pub fn tok(chars: usize) -> usize {
-    chars.div_ceil(4)
-}
-
-pub fn fmt_tok(chars: usize) -> String {
-    let t = tok(chars);
-    if t < 1000 {
-        format!("~{t} tok")
-    } else if t < 100_000 {
-        format!("~{:.1}K tok", t as f64 / 1e3)
-    } else if t < 1_000_000 {
-        format!("~{}K tok", t / 1000)
-    } else {
-        format!("~{:.1}M tok", t as f64 / 1e6)
-    }
-}
-
-/// One line of at most `max` characters: whitespace runs collapsed, `…` when cut.
-pub fn one_line(s: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut n = 0usize;
-    let mut words = s.split_whitespace().peekable();
-    while let Some(w) = words.next() {
-        for c in w.chars() {
-            if n + 1 >= max {
-                out.push('…');
-                return out;
-            }
-            out.push(c);
-            n += 1;
-        }
-        if words.peek().is_some() {
-            out.push(' ');
-            n += 1;
-        }
-    }
-    out
-}
-
-/// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.
-pub fn input_text(name: &str, input: &Value) -> String {
-    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default();
-    let edit = |path: &str, old: &str, new: &str| format!("{}\n--- old\n{}\n+++ new\n{}", s(path), s(old), s(new));
-    let write = |path: &str, content: &str| format!("{}\n{}", s(path), s(content));
-    match name {
-        "Bash" | "!" => s("command").to_string(),
-        "run_command" => s("CommandLine").to_string(),
-        "task" => s("summary").to_string(),
-        "Edit" => edit("file_path", "old_string", "new_string"),
-        "edit_file" => edit("Path", "Target", "Replacement"),
-        "replace_file_content" => edit("TargetFile", "TargetContent", "ReplacementContent"),
-        "multi_replace_file_content" => {
-            let chunk = |c: &Value| {
-                let part = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default();
-                format!("\n--- old\n{}\n+++ new\n{}", part("TargetContent"), part("ReplacementContent"))
-            };
-            let chunks: String = input.get("ReplacementChunks").and_then(Value::as_array).into_iter().flatten().map(chunk).collect();
-            format!("{}{chunks}", s("TargetFile"))
-        }
-        "Write" => write("file_path", "content"),
-        "write_file" => write("Path", "Content"),
-        "write_to_file" => write("TargetFile", "CodeContent"),
-        _ => match input {
-            Value::Object(map) if map.len() == 1 => match map.values().next() {
-                Some(Value::String(v)) => v.clone(),
-                Some(v) => v.to_string(),
-                None => String::new(),
-            },
-            Value::Object(map) => map
-                .iter()
-                .map(|(k, v)| match v {
-                    Value::String(v) if v.contains('\n') => format!("{k}:\n{v}"),
-                    Value::String(v) => format!("{k}: {v}"),
-                    v => format!("{k}: {v}"),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Value::Null => String::new(),
-            v => v.to_string(),
-        },
-    }
-}
-
-/// One line naming what a call did.
-pub fn call_summary(name: &str, input: &Value) -> String {
-    match name {
-        "Bash" | "!" | "task" | "run_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
-        _ => display::tool_input_summary(name, input),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod testkit {
     use super::*;
@@ -677,11 +578,13 @@ pub(crate) mod testkit {
         out: Vec<String>,
         last: Option<String>,
         ts: u32,
+        /// Every line is an agent's: `isSidechain`, as in an `agent-<id>.jsonl`.
+        pub sidechain: bool,
     }
 
     impl Lines {
         pub fn new() -> Self {
-            Lines { out: Vec::new(), last: None, ts: 0 }
+            Lines { out: Vec::new(), last: None, ts: 0, sidechain: false }
         }
 
         fn push(&mut self, kind: &str, id: &str, rest: Value) -> &mut Self {
@@ -691,6 +594,7 @@ pub(crate) mod testkit {
                 "parentUuid": self.last,
                 "timestamp": format!("2026-03-01T{:02}:{:02}:00Z", 10 + self.ts / 60, self.ts % 60),
                 "cwd": "/work/app",
+                "isSidechain": self.sidechain,
             });
             v.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
             self.out.push(v.to_string());
@@ -750,11 +654,15 @@ pub(crate) mod testkit {
             )
         }
 
+        pub fn write(&self, path: &Path) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, self.out.join("\n") + "\n").unwrap();
+        }
+
         pub fn doc(&self) -> Doc {
             let dir = std::env::temp_dir().join(format!("ccm-reader-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("11111111-2222-3333-4444-555555555555.jsonl");
-            std::fs::write(&path, self.out.join("\n") + "\n").unwrap();
+            self.write(&path);
             let doc = Doc::open(&path).unwrap();
             std::fs::remove_dir_all(&dir).ok();
             doc
@@ -781,6 +689,9 @@ pub(crate) mod testkit {
         l.doc()
     }
 }
+
+#[cfg(test)]
+pub(crate) mod treekit;
 
 #[cfg(test)]
 mod tests {
@@ -920,5 +831,39 @@ mod tests {
     fn one_line_collapses_and_cuts() {
         assert_eq!(one_line("a  b\n\nc", 20), "a b c");
         assert_eq!(one_line("abcdefghij", 6), "abcde…");
+    }
+
+    #[test]
+    fn an_agent_transcript_opens_by_its_agent_id_and_reads_like_a_session() {
+        let mut l = Lines::new();
+        l.sidechain = true;
+        l.user("a1", "Review the top-up logic in core/deductions")
+            .assistant("b1", "", &[("t1", "Bash", serde_json::json!({ "command": "go test ./..." }))])
+            .result("c1", "t1", "ok", false)
+            .assistant("b2", "No findings.", &[]);
+        let dir = std::env::temp_dir().join(format!("ccm-agent-doc-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("s").join("subagents").join("agent-a65632894a80d0065.jsonl");
+        l.write(&path);
+        let doc = Doc::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(doc.session_id, "a65632894a80d0065");
+        assert_eq!(doc.title, "Review the top-up logic in core/deductions");
+        assert_eq!(doc.models, ["claude-test"]);
+        assert_eq!(doc.turns.iter().map(|t| t.kind).collect::<Vec<_>>(), [Kind::User, Kind::Assistant]);
+        assert_eq!(doc.turns[1].call_count(), 1);
+        assert_eq!((doc.abandoned, doc.origin.kind), (0, DocKind::Session));
+    }
+
+    #[test]
+    fn only_an_agent_named_file_opens_without_a_uuid_stem() {
+        let dir = std::env::temp_dir().join(format!("ccm-agent-stem-{}", uuid::Uuid::new_v4()));
+        let mut l = Lines::new();
+        l.user("a1", "hi");
+        for name in ["notes.jsonl", "agent-.jsonl"] {
+            let path = dir.join(name);
+            l.write(&path);
+            assert!(Doc::open(&path).is_err(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

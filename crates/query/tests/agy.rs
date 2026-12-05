@@ -279,7 +279,13 @@ fn only_cli_sessions_are_rows_and_a_subagent_counts_toward_its_spawner() {
     want.sort();
     assert_eq!(stored, want, "the desktop import and the subagent are not rows; the session with no steps is");
     assert_eq!(q(&s, "select title, subagents from sessions"), "title           subagents\nLooking Around  1\n", "the empty one is in no scope");
-    assert!(s.header.text(false).contains("not read: 1 subagent transcript"), "{}", s.header.text(false));
+    assert!(s.header.text(false).contains("children: 1 agent, 0 workflow runs in the children and workflows views"), "{}", s.header.text(false));
+    let short = &child.to_string()[..8];
+    assert_eq!(
+        q(&s, "select addr, kind, parent, call_at, turns, calls, failed, out_tok from children"),
+        format!("addr               kind      parent  call_at  turns  calls  failed  out_tok\naaaaaaaa/{short}  subagent                   2      0      0       50\n"),
+        "the subagent's row is read from its own database"
+    );
 }
 
 #[test]

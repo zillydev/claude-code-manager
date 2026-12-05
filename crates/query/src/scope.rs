@@ -107,10 +107,13 @@ fn short_ids(ids: &[&str]) -> HashMap<String, String> {
 
 const PROVIDERS: &[&str] = &["claude", "agy"];
 
-const VIEWS: &[&str] = &["failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns", "sessions", "x_window"];
+const VIEWS: &[&str] = &[
+    "board", "swarms", "workflows", "children", "failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns",
+    "sessions", "x_window",
+];
 
-/// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`,
-/// `commands` and `failures` on `conn`, narrowed to `scope`.
+/// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`, `commands`,
+/// `failures`, `children`, `workflows`, `swarms` and `board` on `conn`, narrowed to `scope`.
 pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     let mut stored: Vec<Stored> = Vec::new();
     {
@@ -240,9 +243,13 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
 
          create temp view sessions as
          select x.sid, s.id, s.provider, s.project, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
-                s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, s.in_tok, s.out_tok, s.cache_write,
+                s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, {rollup} s.in_tok, s.out_tok, s.cache_write,
                 s.cache_read, s.read_chars, x.forked_from, s.versions, s.error
-         from x_sessions x cross join s_sessions s on s.key = x.session where x.in_scope;
+         from x_sessions x cross join s_sessions s on s.key = x.session
+         left join (select session, sum(calls) calls, sum(failed) failed, sum(in_tok) in_tok, sum(out_tok) out_tok
+                    from s_children group by session) k on k.session = s.key
+         left join (select session, count(*) n from s_swarms where not inherited group by session) w on w.session = s.key
+         where x.in_scope;
 
          create temp view turns as
          select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, s.project, t.kind, t.text, t.chars, (cp.n is not null) as copy,
@@ -298,6 +305,26 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          left join x_copy cp on cp.session = e.session and cp.n = coalesce(e.n, 1)
          where x.in_scope {event_window} {not_copy};
 
+         create temp view children as
+         select x.sid, x.sid || '/' || c.child as addr, s.provider, s.project, c.child, c.kind, c.parent, c.workflow, c.call_at, c.name,
+                c.role, c.model, c.state, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
+         from x_sessions x cross join s_children c on c.session = x.session join s_sessions s on s.key = c.session where x.in_scope;
+
+         create temp view workflows as
+         select x.sid, x.sid || '/' || w.wf as addr, s.project, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
+                w.calls, w.tokens, w.duration_ms, w.error, w.result_head
+         from x_sessions x cross join s_workflows w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
+
+         create temp view swarms as
+         select x.sid, x.sid || '/board' as addr, s.provider, s.project, w.swarm_id, w.title, w.goal, w.members, w.posts, w.inherited
+         from x_sessions x cross join s_swarms w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
+
+         create temp view board as
+         select x.sid, x.sid || '/board' as addr, x.sid || '/board ' || b.seq as at, b.seq, b.ts, s.project, b.kind, b.agent, b.mentions,
+                b.text
+         from x_sessions x cross join s_board b on b.session = x.session join s_sessions s on s.key = b.session
+         where x.in_scope {board_window};
+
          create temp view commands as
          select *, coalesce(json_extract(input, '$.command'), json_extract(input, '$.CommandLine')) as command from calls where op = 'shell';
          create temp view failures as select * from calls where is_error = 1 and rejected = 0;",
@@ -305,9 +332,17 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
         call_window = window("c.ts"),
         question_window = window("q.ts"),
         event_window = window("e.ts"),
+        board_window = window("b.ts"),
+        rollup = rollup(),
     );
     conn.execute_batch(&sql)?;
     Ok(())
+}
+
+/// What a session's children add up to, beside its own counts; a session that failed to load has none recorded.
+fn rollup() -> String {
+    let sums = [("k.calls", "child_calls"), ("k.failed", "child_failed"), ("k.in_tok", "child_in_tok"), ("k.out_tok", "child_out_tok"), ("w.n", "swarms")];
+    sums.map(|(sum, name)| format!("iif(s.error is null, coalesce({sum}, 0), null) as {name}, ")).concat()
 }
 
 /// The scope's totals and what was left out: the first lines of every command's output.
@@ -320,6 +355,7 @@ pub struct Header {
     pub calls: usize,
     pub failed: usize,
     pub hold_copies: usize,
+    /// The child conversations of the sessions in scope.
     pub subagents: usize,
     pub workflows: usize,
     pub unreadable: usize,
@@ -347,13 +383,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 impl Header {
-    /// The lines that say what a scope does not cover.
+    /// The lines that say what a scope's rows do not cover, and where its children are.
     pub fn left_out(&self) -> String {
         let mut out = String::new();
         if self.subagents + self.workflows > 0 {
             out.push_str(&format!(
-                "not read: {}, {}\n",
-                plural(self.subagents, "subagent transcript", "subagent transcripts"),
+                "children: {}, {} in the children and workflows views · their turns: ccm session find <s> <regex> --tree\n",
+                plural(self.subagents, "agent", "agents"),
                 plural(self.workflows, "workflow run", "workflow runs")
             ));
         }

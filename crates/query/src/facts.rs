@@ -8,11 +8,12 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use claude_code_manager_core::session::event::{AssistantEvent, Block, Event, MessageContent, UserBlock};
+use claude_code_manager_core::session::reader::stats::{self, DECLINED};
 use claude_code_manager_core::session::reader::{call_path, op, tool, Doc, Kind, Op, Turn};
 use claude_code_manager_core::session::render::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
 use claude_code_manager_core::store::agy::transcript::{
-    backgrounded, spawned_conversation, system_body, Loaded, Pairing, CANCELED_TEXT,
+    self as transcript, backgrounded, spawned_conversation, system_body, Loaded, Pairing, CANCELED_TEXT,
 };
 use claude_code_manager_core::store::agy::{split_model_effort, strip_step_timestamps, DbStep, Progress, StepKind, StepLine};
 use claude_code_manager_core::store::paths;
@@ -390,17 +391,11 @@ impl AgyStep<'_> {
         self.row.and_then(|r| r.created_at).or_else(|| self.line.and_then(|l| l.created_at))
     }
 
-    /// The row is updated in place after the line was exported, so where it has settled it wins.
     fn progress(&self) -> Progress {
-        match self.row.map(|r| Progress::of_db(r.status)) {
-            Some(p) if p != Progress::Pending => p,
-            _ => self.line.map_or(Progress::Pending, |l| Progress::of_line(&l.status)),
-        }
+        transcript::progress(self.line, self.row)
     }
 }
 
-/// What `agy` writes when the user declines a call at the permission prompt; the reason they type is their next prompt.
-const DECLINED: &str = "user denied permission to ";
 /// The first line of a system step a hook injected: `… injected by a <event> hook:`.
 const HOOK_INJECTED: &str = "The following system message was injected by a ";
 
@@ -491,44 +486,24 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         let f = calls.entry(id.clone()).or_default();
         f.called = s.created().or(f.called);
         f.answered = s.row.and_then(|r| r.completed_at);
-        if s.progress() == Progress::Canceled {
-            f.rejected = Some(true);
-        }
         // The export's line says so the moment the command goes on in the background; a task notice, once it ends.
         let went_on = s.line.is_some_and(|l| strip_step_timestamps(&l.content).starts_with("Tool is running as a background task"));
         if went_on || background.contains(result) {
             f.meta.insert("isAsync".to_string(), json!(true));
         }
     }
+    for id in stats::agy_rejected(loaded, doc) {
+        calls.entry(id).or_default().rejected = Some(true);
+    }
     for c in doc.turns.iter().flat_map(Turn::calls) {
         let Some(result) = &c.result else { continue };
         let f = calls.entry(c.id.clone()).or_default();
-        if result.is_error && result.text.contains(DECLINED) {
-            f.rejected = Some(true);
-        }
-        match op(&c.name) {
-            Some(Op::Agent) => {
-                if let Some(child) = spawned_conversation(&result.text) {
-                    f.meta.insert("agentId".to_string(), json!(child));
-                }
+        if op(&c.name) == Some(Op::Agent) {
+            if let Some(child) = spawned_conversation(&result.text) {
+                f.meta.insert("agentId".to_string(), json!(child));
             }
-            Some(Op::Ask) => {
-                let questions: Vec<&str> = c
-                    .input
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default())
-                    .collect();
-                let answers = tool::answers(&result.text, &questions);
-                if answers.skipped {
-                    f.rejected = Some(true);
-                }
-                f.answers = Some(answers.values);
-            }
-            _ => {}
         }
+        f.answers = tool::call_answers(c).map(|a| a.values);
     }
 
     // Each event follows the turn holding the last step before it.

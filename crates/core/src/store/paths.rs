@@ -145,20 +145,7 @@ pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf,
     if wanted.len() < 4 {
         return Err(anyhow::anyhow!("'{}' is too short to name a session: give 4 or more characters of its id", session));
     }
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut searched: Vec<String> = Vec::new();
-    if let Some(root) = &roots.claude {
-        let projects = projects_dir(root);
-        searched.push(projects.display().to_string());
-        for dir in std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-            files.extend(session_files(&dir, "jsonl"));
-        }
-    }
-    if let Some(root) = &roots.agy {
-        let conversations = agy_conversations_dir(root);
-        searched.push(conversations.display().to_string());
-        files.extend(session_files(&conversations, "db"));
-    }
+    let (files, searched) = all_session_files(roots);
     let mut hits: Vec<(PathBuf, String)> = Vec::new();
     let mut share_short = 0usize;
     for file in files {
@@ -184,6 +171,32 @@ pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf,
             Ok((path, name))
         }
     }
+}
+
+/// The top-level session files under either root whose id starts with `prefix` (case ignored).
+pub fn session_matches(roots: &Roots, prefix: &str) -> Vec<PathBuf> {
+    let wanted = prefix.to_ascii_lowercase();
+    let stem = |p: &PathBuf| p.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase);
+    all_session_files(roots).0.into_iter().filter(|p| stem(p).is_some_and(|s| s.starts_with(&wanted))).collect()
+}
+
+/// Every top-level session file under either root, and the directories looked in.
+fn all_session_files(roots: &Roots) -> (Vec<PathBuf>, Vec<String>) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut searched: Vec<String> = Vec::new();
+    if let Some(root) = &roots.claude {
+        let projects = projects_dir(root);
+        searched.push(projects.display().to_string());
+        for dir in std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            files.extend(session_files(&dir, "jsonl"));
+        }
+    }
+    if let Some(root) = &roots.agy {
+        let conversations = agy_conversations_dir(root);
+        searched.push(conversations.display().to_string());
+        files.extend(session_files(&conversations, "db"));
+    }
+    (files, searched)
 }
 
 /// The files in `dir` named `<stem>.<ext>`; none when the directory can't be read.

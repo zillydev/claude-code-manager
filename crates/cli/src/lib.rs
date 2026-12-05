@@ -9,8 +9,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, Opts, Zone};
-use claude_code_manager_core::session::reader::{chunk, find, fmt_tok, Addr, Doc, Slice};
-use claude_code_manager_core::store::paths::{self, Roots};
+use claude_code_manager_core::session::reader::about::Kin;
+use claude_code_manager_core::session::reader::family::Family;
+use claude_code_manager_core::session::reader::{address, chunk, fanout, find, fmt_tok, marks, sections, tree, Addr, Doc, Slice};
+use claude_code_manager_core::store::paths::Roots;
 
 #[derive(Parser, Debug)]
 #[command(name = "claude-code-manager", about = "Read Claude Code and Antigravity CLI sessions")]
@@ -67,14 +69,14 @@ pub(crate) struct OutArgs {
 enum SessionOp {
     /// How big the session is and which command to read it with. Start here.
     Info {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[arg(long)]
         json: bool,
     },
     /// What the user typed: prompts, slash and ! commands, answers to questions.
     Prompts {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -86,7 +88,7 @@ enum SessionOp {
     },
     /// One entry per prompt and per reply: what was asked, and each reply's tools, size and closing text.
     Outline {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -98,7 +100,7 @@ enum SessionOp {
     },
     /// The conversation as text.
     Read {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -111,11 +113,18 @@ enum SessionOp {
         #[arg(long, default_value_t = view::DEFAULT_CAP)]
         cap: usize,
     },
-    /// One turn in full, or one tool call's whole input and result.
-    Show {
-        /// Session id, a unique prefix of one, or the path of its file.
+    /// The documents it started: workflow runs, its swarm, teammates and subagents, or a workflow's phases and agents.
+    Tree {
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
-        /// A turn, or `<turn>.<k>` for its k-th tool call.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One turn in full, one tool call's whole input and result, or a workflow's script, args, logs, result or error.
+    Show {
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
+        session: String,
+        /// A turn, `<turn>.<k>` for its k-th tool call, or a workflow section name.
         id: String,
         /// Lines of the call's result to print: `a-b`, `a-` or `a`.
         #[arg(long, value_name = "A-B")]
@@ -131,7 +140,7 @@ enum SessionOp {
     },
     /// Search what the conversation shows; each hit names the turn or call it is in.
     Find {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         /// Case-insensitive regex.
         pattern: String,
@@ -148,7 +157,8 @@ enum SessionOp {
         /// Only calls to tools whose name contains this.
         #[arg(long, value_name = "NAME")]
         tool: Option<String>,
-        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask or agent.
+        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask, agent,
+        /// workflow, swarm or message.
         #[arg(long, value_name = "OP")]
         op: Option<String>,
         /// Match the pattern literally.
@@ -160,10 +170,14 @@ enum SessionOp {
         /// Hit lines to print at most.
         #[arg(long, default_value_t = find::DEFAULT_MAX)]
         max: usize,
+        /// Also every document it started, and theirs: subagents, teammates, workflow runs and agents, swarm
+        /// workers and board. --from/--to cut only this one.
+        #[arg(long)]
+        tree: bool,
     },
     /// Split a range into consecutive pieces of about --target tokens, for one reader each.
     Chunks {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -179,16 +193,20 @@ enum SessionOp {
     },
     /// Files the session read, edited or wrote, with the turns that touched them.
     Files {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
         #[command(flatten)]
         out: OutArgs,
+        /// Also every document it started, and theirs: subagents, teammates, workflow runs and agents, swarm
+        /// workers and board. --from/--to cut only this one.
+        #[arg(long)]
+        tree: bool,
     },
     /// Shell commands in order, with how each ended.
     Commands {
-        /// Session id, a unique prefix of one, or the path of its file.
+        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
         #[command(flatten)]
         range: RangeArgs,
@@ -197,6 +215,10 @@ enum SessionOp {
         /// Only the commands that failed.
         #[arg(long)]
         failed: bool,
+        /// Also every document it started, and theirs: subagents, teammates, workflow runs and agents, swarm
+        /// workers and board. --from/--to cut only this one.
+        #[arg(long)]
+        tree: bool,
     },
 }
 
@@ -232,22 +254,46 @@ fn parse_lines(s: &str) -> Result<(usize, Option<usize>)> {
     Ok((a, b))
 }
 
-/// A session opened for one command, with the range the command was given.
+/// A session or one of its children opened for one command, with the range the command was given.
 struct Target {
     doc: Doc,
+    /// What continuation hints call it: a child's scoped address.
     name: String,
+    /// The family it is a child of.
+    family: Option<Family>,
     slices: Vec<Slice>,
     to: Option<Addr>,
 }
 
 impl Target {
     fn open(roots: &Roots, session: &str, range: Option<&RangeArgs>) -> Result<Target> {
-        let (path, name) = paths::resolve_session(roots, session)?;
-        let doc = Doc::open(&path).with_context(|| format!("could not read {}", path.display()))?;
+        let address::Opened { doc, name, family } = address::open(roots, session)?;
         let from = range.and_then(|r| r.from.as_deref()).map(|a| doc.resolve(a)).transpose()?;
         let to = range.and_then(|r| r.to.as_deref()).map(|a| doc.resolve(a)).transpose()?;
         let slices = doc.slices(from, to)?;
-        Ok(Target { doc, name, slices, to })
+        Ok(Target { doc, name, family, slices, to })
+    }
+
+    /// Its relatives, without opening any of them.
+    fn kin_unread(&mut self) -> Kin {
+        Kin::new(&self.doc, self.family.take())
+    }
+
+    /// Its spawning calls marked with the children they started, and an Agy coordinator's board wakeups with the
+    /// board they read.
+    fn marked(mut self) -> Target {
+        let kin = self.kin_unread();
+        marks::mark(&mut self.doc, &kin);
+        self
+    }
+
+    /// Its relatives, with the call that started it filled in from its spawner's transcript.
+    fn kin(&mut self) -> Kin {
+        let kin = self.kin_unread();
+        if self.doc.origin.spawn.is_none() {
+            self.doc.origin.spawn = kin.spawn(&self.doc);
+        }
+        kin
     }
 
     fn opts(&self, detail: Detail, cap: usize, out: Option<&OutArgs>) -> Result<Opts> {
@@ -277,12 +323,25 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
     let plain = (Detail::Calls, view::DEFAULT_CAP);
     match op {
         SessionOp::Info { session, json } => {
-            let t = Target::open(roots, session, None)?;
+            let mut t = Target::open(roots, session, None)?;
+            let kin = t.kin();
             let o = t.opts(plain.0, plain.1, None)?;
             if *json {
-                println!("{}", serde_json::to_string_pretty(&view::info_json(&t.doc, &o))?);
+                println!("{}", serde_json::to_string_pretty(&view::info_json(&t.doc, &kin, &o))?);
             } else {
-                print!("{}", view::info(&t.doc, &o));
+                print!("{}", view::info(&t.doc, &kin, &o));
+            }
+        }
+        SessionOp::Tree { session, json } => {
+            let address::Opened { doc, name, family } = address::open_tree(roots, session)?;
+            let mut t = Target { doc, name, family, slices: Vec::new(), to: None };
+            let kin = t.kin_unread();
+            let o = t.opts(plain.0, plain.1, None)?;
+            let tree = tree::build(&t.doc, &kin, &t.name);
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&tree::json(&tree))?);
+            } else {
+                print!("{}", tree::text(&tree, &o));
             }
         }
         SessionOp::Prompts { session, range, out, full } => {
@@ -290,25 +349,29 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
             deliver(&view::prompts(&t.doc, &t.slices, t.to, *full, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Outline { session, range, out, preview } => {
-            let t = Target::open(roots, session, Some(range))?;
-            deliver(&view::outline(&t.doc, &t.slices, t.to, *preview, &t.opts(plain.0, plain.1, Some(out))?), out)?;
+            let t = Target::open(roots, session, Some(range))?.marked();
+            deliver(&sections::outline(&t.doc, &t.slices, t.to, *preview, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
         SessionOp::Read { session, range, out, detail, cap } => {
-            let t = Target::open(roots, session, Some(range))?;
-            deliver(&view::read(&t.doc, &t.slices, t.to, &t.opts(Detail::parse(detail)?, *cap, Some(out))?), out)?;
+            let t = Target::open(roots, session, Some(range))?.marked();
+            deliver(&sections::read(&t.doc, &t.slices, t.to, &t.opts(Detail::parse(detail)?, *cap, Some(out))?), out)?;
         }
         SessionOp::Show { session, id, lines, grep, context, out } => {
-            let t = Target::open(roots, session, None)?;
+            let t = Target::open(roots, session, None)?.marked();
             let filter = LineFilter {
                 lines: lines.as_deref().map(parse_lines).transpose()?,
                 grep: grep.as_deref().map(|p| find::pattern(p, false, false)).transpose()?,
                 context: *context,
             };
-            let addr = t.doc.resolve(id)?;
-            deliver(&view::show(&t.doc, addr, &filter, &t.opts(plain.0, plain.1, Some(out))?)?, out)?;
+            let o = t.opts(plain.0, plain.1, Some(out))?;
+            let text = match sections::show(&t.doc, id, &filter, &o)? {
+                Some(text) => text,
+                None => view::show(&t.doc, t.doc.resolve(id)?, &filter, &o)?,
+            };
+            deliver(&text, out)?;
         }
-        SessionOp::Find { session, pattern, range, out, fields, role, tool, op, fixed, case_sensitive, max } => {
-            let t = Target::open(roots, session, Some(range))?;
+        SessionOp::Find { session, pattern, range, out, fields, role, tool, op, fixed, case_sensitive, max, tree } => {
+            let mut t = Target::open(roots, session, Some(range))?;
             let user_side = match role.as_deref() {
                 None => None,
                 Some("user") => Some(true),
@@ -323,7 +386,14 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
                 op: op.as_deref().map(find::Fields::op).transpose()?,
                 max: *max,
             };
-            deliver(&find::find(&t.doc, &t.slices, &q, &t.opts(plain.0, plain.1, Some(out))?), out)?;
+            let o = t.opts(plain.0, plain.1, Some(out))?;
+            let text = if *tree {
+                let kin = t.kin_unread();
+                fanout::find(&t.doc, &t.name, &t.slices, &kin, &q, &o)
+            } else {
+                find::find(&t.doc, &t.slices, &q, &o)
+            };
+            deliver(&text, out)?;
         }
         SessionOp::Chunks { session, range, target, detail, cap, json } => {
             let t = Target::open(roots, session, Some(range))?;
@@ -336,13 +406,27 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
                 print!("{}", chunk::text(&chunks, &o));
             }
         }
-        SessionOp::Files { session, range, out } => {
-            let t = Target::open(roots, session, Some(range))?;
-            deliver(&view::files(&t.doc, &t.slices, &t.opts(plain.0, plain.1, Some(out))?), out)?;
+        SessionOp::Files { session, range, out, tree } => {
+            let mut t = Target::open(roots, session, Some(range))?;
+            let o = t.opts(plain.0, plain.1, Some(out))?;
+            let text = if *tree {
+                let kin = t.kin_unread();
+                fanout::files(&t.doc, &t.name, &t.slices, &kin, &o)
+            } else {
+                view::files(&t.doc, &t.slices, &o)
+            };
+            deliver(&text, out)?;
         }
-        SessionOp::Commands { session, range, out, failed } => {
-            let t = Target::open(roots, session, Some(range))?;
-            deliver(&view::commands(&t.doc, &t.slices, *failed, &t.opts(plain.0, plain.1, Some(out))?), out)?;
+        SessionOp::Commands { session, range, out, failed, tree } => {
+            let mut t = Target::open(roots, session, Some(range))?;
+            let o = t.opts(plain.0, plain.1, Some(out))?;
+            let text = if *tree {
+                let kin = t.kin_unread();
+                fanout::commands(&t.doc, &t.name, &t.slices, &kin, *failed, &o)
+            } else {
+                view::commands(&t.doc, &t.slices, *failed, &o)
+            };
+            deliver(&text, out)?;
         }
     }
     Ok(())

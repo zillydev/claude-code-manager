@@ -149,7 +149,7 @@ impl Found {
             .map(|s| {
                 let mut text = Self::session_line(s, zone);
                 for h in s.hits.iter().take(max) {
-                    text.push_str(&format!("  {}{}\n", h.line, if h.count > 1 { format!("  ×{}", h.count) } else { String::new() }));
+                    text.push_str(&format!("  {}\n", h.line()));
                 }
                 if max > 0 && s.hits.len() > max {
                     text.push_str(&format!("  more in that session: {}\n", more(&s.session.sid)));

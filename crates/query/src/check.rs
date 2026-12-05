@@ -1,10 +1,15 @@
 //! `sessions check`: whether each quote a reader reported is at the address it gave.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-use claude_code_manager_core::session::reader::one_line;
+use claude_code_manager_core::session::reader::{address, one_line, Doc};
+use claude_code_manager_core::store::paths::Roots;
+
+use crate::rows::turn_text;
 
 /// How far from its address a quote is looked for, in turns.
 const NEAR: i64 = 12;
@@ -40,15 +45,62 @@ fn normal(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// `<sid> #n`, `<sid> n` or `<sid> <turn id>`, with any `.k` dropped: the session's key and the turn's ordinal.
-fn resolve(conn: &Connection, addr: &str) -> Result<Option<(i64, String, i64)>> {
-    let mut words = addr.split_whitespace();
-    let (Some(sid), Some(turn), None) = (words.next(), words.next(), words.next()) else { return Ok(None) };
+/// The turns near an address: what a moved quote's address names the document by, the addressed turn's ordinal,
+/// and each turn's text within [`NEAR`] of it.
+struct Near {
+    name: String,
+    n: i64,
+    turns: Vec<(i64, String)>,
+}
+
+/// Where quotes are looked for: the store's sessions, and children opened by the reader, each opened once.
+pub struct Sources<'a> {
+    conn: &'a Connection,
+    roots: &'a Roots,
+    docs: HashMap<String, Option<(String, Doc)>>,
+}
+
+impl<'a> Sources<'a> {
+    pub fn new(conn: &'a Connection, roots: &'a Roots) -> Sources<'a> {
+        Sources { conn, roots, docs: HashMap::new() }
+    }
+
+    /// `<s> #n`, `<s> n` or `<s> <turn id>`, with any `.k` dropped. A child's scoped address (`<sid>/<child>`) is
+    /// opened by the reader; a session is read from the store.
+    fn near(&mut self, addr: &str) -> Result<Option<Near>> {
+        let mut words = addr.split_whitespace();
+        let (Some(sid), Some(turn), None) = (words.next(), words.next(), words.next()) else { return Ok(None) };
+        let turn = turn.split('.').next().unwrap_or(turn).trim_start_matches('#');
+        if !sid.contains('/') {
+            return near_stored(self.conn, sid, turn);
+        }
+        let roots = self.roots;
+        let opened = self.docs.entry(sid.to_ascii_lowercase()).or_insert_with(|| address::open(roots, sid).ok().map(|o| (o.name, o.doc)));
+        let Some((name, doc)) = opened.as_ref() else { return Ok(None) };
+        let Ok(at) = doc.resolve(turn) else { return Ok(None) };
+        let n = doc.turns[at.turn].n as i64;
+        let turns = doc.turns.iter().map(|t| (t.n as i64, turn_text(t))).filter(|(m, _)| (m - n).abs() <= NEAR).collect();
+        Ok(Some(Near { name: name.clone(), n, turns }))
+    }
+}
+
+/// A stored session's turns near turn `turn` (an ordinal or a turn id) of the session `sid` names.
+fn near_stored(conn: &Connection, sid: &str, turn: &str) -> Result<Option<Near>> {
+    let Some((key, sid, n)) = resolve(conn, sid, turn)? else { return Ok(None) };
+    let mut q = conn.prepare_cached("select n, text from s_turns where session = ? and n between ? and ? order by n")?;
+    let turns = q
+        .query_map(params![key, n - NEAR, n + NEAR], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(Near { name: sid, n, turns }))
+}
+
+/// The session's key and id, and the turn's ordinal.
+fn resolve(conn: &Connection, sid: &str, turn: &str) -> Result<Option<(i64, String, i64)>> {
     let sid = sid.to_ascii_lowercase();
     let mut q = conn.prepare_cached("select x.session, x.sid from x_sessions x join s_sessions s on s.key = x.session where s.id like ? || '%'")?;
     let sessions = q.query_map([sid.replace(['%', '_'], "")], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let [(key, sid)] = sessions.as_slice() else { return Ok(None) };
-    let turn = turn.split('.').next().unwrap_or(turn).trim_start_matches('#').to_ascii_lowercase();
+    let turn = turn.to_ascii_lowercase();
     let ordinal = turn.len() <= 6 && !turn.is_empty() && turn.bytes().all(|b| b.is_ascii_digit());
     let n: Option<i64> = if ordinal {
         conn.query_row("select n from s_turns where session = ? and n = ?", params![key, turn.parse::<i64>()?], |r| r.get(0)).optional()?
@@ -64,23 +116,19 @@ fn resolve(conn: &Connection, addr: &str) -> Result<Option<(i64, String, i64)>> 
     Ok(n.map(|n| (*key, sid.clone(), n)))
 }
 
-fn status(conn: &Connection, addr: &str, quote: &str) -> Result<Status> {
+fn status(sources: &mut Sources, addr: &str, quote: &str) -> Result<Status> {
     let quote = normal(quote);
-    let Some((key, sid, n)) = resolve(conn, addr)? else { return Ok(Status::Missing) };
+    let Some(Near { name, n, turns }) = sources.near(addr)? else { return Ok(Status::Missing) };
     if quote.is_empty() {
         return Ok(Status::Missing);
     }
-    let mut q = conn.prepare_cached("select n, text from s_turns where session = ? and n between ? and ? order by n")?;
-    let near = q
-        .query_map(params![key, n - NEAR, n + NEAR], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let holders: Vec<i64> = near.iter().filter(|(_, text)| normal(text).contains(&quote)).map(|(m, _)| *m).collect();
+    let holders: Vec<i64> = turns.iter().filter(|(_, text)| normal(text).contains(&quote)).map(|(m, _)| *m).collect();
     Ok(if holders.contains(&n) {
         Status::Ok
     } else if holders.is_empty() {
         Status::Missing
     } else if holders.len() == 1 && quote.chars().count() >= MIN_MOVED {
-        Status::Moved(format!("{sid} #{}", holders[0]))
+        Status::Moved(format!("{name} #{}", holders[0]))
     } else {
         Status::Ambiguous
     })
@@ -96,7 +144,7 @@ pub struct Checked {
 }
 
 /// Check each line of `text`: a JSON object with `addr` and `quote`.
-pub fn check(conn: &Connection, text: &str) -> Result<Checked> {
+pub fn check(sources: &mut Sources, text: &str) -> Result<Checked> {
     let mut results: Vec<(usize, Status)> = Vec::new();
     let mut detail = String::new();
     let mut fixed = String::new();
@@ -109,7 +157,7 @@ pub fn check(conn: &Connection, text: &str) -> Result<Checked> {
         let parsed = serde_json::from_str::<Value>(line).ok().filter(Value::is_object);
         let fields = parsed.as_ref().and_then(|v| Some((v.get("addr")?.as_str()?.to_string(), v.get("quote")?.as_str()?.to_string())));
         let st = match &fields {
-            Some((addr, quote)) => status(conn, addr, quote)?,
+            Some((addr, quote)) => status(sources, addr, quote)?,
             None => Status::Invalid("not a JSON object with addr and quote".to_string()),
         };
         let mut out = line.to_string();

@@ -10,16 +10,18 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::json;
 
+use claude_code_manager_core::session::reader::family::Family;
 use claude_code_manager_core::store::agy::{self, transcript};
 use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_core::store::{open_session, Provider};
 
+use crate::children;
 use crate::rows::{self, SessionRows, Source};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 3;
-pub const ROWS_HASH: &str = "34cc1f22857bb669";
+pub const VERSION: i32 = 4;
+pub const ROWS_HASH: &str = "90a2d5962eb8583f";
 
 const BUSY: Duration = Duration::from_secs(10);
 
@@ -54,9 +56,25 @@ create table s_questions(
 create index s_questions_at on s_questions(session, n, k);
 create table s_events(session int not null, n int, ts text, type text not null, data text not null);
 create index s_events_at on s_events(session, n);
+create table s_children(
+  session int not null, child text not null, kind text not null, parent text not null, workflow text not null,
+  call_at text not null, name text, role text, model text, state text, turns int, calls int, failed int, in_tok int,
+  out_tok int, cache_write int, cache_read int, duration_ms int);
+create index s_children_at on s_children(session, child);
+create table s_workflows(
+  session int not null, wf text not null, call_at text not null, name text, status text, summary text, model text,
+  phases int not null, agents int, calls int, tokens int, duration_ms int, error text, result_head text);
+create index s_workflows_at on s_workflows(session, wf);
+create table s_swarms(
+  session int not null, swarm_id text, title text, goal text, members int not null, posts int not null, inherited int not null);
+create index s_swarms_at on s_swarms(session);
+create table s_board(
+  session int not null, seq int not null, ts text, kind text not null, agent text not null, mentions text not null, text text not null);
+create index s_board_at on s_board(session, seq);
 ";
 
-const CHILD_TABLES: &[&str] = &["s_turns", "s_calls", "s_replies", "s_questions", "s_events"];
+const CHILD_TABLES: &[&str] =
+    &["s_turns", "s_calls", "s_replies", "s_questions", "s_events", "s_children", "s_workflows", "s_swarms", "s_board"];
 
 /// FNV-1a: the same in every build, unlike std's hasher.
 #[derive(Clone, Copy)]
@@ -120,6 +138,11 @@ fn stat_sig(h: Fnv, path: &Path) -> Fnv {
     }
 }
 
+/// `h` with every file the children of the session at `path` are read from folded in.
+fn children_sig(provider: Provider, path: &Path, h: Fnv) -> Fnv {
+    Family::sources(path, provider).iter().fold(h, |h, p| stat_sig(h, p))
+}
+
 fn claude_files(root: &Path, out: &mut Vec<File>) {
     let Ok(projects) = std::fs::read_dir(paths::projects_dir(root)) else { return };
     for dir in projects.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
@@ -133,7 +156,7 @@ fn claude_files(root: &Path, out: &mut Vec<File>) {
                 provider: Provider::Claude,
                 id: id.to_string(),
                 dir: dir_name.clone(),
-                sig: stat_sig(Fnv::new(), &path).0 as i64,
+                sig: children_sig(Provider::Claude, &path, stat_sig(Fnv::new(), &path)).0 as i64,
                 birth_ns: ns(meta.created().or_else(|_| meta.modified())),
                 path,
             });
@@ -151,6 +174,7 @@ fn agy_files(root: &Path, out: &mut Vec<File>) -> Result<()> {
         for path in [f.db.clone(), f.wal(), f.transcript(), f.annotation()] {
             h = stat_sig(h, &path);
         }
+        h = children_sig(Provider::Agy, &f.db, h);
         h = h.eat(agy::conversation_name_on_disk(root, &titles.rows, f.id).unwrap_or_default().as_bytes());
         let meta = std::fs::metadata(&f.db).ok();
         out.push(File {
@@ -522,5 +546,5 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
     for e in &r.event_rows {
         events.execute(params![session, e.n.map(|n| n as i64), e.ts, e.kind, e.data])?;
     }
-    Ok(())
+    children::write(conn, session, &r.children)
 }

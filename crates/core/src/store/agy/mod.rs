@@ -6,9 +6,9 @@ pub mod discover;
 pub mod fork;
 pub mod presence;
 pub mod proto;
+pub mod swarm;
 pub mod tail;
 pub mod transcript;
-
 pub use discover::cli_sessions;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
