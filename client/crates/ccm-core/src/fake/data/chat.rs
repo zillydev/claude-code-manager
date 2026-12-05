@@ -90,7 +90,7 @@ pub(super) fn chat_start() -> ScenarioData {
     let at_ms = BASE_MS + 4_000_000;
     let draft = Draft { text: "Add a Retry button to the error notice".into(), at_ms };
     scene.composer().drafts.insert(folder_key("/fake/code/web-app"), draft);
-    let pick = Pick { model: Some("claude-sonnet-4-5".into()), effort: Some("medium".into()), mode: None, at_ms };
+    let pick = Pick { model: Some("claude-sonnet-4-5".into()), effort: Some("medium".into()), at_ms, ..Pick::default() };
     scene.composer().picks.insert(default_key(Provider::Claude), pick);
     scene.finish()
 }

@@ -4,7 +4,7 @@
 
 use ccm_core::claude::Translator;
 use ccm_core::driver::DriverInput;
-use ccm_domain::backend::chat::{ChatEvent, PromptId, TurnFailure};
+use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, TurnFailure};
 use serde_json::{Value, json};
 
 use super::{parsed, recording, shape};
@@ -230,7 +230,7 @@ fn the_answers_to_ccms_own_requests_say_what_changed() {
     );
     let lines = t.input(DriverInput::SetMode { mode: "plan".into() }).unwrap_or_else(|e| panic!("{e}"));
     let events = feed(&mut t, &[answer(&id(&lines, 0), json!({}))]);
-    assert!(matches!(events.as_slice(), [ChatEvent::Settings { mode: Some(m), .. }] if m == "plan"), "{events:?}");
+    assert!(matches!(events.as_slice(), [ChatEvent::Settings(Applied { mode: Some(m), .. })] if m == "plan"), "{events:?}");
 
     let withdraw = |t: &mut Translator| t.input(DriverInput::Withdraw { prompt: PromptId("p1".into()) }).unwrap_or_else(|e| panic!("{e}"));
     let lines = withdraw(&mut t);
@@ -313,4 +313,24 @@ fn a_retry_names_its_cause_and_when_it_goes_out_and_background_tasks_are_counted
     assert_eq!((streaming.retry, streaming.retry_cause, streaming.retry_at_ms), (None, None, None), "the stream clears the retry");
     let tasks = row(&mut t, system(json!({ "subtype": "background_tasks_changed", "tasks": [{}, {}] })), 3_500);
     assert_eq!(tasks.background, 2);
+}
+
+/// A live reply's head names the effort as its settled line will: the one the last settings read applied.
+#[test]
+fn a_message_carries_the_effort_the_last_settings_applied() {
+    let mut t = translator();
+    let effort_of = |events: Vec<ChatEvent>| match events.as_slice() {
+        [ChatEvent::StreamStart { effort, .. }] => effort.clone(),
+        other => panic!("{other:?}"),
+    };
+    feed(&mut t, &[answer("ccm-2", json!({ "applied": { "model": "m", "effort": "xhigh" } }))]);
+    assert_eq!(effort_of(feed(&mut t, &[message("m1")])), Some("xhigh".into()));
+
+    let lines = t.input(DriverInput::SetEffort { effort: Some("low".into()) }).unwrap_or_else(|e| panic!("{e}"));
+    feed(&mut t, &[answer(&id(&lines, 1), json!({ "applied": { "model": "m", "effort": "low" } }))]);
+    assert_eq!(effort_of(feed(&mut t, &[message("m2")])), Some("low".into()));
+
+    let lines = t.input(DriverInput::SetEffort { effort: None }).unwrap_or_else(|e| panic!("{e}"));
+    feed(&mut t, &[answer(&id(&lines, 1), json!({ "applied": { "model": "m", "effort": null } }))]);
+    assert_eq!(effort_of(feed(&mut t, &[message("m3")])), None, "a model without effort names none");
 }

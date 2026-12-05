@@ -3,9 +3,9 @@
 //! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
 
 use ccm_domain::backend::chat::{
-    Activity, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
 };
-use ccm_domain::backend::composer::{ComposerCommand, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
 use ccm_domain::machines::queue::Timed;
 use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
@@ -40,8 +40,8 @@ pub struct SessionChat {
     pub exit: Option<HostExit>,
     pub returned: u32,
     pub info: Option<ChatInfo>,
-    /// The model, effort and mode that answer next.
-    pub settings: (Option<String>, Option<String>, Option<String>),
+    /// What answers next.
+    pub settings: Applied,
     /// Agy's work outlives its prompt.
     pub detached: bool,
     /// The waiting prompts ↑ takes back, as the host last listed them (its snapshot, then each `Withdrawable`).
@@ -126,7 +126,7 @@ impl SessionChat {
             }
             ChatEvent::Activity { activity } => self.activity = Some(activity),
             ChatEvent::Info { info } => (self.info, self.own_info) = (Some(info), true),
-            ChatEvent::Settings { model, effort, mode } => self.settings = (model, effort, mode),
+            ChatEvent::Settings(applied) => self.settings = applied,
             ChatEvent::Detached { active } => {
                 self.detached = active;
                 self.live.apply(&event);
@@ -236,6 +236,17 @@ impl Data {
         self.compose(ComposerCommand::MoveDraft { from: session_key(from), to: session_key(to) });
     }
 
+    /// The host's ultracode (a typed `/effort ultracode off`, a level move) becomes the session's stored pick, so a
+    /// restart's replay asks for what the CLI last said rather than the menu's older choice.
+    pub(super) fn follow_ultracode(&mut self, session: &SessionId, ultracode: Option<bool>) {
+        let key = session_key(session);
+        let Some(pick) = self.composer.picks.get(&key).filter(|p| ultracode.is_some_and(|on| p.ultracode.unwrap_or(false) != on)) else {
+            return;
+        };
+        let pick = Pick { ultracode, ..pick.clone() };
+        self.compose(ComposerCommand::SetPick { key, pick: Some(pick) });
+    }
+
     /// `command` applied to the stored drafts and picks at once, and queued for the backend (`take_composer_writes`).
     pub(in crate::state) fn compose(&mut self, command: ComposerCommand) {
         self.composer = Arc::new(self.composer.edited(command.clone(), self.now_ms));
@@ -247,6 +258,19 @@ impl Data {
     /// The composer writes folded or made since the last call, for the backend.
     pub(in crate::state) fn take_composer_writes(&mut self) -> Vec<ComposerCommand> {
         std::mem::take(&mut self.composer_out)
+    }
+
+    /// `info` is what its provider's CLI offers now: every session standing in with its provider's info shows it.
+    pub(super) fn stand_in(&mut self, info: &ChatInfo) {
+        let standing: Vec<SessionId> = self
+            .chat
+            .iter()
+            .filter(|(id, fold)| !fold.own_info && self.provider_of(id) == Some(info.provider))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in standing {
+            self.chat_mut(&id).info = Some(info.clone());
+        }
     }
 
     /// The CLI `session` runs under: the list's, else the new session's, else what its host said.

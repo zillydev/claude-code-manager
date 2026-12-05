@@ -1,7 +1,7 @@
 //! The Bookmarks tab (⌘2) on the `inbox` scenario: bookmarks grouped by session with previews asked for once and
-//! drawn as they arrive, a failed ask saying so and asked again on the next list or meta change, a bookmark toggled
-//! anywhere showing (or leaving) at once, a click opening the session at the message with the pane staying, and the
-//! empty state.
+//! drawn as they arrive, a failed ask saying so (its notice a gap under the window's top) and asked again on the next
+//! list or meta change, a bookmark toggled anywhere showing (or leaving) at once, a click opening the session at the
+//! message with the pane staying, and the empty state.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use ccm_ui::State;
 use ccm_ui::state::{Preview, Tab};
 use rune::Runtime;
 
-use crate::support::{TALL, click, cmd, elements, runtime, runtime_with, sent, sid};
+use crate::support::{TALL, click, cmd, elements, rect, runtime, runtime_with, sent, sid};
 
 /// Session `ns`'s id and its `n`th line's uuid, as the scenarios number them.
 fn session(ns: u32) -> SessionId {
@@ -122,6 +122,19 @@ fn a_failed_preview_says_so_and_is_asked_again_when_the_list_or_meta_changes() {
     rt.frame(0.0);
     rt.frame(0.0);
     assert_eq!(snippet(&rt, 0x104, 2).as_deref(), Some("The cache misses on every rename."), "the meta change asked again");
+}
+
+#[test]
+fn a_failed_load_notice_sits_a_gap_under_the_windows_top_and_none_leaves_no_band() {
+    let (backend, mut rt) = inbox();
+    assert!(!elements(&rt).has("notices"), "no notice mounts no column");
+    backend.fail_previews(Some("unreadable".into()));
+    cmd(&mut rt, '2');
+    rt.frame(0.0);
+    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+    let (notice, main) = (rect(&rt, "load-error"), rect(&rt, "main"));
+    assert!((notice[1] - main[1] - t.space.sm).abs() < 0.5, "its border clears the top edge: {notice:?} in {main:?}");
+    assert!((notice[0] - main[0] - t.space.lg).abs() < 0.5, "and stands in from the side: {notice:?} in {main:?}");
 }
 
 #[test]

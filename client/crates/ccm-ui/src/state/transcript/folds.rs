@@ -94,6 +94,27 @@ impl Folds {
         changed
     }
 
+    /// Turn `from` is drawn as `to` from now on (a live reply taking its file uuid): the reader's choices move with it,
+    /// never over one already made under `to`. Find's reveal is its own to recompute.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let moved = |k: &FoldKey| FoldKey { turn: to.to_owned(), ..k.clone() };
+        let taken: Vec<(FoldKey, bool)> = self.open.extract_if(.., |k, _| k.turn == from).collect();
+        for (k, open) in taken {
+            self.open.entry(moved(&k)).or_insert(open);
+        }
+        let lifted: Vec<FoldKey> = self.lifted.extract_if(.., |k| k.turn == from).collect();
+        let lowered: Vec<FoldKey> = self.lowered.extract_if(.., |k| k.turn == from).collect();
+        for (k, lift) in lifted.iter().map(|k| (k, true)).chain(lowered.iter().map(|k| (k, false))) {
+            let k = moved(k);
+            if !self.lifted.contains(&k) && !self.lowered.contains(&k) {
+                if lift { &mut self.lifted } else { &mut self.lowered }.insert(k);
+            }
+        }
+    }
+
     /// A mode switch: every choice the reader made goes.
     pub fn reset(&mut self) {
         self.open.clear();
@@ -105,6 +126,34 @@ impl Folds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_turn_keeps_its_choices_and_never_overrides_the_new_names() {
+        let mut folds = Folds::default();
+        let (input, thinking) = (FoldKey::new("live:m1", Some(1), Part::Input), FoldKey::new("live:m1", Some(0), Part::Thinking));
+        folds.set(input.clone(), true);
+        folds.set(thinking.clone(), true);
+        folds.toggle_lift(input.clone());
+        folds.set(FoldKey::new("a1", Some(0), Part::Thinking), false);
+        folds.rename("live:m1", "a1");
+        let (to_input, to_thinking) = (FoldKey::new("a1", Some(1), Part::Input), FoldKey::new("a1", Some(0), Part::Thinking));
+        assert!(folds.is_open(&to_input, false) && folds.is_lifted(&to_input), "the choice and the lift move");
+        assert!(!folds.is_open(&input, false) && !folds.is_lifted(&input), "nothing stays under the old name");
+        assert!(!folds.is_open(&to_thinking, true), "a choice already made under the new name stands");
+        assert!(!folds.is_open(&thinking, false));
+    }
+
+    #[test]
+    fn a_renamed_clamp_never_overrides_a_lift_already_made_under_the_new_name() {
+        let (mut folds, from, to) = (Folds::default(), FoldKey::new("m", Some(0), Part::Output), FoldKey::new("a", Some(0), Part::Output));
+        folds.reveal(BTreeSet::from([from.clone()]));
+        folds.toggle_lift(from.clone());
+        folds.toggle_lift(to.clone());
+        folds.rename("m", "a");
+        assert!(folds.is_lifted(&to), "the show all under the new name stands");
+        folds.toggle_lift(to.clone());
+        assert!(!folds.is_lifted(&to), "one show less clamps it, with no stale clamp beside the lift");
+    }
 
     #[test]
     fn show_less_on_a_body_find_lifted_clamps_it_until_find_lets_go() {

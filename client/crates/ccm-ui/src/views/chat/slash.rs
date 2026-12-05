@@ -6,12 +6,12 @@
 use rune::{Align, Cx, El, Side, col, el, row, text};
 
 use super::COMPOSER_BOX;
-use crate::chat::slash::{self, Row, no_list_line, no_match_line, not_own_line, row_tooltip};
+use crate::chat::slash::{self, Row, no_list_line, no_match_line, not_own_line, row_hint};
 use crate::state::State;
 use crate::state::chat::reveal::{SLASH_MENU, slash_row};
 use crate::tokens::chat::{DOCK_MENU_MAX_H, GHOST_GAP};
 use crate::tokens::transcript::TOP_RULE;
-use crate::tokens::{Theme, radii, size};
+use crate::tokens::{Theme, bars, radii, size};
 use crate::views::parts::hard_scrolling;
 
 /// The menu's width: the box's, up to the menus' widest.
@@ -20,25 +20,30 @@ pub(super) fn menu_w(s: &State, t: &Theme) -> f32 {
     if w > size::ZERO { t.dock_content_w(w).min(t.dock_menu_w()) } else { t.dock_menu_w() }
 }
 
-/// The room for a menu over the box: from the pane's top (below the header) to the menu's foot, once laid out.
-pub(super) fn room(s: &State, cx: &Cx<State>) -> Option<f32> {
-    let [_, box_top, _, _] = cx.layout(COMPOSER_BOX)?;
+/// The room for a menu over `anchor`: from the pane's top (below the header) to the menu's foot, once laid out.
+pub(super) fn room(s: &State, cx: &Cx<State>, anchor: &str) -> Option<f32> {
+    let [_, top, _, _] = cx.layout(anchor)?;
     let [_, pane_top, _, pane_h] = s.chat.pane();
-    (pane_h > size::ZERO).then_some(box_top - size::MENU_GAP - pane_top)
+    (pane_h > size::ZERO).then_some(top - size::MENU_GAP - pane_top)
 }
 
-/// A dock menu's surface over the box (`rounded-lg border bg-surface shadow-lg`), hung from the box.
-pub(super) fn surface(key: &str, s: &State, t: &Theme) -> El {
+/// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), hung from `anchor`'s left edge and never past the
+/// box's right edge.
+pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> El {
+    let w = match (cx.layout(COMPOSER_BOX), cx.layout(anchor)) {
+        (Some([bx, _, bw, _]), Some([ax, ..])) => menu_w(s, t).min(bx + bw - ax),
+        _ => menu_w(s, t),
+    };
     col()
         .key(key)
-        .w(menu_w(s, t))
+        .w(w)
         .radius(radii::CARD)
         .clip_rounded(radii::CARD)
         .fill(t.p.raised)
         .border(size::BORDER, t.p.border)
         .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
         .preserve_focus_on_press(true)
-        .anchored_fit(COMPOSER_BOX, Side::Top, Align::Start, size::MENU_GAP)
+        .anchored_fit(anchor, Side::Top, Align::Start, size::MENU_GAP)
 }
 
 /// A dim line under or in place of the rows (`px-3 py-1.5 text-[11px]`).
@@ -51,8 +56,8 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let query = s.slash_query()?.to_owned();
     let (chat, provider) = (s.chat()?, s.chat_provider()?);
     let list = slash::list(chat.info.as_ref(), chat.own_info);
-    let max_h = room(s, cx).map_or(DOCK_MENU_MAX_H, |room| t.dock_menu_h(room));
-    let menu = surface(SLASH_MENU, s, t).max_h(max_h).role("listbox").label("Commands");
+    let max_h = room(s, cx, COMPOSER_BOX).map_or(DOCK_MENU_MAX_H, |room| t.dock_menu_h(room));
+    let menu = surface(SLASH_MENU, COMPOSER_BOX, s, cx, t).max_h(max_h).role("listbox").label("Commands");
     let Some(list) = list else { return Some(menu.child(foot("slash-empty", no_list_line(provider), t))) };
     let (ranked, active) = s.slash_ranked();
     let body = if ranked.is_empty() {
@@ -73,7 +78,7 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
     let line = row()
         .key(slash_row(&r.name))
         .role("option")
-        .help(row_tooltip(&r.name))
+        .description(row_hint(&r.name))
         .checked(active)
         .w_full()
         .px(t.space.md)
@@ -84,18 +89,18 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
         .on_press(move |s: &mut State| s.pick_slash(&run, false))
         .child(name)
         .children(alias.map(|a| dim("alias", format!("({a})"))))
-        .child(dim("about", r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())
+        .child(dim("about", r.description.clone()).help_when_truncated(r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())
         .children(r.source.map(|src| dim("source", src.tag().to_owned())));
     if active { line.fill(p.hover) } else { line }
 }
 
-/// The argument hint after `/name ` (`text-sm text-dim`, a gap after the caret, cut at the box's padding); the caret
-/// is read only while there is one to draw.
+/// The argument hint after `/name ` (`text-sm text-dim`, a gap after the caret, cut where the text ends, at the scroll
+/// bar's gutter); the caret is read only while there is one to draw.
 pub(super) fn ghost(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     let Some(hint) = s.slash_ghost() else { return Vec::new() };
     let Some([x, y, w, h]) = cx.caret(super::COMPOSER) else { return Vec::new() };
     let left = x + w + GHOST_GAP;
-    let room = t.dock_box_right(s.chat.pane()) - t.space.md - left;
+    let room = t.dock_box_right(s.chat.pane()) - t.space.md - bars::CLASSIC_W - left;
     if room <= size::ZERO {
         return Vec::new();
     }

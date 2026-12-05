@@ -4,10 +4,12 @@
 //!
 //! Identity follows the real drivers and stores: a Claude prompt line's uuid is its `PromptId` (a merged send lists the
 //! earlier ones, a prompt taken mid-turn is a `queued_command` line naming it in `sent_as`), every block's `Settled` uuid
-//! is the line the fake file then holds, and Agy prompts never reach the file (its user steps have their own uuids).
+//! is the line the fake file then holds, and Agy prompts never reach the file: each is named by its user step's uuid
+//! (`PromptSettled`) before that step is written, as the hosts layer names it before any view's tail shows it.
 
 mod blocks;
 mod player;
+mod probe;
 mod start;
 mod turn;
 
@@ -25,9 +27,10 @@ use super::data::ScenarioData;
 use super::disk::Disk;
 use super::hooks::FakeHooks;
 use super::script::{DriverScript, Reply, Start};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink};
 use crate::util::lock;
 use player::{Player, Wires};
+pub use probe::FakeProbes;
 
 /// What a driver's worker reads.
 pub(super) enum Msg {
@@ -101,6 +104,7 @@ pub struct FakeDriverFactory {
     /// The backend's clock, which the activity rows read; with none each driver keeps its own.
     clock: Arc<Mutex<Option<Arc<AtomicI64>>>>,
     starts: Arc<Mutex<Vec<(Provider, DriverSpec)>>>,
+    probes: FakeProbes,
     hooks: FakeHooks,
     disk: Disk,
 }
@@ -128,6 +132,7 @@ impl FakeDriverFactory {
             factory.script(session.clone(), script.clone());
         }
         lock(&factory.fresh).clone_from(&data.fresh);
+        factory.set_probes(&data.probes);
         factory
     }
 
@@ -153,6 +158,11 @@ impl FakeDriverFactory {
     /// Every start asked for so far, oldest first.
     pub fn starts(&self) -> Vec<(Provider, DriverSpec)> {
         lock(&self.starts).clone()
+    }
+
+    /// The probes of what a CLI offers: those asked, and a test's answer to one held.
+    pub fn probes(&self) -> FakeProbes {
+        self.probes.clone()
     }
 }
 
@@ -190,6 +200,10 @@ impl DriverFactory for FakeDriverFactory {
             .map_err(|e| DriverError::Spawn(e.to_string()))?;
         let (session, hooks) = (spec.session, self.hooks.clone());
         Ok(Box::new(FakeDriver { provider, steers, session, hooks, emitter, tx, worker: Some(worker) }))
+    }
+
+    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
+        self.ask(provider, spec, done);
     }
 }
 
@@ -256,6 +270,7 @@ impl ChatDriver for FakeDriver {
         match &input {
             DriverInput::SendNow if agy => return Err(DriverError::Unsupported("send now: agy steers a running turn instead".into())),
             DriverInput::Withdraw { .. } if agy => return Err(DriverError::Unsupported("withdraw: agy keeps no queue".into())),
+            DriverInput::SetUltracode { .. } if agy => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
             DriverInput::Prompt { behind: true, .. } if agy && !self.steers => {
                 return Err(DriverError::Unsupported("a prompt mid-turn needs agy 1.5.0 or newer".into()));
             }

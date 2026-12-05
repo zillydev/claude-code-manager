@@ -52,8 +52,15 @@ the background) so what is pending runs now, cancel_queued cancels it, and a pro
 requeue_if_interrupted_within_ms that a tool's end took into the turn goes back in the queue when the turn is stopped.
 
 Control requests are answered wherever they are read, in the shapes control.jsonl records: set_model and
-apply_flag_settings change the model and effort that get_settings, system/init and each reply then name, and a subtype
-it does not know is refused as the real CLI refuses one.
+apply_flag_settings change the model, effort and ultracode that get_settings, system/init and each reply then name
+(ultracode as 2.1.336 keeps it: its own boolean, on from `--settings {"ultracode":true}`, turned off by an effortLevel
+that moves the level, and by `/effort ultracode [on|off]`), and a subtype
+it does not know is refused as the real CLI refuses one. generate_session_title answers as 2.1.336 does (newer than
+VERSION): the file's custom-title, else its ai-title, else null for a description under 10 characters, else a made-up
+"Titled <first four words>", which persist writes as the ai-title line.
+
+In -p mode with neither --session-id nor --resume it runs under an id of its own, as the real CLI does: a run the
+client starts only to ask initialize (with --no-session-persistence) answers it and writes no session file.
 
 It never sleeps: every wait is a blocking read of stdin or a hold FIFO, and stdin EOF exits 0.
 """
@@ -423,7 +430,7 @@ class Clock:
 
 class Session:
     def __init__(self, argv, root):
-        self.sid, fresh = parse_args(argv)
+        self.sid, fresh = parse_args(argv, mint=True)
         self.cwd = os.getcwd()
         self.ctl = os.path.join(root, "fake-claude")
         os.makedirs(self.ctl, exist_ok=True)
@@ -478,6 +485,11 @@ class Session:
         `modelSettings.<id>.effortLevel` over the model's own `medium`; a `max` there and a top-level effortLevel
         ignored), as the probes ran Claude. The display starts unsummarized."""
         flag_model, self.flag_effort = flag(argv, "--model"), flag(argv, "--effort")
+        try:
+            flag_settings = json.loads(flag(argv, "--settings") or "{}")
+        except ValueError:
+            flag_settings = {}
+        self.ultracode = isinstance(flag_settings, dict) and flag_settings.get("ultracode") is True
         try:
             with open(os.path.join(root, "settings.json")) as f:
                 settings = json.load(f)
@@ -728,6 +740,34 @@ class Session:
         self.parent = uid
         return uid
 
+    def append_raw(self, line):
+        """Append a line outside the chain, as Claude writes its title lines: no uuid, parent or timestamp."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "a") as f:
+            f.write(json.dumps(line) + "\n")
+
+    def session_title(self, req):
+        """generate_session_title's answer, shaped from 2.1.336's handler; the title's words are the fake's own."""
+        named = {"custom-title": None, "ai-title": None}
+        if os.path.isfile(self.path):
+            with open(self.path) as f:
+                for line in f:
+                    try:
+                        v = json.loads(line)
+                    except ValueError:
+                        continue
+                    if v.get("type") in named:
+                        named[v["type"]] = v.get("customTitle") or v.get("aiTitle") or named[v["type"]]
+        if req.get("persist") and (named["custom-title"] or named["ai-title"]):
+            return named["custom-title"] or named["ai-title"]
+        text = " ".join(str(req.get("description", "")).split())
+        if len(text) < 10:
+            return None
+        title = "Titled " + " ".join(text.split()[:4])
+        if req.get("persist"):
+            self.append_raw({"type": "ai-title", "aiTitle": title, "sessionId": self.sid})
+        return title
+
     def user_tool_result(self, tool_use_id, text, error=False, tool_use_result=None):
         block = {"type": "tool_result", "content": text, "tool_use_id": tool_use_id}
         if error:
@@ -918,12 +958,18 @@ class Session:
         if sub == "apply_flag_settings":
             settings = req.get("settings") or {}
             if "effortLevel" in settings:
-                self.flag_effort = settings["effortLevel"]
+                before, self.flag_effort = self.effort_now(), settings["effortLevel"]
+                if self.effort_now() != before and "ultracode" not in settings:
+                    self.ultracode = False
+            if "ultracode" in settings:
+                self.ultracode = settings["ultracode"] is True
             return self.control_ok(request_id)
         if sub == "set_max_thinking_tokens":
             if "thinking_display" in req:
                 self.summarized, self.display_heard = req["thinking_display"] == "summarized", True
             return self.control_ok(request_id)
+        if sub == "generate_session_title":
+            return self.control_ok(request_id, {"title": self.session_title(req)})
         if sub == "get_settings" and not self.settings_asked:
             # ccm's correction, if any, follows its first get_settings: a display sent ahead of it is not it.
             self.settings_asked, self.display_heard = True, False
@@ -933,7 +979,8 @@ class Session:
                 "effective": {**({"model": self.configured} if self.configured is not None else {}),
                               "modelSettings": self.model_settings, "showThinkingSummaries": self.wants_summaries()},
                 "sources": [], "served_settings_state": "ineligible",
-                "applied": {"model": self.model, "effort": self.effort_now(), "ultracode": False}},
+                "applied": {"model": self.model, "effort": self.effort_now(), "ultracode": self.ultracode,
+                            "ultracodeRequested": self.ultracode, "ultracodeAvailable": True}},
             "list_models": lambda: {"models": MODELS},
             "get_usage": lambda: {
                 "session": {"total_cost_usd": 0, "total_api_duration_ms": 0, "total_duration_ms": 0,
@@ -1847,6 +1894,11 @@ class Session:
         if not arg:
             return EFFORT_USAGE
         level = arg.split()[0]
+        if level == "ultracode":
+            self.ultracode = arg.split()[1:2] != ["off"]
+            if self.ultracode:
+                return f"Ultracode on (this session only): dynamic workflows on every task. Effort stays {self.effort_now()}."
+            return f"Ultracode off. Effort stays {self.effort_now()}."
         if level == "auto":
             self.flag_effort = None
             return "Set effort level to auto (this session only): the model's own default"
@@ -1996,8 +2048,10 @@ def flag(argv, name):
     return None
 
 
-def parse_args(argv):
-    """The session id and whether it is new; every other flag of the real command line is accepted and ignored."""
+def parse_args(argv, mint=False):
+    """The session id and whether it is new; every other flag of the real command line (--no-session-persistence
+    included) is accepted and ignored. With `mint`, as -p mode with neither flag, a new id is made up, as the real
+    CLI does for a run that only asks what it offers."""
     sid, fresh = None, False
     it = iter(argv)
     for a in it:
@@ -2009,6 +2063,8 @@ def parse_args(argv):
             sid, fresh = a.split("=", 1)[1], True
         elif a.startswith("--resume="):
             sid, fresh = a.split("=", 1)[1], False
+    if not sid and mint and not any(a == "--resume" or a.startswith("--resume=") for a in argv):
+        sid, fresh = str(uuid.uuid4()), True
     if not sid:
         sys.stderr.write("fake-claude: needs --session-id <uuid> or --resume <uuid>\n")
         sys.exit(2)

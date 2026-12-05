@@ -184,7 +184,7 @@ impl Sim {
             Some((id, next)) => (id, next),
             None => {
                 let id = self.id("m");
-                self.emit(ChatEvent::StreamStart { message_id: id.clone(), model: Some("opus".into()), prompts: Vec::new() });
+                self.emit(ChatEvent::StreamStart { message_id: id.clone(), model: Some("opus".into()), effort: None, prompts: Vec::new() });
                 self.streamed = true;
                 (id, 0)
             }

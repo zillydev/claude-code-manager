@@ -1,6 +1,6 @@
 //! The window's views: the shell (sidebar, resize handle, main pane) over the overlay layer, all under a root whose
-//! key preview routes shortcuts while something has focus (`AppSpec::on_key` routes them while nothing does). Keys
-//! here are what tests and `--script` runs aim at.
+//! key preview routes shortcuts while something has focus (`AppSpec::on_key` routes them while nothing does) and
+//! which takes a paste no field took. Keys here are what tests and `--script` runs aim at.
 
 mod bookmarks;
 pub mod chat;
@@ -18,9 +18,10 @@ mod shell;
 mod sidebar;
 pub mod transcript;
 
-use rune::{Cx, El, col, el};
+use rune::{Anim, Cx, El, col, el};
 
 use crate::state::{State, Surface, keys};
+use crate::tokens::motion::STILL;
 use crate::tokens::theme;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -51,5 +52,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::Lightbox(id) => transcript::lightbox::lightbox(s, *id, &t).into_iter().collect(),
         Surface::Lineage(focus) => vec![lineage::tree(s, focus, &t)],
     });
-    el().key("app-root").w_full().h_full().child(base).children(popup).children(dock).children(overlays)
+    // Under the root every mount, unmount, layout and colour change lands in the frame that commits it.
+    el().key("app-root")
+        .w_full()
+        .h_full()
+        .motion(STILL)
+        .instant_changes()
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .on_paste_content(crate::state::chat::on_window_paste)
+        .child(base)
+        .children(popup)
+        .children(dock)
+        .children(overlays)
 }

@@ -1,15 +1,17 @@
-//! The model menu over the box (`ModelMenu.tsx`, ⌥P or the chip): a numbered row per model (its name, what it is for,
-//! the session's ticked), the highlighted one offering "This session only" (Tab), "More models" past the first five;
-//! the strip of the highlighted model's efforts (Claude) or the session's modes (Agy), the note while a turn runs and
-//! the keys line. Like the `/` menu it never takes focus: the box routes its keys (`chat::model::menu`).
+//! The model menu over its chip (`ModelMenu.tsx`, ⌥P or the chip), so it opens over the toolbar however tall the box:
+//! a numbered row per model (its name, what it is for, the session's ticked), the highlighted one offering "This
+//! session only" (Tab), "More models" past the first five; the strip of the highlighted model's efforts (Claude) or
+//! the session's modes (Agy), Claude's ultracode toggle (U) where offered, the note while a turn runs and the keys
+//! line. Like the `/` menu it never takes focus: the box routes its keys (`chat::model::menu`).
 
 use ccm_domain::Provider;
 use rune::{Cx, El, col, el, row, text};
 
+use super::MODEL_CHIP;
 use super::slash::{foot, room, surface};
 use crate::chat::model::{
-    self, ITS_DEFAULT, MAX, MAX_NOTE, Menu, MenuAction, ModelRow, SESSION_BUTTON, SESSION_TOOLTIP, Scope, Shown, keys_line, level_label,
-    modes, more_label, no_models_line, running_line, strip, strip_line, visible_count,
+    self, ITS_DEFAULT, MAX, MAX_NOTE, Menu, MenuAction, ModelRow, SESSION_BUTTON, SESSION_TOOLTIP, Scope, Shown, ULTRACODE,
+    ULTRACODE_ABOUT, keys_line, level_label, modes, more_label, no_models_line, running_line, strip, strip_line, visible_count,
 };
 use crate::state::State;
 use crate::state::chat::reveal::{self, MODEL_MENU, MODEL_MORE};
@@ -24,8 +26,8 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let menu = s.chat.model.clone()?;
     let provider = s.chat_provider()?;
     let (rows, shown) = s.model_rows();
-    let surface = surface(MODEL_MENU, s, t).role("menu").label("Model");
-    let surface = match room(s, cx) {
+    let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model");
+    let surface = match room(s, cx, MODEL_CHIP) {
         Some(room) => surface.max_h(t.model_menu_h(room)),
         None => surface,
     };
@@ -41,19 +43,20 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let strip = strip_part(&menu, &rows[..visible], &shown, provider, &modes, t);
     let running =
         s.chat().is_some_and(|c| c.busy()).then(|| foot("model-running", running_line(provider), t).border_sides(TOP_RULE, t.p.border));
-    let keys = keys_part(provider, menu.session_button, t);
+    let keys = keys_part(provider, &menu, &shown, t);
     let rows = hard_scrolling(col().key("model-rows").w_full().children(list), t).w_full().shrink().min_h(size::ZERO);
     Some(surface.child(rows).child(strip).children(running).child(keys))
 }
 
 /// The keys line: the longer default-scope line always lays out, so Tab to the session button never changes the menu's
 /// height (`ModelMenu.tsx` stacks both in one grid cell); the session line draws over it while the button has focus.
-fn keys_part(provider: Provider, session: bool, t: &Theme) -> El {
+fn keys_part(provider: Provider, menu: &Menu, shown: &Shown, t: &Theme) -> El {
     let line = |says: String| text(says).w_full().wrap_anywhere().font(t.font.t.meta).color(t.p.muted);
-    let full = line(keys_line(provider, false)).key("keys-default");
+    let toggle = ultracode_offered(provider, menu, shown).is_some();
+    let full = line(keys_line(provider, false, toggle)).key("keys-default");
     let cell = el().key("model-keys-cell").w_full();
-    let cell = if session {
-        cell.child(full.opacity(opacity::HIDDEN).a11y_hidden()).child(line(keys_line(provider, true)).key("keys-session").pin(
+    let cell = if menu.session_button {
+        cell.child(full.opacity(opacity::HIDDEN).a11y_hidden()).child(line(keys_line(provider, true, toggle)).key("keys-session").pin(
             Some(size::ZERO),
             Some(size::ZERO),
             Some(size::ZERO),
@@ -125,7 +128,7 @@ fn more(active: bool, at: usize, hidden: usize, t: &Theme) -> El {
 }
 
 /// The strip under the rows: the highlighted row's levels (the one a pick takes in the text colour, each pressable),
-/// or why there are none; under it the note on max, kept as room while any shown row offers max.
+/// or why there are none; under it the note on max, kept as room while any shown row is on max.
 fn strip_part(menu: &Menu, rows: &[ModelRow], shown: &Shown, provider: Provider, modes: &[String], t: &Theme) -> El {
     let p = t.p;
     let row_ = menu.active.and_then(|a| rows.get(a));
@@ -151,11 +154,46 @@ fn strip_part(menu: &Menu, rows: &[ModelRow], shown: &Shown, provider: Provider,
             line.child(text(noun).font(t.font.detail).color(p.muted)).children(chips).children(default)
         }
     };
-    let max_anywhere = rows.iter().any(|r| r.efforts.iter().any(|e| e == MAX)) && strip(provider) == model::Strip::Effort;
+    let max_anywhere = strip(provider) == model::Strip::Effort && menu.max_shown(rows, shown);
     let note = max_anywhere.then(|| {
         let note = text(MAX_NOTE).key("model-max").w_full().px(t.space.md).pb(t.queue_pad_y()).wrap_anywhere();
         let note = note.font(t.font.detail).color(p.muted);
         if on.as_deref() == Some(MAX) { note } else { note.opacity(opacity::HIDDEN) }
     });
-    col().key("model-effort").w_full().border_sides(TOP_RULE, p.border).child(line).children(note)
+    let toggle = ultracode_offered(provider, menu, shown).map(|on| ultracode_row(on, t));
+    col().key("model-effort").w_full().border_sides(TOP_RULE, p.border).child(line).children(toggle).children(note)
+}
+
+/// Whether the ultracode toggle shows, and how it is set: Claude's, where its CLI offers it.
+fn ultracode_offered(provider: Provider, menu: &Menu, shown: &Shown) -> Option<bool> {
+    menu.ultracode_on(shown).filter(|_| strip(provider) == model::Strip::Effort)
+}
+
+/// The ultracode toggle under the effort strip: a box ticked while on, what it does, and its key.
+fn ultracode_row(on: bool, t: &Theme) -> El {
+    let p = t.p;
+    let mark = el().key(if on { "ultracode-on" } else { "ultracode-off" }).size(size::CHECKBOX, size::CHECKBOX);
+    let mark = mark.center().radius(radii::CHECKBOX);
+    let mark = if on {
+        mark.fill(p.accent_emphasis).child(glyph(&CHECK, size::CHECKBOX_ICON).color(p.on_accent))
+    } else {
+        mark.border(size::BORDER, p.border).fill(p.inset)
+    };
+    row()
+        .key("model-ultracode")
+        .role("checkbox")
+        .checked(on)
+        .label(ULTRACODE)
+        .w_full()
+        .h(DOCK_MENU_ROW_H)
+        .px(t.space.md)
+        .gap(t.space.sm)
+        .center_y()
+        .hover_fill(p.hover)
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut State| s.model_action(MenuAction::Ultracode))
+        .child(mark)
+        .child(text(ULTRACODE).font(t.font.detail).color(if on { p.text } else { p.muted }))
+        .child(text(ULTRACODE_ABOUT).key("about").grow(size::FILL).min_w(size::ZERO).truncate().font(t.font.detail).color(p.muted))
+        .child(text("U").font(t.font.t.meta).color(p.muted).opacity(KEY_HINT_OPACITY))
 }

@@ -1,7 +1,8 @@
-//! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches
-//! nothing, the Open tab with no CLI and with another window's host under its caption, the project, time and provider
-//! filter menus, the new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing,
-//! and Open in Zed's failure under the filters.
+//! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches nothing, the Open
+//! tab with no CLI and with another window's host under its caption, the project, time and provider filter menus (the project menu also
+//! over nine projects, one split into folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a
+//! rule), the new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, and Open in Zed's failure
+//! under the filters.
 
 use ccm_core::fake::ScenarioData;
 use ccm_ui::State;
@@ -11,7 +12,7 @@ use super::{Case, backend};
 use crate::session_rows::ns;
 use crate::support::{click, cmd, menu_item, press, second_window, settle, sid, start_host, type_text};
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 14] = [
     Case {
         name: "bookmarks-empty",
         scenario: "empty",
@@ -37,6 +38,22 @@ pub const CASES: [Case; 12] = [
         data: plain,
         setup: |rt, _| click(rt, "filter-project"),
         shows: &["menu"],
+        sidebar: true,
+    },
+    Case {
+        name: "menu-project-collide",
+        scenario: "inbox",
+        data: crate::project_selector::crowded_projects,
+        setup: |rt, _| click(rt, "filter-project"),
+        shows: &["menu", "menu-items", "menu-section-1"],
+        sidebar: true,
+    },
+    Case {
+        name: "menu-project-picked",
+        scenario: "inbox",
+        data: crate::project_selector::crowded_projects,
+        setup: project_picked,
+        shows: &["menu", "menu-rule-1", "menu-section-2"],
         sidebar: true,
     },
     Case { name: "menu-time", scenario: "inbox", data: plain, setup: |rt, _| click(rt, "filter-time"), shows: &["menu"], sidebar: true },
@@ -90,6 +107,14 @@ fn new_folder(rt: &mut Runtime<State>, _: (f32, f32)) {
     type_text(rt, "/tmp");
     let first = rt.state.open_menu_kind().and_then(|m| rt.state.menu_items(m).into_iter().next()).map(|i| i.label);
     assert_eq!(first.as_deref(), Some("Start in /tmp"));
+}
+
+/// One of core's two folders picked, the menu opened again over it.
+fn project_picked(rt: &mut Runtime<State>, _: (f32, f32)) {
+    click(rt, "filter-project");
+    let work = menu_item(rt, "/fake/work/core");
+    click(rt, &work);
+    click(rt, "filter-project");
 }
 
 fn menu_empty(rt: &mut Runtime<State>, _: (f32, f32)) {

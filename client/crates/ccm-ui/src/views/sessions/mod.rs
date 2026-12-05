@@ -14,11 +14,12 @@ mod tag_editor;
 
 use std::borrow::Cow;
 
-use rune::{El, GrowthSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use super::parts::{scrolling, tool};
 use crate::state::{Deleted, State};
 use crate::tokens::glyphs::CLOSE;
+use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::{Theme, Tone, size};
 
 pub(super) use confirm::confirm;
@@ -32,7 +33,7 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
     let rows = col()
         .key("session-list")
         .w_full()
-        .growth(GrowthSpec::default())
+        .growth(STILL_GROWTH)
         .virtual_rows(
             s.visible_len(),
             t.row_h,

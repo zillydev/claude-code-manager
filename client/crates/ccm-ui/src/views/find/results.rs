@@ -7,11 +7,12 @@
 use std::borrow::Cow;
 
 use ccm_domain::backend::find::FindHit;
-use rune::{Direction, El, GrowthSpec, Span, col, el, rich, row, text};
+use rune::{Direction, El, Span, col, el, rich, row, text};
 
 use super::super::parts::{button, chip, mono_provider, name_text, scrolling, side_project};
 use crate::search::calendar::stamp;
 use crate::state::{ResultRow, State};
+use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::{SNIPPET_LINES, Theme, Tone, radii, size};
 
 /// The results under the hairline, or `None` before any query ran.
@@ -28,7 +29,7 @@ pub(super) fn results(s: &State, t: &Theme) -> Option<El> {
     let rows = col()
         .key("find-rows")
         .w_full()
-        .growth(GrowthSpec::default())
+        .growth(STILL_GROWTH)
         .virtual_rows(
             f.rows().len(),
             size::HIT_ESTIMATE,

@@ -2,11 +2,13 @@
 //! sizes, the shell's geometry and the glyphs. Views read a `Theme` derived from the Config, never literals, so one
 //! edit here restyles the app.
 
+pub mod bars;
 pub mod chat;
 pub mod glyphs;
 pub mod ink;
 pub mod layout;
 pub mod markdown;
+pub mod motion;
 pub mod palette;
 pub mod transcript;
 pub mod typography;
@@ -61,10 +63,9 @@ pub mod size {
     /// A provider's mark beside a session row's or the header's project, as the Tauri app's 12-point `ProviderIcon`.
     pub const PROVIDER_SMALL: f32 = 12.0;
     pub const META_ICON: f32 = 12.0;
-    /// A session row's status dot (`h-1.5`), the open row's accent edge (`border-l-[3px]`) and the gutter both sit in.
+    /// A session row's status dot (`h-1.5`) and the open row's accent edge (`border-l-[3px]`).
     pub const ROW_DOT: f32 = 6.0;
     pub const ROW_RAIL: f32 = 3.0;
-    pub const ROW_GUTTER: f32 = 14.0;
     /// The widest the header's project draws before it truncates (`max-w-[16rem]`), and the heading at its narrowest
     /// before the controls wrap under it (`min(100%, 16rem)`).
     pub const HEADER_PROJECT_MAX_W: f32 = 224.0;
@@ -130,6 +131,8 @@ pub mod ems {
     /// A drawn menu's narrowest (`min-w-44`), and the header's mode menu (`w-64`).
     pub const MENU_MIN: f32 = 11.0;
     pub const MODE_MENU: f32 = 16.0;
+    /// A filter menu's list before it scrolls (`max-h-64`).
+    pub const MENU_LIST: f32 = 16.0;
     /// The widest a Settings picker draws (`max-w-48`), the agy binary field (`w-52`) and a custom font's (`w-44`).
     pub const PICKER_MAX: f32 = 12.0;
     pub const BINARY_FIELD: f32 = 13.0;
@@ -169,9 +172,6 @@ pub const ROW_TAGS: usize = 3;
 /// and the ellipsis. Names of `SHORT_TEXT_CHARS` or fewer fit it whole, so they never shrink.
 const MIN_TEXT_EMS: f32 = 3.5;
 pub const SHORT_TEXT_CHARS: usize = 5;
-/// The share of a row's facts line its chips may take at their narrowest, leaving the rest to the project, lineage
-/// and context size.
-const TAGS_SHARE: f32 = 0.6;
 /// How many sessions the delete confirm names before "and N more".
 pub const CONFIRM_NAMED: usize = 8;
 
@@ -179,7 +179,7 @@ pub const CONFIRM_NAMED: usize = 8;
 const READING_EMS: f32 = 56.0;
 
 /// Comfortable heights, which the compact density scales.
-const SESSION_ROW: f32 = 72.0;
+const SESSION_ROW: f32 = 84.0;
 const TAB_STRIP: f32 = 36.0;
 const HEADER: f32 = 44.0;
 
@@ -243,13 +243,18 @@ impl Theme {
         self.chip_text_w() + 2.0 * (self.chip_pad() + size::BORDER)
     }
 
-    /// How many tag chips a session row draws in a sidebar `sidebar_w` wide: as many as fit `TAGS_SHARE` of its facts
-    /// line at their narrowest (right of the open row's edge and the status gutter, left of the ⋯), at least one and at
-    /// most `ROW_TAGS`; the rest go to "+N", so no chip is ever cut by the row.
+    /// A bordered control's height around `content` at `py-0.5`, as `small_button` and the turn actions' ⋯ pad it.
+    pub fn small_control_h(&self, content: f32) -> f32 {
+        content + 2.0 * (self.space.xxs + size::BORDER)
+    }
+
+    /// How many tag chips a session row draws on its own line in a sidebar `sidebar_w` wide: as many as fit at their
+    /// narrowest between the status gutter and the row's right padding, beside the list's scroll bar, leaving one
+    /// chip's room for "+N"; at least one and at most `ROW_TAGS`, so no chip is ever cut by the row.
     pub fn row_tags(&self, sidebar_w: f32) -> usize {
-        let facts = sidebar_w - size::ROW_RAIL - size::ROW_GUTTER - self.space.sm - size::MORE - self.space.xs;
+        let line = sidebar_w - size::ROW_RAIL - self.space.lg - self.space.md - bars::CLASSIC_W;
         let chip = self.chip_min_w() + self.space.xs;
-        ((facts * TAGS_SHARE / chip).floor().max(0.0) as usize).clamp(1, ROW_TAGS)
+        (((line - chip) / chip).floor().max(0.0) as usize).clamp(1, ROW_TAGS)
     }
 }
 

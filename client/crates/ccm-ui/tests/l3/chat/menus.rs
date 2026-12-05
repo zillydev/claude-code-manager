@@ -1,17 +1,19 @@
 //! What hangs over the dock, by real input: the `/` menu's rows run on a press and Tab leaves the argument hint after
 //! the caret until the box holds more; the model menu picks a row by a press or a number (the chip opening it with
-//! the box focused, so the number reaches it); the ⌘/ sheet closes on Esc.
+//! the box focused, so the number reaches it) and hangs over the chip however tall the box, its max note keeping room
+//! only while a shown row is on max; the ⌘/ sheet closes on Esc.
 
 use std::sync::Arc;
 
 use ccm_core::FakeBackend;
 use ccm_domain::backend::chat::ChatCommand;
 use ccm_ui::State;
+use ccm_ui::tokens::size::MENU_GAP;
 use rune::{Key, Mods, Runtime};
 
 use super::{chats, sends, show};
 use crate::session_rows::ns;
-use crate::support::{click, cmd, escape, focused, press, runtime_on, settle, sid, type_text};
+use crate::support::{click, cmd, escape, focused, press, rect, runtime_on, settle, sid, type_text};
 
 fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.find(key).is_some()
@@ -79,6 +81,52 @@ fn the_model_menu_picks_by_a_press_and_by_a_number_after_the_chip_opens_it() {
 }
 
 #[test]
+fn the_model_menu_opens_over_its_chip_however_tall_the_box() {
+    let (_backend, mut rt) = command_session();
+    type_text(&mut rt, &["A draft that runs on."; 12].join("\n"));
+    settle(&mut rt);
+    click(&mut rt, "model-chip");
+    settle(&mut rt);
+    let ([mx, my, _, mh], [cx, cy, ..], [_, by, ..]) = (rect(&rt, "model-menu"), rect(&rt, "model-chip"), rect(&rt, "composer-box"));
+    assert!((my + mh - (cy - MENU_GAP)).abs() < 1.0 && (mx - cx).abs() < 1.0, "a gap over the chip: menu y {my} h {mh}, chip y {cy}");
+    assert!(my + mh > by, "over the tall box, not above it: menu foot {}, box top {by}", my + mh);
+    escape(&mut rt);
+    cmd(&mut rt, 'a');
+    type_text(&mut rt, "/co");
+    settle(&mut rt);
+    let ([_, sy, _, sh], [_, by, ..]) = (rect(&rt, "slash-menu"), rect(&rt, "composer-box"));
+    assert!((sy + sh - (by - MENU_GAP)).abs() < 1.0, "the / menu still hangs over the box: foot {}, box top {by}", sy + sh);
+}
+
+#[test]
+fn the_max_note_keeps_room_only_while_a_shown_row_is_on_max() {
+    let (_backend, mut rt) = command_session();
+    click(&mut rt, "model-chip");
+    settle(&mut rt);
+    assert!(!has(&rt, "model-max"), "no row shows max, so no blank room under Effort");
+    let Some(at) = rt.state.model_rows().0.iter().position(|r| r.efforts.iter().any(|e| e == "max")) else { panic!("no max row") };
+    assert_eq!(rt.state.chat.model.as_ref().and_then(|m| m.active), Some(0), "opened on the session's row");
+    // Keys, not the pointer: the note's line grows the menu upward under a resting pointer.
+    for _ in 0..at {
+        press(&mut rt, Key::Down, Mods::default());
+    }
+    for _ in 0..5 {
+        press(&mut rt, Key::Right, Mods::default());
+    }
+    settle(&mut rt);
+    let note =
+        |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("model-max") && !e.exiting).map(|e| e.opacity);
+    assert_eq!(note(&rt), Some(1.0), "stepped to max, the note shows");
+    let tall = rect(&rt, "model-menu")[3];
+    for _ in 0..at {
+        press(&mut rt, Key::Up, Mods::default());
+    }
+    settle(&mut rt);
+    assert_eq!(note(&rt), Some(0.0), "a row off max keeps the note's room, unseen");
+    assert_eq!(rect(&rt, "model-menu")[3], tall, "so the menu keeps its height");
+}
+
+#[test]
 fn the_keys_sheet_shows_the_pane_keys_and_esc_closes_it() {
     let (_backend, mut rt) = command_session();
     cmd(&mut rt, '/');
@@ -111,4 +159,18 @@ fn a_session_never_hosted_offers_its_providers_own_commands() {
     let borrowed = ccm_ui::chat::slash::list(Some(&info), false).map(|l| l.rows.into_iter().map(|r| r.name).collect::<Vec<_>>());
     assert_eq!(borrowed, Some(own.clone()), "a borrowed Agy list offers all of it: {own:?}");
     assert!(own.len() > 1, "more than the client's /model: {own:?}");
+}
+
+#[test]
+fn the_slash_rows_show_no_tooltip_and_describe_their_keys_for_assistive_tech() {
+    let (_, mut rt) = command_session();
+    type_text(&mut rt, "/co");
+    settle(&mut rt);
+    let rows: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("slash:"))).collect();
+    assert!(!rows.is_empty(), "the menu lists commands");
+    for e in &rows {
+        assert_eq!(e.help, None, "{:?} shows no tooltip", e.key);
+    }
+    let compact = rows.iter().find(|e| e.key.as_deref() == Some("slash:compact")).and_then(|e| e.description.as_deref());
+    assert_eq!(compact, Some("/compact: Enter runs it, Tab completes it"));
 }

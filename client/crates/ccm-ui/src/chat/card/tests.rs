@@ -174,13 +174,10 @@ fn agys_many_options_are_chosen_by_arrow_or_number() {
 fn row_words() {
     let p = claude_perm(false);
     let strict = claude_perm(true);
-    assert_eq!((row_tooltip(&p, &state(&p), 0), row_tooltip(&p, &state(&p), 1)), ("Allow (Enter)", "Deny (↓ then Enter)"));
-    assert_eq!(
-        (row_tooltip(&strict, &state(&strict), 0), row_tooltip(&strict, &state(&strict), 1)),
-        ("Allow (↑ then Enter)", "Deny (Enter)")
-    );
-    assert_eq!(row_tooltip(&fruit(), &state(&fruit()), 0), "Tick (Space)");
-    assert_eq!(row_tooltip(&color(), &state(&color()), 0), "Choose (Enter)");
+    assert_eq!((row_hint(&p, &state(&p), 0), row_hint(&p, &state(&p), 1)), ("Allow (Enter)", "Deny (↓ then Enter)"));
+    assert_eq!((row_hint(&strict, &state(&strict), 0), row_hint(&strict, &state(&strict), 1)), ("Allow (↑ then Enter)", "Deny (Enter)"));
+    assert_eq!(row_hint(&fruit(), &state(&fruit()), 0), "Tick (Space)");
+    assert_eq!(row_hint(&color(), &state(&color()), 0), "Choose (Enter)");
     let RequestBody::Permission(bash) = &p.body else { panic!("a permission") };
     assert_eq!(permission_title(bash), "Allow Bash?");
     assert_eq!(kept_row("teal"), "Your answer: teal");
@@ -201,7 +198,7 @@ fn text_in_the_box_says_what_enter_does_without_the_parts_hint() {
 #[test]
 fn agys_wider_permissions_name_no_key_on_their_rows_and_mcp_titles_read_pretty() {
     let p = agy_perm();
-    assert!((0..4).all(|row| row_tooltip(&p, &state(&p), row) == "Choose (Enter)"));
+    assert!((0..4).all(|row| row_hint(&p, &state(&p), row) == "Choose (Enter)"));
     let mcp = Permission {
         tool: "mcp__github__create_issue".into(),
         summary: String::new(),

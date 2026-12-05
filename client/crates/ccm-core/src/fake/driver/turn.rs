@@ -56,22 +56,18 @@ impl Player {
         self.set_running(true);
         (self.turn, self.blocks, self.streamed, self.stop) = (prompts.iter().map(|(p, _)| p.clone()).collect(), 0, false, None);
         self.text.clear();
-        if !local {
-            match self.provider {
-                // One line for the prompts taken together: the last one's uuid, the earlier merged into it.
-                Provider::Claude => {
-                    let (uuid, merged) = self.line_of(prompts);
-                    self.write(uuid, TurnKind::User { text: text.to_owned(), images: Vec::new() }, |t| t.merged_uuids = merged);
-                }
-                Provider::Agy => {
-                    for (_, text) in prompts {
-                        self.user_step(text.clone());
-                    }
-                }
-            }
+        // One line for the prompts taken together: the last one's uuid, the earlier merged into it.
+        if !local && self.provider == Provider::Claude {
+            let (uuid, merged) = self.line_of(prompts);
+            self.write(uuid, TurnKind::User { text: text.to_owned(), images: Vec::new() }, |t| t.merged_uuids = merged);
         }
         for (prompt, _) in prompts {
             self.stage(prompt, PromptStage::Started);
+        }
+        if !local && self.provider == Provider::Agy {
+            for (prompt, text) in prompts {
+                self.user_step(prompt, text.clone());
+            }
         }
         self.emit(ChatEvent::Run { run: RunState::Running });
         self.activity(Some("requesting"));

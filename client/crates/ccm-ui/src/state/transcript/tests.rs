@@ -10,6 +10,8 @@ use super::rows::Gap;
 use super::{FoldKey, Land, Landing, Part, RowKind, Sources, TranscriptView};
 use crate::views::transcript::ctx::RowCtx;
 
+mod live;
+
 fn sid(n: u32) -> SessionId {
     SessionId::new(format!("{n:08x}-5e55-4000-8000-{n:012x}")).unwrap_or_else(|e| panic!("{e}"))
 }

@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState};
+use super::{Applied, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState};
 use crate::backend::request::RequestCard;
 
 /// Why a turn failed, as the notice and its Retry read it.
@@ -105,7 +105,8 @@ pub struct ChatSnapshot {
     pub stream: Vec<ChatEvent>,
     pub activity: Activity,
     pub failure: Option<TurnFailure>,
-    pub settings: (Option<String>, Option<String>, Option<String>),
+    #[serde(default)]
+    pub settings: Applied,
     /// The session's own, else what the provider's CLI last said (so `/` and the model menu work before a first send).
     pub info: Option<ChatInfo>,
     /// How the last host ended, until the next turn runs: a reopened window draws the crash or start notice from it.

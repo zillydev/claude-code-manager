@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use ccm_core::claude::{ClaudeDriver, ClaudeDriverFactory};
-use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec};
+use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, TitleHint};
 use ccm_core::process::wait_group_gone;
 use ccm_core::timing::poll_until;
-use ccm_domain::backend::chat::{ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{Applied, BlockKind, ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::{Provider, SessionId};
 
@@ -20,18 +20,47 @@ fn fake_claude() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/fake-claude")
 }
 
+/// A fresh session's spec for the stand-in in `dir`: `config/` its `CLAUDE_CONFIG_DIR`, `work/` its folder.
+pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
+    let (config, work) = (dir.join("config"), dir.join("work"));
+    for d in [&config, &work] {
+        std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
+    }
+    DriverSpec {
+        session: SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}")),
+        cwd: work,
+        resume: false,
+        program: PathBuf::from("python3"),
+        program_args: vec!["-I".into(), path(&fake_claude())],
+        env: vec![("CLAUDE_CONFIG_DIR".into(), path(&config))],
+        env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()],
+        model: None,
+        effort: None,
+        mode: None,
+        ultracode: false,
+        title: Some(TitleHint::default()),
+    }
+}
+
 /// A driver and what its sink heard. Fields drop in order: the CLI's group goes before its sandbox is deleted.
 pub(super) struct Host {
     pub(super) driver: ClaudeDriver,
     events: Receiver<ChatEvent>,
     seen: Vec<ChatEvent>,
+    session: SessionId,
+    config: PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl Host {
     /// The stand-in, started fresh on a new session in a sandbox of its own.
     pub(super) fn fake() -> Host {
-        Host::start(|dir| (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir))
+        Host::fake_with(|_| {})
+    }
+
+    /// The stand-in, with `edit` changing the spec last.
+    pub(super) fn fake_with(edit: impl FnOnce(&mut DriverSpec)) -> Host {
+        Host::start_with(|dir| (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir), edit)
     }
 
     /// `command` gets the temp dir and gives the program and the args before the driver's own.
@@ -42,28 +71,22 @@ impl Host {
     /// As `start`, with `edit` changing the spec last.
     pub(super) fn start_with(command: impl FnOnce(&Path) -> (PathBuf, Vec<String>, &Path), edit: impl FnOnce(&mut DriverSpec)) -> Host {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let (config, work) = (dir.path().join("config"), dir.path().join("work"));
-        for d in [&config, &work] {
-            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
-        }
+        let config = dir.path().join("config");
         let (program, program_args, _) = command(dir.path());
-        let session = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}"));
-        let mut spec = DriverSpec {
-            session,
-            cwd: work,
-            resume: false,
-            program,
-            program_args,
-            env: vec![("CLAUDE_CONFIG_DIR".into(), path(&config))],
-            env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()],
-            model: None,
-            effort: None,
-            mode: None,
-        };
+        let mut spec = DriverSpec { program, program_args, ..sandbox_spec(dir.path()) };
         edit(&mut spec);
+        let session = spec.session.clone();
         let (tx, events) = mpsc::channel();
         let driver = ClaudeDriver::start(spec, Arc::new(move |e: ChatEvent| drop(tx.send(e)))).unwrap_or_else(|e| panic!("start: {e}"));
-        Host { driver, events, seen: Vec::new(), _dir: dir }
+        Host { driver, events, seen: Vec::new(), session, config, _dir: dir }
+    }
+
+    /// The session's lines in `CLAUDE_CONFIG_DIR/projects/*/<id>.jsonl`, none before the CLI writes it.
+    pub(super) fn session_lines(&self) -> Vec<serde_json::Value> {
+        let projects = std::fs::read_dir(self.config.join("projects")).into_iter().flatten().filter_map(Result::ok);
+        let file = projects.map(|d| d.path().join(format!("{}.jsonl", self.session))).find(|p| p.is_file());
+        let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
     }
 
     /// Every event up to and including the first that `done` accepts.
@@ -80,14 +103,14 @@ impl Host {
         }
     }
 
-    fn send(&mut self, text: &str, behind: bool) -> PromptId {
+    pub(super) fn send(&mut self, text: &str, behind: bool) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
         let input = DriverInput::Prompt { prompt: prompt.clone(), text: text.into(), images: Vec::new(), behind };
         self.driver.input(input).unwrap_or_else(|e| panic!("send {text:?}: {e}"));
         prompt
     }
 
-    fn input(&mut self, input: DriverInput) {
+    pub(super) fn input(&mut self, input: DriverInput) {
         self.driver.input(input).unwrap_or_else(|e| panic!("{e}"));
     }
 
@@ -121,7 +144,7 @@ fn a_full_turn_streams_settles_and_ends() {
     let settled = at(&|e| matches!(e, ChatEvent::Settled { .. }));
     assert!(matches!((live, started, settled), (Some(a), Some(b), Some(c)) if a < b && b < c), "{turn:?}");
     assert!(turn.iter().any(|e| matches!(e, ChatEvent::Info { info } if info.version.as_deref() == Some("2.1.332"))));
-    assert!(turn.iter().any(|e| matches!(e, ChatEvent::Settings { model: Some(_), .. })), "get_settings was answered");
+    assert!(turn.iter().any(|e| matches!(e, ChatEvent::Settings(Applied { model: Some(_), .. }))), "get_settings was answered");
     assert!(text(&turn).contains("Echo: hello there"), "{turn:?}");
     assert_eq!(turn.last(), Some(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None }));
     let after = host.until("idle", |e| matches!(e, ChatEvent::Run { run: RunState::Idle }));
@@ -308,6 +331,8 @@ fn the_factory_starts_claude_only() {
         model: None,
         effort: None,
         mode: None,
+        ultracode: false,
+        title: None,
     };
     let sink: ccm_core::driver::Sink = Arc::new(|_: ChatEvent| {});
     let agy = factory.start(Provider::Agy, spec.clone(), Arc::clone(&sink));
@@ -348,4 +373,28 @@ fn a_stop_before_claude_answers_initialize_cancels_the_prompt_it_never_read() {
     host.send("next one", false);
     let turn = host.until("the next turn", ended);
     assert!(text(&turn).contains("Echo: next one") && !text(&turn).contains("never read"), "the host stays: {turn:?}");
+}
+
+/// The stand-in streams `reply`'s thinking as its summary only once ccm set the display, which ccm does ahead of the
+/// prompt when the user's settings ask for summaries; otherwise thinking arrives empty, as on the wire.
+#[test]
+fn thinking_arrives_summarized_when_the_users_settings_ask_for_it() {
+    let thinking_text = |summaries: bool| {
+        let mut host = Host::fake_with(|spec| spec.env.extend(summaries.then(|| ("FAKE_CLAUDE_SUMMARIES".into(), "1".into()))));
+        host.send("reply", false);
+        let turn = host.until("the turn's end", ended);
+        let thinking = turn.iter().find_map(|e| match e {
+            ChatEvent::BlockStart { message_id, index, block: BlockKind::Thinking, .. } => Some((message_id.clone(), *index)),
+            _ => None,
+        });
+        let Some((message, at)) = thinking else { panic!("no thinking: {turn:?}") };
+        let deltas = turn.iter().filter_map(|e| match e {
+            ChatEvent::Delta { message_id, index, text } if *message_id == message && *index == at => Some(text.as_str()),
+            _ => None,
+        });
+        deltas.collect::<String>()
+    };
+    let summary = thinking_text(true);
+    assert!(summary.starts_with("I'll read notes.txt first"), "summarized: {summary:?}");
+    assert_eq!(thinking_text(false), "", "the user's settings ask for none");
 }

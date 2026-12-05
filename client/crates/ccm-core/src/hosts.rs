@@ -15,6 +15,7 @@ mod agy;
 mod author;
 mod chat;
 mod launch;
+mod probe;
 mod session;
 mod step;
 mod stores;
@@ -89,6 +90,8 @@ struct State {
     launch: Launch,
     /// What each provider's CLI last said of itself, for snapshots of sessions with no info of their own.
     infos: BTreeMap<Provider, ChatInfo>,
+    /// The providers whose CLI is being asked what it offers, or could not say since the last Settings change.
+    probes: BTreeMap<Provider, probe::Probing>,
 }
 
 impl Hosts {
@@ -108,9 +111,12 @@ impl Hosts {
         }
     }
 
-    /// Changes how later hosts start (Settings changed); running hosts keep what they started with.
+    /// Changes how later hosts start (Settings changed); running hosts keep what they started with, and a CLI that
+    /// could not say what it offers is asked again.
     pub fn configure(&self, edit: impl FnOnce(&mut Launch)) {
-        edit(&mut self.inner.lock().launch);
+        let mut state = self.inner.lock();
+        edit(&mut state.launch);
+        state.probes.retain(|_, p| *p == probe::Probing::Asking);
     }
 
     /// Notes each listed session's provider and working folder, which a host needs to start.
@@ -158,6 +164,12 @@ impl Hosts {
         self.inner.lock().sessions.get(session).and_then(|s| s.driver.as_ref()).and_then(|d| d.pgid())
     }
 
+    /// agy's database for `session` changed and a view's tail read it: the prompts its new user steps answer are named
+    /// now, ahead of the delta that shows them, so call it before sending that delta.
+    pub fn agy_steps_written(&self, session: &SessionId) {
+        self.step(|s| s.agy_steps_written(session));
+    }
+
     /// Quit: closes every host, keeps every unread prompt in `returned` synchronously (the next launch's
     /// `TakeReturned` gives it back), and waits up to `timing::EXIT_AFTER_FLUSH` for every CLI to end, those an earlier
     /// Close is still ending included. A second call finds nothing to do.
@@ -170,20 +182,24 @@ impl Hosts {
         self.inner.closes.wait_all(deadline);
     }
 
-    /// Runs `f` under the lock, sends what it queued, then ends the drivers it let go of, off the lock.
+    /// Runs `f` under the lock, sends what it queued, then, off the lock, ends the drivers it let go of and asks the
+    /// CLIs it wants to hear from.
     fn step<R>(&self, f: impl FnOnce(&mut Step<'_>) -> R) -> R {
-        let (result, closing) = {
+        let (result, after) = {
             let mut state = self.inner.lock();
             let mut step = Step::new(&self.inner, &mut state);
             let result = f(&mut step);
-            let (events, closing) = step.finish();
+            let (events, after) = step.finish();
             if !events.is_empty() {
                 (self.inner.events)(events);
             }
-            (result, closing)
+            (result, after)
         };
-        for driver in closing {
+        for driver in after.closing {
             self.inner.closes.spawn(driver);
+        }
+        for (provider, spec) in after.probing {
+            self.probe(provider, spec);
         }
         result
     }

@@ -3,12 +3,11 @@
 
 use ccm_domain::Provider;
 use rune::{Align, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::ScrollBar;
 
 use crate::state::{State, keys};
-use crate::tokens::glyphs::{self, CLOSE, PULSE, Status};
-use crate::tokens::transcript::{SCROLL_THUMB_INSET, SCROLL_THUMB_MIN, SCROLL_THUMB_W};
-use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, radii, size};
+use crate::tokens::glyphs::{self, CLOSE, Status};
+use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, bars, radii, size};
 
 /// A Tab stop a click never focuses, so keys after the click still reach the window's router; Return presses it.
 pub(super) fn button(el: El) -> El {
@@ -50,13 +49,12 @@ pub(super) fn small_button(key: &str, text_: &str, label: &str, t: &Theme) -> El
         .child(text(text_.to_owned()).font(t.font.caption).color(t.p.muted).group_color(t.p.accent))
 }
 
-/// A session's status dot `edge` points across, pulsing while it runs; an idle session's is an empty slot as wide.
+/// A session's status dot `edge` points across; an idle session's is an empty slot as wide.
 pub(super) fn dot(status: Status, edge: f32, t: &Theme) -> El {
     let slot = el().key("status").label(status.label()).size(edge, edge).radius(radii::PILL);
-    match (status, status.color(t.p)) {
-        (Status::Running, Some(c)) => slot.fill(c).cycle(PULSE),
-        (_, Some(c)) => slot.fill(c),
-        (_, None) => slot,
+    match status.color(t.p) {
+        Some(c) => slot.fill(c),
+        None => slot,
     }
 }
 
@@ -197,35 +195,28 @@ pub(super) fn scrim(key: &str, card: El, t: &Theme) -> El {
     col().key(key).absolute(size::ZERO, size::ZERO).w_full().h_full().center().fill(t.p.scrim).child(card)
 }
 
-/// A vertical scroll viewport with its affordances: edges that fade while content hides past them, and a scroll bar
-/// that follows the system's "Show scroll bars".
+/// A vertical scroll viewport with its affordances: edges that fade while content hides past them, and the classic
+/// scroll bar in a gutter of its own.
 #[track_caller]
 pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
     hard_scrolling(viewport, t).scroll_edge_fade(size::SCROLL_FADE)
 }
 
 /// A vertical scroll viewport whose edges cut content off unfaded, as the Tauri app's chat dock clips its card, queue
-/// and menus (a fade would veil a squeezed card's one row), with the system's scroll bar.
+/// and menus (a fade would veil a squeezed card's one row), with the classic scroll bar (`::-webkit-scrollbar`) in a
+/// gutter the area keeps at its right, so the thumb never covers a row, a word or a button.
 #[track_caller]
 pub(super) fn hard_scrolling(viewport: El, t: &Theme) -> El {
-    let bar = ScrollBarStyle::neutral(t.p.dark).thumb(t.p.scroll_thumb).thumb_hover(t.p.scroll_thumb_hover);
-    viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bar)
+    let bar = bars::classic(t);
+    viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bar).pr(bar.strip())
 }
 
 /// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
-/// edges and the transcript's scroll bar, as the Tauri app's `CustomScrollbar` draws it: shown whenever the content
-/// overflows, whatever the system's "Show scroll bars", so the reader always sees where they are.
+/// edges and the transcript's scroll bar over its rows' right, as the Tauri app's `CustomScrollbar` draws it: shown
+/// whenever the content overflows, so the reader always sees where they are.
 #[track_caller]
 pub(super) fn transcript_scrolling(viewport: El, spec: ScrollSpec, t: &Theme) -> El {
-    let bar = ScrollBarStyle::neutral(t.p.dark)
-        .thumb(t.p.thumb)
-        .thumb_hover(t.p.thumb_hover)
-        .always_visible()
-        .width(SCROLL_THUMB_W)
-        .hover_width(SCROLL_THUMB_W)
-        .track_inset(SCROLL_THUMB_INSET)
-        .min_thumb(SCROLL_THUMB_MIN);
-    viewport.scroll(spec).scroll_bar_styled(bar)
+    viewport.scroll(spec).scroll_bar_styled(bars::transcript(t))
 }
 
 /// A session's provider mark in `tone`, small and monochrome as the Tauri app's `ProviderIcon` beside a project.

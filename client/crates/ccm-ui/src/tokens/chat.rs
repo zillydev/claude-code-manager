@@ -6,7 +6,6 @@
 use std::time::Duration;
 
 use rune::tok::TextStyle;
-use rune::{Beat, Easing, Sequence};
 
 use super::Theme;
 
@@ -43,15 +42,6 @@ pub const ATTACHMENT_THUMB: f32 = 32.0;
 /// The activity row keeps its height when empty, so the dock never jumps; its icon's box.
 pub const ACTIVITY_H: f32 = 24.0;
 pub const ACTIVITY_ICON: f32 = 14.0;
-/// The spinner's turn (`animate-spin`), in seconds.
-pub const SPIN_PERIOD: f64 = 1.0;
-static SPIN_TURN: [Beat; 2] = [Beat::new(0.0).easing(Easing::LINEAR), Beat::new(SPIN_PERIOD).rotate(std::f32::consts::TAU)];
-
-/// The spinner's endless turn, linear as `animate-spin`.
-pub fn spin() -> Sequence {
-    Sequence::new(&SPIN_TURN).repeating()
-}
-
 /// A queued row's dashed border (Chromium's 1-pt dash), its text's lines before it opens, and its buttons' glyphs.
 pub const QUEUE_DASH: (f32, f32) = (3.0, 3.0);
 pub const QUEUE_CLAMP_LINES: usize = 2;

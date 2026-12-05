@@ -15,11 +15,13 @@ mod images;
 mod keys;
 mod live;
 mod menus;
+mod models;
 mod queue;
 mod restart;
 mod returns;
 mod send;
 mod short;
+mod ultracode;
 mod windows;
 
 use std::sync::Arc;
@@ -116,6 +118,13 @@ pub const SHOT: &str = "/fake/shots/board.png";
 /// Frames until the box holds `n` attachments (a dropped file is read on the backend's thread).
 pub fn attached(rt: &mut Runtime<State>, n: usize) {
     until(rt, &format!("{n} attachments in the box"), |rt| rt.state.chat.attachments.len() == n);
+}
+
+/// A memory clipboard the window reads on ⌘V: a headless runtime answers no paste request without one.
+pub fn clipboard(rt: &mut Runtime<State>) -> rune::clipboard::MemoryClipboard {
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    board
 }
 
 /// The texts of the prompts queued behind the shown session's turn, oldest first.

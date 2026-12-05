@@ -8,7 +8,7 @@ use rune::{El, Span, col, rich, row, text};
 use serde_json::Value;
 
 use super::{number, option_row, row_ctx};
-use crate::chat::card::{DENY_HINT, SUBAGENT, permission_title, row_tooltip, two_way};
+use crate::chat::card::{DENY_HINT, SUBAGENT, permission_title, row_hint, two_way};
 use crate::state::State;
 use crate::state::chat::reveal::card_option;
 use crate::tokens::transcript::{LEFT_RULE, scroll_box};
@@ -97,7 +97,7 @@ fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o:
         says.key("card-warning").w_full().pt(t.space.xxs).wrap_anywhere().font(t.font.t.meta).color(p.warning)
     });
     let words = col().key("words").shrink().min_w(size::ZERO).child(label).children(warning);
-    option_row(card_option(i), state.highlight == i, row_tooltip(card, state, i), Some(i), t).child(number(Some(i + 1), t)).child(words)
+    option_row(card_option(i), state.highlight == i, row_hint(card, state, i), Some(i), t).child(number(Some(i + 1), t)).child(words)
 }
 
 /// A file tool's path, relative to the session's folder when under it (`shownPath`).

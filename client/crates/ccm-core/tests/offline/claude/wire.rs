@@ -3,7 +3,7 @@
 use ccm_core::claude::{Translator, wire};
 use ccm_core::driver::{DriverError, DriverInput};
 use ccm_domain::SessionId;
-use ccm_domain::backend::chat::{ChatEvent, HostPhase, ImageAttachment, PromptId, PromptStage};
+use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, ImageAttachment, PromptId, PromptStage};
 use serde_json::{Value, json};
 
 use super::{all_recordings, parsed, recording};
@@ -21,7 +21,7 @@ fn argv_is_the_recorded_command_line() {
     for rec in all_recordings() {
         let at = rec.args.iter().position(|a| a == "--session-id" || a == "--resume");
         let Some(at) = at else { panic!("{}: no session flag", rec.name) };
-        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None);
+        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None, false);
         // The permission recordings ran without bypass, so that Claude would ask.
         if !rec.args.iter().any(|a| a == "--dangerously-skip-permissions") {
             ours.retain(|a| a != "--dangerously-skip-permissions");
@@ -34,10 +34,63 @@ fn argv_is_the_recorded_command_line() {
 
 #[test]
 fn argv_carries_a_safe_pick_and_drops_one_that_reads_as_a_flag() {
-    let args = wire::args("s", true, Some("claude-opus-5-5[1m]"), Some("xhigh"));
+    let args = wire::args("s", true, Some("claude-opus-5-5[1m]"), Some("xhigh"), false);
     assert_eq!(args[args.len() - 6..], ["--resume", "s", "--model", "claude-opus-5-5[1m]", "--effort", "xhigh"]);
-    let args = wire::args("s", false, Some("--dangerously-skip-permissions"), Some("ultra"));
+    let args = wire::args("s", false, Some("--dangerously-skip-permissions"), Some("ultra"), false);
     assert_eq!(args[args.len() - 2..], ["--session-id", "s"], "unsafe flags are left out: {args:?}");
+}
+
+#[test]
+fn argv_turns_ultracode_on_through_the_flag_settings() {
+    let args = wire::args("s", false, None, Some("high"), true);
+    assert_eq!(args[args.len() - 4..], ["--effort", "high", "--settings", r#"{"ultracode":true}"#]);
+    assert!(!wire::args("s", false, None, None, false).contains(&"--settings".to_string()));
+}
+
+/// Ultracode is its own setting (2.1.336: `applied.ultracode`, offered while `ultracodeAvailable`), never an effort.
+#[test]
+fn an_ultracode_toggle_is_a_flag_setting_and_rereads_the_settings() {
+    let mut t = Translator::new(&session(), None);
+    t.start();
+    let lines = t.input(DriverInput::SetUltracode { on: true }).unwrap_or_else(|e| panic!("{e}"));
+    let lines: Vec<Value> = lines.iter().map(|l| parsed(l)).collect();
+    let requests: Vec<Value> = lines.iter().map(|l| l["request"].clone()).collect();
+    assert_eq!(
+        requests,
+        [json!({ "subtype": "apply_flag_settings", "settings": { "ultracode": true } }), json!({ "subtype": "get_settings" })]
+    );
+    let id = |at: usize| lines[at]["request_id"].as_str().unwrap_or_default().to_string();
+    let applied = |available: bool| json!({ "applied": { "model": "claude-haiku-5-5", "effort": "high", "ultracode": true, "ultracodeAvailable": available } });
+    let on = Applied { model: Some("claude-haiku-5-5".into()), effort: Some("high".into()), mode: None, ultracode: Some(true) };
+    assert_eq!(t.feed(&answer(&id(1), applied(true)), 0).events, [ChatEvent::Settings(on.clone())]);
+    let again: Vec<Value> =
+        t.input(DriverInput::SetUltracode { on: false }).unwrap_or_else(|e| panic!("{e}")).iter().map(|l| parsed(l)).collect();
+    let reread = again[1]["request_id"].as_str().unwrap_or_default();
+    let hidden = t.feed(&answer(reread, applied(false)), 0).events;
+    assert_eq!(hidden, [ChatEvent::Settings(Applied { ultracode: None, ..on })], "not offered: none, whatever it says");
+
+    let refused =
+        json!({ "type": "control_response", "response": { "subtype": "error", "request_id": again[0]["request_id"], "error": "no" } });
+    let events = t.feed(&refused.to_string(), 0).events;
+    assert_eq!(events, [ChatEvent::Refused { what: "set ultracode".into(), reason: "no".into() }]);
+}
+
+/// A typed `/effort ultracode` or `/model sonnet` runs as a local command and changes what answers next unannounced.
+#[test]
+fn a_local_commands_output_rereads_the_settings_once() {
+    let mut t = Translator::new(&session(), None);
+    t.start();
+    let output = json!({
+        "type": "assistant", "uuid": "u1", "session_id": session().as_str(), "parent_tool_use_id": null,
+        "local_command_source": "<local-command-stdout>Ultracode on</local-command-stdout>",
+        "message": { "id": "m1", "model": "<synthetic>", "role": "assistant", "content": [{ "type": "text", "text": "Ultracode on" }] }
+    })
+    .to_string();
+    let fed = t.feed(&output, 0);
+    assert!(matches!(fed.events.as_slice(), [ChatEvent::CommandOutput { .. }, ..]), "{:?}", fed.events);
+    let asks: Vec<Value> = fed.replies.iter().map(|l| parsed(l)["request"].clone()).collect();
+    assert_eq!(asks, [json!({ "subtype": "get_settings" })]);
+    assert!(t.feed(&output, 0).replies.is_empty(), "a replayed output asks nothing");
 }
 
 /// Every recorded line ccm's builders cover, rebuilt from its own fields, is byte-for-byte JSON-equal.
@@ -87,6 +140,9 @@ fn rebuild(v: &Value) -> Option<String> {
         ("control_request", Some("apply_flag_settings")) if request["settings"].get("effortLevel").is_some() => {
             Some(wire::set_effort(id, request["settings"]["effortLevel"].as_str()))
         }
+        ("control_request", Some("apply_flag_settings")) if request["settings"]["ultracode"].is_boolean() => {
+            Some(wire::set_ultracode(id, request["settings"]["ultracode"].as_bool()?))
+        }
         ("control_request", Some("cancel_async_message")) => {
             Some(wire::cancel_async_message(id, &prompt(request["message_uuid"].as_str()?)))
         }
@@ -128,11 +184,79 @@ fn the_init_burst_goes_out_first_and_ids_count_from_one() {
     assert!(t.start().is_empty(), "the burst goes out once");
     let more = t.input(DriverInput::SendNow).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(parsed(&more[0])["request_id"], "ccm-3");
-    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "ccm-1", "response": {}}});
-    let fed = t.feed(&answer.to_string(), 0);
-    assert_eq!(fed.replies.len(), 1, "the held prompt goes out with the answer: {:?}", fed.replies);
-    assert_eq!(parsed(&fed.replies[0])["type"], "user");
+    let fed = t.feed(&answer("ccm-1", json!({})), 0);
     assert_eq!(fed.events.first(), Some(&ChatEvent::Phase { phase: HostPhase::Live }));
+    assert!(fed.replies.is_empty(), "the prompt waits for the first settings too: {:?}", fed.replies);
+    let fed = t.feed(&answer("ccm-2", json!({ "applied": { "model": "m", "effort": "high" } })), 0);
+    assert_eq!(fed.replies.len(), 1, "the held prompt goes out with their answer: {:?}", fed.replies);
+    assert_eq!(parsed(&fed.replies[0])["type"], "user");
+}
+
+fn answer(id: &str, body: Value) -> String {
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": body } }).to_string()
+}
+
+fn send(t: &mut Translator, id: &str) -> Vec<String> {
+    let sent = t.input(DriverInput::Prompt { prompt: prompt(id), text: id.into(), images: Vec::new(), behind: false });
+    sent.unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn summaries(on: Value) -> Value {
+    json!({ "effective": { "showThinkingSummaries": on }, "applied": { "model": "m", "effort": "high" } })
+}
+
+/// Headless Claude streams thinking as empty deltas unless asked for summaries, so a user whose settings want them
+/// has the display set ahead of the first prompt, budget untouched, as the Tauri host does.
+#[test]
+fn a_prompt_waits_for_the_first_settings_and_follows_the_display_they_ask_for() {
+    let display = json!({ "subtype": "set_max_thinking_tokens", "thinking_display": "summarized" });
+    let mut t = Translator::new(&session(), None);
+    send(&mut t, "u1");
+    t.feed(&answer("ccm-1", json!({})), 0);
+    let lines: Vec<Value> = t.feed(&answer("ccm-2", summaries(json!(true))), 0).replies.iter().map(|l| parsed(l)).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["request"], display, "the display first, with no budget");
+    assert_eq!(lines[1]["type"], "user", "then the prompt");
+
+    for off in [json!(false), Value::Null] {
+        let mut t = Translator::new(&session(), None);
+        send(&mut t, "u1");
+        t.feed(&answer("ccm-1", json!({})), 0);
+        let replies = t.feed(&answer("ccm-2", summaries(off.clone())), 0).replies;
+        let types: Vec<Value> = replies.iter().map(|l| parsed(l)["type"].clone()).collect();
+        assert_eq!(types, ["user"], "{off}: no display request");
+    }
+
+    // Claude answers in the order it finishes: settings read first still set the display before the prompt goes.
+    let mut t = Translator::new(&session(), None);
+    send(&mut t, "u1");
+    let early = t.feed(&answer("ccm-2", summaries(json!(true))), 0).replies;
+    assert_eq!(early.iter().map(|l| parsed(l)["request"].clone()).collect::<Vec<_>>(), [display]);
+    let late = t.feed(&answer("ccm-1", json!({})), 0).replies;
+    assert_eq!(late.iter().map(|l| parsed(l)["type"].clone()).collect::<Vec<_>>(), ["user"]);
+    assert_eq!(send(&mut t, "u2").len(), 1, "ready: a prompt goes straight out");
+}
+
+#[test]
+fn a_refused_first_settings_still_lets_the_prompt_out() {
+    let mut t = Translator::new(&session(), None);
+    send(&mut t, "u1");
+    t.feed(&answer("ccm-1", json!({})), 0);
+    let refused = json!({ "type": "control_response", "response": { "subtype": "error", "request_id": "ccm-2", "error": "no" } });
+    let replies = t.feed(&refused.to_string(), 0).replies;
+    assert_eq!(replies.iter().map(|l| parsed(l)["type"].clone()).collect::<Vec<_>>(), ["user"], "{replies:?}");
+}
+
+#[test]
+fn a_stop_while_the_settings_are_unanswered_cancels_the_held_prompt_unwritten() {
+    let mut t = Translator::new(&session(), None);
+    send(&mut t, "u1");
+    t.feed(&answer("ccm-1", json!({})), 0);
+    let stop = t.input(DriverInput::Interrupt { for_prompts: Vec::new() }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(stop.is_empty(), "Claude never read it: {stop:?}");
+    let fed = t.feed(&answer("ccm-2", summaries(json!(false))), 0);
+    assert!(fed.replies.is_empty(), "no prompt goes out: {:?}", fed.replies);
+    assert!(fed.events.contains(&ChatEvent::Prompt { prompt: prompt("u1"), stage: PromptStage::Cancelled }), "{:?}", fed.events);
 }
 
 #[test]
@@ -162,14 +286,13 @@ fn an_effort_change_rereads_the_settings_in_the_same_burst() {
 fn a_model_change_rereads_the_settings_only_once_claude_answered_it() {
     let mut t = Translator::new(&session(), None);
     t.start();
-    let answer = |id: &str, body: Value| {
-        json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": body } }).to_string()
-    };
     let applied = |model: &str, effort: Option<&str>| json!({ "applied": { "model": model, "effort": effort } });
-    let settings = |model: &str, effort: Option<&str>| ccm_domain::backend::chat::ChatEvent::Settings {
-        model: Some(model.into()),
-        effort: effort.map(Into::into),
-        mode: None,
+    let settings = |model: &str, effort: Option<&str>| {
+        ccm_domain::backend::chat::ChatEvent::Settings(Applied {
+            model: Some(model.into()),
+            effort: effort.map(Into::into),
+            ..Applied::default()
+        })
     };
     assert_eq!(
         t.feed(&answer("ccm-2", applied("claude-haiku-5-5", Some("medium"))), 0).events,

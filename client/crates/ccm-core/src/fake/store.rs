@@ -235,15 +235,7 @@ impl Store {
         }
         let header = match (self.headers.get(session), self.minted.get(session)) {
             (Some(header), _) => header.clone(),
-            (None, Some((provider, _))) => Transcript {
-                session: session.clone(),
-                provider: *provider,
-                title: String::new(),
-                latest_prompt: None,
-                turns: Vec::new(),
-                branch: None,
-                stats: TurnStats::default(),
-            },
+            (None, Some((provider, _))) => Transcript::fresh(session.clone(), *provider),
             (None, None) => return failed(format!("no session {session} is listed")),
         };
         let tail = DiskTail::new(&self.disk, session.clone());

@@ -22,7 +22,11 @@ real thing. The prompt's first word picks the scenario:
   deaf                     "deaf", then stops reading stdin and waits for a signal: only a SIGTERM ends it
   flood                    3000 one-character chunks, then exit 5 at once, leaving them in the pipe
 
-FAKE_AGY_ACP_LOG names a file every stdin line is appended to; FAKE_AGY_VERSION overrides agentInfo.version.
+Run as `fake-agy-acp models` it lists the models `agy models` would (a session/new lists the same), or with
+FAKE_AGY_SIGNED_OUT=1 says to sign in, as a signed-out agy does.
+
+FAKE_AGY_ACP_LOG names a file every stdin line (and a `models` run's argv) is appended to; FAKE_AGY_VERSION overrides
+agentInfo.version.
 It refuses a HOME that is the user's own. It never sleeps: every wait is a blocking read of stdin (EOF exits 0), or
 `deaf`'s wait for a signal.
 """
@@ -36,8 +40,6 @@ import subprocess
 import sys
 import uuid
 
-if "acp" not in sys.argv[1:] or "--disable-telemetry" not in sys.argv[1:]:
-    sys.exit("fake-agy-acp: run as `fake-agy-acp acp --disable-telemetry`")
 HOME = os.environ.get("HOME", "")
 if not HOME or os.path.realpath(HOME) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir):
     sys.exit("fake-agy-acp: HOME must be a sandbox, never the user's own home")
@@ -45,6 +47,28 @@ ROOT = os.path.join(HOME, ".gemini", "antigravity-cli")
 LOG = os.environ.get("FAKE_AGY_ACP_LOG")
 VERSION = os.environ.get("FAKE_AGY_VERSION", "1.5.22")
 MODES = ["default", "accept-edits", "auto", "plan"]
+# Both `agy models` and session/new list these, so a probe's ids are the ones a session can be set to.
+MODELS = [("gemini-4-neon-" + e, "Gemini 4 Neon (" + e.title() + ")") for e in ("high", "low")]
+
+
+def models():
+    """`agy models`, as 1.5.23 prints it: a note on stderr, then `<id>\t<label>` lines; signed out it says so."""
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"argv": sys.argv[1:]}) + "\n")
+    sys.stderr.write("Fetching available models...\n")
+    if os.environ.get("FAKE_AGY_SIGNED_OUT") == "1":
+        print("Please sign in to view available models")
+        sys.exit(0)
+    for model_id, name in MODELS:
+        print(f"{model_id}\t{name}")
+    sys.exit(0)
+
+
+if sys.argv[1:] == ["models"]:
+    models()
+if "acp" not in sys.argv[1:] or "--disable-telemetry" not in sys.argv[1:]:
+    sys.exit("fake-agy-acp: run as `fake-agy-acp acp --disable-telemetry` or `fake-agy-acp models`")
 SCHEMA = (
     "CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,"
     "`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,"
@@ -124,7 +148,7 @@ def add_step(step_type, status, error_details=None, payload=None):
 
 
 def session_result():
-    models = [{"modelId": "gemini-4-neon-" + e, "name": "Gemini 4 Neon (" + e.title() + ")"} for e in ("high", "low")]
+    models = [{"modelId": model_id, "name": name} for model_id, name in MODELS]
     return {
         "sessionId": state["sid"],
         "models": {"availableModels": models, "currentModelId": "gemini-4-neon-high"},

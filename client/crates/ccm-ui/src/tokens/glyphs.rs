@@ -1,10 +1,9 @@
 //! The app's icons as `rune::Icon::svg` statics (line glyphs on Lucide's 24-point grid, ISC), the providers' and
 //! Zed's marks (Claude's and Zed's from Simple Icons, CC0; Antigravity's from Lobe Icons, MIT), and the session status
-//! dots with the running dot's pulse. Path data lives only here, since its decimals would read as
-//! literals anywhere else.
+//! dots. Path data lives only here, since its decimals would read as literals anywhere else.
 
 use ccm_domain::Provider;
-use rune::{Cycle, Icon};
+use rune::Icon;
 
 use super::palette::Palette;
 
@@ -205,7 +204,7 @@ pub fn provider(provider: Provider) -> (&'static Icon, &'static str) {
 /// What a session's dot says, most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// A turn is streaming: green, pulsing.
+    /// A turn is streaming: green.
     Running,
     /// A question or permission card waits: amber.
     Waiting,
@@ -233,7 +232,3 @@ impl Status {
         }
     }
 }
-
-/// The running dot's breath: full, dimmed halfway through, full again, stepped at 30 fps so it never asks for every
-/// display frame; reduced motion holds it full.
-pub const PULSE: Cycle = Cycle { period: 1.6, phase: 0.0, stops: &[(0.0, 1.0), (0.5, 0.35), (1.0, 1.0)], still: 1.0, fps: 30.0 };

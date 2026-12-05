@@ -1,6 +1,7 @@
 //! Settings (⌘,): a scrim and a centred dialog whose body scrolls, in the Tauri app's sections: Theme, Typography,
 //! Behavior, Sessions, Integrations and About. Every change saves at once and restyles every window; Escape, ⌘, and
-//! the ✕ close it.
+//! the ✕ close it. As `Settings.tsx`'s `overflow-auto p-4` card, the body's right padding sits inside its scroll, so
+//! the scroll bar runs down the card's own right edge, clear of every control.
 
 mod about;
 mod appearance;
@@ -12,12 +13,13 @@ use rune::{El, col, el, row, text};
 use super::parts::{dialog, hairline, scrim, scrolling, tool};
 use crate::state::State;
 use crate::tokens::glyphs::CLOSE;
-use crate::tokens::{Theme, ems, size};
+use crate::tokens::{Theme, bars, ems, size};
 
 pub(super) fn settings(s: &State, t: &Theme) -> El {
     let close = tool("settings-close", "Close Settings", &CLOSE, t).on_press(State::close_settings);
     let header = row()
         .w_full()
+        .pr(t.space.lg + bars::CLASSIC_W)
         .center_y()
         .child(text("Settings").key("settings-title").font(t.font.dialog_title).color(t.p.text))
         .child(el().grow(size::FILL))
@@ -27,6 +29,7 @@ pub(super) fn settings(s: &State, t: &Theme) -> El {
         .w_full()
         .shrink()
         .min_h(size::ZERO)
+        .pr(t.space.lg)
         .gap(t.space.lg)
         .child(appearance::theme(s, t))
         .child(appearance::typography(s, t))
@@ -35,7 +38,8 @@ pub(super) fn settings(s: &State, t: &Theme) -> El {
         .child(about::integrations(s, t))
         .child(about::about(s, t));
     let body = scrolling(body, t);
-    let card = dialog("settings", "dialog", "Settings", t.em(ems::SETTINGS), State::close_settings, t).shrink().min_h(size::ZERO);
+    let card =
+        dialog("settings", "dialog", "Settings", t.em(ems::SETTINGS), State::close_settings, t).pr(size::BORDER).shrink().min_h(size::ZERO);
     scrim("settings-scrim", card.gap(t.space.lg).child(header).child(body), t).padding(t.space.xl)
 }
 

@@ -30,7 +30,7 @@ pub fn prompt(row_: &Row, tr: &TurnRow, text_: &str, cx: &RowCtx, embed: &dyn Em
     let thumbs: Vec<_> = tr.thumbs(None).collect();
     let side = col().key("side").w_frac(BUBBLE_MAX).items_end().child(bubble).children(strip(&thumbs, "images", THUMB_MAX_H, cx));
     let actions = slot(embed.actions(row_, cx), Hang::Left, cx);
-    col().w_full().items_end().child(head(tr, actions, None, cx)).child(side)
+    col().w_full().items_end().child(head(tr, Some(actions), None, cx)).child(side)
 }
 
 /// A slash command at the right (`› /cmd`), and what it printed under `⎿` at the left: terminal output in the shell

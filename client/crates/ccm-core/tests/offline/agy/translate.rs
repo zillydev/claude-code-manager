@@ -2,7 +2,7 @@
 
 use ccm_core::agy::{Output, Translator};
 use ccm_core::driver::{DriverError, DriverInput};
-use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use serde_json::{Value, json};
 
@@ -118,9 +118,19 @@ fn modes_are_set_only_when_advertised_and_never_yolo() {
     assert_eq!(model[0]["params"], json!({"sessionId": "s-1", "modelId": "m-low"}));
     // The replies arrive out of order; each settles its own request.
     let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {}})), 0);
-    assert!(out.events.contains(&ChatEvent::Settings { model: Some("m-low".into()), effort: None, mode: Some("default".into()) }));
+    assert!(out.events.contains(&ChatEvent::Settings(Applied {
+        model: Some("m-low".into()),
+        effort: None,
+        mode: Some("default".into()),
+        ultracode: None
+    })));
     let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {}})), 0);
-    assert!(out.events.contains(&ChatEvent::Settings { model: Some("m-low".into()), effort: None, mode: Some("plan".into()) }));
+    assert!(out.events.contains(&ChatEvent::Settings(Applied {
+        model: Some("m-low".into()),
+        effort: None,
+        mode: Some("plan".into()),
+        ultracode: None
+    })));
 }
 
 #[test]
@@ -230,4 +240,82 @@ fn stop_over_an_open_form_cancels_it_and_the_turn_runs_on() {
     assert_eq!(lines[0]["method"], "session/cancel");
     assert_eq!((&lines[1]["id"], &lines[1]["result"]), (&json!("2"), &json!({"action": "cancel"})));
     assert_eq!(stop.events, [ChatEvent::RequestCancelled { request: "2".into() }, ChatEvent::Run { run: RunState::Running }]);
+}
+
+/// A tool call's notification as agy 1.5.22 sends it, with whatever input it names.
+fn tool(kind: &str, id: &str, status: &str, input: Option<Value>) -> String {
+    let mut call = json!({"sessionUpdate": kind, "toolCallId": id, "name": "manage_task", "title": "Run manage_task", "kind": "other", "status": status});
+    if let Some(input) = input {
+        call["rawInput"] = input;
+    }
+    update(call)
+}
+
+/// The block events an output carries, with their message ids dropped: `(event, index, text)`.
+fn blocks(out: &Output) -> Vec<(&'static str, u32, String)> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::BlockStart { index, tool_id, .. } => Some(("start", *index, tool_id.clone().unwrap_or_default())),
+            ChatEvent::Delta { index, text, .. } => Some(("delta", *index, text.clone())),
+            ChatEvent::BlockStop { index, .. } => Some(("stop", *index, String::new())),
+            ChatEvent::ToolDone { tool_id, .. } => Some(("done", 0, tool_id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn delta(index: u32, input: &Value) -> (&'static str, u32, String) {
+    ("delta", index, input.to_string())
+}
+
+#[test]
+fn a_tool_calls_raw_input_streams_into_its_block_before_it_stops() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let args = json!({"Action": "status", "TaskId": "task-3"});
+    let call = t.on_line(&tool("tool_call", "call_1", "in_progress", Some(args.clone())), 0);
+    assert_eq!(blocks(&call), [("start", 0, "call_1".into()), delta(0, &args), ("stop", 0, String::new())]);
+    assert!(call.events.iter().any(|e| matches!(e, ChatEvent::BlockStart { tool_name: Some(n), .. } if n == "manage_task")));
+    assert_eq!(ccm_core::store::tool_summary("manage_task", &args.to_string()), "status · task-3");
+    // agy repeats the input on every update; the stopped block takes it once.
+    let done = t.on_line(&tool("tool_call_update", "call_1", "completed", Some(args)), 0);
+    assert_eq!(blocks(&done), [("done", 0, "call_1".into())]);
+}
+
+#[test]
+fn agys_args_stand_in_for_a_missing_raw_input() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let args = json!({"CommandLine": "echo hi"});
+    let call = t.on_line(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": "run_command", "args": args})), 0);
+    assert_eq!(blocks(&call), [("start", 0, "call_1".into()), delta(0, &args), ("stop", 0, String::new())]);
+}
+
+#[test]
+fn raw_input_a_later_update_brings_fills_the_open_call() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let call = t.on_line(&tool("tool_call", "call_1", "pending", None), 0);
+    assert_eq!(blocks(&call), [("start", 0, "call_1".into())]);
+    let args = json!({"Action": "list"});
+    let filled = t.on_line(&tool("tool_call_update", "call_1", "in_progress", Some(args.clone())), 0);
+    assert_eq!(blocks(&filled), [delta(0, &args), ("stop", 0, String::new())]);
+    let done = t.on_line(&tool("tool_call_update", "call_1", "completed", None), 0);
+    assert_eq!(blocks(&done), [("done", 0, "call_1".into())]);
+}
+
+#[test]
+fn a_call_that_never_names_its_input_stops_at_its_status_or_the_turns_end() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    t.on_line(&tool("tool_call", "call_1", "pending", None), 0);
+    let done = t.on_line(&tool("tool_call_update", "call_1", "completed", None), 0);
+    assert_eq!(blocks(&done), [("stop", 0, String::new()), ("done", 0, "call_1".into())]);
+    t.on_line(&tool("tool_call", "call_2", "pending", None), 0);
+    let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
+    assert_eq!(blocks(&end), [("stop", 1, String::new())]);
+    let stop = end.events.iter().position(|e| matches!(e, ChatEvent::BlockStop { .. }));
+    let ended = end.events.iter().position(|e| matches!(e, ChatEvent::TurnEnded { .. }));
+    assert!(stop < ended, "{:?}", end.events);
 }

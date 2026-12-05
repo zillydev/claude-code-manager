@@ -287,7 +287,7 @@ impl Harness {
                 self.stage(w.id, PromptStage::Cancelled);
             }
             Op::CliStream if self.running => {
-                self.feed(ChatEvent::StreamStart { message_id: "m".into(), model: None, prompts: self.turn.clone() })
+                self.feed(ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: self.turn.clone() })
             }
             Op::CliEnd { interrupted } if self.turn_running() => self.end_turn(interrupted),
             Op::CliIdle if !self.running && self.written.is_empty() => {
@@ -298,7 +298,7 @@ impl Harness {
             }
             Op::CliOwnTurn if !self.agy && !self.running => {
                 self.feed(ChatEvent::Run { run: RunState::Running });
-                self.feed(ChatEvent::StreamStart { message_id: "own".into(), model: None, prompts: Vec::new() });
+                self.feed(ChatEvent::StreamStart { message_id: "own".into(), model: None, effort: None, prompts: Vec::new() });
                 self.feed(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
                 if !self.turn_open {
                     self.turn.clear();

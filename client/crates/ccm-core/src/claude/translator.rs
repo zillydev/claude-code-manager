@@ -1,10 +1,12 @@
 //! The sans-IO half of `ClaudeDriver`: `DriverInput`s become stdin lines, each stdout line becomes `ChatEvent`s and
 //! the replies Claude waits on. No clock and no process: the caller passes the time and writes the lines.
 
+mod answers;
+
 use std::collections::HashMap;
 
 use ccm_domain::SessionId;
-use ccm_domain::backend::chat::{ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{Applied, ChatEvent, ChatInfo, PromptId, PromptStage, RunState};
 use serde_json::Value;
 
 use super::activity::Tracker;
@@ -12,33 +14,20 @@ use super::info;
 use super::outcome::{Outcome, text_blocks};
 use super::requests::Requests;
 use super::stream::Stream;
+use super::title::Title;
 use super::wire;
 use crate::driver::{DriverError, DriverInput};
 use crate::util::str_at;
+use answers::Own;
 
 /// What one stdout line stood for.
 #[derive(Debug, Default, PartialEq)]
 pub struct Fed {
     /// In wire order, the line's `Activity` (when the row changed) last.
     pub events: Vec<ChatEvent>,
-    /// Lines to write at once: the replies to Claude's requests (it waits on every one), and the settings re-read that
-    /// follows a model switch's answer.
+    /// Lines to write at once: the replies to Claude's requests (it waits on every one), the settings re-read that
+    /// follows a model switch's answer or a local command's output, and the ask for a title once a turn ends.
     pub replies: Vec<String>,
-}
-
-/// A control request ccm wrote, by its `request_id`, so its answer is read by id and never by order.
-enum Own {
-    Initialize,
-    GetSettings,
-    /// `reread`: its answer is followed by a `get_settings` (ccm's own switch, not a recorded one).
-    SetModel {
-        reread: bool,
-    },
-    SetEffort,
-    SetMode(String),
-    Withdraw,
-    /// An interrupt, or a subtype written around the translator: its answer changes nothing here.
-    Quiet,
 }
 
 /// One host's protocol state: the requests in flight both ways, the streamed message, the turn's outcome and the
@@ -51,19 +40,22 @@ pub struct Translator {
     start_mode: Option<String>,
     own: HashMap<String, Own>,
     live: bool,
+    /// The init burst's `get_settings` is unanswered: prompts wait for it, so a display it asks for goes first.
+    settings_pending: bool,
     run: RunState,
     info: Option<ChatInfo>,
-    /// Prompts sent before Claude answered `initialize`, as their lines: written once it has, so a Stop before then
-    /// cancels them unread (as agy's held prompts are).
+    /// Prompts sent before Claude answered `initialize` and the first `get_settings`, as their lines: written once it
+    /// has, so a Stop before then cancels them unread (as agy's held prompts are).
     held: Vec<(PromptId, String)>,
-    /// Held prompts a Stop cancelled, reported with the `initialize` answer (no event leaves before a line is read).
+    /// Held prompts a Stop cancelled, reported once a line is read (no event leaves before one is).
     cancelled: Vec<PromptId>,
-    applied: (Option<String>, Option<String>),
+    applied: Applied,
     mode: Option<String>,
     stream: Stream,
     requests: Requests,
     outcome: Outcome,
     activity: Tracker,
+    title: Title,
 }
 
 impl Translator {
@@ -76,21 +68,29 @@ impl Translator {
             start_mode: mode,
             own: HashMap::new(),
             live: false,
+            settings_pending: false,
             run: RunState::Idle,
             info: None,
             held: Vec::new(),
             cancelled: Vec::new(),
-            applied: (None, None),
+            applied: Applied::default(),
             mode: None,
             stream: Stream::default(),
             requests: Requests::default(),
             outcome: Outcome::default(),
             activity: Tracker::default(),
+            title: Title::default(),
         }
     }
 
+    /// Asks Claude to title the untitled session once a model turn ends, with `first_prompt` when its file has one.
+    pub fn titles_session(mut self, first_prompt: Option<String>) -> Translator {
+        self.title = Title::wanted(first_prompt);
+        self
+    }
+
     /// The init burst, written before anything else: `initialize` (its answer is the `Info`), the start mode, then
-    /// `get_settings` (the `Settings`). Empty once written.
+    /// `get_settings` (the `Settings`, and the thinking display they ask for). Empty once written.
     pub fn start(&mut self) -> Vec<String> {
         if std::mem::replace(&mut self.started, true) {
             return Vec::new();
@@ -99,23 +99,25 @@ impl Translator {
         if let Some(mode) = self.start_mode.take() {
             lines.push(wire::set_mode(&self.ask(Own::SetMode(mode.clone())), &mode));
         }
-        lines.push(wire::get_settings(&self.ask(Own::GetSettings)));
+        lines.push(wire::get_settings(&self.ask(Own::GetSettings { first: true })));
+        self.settings_pending = true;
         lines
     }
 
-    /// The lines `input` writes, after the init burst when it has not gone out yet. A prompt waits for `initialize`'s
-    /// answer; a Stop before it cancels the waiting prompts instead of interrupting.
+    /// The lines `input` writes, after the init burst when it has not gone out yet. A prompt waits for the answers to
+    /// `initialize` and the first `get_settings`; a Stop before them cancels the waiting prompts instead of interrupting.
     pub fn input(&mut self, input: DriverInput) -> Result<Vec<String>, DriverError> {
         let lines = match input {
             DriverInput::Prompt { prompt, text, images, behind } => {
+                self.title.prompt(&prompt, &text);
                 let line = wire::user(&prompt, &self.session, &text, &images, behind);
-                if !self.live {
+                if !self.ready() {
                     self.held.push((prompt, line));
                     return Ok(self.start());
                 }
                 vec![line]
             }
-            DriverInput::Interrupt { .. } if !self.live && !self.held.is_empty() => {
+            DriverInput::Interrupt { .. } if !self.ready() && !self.held.is_empty() => {
                 self.cancelled.extend(self.held.drain(..).map(|(prompt, _)| prompt));
                 Vec::new()
             }
@@ -129,9 +131,16 @@ impl Translator {
                 if let Some(e) = effort.as_deref().filter(|e| !wire::safe_effort(e)) {
                     return Err(DriverError::Unsupported(format!("effort {e:?} (Claude takes {})", wire::EFFORTS.join(", "))));
                 }
-                vec![wire::set_effort(&self.ask(Own::SetEffort), effort.as_deref()), wire::get_settings(&self.ask(Own::GetSettings))]
+                vec![
+                    wire::set_effort(&self.ask(Own::SetEffort), effort.as_deref()),
+                    wire::get_settings(&self.ask(Own::GetSettings { first: false })),
+                ]
             }
             DriverInput::SetMode { mode } => vec![wire::set_mode(&self.ask(Own::SetMode(mode.clone())), &mode)],
+            DriverInput::SetUltracode { on } => vec![
+                wire::set_ultracode(&self.ask(Own::SetUltracode), on),
+                wire::get_settings(&self.ask(Own::GetSettings { first: false })),
+            ],
         };
         let mut out = self.start();
         out.extend(lines);
@@ -150,8 +159,9 @@ impl Translator {
                         self.started = true;
                         Own::Initialize
                     }
-                    Some("get_settings") => Own::GetSettings,
+                    Some("get_settings") => Own::GetSettings { first: false },
                     Some("set_model") => Own::SetModel { reread: false },
+                    Some("apply_flag_settings") if v.pointer("/request/settings/effortLevel").is_none() => Own::SetUltracode,
                     Some("apply_flag_settings") => Own::SetEffort,
                     Some("set_permission_mode") => {
                         Own::SetMode(v.get("request").and_then(|r| str_at(r, "mode")).unwrap_or_default().to_string())
@@ -197,7 +207,7 @@ impl Translator {
         match str_at(&v, "type").unwrap_or_default() {
             "stream_event" if main => {
                 if let Some(event) = v.get("event") {
-                    self.stream.event(event, &v, out);
+                    self.stream.event(event, &v, self.applied.effort.as_deref(), out);
                 }
             }
             "assistant" if main => self.assistant(&v, out),
@@ -205,6 +215,10 @@ impl Translator {
             "result" => {
                 self.stream.end_turn(out);
                 self.outcome.result(&v, out);
+                if let Some(description) = self.title.turn_ended(&v) {
+                    let id = self.ask(Own::Title);
+                    fed.replies.push(wire::generate_session_title(&id, &description));
+                }
             }
             "command_lifecycle" => {
                 let stage = match str_at(&v, "state") {
@@ -228,11 +242,30 @@ impl Translator {
             "system" => self.system(&v, out, now_ms),
             _ => {}
         }
+        // `/effort ultracode`, `/model x` and the like change what answers next without a word on the wire.
+        if fed.events.iter().any(|e| matches!(e, ChatEvent::CommandOutput { .. })) {
+            fed.replies.push(wire::get_settings(&self.ask(Own::GetSettings { first: false })));
+        }
         self.activity.events(&fed.events, now_ms);
         if *self.activity.shown() != before {
             fed.events.push(ChatEvent::Activity { activity: self.activity.shown().clone() });
         }
         fed
+    }
+
+    fn ready(&self) -> bool {
+        self.live && !self.settings_pending
+    }
+
+    /// Reports the prompts a Stop cancelled once Claude is live, and writes the held ones once it is ready.
+    fn release(&mut self, out: &mut Vec<ChatEvent>, replies: &mut Vec<String>) {
+        if !self.live {
+            return;
+        }
+        out.extend(self.cancelled.drain(..).map(|prompt| ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled }));
+        if !self.settings_pending {
+            replies.extend(self.held.drain(..).map(|(_, line)| line));
+        }
     }
 
     /// Registers a control request of ccm's under the next `ccm-N` id.
@@ -267,73 +300,6 @@ impl Translator {
             // Claude waits on every request it sends, so one ccm cannot serve is refused rather than left.
             other => replies.push(wire::error(id, &format!("unsupported control request: {}", other.unwrap_or("(none)")))),
         }
-    }
-
-    fn control_response(&mut self, v: &Value, out: &mut Vec<ChatEvent>, replies: &mut Vec<String>) {
-        let Some(response) = v.get("response") else { return };
-        let Some(id) = str_at(response, "request_id") else { return };
-        if self.requests.echo(id, response, out) {
-            return;
-        }
-        // A request of nobody's (one withdrawn, an id answered twice) is dropped.
-        let Some(own) = self.own.remove(id) else { return };
-        let body = response.get("response").unwrap_or(&Value::Null);
-        let refusal = (str_at(response, "subtype") == Some("error"))
-            .then(|| str_at(response, "error").unwrap_or("Claude refused the request").to_string());
-        let refused = |what: &str, reason: String| ChatEvent::Refused { what: what.to_string(), reason };
-        match (own, refusal) {
-            (Own::Initialize, refusal) => {
-                self.live = true;
-                out.push(ChatEvent::Phase { phase: HostPhase::Live });
-                replies.extend(self.held.drain(..).map(|(_, line)| line));
-                out.extend(self.cancelled.drain(..).map(|prompt| ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled }));
-                if let Some(reason) = refusal {
-                    return out.push(refused("initialize", reason));
-                }
-                self.mode = str_at(body, "current_permission_mode").map(str::to_string);
-                if let Some(info) = info::from_initialize(body) {
-                    self.info = Some(info.clone());
-                    out.push(ChatEvent::Info { info });
-                }
-                if let Some(run) = body.get("session_state").and_then(run_state) {
-                    self.run = run;
-                    out.push(ChatEvent::Run { run });
-                }
-            }
-            // While a model switch is unanswered the read may predate it; the re-read after its answer is the one shown.
-            (Own::GetSettings, None) if self.own.values().any(|o| matches!(o, Own::SetModel { reread: true })) => {}
-            (Own::GetSettings, None) => {
-                if let Some(applied) = info::applied(body) {
-                    self.applied = applied;
-                    out.push(self.settings());
-                }
-            }
-            (Own::SetMode(mode), None) => {
-                self.mode = Some(mode);
-                out.push(self.settings());
-            }
-            (Own::Withdraw, None) if body.get("cancelled").and_then(Value::as_bool) == Some(false) => {
-                out.push(refused("withdraw", "Claude had already taken the prompt".to_string()));
-            }
-            // Refused or not, the settings skipped while it was unanswered are read again.
-            (Own::SetModel { reread }, refusal) => {
-                if let Some(reason) = refusal {
-                    out.push(refused("set model", reason));
-                }
-                if reread {
-                    replies.push(wire::get_settings(&self.ask(Own::GetSettings)));
-                }
-            }
-            (Own::SetEffort, Some(reason)) => out.push(refused("set effort", reason)),
-            (Own::SetMode(_), Some(reason)) => out.push(refused("set mode", reason)),
-            (Own::Withdraw, Some(reason)) => out.push(refused("withdraw", reason)),
-            _ => {}
-        }
-    }
-
-    fn settings(&self) -> ChatEvent {
-        let (model, effort) = self.applied.clone();
-        ChatEvent::Settings { model, effort, mode: self.mode.clone() }
     }
 
     fn system(&mut self, v: &Value, out: &mut Vec<ChatEvent>, now_ms: i64) {

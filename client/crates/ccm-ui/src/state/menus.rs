@@ -12,7 +12,7 @@ use super::keys;
 use super::overlays::Surface;
 use super::settings::FontKind;
 use crate::list::paths::{abbreviate, absolute, recent_folders};
-use crate::list::projects::{choices, listed};
+use crate::list::projects::{self, choices, groups};
 use crate::list::{ProjectPick, TimeWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +82,11 @@ impl Menu {
     pub fn align(self) -> Align {
         if self == Menu::Mode { Align::End } else { Align::Start }
     }
+
+    /// The menus Tauri lists in a `MenuList`, which caps the list's height before it scrolls (`max-h-64`).
+    pub fn capped(self) -> bool {
+        !matches!(self, Menu::NewProvider | Menu::NewSession(_) | Menu::Mode)
+    }
 }
 
 /// What an item does when picked.
@@ -117,11 +122,17 @@ pub struct MenuItem {
     pub checked: bool,
     /// A tag's stored colour.
     pub tag_color: Option<String>,
+    /// The header over the run of rows sharing it.
+    pub section: Option<String>,
+    /// A rule above, under the pinned pick.
+    pub divider: bool,
+    /// The row's tooltip.
+    pub help: Option<String>,
 }
 
 impl MenuItem {
     pub(super) fn new(pick: Pick, label: impl Into<String>, checked: bool) -> MenuItem {
-        MenuItem { pick, label: label.into(), detail: None, checked, tag_color: None }
+        MenuItem { pick, label: label.into(), detail: None, checked, tag_color: None, section: None, divider: false, help: None }
     }
 
     pub(super) fn detail(self, detail: Option<String>) -> MenuItem {
@@ -160,6 +171,19 @@ const RECENT_FOLDERS: usize = 8;
 /// An item row's key.
 pub fn item_key(at: usize) -> String {
     format!("menu-item-{at}")
+}
+
+/// The header drawn above `items[at]`: a section heads the first of its rows.
+pub fn header_at(items: &[MenuItem], at: usize) -> Option<&str> {
+    let section = items[at].section.as_deref()?;
+    (at == 0 || items[at - 1].section.as_deref() != Some(section)).then_some(section)
+}
+
+/// Whether a rule goes above `items[at]`: the pinned pick's divider, or the first row past a section, where no header
+/// of its own draws one (a section running to the end needs none).
+pub fn rule_at(items: &[MenuItem], at: usize) -> bool {
+    let leaves = at > 0 && items[at - 1].section.as_ref().is_some_and(|s| items[at].section.as_ref() != Some(s));
+    header_at(items, at).is_none() && (items[at].divider || leaves)
 }
 
 impl State {
@@ -268,21 +292,14 @@ impl State {
         none: &str,
         pick: impl Fn(Option<ProjectPick>) -> Pick,
     ) -> Vec<MenuItem> {
-        let home = self.shared.home();
-        let mut all = choices(rows, home);
-        if let Some(picked) = selected.filter(|p| !all.iter().any(|c| c.pick == **p)) {
-            let every = choices(&self.data.rows, home);
-            all.extend(every.into_iter().filter(|c| c.pick == *picked));
-        }
-        let mut items: Vec<MenuItem> = listed(&all, selected, query)
+        let offered = projects::offered(&groups(&self.data.rows), groups(rows), selected);
+        choices(&offered, selected, query, none, self.shared.home())
             .into_iter()
-            .map(|c| MenuItem::new(pick(Some(c.pick.clone())), c.name.clone(), Some(&c.pick) == selected).detail(c.folder.clone()))
-            .collect();
-        if query.is_empty() {
-            let at = usize::from(items.first().is_some_and(|i| i.checked));
-            items.insert(at, MenuItem::new(pick(None), none, selected.is_none()));
-        }
-        items
+            .map(|c| {
+                let checked = c.pick.as_ref() == selected;
+                MenuItem { section: c.section, divider: c.divider, help: c.folder, ..MenuItem::new(pick(c.pick), c.label, checked) }
+            })
+            .collect()
     }
 
     /// Takes `pick` from `menu`; every pick but a tag's closes it.
@@ -361,3 +378,6 @@ pub fn on_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

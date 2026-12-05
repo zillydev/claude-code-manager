@@ -42,7 +42,7 @@ fn durations_round_up_to_whole_seconds() {
 #[test]
 fn a_step_shows_its_phrase_and_both_clocks() {
     let working = line(&turn(None), 17_000);
-    assert_eq!((working.icon, working.phrase.as_str()), (Icon::Spinner, "Working"));
+    assert_eq!((working.icon, working.phrase.as_str()), (Icon::Working, "Working"));
     assert_eq!((working.step_time.as_deref(), working.turn_time.as_deref()), (Some("12s"), Some("16s")));
     assert_eq!(line(&turn(Some("requesting")), 17_000).phrase, "Working");
     assert_eq!(line(&turn(Some("responding")), 17_000).phrase, "Writing");
@@ -111,7 +111,7 @@ fn a_finished_turn_says_how_it_ended_without_clocks() {
     let failed = line(&ended(TurnOutcome::Failed, 0), 99_000);
     assert_eq!((failed.icon, failed.phrase.as_str()), (Icon::None, "Failed after 1m 04s"));
     let busy = live(&ended(TurnOutcome::Done, 1), RunState::Running, 0).unwrap_or_else(|| panic!("a row"));
-    assert_eq!((busy.icon, busy.background.as_deref()), (Icon::Spinner, Some("1 task running in the background")));
+    assert_eq!((busy.icon, busy.background.as_deref()), (Icon::Working, Some("1 task running in the background")));
     let idle = live(&ended(TurnOutcome::Done, 2), RunState::Idle, 0).unwrap_or_else(|| panic!("a row"));
     assert_eq!((idle.icon, idle.background.as_deref()), (Icon::Still, Some("2 tasks running in the background")));
     assert_eq!(live(&Activity::default(), RunState::Idle, 0), None, "nothing ended, nothing running");
@@ -120,7 +120,7 @@ fn a_finished_turn_says_how_it_ended_without_clocks() {
 #[test]
 fn the_host_phase_decides_whether_the_row_says_anything() {
     let starting = row_line(None, HostPhase::Starting, RunState::Idle, Provider::Agy, 0).unwrap_or_else(|| panic!("a row"));
-    assert_eq!((starting.icon, starting.phrase.as_str(), starting.turn_time), (Icon::Spinner, "Starting Antigravity…", None));
+    assert_eq!((starting.icon, starting.phrase.as_str(), starting.turn_time), (Icon::Working, "Starting Antigravity…", None));
     assert_eq!(row_line(None, HostPhase::Live, RunState::Running, C, 0), None);
     for phase in [HostPhase::None, HostPhase::Exited, HostPhase::Closing] {
         assert_eq!(row_line(Some(&turn(None)), phase, RunState::Running, C, 0), None, "{phase:?}");
@@ -144,7 +144,7 @@ fn the_clock_rearms_for_the_next_figure() {
 fn agy_work_after_its_reply_and_its_steers_have_their_own_words() {
     let detached = row_line(Some(&turn(Some("background"))), HostPhase::Live, RunState::Running, Provider::Agy, 6000);
     let detached = detached.unwrap_or_else(|| panic!("a row"));
-    assert_eq!((detached.icon, detached.phrase.as_str()), (Icon::Spinner, "Antigravity is working in the background"));
+    assert_eq!((detached.icon, detached.phrase.as_str()), (Icon::Working, "Antigravity is working in the background"));
     assert_eq!(steered(0), None);
     assert_eq!(steered(1).as_deref(), Some("1 message steered in"));
     assert_eq!(steered(3).as_deref(), Some("3 messages steered in"));

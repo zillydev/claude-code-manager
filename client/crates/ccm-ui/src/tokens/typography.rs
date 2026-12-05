@@ -144,20 +144,26 @@ pub fn fonts(t: &Typography) -> Fonts {
     let style = |points: f32, weight: f32| TextStyle::new(points, weight).family(ui);
     let code = |points: f32| TextStyle::new(points, REGULAR).family(mono);
     let caption = size * CAPTION_EM;
+    // Each on the line Tailwind gives it at the Tauri app's 14-point root: `text-sm` 17.5, `text-xs` 14, and the
+    // pixel sizes (`text-[11px]`, `text-[10px]`) the body's 1.5.
+    let (item, xs, detail) = (size * ITEM_EM, size * CONTROL_EM, size * DETAIL_EM);
+    let sm = |weight: f32| style(item, weight).lh(item * LEADING_SM);
+    let xs_on = |weight: f32| style(xs, weight).lh(xs * LEADING_XS);
+    let caption_on = style(caption, REGULAR).lh(caption * LEADING_BODY);
     Fonts {
         body: style(size, REGULAR),
         small: style(size - SMALLER, REGULAR),
-        item: style(size * ITEM_EM, REGULAR),
-        item_strong: style(size * ITEM_EM, SEMIBOLD),
-        control: style(size * CONTROL_EM, REGULAR),
-        control_strong: style(size * CONTROL_EM, MEDIUM),
-        control_bold: style(size * CONTROL_EM, SEMIBOLD),
-        detail: style(size * DETAIL_EM, REGULAR),
+        item: sm(REGULAR),
+        item_strong: sm(SEMIBOLD),
+        control: xs_on(REGULAR),
+        control_strong: xs_on(MEDIUM),
+        control_bold: xs_on(SEMIBOLD),
+        detail: style(detail, REGULAR).lh(detail * LEADING_BODY),
         name: style(size, MEDIUM),
-        caption: style(caption, REGULAR),
+        caption: caption_on,
         badge: style(size * BADGE_EM, SEMIBOLD),
-        dialog_title: style(size * ITEM_EM, MEDIUM),
-        section: style(caption, REGULAR).tracking(caption * TRACKING_WIDE_EM),
+        dialog_title: sm(MEDIUM),
+        section: caption_on.tracking(caption * TRACKING_WIDE_EM),
         hint: style(caption, REGULAR).lh(caption * LEADING_RELAXED),
         mono_small: code(size - SMALLER),
         mono_control: code(size * CONTROL_EM),

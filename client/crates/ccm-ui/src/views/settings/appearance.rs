@@ -7,7 +7,7 @@ use rune::El;
 use super::controls::{Options, checkbox, choice, field, hint, labelled, picker, stepper, tiles};
 use super::titled;
 use crate::list::ProjectPick;
-use crate::list::projects::{choices, pick_label};
+use crate::list::projects::{groups, pick_label};
 use crate::state::{FontKind, Menu, State};
 use crate::tokens::typography::font_preset;
 use crate::tokens::{Theme, Tone, ems};
@@ -36,7 +36,7 @@ pub(super) fn behavior(s: &State, t: &Theme) -> El {
     let c = s.config();
     let home = s.shared().home();
     let project = ProjectPick::parse(&c.ui.default_project, home);
-    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &choices(s.rows(), home), home));
+    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), home));
     let label = "Default project on launch";
     let project = picker(label, shown, Menu::DefaultProject, project.is_some(), t);
     let mode = appearance::by_id(&c.appearance.default_mode);

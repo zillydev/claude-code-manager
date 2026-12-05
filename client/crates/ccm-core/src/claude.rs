@@ -4,6 +4,9 @@
 //! - `wire`: the argv and every line ccm writes, pure.
 //! - `Translator`: sans-IO. `DriverInput`s become stdin lines; each stdout line becomes `ChatEvent`s plus the replies
 //!   Claude waits on (an elicitation's decline, an error for a request ccm cannot serve).
+//! - `probe`: one short run answering `initialize` alone, which asks Claude its models, commands and version before
+//!   any session of it runs.
+//! - `title`: the `ai-title` ccm asks Claude to write for an untitled session, which `claude -p` never writes itself.
 //! - `ClaudeDriver`: the process shell over `process::ChildGroup` (a stdin writer thread, a stdout reader thread, the
 //!   stderr tail, the exit report).
 
@@ -11,12 +14,16 @@ mod activity;
 mod driver;
 mod info;
 mod outcome;
+mod probe;
 mod requests;
 mod stream;
+mod title;
 mod translator;
 pub mod wire;
 
 pub use driver::{ClaudeDriver, ClaudeDriverFactory};
+pub use probe::probe;
+pub use title::title_hint;
 pub use translator::{Fed, Translator};
 
 /// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.

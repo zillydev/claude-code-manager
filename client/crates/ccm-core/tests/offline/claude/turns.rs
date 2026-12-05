@@ -1,7 +1,7 @@
 //! Recorded turns end to end: the exact event order of a question and a permission, interrupts, the queue's
 //! lifecycle, failures, local commands, settings and the activity row.
 
-use ccm_domain::backend::chat::{Activity, ChatEvent, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::chat::{Activity, Applied, ChatEvent, PromptStage, RunState, TurnFailure};
 
 use super::{events, recording, shape};
 
@@ -147,16 +147,21 @@ fn initialize_and_get_settings_say_what_answers_next() {
     let default = info.models.iter().find(|m| m.id == "default").and_then(|m| m.description.as_deref());
     assert_eq!(default, Some("Opus 5.5 · Best for everyday, complex tasks"), "the menu's words beside its name");
     assert!(info.commands.len() > 20 && info.account.is_some());
-    let settings: Vec<(Option<String>, Option<String>, Option<String>)> = events
+    let settings: Vec<&Applied> = events
         .iter()
         .filter_map(|e| match e {
-            ChatEvent::Settings { model, effort, mode } => Some((model.clone(), effort.clone(), mode.clone())),
+            ChatEvent::Settings(applied) => Some(applied),
             _ => None,
         })
         .collect();
-    let first = (Some("claude-haiku-5-5".to_string()), Some("medium".to_string()), Some("bypassPermissions".to_string()));
-    assert_eq!(settings[0], first);
-    assert!(settings.iter().any(|s| s.0.as_deref() == Some("claude-sonnet-5-5")), "{settings:?}");
+    let first = Applied {
+        model: Some("claude-haiku-5-5".to_string()),
+        effort: Some("medium".to_string()),
+        mode: Some("bypassPermissions".to_string()),
+        ultracode: Some(false),
+    };
+    assert_eq!(settings[0], &first, "2.1.332 offers ultracode (`ultracodeAvailable`), off");
+    assert!(settings.iter().any(|s| s.model.as_deref() == Some("claude-sonnet-5-5")), "{settings:?}");
 }
 
 #[test]

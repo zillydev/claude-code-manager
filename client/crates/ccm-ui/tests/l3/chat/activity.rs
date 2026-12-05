@@ -13,7 +13,7 @@ use rune::Runtime;
 use super::{parked, scenario, text_of};
 use super::{settled, show};
 use crate::session_rows::ns;
-use crate::support::{click, rect, runtime_on, settle, sid};
+use crate::support::{click, rect, runtime_on, runtime_with, settle, sid};
 use crate::transcript::first_idle;
 
 /// One second passes: the backend's clock moves on, and the window runs the frame its wake asked for.
@@ -45,7 +45,7 @@ fn the_turn_clock_and_a_retry_countdown_move_a_second_at_each_wake() {
     }
 }
 
-/// A row whose mark is still (Agy waiting on its card: no spinner to keep frames coming) wakes the window only for its
+/// A row whose mark is still (Agy waiting on its card) wakes the window only for its
 /// clock: at the next whole second, never at the next animation frame, and never not at all.
 #[test]
 fn a_clock_with_nothing_animating_wakes_the_window_at_the_next_whole_second() {
@@ -138,4 +138,41 @@ fn a_step_other_than_writing_has_no_writing_key() {
     assert_eq!(text_of(&rt, "activity-phrase").as_deref(), Some("Thinking"));
     assert!(rt.find("activity-line").is_some() && rt.find("activity-writing").is_none(), "thinking is not writing");
     assert!(rt.find("chat-idle").is_none(), "a running turn is not idle");
+}
+
+/// `name` in the smallest window at a font large enough to make its pane narrow, `session` shown.
+fn narrow(name: &str, session: u32) -> (Arc<FakeBackend>, Runtime<State>) {
+    let mut data = crate::support::data(name);
+    data.settings.typography.font_size = 16;
+    let backend = Arc::new(FakeBackend::from_data(data));
+    let mut rt = runtime_with(Arc::clone(&backend), ccm_ui::tokens::MIN_WINDOW, true);
+    show(&mut rt, &sid(&ns(session)));
+    let pane = rt.state.chat.pane()[2];
+    assert!(ccm_ui::tokens::theme(rt.state.config(), true).chat_narrow(pane), "a {pane} pane is narrow");
+    (backend, rt)
+}
+
+fn help(rt: &Runtime<State>, key: &str) -> Option<Option<String>> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.help)
+}
+
+/// A narrow pane's row carries the whole line as a tooltip only when it dropped a figure (a retry's cause); a line
+/// that shows all it says (writing, an end line) has none.
+#[test]
+fn a_narrow_panes_row_has_a_tooltip_only_for_the_figures_it_drops() {
+    let (_, mut rt) = narrow("activity-retry", 0xa01);
+    settle(&mut rt);
+    let Some(line) = rt.state.chat_row_line().filter(|l| l.cause.is_some()) else { panic!("the retry names its cause") };
+    assert!(rt.find("activity-cause").is_none(), "the narrow row drops the cause");
+    assert_eq!(help(&rt, "activity-line"), Some(Some(line.tooltip())), "the tooltip says it");
+
+    let (backend, mut rt) = narrow("claude-streaming", 0x201);
+    let id = sid(&ns(0x201));
+    parked(&backend, &mut rt, &id, &format!("{STREAM}-2"));
+    assert_eq!(help(&rt, "activity-line"), Some(None), "writing drops nothing: {:?}", rt.state.chat_row_line());
+    backend.hooks().release(&id, &format!("{STREAM}-2"));
+    settled(&backend, &mut rt, &id);
+    settle(&mut rt);
+    assert_eq!(help(&rt, "activity-ended"), Some(None), "the end line {:?} has no tooltip", text_of(&rt, "activity-phrase"));
+    assert_eq!(help(&rt, "activity-phrase"), Some(None), "an uncut phrase has no tooltip");
 }

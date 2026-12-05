@@ -26,7 +26,7 @@ fn drafts_and_picks_survive_a_restart_and_the_rev_moves_only_with_the_file() {
     assert!(!path.exists(), "a load of nothing writes nothing");
     assert_eq!(apply(&store, draft("s1", "half a thought"), NOW).rev, 1);
     assert_eq!(apply(&store, draft("s1", "half a thought"), NOW + 5).rev, 1, "the same text changes nothing");
-    let pick = Pick { model: Some("claude-sonnet-4-5".into()), effort: Some("low".into()), mode: None, at_ms: NOW };
+    let pick = Pick { model: Some("claude-sonnet-4-5".into()), effort: Some("low".into()), at_ms: NOW, ..Pick::default() };
     let stored = apply(&store, ComposerCommand::SetPick { key: default_key(Provider::Claude), pick: Some(pick.clone()) }, NOW);
     assert_eq!(stored.rev, 2);
 

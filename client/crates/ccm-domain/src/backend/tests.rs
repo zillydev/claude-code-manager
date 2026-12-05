@@ -71,7 +71,7 @@ fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
 
 #[test]
 fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_defaulted() {
-    use super::chat::{Activity, ChatSnapshot, HostExit, PromptId, TurnEnd, TurnFailure, TurnOutcome};
+    use super::chat::{Activity, Applied, ChatSnapshot, HostExit, PromptId, TurnEnd, TurnFailure, TurnOutcome};
     use crate::session::Provider;
 
     let activity = Activity {
@@ -86,8 +86,15 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         background: 2,
     };
     let exit = HostExit { code: Some(134), stderr_tail: vec!["abort".into()], closed: false, at_start: false, during_turn: true };
-    let snapshot =
-        ChatSnapshot { activity, exit: Some(exit), returned: 2, withdrawable: vec![PromptId("p2".into())], ..ChatSnapshot::default() };
+    let settings = Applied { model: Some("opus".into()), effort: Some("high".into()), mode: None, ultracode: Some(true) };
+    let snapshot = ChatSnapshot {
+        activity,
+        exit: Some(exit),
+        returned: 2,
+        withdrawable: vec![PromptId("p2".into())],
+        settings,
+        ..ChatSnapshot::default()
+    };
     let (back, json) = round_trip(&snapshot);
     assert_eq!(back, snapshot);
     assert_eq!(json["activity"]["ended"], serde_json::json!({"outcome": "stopped", "took_ms": 4}));
@@ -100,6 +107,7 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
     }))
     .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((older.exit, older.returned, older.withdrawable.len(), older.activity), (None, 0, 0, Activity::default()));
+    assert_eq!(older.settings, Applied::default(), "the older (model, effort, mode) triple reads with no ultracode");
     assert_eq!(older.failure.map(|f: TurnFailure| (f.texts, f.stop_reason, f.limit)), Some((Vec::new(), None, None)));
     let created: Event = serde_json::from_value(serde_json::json!({
         "event": "session_created", "session": "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "provider": "claude", "cwd": "/w"
@@ -112,4 +120,35 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         branch: None,
     };
     assert_eq!(created, want);
+}
+
+#[test]
+fn a_provider_info_round_trips_tagged_in_snake_case() {
+    use super::chat::{ChatInfo, ModelChoice};
+    let model =
+        ModelChoice { id: "gemini-4-neon-high".into(), label: "Gemini 4 Neon (High)".into(), efforts: Vec::new(), description: None };
+    let event = Event::ProviderInfo { info: ChatInfo { provider: crate::Provider::Agy, models: vec![model], ..ChatInfo::default() } };
+    let (back, json) = round_trip(&event);
+    assert_eq!(back, event);
+    assert_eq!(
+        (&json["event"], &json["info"]["models"][0]["id"]),
+        (&serde_json::json!("provider_info"), &serde_json::json!("gemini-4-neon-high"))
+    );
+}
+
+#[test]
+fn probed_models_fill_only_an_empty_cache() {
+    use super::chat::{ChatInfo, ModelChoice};
+    let model = |id: &str| ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None };
+    let probed =
+        ChatInfo { models: vec![model("probed")], session: Some(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10")), ..ChatInfo::default() };
+    let reported = ChatInfo { models: vec![model("reported")], ..ChatInfo::default() };
+    assert_eq!(ChatInfo::with_probed(Some(&reported), probed.clone()), None, "a CLI's own list stays");
+
+    let modes = ChatInfo { version: Some("1.5.23".into()), modes: vec!["plan".into()], ..ChatInfo::default() };
+    let filled = ChatInfo::with_probed(Some(&modes), probed.clone()).unwrap_or_else(|| panic!("an empty list is filled"));
+    assert_eq!((filled.models, filled.modes, filled.version, filled.session), (vec![model("probed")], modes.modes, modes.version, None));
+
+    let fresh = ChatInfo::with_probed(None, probed.clone()).unwrap_or_else(|| panic!("nothing cached takes the probe"));
+    assert_eq!(fresh, ChatInfo { session: None, ..probed });
 }

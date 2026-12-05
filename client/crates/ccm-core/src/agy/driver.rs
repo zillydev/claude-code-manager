@@ -13,9 +13,10 @@ use std::time::Instant;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, HostExit};
 
+use super::probe::probe;
 use super::translate::{Output, Translator};
 use super::{ACP_ARGS, ENV_REMOVE};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
 use crate::process::{ChildGroup, each_line, keep_tail};
 use crate::timing;
 use crate::util::{lock, now_ms, thread};
@@ -29,6 +30,13 @@ impl DriverFactory for AgyDriverFactory {
         match provider {
             Provider::Agy => Ok(Box::new(AgyDriver::start(spec, sink)?)),
             Provider::Claude => Err(DriverError::Unsupported("AgyDriverFactory starts agy only".into())),
+        }
+    }
+
+    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
+        match provider {
+            Provider::Agy => probe_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done),
+            Provider::Claude => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
         }
     }
 }
@@ -67,12 +75,7 @@ impl AgyDriver {
     /// Spawns `program program_args… acp --disable-telemetry` in `spec.cwd` with `spec.env`, and starts the handshake;
     /// prompts sent before the session opens are written once it has.
     pub fn start(spec: DriverSpec, sink: Sink) -> Result<AgyDriver, DriverError> {
-        let mut command = Command::new(&spec.program);
-        command.args(&spec.program_args).args(ACP_ARGS).current_dir(&spec.cwd);
-        command.envs(spec.env.iter().map(|(k, v)| (k, v)));
-        for key in spec.env_remove.iter().map(String::as_str).chain(ENV_REMOVE) {
-            command.env_remove(key);
-        }
+        let command = command(&spec, &ACP_ARGS);
         let (exit_tx, exit_rx) = mpsc::channel::<ExitStatus>();
         let running = Arc::new(AtomicBool::new(true));
         let on_exit = {
@@ -118,6 +121,17 @@ impl AgyDriver {
         }
         Ok(AgyDriver { shared, group, pgid, running })
     }
+}
+
+/// `spec`'s program with `args` after its own, in its folder and environment, never with `ENV_REMOVE`.
+pub(super) fn command(spec: &DriverSpec, args: &[&str]) -> Command {
+    let mut command = Command::new(&spec.program);
+    command.args(&spec.program_args).args(args).current_dir(&spec.cwd);
+    command.envs(spec.env.iter().map(|(k, v)| (k, v)));
+    for key in spec.env_remove.iter().map(String::as_str).chain(ENV_REMOVE) {
+        command.env_remove(key);
+    }
+    command
 }
 
 fn emit(events: mpsc::Receiver<ChatEvent>, sink: &Sink) {

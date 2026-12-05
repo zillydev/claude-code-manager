@@ -9,6 +9,7 @@ use ccm_domain::machines::request::{
 };
 use serde_json::{Map, Value, json};
 
+use super::raw_input;
 use crate::agy::rpc;
 use crate::driver::DriverError;
 use crate::util::str_at;
@@ -39,7 +40,7 @@ pub(super) fn permission(id: &Value, params: &Value) -> OpenAsk {
     raw.title = raw.title.filter(|t| !t.is_empty()).or_else(|| first_content_text(call));
     let options = params.get("options").and_then(Value::as_array).into_iter().flatten();
     let options: Vec<RawAgyOption> = options.filter_map(|o| serde_json::from_value(o.clone()).ok()).collect();
-    let input = call.get("rawInput").or_else(|| call.get("args")).cloned().unwrap_or(Value::Null);
+    let input = raw_input(call).cloned().unwrap_or(Value::Null);
     let card = agy_request_permission(&rpc::id_text(id), raw, input.to_string(), options);
     OpenAsk { card, wire: id.clone(), detached: false }
 }

@@ -1,6 +1,6 @@
-//! `chat-info.json`: what each provider's CLI last said of itself (models, commands, modes), so a session that was
-//! never hosted lists them right after a restart. A cache: a file that does not parse reads as empty and the next
-//! save replaces it.
+//! `chat-info.rune.json`: what each provider's CLI last said of itself (models, commands, modes), a host's report or a probe's answer, so a
+//! session that was never hosted lists them right after a restart. A cache: a file that does not parse reads as empty and the next save
+//! replaces it.
 
 use std::collections::BTreeMap;
 use std::io;

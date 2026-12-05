@@ -100,6 +100,16 @@ fn any_delta() -> impl Strategy<Value = TranscriptDelta> {
 
 proptest! {
     #[test]
+    fn a_fresh_view_caught_up_is_the_render(turns in prop::collection::vec(any_turn(), 0..6), messages in 0u32..9, prompt in prop::option::of("[a-z]{1,5}")) {
+        let mut rendered = transcript(turns);
+        rendered.latest_prompt = prompt;
+        rendered.stats = TurnStats { messages, output_tokens: u64::from(messages) * 7, ..TurnStats::default() };
+        let mut view = Transcript::fresh(rendered.session.clone(), rendered.provider);
+        view.apply(rendered.catch_up());
+        prop_assert_eq!(view, rendered);
+    }
+
+    #[test]
     fn folding_the_same_delta_twice_changes_nothing(turns in prop::collection::vec(any_turn(), 0..6), delta in any_delta()) {
         let mut once = transcript(turns);
         once.apply(delta.clone());

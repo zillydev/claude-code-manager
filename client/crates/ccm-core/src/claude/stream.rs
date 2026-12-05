@@ -24,8 +24,9 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    /// One `stream_event`'s `event`; `line` carries the prompts a turn's first message answers.
-    pub(super) fn event(&mut self, event: &Value, line: &Value, out: &mut Vec<ChatEvent>) {
+    /// One `stream_event`'s `event`; `line` carries the prompts a turn's first message answers, `effort` the one it
+    /// is answered at.
+    pub(super) fn event(&mut self, event: &Value, line: &Value, effort: Option<&str>, out: &mut Vec<ChatEvent>) {
         let index = event.get("index").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
         match str_at(event, "type") {
             Some("message_start") => {
@@ -39,7 +40,8 @@ impl Stream {
                     .map(|a| a.iter().filter_map(Value::as_str).map(|u| PromptId(u.to_string())).collect())
                     .unwrap_or_default();
                 let model = str_at(message, "model").map(str::to_string);
-                out.push(ChatEvent::StreamStart { message_id: id.to_string(), model, prompts });
+                let effort = effort.map(str::to_string);
+                out.push(ChatEvent::StreamStart { message_id: id.to_string(), model, effort, prompts });
             }
             Some("content_block_start") => {
                 let (Some(index), Some(block)) = (index, event.get("content_block")) else { return };

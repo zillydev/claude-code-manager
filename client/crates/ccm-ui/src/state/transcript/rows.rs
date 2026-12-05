@@ -56,6 +56,8 @@ pub struct TurnRow {
     pub sender: Option<String>,
     /// The image files each text block names, as its document draws them.
     pub shots: Vec<(usize, Shots)>,
+    /// Live blocks the file does not hold yet: a call with no result is still running, so its card draws none.
+    pub pending: bool,
 }
 
 impl TurnRow {
@@ -290,27 +292,9 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
         TurnKind::Assistant { blocks: all, .. } => {
             blocks = drawn_blocks(mode, parts, all);
             for (b, block) in blocks.iter().filter_map(|&b| Some((b, all.get(b)?))) {
-                match block {
-                    Block::Thinking { .. } => {
-                        slots.insert((Some(b), Part::Thinking), mode.thinking == Fold::Open);
-                    }
-                    Block::ToolCall { name, result, .. } => {
-                        let card = parts.and_then(|p| p.card(b));
-                        // The diffs knob opens an input that draws as a diff, as the Tauri card decides it.
-                        let input_part = match card {
-                            Some(c) if c.is_diff() => mode.diffs,
-                            Some(_) => mode.tool_input,
-                            None => mode.input_part(name),
-                        };
-                        cards.extend(card.map(|c| (b, c.clone())));
-                        slots.insert((Some(b), Part::Input), input_part.show == Fold::Open);
-                        slots.insert((Some(b), Part::Output), mode.tool_output.show == Fold::Open);
-                        if result.as_ref().is_some_and(|r| r.file_changes.is_some()) {
-                            slots.insert((Some(b), Part::Changes), mode.diffs.show == Fold::Open);
-                        }
-                    }
-                    Block::Text { .. } | Block::Narration { .. } => {}
-                }
+                let card = parts.and_then(|p| p.card(b));
+                cards.extend(card.map(|c| (b, c.clone())));
+                block_slots(mode, b, block, card, &mut slots);
             }
         }
         TurnKind::TaskNotification { .. } => {
@@ -327,11 +311,40 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
         }
         TurnKind::User { .. } | TurnKind::System { .. } | TurnKind::ApiError { .. } | TurnKind::Interrupted => {}
     }
-    let key = |(block, part): Slot| FoldKey::new(id, block, part);
-    let open = slots.iter().filter(|(slot, default)| folds.is_open(&key(**slot), **default)).map(|(slot, _)| *slot).collect();
-    let lifted = slots.keys().filter(|slot| folds.is_lifted(&key(**slot))).copied().collect();
+    let (open, lifted) = chosen(id, &slots, folds);
     let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
     let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
     let shots = input.shots.get(&at).cloned().unwrap_or_default();
-    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots }
+    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: false }
+}
+
+/// Block `b`'s foldable parts and whether the mode opens each (`card` its card, when read).
+pub(super) fn block_slots(mode: &Mode, b: usize, block: &Block, card: Option<&CardRef>, slots: &mut BTreeMap<Slot, bool>) {
+    match block {
+        Block::Thinking { .. } => {
+            slots.insert((Some(b), Part::Thinking), mode.thinking == Fold::Open);
+        }
+        Block::ToolCall { name, result, .. } => {
+            // The diffs knob opens an input that draws as a diff, as the Tauri card decides it.
+            let input_part = match card {
+                Some(c) if c.is_diff() => mode.diffs,
+                Some(_) => mode.tool_input,
+                None => mode.input_part(name),
+            };
+            slots.insert((Some(b), Part::Input), input_part.show == Fold::Open);
+            slots.insert((Some(b), Part::Output), mode.tool_output.show == Fold::Open);
+            if result.as_ref().is_some_and(|r| r.file_changes.is_some()) {
+                slots.insert((Some(b), Part::Changes), mode.diffs.show == Fold::Open);
+            }
+        }
+        Block::Text { .. } | Block::Narration { .. } => {}
+    }
+}
+
+/// The slots of turn `id` that draw open (the reader's choice over the mode's default) and those lifted.
+pub(super) fn chosen(id: &str, slots: &BTreeMap<Slot, bool>, folds: &Folds) -> (Vec<Slot>, Vec<Slot>) {
+    let key = |(block, part): Slot| FoldKey::new(id, block, part);
+    let open = slots.iter().filter(|(slot, default)| folds.is_open(&key(**slot), **default)).map(|(slot, _)| *slot).collect();
+    let lifted = slots.keys().filter(|slot| folds.is_lifted(&key(**slot))).copied().collect();
+    (open, lifted)
 }

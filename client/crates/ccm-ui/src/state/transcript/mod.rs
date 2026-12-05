@@ -294,6 +294,7 @@ impl TranscriptView {
     /// elsewhere in the list or the meta leaves the virtual list alone. The image files no window has asked for yet.
     fn rebuild(&mut self, sources: &Sources<'_>) -> BTreeSet<String> {
         let mut wanted = BTreeSet::new();
+        self.carry_folds();
         let Some(t) = &self.transcript else {
             if !self.rows.is_empty() {
                 self.version += 1;

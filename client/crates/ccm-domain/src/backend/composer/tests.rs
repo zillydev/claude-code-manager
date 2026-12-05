@@ -13,7 +13,7 @@ fn moved(from: &str, to: &str) -> ComposerCommand {
 }
 
 fn pick(model: &str, at_ms: i64) -> Pick {
-    Pick { model: Some(model.into()), effort: Some("high".into()), mode: None, at_ms }
+    Pick { model: Some(model.into()), effort: Some("high".into()), at_ms, ..Pick::default() }
 }
 
 #[test]
@@ -106,4 +106,14 @@ fn the_document_and_its_commands_round_trip_and_a_partial_file_reads() {
     }
     let json = serde_json::to_value(moved("a", "b")).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(json["op"], "move_draft");
+}
+
+#[test]
+fn a_picks_ultracode_round_trips_and_a_pick_without_it_writes_no_key() {
+    let on = Pick { ultracode: Some(true), ..pick("opus", 1) };
+    let json = serde_json::to_value(&on).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(json["ultracode"], true);
+    assert_eq!(serde_json::from_value::<Pick>(json).unwrap_or_else(|e| panic!("{e}")), on);
+    let plain = serde_json::to_value(pick("opus", 1)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(plain.get("ultracode").is_none(), "{plain}");
 }

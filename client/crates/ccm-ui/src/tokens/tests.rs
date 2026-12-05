@@ -123,7 +123,7 @@ fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface(
 #[test]
 fn a_row_draws_as_many_tag_chips_as_its_width_leaves_room_for() {
     let t = theme(&Config::default(), true);
-    assert_eq!(t.row_tags(SIDEBAR_MIN as f32), 1, "the narrowest sidebar still shows one");
+    assert!((1..super::ROW_TAGS).contains(&t.row_tags(SIDEBAR_MIN as f32)), "the narrowest sidebar shows some, not all");
     assert_eq!(t.row_tags(Config::default().ui.sidebar_width as f32), super::ROW_TAGS);
     let counts: Vec<usize> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_tags(w as f32)).collect();
     assert!(counts.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never shows fewer");

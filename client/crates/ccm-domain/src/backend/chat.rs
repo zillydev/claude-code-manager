@@ -53,6 +53,10 @@ pub enum ChatCommand {
     SetEffort {
         effort: Option<String>,
     },
+    /// Claude's ultracode (dynamic workflows on every task) on or off, for this session only; never an effort level.
+    SetUltracode {
+        on: bool,
+    },
     /// Agy's session mode (`default`, `auto`, `plan`, …); Claude's permission mode.
     SetMode {
         mode: String,
@@ -65,6 +69,20 @@ pub enum ChatCommand {
     Snapshot,
     /// Prompts kept on disk when an earlier run ended with them unread; answered by `ChatEvent::Returned`.
     TakeReturned,
+}
+
+/// The model, effort, mode and ultracode that answer next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// `None` where the CLI offers no ultracode: Agy, or a Claude model or account without it.
+    #[serde(default)]
+    pub ultracode: Option<bool>,
 }
 
 /// Every event of one host, numbered: a window drops any event at or below the `seq` its snapshot covered.
@@ -143,6 +161,18 @@ pub struct ChatInfo {
     pub session: Option<SessionId>,
 }
 
+impl ChatInfo {
+    /// The cache entry a probe's answer makes beside `cached`: the probed models fill a cache that lists none, keeping
+    /// what a CLI said of its commands, modes and version; models a CLI reported are never replaced (`None`).
+    pub fn with_probed(cached: Option<&ChatInfo>, probed: ChatInfo) -> Option<ChatInfo> {
+        match cached {
+            Some(cached) if !cached.models.is_empty() => None,
+            Some(cached) => Some(ChatInfo { models: probed.models, ..cached.clone() }),
+            None => Some(ChatInfo { session: None, ..probed }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelChoice {
     pub id: String,
@@ -183,6 +213,9 @@ pub enum ChatEvent {
     StreamStart {
         message_id: String,
         model: Option<String>,
+        /// The effort Claude answers the message at, from its last `get_settings`; none for Agy.
+        #[serde(default)]
+        effort: Option<String>,
         prompts: Vec<PromptId>,
     },
     BlockStart {
@@ -256,12 +289,8 @@ pub enum ChatEvent {
     Info {
         info: ChatInfo,
     },
-    /// The model, effort and mode that answer next.
-    Settings {
-        model: Option<String>,
-        effort: Option<String>,
-        mode: Option<String>,
-    },
+    /// The settings that answer next.
+    Settings(Applied),
     /// Agy work that outlived its prompt (background command, subagent) is running (`true`) or ended on `usage_update`.
     Detached {
         active: bool,

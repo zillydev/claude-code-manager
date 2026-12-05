@@ -1,5 +1,6 @@
 //! Chat through `RealBackend` on the fake CLIs: a turn end to end on each provider and on a listed session it resumes, a
-//! delete refused while a turn runs, and the quit ending every CLI's group while handing back the prompt it never read.
+//! new or resumed untitled Claude session listed by the title Claude wrote for it, a delete refused while a turn runs,
+//! and the quit ending every CLI's group while handing back the prompt it never read.
 
 use ccm_core::Backend;
 use ccm_core::persist::ReturnedStore;
@@ -23,6 +24,20 @@ fn a_claude_prompt_is_answered_and_its_turn_ends() {
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER), "no member of the CLI's group outlives the quit");
+}
+
+#[test]
+fn a_new_claude_session_goes_by_the_title_claude_writes_for_it() {
+    let mut rig = Rig::new();
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "Fix the flaky login test in auth_test.rs");
+    rig.chat_until(&s, "the turn's end", ended);
+    // No LoadSessions: the poller sees the appended ai-title line move the file's signature, as the app relies on.
+    rig.sessions_until("the row by Claude's title", |rows| rows.iter().any(|r| r.id == s && r.title == "Titled Fix the flaky login"));
+    let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
+    rig.backend.shutdown();
+    assert!(wait_group_gone(pgid, NEVER));
 }
 
 #[test]
@@ -126,7 +141,7 @@ fn a_closed_windows_unread_prompt_is_kept_on_disk() {
 }
 
 #[test]
-fn a_listed_session_resumes_in_its_own_folder() {
+fn a_listed_untitled_session_resumes_in_its_own_folder_and_is_titled_by_its_first_prompt() {
     let mut rig = Rig::with(|dirs, _| {
         let work = dirs.work.display().to_string();
         drop(write_session(&dirs.claude, "-work-app", RICH_ID, &RICH.replace("/work/app", &work)));
@@ -138,6 +153,7 @@ fn a_listed_session_resumes_in_its_own_folder() {
     rig.prompt(&s, "hello again");
     rig.chat_until(&s, "the resumed turn's end", ended);
     assert!(rig.streamed(&s).contains("Echo: hello again"));
+    rig.sessions_until("the row by its first prompt's title", |rows| rows.iter().any(|r| r.id == s && r.title == "Titled Run the tests"));
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));

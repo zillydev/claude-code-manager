@@ -1,7 +1,7 @@
 //! Opening a session maps every rendered turn faithfully: ids, fork cuts, merged and queued prompts, tool results,
 //! compaction, and a rewound branch shown read-only and never followed.
 
-use ccm_core::store::{Opened, SessionFile};
+use ccm_core::store::{Opened, SessionFile, tool_summary};
 use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, EffortUsage, ModelUsage, ToolResult, Turn, TurnKind, TurnStats};
 
@@ -148,6 +148,36 @@ fn an_agy_session_maps_its_thinking_and_its_checkpoint_divider() {
     let summary = Block::Thinking { text: "Reading first.".into(), summarized: true };
     assert!(matches!(&blocks[..], [thought, Block::Text { .. }] if *thought == summary), "every Agy thought is a summary: {blocks:?}");
     assert!(matches!(&t.turns[2].kind, TurnKind::Compaction { summary: Some(s), .. } if s == "We read it."), "{:?}", t.turns[2]);
+}
+
+#[test]
+fn a_blank_tool_input_heads_as_the_empty_object_never_as_quotes() {
+    assert_eq!(tool_summary("manage_task", ""), "{}");
+    assert_eq!(tool_summary("manage_task", " "), tool_summary("manage_task", "{}"));
+    assert_eq!(tool_summary("TaskList", ""), "all tasks");
+    assert_eq!(tool_summary("TaskList", ""), tool_summary("TaskList", "{}"));
+}
+
+/// The live card heads an Agy call by `tool_summary` over the `rawInput` it streamed; the file must agree.
+#[test]
+fn an_agy_calls_settled_header_is_the_one_its_live_raw_input_gives() {
+    let (_tmp, root) = temp();
+    let cid = uuid::Uuid::new_v4();
+    let calls = [
+        ("manage_task", json!({"Action": "status", "TaskId": "task-3"})),
+        ("run_command", json!({"CommandLine": "echo hi", "WaitMsBeforeAsync": 5000, "toolSummary": "Echo hi command"})),
+    ];
+    Fixture::new(&root, cid, "/work/app").user("go").planner("", &calls).result("ok").result("hi").write();
+    let store = store(None, Some(&root));
+    let t = store.open(&file(&rows(&store), &cid.to_string()), None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
+    let settled: Vec<(String, String)> = t
+        .turns
+        .iter()
+        .flat_map(|t| if let TurnKind::Assistant { blocks, .. } = &t.kind { blocks.clone() } else { Vec::new() })
+        .filter_map(|b| if let Block::ToolCall { name, summary, .. } = b { Some((name, summary)) } else { None })
+        .collect();
+    let live: Vec<(String, String)> = calls.iter().map(|(name, args)| ((*name).into(), tool_summary(name, &args.to_string()))).collect();
+    assert_eq!(settled, live);
 }
 
 #[test]

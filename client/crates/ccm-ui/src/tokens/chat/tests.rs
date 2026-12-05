@@ -5,7 +5,7 @@ use ccm_domain::backend::settings::Config;
 
 use super::*;
 use crate::tokens::glyphs::SQUARE;
-use crate::tokens::glyphs::chat::{ARROW_UP_BOLD, CORNER_DOWN_LEFT, GIT_BRANCH, PAPERCLIP, PEN_LINE_THIN, PENCIL, SPINNER, SQUARE_FILLED};
+use crate::tokens::glyphs::chat::{ARROW_UP_BOLD, CORNER_DOWN_LEFT, GIT_BRANCH, PAPERCLIP, PEN_LINE_THIN, PENCIL, SQUARE_FILLED};
 use crate::tokens::{palette, theme};
 
 fn config(edit: impl FnOnce(&mut Config)) -> Config {
@@ -83,7 +83,6 @@ fn chat_colours_follow_the_tauri_app() {
 #[test]
 fn clocks() {
     assert_eq!(CLOCK_TICK.as_millis(), 1000);
-    assert_eq!(SPIN_PERIOD, 1.0, "animate-spin turns once a second");
 }
 
 #[test]
@@ -91,7 +90,6 @@ fn every_chat_glyph_draws_and_stop_is_filled() {
     const PX: u32 = 24;
     let covered = |icon| rune::text::icon_coverage(icon, PX).iter().filter(|c| **c > 0).count();
     for (name, icon) in [
-        ("spinner", &SPINNER),
         ("arrow", &ARROW_UP_BOLD),
         ("stop", &SQUARE_FILLED),
         ("return", &CORNER_DOWN_LEFT),

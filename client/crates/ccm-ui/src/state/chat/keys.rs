@@ -1,7 +1,7 @@
 //! Keys in the box (`on_input_key`), first match wins: an open menu (model, then `/`, then the held key that closed
 //! one), the waiting card and its flight (the request lock's `composer_enter`), the queue, the box's own keys. The pane's
 //! keys (Esc and the stop chords, ⌥P, ⌘/, paging, Shift+Tab, typing from the transcript) go through the window's
-//! router (`state::keys`), which sees every key first.
+//! router (`state::keys`), which sees every key first; a ⌘V no field took reaches the root's paste handler here.
 
 use ccm_domain::backend::chat::PromptId;
 use ccm_domain::machines::focus::escape::{EscAction, KeyFocus, StopChord, stop_chord};
@@ -13,7 +13,7 @@ use super::Line;
 use crate::chat::card::waiting_line;
 use crate::chat::keys::{
     BoxKey, FAST_LINE, PaneCtx, PaneKey, Press, QueueCtx, QueueKey, RequestKey, THINKING_LINE, composer_key, pane_key, queue_key,
-    request_key,
+    reaches_box, request_key,
 };
 use crate::chat::model::Part;
 use crate::state::State;
@@ -57,19 +57,38 @@ fn composer_key_route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The box's `on_input_paste`: an image (or image files) attach; text pastes as usual.
 pub fn on_composer_paste(s: &mut State, content: &ClipboardContent, _tx: &mut Tx) -> bool {
-    if let Some(image) = content.image() {
-        s.attach(None, image.png());
-        return true;
+    s.attach_pasted(content)
+}
+
+/// The root's `on_paste_content`: ⌘V (or Edit ▸ Paste) with no field focused, from where a typed letter would reach the
+/// box, pastes into the box and gives it the caret. Rune asks an open modal's handler instead of this one.
+pub fn on_window_paste(s: &mut State, content: &ClipboardContent, tx: &mut Tx) {
+    if s.chat_provider().is_none() || !(s.chat.card_focused || reaches_box(s.key_focus(tx))) {
+        return;
     }
-    let files: Vec<_> = content.files().iter().filter(|p| crate::chat::attach::is_image_path(p)).cloned().collect();
-    if files.is_empty() {
-        return false;
+    s.chat.draft.focused = true;
+    if s.attach_pasted(content) || content.text().is_empty() {
+        return;
     }
-    s.attach_files(files);
-    true
+    s.chat.draft.paste(content.text());
+    s.composer_changed();
 }
 
 impl State {
+    /// A pasted image, or image files, attach; false when the clipboard held neither.
+    fn attach_pasted(&mut self, content: &ClipboardContent) -> bool {
+        if let Some(image) = content.image() {
+            self.attach(None, image.png());
+            return true;
+        }
+        let files: Vec<_> = content.files().iter().filter(|p| crate::chat::attach::is_image_path(p)).cloned().collect();
+        if files.is_empty() {
+            return false;
+        }
+        self.attach_files(files);
+        true
+    }
+
     /// The waiting card's layer: `None` passes the key on.
     fn request_press(&mut self, p: &Press) -> Option<bool> {
         let session = self.active.clone()?;

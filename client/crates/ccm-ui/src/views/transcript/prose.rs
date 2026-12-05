@@ -14,7 +14,8 @@ use super::marks;
 use super::shots::{code_thumbs, hook};
 use crate::state::State;
 use crate::state::transcript::{Found, Shots};
-use crate::tokens::markdown::{Doc, Margins, inline_span, table_bar, table_min_w};
+use crate::tokens::bars;
+use crate::tokens::markdown::{Doc, Margins, inline_span, table_min_w};
 use crate::tokens::size;
 use crate::tokens::transcript::QUOTE_SIDES;
 use crate::transcript::insight::{Segment, split};
@@ -118,7 +119,7 @@ fn table_w(src: &str, cx: &RowCtx) -> Option<f32> {
 
 /// A table laid out `w` wide in a sideways viewport the column's width, its bar under it.
 fn wide(src: &str, at: usize, doc: &Doc, w: f32, look: Look<'_>, cx: &RowCtx) -> El {
-    let bar = table_bar(&cx.t);
+    let bar = bars::table(&cx.t);
     let viewport = col().key("table-scroll").w_full().scroll_x().child(document(src, at, &doc.style, Some(w), look, cx).w(w));
     viewport.scroll_bar_styled(bar).pb(bar.strip())
 }

@@ -26,7 +26,7 @@ use rune::{TextEdit, Tx};
 
 pub use dock::{Queued, Start};
 pub use floor::DockPart;
-pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, queue_row};
+pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, on_window_paste, queue_row};
 pub use menus::Slash;
 
 use super::State;

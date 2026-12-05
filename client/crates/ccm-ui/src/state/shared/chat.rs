@@ -197,5 +197,8 @@ fn replay(pick: &ccm_domain::backend::composer::Pick) -> Vec<ChatCommand> {
     if let Some(mode) = &pick.mode {
         out.push(ChatCommand::SetMode { mode: mode.clone() });
     }
+    if pick.ultracode == Some(true) {
+        out.push(ChatCommand::SetUltracode { on: true });
+    }
     out
 }

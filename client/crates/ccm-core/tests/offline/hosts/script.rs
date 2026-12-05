@@ -4,9 +4,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
-use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink};
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatEvent, HostExit};
+use ccm_domain::backend::chat::{ChatEvent, ChatInfo, HostExit};
 
 use crate::NEVER;
 
@@ -65,17 +65,35 @@ pub fn exit(closed: bool) -> HostExit {
     HostExit { code: Some(if closed { 0 } else { 1 }), stderr_tail: Vec::new(), closed, at_start: false, during_turn: false }
 }
 
-/// Hands every started host to the test, in start order.
+/// A probe the factory was asked for, which the test answers.
+pub type Asked = (Provider, DriverSpec, ProbeDone);
+
+/// Hands every started host to the test, in start order, and keeps every probe for the test to answer.
 pub struct Factory {
     started: Mutex<mpsc::Sender<Scripted>>,
     /// A start fails with this text while it is set.
     pub fail: Mutex<Option<String>>,
+    probes: Mutex<Vec<Asked>>,
 }
 
 impl Factory {
     pub fn new() -> (Arc<Factory>, mpsc::Receiver<Scripted>) {
         let (tx, rx) = mpsc::channel();
-        (Arc::new(Factory { started: Mutex::new(tx), fail: Mutex::new(None) }), rx)
+        (Arc::new(Factory { started: Mutex::new(tx), fail: Mutex::new(None), probes: Mutex::new(Vec::new()) }), rx)
+    }
+
+    /// The probes asked and not yet answered, oldest first.
+    pub fn probes(&self) -> Vec<(Provider, DriverSpec)> {
+        self.probes.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(p, s, _)| (*p, s.clone())).collect()
+    }
+
+    /// Answers the oldest probe still waiting with `answer`.
+    pub fn answer(&self, answer: Result<ChatInfo, DriverError>) {
+        let mut probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!probes.is_empty(), "no probe waits");
+        let (_, _, done) = probes.remove(0);
+        drop(probes);
+        done(answer);
     }
 }
 
@@ -99,6 +117,10 @@ impl DriverFactory for Factory {
         let driver = Driver { provider, sink, inputs, closed, refuse_answers: Arc::clone(&host.refuse_answers), on_close };
         self.started.lock().unwrap_or_else(PoisonError::into_inner).send(host).ok();
         Ok(Box::new(driver))
+    }
+
+    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
+        self.probes.lock().unwrap_or_else(PoisonError::into_inner).push((provider, spec, done));
     }
 }
 

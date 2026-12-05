@@ -178,6 +178,36 @@ fn a_scroll_viewport_without_its_bar_fails_and_one_beside_its_bar_passes() {
 }
 
 #[test]
+fn a_growing_fields_scroll_without_its_bar_fails_and_one_beside_its_bar_passes() {
+    let grown = |n: &mut Vec<Node>| {
+        n.push(Node { scrolls_y: true, ..node("app-root/scroll-scroll-area/scroll", [0.0, 100.0, 292.0, 100.0]) });
+        n.push(Node { field: true, role: "textbox", ..node("app-root/scroll-scroll-area/scroll/composer", [0.0, 100.0, 292.0, 180.0]) });
+    };
+    broken(grown, "scroll bar: scroll");
+    let mut nodes = clean();
+    nodes.push(node("app-root/scroll-scroll-area", [0.0, 100.0, 300.0, 100.0]));
+    grown(&mut nodes);
+    nodes.push(node("app-root/scroll-scroll-area/scroll-bar", [292.0, 100.0, 8.0, 100.0]));
+    assert_eq!(violations(&nodes, WINDOW, IDS), Vec::<String>::new());
+}
+
+#[test]
+fn a_control_under_a_scroll_bar_fails_and_one_left_of_its_gutter_passes() {
+    let list = |button_x: f32| {
+        move |n: &mut Vec<Node>| {
+            n.push(node("app-root/list-scroll-area", [0.0, 100.0, 300.0, 100.0]));
+            n.push(Node { scrolls_y: true, ..node("app-root/list-scroll-area/list", [0.0, 100.0, 292.0, 100.0]) });
+            n.push(Node { focusable: true, ..node("app-root/list-scroll-area/list/wide", [button_x, 110.0, 40.0, 20.0]) });
+            n.push(node("app-root/list-scroll-area/scroll-bar", [292.0, 100.0, 8.0, 100.0]));
+        }
+    };
+    broken(list(256.0), "bar clear: wide");
+    let mut nodes = clean();
+    list(248.0)(&mut nodes);
+    assert_eq!(violations(&nodes, WINDOW, IDS), Vec::<String>::new());
+}
+
+#[test]
 fn a_text_naming_a_window_key_fails() {
     let ids = ["main#1".to_owned()];
     let mut nodes = clean();
@@ -196,4 +226,28 @@ fn a_short_name_cut_to_its_first_letter_has_collapsed() {
         },
         "collapse: project",
     );
+}
+
+#[test]
+fn an_option_row_with_a_tooltip_fails_and_one_with_a_description_passes() {
+    let row = |help: Option<&str>| {
+        let help = help.map(str::to_owned);
+        move |n: &mut Vec<Node>| n.push(Node { role: "option", help, ..node("app-root/card-option-0", [0.0, 120.0, 300.0, 24.0]) })
+    };
+    broken(row(Some("Choose (Enter)")), "tip: card-option-0");
+    let mut nodes = clean();
+    row(None)(&mut nodes);
+    assert_eq!(violations(&nodes, WINDOW, IDS), Vec::<String>::new());
+}
+
+#[test]
+fn a_tooltip_repeating_its_shown_text_fails_unless_the_text_is_cut() {
+    let title = |n: &mut Vec<Node>| at(n, "app-root/session:a/title").help = Some("Fix the flaky login test".into());
+    broken(title, "tip: title");
+    broken(|n| at(n, "app-root/session:a").help = Some("Fix the flaky  login test 1h".into()), "tip: session:a");
+    let mut nodes = clean();
+    title(&mut nodes);
+    let cut = at(&mut nodes, "app-root/session:a/title");
+    (cut.truncate, cut.text_cut) = (true, true);
+    assert_eq!(violations(&nodes, WINDOW, IDS), Vec::<String>::new());
 }

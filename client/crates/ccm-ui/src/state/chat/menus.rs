@@ -133,7 +133,7 @@ impl State {
         let (Some(id), Some(provider)) = (self.active.as_ref(), self.chat_provider()) else { return Shown::default() };
         let doc = self.shared.composer_doc();
         let applied = self.chat().filter(|c| c.hosted()).map(|c| &c.settings);
-        model::shown(applied, doc.pick_for(&session_key(id), provider))
+        model::shown(provider, applied, doc.pick_for(&session_key(id), provider))
     }
 
     /// ⌥P, the chip, `/model` or `/effort`: the model menu opens on the session's row (the `/` menu closes).
@@ -167,8 +167,8 @@ impl State {
     /// A key while the model menu is open; false when it goes on to the box.
     pub(super) fn model_press(&mut self, p: &Press) -> bool {
         let Some(menu) = self.chat.model.clone() else { return false };
-        let (rows, _) = self.model_rows();
-        let Some(action) = menu_key(p, &menu, &rows) else { return false };
+        let (rows, shown) = self.model_rows();
+        let Some(action) = menu_key(p, &menu, &rows, &shown) else { return false };
         let handled = action.handled();
         if matches!(action, MenuAction::Close { .. } | MenuAction::Pick { .. }) {
             self.chat.held.hold(p);
@@ -200,7 +200,7 @@ impl State {
         let (rows, shown) = self.model_rows();
         let modes = modes(provider, self.chat().and_then(|c| c.info.as_ref()));
         let Some(levels) = rows.get(row).map(|r| model::levels(provider, r, &modes).to_vec()) else { return };
-        let Some(choice) = choice(menu, row, &rows, &levels, provider, scope) else { return };
+        let Some(choice) = choice(menu, row, &rows, &levels, provider, scope, &shown) else { return };
         let key = session_key(&id);
         let doc = self.shared.composer_doc();
         let pick = pick_of(doc.picks.get(&key), &choice, provider, self.shared.now_ms());

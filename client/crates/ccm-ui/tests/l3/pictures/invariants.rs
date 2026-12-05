@@ -19,13 +19,20 @@
 //! - chip ×: every tag chip's remove button lies whole inside its chip and the visible viewport;
 //! - cut control: no control or tag chip in view is cut across its width by a clip (a pane edge, a strip that fades
 //!   out), as scrolling cuts only rows; a chip that does not fit is counted in its row's "+N" instead;
-//! - scroll bar: every vertical scroll viewport outside a text field sits in its scroll area beside a scroll bar, as
-//!   `parts::scrolling` builds it, so a pane whose content runs past it shows that it scrolls;
+//! - scroll bar: every vertical scroll viewport not inside a text field, a growing field's included, sits in its scroll
+//!   area beside a scroll bar, as `parts::scrolling` builds it, so a pane or a box whose content runs past it shows that
+//!   it scrolls;
+//! - bar clear: no content inside a scroll area (text, a control, an icon, a painting leaf, as drawn) crosses the strip
+//!   its scroll bar draws in while the content overflows, shown or hidden at rest, so the thumb never covers a word
+//!   or a button;
+//! - tips: no option row carries a tooltip, and no tooltip only repeats the text its element shows whole;
 //! - internal ids: no text says a window's key (`main#1`), which is for tests and logs;
 //! - window: everything drawn lies inside the window (rows scrolled away draw nothing).
 
+mod bars;
 mod cards;
 mod sideways;
+mod tips;
 
 use std::collections::HashMap;
 
@@ -68,12 +75,17 @@ pub struct Node {
     pub scrolls_y: bool,
     /// Not exiting, not faded out, not a virtual list's estimated extent.
     pub live: bool,
+    /// Laid out where it draws whenever it shows: `live`, or faded out at rest (an overlay scroll bar).
+    pub placed: bool,
+    /// Its tooltip as it shows on the last frame (a truncated-only one while its text is cut).
+    pub help: Option<String>,
 }
 
 impl Node {
     pub fn from_info(e: ElementInfo) -> Node {
         Node {
             live: !e.exiting && e.opacity > 0.0 && !e.virtual_extent,
+            placed: !e.exiting && !e.virtual_extent,
             key: e.key,
             path: e.path,
             text: e.text.filter(|t| !t.trim().is_empty()),
@@ -90,6 +102,7 @@ impl Node {
             clips: e.clips,
             scrolls_x: e.scroll_axes[0],
             scrolls_y: e.scroll_axes[1],
+            help: e.help,
         }
     }
 
@@ -197,7 +210,10 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
     cards::fades(&tree, &mut out);
     chip_close(&tree, size, &mut out);
     cut_control(&tree, &mut out);
-    scroll_bar(&tree, &mut out);
+    bars::scroll_bar(&tree, &mut out);
+    bars::bar_clear(&tree, &mut out);
+    tips::quiet_options(&tree, &mut out);
+    tips::echoes(&tree, &mut out);
     internal_ids(&tree, ids, &mut out);
     window(&tree, size, &mut out);
     out
@@ -345,19 +361,6 @@ fn cut_control(tree: &Tree, out: &mut Vec<String>) {
     for n in tree.nodes.iter().filter(shown) {
         if n.visible[2] + TOL < n.rect[2] {
             out.push(format!("cut control: {} {:?} shows only {:?}", n.name(), n.rect, n.visible));
-        }
-    }
-}
-
-fn scroll_bar(tree: &Tree, out: &mut Vec<String>) {
-    for (i, n) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && n.scrolls_y) {
-        if n.field || tree.below(i).any(|d| tree.nodes[d].field) || tree.ancestors(i).any(|a| tree.nodes[a].field) {
-            continue;
-        }
-        let area = tree.parent[i].filter(|&p| tree.nodes[p].key.as_deref() == Some(format!("{}-scroll-area", n.name()).as_str()));
-        let bar = area.is_some_and(|p| tree.below(p).any(|d| tree.nodes[d].key.as_deref() == Some("scroll-bar")));
-        if !bar {
-            out.push(format!("scroll bar: {} scrolls with no scroll bar; build it with parts::scrolling", n.name()));
         }
     }
 }

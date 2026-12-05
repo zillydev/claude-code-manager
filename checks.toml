@@ -238,6 +238,18 @@ value. Name the color in ccm-ui's tokens palette, for both appearances, and use 
 """
 
 [[rule]]
+id = "rust-ui-motion"
+pattern = '\.(?:cycle|sequence|looping|animate_layout|animated_changes|transition|transition_motion|enter_in_instant|opacity_motion|frame_motion|offset_motion|token_motion|motion_curve|animated)\s*\(|\.motion\s*\((?!STILL\))|\.scroll_(?:to|to_bottom|to_with|center|center_in)\s*\(|\bGrowthSpec::default\b|\b(?:Sequence|Cycle|Beat)\b|\bstreaming\s*\('
+include = ["client/crates/ccm-ui/src/**/*.rs"]
+message = """
+Nothing in the app moves: the window root lands every change in the frame that commits it (.motion(STILL)
+.instant_changes() in views/mod.rs), and nothing under it may bring motion back. Drop the transition, loop,
+spring, Tx::animated or glide; scroll with the _instant request (scroll_to_instant, scroll_to_bottom_instant,
+scroll_center_in_instant); give a virtual list tokens::motion::STILL_GROWTH; show progress with a still mark
+(the working tone's dot), never a spinner or a pulse.
+"""
+
+[[rule]]
 id = "rust-native-file-dialogs"
 pattern = '\bFileDialogs\b|\brfd\b'
 include = ["client/crates/**/*.rs", "client/Cargo.toml", "client/crates/*/Cargo.toml"]

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatEvent, ImageAttachment, PromptId};
+use ccm_domain::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::session::SessionId;
 
@@ -35,6 +35,18 @@ pub struct DriverSpec {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    /// Claude's ultracode on from the start (`--settings`).
+    pub ultracode: bool,
+    /// While Claude's session file holds no title, what to ask Claude to title it with; `None` for a titled session,
+    /// an Agy one or a probe.
+    pub title: Option<TitleHint>,
+}
+
+/// An untitled Claude session's ask for a title.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TitleHint {
+    /// The session's first typed prompt, from its file; `None` asks with the first prompt this host sends.
+    pub first_prompt: Option<String>,
 }
 
 /// What the host manager tells a driver to write, after the machines decided it.
@@ -73,6 +85,10 @@ pub enum DriverInput {
     SetMode {
         mode: String,
     },
+    /// Claude only.
+    SetUltracode {
+        on: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +124,34 @@ pub trait ChatDriver: Send {
     fn pgid(&self) -> Option<i32>;
 }
 
+/// A probe's answer, called once from any thread.
+pub type ProbeDone = Box<dyn FnOnce(Result<ChatInfo, DriverError>) + Send>;
+
 /// Starts drivers; the real one spawns CLIs, the fake one scripted in-memory hosts.
 pub trait DriverFactory: Send + Sync {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError>;
+
+    /// Asks `provider`'s CLI what it offers (its models; Claude's commands and version too) without a model turn or a
+    /// session file, in `spec.cwd`, and calls `done` with the answer.
+    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
+        drop(spec);
+        done(Err(DriverError::Unsupported(format!("asking {} what it offers", provider.as_str()))));
+    }
+}
+
+/// Runs `ask` on a thread of its own and hands its answer to `done`; a thread that cannot start answers at once.
+pub(crate) fn probe_on_thread(name: &str, ask: impl FnOnce() -> Result<ChatInfo, DriverError> + Send + 'static, done: ProbeDone) {
+    let slot = Arc::new(std::sync::Mutex::new(Some(done)));
+    let taken = Arc::clone(&slot);
+    let started = crate::util::thread(name, move || {
+        let done = crate::util::lock(&taken).take();
+        if let Some(done) = done {
+            done(ask());
+        }
+    });
+    if let Err(err) = started
+        && let Some(done) = crate::util::lock(&slot).take()
+    {
+        done(Err(DriverError::Spawn(format!("could not start a thread to ask the CLI: {err}"))));
+    }
 }

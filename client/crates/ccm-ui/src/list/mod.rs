@@ -14,5 +14,5 @@ pub mod unread;
 mod tests;
 
 pub use filter::{Column, Filters, Sort};
-pub use projects::{ProjectChoice, ProjectPick};
+pub use projects::{ProjectChoice, ProjectGroup, ProjectPick};
 pub use time::TimeWindow;

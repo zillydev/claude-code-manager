@@ -1,6 +1,6 @@
 //! The pane's keys through the window's router: ⌃C stops a turn from the box and is the field's otherwise, ⌥P opens
 //! the model menu, ⌘/ the keys sheet, and Esc closes the dock's menus and the sheet before it stops or blurs anything;
-//! a letter typed with nothing focused goes into the box.
+//! a letter typed or ⌘V pasted with nothing focused goes into the box, and ⌘V over a dialog or with no chat leaves it.
 
 use std::sync::Arc;
 
@@ -9,9 +9,9 @@ use ccm_domain::machines::focus::escape::{KeyFocus, OverlayKind};
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use super::{box_text, hosted, show};
+use super::{box_text, clipboard, hosted, show};
 use super::{option_p, stops};
-use crate::support::{cmd, escape, press, runtime, runtime_on, sid, type_text};
+use crate::support::{click, cmd, escape, focused, press, runtime, runtime_on, settle, sid, type_text};
 use crate::transcript::first_idle;
 
 fn ctrl_c(rt: &mut Runtime<State>) {
@@ -91,4 +91,56 @@ fn a_letter_typed_with_nothing_focused_goes_into_the_box() {
     assert_eq!(rt.state.focus(), KeyFocus::Body);
     type_text(&mut rt, "h");
     assert_eq!(box_text(&rt), "h");
+}
+
+#[test]
+fn cmd_v_with_nothing_focused_pastes_into_the_box_and_gives_it_the_caret() {
+    let (_, mut rt) = crate::transcript::long();
+    let board = clipboard(&mut rt);
+    click(&mut rt, "composer");
+    type_text(&mut rt, "a ");
+    click(&mut rt, "transcript-scroll");
+    assert_ne!(focused(&rt).as_deref(), Some("composer"), "the click left the box");
+    board.set_text("pasted\nline");
+    cmd(&mut rt, 'v');
+    settle(&mut rt);
+    assert_eq!(box_text(&rt), "a pasted\nline", "at the caret the box kept");
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+
+    let mut rt = runtime("idle");
+    crate::transcript::open(&mut rt, first_idle());
+    assert_eq!(rt.state.focus(), KeyFocus::Body);
+    clipboard(&mut rt).set_text("hello");
+    cmd(&mut rt, 'v');
+    settle(&mut rt);
+    assert_eq!(box_text(&rt), "hello");
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+}
+
+#[test]
+fn cmd_v_over_a_dialog_from_a_sidebar_row_or_with_no_chat_leaves_the_box_alone() {
+    let mut rt = runtime("idle");
+    let board = clipboard(&mut rt);
+    board.set_text("stray");
+    cmd(&mut rt, 'v');
+    settle(&mut rt);
+    assert_eq!(rt.state.chat_provider(), None, "no session shown, so no chat");
+    assert_eq!(box_text(&rt), "");
+    assert_eq!(focused(&rt), None);
+
+    crate::transcript::open(&mut rt, first_idle());
+    cmd(&mut rt, ',');
+    settle(&mut rt);
+    cmd(&mut rt, 'v');
+    settle(&mut rt);
+    assert_eq!(box_text(&rt), "", "Settings is modal: the root never hears the paste");
+    escape(&mut rt);
+    settle(&mut rt);
+
+    let row = format!("session:{}", first_idle());
+    rt.update(move |_, tx| tx.focus(&row, true));
+    settle(&mut rt);
+    cmd(&mut rt, 'v');
+    settle(&mut rt);
+    assert_eq!(box_text(&rt), "", "a Tab-focused row keeps ⌘V out of the box, as it keeps a letter");
 }

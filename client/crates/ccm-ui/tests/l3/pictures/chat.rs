@@ -1,10 +1,11 @@
 //! The chat dock's picture cases: a new session's start screen, a Claude and an Agy reply streaming (the live reply under its head, the
-//! spinner, Stop), a Claude reply writing under the activity row's `activity-writing`, three prompts queued behind a running turn, a
-//! prompt still sending behind a CLI that is starting, a rate limit's and a crash's notices, Agy's failed reply over an upstream error
-//! (`end_turn`), a retry's countdown on the activity row, a pasted and a dropped image's chips over the box, Agy working in the
-//! background after its turn and an old Agy holding a mid-turn prompt in the tray, and (`SHORT`, at the smallest and the narrow window)
-//! the header and the box on screen over a long draft: behind three queued prompts, under a permission card squeezed to its floor, on the
-//! start screen.
+//! working dot, Stop), an Agy tool call live under the header its input gives, a Claude Read call opened while it streams, a streamed
+//! Claude Edit's diff Truncated opens, a Claude reply writing under the activity row's `activity-writing`, three prompts queued behind a
+//! running turn, a prompt still sending behind a CLI that is starting, a rate limit's and a crash's notices, Agy's failed reply over an
+//! upstream error (`end_turn`), a retry's countdown on the activity row, a pasted and a dropped image's chips over the box, a draft past
+//! the box's cap beside its scroll bar, Agy working in the background after its turn and an old Agy holding a mid-turn prompt in the tray,
+//! and (`SHORT`, at the smallest and the narrow window) the header and the box on screen over a long draft: behind three queued prompts,
+//! under a permission card squeezed to its floor, on the start screen.
 use std::path::PathBuf;
 
 use ccm_core::fake::ScenarioData;
@@ -18,10 +19,10 @@ use rune::{ClipboardContent, ClipboardImage, Runtime};
 use super::{Case, backend};
 use crate::chat::{PNG, SHOT, attached, enter, show, text_of};
 use crate::session_rows::ns;
-use crate::support::{click, rect, settle, sid, type_text};
+use crate::support::{click, press_labelled, rect, settle, sid, type_text};
 use crate::transcript::{first_idle, open};
 
-pub const CASES: [Case; 13] = [
+pub const CASES: [Case; 17] = [
     Case {
         name: "chat-start",
         scenario: "chat-start",
@@ -44,6 +45,30 @@ pub const CASES: [Case; 13] = [
         data: plain,
         setup: agy_streaming,
         shows: &["dock", "chat-action"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-agy-tool-live",
+        scenario: "agy-streaming",
+        data: agy_tool,
+        setup: agy_streaming,
+        shows: &["tool-name", "tool-summary"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-streaming-open-call",
+        scenario: "claude-streaming",
+        data: live_call,
+        setup: open_call,
+        shows: &["dock", "input-box"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-streaming-edit",
+        scenario: "claude-streaming",
+        data: live_edit,
+        setup: truncated_edit,
+        shows: &["dock", "heading"],
         sidebar: false,
     },
     Case {
@@ -93,6 +118,14 @@ pub const CASES: [Case; 13] = [
         data: shot,
         setup: attachments,
         shows: &["attachment-0", "attachment-1"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-long-draft",
+        scenario: "idle",
+        data: plain,
+        setup: long_draft,
+        shows: &["composer-box", "composer"],
         sidebar: false,
     },
     Case { name: "chat-sending", scenario: "idle", data: plain, setup: sending, shows: &["queue-tray", "queued-label"], sidebar: false },
@@ -155,6 +188,43 @@ fn claude_streaming(rt: &mut Runtime<State>, _: (f32, f32)) {
 
 fn agy_streaming(rt: &mut Runtime<State>, _: (f32, f32)) {
     open(rt, &ns(0x301));
+}
+
+/// `agy-streaming` held once its first block, a `manage_task` call, has stopped and before the file holds it.
+fn agy_tool(d: &mut ScenarioData) {
+    use ccm_core::fake::{Beat, DriverScript, Reply};
+    let reply = Reply::new(vec![Beat::tool("manage_task", r#"{"Action":"status","TaskId":"task-3"}"#, "Running."), Beat::text("It runs.")]);
+    d.scripts.insert(sid(&ns(0x301)), DriverScript::agy(vec![reply]));
+    d.live[0].hold = vec![ccm_core::fake::hooks::SETTLE.into()];
+}
+
+/// `claude-streaming` held mid-Read, its thinking settled: the call continues the file's reply.
+fn live_call(d: &mut ScenarioData) {
+    if let Some(l) = d.live.first_mut() {
+        l.hold = vec![format!("{}-1", ccm_core::fake::hooks::STREAM)];
+    }
+}
+
+/// The streaming Read call opened from its header: its input, and nothing yet where its result will go.
+fn open_call(rt: &mut Runtime<State>, size: (f32, f32)) {
+    claude_streaming(rt, size);
+    press_labelled(rt, "Show the Read call");
+}
+
+/// `claude-streaming` replying with an Edit, held once its input is whole and before the file holds it.
+fn live_edit(d: &mut ScenarioData) {
+    use ccm_core::fake::{Beat, DriverScript, Reply};
+    let input =
+        r#"{"file_path":"/fake/code/web-app/src/cache.rs","old_string":"let hits = 0;\n","new_string":"let hits = cache.len();\n"}"#;
+    let reply = Reply::new(vec![Beat::tool("Edit", input, "The file has been updated.")]);
+    d.scripts.insert(sid(&ns(0x201)), DriverScript::claude(vec![reply]));
+    d.live[0].hold = vec![ccm_core::fake::hooks::SETTLE.into()];
+}
+
+/// The streamed Edit in Truncated, which opens its diff: its heading and lines while the call is live.
+fn truncated_edit(rt: &mut Runtime<State>, size: (f32, f32)) {
+    rt.update(|s, _| s.set_mode("truncated"));
+    claude_streaming(rt, size);
 }
 
 fn queued(rt: &mut Runtime<State>, _: (f32, f32)) {
@@ -235,6 +305,14 @@ fn attachments(rt: &mut Runtime<State>, _: (f32, f32)) {
     let [x, y, w, h] = rect(rt, "composer-box");
     rt.drop_files(vec![PathBuf::from(SHOT)], Some((x + w / 2.0, y + h / 2.0)));
     attached(rt, 2);
+    settle(rt);
+}
+
+/// A draft past the box's cap: it scrolls beside the classic bar.
+fn long_draft(rt: &mut Runtime<State>, _: (f32, f32)) {
+    open(rt, first_idle());
+    click(rt, "composer");
+    type_text(rt, &["A draft that runs on and on."; 14].join("\n"));
     settle(rt);
 }
 

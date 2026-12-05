@@ -13,7 +13,6 @@ use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::window::WindowKey;
 
-use super::launch::Wants;
 use super::session::Session;
 use super::step::Step;
 use crate::driver::{ChatDriver, DriverError, DriverInput, Sink};
@@ -41,6 +40,7 @@ impl Step<'_> {
             ChatCommand::SetModel { model } => self.set(session, "set model", DriverInput::SetModel { model }),
             ChatCommand::SetEffort { effort } => self.set(session, "set effort", DriverInput::SetEffort { effort }),
             ChatCommand::SetMode { mode } => self.set(session, "set mode", DriverInput::SetMode { mode }),
+            ChatCommand::SetUltracode { on } => self.set(session, "set ultracode", DriverInput::SetUltracode { on }),
             ChatCommand::Close { force } => {
                 if !force && self.st.sessions.get(session).is_some_and(Session::awaits_user) {
                     self.note(session, ChatEvent::CloseRefused { reason: CLOSE_REFUSED.into() });
@@ -158,10 +158,10 @@ impl Step<'_> {
         let Ok(s) = self.session(session) else { return self.refuse(session, what, format!("no session {session} is known")) };
         let wants = s.wants.with(s.provider, &input);
         if s.driver.is_none() {
+            s.settings = wants.applied(s.provider);
             s.wants = wants;
-            let Wants { model, effort, mode } = s.wants.clone();
-            s.settings = (model.clone(), effort.clone(), mode.clone());
-            return self.note(session, ChatEvent::Settings { model, effort, mode });
+            let settings = s.settings.clone();
+            return self.note(session, ChatEvent::Settings(settings));
         }
         match self.try_input(session, input) {
             Ok(()) | Err(DriverError::Gone) => {
@@ -174,7 +174,8 @@ impl Step<'_> {
     }
 
     /// The host's state at the seq it covers; with no host, out of band, what the session kept (its waiting prompts,
-    /// settings, last failure and exit). A session with no info of its own answers its provider's.
+    /// settings, last failure and exit). A session with no info of its own answers its provider's, whose CLI is asked
+    /// what it offers if that lists no models.
     fn snapshot(&mut self, session: &SessionId) {
         let phase = self.st.registry.phase(session);
         let provider = self.st.sessions.get(session).map(|s| s.provider).or_else(|| self.st.catalog.get(session).map(|(p, _)| *p));
@@ -189,6 +190,7 @@ impl Step<'_> {
             Some(envelope) => self.emit(Event::Chat(envelope)),
             None => self.note(session, event),
         }
+        self.want_info(session);
     }
 
     /// The app quits: every host closes and hands back what it never read; their drivers are returned to be ended.

@@ -4,6 +4,7 @@
 
 mod asks;
 mod driver;
+mod probe;
 mod replay;
 mod steps;
 mod translate;
@@ -14,7 +15,7 @@ use std::sync::{Arc, mpsc};
 use ccm_core::agy::AgyDriverFactory;
 use ccm_core::driver::{ChatDriver, DriverFactory, DriverInput, DriverSpec};
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatEvent, PromptId};
+use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use ccm_domain::session::SessionId;
 
 use crate::NEVER;
@@ -37,6 +38,8 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
         model: None,
         effort: None,
         mode: None,
+        ultracode: false,
+        title: None,
     }
 }
 
@@ -93,9 +96,18 @@ impl Run {
         self.until("the turn's end", |e| matches!(e, ChatEvent::TurnEnded { .. }))
     }
 
-    /// Every delta's text so far, joined.
+    /// Every text and thinking delta so far, joined; a tool block's delta is its input.
     fn text(&self) -> String {
-        self.seen.iter().filter_map(|e| if let ChatEvent::Delta { text, .. } = e { Some(text.as_str()) } else { None }).collect()
+        let mut tools = Vec::new();
+        let mut text = String::new();
+        for event in &self.seen {
+            match event {
+                ChatEvent::BlockStart { message_id, index, block: BlockKind::ToolUse, .. } => tools.push((message_id, index)),
+                ChatEvent::Delta { message_id, index, text: t } if !tools.contains(&(message_id, index)) => text.push_str(t),
+                _ => {}
+            }
+        }
+        text
     }
 
     fn count(&self, pred: impl Fn(&ChatEvent) -> bool) -> usize {

@@ -10,25 +10,28 @@ pub const REQUEUE_MS: u64 = 10_000;
 /// The efforts `--effort` and `effortLevel` take.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// Print mode speaking stream-json both ways, which every run ccm starts uses.
+const STREAM: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+
+/// The args of a run that only asks Claude what it offers (`initialize`) and writes no session file.
+pub fn probe_args() -> Vec<String> {
+    STREAM.iter().chain(&["--no-session-persistence"]).map(|s| s.to_string()).collect()
+}
+
 /// The args after the program: `resume` reopens the session's file (`--resume`), else it starts (`--session-id`);
-/// a model or effort that could read as a flag is left out.
-pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--replay-user-messages",
-        "--permission-prompt-tool",
-        "stdio",
-        "--dangerously-skip-permissions",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+/// a model or effort that could read as a flag is left out, and `ultracode` goes in the flag settings.
+pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&str>, ultracode: bool) -> Vec<String> {
+    let mut args: Vec<String> = STREAM
+        .iter()
+        .chain(&[
+            "--include-partial-messages",
+            "--replay-user-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--dangerously-skip-permissions",
+        ])
+        .map(|s| s.to_string())
+        .collect();
     args.push(if resume { "--resume" } else { "--session-id" }.to_string());
     args.push(session.to_string());
     if let Some(model) = model.filter(|m| safe_model(m)) {
@@ -36,6 +39,9 @@ pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&st
     }
     if let Some(effort) = effort.filter(|e| safe_effort(e)) {
         args.extend(["--effort".to_string(), effort.to_string()]);
+    }
+    if ultracode {
+        args.extend(["--settings".to_string(), json!({ "ultracode": true }).to_string()]);
     }
     args
 }
@@ -67,6 +73,17 @@ pub fn get_settings(request_id: &str) -> String {
     request(request_id, json!({ "subtype": "get_settings" }))
 }
 
+/// Thinking streams as summaries instead of empty deltas; with no `max_thinking_tokens` the budget stays as it is.
+pub fn thinking_summaries(request_id: &str) -> String {
+    request(request_id, json!({ "subtype": "set_max_thinking_tokens", "thinking_display": "summarized" }))
+}
+
+/// Asks Claude to name the session from `description` and write the name as its `ai-title` line (`persist`); answered
+/// `{title}`, where a rename or an earlier title comes back as it stands and a description under 10 characters is null.
+pub fn generate_session_title(request_id: &str, description: &str) -> String {
+    request(request_id, json!({ "subtype": "generate_session_title", "description": description, "persist": true }))
+}
+
 /// `None` is the plan's default model.
 pub fn set_model(request_id: &str, model: Option<&str>) -> String {
     request(request_id, json!({ "subtype": "set_model", "model": model }))
@@ -75,6 +92,12 @@ pub fn set_model(request_id: &str, model: Option<&str>) -> String {
 /// Only `effortLevel` goes in the flag overlay, which could also carry permission rules and hooks; `None` clears it.
 pub fn set_effort(request_id: &str, effort: Option<&str>) -> String {
     request(request_id, json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }))
+}
+
+/// Ultracode on or off for the session, the effort kept. An `effortLevel` that moves the level turns it off, so a
+/// toggle kept across an effort change is sent again after it.
+pub fn set_ultracode(request_id: &str, on: bool) -> String {
+    request(request_id, json!({ "subtype": "apply_flag_settings", "settings": { "ultracode": on } }))
 }
 
 pub fn set_mode(request_id: &str, mode: &str) -> String {

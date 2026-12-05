@@ -234,16 +234,31 @@ pub fn menu_item(rt: &Runtime<State>, label: &str) -> String {
     ccm_ui::state::menus::item_key(at)
 }
 
-/// Frames until nothing animates (a pulsing dot never stops, so at most a few seconds of them).
+/// Frames until two in a row animate nothing, at most a few seconds of them: a frame whose layout handler changed state
+/// (the dock's cap from the pane's height) reports nothing moving, and its commit lands only on the next one.
 pub fn settle(rt: &mut Runtime<State>) {
+    let mut quiet = 0;
     for _ in 0..240 {
-        if !rt.frame(FRAME) {
+        quiet = if rt.frame(FRAME) { 0 } else { quiet + 1 };
+        if quiet == 2 {
             break;
         }
     }
 }
 
 const FRAME: f64 = 1.0 / 60.0;
+
+/// Presses the first element in view whose label is `label`, as a reader clicks the first such control they see.
+pub fn press_labelled(rt: &mut Runtime<State>, label: &str) {
+    let found = rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
+    let Some(e) = found else { panic!("nothing labelled {label:?} in view") };
+    let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(rt.double_click_interval + 0.01);
+    settle(rt);
+}
 
 pub fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
     rt.key(KeyEvent { key, mods });

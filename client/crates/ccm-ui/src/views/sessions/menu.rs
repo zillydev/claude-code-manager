@@ -1,21 +1,32 @@
 //! A drawn menu under its trigger: a search field for the menus that filter as you type, the items (a check on picked
-//! ones, a swatch on a tag, the highlighted one filled; the mode menu stacks each description under its name), and the
-//! tag menu's archived toggle. The surface is a focusable modal: a press outside closes it and its own key preview
-//! works ↑/↓/Return; presses inside keep the field focused.
+//! ones, a swatch on a tag, the highlighted one filled; the mode menu stacks each description under its name; a header
+//! over each section, a rule under the pinned pick and past a section) in a list that scrolls past `max-h-64` as
+//! Tauri's `MenuList` does, and the tag menu's archived toggle. The surface is a focusable modal: a press outside
+//! closes it and its own key preview works ↑/↓/Return; presses inside keep the field focused.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Side, Tx, col, el, row, text};
 
-use super::super::parts::{button, field, glyph, hairline, menu_surface, scrolling};
-use crate::state::menus::{item_key, on_menu_key};
+use super::super::parts::{button, field, glyph, hairline, hard_scrolling, menu_surface};
+use crate::state::menus::{header_at, item_key, on_menu_key, rule_at};
 use crate::state::{Menu, MenuItem, Pick, State};
 use crate::tokens::glyphs::CHECK;
 use crate::tokens::{Theme, ems, radii, size};
 
 pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     let items = s.menu_items(menu);
-    let rows = items.iter().enumerate().map(|(at, item)| item_row(menu, at, item, at == s.menu.cursor, t));
-    let list = scrolling(col().key("menu-items").w_full().shrink().min_h(size::ZERO).children(rows), t);
+    let mut rows = Vec::with_capacity(items.len());
+    for (at, item) in items.iter().enumerate() {
+        if let Some(name) = header_at(&items, at) {
+            rows.push(section_head(at, name, t));
+        } else if rule_at(&items, at) {
+            rows.push(col().key(format!("menu-rule-{at}")).w_full().py(t.space.xs).child(hairline(t)));
+        }
+        rows.push(item_row(menu, at, item, at == s.menu.cursor, t));
+    }
+    // Unfaded, as `MenuList` clips: a fade would veil most of a capped list's first or last row.
+    let list = hard_scrolling(col().key("menu-items").w_full().shrink().min_h(size::ZERO).children(rows), t);
+    let list = if menu.capped() { list.max_h(t.em(ems::MENU_LIST)) } else { list };
     let surface =
         col().key("menu").role("menu").label(menu.label()).anchored_fit(menu.anchor(), Side::Bottom, menu.align(), size::MENU_GAP);
     // The mode menu is a fixed `w-64`, its descriptions wrapping under the names.
@@ -53,6 +64,13 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     surface
 }
 
+/// A section's name over its rows, ruled off from the rows above (`mt-1 border-t px-3 pt-1.5 pb-0.5 text-[10px]`).
+fn section_head(at: usize, name: &str, t: &Theme) -> El {
+    let name = text(name.to_uppercase()).key("section-name").truncate().font(t.font.section).color(t.p.muted);
+    let head = row().w_full().px(t.space.md).pt(t.space.xs + t.space.xxs).pb(t.space.xxs).child(name);
+    col().key(format!("menu-section-{at}")).w_full().pt(t.space.xs).child(hairline(t)).child(head)
+}
+
 /// The query field over the items, ruled off from them.
 fn search(s: &State, placeholder: &str, t: &Theme) -> El {
     let input = field(&s.menu.query, t.font.control, "menu-query", placeholder, placeholder, t)
@@ -75,10 +93,16 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
         .hover_fill(t.p.hover)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
         .child(check(item.checked, t));
+    // A row whose label is its whole folder gets the folder as a tooltip only while the label is cut.
+    let echo = item.help.as_deref() == Some(item.label.as_str());
+    if let Some(help) = item.help.as_ref().filter(|_| !echo) {
+        line = line.help(help.clone());
+    }
     if let Some(stored) = &item.tag_color {
         line = line.child(el().key("swatch").size(size::SWATCH, size::SWATCH).radius(radii::PILL).fill(t.p.tag(stored, &item.label)));
     }
     let label = text(item.label.clone()).key("label").dir(Direction::Auto).shrink().truncate().font(t.font.detail).color(t.p.text);
+    let label = if echo { label.help_when_truncated(item.label.clone()) } else { label };
     if menu == Menu::Mode {
         let detail = item.detail.clone().unwrap_or_default();
         let detail = text(detail).key("detail").wrap().w_full().font(t.font.caption).color(t.p.muted);

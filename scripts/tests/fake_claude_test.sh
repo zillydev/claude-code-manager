@@ -437,6 +437,29 @@ edit_deltas = [l for l in turn if sig(l) == "stream_event:content_block_delta:in
 check(len(edit_deltas) > 20, f"the Edit's input streams in many deltas: {len(edit_deltas)}")
 f.close()
 
+scenario = "generate_session_title"
+sid = str(uuid.uuid4())
+f = Fake("--session-id", sid)
+init(f)
+f.prompt("Fix the flaky login test in auth_test.rs", sid)
+f.idle()
+def titled(rid, description, persist=True):
+    f.send({"type": "control_request", "request_id": rid,
+            "request": {"subtype": "generate_session_title", "description": description, "persist": persist}})
+    r = f.until(lambda l: l.get("type") == "control_response" and l["response"]["request_id"] == rid)[-1]["response"]
+    return r["response"]["title"]
+ai = lambda: [l for l in file_lines(sid) if l.get("type") == "ai-title"]
+check(titled("t1", " short  ") is None and ai() == [], "a description under 10 characters names nothing")
+check(titled("t2", "Fix the flaky login test in auth_test.rs", persist=False) == "Titled Fix the flaky login" and ai() == [],
+      "without persist the title is only answered")
+check(titled("t3", "Fix the flaky login test in auth_test.rs") == "Titled Fix the flaky login", "persist answers the title")
+check(ai() == [{"type": "ai-title", "aiTitle": "Titled Fix the flaky login", "sessionId": sid}],
+      f"and writes it as the ai-title line, unchained as Claude writes it: {ai()}")
+with open(session_file(sid), "a") as out:
+    out.write(json.dumps({"type": "custom-title", "customTitle": "My rename", "sessionId": sid}) + "\n")
+check(titled("t4", "Something else entirely, please") == "My rename" and len(ai()) == 1, "a rename comes back untouched")
+f.close()
+
 scenario = "reply lines=2000"
 sid = str(uuid.uuid4())
 f = Fake("--session-id", sid)
@@ -1427,8 +1450,17 @@ check(control(f, "unknown-model", "set_model", model="no-such-model-xyz")["error
 set_to = control(f, "to-haiku", "set_model", model="haiku")["response"]["model"]
 control(f, "effort", "apply_flag_settings", settings={"effortLevel": "high"})
 check(control(f, "settings", "get_settings")["response"]["applied"] == {"model": "claude-haiku-5-5", "effort": "high",
-                                                                       "ultracode": False},
+                                                                       "ultracode": False, "ultracodeRequested": False,
+                                                                       "ultracodeAvailable": True},
       "get_settings applies what the setters chose")
+control(f, "ultracode-on", "apply_flag_settings", settings={"ultracode": True})
+check(control(f, "settings-u", "get_settings")["response"]["applied"]["ultracode"] is True, "ultracode on, effort kept")
+control(f, "effort-same", "apply_flag_settings", settings={"effortLevel": "high"})
+check(control(f, "settings-u2", "get_settings")["response"]["applied"]["ultracode"] is True, "an unmoved effort keeps it")
+control(f, "effort-low", "apply_flag_settings", settings={"effortLevel": "low"})
+got = control(f, "settings-u3", "get_settings")["response"]["applied"]
+check(got["ultracode"] is False and got["effort"] == "low", f"an effort that moves turns it off, as 2.1.336 does: {got}")
+control(f, "effort-back", "apply_flag_settings", settings={"effortLevel": "high"})
 u = str(uuid.uuid4())
 f.send({"type": "user", "uuid": u, "session_id": sid, "parent_tool_use_id": None,
         "message": {"role": "user", "content": "hello"}, "origin": {"kind": "human"}})
@@ -2182,6 +2214,12 @@ for argv, want in ((["--model", "default"], "claude-opus-5-5"), (["--model", "op
     a = settings_of(f, "s")["applied"]
     check(a["model"] == want and (argv[0] != "--effort" or a["effort"] == "max"), f"{argv} starts on {want}: {a}")
     f.close()
+for argv, want in ((["--settings", '{"ultracode":true}'], True), ([], False)):
+    sid = str(uuid.uuid4())
+    f = Fake("--session-id", sid, *argv, config=cfg)
+    init(f)
+    check(settings_of(f, "s")["applied"]["ultracode"] is want, f"{argv}: ultracode {want}")
+    f.close()
 
 scenario = "model: the sandbox's settings"
 cfg = model_config("file", {"model": "opus", "theme": "dark", "effortLevel": "low",
@@ -2237,8 +2275,15 @@ for typed, want in (("/model", "Current model: `Opus 5.5` (effort: medium)\n" + 
     check(lines[at - 1].get("isMeta") and f"<command-args>{arg}</command-args>" in lines[at]["message"]["content"]
           and lines[at + 1].get("subtype") == "local_command" and want in lines[at + 1]["content"],
           f"{typed}: the caveat, the command and its answer in the file, as recorded")
-check(settings_of(f, "after")["applied"] == {"model": "claude-haiku-5-5", "effort": "low", "ultracode": False},
+check(settings_of(f, "after")["applied"] == {"model": "claude-haiku-5-5", "effort": "low", "ultracode": False,
+                                             "ultracodeRequested": False, "ultracodeAvailable": True},
       "the typed commands changed the model and effort")
+for typed, want, on in (("/effort ultracode", "Ultracode on (this session only): dynamic workflows on every task. Effort stays low.", True),
+                        ("/effort ultracode off", "Ultracode off. Effort stays low.", False)):
+    f.prompt(typed, sid)
+    res = next(l for l in f.idle() if l.get("type") == "result")
+    check(res["result"] == want and res["num_turns"] == 0, f"{typed} answers as 2.1.336 does: {res['result']!r}")
+    check(settings_of(f, f"after {typed}")["applied"]["ultracode"] is on, f"{typed}: ultracode {on}")
 
 scenario = "model: set_model's lines"
 before = len(file_lines_in(cfg, sid))
@@ -2321,6 +2366,6 @@ f.close()
 scenario = "all"
 if failures:
     raise SystemExit(f"fake_claude_test: {len(failures)} failed")
-print("fake_claude_test: echo, resume, ask, ask-deny, hold, context, slash, fail, crash, error KIND, refusal, holds, control, B's scenarios "
+print("fake_claude_test: echo, resume, ask, ask-deny, titles, hold, context, slash, fail, crash, error KIND, refusal, holds, control, B's scenarios "
       "and holds, the queue, replay, pace, linger, sandbox-cleanup, clock, fixtures: all passed")
 PY

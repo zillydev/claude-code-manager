@@ -20,7 +20,8 @@ use crate::transcript::find::{Field, SegId};
 use crate::transcript::inline::{first_line, paragraphs};
 use crate::views::parts::button;
 
-pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>, blocks: &[Block], cx: &RowCtx, embed: &dyn Embed) -> El {
+/// A reply's head over `body` (its `body` from the index its first block holds in the turn).
+pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>, body: El, cx: &RowCtx, embed: &dyn Embed) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
     let mut head = row().key("head").gap(cx.c.head_gap).pl(cx.c.indent).pb(cx.c.head).center_y();
     if let Some(m) = model.filter(|m| !m.is_empty()) {
@@ -29,16 +30,17 @@ pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>
     if let Some(e) = effort.filter(|e| !e.is_empty()) {
         head = head.child(label(e, "effort", f.meta).color(p.muted));
     }
-    head = head.children(time_and_flag(&tr.time, f.tabular, tr.bookmarked, cx)).children(slot(embed.actions(row_, cx), Hang::Right, cx));
-    col().w_full().child(head).child(body(row_, tr, blocks, cx, embed))
+    head = head.children(time_and_flag(&tr.time, f.tabular, tr.bookmarked, cx)).child(slot(embed.actions(row_, cx), Hang::Right, cx));
+    col().w_full().child(head).child(body)
 }
 
-/// A reply's drawn blocks under its indent, each keyed by its index, prose and tool calls at their own gaps.
-pub fn body(row_: &Row, tr: &TurnRow, blocks: &[Block], cx: &RowCtx, embed: &dyn Embed) -> El {
+/// A reply's drawn blocks under its indent, each keyed by its index in the turn (`blocks` start at index `base`), prose
+/// and tool calls at their own gaps.
+pub fn body(row_: &Row, tr: &TurnRow, blocks: &[Block], base: usize, cx: &RowCtx, embed: &dyn Embed) -> El {
     let mut body = col().key("blocks").w_full().pl(cx.c.indent);
     let mut prose_above = None;
     for &at in &tr.blocks {
-        let Some(block) = blocks.get(at) else { continue };
+        let Some(block) = at.checked_sub(base).and_then(|k| blocks.get(k)) else { continue };
         let gap = match prose_above {
             None => size::ZERO,
             Some(true) => cx.c.block,

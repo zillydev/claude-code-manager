@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ccm_core::persist::edited;
+use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::{ComposerCommand, ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
 use ccm_domain::machines::host::Floors;
@@ -160,6 +161,7 @@ impl Data {
                 self.agy = Some(found);
                 v.agy += 1;
             }
+            Event::ProviderInfo { info } => self.stand_in(&info),
             Event::Meta { rev, doc } => {
                 self.meta_pending = self.meta_pending.saturating_sub(1);
                 if self.meta_pending == 0 && self.meta_rev.is_none_or(|seen| rev >= seen) {
@@ -214,9 +216,14 @@ impl Data {
             }
             Event::Chat(envelope) => {
                 if self.chat_floors.admit(&envelope) {
+                    let ultracode = match &envelope.event {
+                        ChatEvent::Settings(applied) => applied.ultracode,
+                        _ => None,
+                    };
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
                     session.apply(envelope.event, self.now_ms);
                     v.chat += 1;
+                    self.follow_ultracode(&envelope.session, ultracode);
                 }
             }
             Event::Composer { doc, .. } => {

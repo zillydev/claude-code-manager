@@ -51,7 +51,7 @@ fn prompts_taken_together_merge_and_a_mid_turn_prompt_stands_alone() {
     }
     live.apply(&stage("a", PromptStage::Started));
     live.apply(&stage("b", PromptStage::Started));
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: vec![pid("a"), pid("b")] });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: vec![pid("a"), pid("b")] });
     block(&mut live, "m1", 0, "one", Some("u1"));
     live.apply(&stage("c", PromptStage::Started));
     let parts = live_part(&live, &[]);
@@ -63,7 +63,7 @@ fn prompts_taken_together_merge_and_a_mid_turn_prompt_stands_alone() {
 #[test]
 fn a_block_the_file_holds_before_it_settles_draws_once() {
     let mut live = LiveTurn::new();
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
     block(&mut live, "m1", 0, "first", None);
     block(&mut live, "m1", 1, "sec", None);
     assert_eq!(live_part(&live, &[line("u1", "m1", "first")]), vec![('R', strs(&["sec"]))], "the file's first line is block 0");
@@ -78,7 +78,7 @@ fn a_later_shown_line_retires_everything_before_it_and_hand_over_keeps_the_view(
     let mut live = LiveTurn::new();
     live.sent(pid("a"), "a".into(), false);
     live.sent(pid("b"), "b".into(), true);
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
     block(&mut live, "m1", 0, "skipped by the file", Some("u-skip"));
     block(&mut live, "m2", 0, "shown", Some("u2"));
     block(&mut live, "m3", 0, "still live", Some("u3"));
@@ -96,7 +96,7 @@ fn a_put_back_prompt_leaves_the_turn_and_a_stop_drops_unsettled_blocks() {
     let mut live = LiveTurn::new();
     live.sent(pid("a"), "a".into(), true);
     live.apply(&stage("a", PromptStage::Started));
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
     block(&mut live, "m1", 0, "kept", Some("u1"));
     block(&mut live, "m1", 1, "cut", None);
     live.apply(&stage("a", PromptStage::Queued));
@@ -112,7 +112,7 @@ fn an_exit_keeps_what_reached_the_file_and_drops_what_never_ran() {
     live.sent(pid("a"), "a".into(), false);
     live.apply(&stage("a", PromptStage::Started));
     live.sent(pid("b"), "b".into(), true);
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
     block(&mut live, "m1", 0, "done", Some("u1"));
     live.sent(pid("z"), "z".into(), false);
     block(&mut live, "m1", 1, "open", None);
@@ -127,7 +127,12 @@ fn a_snapshot_rebuilds_the_turn_in_stream_order() {
     let snapshot = ChatSnapshot {
         prompts: vec![(pid("a"), "a".into(), PromptStage::Started), (pid("c"), "c".into(), PromptStage::Started)],
         stream: vec![
-            ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), prompts: vec![pid("a")] },
+            ChatEvent::StreamStart {
+                message_id: "m1".into(),
+                model: Some("opus".into()),
+                effort: Some("high".into()),
+                prompts: vec![pid("a")],
+            },
             ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None },
             ChatEvent::Delta { message_id: "m1".into(), index: 0, text: "hi".into() },
             stage("c", PromptStage::Started),
@@ -136,8 +141,28 @@ fn a_snapshot_rebuilds_the_turn_in_stream_order() {
     };
     let live = LiveTurn::from_snapshot(&snapshot);
     assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["hi"])), ('P', strs(&["c"]))]);
-    assert_eq!(live.blocks()[0].model.as_deref(), Some("opus"));
+    assert_eq!((live.blocks()[0].model.as_deref(), live.blocks()[0].effort.as_deref()), (Some("opus"), Some("high")));
     assert!(live.prompts()[1].mid_turn);
+}
+
+#[test]
+fn a_messages_blocks_carry_the_effort_its_start_names() {
+    let mut live = LiveTurn::new();
+    let start = |id: &str, effort: Option<&str>| ChatEvent::StreamStart {
+        message_id: id.into(),
+        model: Some("opus".into()),
+        effort: effort.map(Into::into),
+        prompts: Vec::new(),
+    };
+    let block =
+        |id: &str| ChatEvent::BlockStart { message_id: id.into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None };
+    live.apply(&start("m1", Some("high")));
+    live.apply(&block("m1"));
+    assert_eq!(live.blocks()[0].effort.as_deref(), Some("high"));
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+    live.apply(&start("m2", None));
+    live.apply(&block("m2"));
+    assert_eq!(live.blocks().last().map(|b| b.effort.clone()), Some(None), "a message with no effort names none");
 }
 
 #[test]
@@ -207,6 +232,25 @@ fn an_agy_prompt_retires_once_its_settled_step_shows() {
 }
 
 #[test]
+fn an_agy_follow_up_named_mid_turn_draws_once_while_only_its_step_shows() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("b"), "go ahead".into(), false);
+    live.apply(&stage("b", PromptStage::Started));
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: vec![pid("b")] });
+    let m1 = "m1".to_string();
+    live.apply(&ChatEvent::BlockStart { message_id: m1.clone(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
+    live.apply(&ChatEvent::Delta { message_id: m1, index: 0, text: "on it".into() });
+    let prompt = |uuid: &str| Line::Prompt { uuid: uuid.into(), merged: Vec::new(), text: "go ahead".into() };
+    // An earlier turn with the same text: only the step's own uuid may retire the prompt.
+    let file = [prompt("step-1"), line("step-2", "m0", "done"), prompt("step-3")];
+    assert_eq!(live_part(&live, &file), vec![('P', strs(&["b"])), ('R', strs(&["on it"]))], "unnamed, both draw");
+    live.apply(&ChatEvent::PromptSettled { prompt: pid("b"), uuid: "step-3".into() });
+    assert_eq!(live_part(&live, &file), vec![('R', strs(&["on it"]))], "named, the step is the prompt");
+    assert!(live.hand_over(&render(&file)) && live.prompts().is_empty());
+    assert_eq!(live_part(&live, &file), vec![('R', strs(&["on it"]))], "the streaming block stays live");
+}
+
+#[test]
 fn a_command_output_draws_after_its_prompt_until_the_file_holds_its_line() {
     let mut live = LiveTurn::new();
     live.sent(pid("c"), "/context".into(), false);
@@ -227,7 +271,7 @@ fn an_agy_detached_stretch_ends_like_a_turn_keeping_only_its_settled_blocks() {
     let mut live = LiveTurn::new();
     live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
     live.apply(&ChatEvent::Detached { active: true });
-    live.apply(&ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, effort: None, prompts: Vec::new() });
     block(&mut live, "agy-2", 0, "build finished", Some("step-3"));
     block(&mut live, "agy-2", 1, "never written", None);
     assert!(live.is_streaming());
@@ -242,7 +286,7 @@ fn a_session_no_window_draws_lets_go_of_ended_turns_but_never_of_the_running_one
     let mut live = LiveTurn::new();
     live.sent(pid("p1"), "first".into(), false);
     live.apply(&stage("p1", PromptStage::Started));
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, prompts: vec![pid("p1")] });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: vec![pid("p1")] });
     block(&mut live, "m1", 0, "a reply", Some("u1"));
     assert!(!live.has_ended(), "the turn still streams");
     live.retire_ended();

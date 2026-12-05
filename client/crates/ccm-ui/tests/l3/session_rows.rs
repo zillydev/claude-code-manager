@@ -84,7 +84,7 @@ fn status_dots_follow_what_each_host_is_doing() {
 }
 
 #[test]
-fn status_dots_run_green_and_pulse_wait_amber_and_read_unread_in_the_accent() {
+fn status_dots_run_green_wait_amber_and_read_unread_in_the_accent_and_none_loops() {
     let backend = Arc::new(FakeBackend::scenario("inbox").unwrap_or_else(|| panic!("inbox")));
     let mut rt = runtime_on(Arc::clone(&backend));
     fresh_replies(&mut rt, &backend);
@@ -100,13 +100,8 @@ fn status_dots_run_green_and_pulse_wait_amber_and_read_unread_in_the_accent() {
     for (status, color) in [("running", p.working), ("waiting for you", p.warning), ("unread", p.accent)] {
         let found: Vec<_> = before.iter().filter(|d| d.0 == status).collect();
         assert!(!found.is_empty(), "a {status} dot");
-        assert!(found.iter().all(|d| d.1 == color && d.2 == (status == "running")), "{status}: {found:?}");
+        assert!(found.iter().all(|d| d.1 == color && !d.2 && d.3 == 1.0), "{status}: {found:?}");
     }
-    rt.frame(f64::from(ccm_ui::tokens::glyphs::PULSE.period) / 2.0);
-    let after = dots(&rt);
-    let faded = |status: &str| before.iter().zip(&after).filter(|(b, _)| b.0 == status).any(|(b, a)| (b.3 - a.3).abs() > 0.1);
-    assert!(faded("running"), "the running dot breathes: {before:?} then {after:?}");
-    assert!(!faded("waiting for you") && !faded("unread"), "the other dots hold still");
 }
 
 #[test]
@@ -218,4 +213,33 @@ fn a_long_list_mounts_only_the_rows_that_show() {
     let later = mounted(&rt);
     assert!(later.len() < 60 && !later.contains(&"v0000".to_owned()), "{} rows mounted: {later:?}", later.len());
     assert!(later.iter().any(|id| id.as_str() > "v0050"), "{later:?}");
+}
+
+/// `SessionRow.tsx`'s rhythm: the lines padded `pl-4` past the rail (the status gutter), `pr-3` and `py-2`, the name
+/// `mt-0.5` under the head; the ⋯ pinned `pr-1.5` over the row's right edge, hidden until the row is hovered, so the
+/// time runs to the row's own padding rather than stopping short of a button that takes its width.
+#[test]
+fn a_rows_lines_keep_tauris_padding_and_the_hover_more_button_takes_no_width() {
+    let mut rt = runtime("inbox");
+    let id = rt.state.rows()[0].id.clone();
+    let key = row(id.as_str());
+    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+    let [rx, ry, rw, _] = crate::support::rect(&rt, &key);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let [ux, uy, uw, _] = rect_in(&rt, &key, "updated");
+    assert!(near(ux + uw, rx + rw - t.space.md), "the time ends `pr-3` from the row's edge: {} in {rx}+{rw}", ux + uw);
+    let [tx, ..] = rect_in(&rt, &key, "title");
+    assert!(near(tx, rx + ccm_ui::tokens::size::ROW_RAIL + t.space.lg), "the name starts `pl-4` past the rail: {tx}");
+    assert!(near(uy, ry + t.space.sm), "the head starts `py-2` down: {uy} in a row at {ry}");
+    let more = |rt: &rune::Runtime<ccm_ui::State>| {
+        let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(&format!("more:{id}")));
+        found.map(|e| (e.rect, e.opacity)).unwrap_or_else(|| panic!("no ⋯"))
+    };
+    let ([mx, _, mw, _], hidden) = more(&rt);
+    assert!(near(mx + mw, rx + rw - t.space.xs - t.space.xxs), "the ⋯ sits `pr-1.5` from the row's edge: {}", mx + mw);
+    assert_eq!(hidden, 0.0, "the ⋯ hides at rest");
+    let Some((x, y)) = rt.find(&key) else { panic!("no {key}") };
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert_eq!(more(&rt).1, 1.0, "hovering the row shows its ⋯ at once");
 }

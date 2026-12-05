@@ -65,8 +65,8 @@ const GROUPS: &[&[Case]] = &[
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.
-const HOVERS: [&str; 1] = ["turn-actions"];
-/// At most this much virtual time settles a case: entrances take 300 ms, and a running dot pulses for ever.
+const HOVERS: [&str; 2] = ["turn-actions", "turn-actions-prompt"];
+/// At most this much virtual time settles a case.
 const SETTLE_S: f64 = 1.0;
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -138,10 +138,12 @@ pub fn backend() -> Arc<FakeBackend> {
     STAGED.with_borrow(Clone::clone).unwrap_or_else(|| panic!("backend() outside a case's setup"))
 }
 
-/// Frames until nothing moves, or `SETTLE_S` of them while a running dot keeps pulsing.
+/// Frames until two in a row move nothing (the second lands what a layout handler changed in the first), or `SETTLE_S`
+/// of them.
 fn rest(rt: &mut Runtime<State>) {
-    let mut t = 0.0;
-    while t < SETTLE_S && rt.frame(FRAME) {
+    let (mut t, mut quiet) = (0.0, 0);
+    while t < SETTLE_S && quiet < 2 {
+        quiet = if rt.frame(FRAME) { 0 } else { quiet + 1 };
         t += FRAME;
     }
 }

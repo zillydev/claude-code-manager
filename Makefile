@@ -1,4 +1,4 @@
-.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client pyramid-client print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client pyramid-client build-client-app install-client-app print clean
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
 .DEFAULT_GOAL := help
@@ -9,7 +9,7 @@ PORT ?= 5173
 
 help:
 	@echo 'usage: make <target>'
-	@printf '  %-15s %s\n' \
+	@printf '  %-19s %s\n' \
 	  help 'this list' \
 	  dev 'the app in dev mode, a visible window on your real data (your own terminal only)' \
 	  dev-guided 'make dev on the guided sandbox (your own terminal only)' \
@@ -28,6 +28,8 @@ help:
 	  test-client-l4 "the Rust client's L4: ccm-app --realtime on the installed claude and agy on the lanes (real model turns)" \
 	  perf-client "the Rust client's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  pyramid-client 'L1, L2 offline, L3 and L4 timed against the < 2 min budget (real model turns)' \
+	  build-client-app 'client/build/Claude Code Manager Rune.app: the release Rust client, checked and signed ad hoc, never launched' \
+	  install-client-app 'make build-client-app, then install it beside the Tauri app in /Applications (your own terminal only)' \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output and node_modules'
 
@@ -142,6 +144,8 @@ _test-client:
 	bash client/scripts/tests/window_sampler_test.sh </dev/null
 	bash client/scripts/tests/live_tests_test.sh </dev/null
 	bash client/scripts/tests/pyramid_test.sh </dev/null
+	bash client/scripts/tests/bundle_app_test.sh </dev/null
+	bash client/scripts/tests/install_app_test.sh </dev/null
 
 # L4: ccm-app --realtime walks on the installed claude and agy on the lanes (client/scripts/live-tests.sh); the largest
 # cargo `finished in` must stay under the budget. Real model turns, so never part of `test` or `proofs`.
@@ -165,6 +169,21 @@ _perf-client:
 	cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY)
 	@$(call ran,cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --exact $(PERF_MEMORY) --show-output,$(PERF_MEMORY))
 	@$(call ran,client/scripts/app-tests.sh $(PERF_FOOTPRINT) -- --ignored --exact --show-output,$(PERF_FOOTPRINT))
+
+# The Rust client as client/build/Claude Code Manager Rune.app (client/scripts/bundle-app.sh): its own bundle id
+# (com.zillydev.claude-code-manager.rune) beside the Tauri app, with the quit path, the release binary's headless refusal
+# and the signature checked. Nothing here launches it.
+build-client-app:
+	@+$(HEAVY)
+_build-client-app:
+	client/scripts/bundle-app.sh
+
+# make build-client-app, then /Applications/Claude Code Manager Rune.app (client/scripts/install-app.sh), which refuses
+# an agent session: only the user's own terminal writes /Applications.
+install-client-app:
+	@+$(HEAVY)
+_install-client-app:
+	client/scripts/install-app.sh
 
 # Each layer's summed cargo `finished in`, held to the whole pyramid's budget (client/scripts/pyramid.sh).
 PYRAMID_BUDGET_S := 120

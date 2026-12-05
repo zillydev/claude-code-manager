@@ -8,9 +8,9 @@ use std::sync::Arc;
 use ccm_core::FakeBackend;
 use ccm_domain::Provider;
 use ccm_ui::State;
-use ccm_ui::tokens::MIN_WINDOW;
 use ccm_ui::tokens::chat::{COMPOSER_FLOOR_LINES, COMPOSER_MIN_LINES};
-use rune::Runtime;
+use ccm_ui::tokens::{MIN_WINDOW, WINDOW};
+use rune::{ElementInfo, Runtime};
 
 use super::show;
 use crate::session_rows::ns;
@@ -65,6 +65,53 @@ fn the_header_and_the_box_stay_on_screen_in_short_windows() {
                 }
             }
         }
+    }
+}
+
+/// The composer's scroll bar and its thumb, if they show.
+fn box_bar(rt: &Runtime<State>) -> Option<(ElementInfo, [f32; 4])> {
+    let all = rt.elements();
+    let in_area = |e: &ElementInfo, part: &str| {
+        !e.exiting && e.path.contains("composer-box/") && e.path.contains(&format!("scroll-scroll-area/{part}"))
+    };
+    let bar = all.iter().find(|e| in_area(e, "scroll-bar") && e.key.as_deref() == Some("scroll-bar"))?;
+    let thumb = all.iter().find(|e| in_area(e, "scroll-bar/") && e.key.as_deref() == Some("thumb"))?;
+    (bar.opacity == 1.0 && thumb.rect[3] > 0.0).then(|| (bar.clone(), thumb.rect))
+}
+
+/// Past `COMPOSER_MAX_LINES` the box shows the app's classic bar down its right, inside the field's padding as the text
+/// is at its left, and clear of the text, which wheels under it.
+#[test]
+fn a_draft_past_the_boxs_cap_shows_the_classic_bar_in_a_gutter_clear_of_its_text() {
+    for size in [WINDOW, NARROW] {
+        let Some(backend) = FakeBackend::scenario("idle").map(Arc::new) else { panic!("no idle") };
+        let mut rt = runtime_with(backend, size, true);
+        show(&mut rt, &sid(crate::transcript::first_idle()));
+        crate::support::click(&mut rt, "composer");
+        type_text(&mut rt, "One line.");
+        settle(&mut rt);
+        assert!(box_bar(&rt).is_none(), "at {size:?}: a one-line draft shows a bar");
+        long_draft(&mut rt);
+        settle(&mut rt);
+        let Some((bar, thumb)) = box_bar(&rt) else { panic!("at {size:?}: a long draft shows no bar") };
+        let t = ccm_ui::tokens::theme(rt.state.config(), true);
+        let [x, _, w, _] = crate::support::rect_in(&rt, "composer-box", "field");
+        let edge = x + w - t.space.md;
+        assert!((bar.rect[0] + bar.rect[2] - edge).abs() < 0.5, "at {size:?}: the bar {:?} ends at the padding, {edge}", bar.rect);
+        let Some(field) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer") && !e.exiting) else { panic!("no box") };
+        assert!(
+            field.visible[0] + field.visible[2] <= bar.rect[0] + 0.5,
+            "at {size:?}: the text {:?} runs under the bar {:?}",
+            field.visible,
+            bar.rect
+        );
+        let [fx, fy, fw, fh] = field.visible;
+        for _ in 0..10 {
+            rt.wheel(fx + fw / 2.0, fy + fh / 2.0, 200.0);
+            rt.frame(1.0 / 60.0);
+        }
+        let Some((_, up)) = box_bar(&rt) else { panic!("at {size:?}: the bar went on a wheel") };
+        assert!(up[1] < thumb[1] - 0.5, "at {size:?}: wheeling up left the thumb at {:?} (was {thumb:?})", up);
     }
 }
 

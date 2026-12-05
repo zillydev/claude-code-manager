@@ -8,14 +8,13 @@ use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::machines::focus::{RouterEffect, RouterInput};
-use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::machines::queue::{QueueEffect, QueueInput};
 use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::window::WindowKey;
 
 use super::{Inner, State};
-use crate::driver::{ChatDriver, DriverError, DriverInput};
+use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec};
 use crate::util::now_ms;
 
 pub(super) struct Step<'a> {
@@ -23,20 +22,28 @@ pub(super) struct Step<'a> {
     pub(super) st: &'a mut State,
     out: Vec<Event>,
     closing: Vec<Box<dyn ChatDriver>>,
+    /// The CLIs to ask what they offer once the lock is released.
+    pub(super) probing: Vec<(Provider, DriverSpec)>,
     keep: Vec<(SessionId, Vec<String>)>,
     /// A provider's info changed: the cache is saved once the pass ends.
     pub(super) infos_changed: bool,
 }
 
+/// What a pass leaves to do once the lock is released: drivers to end, CLIs to ask what they offer.
+pub(super) struct After {
+    pub(super) closing: Vec<Box<dyn ChatDriver>>,
+    pub(super) probing: Vec<(Provider, DriverSpec)>,
+}
+
 impl<'a> Step<'a> {
     pub(super) fn new(inner: &'a Arc<Inner>, st: &'a mut State) -> Step<'a> {
-        Step { inner, st, out: Vec::new(), closing: Vec::new(), keep: Vec::new(), infos_changed: false }
+        Step { inner, st, out: Vec::new(), closing: Vec::new(), probing: Vec::new(), keep: Vec::new(), infos_changed: false }
     }
 
     /// Keeps the prompts no window could take (before they leave `pending.json`, so a crash between the two writes
     /// hands one back twice rather than never), writes the pending prompts and the provider infos that changed, sends
-    /// `Activity` if it changed, and hands back the events to send and the drivers to end.
-    pub(super) fn finish(mut self) -> (Vec<Event>, Vec<Box<dyn ChatDriver>>) {
+    /// `Activity` if it changed, and hands back the events to send and what to do off the lock.
+    pub(super) fn finish(mut self) -> (Vec<Event>, After) {
         let keep = std::mem::take(&mut self.keep);
         if !keep.is_empty()
             && let Err(err) = self.inner.stores.returned.keep(keep)
@@ -47,7 +54,7 @@ impl<'a> Step<'a> {
         self.sync_withdrawable();
         self.save_infos();
         self.activity();
-        (self.out, self.closing)
+        (self.out, After { closing: self.closing, probing: self.probing })
     }
 
     pub(super) fn emit(&mut self, event: Event) {
@@ -117,8 +124,12 @@ impl<'a> Step<'a> {
                 s.info = Some(info.clone());
                 None
             }
-            ChatEvent::Settings { model, effort, mode } => {
-                s.settings = (model.clone(), effort.clone(), mode.clone());
+            ChatEvent::Settings(applied) => {
+                // The CLI's word on ultracode (a typed `/effort ultracode off`) is what the next start restores.
+                if let Some(on) = applied.ultracode {
+                    s.wants.ultracode = on;
+                }
+                s.settings = applied.clone();
                 None
             }
             ChatEvent::Run { run } => {
@@ -136,9 +147,12 @@ impl<'a> Step<'a> {
                 s.failure = Some(failure.clone());
                 None
             }
-            // The file holds a settled turn (or Agy's detached stretch): a snapshot from now on starts after it.
             ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } => {
-                s.live = LiveTurn::new();
+                s.end_turn();
+                None
+            }
+            ChatEvent::PromptSettled { prompt, uuid } => {
+                s.named.push((prompt.clone(), uuid.clone()));
                 None
             }
             ChatEvent::Request { card } => Some(LockInput::Arrived(card.clone())),

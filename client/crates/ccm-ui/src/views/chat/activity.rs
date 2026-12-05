@@ -7,10 +7,8 @@ use rune::{El, el, row, text};
 
 use crate::chat::activity::{Icon, RowLine};
 use crate::state::State;
-use crate::tokens::chat::{ACTIVITY_H, ACTIVITY_ICON, spin};
-use crate::tokens::glyphs::chat::SPINNER;
+use crate::tokens::chat::{ACTIVITY_H, ACTIVITY_ICON};
 use crate::tokens::{Theme, radii, size};
-use crate::views::parts::glyph;
 
 pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     let slot = row().key("activity").w_full().h(ACTIVITY_H).px(t.space.xs).gap(t.space.sm).center_y();
@@ -19,13 +17,17 @@ pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     let figure = |key: &str, says: &str| text(format!(" · {says}")).key(key).font(t.font.t.meta).color(p.muted);
     // Keyed by whether the turn ended, so a script can wait for the end.
     let key = if line.ended.is_some() { "activity-ended" } else { "activity-line" };
-    let mut words = row().key(key).shrink().min_w(size::ZERO).center_y().help(line.tooltip()).children(phrase(&line, t));
+    let words = row().key(key).shrink().min_w(size::ZERO).center_y().children(phrase(&line, t));
+    // A narrow pane drops the tokens and cause, so only then does the whole line add to what the row shows.
+    let dropped = narrow && (line.tokens.is_some() || line.cause.is_some());
+    let mut words = if dropped { words.help(line.tooltip()) } else { words };
     let wide = |f: &Option<String>| if narrow { None } else { f.clone() };
     words = words.children(wide(&line.tokens).map(|f| figure("activity-tokens", &f)));
     words = words.children(wide(&line.cause).map(|f| figure("activity-cause", &f)));
     words = words.children(line.step_time.as_ref().map(|f| figure("activity-step", f).font(t.font.t.tabular)));
-    words = words.children(line.background.as_ref().map(|f| figure("activity-background", f).shrink().truncate()));
-    words = words.children(s.chat_steered().map(|f| figure("activity-steered", &f).shrink().truncate()));
+    words = words
+        .children(line.background.as_ref().map(|f| figure("activity-background", f).help_when_truncated(f.clone()).shrink().truncate()));
+    words = words.children(s.chat_steered().map(|f| figure("activity-steered", &f).help_when_truncated(f.clone()).shrink().truncate()));
     // Keyed so a script can wait until a reply streams, or until a Stop cut it.
     words = words.children(line.writing.then(|| marker("activity-writing")));
     words = words.children((line.ended == Some(TurnOutcome::Stopped)).then(|| marker("activity-stopped")));
@@ -38,26 +40,26 @@ pub(super) fn marker(key: &str) -> El {
     el().key(key).size(size::ZERO, size::ZERO)
 }
 
-/// The phrase (dim once the turn ended), a retry's countdown in tabular figures where it sits in the words.
+/// The phrase (dim once the turn ended), a retry's countdown in tabular figures where it sits in the words; a cut phrase
+/// shows its whole text as a tooltip.
 fn phrase(line: &RowLine, t: &Theme) -> Vec<El> {
     let ink = if line.ended.is_some() { t.p.muted } else { t.p.text };
     let says = |s: &str, key: &str| text(s.to_owned()).key(key).font(t.font.t.meta).color(ink);
     let split = line.countdown.as_deref().and_then(|c| Some((line.phrase.find(c)?, c)));
-    let Some((at, countdown)) = split else { return vec![says(&line.phrase, "activity-phrase").shrink().truncate()] };
+    let cut = |el: El| el.help_when_truncated(line.phrase.clone()).shrink().truncate();
+    let Some((at, countdown)) = split else { return vec![cut(says(&line.phrase, "activity-phrase"))] };
     let (head, tail) = (&line.phrase[..at], &line.phrase[at + countdown.len()..]);
-    vec![
-        says(head, "activity-phrase"),
-        says(countdown, "activity-countdown").font(t.font.t.tabular),
-        says(tail, "activity-tail").shrink().truncate(),
-    ]
+    vec![says(head, "activity-phrase"), says(countdown, "activity-countdown").font(t.font.t.tabular), cut(says(tail, "activity-tail"))]
 }
 
-/// The row's mark in its 14-point box: the turning ring, the amber dot of a wait, ✓, or nothing.
+/// The row's mark in its 14-point box: the working tone's dot while the turn runs, the amber dot of a wait, ✓, or
+/// nothing.
 fn mark(icon: Icon, t: &Theme) -> El {
     let slot = row().key("activity-mark").size(ACTIVITY_ICON, ACTIVITY_ICON).center();
+    let dot = el().size(size::ROW_DOT, size::ROW_DOT).radius(radii::PILL);
     match icon {
-        Icon::Spinner => slot.child(glyph(&SPINNER, ACTIVITY_ICON).color(t.p.muted).sequence(spin())),
-        Icon::Still => slot.child(el().size(size::ROW_DOT, size::ROW_DOT).radius(radii::PILL).fill(t.p.warning)),
+        Icon::Working => slot.child(dot.fill(t.p.working)),
+        Icon::Still => slot.child(dot.fill(t.p.warning)),
         Icon::Done => slot.child(text("✓").font(t.font.t.meta).color(t.p.muted)),
         Icon::None => slot,
     }

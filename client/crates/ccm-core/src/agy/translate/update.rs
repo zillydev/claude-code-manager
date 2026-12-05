@@ -7,7 +7,7 @@ use ccm_domain::backend::chat::{BlockKind, ChatEvent, ModelChoice, PromptStage, 
 use ccm_domain::machines::host::AgyWire;
 use serde_json::Value;
 
-use super::{Output, Translator, failure, rpc, stage};
+use super::{Output, Translator, failure, raw_input, rpc, stage};
 use crate::util::str_at;
 
 /// The live message: agy names none, so each turn (or stretch of detached work) is one message of numbered blocks.
@@ -21,6 +21,8 @@ pub(super) struct Stream {
     /// Tool calls already shown, kept across messages: a call started in a turn may finish in detached work.
     tools: HashSet<String>,
     done: HashSet<String>,
+    /// Tool blocks left open until a later update brings their input: (tool id, message, index).
+    unstopped: Vec<(String, String, u32)>,
 }
 
 impl Translator {
@@ -47,9 +49,12 @@ impl Translator {
                 self.detach_if_idle(out, now_ms);
                 if !self.stream.tools.contains(&id) {
                     self.start_tool(out, &id, update, now_ms);
+                } else if let Some(input) = raw_input(update) {
+                    self.stop_tool(out, &id, Some(input));
                 }
                 let status = str_at(update, "status").unwrap_or_default();
                 if matches!(status, "completed" | "failed") && self.stream.done.insert(id.clone()) {
+                    self.stop_tool(out, &id, None);
                     out.events.push(ChatEvent::ToolDone { tool_id: id, is_error: status == "failed" });
                 }
             }
@@ -124,7 +129,7 @@ impl Translator {
         let id = format!("agy-{}-{}", self.session.as_deref().unwrap_or("new"), self.stream.count);
         self.stream.message = Some(id.clone());
         let prompts = self.turn.as_ref().map(|t| t.prompts.clone()).unwrap_or_default();
-        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model: self.settings.0.clone(), prompts });
+        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model: self.settings.model.clone(), effort: None, prompts });
         id
     }
 
@@ -166,13 +171,30 @@ impl Translator {
             tool_name: Some(name.to_string()),
             tool_id: Some(id.to_string()),
         });
-        out.events.push(ChatEvent::BlockStop { message_id, index });
+        // ACP may leave `rawInput` to a later update, and a block takes no input once it stops.
+        self.stream.unstopped.push((id.to_string(), message_id, index));
+        if let Some(input) = raw_input(update) {
+            self.stop_tool(out, id, Some(input));
+        }
         let label = format!("tool:{name}");
         self.activity(out, Some(&label), now_ms);
     }
 
+    /// Streams a still-open tool block's input, when there is any, as its one delta and stops it.
+    fn stop_tool(&mut self, out: &mut Output, id: &str, input: Option<&Value>) {
+        let Some(at) = self.stream.unstopped.iter().position(|(open, ..)| open == id) else { return };
+        let (_, message_id, index) = self.stream.unstopped.remove(at);
+        if let Some(input) = input {
+            out.events.push(ChatEvent::Delta { message_id: message_id.clone(), index, text: input.to_string() });
+        }
+        out.events.push(ChatEvent::BlockStop { message_id, index });
+    }
+
     pub(super) fn end_message(&mut self, out: &mut Output) {
         self.close_block(out);
+        for (_, message_id, index) in std::mem::take(&mut self.stream.unstopped) {
+            out.events.push(ChatEvent::BlockStop { message_id, index });
+        }
         self.stream.message = None;
         self.stream.next_index = 0;
     }

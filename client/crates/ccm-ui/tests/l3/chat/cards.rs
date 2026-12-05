@@ -8,6 +8,7 @@ use std::sync::Arc;
 use ccm_core::FakeBackend;
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_ui::State;
+use ccm_ui::state::chat::reveal::CARD_OWN;
 use rune::{Key, Mods, Runtime};
 
 use super::{answer_sent, answers};
@@ -113,4 +114,23 @@ fn shift_tab_gives_the_card_the_keys_its_line_names_and_tab_gives_them_back() {
     settle(&mut rt);
     assert_eq!(focused(&rt).as_deref(), Some("composer"));
     assert!(keys(&rt).is_some_and(|k| !k.contains("Tab to go back")), "{:?}", keys(&rt));
+}
+
+#[test]
+fn a_cards_rows_show_no_tooltip_and_keep_their_keys_for_assistive_tech() {
+    for (scenario, id) in [("claude-question", 0x501), ("permission-warning", 0x801)] {
+        let Some(backend) = FakeBackend::scenario(scenario).map(Arc::new) else { panic!("no {scenario}") };
+        let mut rt = runtime_on(backend);
+        show(&mut rt, &sid(&ns(id)));
+        let rows: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("card-option-") || k == CARD_OWN))
+            .collect();
+        assert!(rows.len() >= 2, "{scenario}: the card shows its rows");
+        for e in rows {
+            assert_eq!(e.help, None, "{scenario}: {:?} shows no tooltip", e.key);
+            assert!(e.label.is_some_and(|l| l.contains("Enter") || l.contains("Space")), "{scenario}: {:?} names its key", e.key);
+        }
+    }
 }

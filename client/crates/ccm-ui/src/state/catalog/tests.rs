@@ -214,3 +214,22 @@ fn a_save_shows_at_once_and_only_the_last_answer_replaces_it() {
     data.absorb(Event::Settings(with(16)));
     assert_eq!(size(&data), Some(16), "after a failed save the stored settings, read again, win");
 }
+
+#[test]
+fn a_provider_info_reaches_only_folds_standing_in() {
+    use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot};
+    let mut data = Data::default();
+    data.absorb(Event::Sessions(vec![row("cold"), row("own"), SessionRow { provider: Provider::Agy, ..row("agy") }]));
+    let chat = |id: &str, seq: u64, event: ChatEvent| Event::Chat(ChatEnvelope { session: sid(id), host: 0, seq, event });
+    let snapshot = || ChatEvent::Snapshot { snapshot: Box::new(ChatSnapshot::default()) };
+    let reported = ChatInfo { version: Some("own".into()), ..ChatInfo::default() };
+    for event in [chat("cold", 1, snapshot()), chat("agy", 1, snapshot()), chat("own", 1, ChatEvent::Info { info: reported.clone() })] {
+        data.absorb(event);
+    }
+    let probed = ChatInfo { version: Some("probed".into()), ..ChatInfo::default() };
+    let before = data.versions.chat;
+    assert_eq!(data.absorb(Event::ProviderInfo { info: probed.clone() }), None);
+    let info = |id: &str| data.chat_of(&sid(id)).and_then(|c| c.info.clone());
+    assert_eq!((info("cold"), info("own"), info("agy")), (Some(probed), Some(reported), None));
+    assert!(data.versions.chat > before, "the windows redraw the fold that changed");
+}

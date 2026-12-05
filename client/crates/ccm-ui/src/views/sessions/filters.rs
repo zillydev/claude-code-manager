@@ -7,7 +7,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Icon, Tx, col, row, text};
 
 use super::super::parts::{button, field, glyph, hairline, provider_glyph, tool};
-use crate::list::projects::{choices, pick_label};
+use crate::list::projects::{groups, pick_label};
 use crate::state::menus::{provider_filter_label, provider_name};
 use crate::state::{Menu, State};
 use crate::tokens::glyphs::{CHEVRON_DOWN, CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
@@ -107,7 +107,7 @@ fn split(s: &State, t: &Theme) -> El {
 fn project(s: &State, t: &Theme) -> El {
     let home = s.shared().home();
     let set = s.filters.project.is_some();
-    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &choices(s.rows(), home), home));
+    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &groups(s.rows()), home));
     let folder = s.filter_folder();
     let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
     let picker = boxed_trigger(Menu::Project, "Project filter", set, t)

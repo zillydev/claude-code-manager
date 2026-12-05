@@ -1,21 +1,26 @@
-//! The diffs open cards draw: one `DiffState` per drawn diff (an edit's input, each file a shell command changed), kept
-//! by its element key while its card's part stays open and its turn unchanged, since `DiffView` reads and writes its
-//! state through the window's. Each state is read from the patch the card model made, so what draws is the card's.
+//! The diffs open cards draw, settled or live: one `DiffState` per drawn diff (an edit's input, each file a shell
+//! command changed), kept by its element key while its card's part stays open and its patch unchanged, since `DiffView`
+//! reads and writes its state through the window's. Each state is read from the patch the card model made, so what
+//! draws is the card's; a live card keys its diff as its settled card will, so the file taking it over keeps its state.
 //! `DiffView` paints no ranges in its lines, so find's active match in a diff line selects that line.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune_kit::diff::{DiffState, LineRange, LineRef, Side, parse};
 
 use super::TranscriptView;
 use super::folds::Part;
-use super::rows::{Row, RowKind};
+use super::live::LiveRow;
+use super::parts::CardRef;
+use super::rows::{Row, RowKind, Slot};
 use crate::transcript::cards::{DiffRow, Field, Hunks, Input, LineKind};
 use crate::transcript::find;
 
 struct Kept {
-    /// The turn revision it was read at.
+    /// The revision of the row (or live blocks) it was read at, and its patch's hash, which carries it across revisions.
     rev: u64,
+    sum: u64,
     /// Unique among the window's states, ever: `DiffView` memoises rows by their key in the diff alone (`df0.n1`),
     /// so the view joins this to each row's version, or one diff's row would show another's.
     id: u64,
@@ -42,15 +47,25 @@ impl Diffs {
         self.seen.clear();
     }
 
-    /// The diff keyed `key` of `hunks` at turn revision `rev`, read again only when the turn changed. A diff with no
-    /// lines draws as its heading alone, with no view to keep.
+    /// The diff keyed `key` of `hunks` at revision `rev`, read again only when its patch changed. A diff with no lines
+    /// draws as its heading alone, with no view to keep; the first kept under a key in a rebuild is the one it draws.
     pub fn keep(&mut self, key: String, rev: u64, hunks: &Hunks) {
-        if hunks.lines.is_empty() {
+        if hunks.lines.is_empty() || self.seen.contains(&key) {
             return;
         }
-        if self.states.get(&key).is_none_or(|k| k.rev != rev) {
-            self.next += 1;
-            self.states.insert(key.clone(), Kept { rev, id: self.next, state: DiffState::new(parse(&hunks.patch)) });
+        let sum = || {
+            let mut h = DefaultHasher::new();
+            hunks.patch.hash(&mut h);
+            h.finish()
+        };
+        match self.states.get_mut(&key) {
+            Some(k) if k.rev == rev => {}
+            Some(k) if k.sum == sum() => k.rev = rev,
+            _ => {
+                self.next += 1;
+                let kept = Kept { rev, sum: sum(), id: self.next, state: DiffState::new(parse(&hunks.patch)) };
+                self.states.insert(key.clone(), kept);
+            }
         }
         self.seen.insert(key);
     }
@@ -70,7 +85,7 @@ impl Diffs {
     }
 
     pub fn get_mut(&mut self, key: &str) -> &mut DiffState {
-        &mut self.states.entry(key.to_owned()).or_insert_with(|| Kept { rev: 0, id: 0, state: DiffState::default() }).state
+        &mut self.states.entry(key.to_owned()).or_insert_with(|| Kept { rev: 0, sum: 0, id: 0, state: DiffState::default() }).state
     }
 
     /// Drops every state but keeps the id counter, so a diff read after it never shares an earlier one's row memos.
@@ -121,13 +136,24 @@ pub struct FoundLine {
 }
 
 impl TranscriptView {
-    /// A `DiffState` for every diff an open card draws, and none for the rest.
+    /// A `DiffState` for every diff an open card draws, and none for the rest. Settled rows go first: until the tail is
+    /// built again, a block the file just took over is in both.
     pub(super) fn keep_diffs(&mut self) {
         self.diffs.begin();
         for row in &self.rows {
             let rev = self.revs.get(row.turn).map_or(0, |r| r.n);
             for (key, hunks) in open_diffs(row) {
                 self.diffs.keep(key, rev, hunks);
+            }
+        }
+        for row in &self.tail.rows {
+            for (key, hunks) in open_diffs(row) {
+                self.diffs.keep(key, row.rev, hunks);
+            }
+        }
+        if let Some(e) = &self.tail.extends {
+            for (key, hunks) in diffs_in(&e.key, &e.cards, &e.open) {
+                self.diffs.keep(key, e.rev, hunks);
             }
         }
         self.diffs.end();
@@ -162,16 +188,25 @@ impl TranscriptView {
 
 /// Each diff row `row` draws, by its element key: an open card's edit, and each file its open changes hold.
 pub fn open_diffs(row: &Row) -> Vec<(String, &Hunks)> {
-    let RowKind::Turn(tr) = &row.kind else { return Vec::new() };
+    match &row.kind {
+        RowKind::Turn(tr) => diffs_in(&row.key, &tr.cards, &tr.open),
+        RowKind::Live(LiveRow::Reply { cards, open, .. }) => diffs_in(&row.key, cards, open),
+        _ => Vec::new(),
+    }
+}
+
+/// The diffs `cards` draw in row `row` with `open` parts open, by their element keys.
+fn diffs_in<'a>(row: &str, cards: &'a [(usize, CardRef)], open: &[Slot]) -> Vec<(String, &'a Hunks)> {
+    let is_open = |b: usize, part: Part| open.contains(&(Some(b), part));
     let mut out = Vec::new();
-    for (b, card) in &tr.cards {
-        if tr.is_open(Some(*b), Part::Input)
+    for (b, card) in cards {
+        if is_open(*b, Part::Input)
             && let Input::Diff(d) = &card.input
         {
-            out.push((diff_key(&row.key, *b), &d.hunks));
+            out.push((diff_key(row, *b), &d.hunks));
         }
-        if let Some(ch) = card.changes.as_ref().filter(|_| tr.is_open(Some(*b), Part::Changes)) {
-            out.extend(ch.files.iter().enumerate().map(|(i, f)| (changes_key(&row.key, *b, i), &f.hunks)));
+        if let Some(ch) = card.changes.as_ref().filter(|_| is_open(*b, Part::Changes)) {
+            out.extend(ch.files.iter().enumerate().map(|(i, f)| (changes_key(row, *b, i), &f.hunks)));
         }
     }
     out
@@ -223,5 +258,30 @@ mod tests {
         diffs.select(Some(found(2)));
         diffs.select(None);
         assert_eq!(diffs.get("k").selection(), None, "find's own line goes with it");
+    }
+
+    /// A live card's diff and its settled card's share a key at different revisions: the state, and the reader's
+    /// selection in it, carry over while the patch is the same, and a changed patch is read afresh.
+    #[test]
+    fn a_diff_is_read_again_only_when_its_patch_changes() {
+        let edit = |new: &str| {
+            let input = format!(r#"{{"file_path":"/a.rs","old_string":"a\nb\n","new_string":"a\n{new}\n"}}"#);
+            let Input::Diff(d) = card("Edit", &input, "", None, &Names::default()).input else { panic!("not a diff") };
+            d.hunks
+        };
+        let (b, c) = (edit("B"), edit("C"));
+        let mut diffs = Diffs::default();
+        diffs.begin();
+        diffs.keep("k".into(), 7, &b);
+        let (id, mine) = (diffs.id("k"), Some(LineRange::line(0, LineRef::new(Side::New, 2))));
+        diffs.get_mut("k").set_selection(mine);
+        diffs.begin();
+        diffs.keep("k".into(), 9, &b);
+        assert_eq!((diffs.id("k"), diffs.get("k").selection()), (id, mine), "a new revision of the same patch keeps the state");
+        diffs.keep("k".into(), 10, &c);
+        assert_eq!(diffs.id("k"), id, "a rebuild keeps the first diff kept under a key");
+        diffs.begin();
+        diffs.keep("k".into(), 11, &c);
+        assert_ne!(diffs.id("k"), id, "a changed patch is read afresh");
     }
 }

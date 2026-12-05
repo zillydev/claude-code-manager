@@ -8,26 +8,14 @@ use std::sync::Arc;
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::InfoStore;
 use ccm_domain::backend::chat::{
-    ChatCommand, ChatEvent, ChatInfo, ChatSnapshot, HostExit, ModelChoice, PromptId, PromptStage, RunState, TurnFailure, TurnOutcome,
+    Applied, ChatCommand, ChatEvent, ChatInfo, HostExit, PromptId, PromptStage, RunState, TurnFailure, TurnOutcome,
 };
-use ccm_domain::session::{Provider, SessionId};
+use ccm_domain::session::Provider;
 use ccm_domain::{Command, Event};
 
 use super::script::{Factory, next};
-use super::{Harness, path};
+use super::{Harness, claude_info, path, snapshot};
 use crate::MAIN;
-
-fn snapshot(h: &mut Harness, s: &SessionId) -> ChatSnapshot {
-    h.chat(s, MAIN, ChatCommand::Snapshot);
-    let envelope = h.chat_until(s, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
-    let ChatEvent::Snapshot { snapshot } = envelope.event else { panic!("not a snapshot") };
-    *snapshot
-}
-
-fn claude_info() -> ChatInfo {
-    let model = ModelChoice { id: "claude-opus-4-5".into(), label: "Opus 4.5".into(), efforts: vec!["high".into()], description: None };
-    ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() }
-}
 
 fn taken(prompt: &PromptId) -> ChatEvent {
     ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started }
@@ -41,7 +29,9 @@ fn settings_chosen_with_no_host_are_what_a_snapshot_shows() {
     let s = h.session(Provider::Claude);
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("claude-sonnet-4-5".into()) });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
-    let settings = (Some("claude-sonnet-4-5".to_owned()), Some("low".to_owned()), None);
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
+    let settings =
+        Applied { model: Some("claude-sonnet-4-5".to_owned()), effort: Some("low".to_owned()), mode: None, ultracode: Some(true) };
     assert_eq!(snapshot(&mut h, &s).settings, settings);
 }
 

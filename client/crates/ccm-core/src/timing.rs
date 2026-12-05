@@ -63,3 +63,7 @@ pub const FAKE_SCENARIO_START: Duration = Duration::from_secs(10);
 /// How long an opt-in real-lane test (`tests/integration`) waits for one event of the real `claude` or `agy`: a start,
 /// a resume, a reply from the lane's cheapest model. A passing run spends seconds; only a stuck CLI reaches it.
 pub const REAL_CLI_EVENT: Duration = Duration::from_secs(180);
+
+/// How long asking a CLI what it offers may take before it is ended and the menu keeps saying it has no models: agy
+/// fetches its list from the network (about 4 s), the bound `scripts/real-agy.sh`'s sign-in check uses too.
+pub const INFO_PROBE: Duration = Duration::from_secs(30);

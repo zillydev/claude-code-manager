@@ -46,6 +46,7 @@ pub enum Command {
     /// Render a session and follow it: `Event::Transcript`, then a `TranscriptDelta` per change on disk, until
     /// `CloseTranscript` for the same `view`. `branch` is a message uuid naming a rewound branch's leaf (read-only, not
     /// followed). `view` is the caller's own number, echoed on every event, so a superseded open never leaks into the next.
+    /// A session `NewSession` minted with no file yet renders empty and is followed from turn 0 once its file is listed.
     OpenTranscript {
         view: u64,
         session: SessionId,
@@ -213,6 +214,11 @@ pub enum Event {
     /// every `Settings` a load or save answers.
     AgyProgram {
         found: Result<String, String>,
+    },
+    /// What a provider's CLI offers changed in the cache (a host said so, or a probe asked it before any send): every
+    /// session standing in with its provider's info shows it.
+    ProviderInfo {
+        info: chat::ChatInfo,
     },
     /// Show `session` in window `window` (a window key), or in a new window when `None`.
     OpenSession {

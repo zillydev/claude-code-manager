@@ -1,11 +1,12 @@
 //! The ⌥P menu's keys and state (`model.ts` `menuKey`, `reduceMenu`, `choiceOf`, `pickOf`, `changes`, `saveOf`): a
-//! number or Enter picks a row as the default for new sessions, Tab moves to "This session only", ←/→ step the strip.
-//! A pick writes the session's pick, sends what changed to a running host, and (for the default) saves the provider's.
+//! number or Enter picks a row as the default for new sessions, Tab moves to "This session only", ←/→ step the strip,
+//! U stages Claude's ultracode. A pick writes the session's pick, sends what changed to a running host, and (for the
+//! default) saves the provider's, never with ultracode.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::ChatCommand;
 use ccm_domain::backend::composer::Pick;
-use rune::Key;
+use rune::{Key, PhysicalKeyCode};
 
 use super::{MAX, ModelRow, Shown, Strip, fit, step_level, strip, visible_count};
 use crate::chat::keys::Press;
@@ -36,13 +37,15 @@ pub struct Menu {
     pub session_button: bool,
     /// A level ←/→ chose, kept across rows.
     pub stepped: Option<String>,
+    /// The ultracode U or a press staged, applied by the next pick; until then the row reads what answers now.
+    pub toggled: Option<bool>,
 }
 
 impl Menu {
     /// Opened on the session's row, with every row shown when that one is past the first few.
     pub fn open(rows: &[ModelRow], current: Option<usize>, part: Part) -> Menu {
         let more = current.is_some_and(|c| c >= visible_count(rows, false));
-        Menu { part, active: current, opened: current, more, session_button: false, stepped: None }
+        Menu { part, active: current, opened: current, more, session_button: false, stepped: None, toggled: None }
     }
 
     fn scope(&self) -> Scope {
@@ -52,6 +55,16 @@ impl Menu {
     /// The level the strip shows on `row`: the stepped one, else what answers now, as the row takes it.
     pub fn level_on(&self, strip: Strip, levels: &[String], shown: &Shown) -> Option<String> {
         fit(strip, levels, self.stepped.as_deref().or(shown.level(strip)))
+    }
+
+    /// The ultracode the toggle shows: the staged one, else what answers now; `None` while the CLI offers none.
+    pub fn ultracode_on(&self, shown: &Shown) -> Option<bool> {
+        shown.ultracode.map(|live| self.toggled.unwrap_or(live))
+    }
+
+    /// Whether any of `rows` shows max now, so the max note keeps its room (`ModelMenu.tsx` `maxAnywhere`).
+    pub fn max_shown(&self, rows: &[ModelRow], shown: &Shown) -> bool {
+        rows.iter().any(|r| self.level_on(Strip::Effort, &r.efforts, shown).as_deref() == Some(MAX))
     }
 }
 
@@ -72,6 +85,8 @@ pub enum MenuAction {
     Step(bool),
     More,
     SessionButton(bool),
+    /// U or a click on its row: ultracode flips, applied by the next pick.
+    Ultracode,
 }
 
 impl MenuAction {
@@ -81,8 +96,9 @@ impl MenuAction {
     }
 }
 
-/// What a key does to the open menu; `None` leaves the key alone and the menu open (an IME, a bare modifier).
-pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow]) -> Option<MenuAction> {
+/// What a key does to the open menu (U only while `shown` offers ultracode); `None` leaves the key alone and the menu
+/// open (an IME, a bare modifier).
+pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow], shown: &Shown) -> Option<MenuAction> {
     let m = p.ev.mods;
     if p.composing || matches!(p.ev.key, Key::Modifier { .. }) {
         return None;
@@ -136,6 +152,7 @@ pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow]) -> Option<MenuAction>
         Key::Text(t) if t == " " && bare && menu.session_button && on_row.is_some() => {
             held(MenuAction::Pick { row: on_row.unwrap_or_default(), scope: Scope::Session })
         }
+        Key::Text(_) if bare && p.letter_key('u', PhysicalKeyCode::KeyU) && shown.ultracode.is_some() => held(MenuAction::Ultracode),
         _ => MenuAction::Close { handled: false },
     })
 }
@@ -168,25 +185,38 @@ pub fn reduce(
         }
         MenuAction::More => next.more = true,
         MenuAction::SessionButton(on) => next.session_button = *on,
+        MenuAction::Ultracode => next.toggled = menu.ultracode_on(shown).map(|on| !on),
         MenuAction::Swallow | MenuAction::Close { .. } | MenuAction::Pick { .. } => {}
     }
     next
 }
 
-/// A pick: the row's model (none when `/effort` picked its own row), the strip's stepped level as the row takes it.
+/// A pick: the row's model (none when `/effort` picked its own row), the strip's stepped level as the row takes it,
+/// and the ultracode staged while offered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub model: Option<String>,
     pub level: Option<String>,
     pub stepped: bool,
     pub scope: Scope,
+    pub ultracode: Option<bool>,
 }
 
-pub fn choice(menu: &Menu, row: usize, rows: &[ModelRow], levels: &[String], provider: Provider, scope: Scope) -> Option<Choice> {
+pub fn choice(
+    menu: &Menu,
+    row: usize,
+    rows: &[ModelRow],
+    levels: &[String],
+    provider: Provider,
+    scope: Scope,
+    shown: &Shown,
+) -> Option<Choice> {
     let r = rows.get(row)?;
     let model_part = !(menu.part == Part::Effort && menu.opened == Some(row));
     let level = fit(strip(provider), levels, menu.stepped.as_deref());
-    Some(Choice { model: model_part.then(|| r.value.clone()), level, stepped: menu.stepped.is_some(), scope })
+    let stepped = menu.stepped.is_some();
+    let ultracode = menu.toggled.filter(|_| shown.ultracode.is_some());
+    Some(Choice { model: model_part.then(|| r.value.clone()), level, stepped, scope, ultracode })
 }
 
 /// The session's pick after `choice`: what it names, else what `before` held.
@@ -202,11 +232,15 @@ pub fn pick_of(before: Option<&Pick>, choice: &Choice, provider: Provider, now_m
             Strip::Mode => pick.mode = Some(level.clone()),
         }
     }
+    if choice.ultracode.is_some() {
+        pick.ultracode = choice.ultracode;
+    }
     pick
 }
 
-/// What a running host is told: the model when it differs from what answers now, and the pick's level (as `row_levels`
-/// take it) when the user stepped to a new one or the model changed.
+/// What a running host is told: the model when it differs from what answers now, the pick's level (as `row_levels`
+/// take it) when the user stepped to a new one or the model changed, then ultracode when the staged one differs from
+/// what answers now, or again when on after either of those, since Claude turns it off when the level moves.
 pub fn commands(choice: &Choice, next: &Pick, row_levels: &[String], applied: &Shown, provider: Provider) -> Vec<ChatCommand> {
     let mut out = Vec::new();
     let model_changed = choice.model.as_ref().is_some_and(|m| applied.model.as_ref() != Some(m));
@@ -226,12 +260,19 @@ pub fn commands(choice: &Choice, next: &Pick, row_levels: &[String], applied: &S
             Strip::Mode => ChatCommand::SetMode { mode: level },
         });
     }
+    if let Some(live) = applied.ultracode {
+        let on = choice.ultracode.unwrap_or(live);
+        if on != live || (on && !out.is_empty()) {
+            out.push(ChatCommand::SetUltracode { on });
+        }
+    }
     out
 }
 
-/// What a default-scope pick saves for new sessions: `max` is never saved; nothing when nothing is left.
+/// What a default-scope pick saves for new sessions: neither `max` nor ultracode is ever saved; nothing when nothing is
+/// left.
 pub fn default_pick(pick: &Pick) -> Option<Pick> {
     let effort = pick.effort.clone().filter(|e| e != MAX);
-    let saved = Pick { effort, ..pick.clone() };
+    let saved = Pick { effort, ultracode: None, ..pick.clone() };
     (saved.model.is_some() || saved.effort.is_some() || saved.mode.is_some()).then_some(saved)
 }

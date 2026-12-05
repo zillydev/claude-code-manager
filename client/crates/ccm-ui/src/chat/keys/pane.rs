@@ -81,5 +81,10 @@ pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
         return Some(PaneKey::FocusComposer);
     }
     let typed = p.printable().is_some_and(|c| c != ' ');
-    (typed && matches!(cx.focus, KeyFocus::Transcript | KeyFocus::Body)).then_some(PaneKey::FocusComposer)
+    (typed && reaches_box(cx.focus)).then_some(PaneKey::FocusComposer)
+}
+
+/// Where a typed letter, or a paste no field took, goes to the box from: the transcript or nothing.
+pub fn reaches_box(focus: KeyFocus) -> bool {
+    matches!(focus, KeyFocus::Transcript | KeyFocus::Body)
 }

@@ -25,7 +25,7 @@ use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
-use super::script::DriverScript;
+use super::script::{DriverScript, FakeProbe};
 
 pub use build::{BASE_MS, LIVE_CLOCK_MS};
 pub(super) use build::{hands_over, latest_prompt};
@@ -78,6 +78,8 @@ pub struct ScenarioData {
     pub images: BTreeMap<String, ImageAttachment>,
     /// What a session with no script of its own (one `NewSession` minted) plays, per provider; none echoes.
     pub fresh: BTreeMap<Provider, DriverScript>,
+    /// How each provider's CLI answers a probe of what it offers; one missing answers at once.
+    pub probes: BTreeMap<Provider, FakeProbe>,
     /// The stored drafts and picks (`composer.json`).
     pub composer: ComposerDoc,
     /// Prompts kept for each session's next showing (`returned.json`).

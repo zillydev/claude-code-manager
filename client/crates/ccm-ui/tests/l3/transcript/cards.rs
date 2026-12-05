@@ -10,7 +10,7 @@ use rune::{ElementInfo, Runtime};
 
 use super::{first_idle, idle_with, opened, texts_under};
 use crate::session_rows::ns;
-use crate::support::{data, escape, settle, sid};
+use crate::support::{data, escape, press_labelled, settle, sid};
 
 /// `scenario`'s session `n`: the first reply calling `tool` and the prompt before it.
 fn exchange(scenario: &str, n: u32, tool: &str) -> Vec<Turn> {
@@ -56,17 +56,6 @@ fn has_key_starting(rt: &Runtime<State>, prefix: &str) -> bool {
     live(rt).iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
 }
 
-/// Presses the first element in view labelled `label`.
-fn press(rt: &mut Runtime<State>, label: &str) {
-    let Some(e) = labelled(rt, label) else { panic!("nothing labelled {label:?}") };
-    let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(rt.double_click_interval + 0.01);
-    settle(rt);
-}
-
 fn text_of(rt: &Runtime<State>, key: &str) -> String {
     keyed(rt, key).and_then(|e| e.text).unwrap_or_else(|| panic!("no text keyed {key:?}"))
 }
@@ -75,11 +64,25 @@ fn text_of(rt: &Runtime<State>, key: &str) -> String {
 fn a_cards_header_opens_every_part_and_closes_them_again() {
     let mut rt = window(exchange("cards", 0xe01, "Bash"), "default");
     assert!(keyed(&rt, "script").is_none(), "Default draws the card closed");
-    press(&mut rt, "Show the Bash call");
+    press_labelled(&mut rt, "Show the Bash call");
     assert!(text_of(&rt, "script").ends_with("cargo test -p ccm-core 2>&1 | tail -3"));
     assert!(text_of(&rt, "result").starts_with("test result: ok."), "the output opens with the input");
-    press(&mut rt, "Hide the Bash call");
+    press_labelled(&mut rt, "Hide the Bash call");
     assert!(keyed(&rt, "script").is_none() && keyed(&rt, "result").is_none());
+}
+
+#[test]
+fn a_card_opens_and_closes_in_the_frame_that_commits_it() {
+    let mut rt = window(exchange("cards", 0xe01, "Bash"), "default");
+    for label in ["Show the Bash call", "Hide the Bash call"] {
+        let Some(e) = labelled(&rt, label) else { panic!("nothing labelled {label:?}") };
+        let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(rt.double_click_interval + 0.01);
+        crate::motion::still(&mut rt, label);
+    }
 }
 
 #[test]
@@ -87,7 +90,7 @@ fn a_closed_part_says_what_it_holds_and_opens_on_a_press() {
     let mut rt = window(exchange("cards", 0xe01, "Bash"), "inputs");
     assert!(keyed(&rt, "script").is_some(), "Inputs opens the input");
     assert!(keyed(&rt, "result").is_none());
-    press(&mut rt, "Show the output · 3 lines");
+    press_labelled(&mut rt, "Show the output · 3 lines");
     assert!(text_of(&rt, "result").contains("1 ignored"));
     assert!(has_key_starting(&rt, "changes:"), "Inputs opens diffs, so the changed files draw");
 }
@@ -97,7 +100,7 @@ fn a_clamp_shows_its_first_lines_fading_out_and_lifts_to_all_of_them() {
     let mut rt = window(seq(), "truncated");
     assert_eq!(text_of(&rt, "result").lines().count(), 15, "Truncated shows fifteen lines of the output");
     assert!(keyed(&rt, "fade").is_some(), "the cut fades out");
-    press(&mut rt, "show all 10000 lines");
+    press_labelled(&mut rt, "show all 10000 lines");
     assert_eq!(text_of(&rt, "result").lines().count(), 10_000);
     assert!(keyed(&rt, "fade").is_none());
     let toggle = rt.elements().into_iter().any(|e| !e.exiting && e.label.as_deref() == Some("show less"));
@@ -118,14 +121,14 @@ fn part_h(rt: &Runtime<State>, key: &str) -> f32 {
 fn each_mode_sizes_a_cards_bodies_in_its_box_its_clamp_or_whole() {
     let line_h = ccm_ui::tokens::theme(&Default::default(), true).font.t.mono_body.line_height;
     let mut rt = window(seq(), "default");
-    press(&mut rt, "Show the Bash call");
+    press_labelled(&mut rt, "Show the Bash call");
     assert!((part_h(&rt, "output") - 400.0).abs() < 1.0, "Default scrolls the output in its 400-point box");
     let rt = window(seq(), "everything");
     assert!(part_h(&rt, "result") > 10_000.0 * line_h - 1.0, "Everything draws it whole");
 
     let edit = || exchange_with("torture-formatting", 0xb01, "Edit", "values.rs");
     let mut rt = window(edit(), "default");
-    press(&mut rt, "Show the Edit call");
+    press_labelled(&mut rt, "Show the Edit call");
     let boxed = |rt: &Runtime<State>| {
         live(rt).into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-box") && k.starts_with("diff:")))
     };
@@ -174,7 +177,7 @@ fn each_mode_folds_a_cards_result_bodies_and_a_checklist() {
         let row = live(&inputs).into_iter().any(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Show the output · ")));
         assert!(row, "under a row saying how long the {kind} result is");
         let mut default = window(turns.clone(), "default");
-        press(&mut default, &format!("Show the {tool} call"));
+        press_labelled(&mut default, &format!("Show the {tool} call"));
         let Some(open) = keyed(&default, "output") else { panic!("no {kind} result once opened") };
         assert!(open.rect[3] <= 400.0 + 0.5, "Default holds the {kind} result in its 400-point box at most");
         let all = window(turns, "everything");
@@ -223,7 +226,7 @@ fn images_draw_as_thumbnails_that_open_in_the_lightbox_until_escape() {
     let mut rt2 = window(t.turns[..2].to_vec(), "default");
     super::wheel(&mut rt2, TO_TOP);
     assert!(keyed(&rt2, "image-0").is_some(), "the prompt's image under its bubble");
-    press(&mut rt2, "Image 1, click to view");
+    press_labelled(&mut rt2, "Image 1, click to view");
     assert!(keyed(&rt2, "lightbox-image").is_some());
     assert!(rt2.state.overlays.layers().iter().any(|l| matches!(l.surface, Surface::Lightbox(_))));
     escape(&mut rt2);

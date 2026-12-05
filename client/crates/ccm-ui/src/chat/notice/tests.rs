@@ -111,7 +111,7 @@ fn server_auth_account_and_size_failures() {
         let n = notice(&fail("authentication_failed", Some(401), text), C);
         assert_eq!(
             (n.text.as_str(), n.detail.as_deref(), n.tooltip.as_deref()),
-            ("Claude can't use this account right now.", Some(text), Some(text))
+            ("Claude can't use this account right now.", Some(text), None)
         );
     }
     assert_eq!(notice(&fail("billing_error", None, "Add credits"), C).text, "Claude can't use this account right now.");
@@ -192,10 +192,7 @@ fn a_crash_and_a_failed_start_put_back_what_they_returned() {
     let start = |returned| exit_notice(&exit(&["No such file or directory (os error 2)"], true, false), returned, A);
     let Some(one) = start(1) else { panic!("a notice") };
     assert_eq!(one.text, "Antigravity couldn't start, so your message is back in the box.");
-    assert_eq!(
-        (one.detail.as_deref(), one.tooltip.as_deref()),
-        (Some("No such file or directory (os error 2)"), Some("No such file or directory (os error 2)"))
-    );
+    assert_eq!((one.detail.as_deref(), one.tooltip.as_deref()), (Some("No such file or directory (os error 2)"), None));
     assert_eq!(start(3).map(|n| n.text), Some("Antigravity couldn't start, so your messages are back in the box.".into()));
     assert_eq!(start(0).map(|n| n.text), Some("Antigravity couldn't start, so your message is back in the box.".into()));
     assert_eq!(exit_notice(&HostExit { closed: true, ..exit(&["bye"], false, true) }, 0, C), None, "a close is no crash");

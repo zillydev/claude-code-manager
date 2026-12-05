@@ -352,7 +352,8 @@ pub fn not_own_line(provider: Provider) -> String {
     format!("This folder's own commands show once {} has started here.", provider.who())
 }
 
-pub fn row_tooltip(name: &str) -> String {
+/// A row's key hint, its accessible description (the menu's keys need no tooltip over the next row).
+pub fn row_hint(name: &str) -> String {
     format!("/{name}: Enter runs it, Tab completes it")
 }
 

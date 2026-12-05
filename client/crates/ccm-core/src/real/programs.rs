@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use ccm_domain::Provider;
 
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, Sink};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink};
 use crate::util::lock;
 use crate::{agy, claude};
 
@@ -186,14 +186,32 @@ pub(super) struct RealFactory {
     pub(super) programs: Arc<Programs>,
 }
 
-impl DriverFactory for RealFactory {
-    fn start(&self, provider: Provider, mut spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
+impl RealFactory {
+    /// `spec` running the program a start would find now, on its `PATH`.
+    fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
         let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
         spec.program = found.program;
         spec.env.extend(found.path.map(|path| ("PATH".to_owned(), path)));
+        Ok(())
+    }
+}
+
+impl DriverFactory for RealFactory {
+    fn start(&self, provider: Provider, mut spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
+        self.resolve(provider, &mut spec)?;
         match provider {
             Provider::Claude => claude::ClaudeDriverFactory.start(provider, spec, sink),
             Provider::Agy => agy::AgyDriverFactory.start(provider, spec, sink),
+        }
+    }
+
+    fn probe(&self, provider: Provider, mut spec: DriverSpec, done: ProbeDone) {
+        if let Err(err) = self.resolve(provider, &mut spec) {
+            return done(Err(err));
+        }
+        match provider {
+            Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
+            Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
         }
     }
 }

@@ -1,12 +1,12 @@
-//! The model chip and the ⌥P menu's rows (`lib/model.ts`, `ModelChip.tsx`): Claude picks a model and its effort, Agy
-//! a model and its mode (the modes its CLI reports). The chip names what answers next: the host's settings, else the
-//! pick a send replays (the session's, else the provider's default, `ComposerDoc::pick_for`). The menu's keys and
-//! what a pick sends are in `menu`.
+//! The model chip and the ⌥P menu's rows (`lib/model.ts`, `ModelChip.tsx`): Claude picks a model, its effort and
+//! ultracode (when the CLI offers it), Agy a model and its mode (the modes its CLI reports). The chip names what
+//! answers next: the host's settings, else the pick a send replays (the session's, else the provider's default,
+//! `ComposerDoc::pick_for`). The menu's keys and what a pick sends are in `menu`.
 
 mod menu;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+use ccm_domain::backend::chat::{Applied, ChatInfo, ModelChoice};
 use ccm_domain::backend::composer::Pick;
 use ccm_domain::details::short_model;
 
@@ -70,6 +70,8 @@ pub struct Shown {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    /// Claude's ultracode; `None` where it is not offered.
+    pub ultracode: Option<bool>,
 }
 
 impl Shown {
@@ -81,29 +83,36 @@ impl Shown {
     }
 }
 
-/// `applied`: the host's last `Settings` (model, effort, mode), when a host runs.
-pub fn shown(applied: Option<&(Option<String>, Option<String>, Option<String>)>, pick: Option<&Pick>) -> Shown {
-    let (model, effort, mode) = applied.cloned().unwrap_or_default();
+/// `applied`: the host's last `Settings`, when a host runs. Ultracode is Claude's: once the host has said what answers,
+/// its word (none: the CLI does not offer it); before that the pick's, off unless picked.
+pub fn shown(provider: Provider, applied: Option<&Applied>, pick: Option<&Pick>) -> Shown {
+    let Applied { model, effort, mode, ultracode } = applied.cloned().unwrap_or_default();
+    let said = model.is_some() || ultracode.is_some();
+    let ultracode = match provider {
+        Provider::Agy => None,
+        Provider::Claude if said => ultracode,
+        Provider::Claude => Some(pick.and_then(|p| p.ultracode).unwrap_or(false)),
+    };
     Shown {
         model: model.or_else(|| pick.and_then(|p| p.model.clone())),
         effort: effort.or_else(|| pick.and_then(|p| p.effort.clone())),
         mode: mode.or_else(|| pick.and_then(|p| p.mode.clone())),
+        ultracode,
     }
 }
 
-/// The chip: `opus-5-5 · medium`, `gemini-3-flash · Plan first`; the model alone in a narrow pane; `Default model` when
-/// nothing is known.
+/// The chip: `opus-5-5 · medium`, `opus-5-5 · high · ultracode`, `gemini-3-flash · Plan first`; the model alone in a
+/// narrow pane; `Default model` when nothing is known.
 pub fn chip_text(provider: Provider, s: &Shown, narrow: bool) -> String {
     let Some(model) = s.model.as_deref() else { return "Default model".into() };
-    let model = short_model(model);
-    let second = match strip(provider) {
-        Strip::Effort => s.effort.clone(),
-        Strip::Mode => s.mode.as_deref().filter(|m| *m != "default").map(mode_label),
-    };
-    match second.filter(|_| !narrow) {
-        Some(second) => format!("{model} · {second}"),
-        None => model,
+    if narrow {
+        return short_model(model);
     }
+    let rest = match strip(provider) {
+        Strip::Effort => vec![s.effort.clone(), (s.ultracode == Some(true)).then(|| ULTRACODE_CHIP.to_string())],
+        Strip::Mode => vec![s.mode.as_deref().filter(|m| *m != "default").map(mode_label)],
+    };
+    std::iter::once(short_model(model)).chain(rest.into_iter().flatten()).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn chip_tooltip(provider: Provider) -> &'static str {
@@ -255,6 +264,9 @@ pub fn level_label(strip: Strip, level: &str) -> String {
 pub const ITS_DEFAULT: &str = "Its default";
 pub const MAX_NOTE: &str = "Max can use far more tokens and time. It is never saved as a default, so it applies to this session only.";
 pub const SESSION_BUTTON: &str = "This session only";
+pub const ULTRACODE: &str = "Ultracode";
+pub const ULTRACODE_ABOUT: &str = "Dynamic workflows on every task · this session only";
+const ULTRACODE_CHIP: &str = "ultracode";
 pub const SESSION_TOOLTIP: &str = "Use for this session only, without changing your default";
 
 pub fn more_label(hidden: usize) -> String {
@@ -269,16 +281,19 @@ pub fn running_line(provider: Provider) -> String {
     format!("{} is working: a change applies from its next step.", provider.who())
 }
 
-/// The menu's keys line, with the session-only button focused or not.
-pub fn keys_line(provider: Provider, session_focused: bool) -> String {
+/// The menu's keys line, with the session-only button focused or not; `ultracode` while its toggle shows.
+pub fn keys_line(provider: Provider, session_focused: bool, ultracode: bool) -> String {
     let noun = match strip(provider) {
         Strip::Effort => "effort",
         Strip::Mode => "mode",
     };
+    let toggle = if ultracode { " · U ultracode" } else { "" };
     if session_focused {
-        "A number or Enter switches this session only · Tab to go back · Esc to cancel".into()
+        format!("A number or Enter switches this session only · Tab to go back{toggle} · Esc to cancel")
     } else {
-        format!("A number or Enter saves as your default for new sessions · Tab for this session only · ← / → {noun} · Esc to cancel")
+        format!(
+            "A number or Enter saves as your default for new sessions · Tab for this session only · ← / → {noun}{toggle} · Esc to cancel"
+        )
     }
 }
 

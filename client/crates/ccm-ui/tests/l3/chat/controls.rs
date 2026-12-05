@@ -45,6 +45,8 @@ fn the_paperclip_and_a_drop_attach_images_and_a_chips_cross_removes_one() {
     let picked = rt.resolve_file_dialog_files(Some(vec![PathBuf::from(SHOT)]));
     assert!(picked.is_ok(), "{picked:?}");
     attached(&mut rt, 1);
+    // The chip's thumbnail decodes on a worker; a decode landing during the drag would hold its hover a frame.
+    rt.state.transcript_view().images.wait();
     settle(&mut rt);
     assert!(elements(&rt).has("attachment-0"), "the image's chip shows over the field");
     assert_eq!(elements(&rt).label("chat-action"), Some("Send (Enter)"), "an image alone can be sent");

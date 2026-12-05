@@ -1,8 +1,9 @@
 //! A prompt's or a reply's hover actions (`Turn.tsx` `TurnActions`): ⋯ opening Fork from here, Bookmark and Copy as
-//! image, how the last copy went (`image copied ✓`, `copy failed`), and `copy id`. Pinned out of the head's flow, so
-//! hiding them moves nothing; they draw at the row's live hover opacity, and an element at none takes no press. They
-//! show whole, and take keyboard focus, only while their menu is open, their fork or copy runs, or a copy's outcome or
-//! `copied ✓` shows.
+//! image, how the last copy went (`image copied ✓`, `copy failed`), and `copy id`. Pinned out of the head's flow in a
+//! slot that keeps the strip's height at rest too, as Tauri's in-flow invisible buttons do, so hiding them moves
+//! nothing and the head's gap sits under them; they draw at the row's live hover opacity, and an element at none takes
+//! no press. They show whole, and take keyboard focus, only while their menu is open, their fork or copy runs, or a
+//! copy's outcome or `copied ✓` shows.
 
 use rune::{El, Tx, el, row, text};
 
@@ -74,11 +75,18 @@ pub enum Hang {
     Right,
 }
 
-/// A zero-width slot in a head's row holding `actions` pinned out of flow from its top, hanging `hang` of it.
-pub fn slot(actions: Option<El>, hang: Hang, cx: &RowCtx) -> Option<El> {
-    let pinned = match hang {
-        Hang::Left => actions?.pin(None, Some(size::ZERO), Some(size::ZERO), None),
-        Hang::Right => actions?.pin(Some(cx.t.space.sm), Some(size::ZERO), None, None),
-    };
-    Some(el().key("actions-slot").w(size::ZERO).self_stretch().child(pinned))
+/// A zero-width slot in a head's row as tall as the strip, holding `actions` (when shown) pinned out of flow from its
+/// top, hanging `hang` of it.
+pub fn slot(actions: Option<El>, hang: Hang, cx: &RowCtx) -> El {
+    let slot = el().key("actions-slot").w(size::ZERO).min_h(strip_h(cx)).self_stretch();
+    let Some(a) = actions else { return slot };
+    slot.child(match hang {
+        Hang::Left => a.pin(None, Some(size::ZERO), Some(size::ZERO), None),
+        Hang::Right => a.pin(Some(cx.t.space.sm), Some(size::ZERO), None, None),
+    })
+}
+
+/// The strip's height: its taller bordered button, `copy id` or ⋯, at their shared padding.
+fn strip_h(cx: &RowCtx) -> f32 {
+    cx.t.small_control_h(cx.t.font.caption.line_px().max(ELLIPSIS_ICON))
 }

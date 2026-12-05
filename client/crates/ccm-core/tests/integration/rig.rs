@@ -303,6 +303,9 @@ impl Rig {
             let Event::TranscriptDelta { delta, .. } = &self.seen[at] else { panic!("not a delta") };
             transcript.turns.truncate(usize::try_from(delta.from).unwrap_or(usize::MAX));
             transcript.turns.extend(delta.turns.iter().cloned());
+            if let Some(title) = &delta.title {
+                transcript.title.clone_from(title);
+            }
             next = at + 1;
         }
         self.send(Command::CloseTranscript { view });

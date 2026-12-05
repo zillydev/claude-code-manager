@@ -9,13 +9,14 @@ use ccm_core::Backend;
 use ccm_core::persist::ConfigStore;
 use ccm_core::real::agy_store;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent};
+use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 use ccm_domain::{Command, Event, Provider, SessionId, SessionState};
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
 use serde_json::Value;
 
-use super::Rig;
+use super::{Rig, failed};
 use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
-use crate::{MAIN, sid};
+use crate::{MAIN, ended, sid};
 
 const LIVE: &str = "bbbbbbbb-2222-4222-8222-000000000002";
 
@@ -74,6 +75,81 @@ fn a_follower_sends_its_views_deltas_until_the_view_closes() {
     rig.until("the second view's delta", |e| matches!(e, Event::TranscriptDelta { view: 8, .. }));
     let stale = rig.seen[closed_at..].iter().any(|e| matches!(e, Event::TranscriptDelta { view: 7, .. }));
     assert!(!stale, "a closed view hears nothing more");
+}
+
+/// What `view` shows: its last render with every later delta folded in.
+fn shown(seen: &[Event], view: u64) -> Option<Transcript> {
+    let at = seen.iter().rposition(|e| matches!(e, Event::Transcript { view: v, .. } if *v == view))?;
+    let Event::Transcript { transcript, .. } = &seen[at] else { return None };
+    let mut shown = transcript.clone();
+    for event in &seen[at + 1..] {
+        if let Event::TranscriptDelta { view: v, delta } = event
+            && *v == view
+        {
+            shown.apply(delta.clone());
+        }
+    }
+    Some(shown)
+}
+
+fn says(transcript: &Transcript, prompt: &str, reply: &str) -> bool {
+    let user = transcript.turns.iter().any(|t| matches!(&t.kind, TurnKind::User { text, .. } if text == prompt));
+    let replied = transcript.turns.iter().any(|t| {
+        matches!(&t.kind, TurnKind::Assistant { blocks, .. } if blocks.iter().any(|b| matches!(b, Block::Text { text } if text.contains(reply))))
+    });
+    user && replied
+}
+
+#[test]
+fn a_new_claude_session_opens_empty_and_follows_its_file_once_listed() {
+    let mut rig = Rig::new();
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.send(Command::OpenTranscript { view: 3, session: s.clone(), branch: None });
+    let Event::Transcript { transcript, .. } = rig.until("the empty render", |e| matches!(e, Event::Transcript { view: 3, .. })) else {
+        panic!()
+    };
+    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Provider::Claude, 0));
+    rig.prompt(&s, "hello there");
+    rig.chat_until(&s, "the turn's end", ended);
+    rig.backend.poll_now();
+    while !shown(&rig.seen, 3).is_some_and(|t| says(&t, "hello there", "Echo: hello there")) {
+        rig.until("view 3's delta", |e| matches!(e, Event::TranscriptDelta { view: 3, .. }));
+    }
+    rig.send(Command::OpenTranscript { view: 4, session: s.clone(), branch: None });
+    let Event::Transcript { transcript, .. } = rig.until("the listed render", |e| matches!(e, Event::Transcript { view: 4, .. })) else {
+        panic!()
+    };
+    assert!(says(&transcript, "hello there", "Echo: hello there"), "{transcript:#?}");
+    assert!(!rig.seen.iter().any(|e| failed(e, "open transcript")), "{:#?}", rig.seen);
+}
+
+#[test]
+fn a_new_agy_session_opens_under_its_minted_id_and_again_after_the_rekey() {
+    let mut rig = Rig::new();
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Agy);
+    rig.send(Command::OpenTranscript { view: 4, session: s.clone(), branch: None });
+    let Event::Transcript { transcript, .. } = rig.until("the empty render", |e| matches!(e, Event::Transcript { view: 4, .. })) else {
+        panic!()
+    };
+    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Provider::Agy, 0));
+    rig.prompt(&s, "hello agy");
+    let Event::SessionRekeyed { to, .. } = rig.until("the rekey", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == s)) else {
+        panic!()
+    };
+    rig.send(Command::CloseTranscript { view: 4 });
+    rig.send(Command::OpenTranscript { view: 5, session: to.clone(), branch: None });
+    let Event::Transcript { transcript, .. } = rig.until("agy's render", |e| matches!(e, Event::Transcript { view: 5, .. })) else {
+        panic!()
+    };
+    assert_eq!((&transcript.session, transcript.provider), (&to, Provider::Agy));
+    if !rig.chats(&to).iter().any(ended) {
+        rig.chat_until(&to, "the turn's end", ended);
+    }
+    rig.backend.poll_now();
+    rig.drain();
+    assert!(!rig.seen.iter().any(|e| failed(e, "open transcript")), "{:#?}", rig.seen);
 }
 
 fn status(path: &Path) -> Option<(u64, Value)> {

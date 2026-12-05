@@ -7,13 +7,16 @@
 //!   writes them to name prompts and settle blocks, and at a turn's end to tell a failed turn apart (agy reports
 //!   upstream API errors as `end_turn`).
 //! - `driver`: the process shell over `process::ChildGroup` and its `DriverFactory`.
+//! - `probe`: `agy models`, which lists the models before any session of agy runs.
 
 mod driver;
+mod probe;
 pub mod rpc;
 pub mod steps;
 pub mod translate;
 
 pub use driver::{AgyDriver, AgyDriverFactory};
+pub use probe::{parse_models, probe};
 pub use translate::{Output, Translator};
 
 /// The arguments the driver adds after `DriverSpec::program_args`.

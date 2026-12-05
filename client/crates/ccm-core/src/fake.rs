@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex};
 
 pub use data::{DATA_SCENARIOS, LiveStart, SESSION_IDS, ScenarioData, scenario_data};
 pub use disk::{Disk, DiskTail};
-pub use driver::{FakeDriver, FakeDriverFactory};
+pub use driver::{FakeDriver, FakeDriverFactory, FakeProbes};
 pub use hooks::FakeHooks;
 pub use inject::BackendHooks;
-pub use script::{Beat, DriverScript, Reply, Start};
+pub use script::{Beat, DriverScript, FakeProbe, Reply, Start};
 pub use store::FAKE_AGY;
 
 use crate::hosts::{Hosts, MemoryPrompts};
@@ -183,7 +183,7 @@ impl FakeBackend {
 
     /// A test's handle on the scripted drivers (hold, release, inject, wait) and on the store's files and list.
     pub fn hooks(&self) -> BackendHooks {
-        BackendHooks::new(self.factory.hooks(), Arc::clone(&self.shared), self.hosts.clone())
+        BackendHooks::new(self.factory.hooks(), self.factory.probes(), Arc::clone(&self.shared), self.hosts.clone())
     }
 
     /// Every folder `Command::OpenInZed` opened, oldest first (the fake opens nothing).

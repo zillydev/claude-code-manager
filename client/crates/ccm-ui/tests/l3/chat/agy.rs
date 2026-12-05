@@ -1,23 +1,29 @@
 //! Antigravity through the pane: an `interaction_` choice and a `qN`/`qN_other` form answered end to end (the
 //! `Answer` the box sends and the wire payload the driver writes for it), a turn agy ends on `end_turn` over an
 //! upstream error drawn as a failed reply, a steer counted on the activity row, background work after the turn, and an
-//! agy older than 1.5 holding a mid-turn prompt in the queue until its turn ends.
+//! agy older than 1.5 holding a mid-turn prompt in the queue until its turn ends. A prompt draws once while its turn
+//! runs, on a new session agy renamed and on a follow-up alike, once its user step is on disk. A live tool call heads
+//! its card with its input, as the file will.
 
 use std::sync::Arc;
 
 use ccm_core::FakeBackend;
-use ccm_core::fake::hooks::STREAM;
+use ccm_core::fake::hooks::{LIVE, SETTLE, STREAM};
 use ccm_core::fake::{Beat, DriverScript, Reply};
 use ccm_domain::backend::chat::{ChatCommand, TurnFailure};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestCard};
+use ccm_domain::backend::transcript::TurnKind;
 use ccm_domain::machines::request::{AnswerPayload, FormValue, payload};
+use ccm_domain::{Provider, SessionId};
 use ccm_ui::State;
+use ccm_ui::state::transcript::RowKind;
+use ccm_ui::state::transcript::live::LiveRow;
 use rune::{Key, Mods, Runtime};
 
 use super::{answer_sent, scenario, text_of, until};
-use super::{enter, hosted, past_dwell, sends, settled, show};
+use super::{enter, hosted, parked, past_dwell, sends, settled, show};
 use crate::session_rows::ns;
-use crate::support::{SHIFT, data, elements, press, runtime_on, settle, sid, type_text};
+use crate::support::{SHIFT, click, data, elements, press, runtime_on, settle, sid, type_text};
 
 /// The card on screen, as the driver will encode the answer against it.
 fn head_card(rt: &Runtime<State>) -> RequestCard {
@@ -189,4 +195,99 @@ fn up_in_an_empty_box_takes_back_the_prompt_an_old_agy_holds() {
     assert_eq!(withdraws, 1, "↑ asks the held prompt back, not recall");
     assert_eq!(super::box_text(&rt), "Then update the docs.");
     assert!(rt.state.chat_queued().is_empty());
+}
+
+/// How many times `text` draws as a prompt: settled user turns plus live prompt rows.
+fn drawn_prompts(rt: &Runtime<State>, text: &str) -> usize {
+    let tv = rt.state.transcript_view();
+    let turns = tv.turns();
+    let settled = tv
+        .rows()
+        .iter()
+        .filter(|r| matches!(r.kind, RowKind::Turn(_)) && matches!(&turns[r.turn].kind, TurnKind::User { text: t, .. } if t == text));
+    let live = tv.live_rows().iter().filter(|r| matches!(&r.kind, RowKind::Live(LiveRow::Prompt { text: t }) if t == text));
+    settled.count() + live.count()
+}
+
+/// A new Agy session in `core` (agy renames it on its first send), shown with the caret in its box.
+fn new_agy_session(rt: &mut Runtime<State>) -> SessionId {
+    rt.update(|s, _| s.new_session(Provider::Agy, "/fake/code/core"));
+    settle(rt);
+    let Some(minted) = rt.state.active_id().cloned() else { panic!("the new session shows") };
+    click(rt, "composer");
+    minted
+}
+
+/// Sends `text` and waits for the turn's first block to park mid-stream, its user step on disk.
+fn send_parked_mid_stream(backend: &FakeBackend, rt: &mut Runtime<State>, minted: &SessionId, text: &str) {
+    backend.hooks().hold(minted, STREAM);
+    type_text(rt, text);
+    enter(rt);
+    parked(backend, rt, minted, STREAM);
+    settle(rt);
+}
+
+#[test]
+fn a_new_agy_sessions_first_prompt_and_a_follow_up_with_its_text_draw_once_while_their_turns_run() {
+    let backend = Arc::new(FakeBackend::from_data(data("agy-rekey")));
+    let mut rt = runtime_on(Arc::clone(&backend));
+    let minted = new_agy_session(&mut rt);
+    send_parked_mid_stream(&backend, &mut rt, &minted, "Start fresh.");
+    assert!(rt.state.active_id().is_some_and(|id| *id != minted), "the window follows the rename");
+    assert_eq!(drawn_prompts(&rt, "Start fresh."), 1, "the step on disk and the live prompt are one");
+    backend.hooks().release(&minted, STREAM);
+    settled(&backend, &mut rt, &minted);
+    settle(&mut rt);
+    assert_eq!(drawn_prompts(&rt, "Start fresh."), 1, "settled");
+    send_parked_mid_stream(&backend, &mut rt, &minted, "Start fresh.");
+    assert_eq!(drawn_prompts(&rt, "Start fresh."), 2, "the follow-up draws once, beside the first turn's step");
+    backend.hooks().release(&minted, STREAM);
+    settled(&backend, &mut rt, &minted);
+}
+
+#[test]
+fn a_transcript_opened_on_a_shown_step_hands_its_live_prompt_over() {
+    let backend = Arc::new(FakeBackend::from_data(data("agy-rekey")));
+    let mut rt = runtime_on(Arc::clone(&backend));
+    let minted = new_agy_session(&mut rt);
+    backend.hooks().hold(&minted, LIVE);
+    type_text(&mut rt, "Start fresh.");
+    enter(&mut rt);
+    parked(&backend, &mut rt, &minted, LIVE);
+    crate::transcript::open(&mut rt, ns(0xe21).as_str());
+    backend.hooks().hold(&minted, STREAM);
+    backend.hooks().release(&minted, LIVE);
+    parked(&backend, &mut rt, &minted, STREAM);
+    let Some(renamed) = rt.state.data().rekeyed.get(&minted).cloned() else { panic!("agy renamed the session") };
+    show(&mut rt, &renamed);
+    assert_eq!(rt.state.chat().map(|c| c.live.prompts().len()), Some(0), "the open handed the prompt over");
+    assert_eq!(drawn_prompts(&rt, "Start fresh."), 1);
+    backend.hooks().release(&minted, STREAM);
+    settled(&backend, &mut rt, &minted);
+}
+
+#[test]
+fn a_live_agy_tool_call_heads_its_card_with_its_input_and_keeps_it_when_the_file_takes_over() {
+    let mut d = data("agy-streaming");
+    let id = sid(&ns(0x301));
+    let reply = Reply::new(vec![Beat::tool("manage_task", r#"{"Action":"list"}"#, "No tasks."), Beat::text("Nothing runs.")]);
+    d.scripts.insert(id.clone(), DriverScript::agy(vec![reply]));
+    d.live[0].hold = vec![SETTLE.into()];
+    let backend = Arc::new(FakeBackend::from_data(d));
+    let mut rt = runtime_on(Arc::clone(&backend));
+    show(&mut rt, &id);
+    parked(&backend, &mut rt, &id, SETTLE);
+    settle(&mut rt);
+    let tv = rt.state.transcript_view();
+    let live = tv.live_rows().iter().find_map(|r| match &r.kind {
+        RowKind::Live(LiveRow::Reply { blocks, .. }) => blocks.iter().find(|b| b.tool.as_deref() == Some("manage_task")).cloned(),
+        _ => None,
+    });
+    assert!(live.is_some_and(|b| b.done && b.text == r#"{"Action":"list"}"#), "the call is live, its input in: {:?}", tv.live_rows());
+    assert_eq!(text_of(&rt, "tool-name").as_deref(), Some("manage_task:"));
+    assert_eq!(text_of(&rt, "tool-summary").as_deref(), Some("list"));
+    backend.hooks().release(&id, SETTLE);
+    settled(&backend, &mut rt, &id);
+    settle(&mut rt);
+    assert_eq!(text_of(&rt, "tool-summary").as_deref(), Some("list"), "the settled row heads it the same");
 }

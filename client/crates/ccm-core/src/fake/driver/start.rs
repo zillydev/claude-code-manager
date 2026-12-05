@@ -47,55 +47,58 @@ impl Player {
     }
 
     fn info(&self) -> ChatInfo {
-        let model = |id: &str, label: &str, efforts: &[&str], description: &str| ModelChoice {
-            id: id.into(),
-            label: label.into(),
-            efforts: efforts.iter().map(|e| e.to_string()).collect(),
-            description: Some(description.to_owned()).filter(|d| !d.is_empty()),
-        };
-        // Both CLIs' own commands are builtin (Agy's whole ACP list is, as its translator reads it).
-        let command = |name: &str, description: &str| SlashCommand {
-            name: name.into(),
-            description: description.into(),
-            argument_hint: None,
-            aliases: Vec::new(),
-            builtin: true,
-        };
-        let version = Some(self.script.version.clone());
-        match self.provider {
-            Provider::Claude => ChatInfo {
-                provider: Provider::Claude,
-                version,
-                models: vec![
-                    model("claude-opus-4-5", "Opus 4.5", &["low", "medium", "high"], "For complex work and everyday tasks"),
-                    model("claude-sonnet-4-5", "Sonnet 4.5", &["low", "medium", "high"], "Most efficient for simpler tasks"),
-                    model("claude-haiku-4-5", "Haiku 4.5", &[], "Fastest for quick answers"),
-                    model("claude-opus-4-1", "Opus 4.1", &["low", "medium", "high", "xhigh", "max"], "The previous Opus"),
-                    model("claude-sonnet-4", "Sonnet 4", &["low", "medium", "high"], "The previous Sonnet"),
-                    model("claude-opus-4", "Opus 4", &["low", "medium", "high"], "Kept for older sessions"),
-                ],
-                commands: if self.script.commands.is_empty() {
-                    vec![command("compact", "Compact the conversation"), command("review", "Review the changes")]
-                } else {
-                    self.script.commands.clone()
-                },
-                modes: Vec::new(),
-                account: Some("fake@example.com".into()),
-                session: None,
+        scripted_info(self.provider, &self.script.version, &self.script.commands, &self.file)
+    }
+}
+
+/// What a scripted `provider` CLI at `version` says of itself (`commands` in place of its usual few), as a host of the
+/// session it names `file` reports it.
+pub(super) fn scripted_info(provider: Provider, version: &str, commands: &[SlashCommand], file: &SessionId) -> ChatInfo {
+    let model = |id: &str, label: &str, efforts: &[&str], description: &str| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        description: Some(description.to_owned()).filter(|d| !d.is_empty()),
+    };
+    // Both CLIs' own commands are builtin (Agy's whole ACP list is, as its translator reads it).
+    let command = |name: &str, description: &str| SlashCommand {
+        name: name.into(),
+        description: description.into(),
+        argument_hint: None,
+        aliases: Vec::new(),
+        builtin: true,
+    };
+    let version = Some(version.to_owned());
+    match provider {
+        Provider::Claude => ChatInfo {
+            provider: Provider::Claude,
+            version,
+            models: vec![
+                model("claude-opus-4-5", "Opus 4.5", &["low", "medium", "high"], "For complex work and everyday tasks"),
+                model("claude-sonnet-4-5", "Sonnet 4.5", &["low", "medium", "high"], "Most efficient for simpler tasks"),
+                model("claude-haiku-4-5", "Haiku 4.5", &[], "Fastest for quick answers"),
+                model("claude-opus-4-1", "Opus 4.1", &["low", "medium", "high", "xhigh", "max"], "The previous Opus"),
+                model("claude-sonnet-4", "Sonnet 4", &["low", "medium", "high"], "The previous Sonnet"),
+                model("claude-opus-4", "Opus 4", &["low", "medium", "high"], "Kept for older sessions"),
+            ],
+            commands: if commands.is_empty() {
+                vec![command("compact", "Compact the conversation"), command("review", "Review the changes")]
+            } else {
+                commands.to_vec()
             },
-            Provider::Agy => ChatInfo {
-                provider: Provider::Agy,
-                version,
-                models: vec![
-                    model("gemini-3-pro-high", "Gemini 3 Pro (high)", &[], ""),
-                    model("gemini-3-flash", "Gemini 3 Flash", &[], ""),
-                ],
-                commands: vec![command("plan", "Plan before acting")],
-                modes: ["default", "accept-edits", "plan"].map(str::to_owned).to_vec(),
-                account: None,
-                session: Some(self.file.clone()),
-            },
-        }
+            modes: Vec::new(),
+            account: Some("fake@example.com".into()),
+            session: None,
+        },
+        Provider::Agy => ChatInfo {
+            provider: Provider::Agy,
+            version,
+            models: vec![model("gemini-3-pro-high", "Gemini 3 Pro (high)", &[], ""), model("gemini-3-flash", "Gemini 3 Flash", &[], "")],
+            commands: vec![command("plan", "Plan before acting")],
+            modes: ["default", "accept-edits", "plan"].map(str::to_owned).to_vec(),
+            account: None,
+            session: Some(file.clone()),
+        },
     }
 }
 

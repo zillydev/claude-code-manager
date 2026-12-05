@@ -8,6 +8,7 @@ mod commands;
 mod composer;
 mod list;
 mod live;
+mod probe;
 mod worker;
 
 use std::path::{Path, PathBuf};

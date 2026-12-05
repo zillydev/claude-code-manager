@@ -2,8 +2,20 @@
 //! not events: the driver turns them into the `ChatEvent`s and file lines its provider's real driver and store produce.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{SlashCommand, TurnFailure};
+use ccm_domain::backend::chat::{Applied, SlashCommand, TurnFailure};
 use ccm_domain::backend::request::RequestCard;
+
+/// How a provider's scripted CLI answers a probe of what it offers (`DriverFactory::probe`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FakeProbe {
+    /// At once: Claude all it says at a start, Agy its models alone (as `agy models` lists them).
+    #[default]
+    Answer,
+    /// It cannot say, for this reason.
+    Fail(String),
+    /// Not until a test's `BackendHooks::answer_probe` or `fail_probe`.
+    Hold,
+}
 
 /// One session's scripted CLI.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,8 +24,8 @@ pub struct DriverScript {
     /// What `ChatInfo.version` reports; an Agy older than 1.5.0 refuses a steer.
     pub version: String,
     pub start: Start,
-    /// The model, effort and mode it starts on; a `DriverSpec`'s own win.
-    pub settings: (Option<String>, Option<String>, Option<String>),
+    /// The settings it starts on; a `DriverSpec`'s own win. Claude offers ultracode, off; Agy none.
+    pub settings: Applied,
     /// One reply per turn, oldest first, shared by every host of the session; past the last, a turn echoes its prompt.
     pub replies: Vec<Reply>,
     /// Agy's `session/new` names a conversation it starts afresh: a session `NewSession` minted is renamed (its
@@ -30,7 +42,12 @@ impl DriverScript {
             provider: Provider::Claude,
             version: "2.1.332".to_owned(),
             start: Start::Live,
-            settings: (Some("claude-opus-4-5".to_owned()), Some("high".to_owned()), Some("default".to_owned())),
+            settings: Applied {
+                model: Some("claude-opus-4-5".to_owned()),
+                effort: Some("high".to_owned()),
+                mode: Some("default".to_owned()),
+                ultracode: Some(false),
+            },
             replies,
             rekeys: false,
             commands: Vec::new(),
@@ -43,7 +60,12 @@ impl DriverScript {
             provider: Provider::Agy,
             version: "1.5.22".to_owned(),
             start: Start::Live,
-            settings: (Some("gemini-3-pro-high".to_owned()), Some("high".to_owned()), Some("default".to_owned())),
+            settings: Applied {
+                model: Some("gemini-3-pro-high".to_owned()),
+                effort: Some("high".to_owned()),
+                mode: Some("default".to_owned()),
+                ultracode: None,
+            },
             replies,
             rekeys: false,
             commands: Vec::new(),

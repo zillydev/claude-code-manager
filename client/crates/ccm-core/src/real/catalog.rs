@@ -77,12 +77,16 @@ impl Shared {
         lock(&self.catalog.listing).rows.clone()
     }
 
+    /// `session`'s row as discovery last listed it.
+    pub(super) fn listed(&self, session: &SessionId) -> Option<SessionRow> {
+        lock(&self.catalog.listing).rows.iter().find(|r| &r.id == session).cloned()
+    }
+
     /// `session`'s row, discovering again first when the roots changed since (a file written a moment ago).
     pub(super) fn row(&self, session: &SessionId) -> Option<SessionRow> {
-        let find = |s: &Shared| lock(&s.catalog.listing).rows.iter().find(|r| &r.id == session).cloned();
-        find(self).or_else(|| {
+        self.listed(session).or_else(|| {
             self.refresh(false);
-            find(self)
+            self.listed(session)
         })
     }
 }

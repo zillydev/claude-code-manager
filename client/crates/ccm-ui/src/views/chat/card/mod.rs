@@ -69,13 +69,12 @@ fn row_ctx(s: &State, t: &Theme) -> Rc<RowCtx> {
 
 /// A row the card's keys choose and, with `press`, a press too (`OptionRow`): the highlighted one on the hover fill inside
 /// a hairline in the accent, a pressable one filled under the pointer.
-fn option_row(key: String, active: bool, tooltip: &str, press: Option<usize>, t: &Theme) -> El {
+fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &Theme) -> El {
     let key_is_first = key == card_option(0);
     let r = row()
         .key(key)
         .role("option")
-        .label(tooltip.to_owned())
-        .help(tooltip.to_owned())
+        .label(hint.to_owned())
         .checked(active)
         .w_full()
         .items_start()

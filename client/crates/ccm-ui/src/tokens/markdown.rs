@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rune::{Color, Span, TextStyle};
 use rune_kit::markdown::{Style, Table};
 use rune_kit::syntax::{Syntax as Kind, SyntaxTheme};
-use rune_kit::{Kit, MarkdownStyle, ScrollBarStyle};
+use rune_kit::{Kit, MarkdownStyle};
 
 use super::transcript::QUOTE_RULE;
 use super::{Theme, radii, size};
@@ -252,12 +252,6 @@ pub fn table_min_w(table: &Table, t: &Theme) -> f32 {
     }
     let pad = 2.0 * t.font.t.code_block.size * CELL_PAD_EM.0;
     cols.iter().map(|w| w + pad).sum::<f32>() + 2.0 * TABLE_OUTLINE + TABLE_SLOP
-}
-
-/// The bar under a table that scrolls sideways: Rune's `overflow: auto` thumb, shown at rest so a cut table reads as
-/// one that scrolls.
-pub fn table_bar(t: &Theme) -> ScrollBarStyle {
-    ScrollBarStyle::native(t.p.thumb, t.p.thumb_hover).horizontal().always_visible()
 }
 
 /// highlight.js's classes as `index.css` colours them, onto rune-kit's token kinds.

@@ -58,7 +58,13 @@ fn a_key_and_drag_walk_collapses_resizes_and_closes_settings() {
 fn the_narrow_window_snaps_with_every_control_inside_it() {
     let run = render(&Job::snap("inbox-narrow-snap", "inbox", Some("820x560")));
     assert_eq!(png_size(&run.png), Some((1640, 1120)), "820×560 at scale 2");
-    assert_eq!(run.tree.session_rows().len(), 12, "every row is built, the lower ones scrolled away");
+    let rows = run.tree.session_rows();
+    let last = rows.last().and_then(|id| run.tree.element(&format!("session:{id}"))).map(|e| e.top);
+    assert!(
+        last.is_some_and(|top| top > 560.0),
+        "the rows run past the window, the lower ones scrolled away: {} built, the last at {last:?}",
+        rows.len()
+    );
     for key in ["tab-strip", "filter-controls", "new-session", "sort-bar", "list-footer", "empty-state"] {
         assert!(run.tree.has(key), "{key}");
     }

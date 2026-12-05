@@ -55,11 +55,8 @@ impl Player {
 
     pub(super) fn tool(&mut self, name: &str, input_json: &str, output: &str, is_error: bool) {
         let id = format!("toolu_fake_{:x}_{}", self.host, self.blocks);
-        // Claude streams a call's input; agy reports the call whole.
-        let deltas = match self.provider {
-            Provider::Claude => vec![input_json.to_owned()],
-            Provider::Agy => Vec::new(),
-        };
+        // Both CLIs report a call's input before its block stops: Claude in pieces, agy whole.
+        let deltas = [input_json.to_owned()];
         if self.block(BlockKind::ToolUse, &deltas, Some(Call { name, id: &id, input_json })).is_none() {
             return;
         }
@@ -94,13 +91,15 @@ impl Player {
     }
 
     pub(super) fn flush_steers(&mut self) {
-        for text in std::mem::take(&mut self.steers) {
-            self.user_step(text);
+        for (prompt, text) in std::mem::take(&mut self.steers) {
+            self.user_step(&prompt, text);
         }
     }
 
-    pub(super) fn user_step(&mut self, text: String) {
+    /// Agy's user step for `prompt`, named before it is written, as the hosts layer names it before a tail shows it.
+    pub(super) fn user_step(&mut self, prompt: &PromptId, text: String) {
         let step = self.line();
+        self.emit(ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: step.clone() });
         self.write(step, TurnKind::User { text, images: Vec::new() }, |_| ());
     }
 
@@ -117,7 +116,9 @@ impl Player {
                 // Claude names the prompts on the turn's first message; agy on every message of the turn.
                 let prompts = if self.provider == Provider::Agy || !self.streamed { self.turn.clone() } else { Vec::new() };
                 self.streamed = true;
-                self.emit(ChatEvent::StreamStart { message_id: id.clone(), model: self.settings.0.clone(), prompts });
+                // Agy's translator streams no effort, so its stand-in doesn't either.
+                let effort = self.settings.effort.clone().filter(|_| self.provider == Provider::Claude);
+                self.emit(ChatEvent::StreamStart { message_id: id.clone(), model: self.settings.model.clone(), effort, prompts });
                 (id, 0)
             }
         };
@@ -143,7 +144,7 @@ impl Player {
             Provider::Claude => vec![message_id.to_owned()],
             Provider::Agy => Vec::new(),
         };
-        let (model, effort) = (self.settings.0.clone(), self.settings.1.clone());
+        let (model, effort) = (self.settings.model.clone(), self.settings.effort.clone());
         let fresh =
             Turn { message_ids: message_ids.clone(), ..self.turn_at(uuid.clone(), TurnKind::Assistant { model, effort, blocks: vec![] }) };
         self.disk.write(&self.file, |turns| {

@@ -12,7 +12,7 @@ use ccm_domain::machines::request::CardKey;
 use rune::{Key, KeyEvent, PhysicalKeyCode};
 
 pub use dock::{CardFocusKey, Held, RowKey, card_focus_key, row_key};
-pub use pane::{PaneCtx, PaneKey, pane_key};
+pub use pane::{PaneCtx, PaneKey, pane_key, reaches_box};
 pub use sheet::{KEYS_TITLE, pane_keys};
 
 /// Said for ⌥T and ⌥O, which chat cannot honour.
@@ -73,6 +73,15 @@ impl<'a> Press<'a> {
             _ => None,
         };
         typed.map(|c| c.to_ascii_lowercase())
+    }
+
+    /// The letter key `letter` (lowercase) in either case (Caps Lock types `U`): by what it types under the layout, and
+    /// by position (`code`) where the layout types no Latin letter there (Cyrillic, Greek).
+    pub(crate) fn letter_key(&self, letter: char, code: PhysicalKeyCode) -> bool {
+        match self.letter() {
+            Some(typed) if typed.is_ascii_alphabetic() => typed == letter,
+            _ => self.code == Some(code),
+        }
     }
 
     pub fn id(&self) -> KeyId {

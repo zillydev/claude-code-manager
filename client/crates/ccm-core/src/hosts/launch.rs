@@ -1,13 +1,15 @@
-//! How a host's CLI starts: the program and its environment per provider, the user's Agy settings, and whether a
-//! session resumes its file or starts fresh.
+//! How a host's CLI starts: the program and its environment per provider, the user's Agy settings, whether a session
+//! resumes its file or starts fresh, and what an untitled Claude session asks its title with.
 
 use std::path::{Path, PathBuf};
 
+use ccm_domain::backend::chat::Applied;
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
 
 use crate::agy::steps;
-use crate::driver::{DriverInput, DriverSpec};
+use crate::claude::title_hint;
+use crate::driver::{DriverInput, DriverSpec, TitleHint};
 
 /// One CLI's command line and environment, before the driver's own arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub(super) struct Wants {
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) mode: Option<String>,
+    pub(super) ultracode: bool,
 }
 
 impl Wants {
@@ -56,11 +59,28 @@ impl Wants {
                     next.effort = None;
                 }
             }
-            DriverInput::SetEffort { effort } => next.effort.clone_from(effort),
+            DriverInput::SetEffort { effort } => {
+                // Claude's CLI turns ultracode off when the level moves; a kept toggle follows as its own SetUltracode.
+                if provider == Provider::Claude && *effort != next.effort {
+                    next.ultracode = false;
+                }
+                next.effort.clone_from(effort);
+            }
             DriverInput::SetMode { mode } => next.mode = Some(mode.clone()),
+            DriverInput::SetUltracode { on } if provider == Provider::Claude => next.ultracode = *on,
             _ => {}
         }
         next
+    }
+
+    /// What answers once a host starts on these wants: ultracode is Claude's alone.
+    pub(super) fn applied(&self, provider: Provider) -> Applied {
+        Applied {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            mode: self.mode.clone(),
+            ultracode: (provider == Provider::Claude).then_some(self.ultracode),
+        }
     }
 }
 
@@ -81,55 +101,87 @@ impl Launch {
     /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`.
     pub fn resumes(&self, provider: Provider, session: &SessionId) -> bool {
         match provider {
-            Provider::Claude => claude_file_exists(&self.claude_root, session),
+            Provider::Claude => claude_file(&self.claude_root, session).is_some(),
             Provider::Agy => self.agy_db(session).is_file(),
         }
     }
 
     /// The spec a host of `session` in `cwd` starts with.
     pub(super) fn spec(&self, provider: Provider, session: &SessionId, cwd: &Path, wants: &Wants) -> DriverSpec {
-        let cli = match provider {
-            Provider::Claude => &self.claude,
-            Provider::Agy => &self.agy,
+        let (resume, title) = match provider {
+            Provider::Claude => match claude_file(&self.claude_root, session) {
+                Some(file) => (true, title_hint(&file)),
+                None => (false, Some(TitleHint::default())),
+            },
+            Provider::Agy => (self.resumes(provider, session), None),
         };
         let mut spec = DriverSpec {
-            session: session.clone(),
-            cwd: cwd.to_path_buf(),
-            resume: self.resumes(provider, session),
-            program: cli.program.clone(),
-            program_args: cli.args.clone(),
-            env: cli.env.clone(),
-            env_remove: cli.env_remove.clone(),
+            resume,
+            title,
             model: wants.model.clone(),
             effort: wants.effort.clone(),
             mode: wants.mode.clone(),
+            ultracode: wants.ultracode && provider == Provider::Claude,
+            ..self.base(provider, session, cwd)
         };
-        match provider {
-            Provider::Claude => {
-                if let Some(dir) = &self.claude_config_dir {
-                    spec.env.push(("CLAUDE_CONFIG_DIR".into(), dir.display().to_string()));
-                }
+        if provider == Provider::Agy {
+            if self.agy_config.auto_approve {
+                spec.program_args.push("--dangerously-skip-permissions".into());
             }
-            Provider::Agy => {
-                spec.env.push(("HOME".into(), self.agy_home.display().to_string()));
-                if self.agy_config.auto_approve {
-                    spec.program_args.push("--dangerously-skip-permissions".into());
-                }
-                if self.agy_config.sandbox {
-                    spec.program_args.push("--sandbox".into());
-                }
-                let mode = self.agy_config.execution_mode.as_str();
-                if spec.mode.is_none() && AGY_MODES.contains(&mode) {
-                    spec.mode = Some(mode.to_string());
-                }
+            if self.agy_config.sandbox {
+                spec.program_args.push("--sandbox".into());
+            }
+            let mode = self.agy_config.execution_mode.as_str();
+            if spec.mode.is_none() && AGY_MODES.contains(&mode) {
+                spec.mode = Some(mode.to_string());
             }
         }
         spec
     }
+
+    /// The spec a probe of `provider`'s CLI runs with: its program and environment as a host's, none of a host's flags,
+    /// in the provider's own folder (never a session's, which may be any project).
+    pub(super) fn probe_spec(&self, provider: Provider, session: &SessionId) -> DriverSpec {
+        let folder = match provider {
+            Provider::Claude => &self.claude_root,
+            Provider::Agy => &self.agy_home,
+        };
+        self.base(provider, session, folder)
+    }
+
+    /// `provider`'s program and environment in `cwd`: Claude on `claude_config_dir`, agy under `agy_home`.
+    fn base(&self, provider: Provider, session: &SessionId, cwd: &Path) -> DriverSpec {
+        let cli = match provider {
+            Provider::Claude => &self.claude,
+            Provider::Agy => &self.agy,
+        };
+        let mut env = cli.env.clone();
+        match provider {
+            Provider::Claude => {
+                env.extend(self.claude_config_dir.iter().map(|dir| ("CLAUDE_CONFIG_DIR".into(), dir.display().to_string())))
+            }
+            Provider::Agy => env.push(("HOME".into(), self.agy_home.display().to_string())),
+        }
+        DriverSpec {
+            session: session.clone(),
+            cwd: cwd.to_path_buf(),
+            resume: false,
+            program: cli.program.clone(),
+            program_args: cli.args.clone(),
+            env,
+            env_remove: cli.env_remove.clone(),
+            model: None,
+            effort: None,
+            mode: None,
+            ultracode: false,
+            title: None,
+        }
+    }
 }
 
-fn claude_file_exists(root: &Path, session: &SessionId) -> bool {
+/// `session`'s `projects/*/<id>.jsonl` under `root`, when it has one.
+fn claude_file(root: &Path, session: &SessionId) -> Option<PathBuf> {
     let name = format!("{}.jsonl", session.as_str());
-    let Ok(projects) = std::fs::read_dir(root.join("projects")) else { return false };
-    projects.filter_map(Result::ok).any(|project| project.path().join(&name).is_file())
+    let projects = std::fs::read_dir(root.join("projects")).ok()?;
+    projects.filter_map(Result::ok).map(|project| project.path().join(&name)).find(|file| file.is_file())
 }

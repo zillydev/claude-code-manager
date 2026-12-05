@@ -1,9 +1,9 @@
 //! What Claude says about itself: `initialize`'s answer (version, models, commands, plan), `system/commands_changed`,
-//! and `get_settings`' `applied` (the model and effort that answer next). The account's email and organization are
-//! never read.
+//! and `get_settings`' `applied` (the model, effort and ultracode that answer next) and whether the user's settings ask for
+//! thinking summaries. The account's email and organization are never read.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatInfo, ModelChoice, SlashCommand};
+use ccm_domain::backend::chat::{Applied, ChatInfo, ModelChoice, SlashCommand};
 use serde_json::Value;
 
 use crate::util::str_at;
@@ -50,10 +50,22 @@ pub(super) fn commands(list: Option<&Value>) -> Vec<SlashCommand> {
         .collect()
 }
 
-/// `get_settings`' `applied`: the model and effort that answer next; none for any other answer.
-pub(super) fn applied(answer: &Value) -> Option<(Option<String>, Option<String>)> {
+/// `get_settings`' `applied`: the model, effort and ultracode that answer next (no mode, which it never names);
+/// none for any other answer. Ultracode is none unless `ultracodeAvailable` says hosts should offer it.
+pub(super) fn applied(answer: &Value) -> Option<Applied> {
     let applied = answer.get("applied")?;
-    Some((str_at(applied, "model").map(str::to_string), str_at(applied, "effort").map(str::to_string)))
+    let offered = applied.get("ultracodeAvailable").and_then(Value::as_bool) == Some(true);
+    Some(Applied {
+        model: str_at(applied, "model").map(str::to_string),
+        effort: str_at(applied, "effort").map(str::to_string),
+        mode: None,
+        ultracode: offered.then(|| applied.get("ultracode").and_then(Value::as_bool).unwrap_or(false)),
+    })
+}
+
+/// `get_settings`' `effective.showThinkingSummaries`: the user's settings ask for thinking summaries.
+pub(super) fn wants_summaries(answer: &Value) -> bool {
+    answer.get("effective").and_then(|e| e.get("showThinkingSummaries")).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {

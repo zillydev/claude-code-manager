@@ -39,7 +39,7 @@ pub struct Draft {
     pub at_ms: i64,
 }
 
-/// The model, effort and mode chosen for a session (or as a provider's default). A pick with no part still keeps its
+/// The model, effort, mode and ultracode chosen for a session (or as a provider's default). A pick with no part still keeps its
 /// time, so a transcript's `/model` from before it is never taken over it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
@@ -49,6 +49,9 @@ pub struct Pick {
     pub effort: Option<String>,
     #[serde(default)]
     pub mode: Option<String>,
+    /// Claude's ultracode, for this session only: a provider's default never holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
     pub at_ms: i64,
 }
 

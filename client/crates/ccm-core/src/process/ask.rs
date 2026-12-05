@@ -1,0 +1,87 @@
+//! `ask_once`: one short-lived CLI run that answers a question and ends (`claude -p`'s `initialize`, `agy models`),
+//! bounded by a deadline and run in a `ChildGroup` like every host, so it can never outlive the app.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::process::Command;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
+use crate::timing;
+use crate::util::{lock, thread};
+
+/// What the CLI said so far: a stdout line, or the end of stdout with the last lines of its stderr.
+pub enum Heard<'a> {
+    Line(&'a str),
+    End { stderr: &'a [String] },
+}
+
+/// Runs `command`, writes `lines` to its stdin (none closes it at once), and hands `answer` each stdout line, then the
+/// end, until it decides; the CLI is then let go (stdin closed, `timing::CLOSE_GRACE` to exit) and its group ended.
+/// An end `answer` leaves undecided, or `within` passing first, is an error saying why.
+pub fn ask_once<T>(
+    command: Command,
+    lines: &[String],
+    within: Duration,
+    mut answer: impl FnMut(Heard<'_>) -> Option<Result<T, String>>,
+) -> Result<T, String> {
+    let deadline = Instant::now() + within;
+    let Spawned { mut group, stdin, stdout, stderr } = ChildGroup::spawn(command, drop).map_err(|e| e.to_string())?;
+    let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
+    let (heard, hear) = mpsc::channel::<Option<String>>();
+    let (err_done, err_ended) = mpsc::channel::<()>();
+    let threads = thread("ccm-ask-stdout", move || {
+        each_line(stdout, |line| drop(heard.send(Some(line.to_owned()))));
+        heard.send(None).ok();
+    })
+    .and_then(|()| {
+        let tail = Arc::clone(&tail);
+        thread("ccm-ask-stderr", move || {
+            keep_tail(stderr, &tail);
+            drop(err_done);
+        })
+    });
+    if let Err(err) = threads {
+        group.terminate();
+        return Err(format!("could not start the threads reading it: {err}"));
+    }
+    let mut stdin = (!lines.is_empty()).then_some(stdin);
+    for line in lines {
+        // A CLI that already exited says why on stderr, which the end reports.
+        if let Some(pipe) = stdin.as_mut()
+            && pipe.write_all(format!("{line}\n").as_bytes()).and_then(|()| pipe.flush()).is_err()
+        {
+            stdin = None;
+        }
+    }
+    let (decided, answered) = loop {
+        match hear.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(line)) => {
+                if let Some(decided) = answer(Heard::Line(&line)) {
+                    break (decided, true);
+                }
+            }
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                err_ended.recv_timeout(timing::PIPE_DRAIN).ok();
+                let stderr: Vec<String> = lock(&tail).iter().cloned().collect();
+                break (answer(Heard::End { stderr: &stderr }).unwrap_or_else(|| Err(unanswered(&stderr))), true);
+            }
+            Err(RecvTimeoutError::Timeout) => break (Err(format!("no answer within {within:?}")), false),
+        }
+    };
+    drop(stdin);
+    // A CLI that answered exits on stdin's end by itself (Claude in under a second); one that hung is ended now.
+    if !answered || group.wait_timeout(timing::CLOSE_GRACE).is_none() {
+        group.terminate();
+    }
+    decided
+}
+
+fn unanswered(stderr: &[String]) -> String {
+    match stderr.iter().rev().find(|l| !l.trim().is_empty()) {
+        Some(last) => format!("it ended without answering: {last}"),
+        None => "it ended without answering".to_owned(),
+    }
+}

@@ -4,9 +4,9 @@
 use ccm_core::driver::{DriverError, DriverInput};
 use ccm_core::fake::hooks::{ASK, CANCEL_REPLY, EXITED, IDLE, LIVE, STREAM};
 use ccm_core::fake::{Beat, DriverScript, FakeDriverFactory, Reply, scenario_data};
-use ccm_domain::backend::chat::{ChatEvent, HostPhase, PromptId, PromptStage};
+use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, PromptId, PromptStage};
 use ccm_domain::backend::request::RequestAnswer;
-use ccm_domain::backend::transcript::TurnKind;
+use ccm_domain::backend::transcript::{Block, TurnKind};
 use ccm_domain::{Provider, SessionId};
 
 use super::{Host, first_choice, kinds, last_card, session};
@@ -63,6 +63,28 @@ fn a_prompt_mid_turn_steers_and_lands_between_the_blocks() {
     assert_eq!(shape, ["User", "Assistant", "User", "Assistant"]);
     let started: Vec<&ChatEvent> = host.seen.iter().filter(|e| matches!(e, ChatEvent::StreamStart { .. })).collect();
     assert!(matches!(started[..], [ChatEvent::StreamStart { prompts, .. }] if prompts.len() == 1), "one message for the turn");
+    host.check_settled();
+}
+
+#[test]
+fn a_tool_beat_streams_its_input_before_its_stop_as_the_file_holds_it() {
+    let input_json = r#"{"Action":"list"}"#;
+    let mut host = host(vec![Reply::new(vec![Beat::tool("manage_task", input_json, "No tasks.")])]);
+    host.prompt("any tasks?", false);
+    assert_eq!(host.settle().0, IDLE);
+    let start = host.seen.iter().position(|e| matches!(e, ChatEvent::BlockStart { tool_name: Some(n), .. } if n == "manage_task"));
+    let tail = &host.seen[start.unwrap_or_else(|| panic!("no tool block"))..];
+    let delta = tail.iter().position(|e| matches!(e, ChatEvent::Delta { text, .. } if text == input_json));
+    let stop = tail.iter().position(|e| matches!(e, ChatEvent::BlockStop { .. }));
+    assert!(delta.is_some() && delta < stop, "{tail:?}");
+    let summaries: Vec<String> = host
+        .turns()
+        .iter()
+        .flat_map(|t| if let TurnKind::Assistant { blocks, .. } = &t.kind { blocks.clone() } else { Vec::new() })
+        .filter_map(|b| if let Block::ToolCall { summary, .. } = b { Some(summary) } else { None })
+        .collect();
+    assert_eq!(summaries, [ccm_core::store::tool_summary("manage_task", input_json)]);
+    assert_eq!(summaries, ["list"]);
     host.check_settled();
 }
 
@@ -146,7 +168,10 @@ fn a_stop_before_the_session_opens_cancels_the_prompts_it_holds() {
     factory.hooks().release(&id, LIVE);
     assert_eq!(host.settle().0, IDLE);
     assert!(!kinds(&host.seen).contains(&"turn_ended".to_owned()), "the cancelled prompt never runs");
-    assert!(host.seen.iter().any(|e| matches!(e, ChatEvent::Settings { mode: Some(m), .. } if m == "plan")), "other inputs still run");
+    assert!(
+        host.seen.iter().any(|e| matches!(e, ChatEvent::Settings(Applied { mode: Some(m), .. }) if m == "plan")),
+        "other inputs still run"
+    );
     host.check_settled();
 }
 

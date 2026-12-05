@@ -6,7 +6,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};
 
 use super::activity::marker;
-use super::{COMPOSER, COMPOSER_BOX};
+use super::{COMPOSER, COMPOSER_BOX, MODEL_CHIP};
 use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{CONTEXT_TOOLTIP, Glyph, context_label};
 use crate::chat::model::{chip_name, chip_tooltip};
@@ -18,7 +18,7 @@ use crate::tokens::chat::{
 use crate::tokens::glyphs::CLOSE;
 use crate::tokens::glyphs::chat::{ARROW_UP_BOLD, CORNER_DOWN_LEFT, PAPERCLIP, SQUARE_FILLED};
 use crate::tokens::{Theme, opacity, radii, size};
-use crate::views::parts::{button, glyph};
+use crate::views::parts::{button, glyph, hard_scrolling};
 
 /// The paperclip's tooltip: what it opens.
 const ATTACH_TOOLTIP: &str = "Attach images (or paste or drop them in the box)";
@@ -47,7 +47,7 @@ pub(super) fn composer(s: &State, narrow: bool, max_h: f32, floor: Option<usize>
         .pt(t.space.sm)
         .shrink()
         .min_h(size::ZERO)
-        .child(auto_grow(field, COMPOSER_MIN_LINES, COMPOSER_MAX_LINES).max_h(max_h));
+        .child(hard_scrolling(auto_grow(field, COMPOSER_MIN_LINES, COMPOSER_MAX_LINES).max_h(max_h), t));
     let card = col().key(COMPOSER_BOX).w_full();
     // Down to its floor, or its own lines when fewer (soft wraps aside); with images it keeps its height (their chips
     // wrap).
@@ -108,7 +108,7 @@ fn attachments(s: &State, t: &Theme) -> Option<El> {
 fn toolbar(s: &State, narrow: bool, t: &Theme) -> El {
     let p = t.p;
     let provider = s.chat_provider();
-    let chip = button(row().key("model-chip").label(provider.map_or("Model", chip_name)).help(provider.map_or("", chip_tooltip)))
+    let chip = button(row().key(MODEL_CHIP).label(provider.map_or("Model", chip_name)).help(provider.map_or("", chip_tooltip)))
         .shrink()
         .min_w(size::ZERO)
         .px(t.chip_pad())
@@ -148,8 +148,10 @@ fn action(s: &State, t: &Theme) -> El {
     let p = t.p;
     let b = s.chat_button();
     let role = b.role;
-    let shell = button(row().key("chat-action").label(b.tooltip.clone()).help(b.tooltip.clone()).h(SEND).center().radius(radii::PILL))
-        .preserve_focus_on_press(true);
+    let shell =
+        button(row().key("chat-action").label(b.tooltip.clone()).h(SEND).center().radius(radii::PILL)).preserve_focus_on_press(true);
+    // A pill already shows its label and ↵; only the round Send and Stop need the tooltip.
+    let shell = if b.label.is_none() { shell.help(b.tooltip.clone()) } else { shell };
     let shell = match (b.label, b.glyph) {
         (Some(label), _) => shell
             .px(t.pill_pad())

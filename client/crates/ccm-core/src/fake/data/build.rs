@@ -50,6 +50,7 @@ impl Scene {
             live: Vec::new(),
             images: BTreeMap::new(),
             fresh: BTreeMap::new(),
+            probes: BTreeMap::new(),
             composer: ccm_domain::backend::composer::ComposerDoc::default(),
             returned: BTreeMap::new(),
             pending: BTreeMap::new(),

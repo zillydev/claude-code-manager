@@ -1,0 +1,216 @@
+//! The live tail's rows over the settled ones: what draws, and the reader's folds on live blocks keyed where the file
+//! will hold them, so a part opened while it streams stays open through a rename and once the file takes it over.
+
+use ccm_domain::appearance;
+use ccm_domain::backend::chat::{BlockKind, ChatEvent};
+use ccm_domain::backend::transcript::{Block, TranscriptDelta, Turn};
+use ccm_domain::machines::host::LiveTurn;
+
+use super::super::live::{LiveRow, drawn};
+use super::super::rows::Slot;
+use super::super::{FoldKey, Part, RowKind, TranscriptView};
+use super::{bash_call, opened, rebuild, reply, text, user};
+
+const BASH: &str = r#"{"command":"cargo test"}"#;
+
+/// `events` folded into a fresh live turn streaming message `m1`.
+fn streamed(events: &[ChatEvent]) -> LiveTurn {
+    let mut live = LiveTurn::new();
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
+    for e in events {
+        live.apply(e);
+    }
+    live
+}
+
+fn start(index: u32, block: BlockKind) -> ChatEvent {
+    let (tool_name, tool_id) = match block {
+        BlockKind::ToolUse => (Some("Bash".into()), Some("toolu_1".into())),
+        _ => (None, None),
+    };
+    ChatEvent::BlockStart { message_id: "m1".into(), index, block, tool_name, tool_id }
+}
+
+fn delta(index: u32, text: &str) -> ChatEvent {
+    ChatEvent::Delta { message_id: "m1".into(), index, text: text.into() }
+}
+
+fn stop(index: u32) -> ChatEvent {
+    ChatEvent::BlockStop { message_id: "m1".into(), index }
+}
+
+fn settled(index: u32, uuid: &str) -> ChatEvent {
+    ChatEvent::Settled { message_id: "m1".into(), index, uuid: uuid.into() }
+}
+
+/// Reply `a1` as the file holds message `m1`'s lines so far: one block per line.
+fn held(blocks: Vec<Block>) -> Turn {
+    let lines = blocks.len();
+    Turn { message_ids: vec!["m1".into(); lines], ..reply("a1", blocks) }
+}
+
+/// The file now holds `turns` from turn `from` on; the rows and the tail again.
+fn written(tv: &mut TranscriptView, from: u32, turns: Vec<Turn>, live: &LiveTurn, mode: &str) {
+    assert!(tv.delta(1, TranscriptDelta { from, turns, ..TranscriptDelta::default() }));
+    rebuild(tv, mode, &[]);
+    tv.live(Some(live), false, appearance::by_id(mode));
+}
+
+fn live_reply(tv: &TranscriptView) -> Option<(&str, &str, &[Slot])> {
+    tv.live_rows().iter().find_map(|r| match &r.kind {
+        RowKind::Live(LiveRow::Reply { open, .. }) => Some((r.key.as_str(), r.id.as_str(), open.as_slice())),
+        _ => None,
+    })
+}
+
+fn settled_open(tv: &TranscriptView, at: usize) -> Vec<Slot> {
+    match tv.rows().get(at).map(|r| &r.kind) {
+        Some(RowKind::Turn(tr)) => tr.open.clone(),
+        _ => panic!("no turn row {at}"),
+    }
+}
+
+fn bash() -> Block {
+    let Block::ToolCall { id, name, result, .. } = bash_call("toolu_1") else { unreachable!() };
+    Block::ToolCall { id, name, input_json: BASH.into(), summary: "cargo test".into(), result }
+}
+
+#[test]
+fn a_live_call_opens_where_the_file_will_hold_it_and_stays_open_once_it_does() {
+    let mut tv = opened(vec![user("u1", "go"), held(vec![text("Running.")])]);
+    let live = streamed(&[
+        start(0, BlockKind::Text),
+        delta(0, "Running."),
+        stop(0),
+        settled(0, "a1"),
+        start(1, BlockKind::ToolUse),
+        delta(1, BASH),
+    ]);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    let Some(ext) = tv.extension("turn:a1").cloned() else { panic!("the call continues a1: {:?}", tv.live_rows()) };
+    assert_eq!((ext.id.as_str(), ext.base, ext.open.as_slice()), ("a1", 1, &[][..]), "block 1 of a1, closed by default");
+
+    tv.folds.set(FoldKey::new("a1", Some(1), Part::Input), true);
+    tv.folds.set(FoldKey::new("a1", Some(1), Part::Output), true);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    let Some(open) = tv.extension("turn:a1").cloned() else { panic!("still live") };
+    assert_eq!(open.open, [(Some(1), Part::Input), (Some(1), Part::Output)]);
+    assert_ne!(open.rev, ext.rev, "the press rebuilds what draws it");
+
+    written(&mut tv, 1, vec![held(vec![text("Running."), bash()])], &live, "default");
+    assert!(tv.extension("turn:a1").is_none() && tv.live_rows().is_empty(), "the file holds it all");
+    assert_eq!(settled_open(&tv, 1), [(Some(1), Part::Input), (Some(1), Part::Output)], "the settled card stays open");
+}
+
+#[test]
+fn a_fresh_replys_folds_follow_it_to_its_uuid_and_into_the_file() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    let mut live = streamed(&[start(0, BlockKind::Thinking), delta(0, "Plan it."), stop(0), start(1, BlockKind::ToolUse), delta(1, BASH)]);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert_eq!(live_reply(&tv), Some(("live:m1", "live:m1", &[][..])), "keyed by its message until a block settles");
+    tv.folds.set(FoldKey::new("live:m1", Some(0), Part::Thinking), true);
+    tv.folds.set(FoldKey::new("live:m1", Some(1), Part::Input), true);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    let both = [(Some(0), Part::Thinking), (Some(1), Part::Input)];
+    assert_eq!(live_reply(&tv).map(|r| r.2), Some(&both[..]));
+
+    live.apply(&settled(0, "a1"));
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert_eq!(live_reply(&tv), Some(("turn:a1", "a1", &both[..])), "its folds go with it to its uuid");
+
+    written(&mut tv, 1, vec![held(vec![Block::thinking("Plan it.")])], &live, "default");
+    assert_eq!(settled_open(&tv, 1), [(Some(0), Part::Thinking)], "the settled ∴ line stays open");
+    let Some(ext) = tv.extension("turn:a1") else { panic!("the call continues a1") };
+    assert_eq!((ext.base, ext.open.as_slice()), (1, &[(Some(1), Part::Input)][..]));
+
+    written(&mut tv, 1, vec![held(vec![Block::thinking("Plan it."), bash()])], &live, "default");
+    assert_eq!(settled_open(&tv, 1), both, "and so does the settled card");
+}
+
+#[test]
+fn a_reply_the_file_holds_before_its_uuid_is_named_carries_its_folds_to_the_settled_row() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    let live = streamed(&[start(0, BlockKind::Thinking), delta(0, "Plan it."), stop(0)]);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    tv.folds.set(FoldKey::new("live:m1", Some(0), Part::Thinking), true);
+    written(&mut tv, 1, vec![held(vec![Block::thinking("Plan it.")])], &live, "default");
+    assert!(tv.live_rows().is_empty(), "{:?}", tv.live_rows());
+    assert_eq!(settled_open(&tv, 1), [(Some(0), Part::Thinking)]);
+}
+
+#[test]
+fn live_parts_open_as_the_mode_says_until_the_reader_says_otherwise() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    rebuild(&mut tv, "truncated", &[]);
+    let live = streamed(&[start(0, BlockKind::Thinking), delta(0, "Plan it."), stop(0), start(1, BlockKind::ToolUse), delta(1, BASH)]);
+    tv.live(Some(&live), false, appearance::by_id("truncated"));
+    let all = [(Some(0), Part::Thinking), (Some(1), Part::Input), (Some(1), Part::Output)];
+    assert_eq!(live_reply(&tv).map(|r| r.2), Some(&all[..]), "Truncated opens every live part");
+    tv.folds.set(FoldKey::new("live:m1", Some(0), Part::Thinking), false);
+    tv.live(Some(&live), false, appearance::by_id("truncated"));
+    assert_eq!(live_reply(&tv).map(|r| r.2), Some(&all[1..]), "the reader's close wins");
+    tv.mode_changed();
+    rebuild(&mut tv, "default", &[]);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert_eq!(live_reply(&tv).map(|r| r.2), Some(&[][..]), "Default closes them all");
+}
+
+/// Headless Claude streams real thinking as an empty block: like a settled reply, a live one draws no `∴` for it and
+/// has no row (so no head) until something the mode draws streams, while a Stop that cut it still says so.
+#[test]
+fn a_live_reply_of_real_thinking_alone_has_no_row_until_a_summary_or_text_does() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    let mut live = LiveTurn::new();
+    let start = ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: Some("high".into()), prompts: Vec::new() };
+    live.apply(&start);
+    live.apply(&ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Thinking, tool_name: None, tool_id: None });
+    live.apply(&ChatEvent::BlockStop { message_id: "m1".into(), index: 0 });
+    let reply_rows =
+        |tv: &TranscriptView| tv.live_rows().iter().filter(|r| matches!(&r.kind, RowKind::Live(LiveRow::Reply { .. }))).count();
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert_eq!(reply_rows(&tv), 0, "real thinking alone: {:?}", tv.live_rows());
+    tv.live(Some(&live), true, appearance::by_id("default"));
+    assert!(tv.live_rows().iter().any(|r| r.kind == RowKind::Live(LiveRow::Stopped)), "the Stop still shows");
+
+    let mut summarized = live.clone();
+    summarized.apply(&ChatEvent::BlockStart {
+        message_id: "m1".into(),
+        index: 1,
+        block: BlockKind::Thinking,
+        tool_name: None,
+        tool_id: None,
+    });
+    summarized.apply(&ChatEvent::Delta { message_id: "m1".into(), index: 1, text: "Weigh the cache.".into() });
+    tv.live(Some(&summarized), false, appearance::by_id("default"));
+    assert_eq!(reply_rows(&tv), 1, "a summary draws");
+    let Some(RowKind::Live(LiveRow::Reply { blocks, .. })) = tv.live_rows().first().map(|r| &r.kind) else { panic!() };
+    let (_, drawn) = drawn(appearance::by_id("default"), blocks);
+    assert_eq!(drawn, [1], "only the summary, never the empty block");
+    assert_eq!(blocks[1].effort.as_deref(), Some("high"));
+    tv.live(Some(&summarized), false, appearance::by_id("conversation"));
+    assert_eq!(reply_rows(&tv), 0, "a mode hiding summaries hides it again");
+}
+
+/// Summaries off, the file holds a reply's real thinking (a turn with no row) while its next block streams: the live
+/// row is already that turn's row, keyed and indexed as the file will draw it.
+#[test]
+fn a_reply_continuing_real_thinking_draws_as_the_row_its_turn_becomes() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    let live = streamed(&[start(0, BlockKind::Thinking), stop(0), settled(0, "a1"), start(1, BlockKind::ToolUse), delta(1, BASH)]);
+    written(&mut tv, 1, vec![held(vec![Block::thinking("")])], &live, "default");
+    assert_eq!(tv.rows().len(), 1, "real thinking alone draws no row");
+    let base = |tv: &TranscriptView| match tv.live_rows().first().map(|r| &r.kind) {
+        Some(RowKind::Live(LiveRow::Reply { base, .. })) => Some(*base),
+        _ => None,
+    };
+    assert_eq!((live_reply(&tv), base(&tv)), (Some(("turn:a1", "a1", &[][..])), Some(1)), "a1's key, the call at block 1");
+
+    tv.folds.set(FoldKey::new("a1", Some(1), Part::Input), true);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert_eq!(live_reply(&tv).map(|r| r.2), Some(&[(Some(1), Part::Input)][..]));
+
+    written(&mut tv, 1, vec![held(vec![Block::thinking(""), bash()])], &live, "default");
+    assert!(tv.live_rows().is_empty(), "the file holds it all");
+    assert_eq!(tv.rows().last().map(|r| r.key.as_str()), Some("turn:a1"), "the same key, so the row stays mounted");
+    assert_eq!(settled_open(&tv, 1), [(Some(1), Part::Input)], "the settled card is the one the reader opened");
+}

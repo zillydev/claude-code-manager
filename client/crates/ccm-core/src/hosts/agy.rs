@@ -1,7 +1,8 @@
 //! What only the hosts layer can do for Agy, since it alone sees both the wire and the session's database: name each
-//! prompt by its user step and settle live blocks on the answering steps as agy writes them (its file holds neither a
-//! prompt's id nor an API message id), classify a turn once it ends (agy reports upstream errors as `end_turn`, and a
-//! `refusal`'s reset time is only in its error step), and follow the session to the id agy's `session/new` minted.
+//! prompt by its user step, on the wire's reads or a view tail's, and settle live blocks on the answering steps as agy
+//! writes them (its file holds neither a prompt's id nor an API message id), classify a turn once it ends (agy reports
+//! upstream errors as `end_turn`, and a `refusal`'s reset time is only in its error step), and follow the session to
+//! the id agy's `session/new` minted.
 
 use std::collections::VecDeque;
 
@@ -46,12 +47,14 @@ struct AgyTurn {
     last_user: Option<String>,
 }
 
-/// What an event asks of the steps: nothing, a read, or a read that ends the turn or stretch (every block settles).
+/// What an event asks of the steps: nothing, a read, a read that ends the turn or stretch (every block settles), or a
+/// view's tail read the database (only prompts are named).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Read {
     No,
     Some,
     Ending,
+    Names,
 }
 
 impl Step<'_> {
@@ -95,7 +98,7 @@ impl Step<'_> {
             _ => Read::No,
         };
         if read != Read::No {
-            self.agy_read(session, host, read == Read::Ending);
+            self.agy_read(session, host, read);
         }
         let failure = match &event {
             ChatEvent::TurnEnded { interrupted, .. } => self.agy_turn_ended(session, *interrupted),
@@ -115,10 +118,22 @@ impl Step<'_> {
         }
     }
 
+    /// A view's tail read `session`'s database: the user steps agy wrote since the last read name their prompts now, so
+    /// a window hears each name before the delta that draws its step.
+    pub(super) fn agy_steps_written(&mut self, session: &SessionId) {
+        let Some(host) = self.st.registry.slot(session).map(|s| s.host) else { return };
+        let waiting = agy_session(&mut self.st.sessions, session).is_some_and(|s| s.agy.begun && !s.agy.unnamed.is_empty());
+        if waiting {
+            self.agy_read(session, host, Read::Names);
+        }
+    }
+
     /// Reads the steps agy added: user steps name the prompts it took, in order, and a new answering step settles the
     /// finished blocks before it. At the end of a turn or detached stretch every live block settles, and a turn's
-    /// prompt with no user step of its own (a steer agy folded in) shares the turn's.
-    fn agy_read(&mut self, session: &SessionId, host: u64, ending: bool) {
+    /// prompt with no user step of its own (a steer agy folded in) shares the turn's. `Read::Names` stops at the first
+    /// answering step, which the next wire event's read still finds fresh, so blocks settle as they would without it.
+    fn agy_read(&mut self, session: &SessionId, host: u64, read: Read) {
+        let ending = read == Read::Ending;
         let db = self.st.launch.agy_db(session);
         let Ok(cid) = uuid::Uuid::parse_str(session.as_str()) else { return };
         let Some(s) = agy_session(&mut self.st.sessions, session).filter(|s| s.agy.begun) else { return };
@@ -130,12 +145,17 @@ impl Step<'_> {
         let a = &mut s.agy;
         let mut fresh = false;
         for row in &rows {
+            // None of these holds a block of the model's answer.
+            let answers =
+                !matches!(row.step_type, AgyStep::USER_INPUT | AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE);
+            if answers && read == Read::Names {
+                break;
+            }
             a.read = a.read.max(Some(row.idx));
-            match row.step_type {
-                AgyStep::USER_INPUT => a.users.push_back((row.idx, uuid_of(row))),
-                // None of these holds a block of the model's answer.
-                AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE => {}
-                _ => (a.answer, fresh) = (Some(uuid_of(row)), true),
+            if row.step_type == AgyStep::USER_INPUT {
+                a.users.push_back((row.idx, uuid_of(row)));
+            } else if answers {
+                (a.answer, fresh) = (Some(uuid_of(row)), true);
             }
         }
         let mut settles = Vec::new();

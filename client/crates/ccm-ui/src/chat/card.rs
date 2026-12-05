@@ -130,9 +130,10 @@ pub fn kept_row(kept: &str) -> String {
     format!("Your answer: {kept}")
 }
 
-/// A row's tooltip: a multi-select ticks, anything else chooses; a strict permission's Allow is two keys away. A card
-/// with more than Allow and Deny (Agy's) names no key, as its rows sit any number of steps away.
-pub fn row_tooltip(card: &RequestCard, s: &CardState, row: usize) -> &'static str {
+/// A row's key hint, its accessible label (sighted users read it on the keys line): a multi-select ticks, anything else
+/// chooses; a strict permission's Allow is two keys away. A card with more than Allow and Deny (Agy's) names no key, as
+/// its rows sit any number of steps away.
+pub fn row_hint(card: &RequestCard, s: &CardState, row: usize) -> &'static str {
     match (permission(card), question(card, s)) {
         (Some(p), _) if !two_way(p) => "Choose (Enter)",
         (Some(p), _) => match (row == 0, p.default_deny) {

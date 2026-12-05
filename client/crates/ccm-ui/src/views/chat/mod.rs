@@ -24,8 +24,10 @@ pub use start::start;
 
 /// The box's field, which focus and the caret name.
 pub const COMPOSER: &str = "composer";
-/// The box around it, which the dock's menus anchor to.
+/// The box around it, which the `/` menu hangs over.
 pub const COMPOSER_BOX: &str = "composer-box";
+/// The model chip, which its menu hangs over.
+pub const MODEL_CHIP: &str = "model-chip";
 
 /// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, and the ⌘/ sheet.
 pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {

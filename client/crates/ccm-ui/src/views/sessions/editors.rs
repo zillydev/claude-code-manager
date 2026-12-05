@@ -67,6 +67,6 @@ fn note(s: &State, t: &Theme) -> El {
         .on_submit(|s: &mut State, _tx: &mut Tx| s.editing.draft.insert("\n"))
         .on_input_key(on_note_key);
     let save = filled_button("note-save", "Save", Tone::Accent, t).label("Save (⌘Return)").on_press(State::save_editor);
-    let grown = parts::boxed(auto_grow(field, NOTE_LINES.0, NOTE_LINES.1), t);
+    let grown = parts::boxed(parts::hard_scrolling(auto_grow(field, NOTE_LINES.0, NOTE_LINES.1), t), t);
     col().w_full().gap(t.space.sm).child(grown).child(actions("note-cancel", save, t))
 }

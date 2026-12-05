@@ -1,7 +1,7 @@
-//! A turn's actions through Rune's real input: the head's ⋯ shows only while its row is hovered and takes no press
-//! while hidden; its menu and a right-click's (`No actions` on a turn that is neither a prompt nor a reply) close on
-//! Escape; Bookmark and Remove bookmark round trip into the head's `⚑` and the lane; `copy id` copies the head uuid;
-//! and Fork from here opens the fork in the window that asked, and only there, tagged as its source.
+//! A turn's actions through Rune's real input: the head's ⋯ shows only while its row is hovered and takes no press while hidden, and sits
+//! in its head a gap over the prompt's bubble or the reply's blocks; its menu and a right-click's (`No actions` on a turn that is neither a
+//! prompt nor a reply) close on Escape; Bookmark and Remove bookmark round trip into the head's `⚑` and the lane; `copy id` copies the head
+//! uuid; and Fork from here opens the fork in the window that asked, and only there, tagged as its source.
 
 use ccm_core::Command;
 use ccm_domain::backend::meta::SessionMeta;
@@ -67,6 +67,27 @@ fn the_more_button_shows_only_while_its_turn_is_hovered_and_takes_no_press_hidde
     assert_eq!(items(&rt), ["Fork from here", "Bookmark", "Copy as image"]);
     escape(&mut rt);
     assert!(!elements(&rt).has("turn-menu"), "Escape closes it");
+}
+
+/// The head keeps the strip's height at rest, so the bordered buttons sit inside it with its gap (`mb-1`) clear above
+/// the prompt's bubble or the reply's first block, and showing them moves nothing.
+#[test]
+fn hover_actions_sit_in_their_head_a_gap_over_the_body_and_move_nothing() {
+    let mut rt = window();
+    let gap = ccm_ui::tokens::theme(rt.state.config(), true).chat().head;
+    for (row, body) in [("turn:u1", "bubble"), ("turn:a1", "blocks")] {
+        let rest = rect_in(&rt, row, body);
+        hover(&mut rt, row);
+        assert_eq!(shown(&rt, row), 1.0, "{row}'s actions show");
+        let head = rect_in(&rt, row, "head");
+        for button in ["copy-id".to_owned(), more_key(row)] {
+            let [_, y, _, h] = rect_in(&rt, row, &button);
+            assert!(y >= head[1] - 0.5, "{row}'s {button} at {y} rises above its head at {}", head[1]);
+            let clear = rest[1] - (y + h);
+            assert!(clear >= gap - 0.5, "{row}'s {button} ends {clear} over its {body}, under the head's gap {gap}");
+        }
+        assert_eq!(rect_in(&rt, row, body), rest, "showing {row}'s actions moves its {body}");
+    }
 }
 
 #[test]

@@ -52,6 +52,8 @@ pub fn call(row_: &Row, tr: &TurnRow, at: usize, card: &Card, cx: &RowCtx, embed
             output::body(out, card.output_lines, thumbs, part.sizing(Part::Output, card), found(Field::Result), cx)
         }
         (Some(_), false) => part.row(Part::Output, format!("output · {}", lines_label(card.output_lines))),
+        // A live call is still running: where its result will go stays empty.
+        (None, _) if tr.pending => col(),
         (None, true) => output::none(cx),
         (None, false) => part.row(Part::Output, "output · no result".to_owned()),
     });

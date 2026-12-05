@@ -45,6 +45,8 @@ pub fn spec(session: &SessionId) -> DriverSpec {
         model: None,
         effort: None,
         mode: None,
+        ultracode: false,
+        title: None,
     }
 }
 

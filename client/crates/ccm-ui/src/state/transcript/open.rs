@@ -70,6 +70,7 @@ impl State {
     pub(in crate::state) fn transcript_opened(&mut self, view: u64, transcript: Transcript) {
         if self.transcript.opened(view, transcript) {
             self.rebuild_rows();
+            self.hand_over_live();
             self.take_handoff();
         }
     }
@@ -77,9 +78,17 @@ impl State {
     pub(in crate::state) fn transcript_delta(&mut self, view: u64, delta: TranscriptDelta) {
         if self.transcript.delta(view, delta) {
             self.rebuild_rows();
-            if let Some(id) = self.transcript.session() {
-                self.shared.hand_over(id, self.transcript.turns());
-            }
+            self.hand_over_live();
+        }
+    }
+
+    /// The fold lets go of what the shown file holds; a rewound branch is not the file's tip, so it hands over nothing.
+    fn hand_over_live(&self) {
+        if self.transcript.branched() {
+            return;
+        }
+        if let Some(id) = self.transcript.session() {
+            self.shared.hand_over(id, self.transcript.turns());
         }
     }
 
@@ -88,7 +97,7 @@ impl State {
         let fold = self.transcript.session().and_then(|id| self.data.chat.get(id)).cloned();
         let ended = |c: &SessionChat| c.activity.as_ref().and_then(|a| a.ended).map(|e| e.outcome);
         let stopped = fold.as_ref().is_some_and(|c| !c.busy() && ended(c) == Some(TurnOutcome::Stopped));
-        self.transcript.live(fold.as_ref().map(|c| &c.live), stopped);
+        self.transcript.live(fold.as_ref().map(|c| &c.live), stopped, self.mode);
     }
 
     /// The rows again, after the turns, the mode, the folds, the bookmarks or the list's forks changed.
@@ -221,12 +230,12 @@ impl State {
 
     /// ↑: to the very top.
     pub fn jump_top(&mut self, tx: &mut Tx) {
-        tx.scroll_to(SCROLL, size::ZERO, size::ZERO);
+        tx.scroll_to_instant(SCROLL, size::ZERO, size::ZERO);
     }
 
     /// ↓: to the newest turn, which the scroll follows from there.
     pub fn jump_latest(&mut self, tx: &mut Tx) {
-        tx.scroll_to_bottom(SCROLL);
+        tx.scroll_to_bottom_instant(SCROLL);
     }
 
     /// The reader opened or closed a part; closing one find holds open keeps it closed while find's active match

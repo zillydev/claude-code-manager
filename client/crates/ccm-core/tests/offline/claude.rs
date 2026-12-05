@@ -3,10 +3,13 @@
 
 mod driver;
 mod edges;
+mod probe;
 mod recordings;
 mod requests;
 mod scripted;
+mod title;
 mod turns;
+mod ultracode;
 mod wire;
 
 use std::path::{Path, PathBuf};
@@ -128,7 +131,7 @@ pub fn shape(events: &[ChatEvent]) -> Vec<String> {
                 ChatEvent::TurnEnded { ok, interrupted, local, .. } => format!("ended:ok={ok},interrupted={interrupted},local={local}"),
                 ChatEvent::Failure { failure } => format!("failure:{}", failure.kind),
                 ChatEvent::Info { .. } => "info".into(),
-                ChatEvent::Settings { .. } => "settings".into(),
+                ChatEvent::Settings(_) => "settings".into(),
                 ChatEvent::Refused { what, .. } => format!("refused:{what}"),
                 ChatEvent::Delta { .. } | ChatEvent::Activity { .. } => return None,
                 other => format!("{other:?}"),

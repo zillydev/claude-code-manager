@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use ccm_domain::backend::chat::{
-    Activity, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
 };
 use ccm_domain::machines::host::{LiveTurn, TurnClock};
 use ccm_domain::machines::queue::{Capabilities, Queue, Stage};
@@ -24,6 +24,9 @@ pub(super) struct Session {
     pub(super) lock: RequestLock,
     /// The current turn as the CLI streamed it, for snapshots; reset when the turn ends (the file holds it then).
     pub(super) live: LiveTurn,
+    /// The file's uuid for each of the current turn's prompts `PromptSettled` named (Agy's user steps), for snapshots:
+    /// `live` holds no prompts to carry them.
+    pub(super) named: Vec<(PromptId, String)>,
     pub(super) run: RunState,
     pub(super) activity: Activity,
     /// The driver's last row before the host stamped it: a re-stamp starts from it, since a stamped row's
@@ -39,9 +42,9 @@ pub(super) struct Session {
     pub(super) pended: BTreeSet<PromptId>,
     /// The withdrawable prompts the windows were last told.
     pub(super) withdrawable: Vec<PromptId>,
-    pub(super) settings: (Option<String>, Option<String>, Option<String>),
+    pub(super) settings: Applied,
     pub(super) info: Option<ChatInfo>,
-    /// Model, effort and mode chosen before a host runs, applied when it starts.
+    /// Model, effort, mode and ultracode chosen before a host runs, applied when it starts.
     pub(super) wants: Wants,
     /// The CLI's driver while it runs; taken when the host is closed, dropped when it exits.
     pub(super) driver: Option<Box<dyn ChatDriver>>,
@@ -57,6 +60,7 @@ impl Session {
             queue: Queue::new(Capabilities::for_provider(provider, None)),
             lock: RequestLock::new(),
             live: LiveTurn::new(),
+            named: Vec::new(),
             run: RunState::Idle,
             activity: Activity::default(),
             step: Activity::default(),
@@ -66,7 +70,7 @@ impl Session {
             returned: 0,
             pended: BTreeSet::new(),
             withdrawable: Vec::new(),
-            settings: (None, None, None),
+            settings: Applied::default(),
             info: None,
             wants: Wants::default(),
             driver: None,
@@ -76,13 +80,19 @@ impl Session {
 
     /// The host is gone: what only that host knew goes with it.
     pub(super) fn host_ended(&mut self) {
-        self.live = LiveTurn::new();
+        self.end_turn();
         self.run = RunState::Idle;
         self.activity = Activity::default();
         self.step = Activity::default();
         self.clock = TurnClock::new();
         self.agy = AgySteps::default();
         self.driver = None;
+    }
+
+    /// The file holds the turn (or Agy's detached stretch): a snapshot from now on starts after it.
+    pub(super) fn end_turn(&mut self) {
+        self.live = LiveTurn::new();
+        self.named.clear();
     }
 
     /// What the session list and the close guard read: asked while a card pends or an answer is in flight, running
@@ -111,13 +121,16 @@ impl Session {
 
     /// `cached` is the provider's info, answered when the session has none of its own.
     pub(super) fn snapshot(&self, phase: HostPhase, cached: Option<&ChatInfo>) -> ChatSnapshot {
-        let prompts = self.queue.prompts().iter().map(|p| (p.id.clone(), p.text.clone(), stage(p.stage))).collect();
+        let prompts: Vec<_> = self.queue.prompts().iter().map(|p| (p.id.clone(), p.text.clone(), stage(p.stage))).collect();
+        let mut stream = stream(&self.live);
+        let names = self.named.iter().filter(|(id, _)| prompts.iter().any(|(p, _, _)| p == id));
+        stream.extend(names.map(|(prompt, uuid)| ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: uuid.clone() }));
         ChatSnapshot {
             phase,
             run: self.run,
             prompts,
             requests: self.lock.cards().map(|(card, _)| card.clone()).collect(),
-            stream: stream(&self.live),
+            stream,
             activity: self.activity.clone(),
             failure: self.failure.clone(),
             settings: self.settings.clone(),
@@ -145,7 +158,12 @@ fn stream(live: &LiveTurn) -> Vec<ChatEvent> {
     for b in live.blocks() {
         if message != Some(b.message_id.as_str()) {
             message = Some(b.message_id.as_str());
-            out.push(ChatEvent::StreamStart { message_id: b.message_id.clone(), model: b.model.clone(), prompts: Vec::new() });
+            out.push(ChatEvent::StreamStart {
+                message_id: b.message_id.clone(),
+                model: b.model.clone(),
+                effort: b.effort.clone(),
+                prompts: Vec::new(),
+            });
         }
         let (message_id, index) = (b.message_id.clone(), b.index);
         let (tool_name, tool_id) = (b.tool_name.clone(), b.tool_id.clone());

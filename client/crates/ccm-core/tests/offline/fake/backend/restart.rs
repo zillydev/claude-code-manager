@@ -28,7 +28,7 @@ fn drafts_and_picks_survive_a_restart() {
     let mut fb = Fb::new("idle");
     let s = busy();
     fb.send(Command::Composer(ComposerCommand::SetDraft { key: s.to_string(), text: "unsent".into() }));
-    let pick = Pick { model: Some("claude-haiku-4-5".into()), effort: None, mode: None, at_ms: fb.backend.now_ms() };
+    let pick = Pick { model: Some("claude-haiku-4-5".into()), at_ms: fb.backend.now_ms(), ..Pick::default() };
     fb.send(Command::Composer(ComposerCommand::SetPick { key: s.to_string(), pick: Some(pick.clone()) }));
     fb.until("the second write", |e| matches!(e, Event::Composer { rev: 2, .. }));
 

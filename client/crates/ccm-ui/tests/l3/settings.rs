@@ -197,6 +197,45 @@ fn the_dialog_fits_a_small_window_and_scrolls_to_about() {
     assert!(about(&rt) < body[1] + body[3], "the body scrolls to About");
 }
 
+/// The body's scroll bar shows at rest while it overflows and runs down the card's own right edge, in a gutter of its
+/// own: no text or control reaches under it, at the top of the body or scrolled to its end, as `Settings.tsx`'s
+/// `overflow-auto p-4` keeps its padding inside the scroll.
+#[test]
+fn the_scroll_bar_runs_down_the_cards_edge_clear_of_every_text_and_control() {
+    let (_, mut rt) = opened(NARROW);
+    bar_clear(&rt, "at the top");
+    let body = rect(&rt, "settings-body");
+    for _ in 0..40 {
+        rt.wheel(body[0] + body[2] / 2.0, body[1] + body[3] / 2.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    bar_clear(&rt, "scrolled to the end");
+}
+
+fn bar_clear(rt: &Runtime<State>, when: &str) {
+    let all = rt.elements();
+    let in_body = |path: &str, part: &str| path.contains(&format!("settings-body-scroll-area/{part}"));
+    let Some(bar) = all.iter().find(|e| !e.exiting && in_body(&e.path, "scroll-bar") && e.key.as_deref() == Some("scroll-bar")) else {
+        panic!("{when}: Settings' body has no scroll bar")
+    };
+    let thumb = all.iter().find(|e| in_body(&e.path, "scroll-bar/") && e.key.as_deref() == Some("thumb")).map(|e| e.rect);
+    assert!(bar.opacity == 1.0 && thumb.is_some_and(|r| r[3] > 0.0), "{when}: the bar shows at rest: {bar:?} {thumb:?}");
+    let [cx, _, cw, _] = rect(rt, "settings");
+    let edge = cx + cw - ccm_ui::tokens::size::BORDER;
+    assert!((bar.rect[0] + bar.rect[2] - edge).abs() < 1.0, "{when}: the bar {:?} runs down the card's edge at {edge}", bar.rect);
+    let crosses = |r: [f32; 4]| {
+        let (x0, y0) = (r[0].max(bar.rect[0]), r[1].max(bar.rect[1]));
+        (r[0] + r[2]).min(bar.rect[0] + bar.rect[2]) > x0 && (r[1] + r[3]).min(bar.rect[1] + bar.rect[3]) > y0
+    };
+    let under: Vec<String> = all
+        .iter()
+        .filter(|e| !e.exiting && in_body(&e.path, "settings-body/") && (e.text.is_some() || e.focusable))
+        .filter(|e| e.visible[2] > 0.0 && e.visible[3] > 0.0 && crosses(e.visible))
+        .map(|e| format!("{} {:?}", e.key.clone().unwrap_or_else(|| e.path.clone()), e.visible))
+        .collect();
+    assert!(under.is_empty(), "{when}: under the bar {:?}: {under:#?}", bar.rect);
+}
+
 #[test]
 fn about_names_the_build_and_integrations_the_status_file() {
     let (_, rt) = opened(ROOMY);

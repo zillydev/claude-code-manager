@@ -123,6 +123,25 @@ fn pane(focus: KeyFocus) -> PaneCtx {
 }
 
 #[test]
+fn a_paste_reaches_the_box_from_where_a_letter_does() {
+    let a = ev(text("a"), NONE);
+    let all = [
+        KeyFocus::Composer,
+        KeyFocus::Transcript,
+        KeyFocus::Dock,
+        KeyFocus::FindField,
+        KeyFocus::EscLocal,
+        KeyFocus::Body,
+        KeyFocus::Other,
+    ];
+    for focus in all {
+        let letter = pane_key(&press(&a), pane(focus)) == Some(PaneKey::FocusComposer);
+        assert_eq!(reaches_box(focus), letter, "{focus:?}: a paste and a letter reach the box from the same places");
+        assert_eq!(reaches_box(focus), matches!(focus, KeyFocus::Transcript | KeyFocus::Body), "{focus:?}");
+    }
+}
+
+#[test]
 fn pane_keys_open_the_menus_stop_and_focus_the_box() {
     let targets = [KeyFocus::Composer, KeyFocus::Transcript, KeyFocus::Dock, KeyFocus::Body];
     let opt = |s: &str| ev(text(s), ALT);

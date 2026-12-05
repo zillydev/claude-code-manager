@@ -180,6 +180,31 @@ pub struct ToolResult {
 }
 
 impl Transcript {
+    /// A session `NewSession` minted that has no file yet: nothing to show.
+    pub fn fresh(session: SessionId, provider: Provider) -> Transcript {
+        Transcript {
+            session,
+            provider,
+            title: String::new(),
+            latest_prompt: None,
+            turns: Vec::new(),
+            branch: None,
+            stats: TurnStats::default(),
+        }
+    }
+
+    /// The delta that brings a view of `fresh` to this render.
+    pub fn catch_up(&self) -> TranscriptDelta {
+        TranscriptDelta {
+            from: 0,
+            turns: self.turns.clone(),
+            results: Vec::new(),
+            title: Some(self.title.clone()),
+            latest_prompt: self.latest_prompt.clone(),
+            stats: Some(self.stats.clone()),
+        }
+    }
+
     /// Folds a delta in as the contract says: turns replace from `from`, results settle their calls, a new heading
     /// replaces title and latest prompt together. Folding the same delta twice changes nothing. Returns the indexes of
     /// the turns whose content changed, as `TranscriptDelta::apply_turns` does.

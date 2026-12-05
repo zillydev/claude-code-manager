@@ -98,10 +98,6 @@ fn a_default_pick_made_with_option_p_goes_out_before_another_sessions_first_prom
     let mut rt = runtime_on(Arc::clone(&backend));
     let id = sid(first_idle());
     show(&mut rt, &id);
-    // The model list is the CLI's own, so a first prompt starts it.
-    type_text(&mut rt, "warm up");
-    enter(&mut rt);
-    settled(&backend, &mut rt, &id);
     press_option_p(&mut rt);
     crate::support::press(&mut rt, Key::Text("2".into()), Mods::default());
     assert!(rt.state.chat.model.is_none(), "a number picks and closes the menu");

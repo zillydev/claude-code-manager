@@ -9,6 +9,7 @@ mod e2e_claude;
 mod kept;
 mod launch;
 mod lifecycle;
+mod probe;
 mod queue;
 mod script;
 
@@ -18,11 +19,11 @@ use std::sync::{Arc, mpsc};
 use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::{InfoStore, PendingStore, ReturnedStore};
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, ModelChoice, PromptId};
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use ccm_domain::{Command, Event};
 
-use crate::NEVER;
+use crate::{MAIN, NEVER};
 
 pub const OTHER: &str = "window#2";
 
@@ -178,4 +179,17 @@ pub fn row(id: &SessionId, provider: Provider, cwd: &Path) -> SessionRow {
 
 pub fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// `s`'s snapshot, asked from `MAIN`.
+pub fn snapshot(h: &mut Harness, s: &SessionId) -> ChatSnapshot {
+    h.chat(s, MAIN, ChatCommand::Snapshot);
+    let envelope = h.chat_until(s, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
+    let ChatEvent::Snapshot { snapshot } = envelope.event else { panic!("not a snapshot") };
+    *snapshot
+}
+
+pub fn claude_info() -> ChatInfo {
+    let model = ModelChoice { id: "claude-opus-4-5".into(), label: "Opus 4.5".into(), efforts: vec!["high".into()], description: None };
+    ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() }
 }

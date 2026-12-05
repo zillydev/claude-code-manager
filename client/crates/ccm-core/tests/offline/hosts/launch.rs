@@ -2,7 +2,7 @@
 //! while it runs), who may send, and the snapshot a window attaching mid-turn gets.
 
 use ccm_core::driver::DriverInput;
-use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
+use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::Provider;
 use ccm_domain::{Command, Event};
@@ -47,7 +47,7 @@ fn settings_chosen_before_or_while_a_host_runs_hold_for_every_later_start() {
     let s = h.session(Provider::Claude);
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("opus".into()) });
     h.chat(&s, MAIN, ChatCommand::SetMode { mode: "plan".into() });
-    let said = ChatEvent::Settings { model: Some("opus".into()), effort: None, mode: Some("plan".into()) };
+    let said = ChatEvent::Settings(Applied { model: Some("opus".into()), effort: None, mode: Some("plan".into()), ultracode: Some(false) });
     assert_eq!(h.chats(&s).last(), Some(&said), "the windows hear what the next start asks for");
     h.send(&s, MAIN, "go");
     let first = next(&started);
@@ -62,6 +62,62 @@ fn settings_chosen_before_or_while_a_host_runs_hold_for_every_later_start() {
     let second = next(&started);
     let spec = (second.spec.model.as_deref(), second.spec.effort.as_deref(), second.spec.mode.as_deref());
     assert_eq!(spec, (Some("sonnet"), Some("high"), Some("plan")), "the last choice, not the first");
+}
+
+#[test]
+fn ultracode_chosen_before_or_while_a_claude_host_runs_holds_for_later_starts_and_agy_has_none() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
+    let said = ChatEvent::Settings(Applied { ultracode: Some(true), ..Applied::default() });
+    assert_eq!(h.chats(&s).last(), Some(&said));
+    h.send(&s, MAIN, "go");
+    let first = next(&started);
+    assert!(first.spec.ultracode, "on the command line");
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: false });
+    assert!(first.inputs().contains(&DriverInput::SetUltracode { on: false }), "the running CLI turns it off");
+    first.crash();
+    h.send(&s, MAIN, "again");
+    assert!(!next(&started).spec.ultracode, "the last choice");
+
+    let agy = h.session(Provider::Agy);
+    h.chat(&agy, MAIN, ChatCommand::SetUltracode { on: true });
+    assert_eq!(h.chats(&agy).last(), Some(&ChatEvent::Settings(Applied::default())), "Agy offers none");
+    h.send(&agy, MAIN, "go");
+    assert!(!next(&started).spec.ultracode);
+}
+
+#[test]
+fn ultracode_the_cli_turns_off_stays_off_at_the_next_start_and_an_effort_move_clears_it() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
+    h.send(&s, MAIN, "go");
+    let first = next(&started);
+    assert!(first.spec.ultracode);
+    // The re-read after a typed `/effort ultracode off`: the CLI's word, never a SetUltracode through the hosts.
+    first.say(ChatEvent::Settings(Applied { effort: Some("high".into()), ultracode: Some(false), ..Applied::default() }));
+    h.chat(&s, MAIN, ChatCommand::Close { force: false });
+    h.chat_until(&s, "the closed exit", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
+    h.send(&s, MAIN, "again");
+    let second = next(&started);
+    assert!(!second.spec.ultracode, "the CLI's last word, not the earlier choice");
+
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
+    second.crash();
+    h.send(&s, MAIN, "a level move");
+    let third = next(&started);
+    assert!(!third.spec.ultracode, "a level move turns it off, as the CLI does");
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("medium".into()) });
+    h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
+    third.crash();
+    h.send(&s, MAIN, "kept after the move");
+    assert!(next(&started).spec.ultracode, "a toggle after the effort holds");
 }
 
 #[test]
@@ -112,7 +168,12 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let host = next(&started);
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
-    host.say(ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), prompts: vec![prompt.clone()] });
+    host.say(ChatEvent::StreamStart {
+        message_id: "m1".into(),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        prompts: vec![prompt.clone()],
+    });
     host.say(ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
     for text in ["hel", "lo"] {
         host.say(ChatEvent::Delta { message_id: "m1".into(), index: 0, text: text.into() });
@@ -129,7 +190,7 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let ChatEvent::Snapshot { snapshot } = snap.event else { panic!() };
     assert_eq!((snapshot.run, snapshot.prompts), (RunState::Running, vec![(prompt, "go".to_string(), PromptStage::Started)]));
     let stream = vec![
-        ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), prompts: Vec::new() },
+        ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), effort: Some("high".into()), prompts: Vec::new() },
         ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None },
         ChatEvent::Delta { message_id: "m1".into(), index: 0, text: "hello".into() },
         ChatEvent::BlockStop { message_id: "m1".into(), index: 0 },

@@ -1,5 +1,6 @@
 //! Images into a prompt: one pasted into the box (a clipboard image, as a screenshot copies) and one dropped from a
-//! file, each a chip over the field, go out in the `Send` beside the text; an image alone sends with no text.
+//! file, each a chip over the field, go out in the `Send` beside the text; an image alone sends with no text; ⌘V with
+//! nothing focused attaches a clipboard image to the box too.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,9 +9,9 @@ use ccm_core::FakeBackend;
 use ccm_domain::backend::chat::{ChatCommand, ImageAttachment};
 use rune::{ClipboardContent, ClipboardImage};
 
-use super::{PNG, SHOT, attached};
+use super::{PNG, SHOT, attached, clipboard};
 use super::{box_text, chats, enter, show};
-use crate::support::{data, elements, rect, runtime_on, settle, sid, type_text};
+use crate::support::{cmd, data, elements, focused, rect, runtime, runtime_on, settle, sid, type_text};
 use crate::transcript::first_idle;
 
 fn sent_images(backend: &FakeBackend) -> Vec<(String, Vec<ImageAttachment>)> {
@@ -64,4 +65,20 @@ fn an_image_alone_sends_with_an_empty_text() {
     enter(&mut rt);
     let sent = sent_images(&backend);
     assert!(matches!(sent.as_slice(), [(text, images)] if text.is_empty() && images.len() == 1), "{sent:?}");
+}
+
+#[test]
+fn cmd_v_with_nothing_focused_attaches_a_clipboard_image() {
+    let mut rt = runtime("idle");
+    crate::transcript::open(&mut rt, first_idle());
+    assert_eq!(rt.state.focus(), ccm_domain::machines::focus::escape::KeyFocus::Body);
+    let pixels: Vec<u8> = (0..4 * 4).flat_map(|i| if i % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    let Some(image) = ClipboardImage::from_rgba(4, 4, &pixels) else { panic!("a 4×4 image") };
+    clipboard(&mut rt).set_content(ClipboardContent::default().with_image(image));
+    cmd(&mut rt, 'v');
+    attached(&mut rt, 1);
+    settle(&mut rt);
+    assert_eq!(box_text(&rt), "", "the image did not paste as text");
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    assert!(elements(&rt).has("attachment-0"), "a chip over the box");
 }

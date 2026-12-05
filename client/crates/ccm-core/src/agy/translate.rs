@@ -8,7 +8,7 @@ mod update;
 use std::collections::HashMap;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{Activity, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::chat::{Activity, Applied, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState, TurnFailure};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::host::{AgyContinuation, AgyWire};
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub struct Translator {
     session: Option<String>,
     info: ChatInfo,
     model_ids: Vec<String>,
-    settings: (Option<String>, Option<String>, Option<String>),
+    settings: Applied,
     /// Inputs that arrived before the session was open, replayed once it is.
     held: Vec<DriverInput>,
     in_flight: Vec<u64>,
@@ -75,7 +75,7 @@ impl Translator {
             session: None,
             info: ChatInfo { provider: Provider::Agy, ..ChatInfo::default() },
             model_ids: Vec::new(),
-            settings: (None, None, None),
+            settings: Applied::default(),
             held: Vec::new(),
             in_flight: Vec::new(),
             turn: None,
@@ -177,16 +177,20 @@ impl Translator {
         self.models(result.get("models").unwrap_or(&Value::Null));
         let modes = result.pointer("/modes/availableModes").and_then(Value::as_array).cloned().unwrap_or_default();
         self.info.modes = modes.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
-        self.settings.0 = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
-        self.settings.2 = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
+        self.settings.model = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
+        self.settings.mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
         self.config_options(&mut Output::default(), result);
         out.events.push(ChatEvent::Info { info: self.info.clone() });
         out.events.push(self.settings_event());
         out.events.push(ChatEvent::Phase { phase: HostPhase::Live });
         let wants = [
-            self.spec.mode.clone().filter(|m| self.settings.2.as_ref() != Some(m)).map(|mode| DriverInput::SetMode { mode }),
-            self.spec.model.clone().filter(|m| self.settings.0.as_ref() != Some(m)).map(|m| DriverInput::SetModel { model: Some(m) }),
-            self.spec.effort.clone().filter(|e| self.settings.1.as_ref() != Some(e)).map(|e| DriverInput::SetEffort { effort: Some(e) }),
+            self.spec.mode.clone().filter(|m| self.settings.mode.as_ref() != Some(m)).map(|mode| DriverInput::SetMode { mode }),
+            self.spec.model.clone().filter(|m| self.settings.model.as_ref() != Some(m)).map(|m| DriverInput::SetModel { model: Some(m) }),
+            self.spec
+                .effort
+                .clone()
+                .filter(|e| self.settings.effort.as_ref() != Some(e))
+                .map(|e| DriverInput::SetEffort { effort: Some(e) }),
         ];
         for input in wants.into_iter().flatten().chain(std::mem::take(&mut self.held)) {
             match self.input(input, now_ms) {
@@ -239,6 +243,7 @@ impl Translator {
                 self.request(&mut out, "session/set_config_option", params, Pending::SetEffort);
             }
             DriverInput::SetModel { model: None } | DriverInput::SetEffort { effort: None } => {}
+            DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
             DriverInput::SetMode { mode } => {
                 if FORBIDDEN_MODES.contains(&mode.as_str()) || !self.info.modes.contains(&mode) {
                     return Err(DriverError::Unsupported(format!("mode {mode}: agy offers {}", self.info.modes.join(", "))));
@@ -342,13 +347,13 @@ impl Translator {
     }
 
     fn settings_event(&self) -> ChatEvent {
-        let (model, effort, mode) = self.settings.clone();
-        ChatEvent::Settings { model, effort, mode }
+        ChatEvent::Settings(self.settings.clone())
     }
 
     fn set(&mut self, out: &mut Output, model: Option<String>, effort: Option<String>, mode: Option<String>) {
         let before = self.settings.clone();
-        self.settings = (model.or(before.0.clone()), effort.or(before.1.clone()), mode.or(before.2.clone()));
+        let (model, effort, mode) = (model.or(before.model.clone()), effort.or(before.effort.clone()), mode.or(before.mode.clone()));
+        self.settings = Applied { model, effort, mode, ultracode: None };
         if self.settings != before {
             out.events.push(self.settings_event());
         }
@@ -359,6 +364,11 @@ fn merge(out: &mut Output, more: Output) {
     out.events.extend(more.events);
     out.lines.extend(more.lines);
     out.fail_start |= more.fail_start;
+}
+
+/// A tool call's input: ACP's `rawInput`, or agy's own `args` (the same JSON).
+fn raw_input(call: &Value) -> Option<&Value> {
+    call.get("rawInput").or_else(|| call.get("args")).filter(|v| !v.is_null())
 }
 
 fn stage(prompt: PromptId, stage: PromptStage) -> ChatEvent {

@@ -49,7 +49,7 @@ pub struct Notice {
     pub text: String,
     /// A dim line under it: what the CLI said, first line.
     pub detail: Option<String>,
-    /// The whole of what the CLI said.
+    /// The whole of what the CLI said, when it says more than `detail`.
     pub tooltip: Option<String>,
     /// In order; `Dismiss` is always last.
     pub actions: Vec<Action>,
@@ -67,7 +67,8 @@ impl Notice {
         Notice { tone, text, detail: None, tooltip: None, actions, primary, changes_at_ms: None }
     }
 
-    fn said(self, (detail, tooltip): (Option<String>, Option<String>)) -> Notice {
+    fn said(self, (detail, whole): (Option<String>, Option<String>)) -> Notice {
+        let tooltip = whole.filter(|w| Some(w.trim()) != detail.as_deref());
         Notice { detail, tooltip, ..self }
     }
 }
@@ -160,8 +161,7 @@ pub fn exit_notice(exit: &HostExit, returned: u32, provider: Provider) -> Option
     let lines: Vec<&str> = exit.stderr_tail.iter().flat_map(|l| l.lines()).collect();
     let detail = lines.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_string);
     let tail = lines.join("\n").trim().to_string();
-    let tooltip = if tail.is_empty() { detail.clone() } else { Some(tail) };
-    let said = (detail, tooltip);
+    let said = (detail, (!tail.is_empty()).then_some(tail));
     if exit.at_start {
         let back = if returned > 1 { "messages are" } else { "message is" };
         let notice = Notice::new(Tone::Danger, format!("{w} couldn't start, so your {back} back in the box."), Vec::new());

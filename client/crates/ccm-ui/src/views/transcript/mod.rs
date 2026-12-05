@@ -34,11 +34,12 @@ mod user;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, PointerPress, ScrollSpec, Tx, col, memo};
+use rune::{El, PointerPress, ScrollSpec, Tx, col, memo};
 
 use crate::state::State;
 use crate::state::row_menu::MenuAnchor;
 use crate::state::transcript::{Row, RowKind, SCROLL};
+use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::opacity;
 use crate::tokens::transcript::{FLASH_RING, estimate};
 use crate::tokens::{Theme, radii, size};
@@ -60,7 +61,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .w_full()
         .pt(c.pad_top)
         .pb(c.pad_bottom)
-        .growth(GrowthSpec::default())
+        .growth(STILL_GROWTH)
         .selection_group(true)
         .selection_copy(|sel| sel.text().contains(BREAK).then(|| sel.text().replace(BREAK, "")))
         .virtual_rows(
@@ -127,7 +128,7 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
     let version = (cx.version(row), actions::chrome(s, &row.key), extension.map(|e| e.rev));
     let body = memo(format!("body:{}", row.key), version, || {
         s.view_stats.row_built();
-        let live = extension.map(|e| live::continued(row, turn, &e.blocks, cx, s));
+        let live = extension.map(|e| live::continued(row, turn, e, cx, s));
         col().w_full().clip_rounded(size::ZERO).child(row::build(row, turn, cx, s)).children(live)
     });
     let ring = col().key("ring").w_full().radius(radii::CONTROL).child(body);

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use ccm_core::agy::{FORBIDDEN_MODES, Translator};
 use ccm_core::driver::DriverInput;
-use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
+use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{
     AnswerPayload, FormValue, RawAgyOption, RawAgyOptionMeta, RawAgyToolCall, RawFormChoice, RawFormField, agy_form,
@@ -16,8 +16,8 @@ use ccm_domain::machines::request::{
 use serde_json::{Value, json};
 
 /// Every event the translator reported, and every line it wrote.
-struct Replayed {
-    events: Vec<ChatEvent>,
+pub(super) struct Replayed {
+    pub(super) events: Vec<ChatEvent>,
     written: Vec<Value>,
     cards: Vec<RequestCard>,
 }
@@ -42,7 +42,7 @@ fn fixture(name: &str) -> Vec<Value> {
     text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
 }
 
-fn replay(name: &str, proc: &str, resume: bool) -> Replayed {
+pub(super) fn replay(name: &str, proc: &str, resume: bool) -> Replayed {
     let mut spec = super::spec(Path::new("/sandbox/workspace/acp-record"), resume);
     let resumed = fixture(name).into_iter().find(|r| r["proc"] == proc && r["msg"]["method"] == "session/resume");
     if let Some(id) = resumed.as_ref().and_then(|r| r["msg"]["params"]["sessionId"].as_str()) {
@@ -173,11 +173,12 @@ fn a_recorded_session_replays_turn_by_turn() {
     assert_eq!((ours.len(), ours), (9, recorded), "every request the translator writes is the one real agy was sent");
     let cancel = run.written.iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
     assert_eq!(cancel["params"], json!({"sessionId": "3ee1c1fb-3d5e-4153-97a1-812e39f37596"}));
-    assert!(run.events.contains(&ChatEvent::Settings {
+    assert!(run.events.contains(&ChatEvent::Settings(Applied {
         model: Some("gemini-4-neon-high".into()),
         effort: Some("high".into()),
-        mode: Some("default".into())
-    }));
+        mode: Some("default".into()),
+        ultracode: None,
+    })));
 }
 
 #[test]
@@ -208,10 +209,15 @@ fn a_recorded_form_becomes_numbered_questions_and_its_answer_matches() {
     let (recorded, ours) = requests("acp-elicitation.jsonl", "c", &run.written);
     assert_eq!(ours, recorded);
     assert_eq!(turn_ends(&run.events), [(true, false, Some("Your answers:\n- **Color:** Blue\n- **Fruit:** Pear".into()))]);
-    let last = run.events.iter().rev().find(|e| matches!(e, ChatEvent::Settings { .. }));
+    let last = run.events.iter().rev().find(|e| matches!(e, ChatEvent::Settings(_)));
     assert_eq!(
         last,
-        Some(&ChatEvent::Settings { model: Some("gemini-4-neon-low".into()), effort: Some("low".into()), mode: Some("default".into()) })
+        Some(&ChatEvent::Settings(Applied {
+            model: Some("gemini-4-neon-low".into()),
+            effort: Some("low".into()),
+            mode: Some("default".into()),
+            ultracode: None
+        }))
     );
 }
 
@@ -271,4 +277,36 @@ fn recorded_asks_become_the_domain_builders_cards() {
     assert_eq!(session.cards, [want]);
     let RequestBody::Permission(p) = &session.cards[0].body else { panic!() };
     assert_eq!((p.tool.as_str(), p.summary.as_str()), ("run_command", "echo hi"), "agy's own tool name, before ACP's kind");
+}
+
+#[test]
+fn recorded_tool_calls_stream_their_raw_input_and_head_as_the_store_does() {
+    let mut heads = Vec::new();
+    for (name, proc) in [("acp-session.jsonl", "a"), ("acp-elicitation.jsonl", "c")] {
+        let events = replay(name, proc, false).events;
+        let mut tools: HashMap<(String, u32), String> = HashMap::new();
+        let mut inputs: HashMap<String, String> = HashMap::new();
+        for event in &events {
+            match event {
+                ChatEvent::BlockStart { message_id, index, tool_id: Some(id), .. } => {
+                    tools.insert((message_id.clone(), *index), id.clone());
+                }
+                ChatEvent::Delta { message_id, index, text } if let Some(id) = tools.get(&(message_id.clone(), *index)) => {
+                    inputs.entry(id.clone()).or_default().push_str(text);
+                }
+                // A block takes no delta once stopped, so the input must all be in before this.
+                ChatEvent::BlockStop { message_id, index } => drop(tools.remove(&(message_id.clone(), *index))),
+                _ => {}
+            }
+        }
+        let calls = fixture(name).into_iter().filter(|r| r["proc"] == proc && r["msg"]["params"]["update"]["sessionUpdate"] == "tool_call");
+        for call in calls {
+            let update = &call["msg"]["params"]["update"];
+            let id = update["toolCallId"].as_str().unwrap_or_default();
+            let streamed = inputs.get(id).unwrap_or_else(|| panic!("{id} streamed no input: {events:?}"));
+            assert_eq!(serde_json::from_str::<Value>(streamed).ok().as_ref(), Some(&update["rawInput"]), "{id}");
+            heads.push(ccm_core::store::tool_summary(update["name"].as_str().unwrap_or_default(), streamed));
+        }
+    }
+    assert_eq!(heads, ["echo hi", "Which color do you prefer?", "Which color do you prefer?"]);
 }

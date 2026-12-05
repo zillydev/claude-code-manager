@@ -40,12 +40,6 @@ pub const JUMP_OUTSIDE: f32 = 44.0;
 /// The shadow under a jump button (`shadow-md`'s first layer).
 pub const JUMP_SHADOW: (f32, f32) = (4.0, 6.0);
 
-/// The transcript's scroll thumb (`CustomScrollbar.tsx`): `w-2` wide, its track `inset-y-2` from the scroll's ends, and
-/// never shorter than 32.
-pub const SCROLL_THUMB_W: f32 = 7.0;
-pub const SCROLL_THUMB_INSET: f32 = 7.0;
-pub const SCROLL_THUMB_MIN: f32 = 32.0;
-
 /// A thumbnail's tallest (`max-h-64`), a code path's (`max-h-32`), the smallest either draws (`min-h-8 min-w-8`), and
 /// a missing image's placeholder.
 pub const THUMB_MAX_H: f32 = 224.0;

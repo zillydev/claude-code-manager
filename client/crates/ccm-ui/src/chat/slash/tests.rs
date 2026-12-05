@@ -324,7 +324,7 @@ fn menu_lines() {
     assert_eq!(no_match_line("qq"), "No command matches /qq");
     assert_eq!(no_list_line(C), "Claude lists its commands once it has started in this folder. Send a message, then type / again.");
     assert_eq!(not_own_line(Provider::Agy), "This folder's own commands show once Antigravity has started here.");
-    assert_eq!(row_tooltip("usage"), "/usage: Enter runs it, Tab completes it");
+    assert_eq!(row_hint("usage"), "/usage: Enter runs it, Tab completes it");
     assert_eq!((Source::Project.tag(), Source::Synced.tag()), ("project", "claude.ai"));
 }
 

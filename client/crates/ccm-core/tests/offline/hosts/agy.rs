@@ -139,7 +139,7 @@ fn a_settled_turn_names_its_steps_and_reports_the_error_agy_hid() {
     let host = next(&started);
     assert!(host.spec.resume, "its database exists");
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
-    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, prompts: vec![prompt.clone()] });
+    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt.clone()] });
     host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
     host.say(ChatEvent::Delta { message_id: "agy-1".into(), index: 0, text: "partial".into() });
     host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 0 });

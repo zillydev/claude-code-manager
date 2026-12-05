@@ -13,7 +13,7 @@ use rune::Runtime;
 
 use super::Case;
 use super::transcript::{open, plain, to_text, up};
-use crate::support::{rect, settle};
+use crate::support::{press_labelled, rect, settle};
 
 /// Session `n` in Everything (or `mode`), wheeled until prompt `needle` sits a quarter down the view, then on `down`
 /// views (each stop 0.7 of a view past the last, so neighbouring pictures overlap).
@@ -41,7 +41,7 @@ macro_rules! stop {
     };
 }
 
-pub static EVERYTHING: [Case; 40] = [
+pub static EVERYTHING: [Case; 41] = [
     stop!("cards-claude-edits", CLAUDE, "Fix the key."),
     stop!("cards-claude-edits-2", CLAUDE, "Fix the key.", 0.7),
     // Half stops where the dock under the transcript leaves a card between two whole ones at the narrow size.
@@ -54,6 +54,7 @@ pub static EVERYTHING: [Case; 40] = [
     stop!("cards-claude-reads-2", CLAUDE, "Look around.", 0.7),
     stop!("cards-claude-reads-3", CLAUDE, "Look around.", 1.4),
     stop!("cards-claude-reads-4", CLAUDE, "Look around.", 2.1),
+    stop!("cards-claude-reads-half", CLAUDE, "Look around.", 2.45),
     stop!("cards-claude-tasks", CLAUDE, "Plan the port."),
     stop!("cards-claude-tasks-2", CLAUDE, "Plan the port.", 0.7),
     stop!("cards-claude-tasks-3", CLAUDE, "Plan the port.", 1.4),
@@ -170,18 +171,6 @@ fn shots(rt: &mut Runtime<State>, _: (f32, f32)) {
     at(rt, CLAUDE, "default", "Show me the screenshots.");
     rt.state.transcript_view().images.wait();
     settle(rt);
-    settle(rt);
-}
-
-/// Presses the first element in view whose label is `label`, as a reader clicks the first such control they see.
-pub fn press_labelled(rt: &mut Runtime<State>, label: &str) {
-    let found = rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
-    let Some(e) = found else { panic!("nothing labelled {label:?} in view") };
-    let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(rt.double_click_interval + 0.01);
     settle(rt);
 }
 

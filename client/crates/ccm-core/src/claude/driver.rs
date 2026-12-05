@@ -14,9 +14,10 @@ use std::time::Instant;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, HostExit, RunState};
 
+use super::probe::probe;
 use super::translator::Translator;
-use super::{ENV, wire};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use super::{ENV, title, wire};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
 use crate::process::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
 use crate::timing;
 use crate::util::{lock, now_ms, thread};
@@ -47,18 +48,19 @@ impl ClaudeDriver {
         if session.starts_with('-') {
             return Err(DriverError::Spawn(format!("session id {session:?} would read as a flag")));
         }
-        let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.program_args)
-            .args(wire::args(session, spec.resume, spec.model.as_deref(), spec.effort.as_deref()))
-            .current_dir(&spec.cwd);
-        for key in &spec.env_remove {
-            command.env_remove(key);
-        }
-        command.envs(ENV.iter().copied()).envs(spec.env.iter().map(|(k, v)| (k, v)));
+        let command = command(&spec, wire::args(session, spec.resume, spec.model.as_deref(), spec.effort.as_deref(), spec.ultracode));
 
+        let mut translator = Translator::new(&spec.session, spec.mode.clone());
+        let var = |key: &str| match spec.env.iter().rev().find(|(k, _)| k == key) {
+            Some((_, v)) => Some(v.clone()),
+            None if spec.env_remove.iter().any(|k| k == key) => None,
+            None => std::env::var(key).ok(),
+        };
+        if let Some(hint) = spec.title.as_ref().filter(|_| !title::opted_out(var)) {
+            translator = translator.titles_session(hint.first_prompt.clone());
+        }
         let shared = Shared {
-            translator: Arc::new(Mutex::new(Translator::new(&spec.session, spec.mode.clone()))),
+            translator: Arc::new(Mutex::new(translator)),
             sink,
             closed: Arc::new(AtomicBool::new(false)),
             reported: Arc::new(Mutex::new(false)),
@@ -97,6 +99,17 @@ impl ClaudeDriver {
     }
 }
 
+/// `spec`'s program with `args` after its own, in its folder and environment, beside `ENV`.
+pub(super) fn command(spec: &DriverSpec, args: Vec<String>) -> Command {
+    let mut command = Command::new(&spec.program);
+    command.args(&spec.program_args).args(args).current_dir(&spec.cwd);
+    for key in &spec.env_remove {
+        command.env_remove(key);
+    }
+    command.envs(ENV.iter().copied()).envs(spec.env.iter().map(|(k, v)| (k, v)));
+    command
+}
+
 impl ChatDriver for ClaudeDriver {
     fn provider(&self) -> Provider {
         Provider::Claude
@@ -106,8 +119,8 @@ impl ChatDriver for ClaudeDriver {
         if self.group.status().is_some() {
             return Err(DriverError::Gone);
         }
-        // Written under the translator's lock, as the reader writes its replies: a prompt held until `initialize`
-        // answers is never overtaken by one sent after it.
+        // Written under the translator's lock, as the reader writes its replies: a prompt held until Claude is ready
+        // is never overtaken by one sent after it.
         let mut translator = lock(&self.translator);
         for line in translator.input(input)? {
             self.lines.send(line).map_err(|_| DriverError::Gone)?;
@@ -142,6 +155,13 @@ impl DriverFactory for ClaudeDriverFactory {
         match provider {
             Provider::Claude => Ok(Box::new(ClaudeDriver::start(spec, sink)?)),
             other => Err(DriverError::Unsupported(format!("a {} session (this factory starts Claude)", other.as_str()))),
+        }
+    }
+
+    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
+        match provider {
+            Provider::Claude => probe_on_thread("ccm-claude-probe", move || probe(&spec, timing::INFO_PROBE), done),
+            other => done(Err(DriverError::Unsupported(format!("asking {} (this factory asks Claude)", other.as_str())))),
         }
     }
 }

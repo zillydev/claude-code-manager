@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use ccm_domain::backend::chat::{ChatEvent, HostExit};
 use ccm_domain::backend::transcript::TranscriptDelta;
-use ccm_domain::{SessionId, SessionRow};
+use ccm_domain::{Provider, SessionId, SessionRow};
 
+use super::driver::FakeProbes;
 use super::hooks::FakeHooks;
 use super::serve::Shared;
 use crate::hosts::Hosts;
@@ -17,13 +18,29 @@ use crate::hosts::Hosts;
 #[derive(Clone)]
 pub struct BackendHooks {
     driver: FakeHooks,
+    probes: FakeProbes,
     shared: Arc<Shared>,
     hosts: Hosts,
 }
 
 impl BackendHooks {
-    pub(super) fn new(driver: FakeHooks, shared: Arc<Shared>, hosts: Hosts) -> BackendHooks {
-        BackendHooks { driver, shared, hosts }
+    pub(super) fn new(driver: FakeHooks, probes: FakeProbes, shared: Arc<Shared>, hosts: Hosts) -> BackendHooks {
+        BackendHooks { driver, probes, shared, hosts }
+    }
+
+    /// The providers whose CLI was asked what it offers, oldest first.
+    pub fn probes(&self) -> Vec<Provider> {
+        self.probes.asked().into_iter().map(|(provider, _)| provider).collect()
+    }
+
+    /// Answers the probe `provider`'s CLI holds (`FakeProbe::Hold`) as it would; false when none is held.
+    pub fn answer_probe(&self, provider: Provider) -> bool {
+        self.probes.answer(provider)
+    }
+
+    /// Fails the probe `provider`'s CLI holds with `why`; false when none is held.
+    pub fn fail_probe(&self, provider: Provider, why: &str) -> bool {
+        self.probes.fail(provider, why)
     }
 
     /// The scripted drivers' own hooks.

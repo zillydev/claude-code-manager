@@ -13,14 +13,17 @@ use crate::tokens::{Theme, Tone, size};
 
 pub(super) fn main(s: &State, t: &Theme) -> El {
     let mut pane = col().key("main").grow(size::FILL).min_w(size::ZERO).h_full().fill(t.p.bg);
-    let mut notices = col().key("notices").w_full().gap(t.space.xs);
-    if let Some(why) = s.link_refused() {
-        notices = notices.child(notice("deep-link", &format!("Link refused: {why}"), Tone::Warning, Some(State::dismiss_link), t));
+    let notices: Vec<El> = [
+        s.link_refused().map(|why| notice("deep-link", &format!("Link refused: {why}"), Tone::Warning, Some(State::dismiss_link), t)),
+        s.load_error().map(|failure| notice("load-error", &failure.to_string(), Tone::Danger, None, t)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !notices.is_empty() {
+        // Tauri's `mx-4 mt-2` on each notice, so the first one's border clears the window's top edge.
+        pane = pane.child(col().key("notices").w_full().px(t.space.lg).pt(t.space.sm).gap(t.space.sm).children(notices));
     }
-    if let Some(failure) = s.load_error() {
-        notices = notices.child(notice("load-error", &failure.to_string(), Tone::Danger, None, t));
-    }
-    pane = pane.child(notices.px(t.space.md));
     match (s.active(), s.fresh_session()) {
         (Some(r), _) => {
             let pane = match lineage::banner(s, t) {

@@ -50,12 +50,15 @@ impl Step<'_> {
         }
     }
 
-    /// Notes what a provider's CLI said of itself, without the session it named.
+    /// Notes what a provider's CLI said of itself, without the session it named; a change, a host's report included,
+    /// reaches every session standing in with it, so a never-hosted session follows the newest commands as a fresh
+    /// snapshot would.
     pub(super) fn cache_info(&mut self, info: &ChatInfo) {
         let info = ChatInfo { session: None, ..info.clone() };
         if self.st.infos.get(&info.provider) != Some(&info) {
-            self.st.infos.insert(info.provider, info);
+            self.st.infos.insert(info.provider, info.clone());
             self.infos_changed = true;
+            self.emit(Event::ProviderInfo { info });
         }
     }
 

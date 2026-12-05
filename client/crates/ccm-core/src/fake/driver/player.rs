@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use ccm_domain::backend::chat::{Activity, ChatEvent, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{Activity, Applied, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::{Provider, SessionId};
 
@@ -49,7 +49,7 @@ pub(super) struct Player {
     rx: Receiver<Msg>,
     backend_clock: Option<Arc<AtomicI64>>,
     /// Model, effort, mode.
-    pub(super) settings: (Option<String>, Option<String>, Option<String>),
+    pub(super) settings: Applied,
     /// This host's number among the factory's starts, so a restarted session never reuses a line or message id.
     pub(super) host: usize,
     lines: u64,
@@ -60,7 +60,7 @@ pub(super) struct Player {
     /// Claude's prompts waiting behind the running turn.
     pub(super) queued: Vec<(PromptId, String)>,
     /// Agy steers not yet on the file: their user steps land before the turn's next block.
-    pub(super) steers: Vec<String>,
+    pub(super) steers: Vec<(PromptId, String)>,
     /// The prompts the running turn answers.
     pub(super) turn: Vec<PromptId>,
     pub(super) running: bool,
@@ -81,8 +81,13 @@ pub(super) struct Player {
 impl Player {
     pub(super) fn new(host: usize, spec: &DriverSpec, script: DriverScript, replies: Arc<Mutex<VecDeque<Reply>>>, wires: Wires) -> Player {
         let Wires { emitter, hooks, disk, rx, clock } = wires;
-        let (model, effort, mode) = script.settings.clone();
-        let settings = (spec.model.clone().or(model), spec.effort.clone().or(effort), spec.mode.clone().or(mode));
+        let Applied { model, effort, mode, ultracode } = script.settings.clone();
+        let settings = Applied {
+            model: spec.model.clone().or(model),
+            effort: spec.effort.clone().or(effort),
+            mode: spec.mode.clone().or(mode),
+            ultracode: ultracode.map(|on| on || spec.ultracode),
+        };
         // agy names only a conversation it starts afresh: one with nothing on disk yet.
         let fresh = script.rekeys && disk.turns(&spec.session).is_empty();
         Player {
@@ -166,8 +171,8 @@ impl Player {
                 }
                 Provider::Agy => {
                     self.stage(&prompt, PromptStage::Steered);
+                    self.steers.push((prompt.clone(), text));
                     self.turn.push(prompt);
-                    self.steers.push(text);
                 }
             },
             // Claude spares a turn that holds none of the prompts a Stop names.
@@ -242,9 +247,16 @@ impl Player {
 
     fn setting(&mut self, input: DriverInput) {
         match input {
-            DriverInput::SetModel { model } => self.settings.0 = model,
-            DriverInput::SetEffort { effort } => self.settings.1 = effort,
-            DriverInput::SetMode { mode } => self.settings.2 = Some(mode),
+            DriverInput::SetModel { model } => self.settings.model = model,
+            // As Claude does, an effort that moves the level turns ultracode off.
+            DriverInput::SetEffort { effort } => {
+                if effort != self.settings.effort && self.settings.ultracode.is_some() {
+                    self.settings.ultracode = Some(false);
+                }
+                self.settings.effort = effort;
+            }
+            DriverInput::SetMode { mode } => self.settings.mode = Some(mode),
+            DriverInput::SetUltracode { on } => self.settings.ultracode = self.settings.ultracode.map(|_| on),
             _ => return,
         }
         let settings = self.settings_event();
@@ -252,8 +264,7 @@ impl Player {
     }
 
     pub(super) fn settings_event(&self) -> ChatEvent {
-        let (model, effort, mode) = self.settings.clone();
-        ChatEvent::Settings { model, effort, mode }
+        ChatEvent::Settings(self.settings.clone())
     }
 
     /// Stops at `point` while it is held, taking inputs meanwhile; false once the turn must stop.

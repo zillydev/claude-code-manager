@@ -12,7 +12,7 @@ use ccm_ui::tokens::palette;
 
 use crate::session_filters::pick_provider;
 use crate::session_rows::ns;
-use crate::support::{CMD, SHIFT, TALL, click, click_with, elements, escape, paints_in, runtime, runtime_with, sent, settle, sid};
+use crate::support::{CMD, SHIFT, TALL, click, click_with, elements, escape, paints_in, reveal, runtime, runtime_with, sent, settle, sid};
 
 fn row(id: &str) -> String {
     format!("session:{id}")
@@ -68,8 +68,10 @@ fn shift_click_picks_the_range_from_the_open_session_or_the_last_pick() {
 #[test]
 fn clear_drops_the_pick_and_a_filter_drops_the_picked_rows_it_hides() {
     let mut rt = runtime("inbox");
-    click_with(&mut rt, &row(&ns(0x104)), CMD);
-    click_with(&mut rt, &row(&ns(0x108)), CMD);
+    for n in [0x104, 0x108] {
+        reveal(&mut rt, &row(&ns(n)));
+        click_with(&mut rt, &row(&ns(n)), CMD);
+    }
     pick_provider(&mut rt, "Antigravity (agy)");
     assert_eq!(picked(&rt), [ns(0x108)], "the Claude session left with its row");
     click(&mut rt, "bulk-clear");

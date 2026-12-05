@@ -1,7 +1,8 @@
 //! The poller: probes which sessions were written lately and what outside processes holding Agy sessions do,
 //! re-discovers when the roots' signature moves, sends the list with each session's state laid over it (its host's,
-//! else core's verdict on the probe), and publishes the status file when Settings ask for it. It wakes every
-//! `timing::DISCOVERY_POLL` and at once when a host's state changes or a window shows another session; it never sleeps.
+//! else core's verdict on the probe), follows a new session's view once its file is listed, and publishes the status
+//! file when Settings ask for it. It wakes every `timing::DISCOVERY_POLL` and at once when a host's state changes or a
+//! window shows another session; it never sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -73,6 +74,7 @@ impl Shared {
         }
         self.probe();
         self.refresh(false);
+        self.follow_listed();
         self.publish(&self.rows());
     }
 

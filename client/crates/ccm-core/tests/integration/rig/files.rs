@@ -28,6 +28,13 @@ impl Rig {
         }
     }
 
+    /// The last `aiTitle` of the Claude session's file, once Claude wrote one.
+    pub fn ai_title(&self) -> Option<String> {
+        let text: String = self.session_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        let lines = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        lines.filter(|v| v["type"] == "ai-title").filter_map(|v| v["aiTitle"].as_str().map(str::to_string)).next_back()
+    }
+
     /// The conversation's ids that `pending.json` still holds prompts for; none once the CLI took every prompt.
     pub fn pending_ids(&self) -> Vec<String> {
         let path = ConfigDir::new(self.config_path()).pending_json();

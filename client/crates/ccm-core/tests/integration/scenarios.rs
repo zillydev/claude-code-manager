@@ -13,7 +13,7 @@ use ccm_domain::{Event, Provider};
 
 use crate::rig::{Ended, Rig};
 
-const OK: &str = "Reply with exactly: ok";
+pub const OK: &str = "Reply with exactly: ok";
 pub const AFTER: &str = "Reply with exactly: after";
 const AGAIN: &str = "Reply with exactly: again";
 pub const SLOW: &str = "Count slowly from 1 to 200, one number per line.";
@@ -84,6 +84,13 @@ pub fn create(provider: Provider) {
         provider.as_str()
     );
 
+    if provider == Provider::Claude {
+        // `claude -p` titles nothing itself: this is the title ccm asked for once the first turn ended (one Haiku call).
+        let written = timing::poll_until(timing::REAL_CLI_EVENT, || rig.ai_title().is_some_and(|t| !t.trim().is_empty()));
+        let title = rig.ai_title().filter(|_| written).unwrap_or_else(|| panic!("no ai-title line in {:?}", rig.session_files()));
+        let listed = rig.transcript(2, "the session by Claude's title", |t| t.title == title);
+        eprintln!("real-lane: claude titled the session {:?}", listed.title);
+    }
     let transcript = rig.transcript(1, "the reply in the file", |t| answered(t, OK, "ok"));
     assert_eq!(asked(&transcript, OK), 1, "the prompt once: {:#?}", transcript.turns);
     if provider == Provider::Claude {

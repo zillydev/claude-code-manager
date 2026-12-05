@@ -7,8 +7,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod handshake;
+mod probe;
 mod rig;
 mod scenarios;
+mod ultracode;
 
 use ccm_domain::Provider;
 
@@ -70,4 +72,22 @@ fn claude_stop_before_initialize_cancels_the_unread_prompt() {
 #[ignore = "spends real model turns on the lanes: client/scripts/real-lane-tests.sh"]
 fn agy_stop_before_session_open_cancels_the_held_prompt() {
     handshake::stop_before_live(Provider::Agy);
+}
+
+#[test]
+#[ignore = "spends real model turns on the lanes: client/scripts/real-lane-tests.sh"]
+fn claude_lists_its_models_before_a_new_sessions_first_send() {
+    probe::cold_models(Provider::Claude);
+}
+
+#[test]
+#[ignore = "spends real model turns on the lanes: client/scripts/real-lane-tests.sh"]
+fn agy_lists_its_models_before_a_new_sessions_first_send() {
+    probe::cold_models(Provider::Agy);
+}
+
+#[test]
+#[ignore = "spends real model turns on the lanes: client/scripts/real-lane-tests.sh"]
+fn claude_turns_ultracode_on_and_off_with_no_model_turn() {
+    ultracode::round_trip();
 }

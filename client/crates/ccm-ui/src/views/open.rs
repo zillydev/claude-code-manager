@@ -1,6 +1,6 @@
 //! The Open tab (⌘4), as the Tauri app's OpenSessionsPane draws it: "N open" with Close idle over a hairline, then a
 //! bordered card for every CLI the app runs, this window's first. A card says its session's name with its ✕, then its
-//! CLI's mark, project and whose window it runs in; a green dot pulses beside the name while it runs a turn. A press
+//! CLI's mark, project and whose window it runs in; a green dot shows beside the name while it runs a turn. A press
 //! opens the session here, or for another window's CLI shows it there and brings that window forward. "This window"
 //! and "Other windows" head the cards only while both kinds are listed.
 

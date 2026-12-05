@@ -1,10 +1,8 @@
-//! The chat pane's glyphs: the activity row's spinner, the composer's button marks and paperclip, the queue tray's
+//! The chat pane's glyphs: the composer's button marks and paperclip, the queue tray's
 //! pencil, a card's own-answer pen at the card's stroke, and the start screen's branch.
 
 use rune::Icon;
 
-/// A ring with a quarter open, turned by `tokens::chat::SPIN_PERIOD` (Tauri's `border-t-transparent animate-spin`).
-pub static SPINNER: Icon = line_icon!("spinner", r#"<path d="M21 12a9 9 0 1 1-6.219-8.56"/>"#);
 /// Send: an up arrow at the heavier stroke the Tauri button draws.
 pub static ARROW_UP_BOLD: Icon = stroked_icon!("arrow-up-bold", "2.25", r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#);
 /// Stop: a filled square.

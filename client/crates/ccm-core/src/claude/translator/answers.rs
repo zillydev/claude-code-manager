@@ -1,0 +1,110 @@
+//! The answers to the control requests ccm wrote, read by `request_id`.
+
+use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase};
+use serde_json::Value;
+
+use super::{Translator, run_state};
+use crate::claude::{info, wire};
+use crate::util::str_at;
+
+/// A control request ccm wrote, by its `request_id`, so its answer is read by id and never by order.
+pub(super) enum Own {
+    Initialize,
+    /// `first`: the init burst's read, whose answer releases the held prompts.
+    GetSettings {
+        first: bool,
+    },
+    /// `reread`: its answer is followed by a `get_settings` (ccm's own switch, not a recorded one).
+    SetModel {
+        reread: bool,
+    },
+    SetEffort,
+    /// `apply_flag_settings` carrying `ultracode` alone.
+    SetUltracode,
+    SetMode(String),
+    Withdraw,
+    /// `generate_session_title`: its answer is the title Claude wrote, or none.
+    Title,
+    /// An interrupt, or a subtype written around the translator: its answer changes nothing here.
+    Quiet,
+}
+
+impl Translator {
+    pub(super) fn control_response(&mut self, v: &Value, out: &mut Vec<ChatEvent>, replies: &mut Vec<String>) {
+        let Some(response) = v.get("response") else { return };
+        let Some(id) = str_at(response, "request_id") else { return };
+        if self.requests.echo(id, response, out) {
+            return;
+        }
+        // A request of nobody's (one withdrawn, an id answered twice) is dropped.
+        let Some(own) = self.own.remove(id) else { return };
+        let body = response.get("response").unwrap_or(&Value::Null);
+        let refusal = (str_at(response, "subtype") == Some("error"))
+            .then(|| str_at(response, "error").unwrap_or("Claude refused the request").to_string());
+        let refused = |what: &str, reason: String| ChatEvent::Refused { what: what.to_string(), reason };
+        match (own, refusal) {
+            (Own::Initialize, refusal) => {
+                self.live = true;
+                out.push(ChatEvent::Phase { phase: HostPhase::Live });
+                self.release(out, replies);
+                if let Some(reason) = refusal {
+                    return out.push(refused("initialize", reason));
+                }
+                self.mode = str_at(body, "current_permission_mode").map(str::to_string);
+                if let Some(info) = info::from_initialize(body) {
+                    self.info = Some(info.clone());
+                    out.push(ChatEvent::Info { info });
+                }
+                if let Some(run) = body.get("session_state").and_then(run_state) {
+                    self.run = run;
+                    out.push(ChatEvent::Run { run });
+                }
+            }
+            (Own::GetSettings { first }, refusal) => {
+                if first {
+                    self.settings_pending = false;
+                    if refusal.is_none() && info::wants_summaries(body) {
+                        replies.push(wire::thinking_summaries(&self.ask(Own::Quiet)));
+                    }
+                    self.release(out, replies);
+                }
+                // While a model switch is unanswered the read may predate it; the re-read after its answer is the one shown.
+                let switching = self.own.values().any(|o| matches!(o, Own::SetModel { reread: true }));
+                if refusal.is_none()
+                    && !switching
+                    && let Some(applied) = info::applied(body)
+                {
+                    self.applied = applied;
+                    out.push(self.settings());
+                }
+            }
+            (Own::SetMode(mode), None) => {
+                self.mode = Some(mode);
+                out.push(self.settings());
+            }
+            (Own::Withdraw, None) if body.get("cancelled").and_then(Value::as_bool) == Some(false) => {
+                out.push(refused("withdraw", "Claude had already taken the prompt".to_string()));
+            }
+            // Refused or not, the settings skipped while it was unanswered are read again.
+            (Own::SetModel { reread }, refusal) => {
+                if let Some(reason) = refusal {
+                    out.push(refused("set model", reason));
+                }
+                if reread {
+                    replies.push(wire::get_settings(&self.ask(Own::GetSettings { first: false })));
+                }
+            }
+            (Own::SetEffort, Some(reason)) => out.push(refused("set effort", reason)),
+            (Own::SetUltracode, Some(reason)) => out.push(refused("set ultracode", reason)),
+            (Own::SetMode(_), Some(reason)) => out.push(refused("set mode", reason)),
+            (Own::Withdraw, Some(reason)) => out.push(refused("withdraw", reason)),
+            // Never shown: the session goes by its prompt until a later turn's ask names it.
+            (Own::Title, refusal) => self.title.answered(str_at(body, "title"), refusal.is_some()),
+            _ => {}
+        }
+    }
+
+    fn settings(&self) -> ChatEvent {
+        ChatEvent::Settings(Applied { mode: self.mode.clone(), ..self.applied.clone() })
+    }
+}

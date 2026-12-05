@@ -284,7 +284,7 @@ fn a_stop_names_no_stale_turn_once_idle_or_a_stream_of_claudes_own_begins() {
     stage(&mut q, "b", PromptStage::Started);
     event(&mut q, turn_ended());
     event(&mut q, ChatEvent::Run { run: RunState::Running });
-    event(&mut q, ChatEvent::StreamStart { message_id: "own".into(), model: None, prompts: Vec::new() });
+    event(&mut q, ChatEvent::StreamStart { message_id: "own".into(), model: None, effort: None, prompts: Vec::new() });
     assert_eq!(q.apply(QueueInput::Stop, 2), bare, "a stream naming no prompt after b's end is not b's turn");
 }
 
@@ -294,7 +294,7 @@ fn a_streamed_prompt_the_cli_cancels_before_it_starts_leaves_the_turn() {
     submit(&mut q, "a");
     submit(&mut q, "b");
     stage(&mut q, "a", PromptStage::Started);
-    event(&mut q, ChatEvent::StreamStart { message_id: "m".into(), model: None, prompts: vec![id("a"), id("b")] });
+    event(&mut q, ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![id("a"), id("b")] });
     assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![returned(&["b"])]);
     assert_eq!(q.apply(QueueInput::Stop, 2), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
 }

@@ -3,13 +3,13 @@
 //! on a prompt's or a reply's head. The window's state draws both; Copy as image's draws its own diffs and no actions.
 
 use rune::El;
-use rune_kit::ScrollBarStyle;
 use rune_kit::diff::{DiffLabel, DiffState, DiffView, FoldRow};
 
 use super::actions;
 use super::ctx::RowCtx;
 use crate::state::State;
 use crate::state::transcript::Row;
+use crate::tokens::bars;
 use crate::tokens::markdown::{diff_kit, syntax};
 use crate::transcript::cards::unchanged_lines;
 
@@ -66,6 +66,6 @@ pub fn diff_view<S: 'static>(
         .fold_row(FoldRow::LineInfo)
         .syntax_theme(syntax(&t))
         .file_header(move |_: &S, f, _| if f == 0 { head.clone() } else { rune::el() })
-        .scroll_bar_styled(ScrollBarStyle::neutral(t.p.dark).thumb(t.p.thumb).thumb_hover(t.p.thumb_hover))
+        .scroll_bar_styled(bars::diff(&t))
         .build(s, &diff_kit(&t))
 }

@@ -10,7 +10,8 @@ use crate::transcript::cards::pretty_name;
 /// The row's mark before its phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
-    Spinner,
+    /// The dot in the working tone: the turn is running.
+    Working,
     /// The dot in the warning tone: waiting on the user, or background work after a turn.
     Still,
     /// ✓ after a turn that finished.
@@ -141,7 +142,7 @@ fn end_line(outcome: TurnOutcome, took_ms: i64) -> String {
 /// height either way).
 pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, provider: Provider, now_ms: i64) -> Option<RowLine> {
     if phase == HostPhase::Starting {
-        return Some(RowLine::new(Icon::Spinner, format!("Starting {}…", provider.who())));
+        return Some(RowLine::new(Icon::Working, format!("Starting {}…", provider.who())));
     }
     let a = activity.filter(|_| phase == HostPhase::Live)?;
     let label = a.label.as_deref();
@@ -157,7 +158,7 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
         _ => None,
     };
     let Some(step) = step else { return ended(a, run) };
-    let mut line = RowLine::new(if step == Step::Waiting { Icon::Still } else { Icon::Spinner }, String::new());
+    let mut line = RowLine::new(if step == Step::Waiting { Icon::Still } else { Icon::Working }, String::new());
     let step_since = a.since_ms.or(a.turn_since_ms);
     if let Some(turn) = a.turn_since_ms {
         line.turn_time = Some(format_duration(now_ms - turn));
@@ -229,7 +230,7 @@ fn ended(a: &Activity, run: RunState) -> Option<RowLine> {
     let background = (a.background > 0)
         .then(|| format!("{} {} running in the background", a.background, if a.background == 1 { "task" } else { "tasks" }));
     let icon = match (&background, end.outcome) {
-        (Some(_), _) if run == RunState::Running => Icon::Spinner,
+        (Some(_), _) if run == RunState::Running => Icon::Working,
         (Some(_), _) => Icon::Still,
         (None, TurnOutcome::Done) => Icon::Done,
         (None, _) => Icon::None,
