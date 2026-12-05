@@ -30,6 +30,7 @@ mod settings_live;
 mod shell;
 mod support;
 mod theme;
+mod titlebar;
 mod transcript;
 mod transcript_gates;
 mod windows;

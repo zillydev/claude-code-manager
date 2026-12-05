@@ -151,22 +151,24 @@ impl State {
         }
     }
 
-    /// What the window's session is doing, by its host's state.
+    /// What the window's session's turn is doing, by its host's state: work that outlived its turn is no turn to stop.
     pub fn turn(&self) -> TurnActivity {
         let Some(active) = &self.active else { return TurnActivity::Idle };
+        let mut outlived = false;
         if let Some(chat) = self.chat() {
             match chat.run {
                 RunState::Running => return TurnActivity::Running,
                 RunState::RequiresAction => return TurnActivity::AwaitingInput,
                 RunState::Idle if chat.starting() => return TurnActivity::Starting,
-                RunState::Idle => {}
+                RunState::Idle => outlived = chat.outlived(),
             }
         }
         let state = self.data.activity_of(active).map(|a| a.state).or_else(|| self.data.row(active).map(|r| r.state));
         match state {
-            Some(SessionState::Running) => TurnActivity::Running,
+            // The host reads running for that work too, which a Stop would cancel (Agy's `session/cancel`).
+            Some(SessionState::Running) if !outlived => TurnActivity::Running,
             Some(SessionState::AwaitingInput) => TurnActivity::AwaitingInput,
-            Some(SessionState::Idle) | None => TurnActivity::Idle,
+            Some(SessionState::Running | SessionState::Idle) | None => TurnActivity::Idle,
         }
     }
 

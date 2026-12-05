@@ -13,7 +13,7 @@ pub(super) fn dialog_for(s: &State, g: &Guard, t: &Theme) -> El {
     let (title, consequence, confirm) = match &g.closing {
         Closing::Window => ("Close this window?", "Closing it ends the CLIs this window runs.", "Close anyway"),
         Closing::App => ("Quit Claude Code Manager?", "Quitting ends every CLI the app runs.", "Quit anyway"),
-        Closing::Host(_) => ("End this session's CLI?", "Ending it stops the turn.", "Close anyway"),
+        Closing::Host(_) => ("End this session's CLI?", "Ending it stops its turn and any background work.", "Close anyway"),
     };
     let blocked = g
         .reason

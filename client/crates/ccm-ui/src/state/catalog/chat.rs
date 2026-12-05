@@ -218,6 +218,11 @@ impl SessionChat {
         self.run != RunState::Idle || self.starting()
     }
 
+    /// Work that outlived its turn runs on in the host: Claude's background tasks, Agy's detached work.
+    pub fn outlived(&self) -> bool {
+        self.hosted() && self.activity.as_ref().is_some_and(|a| a.background > 0)
+    }
+
     /// The host starts for a prompt sent to it, no turn running yet.
     pub fn starting(&self) -> bool {
         self.phase == HostPhase::Starting && !self.live.prompts().is_empty()

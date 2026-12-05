@@ -17,7 +17,7 @@ pub mod typography;
 mod tests;
 
 use ccm_domain::backend::settings::Config;
-use rune::ColorScheme;
+use rune::{Chrome, ColorScheme};
 
 pub use palette::{Palette, Tone, palette};
 pub use transcript::Chat;
@@ -26,6 +26,9 @@ pub use typography::{Density, Fonts, Space, TranscriptFonts};
 /// The window's opening and smallest sizes, in points.
 pub const WINDOW: (f32, f32) = (1280.0, 800.0);
 pub const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+/// A standard titled macOS window: the content starts below the titlebar, so the traffic lights never cover the
+/// sidebar's tab strip. Rune's default draws the content under a transparent titlebar.
+pub const CHROME: Chrome = Chrome { full_size_content: false, ..Chrome::DEFAULT };
 
 pub mod radii {
     /// Tailwind's `rounded`, as the Tauri app rounds its buttons, fields and menus.

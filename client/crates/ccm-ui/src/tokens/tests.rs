@@ -8,7 +8,7 @@ use rune::tok::Family;
 use super::glyphs::{AGY, CLAUDE, Status, provider};
 use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
 use super::typography::{mono_family, ui_family};
-use super::{Density, color_scheme, is_dark, palette, theme};
+use super::{CHROME, Density, color_scheme, is_dark, palette, theme};
 use rune::ColorScheme;
 
 fn config(edit: impl FnOnce(&mut Config)) -> Config {
@@ -156,4 +156,16 @@ fn a_terminal_run_takes_its_theme_slot_and_inverse_and_dim_follow_the_tauri_app(
     assert_eq!((inverse.color, inverse.bg), (Some(p.tool_body), Some(p.muted)), "inverse paints the text colour behind the body's");
     let dim = run(Style { fg: Some(Ink::Rgb([255, 0, 0])), dim: true, ..Style::default() });
     assert_eq!(dim.color.map(|c| c.a), Some(super::opacity::ANSI_DIM));
+}
+
+/// Every window is a standard titled one: AppKit draws the traffic lights in its own titlebar, above the content.
+#[test]
+fn windows_keep_the_standard_macos_titlebar() {
+    assert_eq!(
+        (CHROME.full_size_content, CHROME.traffic_lights),
+        (false, None),
+        "content under a transparent titlebar puts the traffic lights over the tab strip"
+    );
+    assert_eq!(CHROME.traffic_light_rects(), None);
+    assert_eq!(CHROME.titlebar_inset(), 0.0);
 }

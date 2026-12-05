@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use ccm_domain::backend::MessagePreview;
 use ccm_domain::backend::find::FindPage;
 use ccm_domain::{Provider, SessionId, SessionRow};
+use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 
 pub use branch::branch_of;
 pub use claude_code_manager_core::store::paths::Roots;
@@ -30,6 +31,10 @@ pub(crate) use search::{find_ci, match_ranges};
 pub use tail::Tail;
 pub use transcript::Opened;
 pub use turns::tool_summary;
+
+/// How far back `Store::activity` reads files: core counts an unfinished turn as running until it is this quiet, so the
+/// probe reads every turn that can still run.
+pub const ACTIVITY_SECS: u64 = RUNNING_STALE_SECS.unsigned_abs();
 
 /// One session's file, as an operation needs it: what discovery listed, or what a caller resolved itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,9 +82,9 @@ impl Store {
         claude_code_manager_core::store::dir_signature(&self.roots)
     }
 
-    /// Sessions touched within `recent_secs`, and Agy sessions another process holds open, with what their files say.
-    pub fn activity(&self, recent_secs: u64) -> Vec<Activity> {
-        discover::activity(&self.roots, recent_secs)
+    /// Sessions touched within `ACTIVITY_SECS`, and Agy sessions another process holds open, with what their files say.
+    pub fn activity(&self) -> Vec<Activity> {
+        discover::activity(&self.roots, ACTIVITY_SECS)
     }
 
     /// Renders `file` (the rewound branch ending at message `branch`, when that names one) and the tail that follows

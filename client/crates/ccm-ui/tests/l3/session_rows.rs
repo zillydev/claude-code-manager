@@ -1,6 +1,6 @@
 //! A session row's anatomy: its name (alias, title, latest prompt), the prompt line only when it says something new,
 //! tags (three, then "+N"), the note mark, lineage badges, the status dot and unread, the time since its last turn and
-//! its context size; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
+//! its context size and git branch; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
 
 use std::sync::Arc;
 
@@ -48,6 +48,52 @@ fn rows_carry_three_tag_chips_then_a_count_archived_ones_included_and_the_note_m
     assert!(long[0] + long[2] <= more[0], "a long tag truncates inside its pill, before the count: {long:?} {more:?}");
     assert_eq!(tree.label_in(&row(&ns(0x104)), "note"), Some("Has a note"));
     assert_eq!(tree.label_in(&row(&ns(0x101)), "note"), None);
+}
+
+/// `SessionRow.tsx`'s third line: `compactTokens`, then the branch in the accent at `opacity-70`.
+#[test]
+fn the_git_branch_follows_the_context_size_in_the_soft_accent_and_only_when_known() {
+    let mut idle = data("idle");
+    idle.rows[1].git_branch = None;
+    let rt = runtime_on(Arc::new(FakeBackend::from_data(idle)));
+    let (on, off) = (row(SESSION_IDS[0]), row(SESSION_IDS[1]));
+    let tree = elements(&rt);
+    assert_eq!(tree.text_in(&on, "branch"), Some("main"));
+    assert_eq!(tree.text_in(&off, "branch"), None, "no branch, no text");
+    let [kx, ky, kw, kh] = rect_in(&rt, &on, "tokens");
+    let [bx, by, _, bh] = rect_in(&rt, &on, "branch");
+    assert!(bx >= kx + kw, "after the context size: {kx}+{kw} then {bx}");
+    assert!((ky + kh / 2.0 - (by + bh / 2.0)).abs() < 1.0, "on its line: {ky}+{kh} and {by}+{bh}");
+    let p = ccm_ui::tokens::palette(true);
+    let color = found_in(&rt, &on, "branch").text_color;
+    assert_eq!(color, Some(p.accent_soft), "the accent at 70%");
+}
+
+/// The narrowest sidebar cuts a long branch with an ellipsis inside the row's padding; the context size before it and
+/// the note mark after it stay whole.
+#[test]
+fn a_long_branch_gives_way_inside_the_narrowest_row() {
+    let mut idle = data("idle");
+    idle.settings.ui.sidebar_width = ccm_ui::tokens::layout::SIDEBAR_MIN;
+    idle.rows[0].git_branch = Some("feature/rewrite-the-session-list-filters-and-their-menus".into());
+    idle.meta.sessions.insert(SESSION_IDS[0].into(), SessionMeta { note: Some("Check CI.".into()), ..SessionMeta::default() });
+    let rt = runtime_on(Arc::new(FakeBackend::from_data(idle)));
+    let key = row(SESSION_IDS[0]);
+    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+    let [rx, _, rw, _] = crate::support::rect(&rt, &key);
+    let branch = found_in(&rt, &key, "branch");
+    assert!(branch.text_cut, "the branch ends in an ellipsis: {:?}", branch.rect);
+    let [nx, _, nw, _] = rect_in(&rt, &key, "note");
+    assert!(branch.rect[0] + branch.rect[2] <= nx, "the branch stops before the note: {:?} {nx}", branch.rect);
+    assert!(nx + nw <= rx + rw - t.space.md + 0.5, "the note keeps inside `pr-3`: {nx}+{nw} in {rx}+{rw}");
+    let tokens = found_in(&rt, &key, "tokens");
+    assert!(tokens.rect[0] + tokens.rect[2] <= branch.rect[0], "{:?} {:?}", tokens.rect, branch.rect);
+}
+
+fn found_in(rt: &rune::Runtime<ccm_ui::State>, scope: &str, key: &str) -> rune::ElementInfo {
+    let inside = format!("/{scope}/");
+    let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&inside) && e.key.as_deref() == Some(key));
+    found.unwrap_or_else(|| panic!("no {key:?} under {scope:?}"))
 }
 
 #[test]

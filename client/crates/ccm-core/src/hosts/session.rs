@@ -96,13 +96,14 @@ impl Session {
     }
 
     /// What the session list and the close guard read: asked while a card pends or an answer is in flight, running
-    /// from the moment a turn's first prompt is written (the CLI says `Running` only once it starts it).
+    /// from the moment a turn's first prompt is written (the CLI says `Running` only once it starts it) and while work
+    /// that outlived its turn runs on (Claude's background tasks, Agy's detached work), since it dies with the CLI.
     pub(super) fn state(&self) -> SessionState {
         match self.run {
             _ if !self.lock.may_close_idle() => SessionState::AwaitingInput,
             RunState::RequiresAction => SessionState::AwaitingInput,
             RunState::Running => SessionState::Running,
-            RunState::Idle if self.queue.turn_active() => SessionState::Running,
+            RunState::Idle if self.queue.turn_active() || self.activity.background > 0 => SessionState::Running,
             RunState::Idle => SessionState::Idle,
         }
     }
@@ -180,4 +181,44 @@ fn stream(live: &LiveTurn) -> Vec<ChatEvent> {
     }
     out.extend(live.outputs().iter().map(|o| ChatEvent::CommandOutput { uuid: o.uuid.clone(), text: o.text.clone() }));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestBody, RequestCard, RequestSource};
+    use ccm_domain::machines::request::LockInput;
+
+    use super::*;
+
+    fn card() -> RequestCard {
+        let allow = PermissionOption { id: "allow".into(), label: "Allow".into(), kind: PermissionKind::AllowOnce, warning: None };
+        let body = Permission {
+            tool: "Bash".into(),
+            summary: "ls".into(),
+            input_json: "{}".into(),
+            reason: None,
+            default_deny: false,
+            options: vec![allow],
+        };
+        RequestCard { id: "r1".into(), source: RequestSource::ClaudePermission, body: RequestBody::Permission(body), agent: None }
+    }
+
+    #[test]
+    fn background_work_keeps_an_idle_cli_running_until_it_ends_or_the_host_does() {
+        let mut s = Session::new(Provider::Claude, PathBuf::from("/work"));
+        s.activity.background = 1;
+        assert_eq!(s.state(), SessionState::Running, "the turn ended but a background task runs on");
+        s.activity.background = 0;
+        assert_eq!(s.state(), SessionState::Idle, "the set emptied");
+
+        s.activity.background = 2;
+        s.lock.step(LockInput::Arrived(card()));
+        assert_eq!(s.state(), SessionState::AwaitingInput, "a pending card outranks background work");
+        s.run = RunState::RequiresAction;
+        assert_eq!(s.state(), SessionState::AwaitingInput);
+
+        s.lock = RequestLock::new();
+        s.host_ended();
+        assert_eq!(s.state(), SessionState::Idle, "a dead host's tasks died with it");
+    }
 }

@@ -76,8 +76,9 @@ fn every_scenario_lists_opens_and_parks_its_live_sessions_where_it_says() {
             let snapshot = fb.snapshot(s);
             let (state, run) = match want {
                 Some(ASK) => (Some(SessionState::AwaitingInput), RunState::RequiresAction),
-                // Detached work runs on with no turn.
-                Some(IDLE | "detached") => (Some(SessionState::Idle), RunState::Idle),
+                Some(IDLE) => (Some(SessionState::Idle), RunState::Idle),
+                // Detached work runs on with no turn, and dies with the CLI.
+                Some("detached") => (Some(SessionState::Running), RunState::Idle),
                 Some(EXITED) | None => (None, RunState::Idle),
                 Some(_) => (Some(SessionState::Running), RunState::Running),
             };

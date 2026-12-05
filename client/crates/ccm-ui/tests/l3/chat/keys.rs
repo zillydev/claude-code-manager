@@ -1,17 +1,20 @@
 //! The pane's keys through the window's router: ⌃C stops a turn from the box and is the field's otherwise, ⌥P opens
 //! the model menu, ⌘/ the keys sheet, and Esc closes the dock's menus and the sheet before it stops or blurs anything;
-//! a letter typed or ⌘V pasted with nothing focused goes into the box, and ⌘V over a dialog or with no chat leaves it.
+//! work that outlived its turn is no turn to stop; a letter typed or ⌘V pasted with nothing focused goes into the box,
+//! and ⌘V over a dialog or with no chat leaves it.
 
 use std::sync::Arc;
 
 use ccm_core::FakeBackend;
-use ccm_domain::machines::focus::escape::{KeyFocus, OverlayKind};
+use ccm_domain::SessionId;
+use ccm_domain::backend::chat::{Activity, ChatEvent};
+use ccm_domain::machines::focus::escape::{KeyFocus, OverlayKind, TurnActivity};
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use super::{box_text, clipboard, hosted, show};
+use super::{box_text, clipboard, enter, hosted, scenario, settled, show, until};
 use super::{option_p, stops};
-use crate::support::{click, cmd, escape, focused, press, runtime, runtime_on, settle, sid, type_text};
+use crate::support::{CMD, click, cmd, elements, escape, focused, press, runtime, runtime_on, settle, sid, type_text};
 use crate::transcript::first_idle;
 
 fn ctrl_c(rt: &mut Runtime<State>) {
@@ -38,6 +41,45 @@ fn ctrl_c_with_no_turn_running_stops_nothing() {
     show(&mut rt, &sid(first_idle()));
     ctrl_c(&mut rt);
     assert_eq!(stops(&backend), 0);
+}
+
+/// With `id`'s turn over and its background work running on (the dot still says so), Esc in the box blurs it and
+/// neither Esc, ⌃C nor ⌘. sends a Stop, which would cancel that work.
+fn keys_between_turns_leave_the_background_work_alone(backend: &FakeBackend, rt: &mut Runtime<State>, id: &SessionId) {
+    let dot = |rt: &Runtime<State>| elements(rt).label_in(&format!("session:{id}"), "status").map(str::to_owned);
+    until(rt, "the dot's running", |rt| dot(rt).as_deref() == Some("running"));
+    assert_eq!(rt.state.turn(), TurnActivity::Idle, "the turn itself has ended");
+    click(rt, "composer");
+    escape(rt);
+    assert_eq!(rt.state.focus(), KeyFocus::Body, "Esc hides the box");
+    click(rt, "composer");
+    ctrl_c(rt);
+    press(rt, Key::Command('.'), CMD);
+    assert_eq!(stops(backend), 0);
+}
+
+#[test]
+fn keys_between_turns_leave_agys_detached_work_alone() {
+    let backend = scenario("agy-detached");
+    let mut rt = runtime_on(Arc::clone(&backend));
+    let id = sid(&crate::session_rows::ns(0xe01));
+    show(&mut rt, &id);
+    settle(&mut rt);
+    keys_between_turns_leave_the_background_work_alone(&backend, &mut rt, &id);
+}
+
+#[test]
+fn keys_between_turns_leave_claudes_background_tasks_alone() {
+    let backend = Arc::new(FakeBackend::new());
+    let mut rt = runtime_on(Arc::clone(&backend));
+    let id = sid(first_idle());
+    show(&mut rt, &id);
+    type_text(&mut rt, "Start the dev server in the background.");
+    enter(&mut rt);
+    settled(&backend, &mut rt, &id);
+    let task = Activity { background: 1, ..Activity::default() };
+    assert!(backend.hooks().inject_event(&id, ChatEvent::Activity { activity: task }), "the CLI runs");
+    keys_between_turns_leave_the_background_work_alone(&backend, &mut rt, &id);
 }
 
 #[test]

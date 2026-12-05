@@ -88,7 +88,7 @@ impl Provider {
 pub enum SessionState {
     #[default]
     Idle,
-    /// A turn is streaming.
+    /// A turn is streaming, or work that outlived its turn (background tasks, Agy's detached work) runs on in the host.
     Running,
     /// A question or permission card waits for the user.
     AwaitingInput,

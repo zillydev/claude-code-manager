@@ -18,10 +18,6 @@ use crate::util::{lock, now_ms};
 use super::shared::Shared;
 use super::watch::Wake;
 
-/// How far back the probe reads files: an unfinished turn older than core's `RUNNING_STALE_SECS` does not run anyway,
-/// and discovery's rows date the rest.
-const PROBE_RECENT_SECS: u64 = 60;
-
 /// The status file and what it is built from beside the hosts.
 pub(super) struct Status {
     publisher: StatusPublisher,
@@ -78,9 +74,10 @@ impl Shared {
         self.publish(&self.rows());
     }
 
-    /// Reads the sessions written within `PROBE_RECENT_SECS` and every Agy session an outside process holds.
+    /// Reads the sessions that could be running (see `store::ACTIVITY_SECS`) and every Agy session an outside process
+    /// holds.
     fn probe(&self) {
-        let found = self.store.activity(PROBE_RECENT_SECS);
+        let found = self.store.activity();
         let now = now_ms();
         let mut status = lock(&self.status);
         let before = std::mem::take(&mut status.parked_since);

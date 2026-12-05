@@ -53,6 +53,7 @@ pub fn another_window(shared: &Arc<Shared>, session: Option<SessionId>) -> (Wind
 /// windows are main windows (rune window/spec.rs:1258), and the last one open runs the quit teardown.
 fn window(init: impl FnOnce() -> State + 'static) -> App<State> {
     App::new(spec())
+        .chrome(tokens::CHROME)
         .init(init)
         .on_close_request(state::close_request)
         .on_quit_request(state::quit_request)

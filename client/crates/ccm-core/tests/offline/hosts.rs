@@ -4,6 +4,7 @@
 
 mod agy;
 mod agy_steps;
+mod background;
 mod e2e_agy;
 mod e2e_claude;
 mod kept;

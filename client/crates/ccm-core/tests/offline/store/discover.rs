@@ -1,9 +1,15 @@
 //! Discovery lists both providers' sessions as full rows through one shared cache, and its signature changes only when
 //! a session does.
 
-use ccm_core::store::{DiscoverCache, Roots, Store};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use ccm_core::persist::{Outside, Probed};
+use ccm_core::store::{ACTIVITY_SECS, DiscoverCache, Roots, Store};
 use ccm_domain::{Provider, SessionState};
+use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
+use serde_json::json;
 
 use super::{RICH, RICH_ID, append, line, row, rows, store, temp, user, write_session};
 
@@ -120,9 +126,53 @@ fn activity_reports_recently_touched_sessions() {
     let (_tmp, root) = temp();
     write_session(&root, "-work-app", RICH_ID, RICH);
     let store = store(Some(&root), None);
-    let seen = store.activity(3600);
+    let seen = store.activity();
     let rich = seen.iter().find(|a| a.session.as_str() == RICH_ID).unwrap_or_else(|| panic!("{seen:?}"));
     assert_eq!((rich.last_event_ms, rich.awaiting_input, rich.external), (Some(1_796_032_815_000), true, None));
+}
+
+#[test]
+fn the_activity_window_is_cores_running_window() {
+    assert_eq!(i64::try_from(ACTIVITY_SECS), Ok(RUNNING_STALE_SECS));
+}
+
+/// A turn stopped on a long tool call, its file last written `quiet` ago.
+fn mid_turn(root: &std::path::Path, id: &str, quiet: Duration) {
+    let call = json!({
+        "type": "assistant",
+        "message": { "id": "msg_call", "role": "assistant", "stop_reason": "tool_use",
+                     "content": [{ "type": "tool_use", "id": "toolu_1", "name": "Bash", "input": { "command": "make test" } }] },
+    });
+    let path = write_session(root, "-work-app", id, &[line(user("run the suite"), id, 1, None, 0), line(call, id, 2, Some(1), 1)].concat());
+    let file = std::fs::File::options().write(true).open(&path).unwrap_or_else(|e| panic!("{e}"));
+    file.set_modified(SystemTime::now() - quiet).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn a_quiet_unfinished_turn_is_probed_and_runs_until_core_calls_it_stale() {
+    let (_tmp, root) = temp();
+    let (quiet, stale) = ("dddddddd-4444-4444-8444-000000000004", "eeeeeeee-5555-4555-8555-000000000005");
+    let stale_secs = ACTIVITY_SECS + 20;
+    mid_turn(&root, quiet, Duration::from_secs(120));
+    mid_turn(&root, stale, Duration::from_secs(stale_secs));
+    let store = store(Some(&root), None);
+
+    let probed: BTreeMap<_, _> = store
+        .activity()
+        .into_iter()
+        .map(|a| (a.session, Probed { last_event_ms: a.last_event_ms, awaiting_input: a.awaiting_input, holder: None }))
+        .collect();
+    let ids: Vec<&str> = probed.keys().map(|s| s.as_str()).collect();
+    assert_eq!(ids, [quiet], "a file quiet for 120 s is probed; one quiet past core's window is not");
+    let outside = Outside { probed, exited: BTreeMap::new() };
+    let found = rows(&store);
+    let state_after = |id: &str, secs: u64| {
+        let row = row(&found, id);
+        let at = row.last_event_ms.unwrap_or_else(|| panic!("{id} has a turn"));
+        outside.state(row, at + i64::try_from(secs * 1000).unwrap_or(i64::MAX))
+    };
+    assert_eq!(state_after(quiet, 120), SessionState::Running);
+    assert_eq!(state_after(stale, stale_secs), SessionState::Idle);
 }
 
 #[test]

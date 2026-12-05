@@ -1,11 +1,12 @@
 //! A session's row as the Tauri app's `SessionRow` draws it, over a hairline, padded `pl-4 pr-3 py-2`: the status dot
-//! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how
-//! long since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under
-//! it and the latest prompt beneath when it differs; `mt-0.5` lower the context size, the fork count and the note
-//! mark; then, `mt-1` apart, the tag chips and where it was forked or copied from, each on a line of its own. The open
-//! row is tinted with the accent and edged in it on the left, a picked one tinted more faintly. Names and prompts lay
-//! out in their own direction, so a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a
-//! hover reveals over the row's right edge opens the session's actions; the ⋯ takes no width from the row.
+//! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how long
+//! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
+//! the latest prompt beneath when it differs; `mt-0.5` lower the context size, the git branch in the soft accent, the
+//! fork count and the note mark; then, `mt-1` apart, the tag chips and where it was forked or copied from, each on a
+//! line of its own. The open row is tinted with the accent and edged in it on the left, a picked one tinted more
+//! faintly. Names and prompts lay out in their own direction, so a Hebrew or Arabic title never mirrors the row around
+//! it. A right-click or the ⋯ a hover reveals over the row's right edge opens the session's actions; the ⋯ takes no
+//! width from the row.
 
 use ccm_domain::SessionRow;
 use ccm_domain::lineage::parent_of;
@@ -104,10 +105,13 @@ fn more(s: &State, r: &SessionRow, t: &Theme) -> El {
     col().pin(None, Some(size::ZERO), Some(t.space.xs + t.space.xxs), Some(size::ZERO)).center().child(more)
 }
 
-/// The facts line: context size, fork count and the note mark.
+/// The facts line: context size, the git branch (a long one giving way to the rest), fork count and the note mark.
 fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
     let tokens = text(row_tokens_label(r.total_tokens)).key("tokens").font(t.font.caption).color(t.p.muted);
     let mut facts = row().w_full().pt(t.space.xxs).gap(t.space.sm).center_y().child(tokens);
+    if let Some(branch) = &r.git_branch {
+        facts = facts.child(giving_way(text(branch.clone()), branch, t).key("branch").font(t.font.caption).color(t.p.accent_soft));
+    }
     let forks = s.children_of(&r.id);
     if forks > 0 {
         let label = if forks == 1 { "1 fork or copy".to_owned() } else { format!("{forks} forks or copies") };

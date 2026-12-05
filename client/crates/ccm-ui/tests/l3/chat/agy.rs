@@ -139,18 +139,21 @@ fn a_prompt_sent_while_agy_replies_steers_in_and_the_activity_row_counts_it() {
 }
 
 #[test]
-fn background_work_after_an_agy_turn_shows_on_the_activity_row_until_it_ends() {
+fn background_work_after_an_agy_turn_shows_on_the_activity_row_and_keeps_the_dot_running_until_it_ends() {
     let backend = scenario("agy-detached");
     let mut rt = runtime_on(Arc::clone(&backend));
     let id = sid(&ns(0xe01));
     show(&mut rt, &id);
     settle(&mut rt);
     let phrase = |rt: &Runtime<State>| text_of(rt, "activity-phrase");
+    let dot = |rt: &Runtime<State>| elements(rt).label_in(&format!("session:{}", ns(0xe01)), "status").map(str::to_owned);
     assert_eq!(phrase(&rt).as_deref(), Some("Antigravity is working in the background"));
     assert!(rt.state.chat().is_some_and(|c| !c.busy()), "the turn itself has ended");
+    assert_eq!(dot(&rt).as_deref(), Some("running"), "the work dies with the CLI, so the session still runs");
     backend.hooks().release(&id, "detached");
     settled(&backend, &mut rt, &id);
     until(&mut rt, "the background work's end", |rt| phrase(rt).as_deref() != Some("Antigravity is working in the background"));
+    until(&mut rt, "the dot's rest", |rt| dot(rt).as_deref() == Some("idle"));
 }
 
 #[test]
