@@ -139,6 +139,7 @@ test-client:
 	cd client && cargo test --workspace --exclude ccm-app --locked
 	client/scripts/app-tests.sh
 	bash client/scripts/tests/check_structure_test.sh </dev/null
+	bash client/scripts/tests/app_tests_test.sh </dev/null
 	bash client/scripts/tests/live_tests_test.sh </dev/null
 	bash client/scripts/tests/bundle_app_test.sh </dev/null
 	bash client/scripts/tests/install_app_test.sh </dev/null

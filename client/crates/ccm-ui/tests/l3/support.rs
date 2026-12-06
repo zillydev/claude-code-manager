@@ -12,6 +12,8 @@ use ccm_domain::{SessionId, SessionRow, WindowKey};
 use ccm_ui::State;
 use rune::{App, Color, Env, Key, KeyEvent, Mods, PhysicalInput, Runtime};
 
+#[path = "../shared/gpu_slot.rs"]
+pub mod gpu_slot;
 #[path = "../shared/elements.rs"]
 mod shared;
 use shared::Element;

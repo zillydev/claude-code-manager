@@ -5,6 +5,12 @@
 timers = ["crates/app/frontend/src/lib/time.ts"]
 tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
 rust-sleeps = ["client/crates/ccm-core/src/timing.rs"]
+# Each holds crate::support::gpu_slot::take() around its draw.
+rust-test-gpu-slot = [
+  "client/crates/ccm-ui/tests/l3/pictures/mod.rs",
+  "client/crates/ccm-ui/tests/l3/cheatsheet/transcript.rs",
+  "client/crates/ccm-ui/tests/l3/transcript/capture.rs",
+]
 
 [[rule]]
 id = "timers"
@@ -203,6 +209,16 @@ include = ["client/crates/ccm-ui/**/*.rs", "client/crates/ccm-app/**/*.rs"]
 message = """
 An empty closure on an interactive element (|_| {}) is a control that silently does nothing. Wire it to the
 state change or Backend command it stands for, or leave the handler off so the element is not interactive.
+"""
+
+[[rule]]
+id = "rust-test-gpu-slot"
+pattern = '\bGpu::(?:new|try_new|test_headless)\b|\bcapture::render(?:_within)?\b'
+include = ["client/crates/*/tests/**/*.rs"]
+message = """
+A test that draws on the GPU holds one of this Mac's GPU slots while it draws (let _slot = gpu_slot::take(), from
+ccm-ui/tests/shared/gpu_slot.rs): sibling worktrees' suites run at once, and without the cap macOS resets the GPU and
+kills innocent runs. Take the slot around the draw, then add the file to [allow] rust-test-gpu-slot in checks.toml.
 """
 
 [[rule]]

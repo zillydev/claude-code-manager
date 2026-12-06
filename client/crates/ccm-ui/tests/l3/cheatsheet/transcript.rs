@@ -4,6 +4,8 @@ use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{ClipboardImage, Cx, El, Env, Runtime, ScrollSpec, col, text};
 use rune_kit::{Markdown, MarkdownStyle};
 
+use crate::support::gpu_slot;
+
 #[derive(Default)]
 pub struct Chat {
     pub replies: Vec<String>,
@@ -57,6 +59,7 @@ pub fn picture(src: &str, width: f32, scale: f32) -> Result<ClipboardImage, Stri
     rt.set_viewport((width, h), scale);
     rt.settle_all();
     rt.frame(0.0);
+    let _slot = gpu_slot::take();
     let gpu = Gpu::try_new(Gpu::instance(), None)?;
     let (w, h) = ((width * scale) as u32, (h * scale).ceil() as u32);
     let target = Offscreen::new(&gpu.device, w, h);

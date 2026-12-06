@@ -36,7 +36,7 @@ use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 
 use ccm_ui::tokens::layout::SIDEBAR_MIN;
 
-use crate::support::{NARROW, SCALE, data, fresh_replies, runtime_with, snap_path};
+use crate::support::{NARROW, SCALE, data, fresh_replies, gpu_slot, runtime_with, snap_path};
 use invariants::{Node, violations};
 
 /// What the dark pictures of each mode's card stops show of each card, by mode and size.
@@ -151,6 +151,7 @@ fn rest(rt: &mut Runtime<State>) {
 /// Draws the runtime offscreen with its own renderer (a glyph atlas uploads only what changed since its last
 /// render), writing the PNG only under `CCM_WRITE_SNAPS=1`.
 fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
+    let _slot = gpu_slot::take();
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
     let target = Offscreen::new(&gpu.device, pw, ph);

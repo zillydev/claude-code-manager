@@ -23,7 +23,8 @@ fn the_live_new_session_walks_resolve_their_keys_on_the_fake() {
             .iter()
             .map(|&(name, script, scenario)| {
                 scope.spawn(move || {
-                    let cwd = claim(&format!("{name}-cwd")).canonicalize().unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let folder = claim(&format!("{name}-cwd"));
+                    let cwd = folder.canonicalize().unwrap_or_else(|e| panic!("{name}: {e}"));
                     let tokens = [(RUN, "dryrun".to_owned()), (CWD, cwd.display().to_string())];
                     let job = LiveJob {
                         name,

@@ -21,7 +21,7 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 
 - Never run `ccm-app` yourself: only through `client/scripts/app-tests.sh`, which runs it headless (`--snap`, `--tree`, `--script`). The release binary runs only inside `make build-client-app`'s refusal probe; never `open` the built `Claude Code Manager Rune.app`, and leave `make install-client-app` to the user.
 - `client/scripts/profiles.sha256` pins the cargo profiles, build flags and Rune features that keep headless runs windowless. Change them only with the user's sign-off, in the same commit.
-- Other sessions work in sibling worktrees at the same time: a test keeps its files, CLI config dirs and homes in its own `TempDir`, never at a fixed path under `/tmp`, `~/.config` or `client/target`.
+- Other sessions work in sibling worktrees at the same time: a test keeps its files, CLI config dirs and homes in its own `TempDir`, never at a fixed path under `/tmp`, `~/.config` or `client/target`; whatever it draws on the GPU holds a GPU slot (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), and `app-tests.sh` refuses a cargo target dir shared with another checkout.
 - `make perf-client` and the real-CLI targets queue behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
 
 ## Code

@@ -33,6 +33,15 @@ while [[ "$#" -gt 0 ]]; do
   shift
 done
 
+# The harness runs target/debug/ccm-app by path, so a target dir another checkout also builds into could swap the binary
+# between the tooling test that vouched for it and the runs.
+own="$CLIENT/target"
+target="$(cd "$CLIENT" && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+if [[ "$target" != "$own" ]]; then
+  echo "app-tests: cargo builds into $target, not this checkout's $own; another checkout's build could replace ccm-app mid-run, so unset CARGO_TARGET_DIR, CARGO_BUILD_TARGET_DIR or build.target-dir and run again" >&2
+  exit 1
+fi
+
 "$CLIENT/scripts/check-structure.sh"
 cd "$CLIENT"
 # The filters go to the test harness, which takes several (cargo's own TESTNAME takes one).

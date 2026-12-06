@@ -14,7 +14,7 @@ use ccm_core::timing::{HOST_END, poll_until};
 use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
-use super::{APP_TESTS_ENV, BIN, Elements, Slot, claim, parse_tree, script};
+use super::{APP_TESTS_ENV, BIN, Elements, claim, gpu_slot, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
 pub const RUN: &str = "@RUN@";
@@ -74,7 +74,7 @@ pub struct LiveRun {
     pub tree: Elements,
 }
 
-/// Runs `job` dark in its own claimed folder and Rune root, holding one of the target's slots, and fails naming the job
+/// Runs `job` dark in its own claimed folder and Rune root, holding a GPU slot, and fails naming the job
 /// when the process fails or an action does.
 pub fn spawn_live(job: &LiveJob) -> LiveRun {
     assert!(
@@ -122,7 +122,7 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let _slot = Slot::take();
+    let _slot = gpu_slot::take();
     let started = Instant::now();
     let mut child = command.spawn().unwrap_or_else(|e| panic!("{}: {BIN}: {e}", job.name));
     let pid = i32::try_from(child.id()).unwrap_or_else(|e| panic!("{}: pid {}: {e}", job.name, child.id()));

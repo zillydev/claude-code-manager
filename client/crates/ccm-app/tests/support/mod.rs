@@ -4,12 +4,15 @@
 //! `live` streams `--realtime` runs instead, on the fake or, for L4, on the agents' lanes alone.
 
 use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
+#[path = "../../../ccm-ui/tests/shared/gpu_slot.rs"]
+pub mod gpu_slot;
 #[path = "../../../ccm-ui/tests/shared/elements.rs"]
 mod shared;
 // l3's dry run spawns the live walks on the fake and leaves the lanes' checks to l4.
@@ -68,7 +71,7 @@ pub fn script(name: &str) -> PathBuf {
 }
 
 /// The one way a test runs the binary: `set` adds its arguments and environment, and the run holds
-/// one of the target's slots. It is refused before anything spawns unless `app-tests.sh` vouched for the build.
+/// one of this Mac's GPU slots (`gpu_slot`). It is refused before anything spawns unless `app-tests.sh` vouched for the build.
 pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
     assert!(
         std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
@@ -86,24 +89,48 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         .env("RUNE_DIRS_ROOT", dir.join("dirs"))
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"));
     set(&mut command);
-    let _slot = Slot::take();
+    let _slot = gpu_slot::take();
     command.output().unwrap_or_else(|e| panic!("{BIN}: {e}"))
 }
 
-/// Every run folder the target has claimed: its tests run at once, so two runs on one path would read
-/// each other's files.
-static CLAIMED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// Every run name the target has claimed, so a copy-pasted Job name fails loudly instead of two runs sharing a label.
+static CLAIMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-pub fn claim(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("headless-{name}"));
-    let fresh = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone());
-    assert!(fresh, "{}: another run in the l3 target uses this path; give each Job its own name", path.display());
-    // A previous run's files would otherwise pass for this run's.
-    if path.exists() {
-        std::fs::remove_dir_all(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+/// A run's own fresh folder, `headless-<name>-XXXXXX` under the target's temp dir: another test process, or another
+/// checkout sharing the target dir, never reaches it. Removed when dropped, and kept (its path printed) when the test fails.
+pub struct Claimed(tempfile::TempDir);
+
+impl Deref for Claimed {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.path()
     }
-    std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    path
+}
+
+impl AsRef<Path> for Claimed {
+    fn as_ref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.disable_cleanup(true);
+            eprintln!("kept the failed run's folder {}", self.0.path().display());
+        }
+    }
+}
+
+pub fn claim(name: &str) -> Claimed {
+    let fresh = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned());
+    assert!(fresh, "{name}: another run in this test target has the same name; give each Job its own name");
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("headless-{name}-"))
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    Claimed(dir)
 }
 
 pub fn render(job: &Job) -> Run {
@@ -144,42 +171,12 @@ fn keep_snap(name: &str, png: &Path) {
     }
 }
 
-/// Runs every job on its own thread, each a separate process taking one of the target's slots.
+/// Runs every job on its own thread, each a separate process holding a GPU slot.
 pub fn render_all(jobs: &[Job]) -> Vec<Run> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = jobs.iter().map(|job| scope.spawn(move || render(job))).collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     })
-}
-
-/// How many binary processes run at once across the target: twice the cores.
-fn slots() -> usize {
-    std::thread::available_parallelism().map_or(8, |n| n.get()) * 2
-}
-
-static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
-
-/// One of the target's slots, held while its process runs.
-struct Slot;
-
-impl Slot {
-    fn take() -> Slot {
-        let (count, freed) = &RUNNING;
-        let mut running = count.lock().unwrap_or_else(PoisonError::into_inner);
-        while *running >= slots() {
-            running = freed.wait(running).unwrap_or_else(PoisonError::into_inner);
-        }
-        *running += 1;
-        Slot
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let (count, freed) = &RUNNING;
-        *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        freed.notify_one();
-    }
 }
 
 /// A `--tree` dump's elements (layout rects, scrolling included), for the lookups ccm-ui's tests share.

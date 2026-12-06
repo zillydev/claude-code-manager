@@ -10,6 +10,7 @@ mod editors;
 mod find;
 mod find_field;
 mod find_popup;
+mod gpu_slots;
 mod guards;
 mod header;
 mod lineage;

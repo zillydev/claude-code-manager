@@ -17,11 +17,17 @@ use rune::{ClipboardImage, Runtime};
 
 use super::open;
 use crate::session_rows::ns;
-use crate::support::{click, data, elements, rect, rect_in, right_click, runtime_for, settle};
+use crate::support::{click, data, elements, gpu_slot, rect, rect_in, right_click, runtime_for, settle};
 
 /// `cards`' Claude session in Everything, its first reply holding a diff in view, the clipboard in memory; the row's key.
 fn diff_reply() -> (Runtime<State>, MemoryClipboard, String) {
-    diff_reply_drawn_by(capture::render)
+    diff_reply_drawn_by(on_a_slot)
+}
+
+/// Copy as image as the app draws it, holding a GPU slot.
+fn on_a_slot(job: Job) -> Result<ClipboardImage, String> {
+    let _slot = gpu_slot::take();
+    capture::render(job)
 }
 
 /// `diff_reply` in a window whose copies `draw` draws.
@@ -132,6 +138,7 @@ const TIGHT_PX: f32 = 64.0;
 
 /// Copy as image under a limit that a turn over twice `TIGHT_PX` points tall passes at half scale.
 fn tight(job: Job) -> Result<ClipboardImage, String> {
+    let _slot = gpu_slot::take();
     capture::render_within(job, TIGHT_PX)
 }
 
