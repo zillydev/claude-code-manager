@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use claude_code_manager_core::session::event::{AssistantEvent, Block, Event, MessageContent, UserBlock};
 use claude_code_manager_core::session::reader::stats::{self, DECLINED};
-use claude_code_manager_core::session::reader::{call_path, op, tool, Doc, Kind, Op, Turn};
-use claude_code_manager_core::session::render::UsageOnce;
+use claude_code_manager_core::session::reader::{call_path, op, rewound, tool, Doc, Kind, Op, Turn};
+use claude_code_manager_core::session::usage::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
 use claude_code_manager_core::store::agy::transcript::{
     self as transcript, backgrounded, spawned_conversation, system_body, Loaded, Pairing, CANCELED_TEXT,
@@ -212,20 +212,6 @@ fn harness_event(ev: &Event) -> Option<(&'static str, Value)> {
     }
 }
 
-/// A message the session rewound away from, as the reader counts them.
-fn rewound(ev: &Event, on_path: &HashSet<Uuid>) -> bool {
-    let message = match ev {
-        Event::Assistant(a) => !a.is_sidechain,
-        Event::User(u) => {
-            let results_only = matches!(&u.message.content, MessageContent::Blocks(b)
-                if !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. })));
-            !u.is_sidechain && !ev.hidden_from_transcript() && !results_only
-        }
-        _ => false,
-    };
-    message && ev.uuid().is_some_and(|u| !on_path.contains(&u))
-}
-
 /// Harness events in file order, each placed after the turn it follows. Events on a rewound branch are left out.
 fn event_rows(session: &Session, doc: &Doc) -> Vec<EventRow> {
     let turn_of: HashMap<Uuid, usize> =
@@ -320,10 +306,9 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
             let marker = turn.kind == Kind::Interrupt;
             let tokens = (turn.kind == Kind::Assistant).then(|| {
                 let mut sum = [0u64; 4];
-                for u in assistants.iter().filter_map(|a| usage.take(a)) {
-                    let line = [u.input_tokens, u.output_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens];
-                    for i in 0..4 {
-                        sum[i] += line[i];
+                for line in assistants.iter().filter_map(|a| usage.take(a)) {
+                    for (s, n) in sum.iter_mut().zip(line) {
+                        *s += n;
                     }
                 }
                 sum.map(Some)

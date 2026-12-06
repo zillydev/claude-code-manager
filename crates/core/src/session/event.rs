@@ -294,7 +294,8 @@ pub struct Message {
 /// The `message` field of an `assistant` event.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct AssistantMessage {
-    /// The API message id. Claude Code writes one line per content block, all carrying the same id and usage.
+    /// The API message id. Claude Code writes one line per content block, each carrying this id and the message's
+    /// usage so far.
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
@@ -495,6 +496,17 @@ impl Event {
                 u.is_meta.unwrap_or(false)
                     || user_text_hidden_from_transcript(&u.message.content.text())
             }
+            _ => false,
+        }
+    }
+
+    /// A user line holding nothing but tool results: what a call returned, not something the user said.
+    pub fn is_tool_results_only(&self) -> bool {
+        match self {
+            Event::User(u) => match &u.message.content {
+                MessageContent::Blocks(b) => !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. })),
+                MessageContent::Text(_) => false,
+            },
             _ => false,
         }
     }

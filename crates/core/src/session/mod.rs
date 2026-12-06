@@ -11,6 +11,7 @@ pub mod status;
 pub mod subagents;
 pub mod summary;
 pub mod tree;
+pub mod usage;
 
 use std::path::PathBuf;
 use std::time::SystemTime;

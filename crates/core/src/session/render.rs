@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::display::{BashBlock, UserText};
 use super::event::{Block, Event, MessageContent, UserBlock};
 use super::local_command;
+use super::usage::UsageOnce;
 use super::file_changes::FileChanges;
 use super::Session;
 use crate::store::Provider;
@@ -54,24 +55,6 @@ pub struct SessionStats {
     /// The API messages already in `tokens`, kept so appended lines of one are not counted again.
     #[serde(skip)]
     counted: UsageOnce,
-}
-
-/// Token usage counted once per API message. Claude Code writes one line per content block
-/// and repeats the whole message's usage on each, so adding it per line overstates the total.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UsageOnce {
-    seen: std::collections::HashSet<String>,
-}
-
-impl UsageOnce {
-    /// `a`'s usage the first time its message is seen. A line with no message id always counts.
-    pub fn take<'a>(&mut self, a: &'a super::event::AssistantEvent) -> Option<&'a super::event::Usage> {
-        let usage = a.message.usage.as_ref()?;
-        match &a.message.id {
-            Some(id) if !self.seen.insert(id.clone()) => None,
-            _ => Some(usage),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -862,11 +845,13 @@ pub fn render_session(session: &Session) -> RenderedSession {
 }
 
 /// Where the tail stands after the turns it has sent: the user and assistant turns since the last divider (`None`
-/// before any tree), and whether the last one was an assistant turn, which an incoming one continues.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// before any tree), whether the last one was an assistant turn, which an incoming one continues, and the API message
+/// that turn ended on, whose parallel calls an incoming batch may carry on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TailSeam {
     pub since_compaction: Option<usize>,
     pub last_assistant: bool,
+    pub last_message: Option<String>,
 }
 
 /// Turns for lines just appended to a shown file; a null-parent line starts a tree, and a compaction's gets a divider.
@@ -885,12 +870,13 @@ pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedT
             if let Some(n) = seam.since_compaction {
                 turns.push(RenderedTurn::Compaction { messages_before: n });
             }
-            *seam = TailSeam { since_compaction: Some(0), last_assistant: false };
+            *seam = TailSeam { since_compaction: Some(0), ..TailSeam::default() };
         }
         let Some(leaf) = appended_leaf(piece) else { continue };
-        let path = super::tree::current_path(piece, leaf);
         // Results come from the whole piece: a parallel call's result is a sibling off the path.
         let all: Vec<&Event> = piece.iter().collect();
+        let drawn = if k == 0 { seam.last_message.as_deref() } else { None };
+        let path = super::tree::with_parallel_calls(&all, super::tree::current_path(piece, leaf), drawn);
         let mut n = 0;
         for t in render_turns_with_results(&path, k == last, &collect_tool_results(&all)) {
             let continues = matches!(t, RenderedTurn::Assistant { .. })
@@ -907,6 +893,7 @@ pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedT
     }
     if let Some(t) = turns.last() {
         seam.last_assistant = matches!(t, RenderedTurn::Assistant { .. });
+        seam.last_message = last_message(t);
     }
     turns
 }
@@ -924,6 +911,15 @@ pub fn tail_seam(session: &Session, rendered: &RenderedSession) -> TailSeam {
                 .count()
         }),
         last_assistant: matches!(rendered.turns.last(), Some(RenderedTurn::Assistant { .. })),
+        last_message: rendered.turns.last().and_then(last_message),
+    }
+}
+
+/// The API message an assistant turn ends on.
+fn last_message(t: &RenderedTurn) -> Option<String> {
+    match t {
+        RenderedTurn::Assistant { message_ids, .. } => message_ids.last().cloned(),
+        _ => None,
     }
 }
 
@@ -961,25 +957,13 @@ fn appended_leaf(piece: &[Event]) -> Option<uuid::Uuid> {
     childless
         .iter()
         .rev()
-        .find(|(_, e)| !is_tool_results_only(e))
+        .find(|(_, e)| !e.is_tool_results_only())
         .map(|(u, _)| *u)
         .or_else(|| {
             // max_by_key keeps the last of equals, so a tie goes to the later result.
             childless.iter().max_by_key(|(u, _)| super::tree::current_path(piece, *u).len()).map(|(u, _)| *u)
         })
         .or_else(|| super::tree::resolve_leaf(piece))
-}
-
-fn is_tool_results_only(e: &Event) -> bool {
-    match e {
-        Event::User(u) => match &u.message.content {
-            MessageContent::Blocks(b) => {
-                !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. }))
-            }
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 pub fn compute_stats(path: &[&Event]) -> SessionStats {
@@ -1065,12 +1049,12 @@ impl SessionStats {
                         *efforts.entry(effort.to_string()).or_insert(0) += 1;
                     }
                 }
-                if let Some(usage) = self.counted.take(a) {
+                if let Some([input, output, cache_creation, cache_read]) = self.counted.take(a) {
                     let t = &mut self.tokens;
-                    t.input = t.input.saturating_add(usage.input_tokens);
-                    t.output = t.output.saturating_add(usage.output_tokens);
-                    t.cache_creation = t.cache_creation.saturating_add(usage.cache_creation_input_tokens);
-                    t.cache_read = t.cache_read.saturating_add(usage.cache_read_input_tokens);
+                    t.input = t.input.saturating_add(input);
+                    t.output = t.output.saturating_add(output);
+                    t.cache_creation = t.cache_creation.saturating_add(cache_creation);
+                    t.cache_read = t.cache_read.saturating_add(cache_read);
                 }
                 if let Some(usage) = &a.message.usage {
                     // Current context-window size = the last real turn's full input.
@@ -2035,7 +2019,7 @@ mod render_tests {
 
     /// Where a tail stands after a batch that ended on a turn other than Claude's.
     fn seam(since_compaction: Option<usize>) -> TailSeam {
-        TailSeam { since_compaction, last_assistant: false }
+        TailSeam { since_compaction, ..TailSeam::default() }
     }
 
     fn attach(uuid: &str, parent: Option<&str>) -> Event {
@@ -2429,13 +2413,57 @@ mod render_tests {
         let whole = render_session(&sess(lines.clone()));
         let mut seam = TailSeam::default();
         let mut joined = render_appended(&lines[..3], &mut seam);
-        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true });
+        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true, last_message: None });
         for t in render_appended(&lines[3..], &mut seam) {
             push_turn(&mut joined, t);
         }
         assert_eq!(dividers(&joined), dividers(&whole.turns));
         assert_eq!(dividers(&joined), vec![2]);
-        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false });
+        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false, last_message: None });
+    }
+
+    #[test]
+    fn a_reply_s_calls_beside_the_path_show_whole_and_at_every_tail_split() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000008{n:02x}");
+        let reply = |ev: Event| with_message_id(ev, "msg_8");
+        // Call b chains off call a, and call c off a's result; b's result, written last, carries the path on. A tail
+        // split after b leaves the next batch holding a's result and c, whose parents it drew before.
+        let lines = vec![
+            uev(&id(1), None, "go"),
+            reply(atool(&id(2), Some(&id(1)), "toolu_a")),
+            reply(atool(&id(3), Some(&id(2)), "toolu_b")),
+            trev(&id(4), Some(&id(2)), "toolu_a", "out a", false),
+            reply(atool(&id(5), Some(&id(4)), "toolu_c")),
+            trev(&id(6), Some(&id(5)), "toolu_c", "out c", false),
+            trev(&id(7), Some(&id(3)), "toolu_b", "out b", false),
+            with_message_id(aev(&id(8), Some(&id(7)), "done"), "msg_9"),
+        ];
+        let all = ["toolu_a", "toolu_b", "toolu_c"].map(|t| (t.to_string(), true)).to_vec();
+        assert_eq!(tool_calls(&render_session(&sess(lines.clone())).turns), all);
+        seams_hold("calls beside the path", &lines, false);
+    }
+
+    #[test]
+    fn a_message_counts_its_whole_usage_when_its_first_line_streamed_and_the_rest_came_in_a_later_batch() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000007{n:02x}");
+        let with_output = |ev: Event, output_tokens: u64| {
+            let mut ev = with_message_id(ev, "msg_7");
+            if let Event::Assistant(a) = &mut ev {
+                a.message.usage = Some(super::super::event::Usage { input_tokens: 10, output_tokens, ..Default::default() });
+            }
+            ev
+        };
+        let lines = [
+            uev(&id(1), None, "go"),
+            with_output(atool(&id(2), Some(&id(1)), "toolu_7"), 65),
+            with_output(aev(&id(3), Some(&id(2)), "done"), 9_546),
+        ];
+        let whole = compute_stats(&lines.iter().collect::<Vec<_>>());
+        let mut tailed = compute_stats(&lines[..2].iter().collect::<Vec<_>>());
+        extend_stats(&mut tailed, &lines[2..]);
+        for s in [whole, tailed] {
+            assert_eq!((s.tokens.input, s.tokens.output), (10, 9_546), "one message, at its last line's usage");
+        }
     }
 
     /// What a turn shows once the window has joined the tail's batches: everything but the batch-local addresses
@@ -2506,7 +2534,7 @@ mod render_tests {
             .unwrap_or_default();
         let rewound = |e: &Event| {
             matches!(e, Event::User(_) | Event::Assistant(_))
-                && !is_tool_results_only(e)
+                && !e.is_tool_results_only()
                 && e.uuid().is_some_and(|u| !path.contains(&u))
         };
         let first_off = if final_path_only { events.iter().position(rewound).unwrap_or(events.len()) } else { events.len() };

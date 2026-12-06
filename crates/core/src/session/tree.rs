@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -53,9 +53,61 @@ pub fn current_path(events: &[Event], leaf: Uuid) -> Vec<&Event> {
     path
 }
 
+/// `path` and the lines of its parallel calls that sit beside it, in file order.
+/// `members` are the lines `path` was drawn from, in file order: a whole tree,
+/// or a live tail's batch, whose lines may hang off lines drawn before it and
+/// carry on the message `drawn` names.
+///
+/// Claude Code writes each content block of a reply as its own line and chains
+/// the next message off the last line written. When calls run while the reply
+/// streams, a call's result can land between two blocks, so the reply's later
+/// calls and their results branch off beside the path. Such a branch holds only
+/// lines of messages on the path, tool results, and lines no turn shows (hooks,
+/// meta lines), which it may pass through but which stay off the path. A prompt
+/// or another message starts a branch the session rewound away from.
+pub fn with_parallel_calls<'a>(members: &[&'a Event], path: Vec<&'a Event>, drawn: Option<&str>) -> Vec<&'a Event> {
+    let messages: HashSet<&str> = path
+        .iter()
+        .filter_map(|e| match e {
+            Event::Assistant(a) => a.message.id.as_deref(),
+            _ => None,
+        })
+        .chain(drawn)
+        .collect();
+    let here: HashSet<Uuid> = members.iter().filter_map(|e| e.uuid()).collect();
+    let mut reach: HashSet<Uuid> = path.iter().filter_map(|e| e.uuid()).collect();
+    let mut beside: HashSet<Uuid> = HashSet::new();
+    for ev in members {
+        let (Some(u), Some(parent)) = (ev.uuid(), ev.parent_uuid()) else { continue };
+        if reach.contains(&u) || !(reach.contains(&parent) || !here.contains(&parent)) {
+            continue;
+        }
+        let shown = match ev {
+            Event::Assistant(a) if a.message.id.as_deref().is_some_and(|id| messages.contains(id)) => true,
+            Event::Assistant(_) => continue,
+            Event::User(_) if ev.is_tool_results_only() => true,
+            Event::User(_) if !ev.hidden_from_transcript() => continue,
+            _ => false,
+        };
+        reach.insert(u);
+        if shown {
+            beside.insert(u);
+        }
+    }
+    if beside.is_empty() {
+        return path;
+    }
+    let on_path: HashSet<Uuid> = path.iter().filter_map(|e| e.uuid()).collect();
+    members
+        .iter()
+        .copied()
+        .filter(|e| e.uuid().is_some_and(|u| on_path.contains(&u) || beside.contains(&u)))
+        .collect()
+}
+
 /// Every conversation tree in the file, oldest first; each is the active path of
-/// one root. The LAST element is the active segment — the tree containing
-/// `resolve_leaf` — and equals `current_path(events, leaf)`.
+/// one root [`with_parallel_calls`]. The LAST element is the active segment —
+/// the tree containing `resolve_leaf` — and holds `current_path(events, leaf)`.
 ///
 /// Events are grouped by their root: walk `parent_uuid` while the parent is
 /// present in the file; the root is the last present node (parent `None` or
@@ -147,7 +199,7 @@ pub fn segments_with_leaf(events: &[Event], leaf: Option<Uuid>) -> Vec<Vec<&Even
             _ => groups[&r].last().and_then(|e| e.uuid()),
         };
         if let Some(tree_leaf) = tree_leaf {
-            out.push(current_path(events, tree_leaf));
+            out.push(with_parallel_calls(&groups[&r], current_path(events, tree_leaf), None));
         }
     }
     out

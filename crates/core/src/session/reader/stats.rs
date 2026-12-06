@@ -18,6 +18,7 @@ use super::about::state_of;
 use super::family::Child;
 use super::tool::call_answers;
 use super::{Call, Doc, Kind, Turn};
+use crate::session::usage::UsageOnce;
 use crate::store::agy::transcript::{self, Loaded, Pairing};
 use crate::store::agy::{Progress, StepLine};
 use crate::store::Provider;
@@ -336,12 +337,12 @@ impl<'de> Deserialize<'de> for Content {
     }
 }
 
-/// A Claude Code agent's `agent-<id>.jsonl`. Usage is counted once per API message, at the most any of its lines says.
+/// A Claude Code agent's `agent-<id>.jsonl`, its usage counted by [`UsageOnce`].
 pub fn claude(path: &Path) -> Result<Stats> {
     let file = std::fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut s = Stats { tokens: [Some(0); 4], ..Stats::default() };
-    let mut usage: HashMap<String, [u64; 4]> = HashMap::new();
+    let mut usage = UsageOnce::default();
     let (mut first, mut last): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = (None, None);
     let mut in_reply = false;
     let mut buf: Vec<u8> = Vec::new();
@@ -374,16 +375,7 @@ pub fn claude(path: &Path) -> Result<Stats> {
                     }
                     if let Some(u) = m.usage {
                         let line = [u.input_tokens, u.output_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens].map(|n| n.unwrap_or(0));
-                        match m.id {
-                            // A message's first lines can carry the usage of a reply still streaming; its last, the whole.
-                            Some(id) => {
-                                let most = usage.entry(id.into_owned()).or_default();
-                                for (m, n) in most.iter_mut().zip(line) {
-                                    *m = (*m).max(n);
-                                }
-                            }
-                            None => add(&mut s.tokens, line),
-                        }
+                        add(&mut s.tokens, usage.line(m.id.as_deref(), line));
                     }
                 }
                 _ => continue,
@@ -391,9 +383,6 @@ pub fn claude(path: &Path) -> Result<Stats> {
             first = first.or(ts);
             last = ts.or(last);
         }
-    }
-    for line in usage.into_values() {
-        add(&mut s.tokens, line);
     }
     s.span(first, last);
     Ok(s)

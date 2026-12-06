@@ -723,6 +723,28 @@ fn the_store_is_the_users_alone_and_one_of_another_version_is_rebuilt() {
     assert_eq!(one(&root.all(), "select count(*) from turns"), 22);
 }
 
+#[test]
+fn commands_opening_a_store_of_another_version_at_once_all_read_the_rebuilt_one() {
+    let root = corpus();
+    drop(root.all());
+    let path = store::db_path(&root.roots(), &root.cache());
+    for round in 0..8 {
+        Connection::open(&path).unwrap().execute_batch(&format!("pragma user_version = {};", store::VERSION - 1)).unwrap();
+        let turns: Vec<Result<i64, String>> = std::thread::scope(|s| {
+            let commands: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let sessions = Sessions::open(&root.roots(), &root.cache(), Scope::default()).map_err(|e| format!("{e:#}"))?;
+                        Ok(one(&sessions, "select count(*) from turns"))
+                    })
+                })
+                .collect();
+            commands.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert_eq!(turns, vec![Ok(22); 4], "round {round}");
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     New(u8),

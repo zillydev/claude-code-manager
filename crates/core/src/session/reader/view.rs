@@ -591,7 +591,8 @@ pub fn info(doc: &Doc, kin: &Kin, o: &Opts) -> String {
     }
     out.push_str(&about::children(kin, o));
     if doc.abandoned > 0 {
-        out.push_str(&format!("not read {} messages on abandoned branches\n", commas(doc.abandoned)));
+        let s = if doc.abandoned == 1 { "" } else { "s" };
+        out.push_str(&format!("not read {} message{s} on abandoned branches\n", commas(doc.abandoned)));
     }
     let size_of = |d: Detail| f.sizes.iter().find(|(x, _)| *x == d).map_or(0, |(_, n)| *n);
     out.push_str(&format!(
@@ -925,5 +926,15 @@ mod tests {
         assert_eq!(j["children"]["workflows"], 0);
         assert_eq!(j["turns"], 4);
         assert_eq!(j["failed_calls"], 1);
+    }
+
+    #[test]
+    fn info_counts_abandoned_messages_in_the_singular_and_the_plural() {
+        let mut doc = sample();
+        for (n, line) in [(1, "not read 1 message on abandoned branches\n"), (1200, "not read 1,200 messages on abandoned branches\n")] {
+            doc.abandoned = n;
+            let text = info(&doc, &Kin::default(), &opts(Detail::Calls));
+            assert!(text.contains(line), "{text}");
+        }
     }
 }

@@ -34,7 +34,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::display;
-use super::event::{Event, MessageContent, UserBlock};
+use super::event::Event;
 use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn};
 use super::Session;
 use crate::store::agy::transcript::{Loaded, Reading};
@@ -544,24 +544,18 @@ fn abandoned(session: &Session) -> usize {
         .flatten()
         .filter_map(|e| e.uuid())
         .collect();
-    session
-        .events
-        .iter()
-        .filter(|e| match e {
-            Event::Assistant(a) => !a.is_sidechain,
-            // A parallel call's result is a sibling off the path, not a rewound message.
-            Event::User(u) => !u.is_sidechain && !e.hidden_from_transcript() && !is_tool_results_only(&u.message.content),
-            _ => false,
-        })
-        .filter(|e| e.uuid().is_some_and(|u| !on_path.contains(&u)))
-        .count()
+    session.events.iter().filter(|e| rewound(e, &on_path)).count()
 }
 
-fn is_tool_results_only(content: &MessageContent) -> bool {
-    match content {
-        MessageContent::Blocks(b) => !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. })),
-        MessageContent::Text(_) => false,
-    }
+/// A message the session rewound away from: one of its own off `on_path`, the lines its trees show. A sidechain's
+/// lines are its agent's, and a parallel call's result is a sibling off the path, not a rewound message.
+pub fn rewound(ev: &Event, on_path: &HashSet<uuid::Uuid>) -> bool {
+    let message = match ev {
+        Event::Assistant(a) => !a.is_sidechain,
+        Event::User(u) => !u.is_sidechain && !ev.hidden_from_transcript() && !ev.is_tool_results_only(),
+        _ => false,
+    };
+    message && ev.uuid().is_some_and(|u| !on_path.contains(&u))
 }
 
 #[cfg(test)]
@@ -578,13 +572,21 @@ pub(crate) mod testkit {
         out: Vec<String>,
         last: Option<String>,
         ts: u32,
+        /// The API message the next assistant lines belong to; `None` writes no message id.
+        message: Option<String>,
         /// Every line is an agent's: `isSidechain`, as in an `agent-<id>.jsonl`.
         pub sidechain: bool,
     }
 
     impl Lines {
         pub fn new() -> Self {
-            Lines { out: Vec::new(), last: None, ts: 0, sidechain: false }
+            Lines { out: Vec::new(), last: None, ts: 0, message: None, sidechain: false }
+        }
+
+        /// The next assistant lines are content blocks of API message `id`.
+        pub fn message(&mut self, id: &str) -> &mut Self {
+            self.message = Some(id.to_string());
+            self
         }
 
         fn push(&mut self, kind: &str, id: &str, rest: Value) -> &mut Self {
@@ -616,11 +618,8 @@ pub(crate) mod testkit {
             for (tid, name, input) in calls {
                 content.push(serde_json::json!({ "type": "tool_use", "id": tid, "name": name, "input": input }));
             }
-            self.push(
-                "assistant",
-                id,
-                serde_json::json!({ "message": { "role": "assistant", "model": "claude-test", "content": content } }),
-            )
+            let message = serde_json::json!({ "id": self.message, "role": "assistant", "model": "claude-test", "content": content });
+            self.push("assistant", id, serde_json::json!({ "message": message }))
         }
 
         pub fn result(&mut self, id: &str, tid: &str, text: &str, is_error: bool) -> &mut Self {
@@ -852,6 +851,49 @@ mod tests {
         assert_eq!(doc.turns.iter().map(|t| t.kind).collect::<Vec<_>>(), [Kind::User, Kind::Assistant]);
         assert_eq!(doc.turns[1].call_count(), 1);
         assert_eq!((doc.abandoned, doc.origin.kind), (0, DocKind::Session));
+    }
+
+    /// A reply's calls run while it streams: its second call chains off the first call's line, through a hook line, and
+    /// the first call's result, written last, carries the path on. Then a prompt the session rewound away from.
+    fn parallel_calls(sidechain: bool) -> Lines {
+        let mut l = Lines::new();
+        l.sidechain = sidechain;
+        l.user("a1", "survey the repo")
+            .message("msg_1")
+            .assistant("b1", "", &[("t1", "Read", serde_json::json!({ "file_path": "/work/app/README.md" }))])
+            .assistant("b2", "", &[("t2", "Glob", serde_json::json!({ "pattern": "**/*.rs" }))])
+            .result("c2", "t2", "src/lib.rs", false)
+            .attachment("d2")
+            .assistant("b3", "", &[("t3", "Read", serde_json::json!({ "file_path": "/work/app/src/lib.rs" }))])
+            .result("c3", "t3", "fn add() {}", false)
+            .under("b1")
+            .result("c1", "t1", "# app", false)
+            .message("msg_2")
+            .assistant("b4", "One crate.", &[])
+            .user("a2", "and the tests?")
+            .message("msg_3")
+            .assistant("b5", "None yet.", &[])
+            .under("b4")
+            .user("a3", "now the docs")
+            .message("msg_4")
+            .assistant("b6", "Only a README.", &[]);
+        l
+    }
+
+    #[test]
+    fn a_reply_s_parallel_calls_beside_the_path_are_its_calls_and_a_rewound_prompt_is_not() {
+        for sidechain in [false, true] {
+            let doc = parallel_calls(sidechain).doc();
+            let calls: Vec<(&str, bool)> =
+                doc.turns[1].calls().map(|c| (c.name.as_str(), c.result.is_some())).collect();
+            assert_eq!(calls, [("Read", true), ("Glob", true), ("Read", true)], "in the order the reply made them");
+            assert_eq!(
+                doc.turns.iter().map(|t| (t.kind, t.prose())).collect::<Vec<_>>(),
+                [(Kind::User, "survey the repo"), (Kind::Assistant, "One crate."), (Kind::User, "now the docs"), (Kind::Assistant, "Only a README.")]
+                    .map(|(k, p)| (k, p.to_string()))
+            );
+            assert_eq!(doc.abandoned, if sidechain { 0 } else { 2 }, "the rewound prompt and its reply; an agent's lines are its own");
+        }
     }
 
     #[test]
