@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ccm_domain::backend::chat::AgyStep;
+use ccm_domain::backend::chat::{AgyStep, StepBlock};
 use claude_code_manager_core::store::agy::{open_db_ro, proto::Message};
 use rusqlite::Connection;
 
@@ -35,12 +35,13 @@ pub fn baseline(db: &Path) -> Result<Option<i64>, String> {
     conn.query_row("SELECT max(idx) FROM steps", [], |row| row.get::<_, Option<i64>>(0)).map_err(|e| e.to_string())
 }
 
-/// Every row after `baseline` (all rows when `None`), oldest first, with each error row's text decoded.
+/// Every row after `baseline` (all rows when `None`), oldest first, with each error row's text and each planner row's
+/// blocks decoded.
 pub fn steps_after(db: &Path, baseline: Option<i64>) -> Result<Vec<AgyStep>, String> {
     let conn = open(db)?;
     let mut stmt = conn
         .prepare(
-            "SELECT idx, step_type, status, error_details, CASE WHEN step_type = 17 THEN step_payload END \
+            "SELECT idx, step_type, status, error_details, CASE WHEN step_type IN (15, 17) THEN step_payload END \
              FROM steps WHERE idx > ?1 ORDER BY idx",
         )
         .map_err(|e| e.to_string())?;
@@ -50,10 +51,24 @@ pub fn steps_after(db: &Path, baseline: Option<i64>) -> Result<Vec<AgyStep>, Str
             let details: Option<Vec<u8>> = row.get(3)?;
             let payload: Option<Vec<u8>> = row.get(4)?;
             let error = if step_type == AgyStep::ERROR_MESSAGE { payload_error(payload.as_deref()) } else { None };
-            Ok(AgyStep { idx: row.get(0)?, step_type, status: row.get(2)?, error: error.or_else(|| details_error(details.as_deref())) })
+            let error = error.or_else(|| details_error(details.as_deref()));
+            let holds = if step_type == AgyStep::PLANNER_RESPONSE { planner_blocks(payload.as_deref()) } else { Vec::new() };
+            Ok(AgyStep { idx: row.get(0)?, step_type, status: row.get(2)?, error, holds })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// `step_payload` 20 (planner response): 3 thinking and 1 text, each drawn when it is not blank (as
+/// `store::agy::transcript` renders them), then 7[] the calls by their id (1).
+fn planner_blocks(payload: Option<&[u8]>) -> Vec<StepBlock> {
+    let Some(planner) = payload.and_then(Message::parse).and_then(|m| m.message(20)) else { return Vec::new() };
+    let drawn = |number| planner.str(number).is_some_and(|t| !t.trim().is_empty());
+    let mut out = Vec::new();
+    out.extend(drawn(3).then_some(StepBlock::Thinking));
+    out.extend(drawn(1).then_some(StepBlock::Text));
+    out.extend(planner.messages(7).map(|c| StepBlock::Call(c.str(1).unwrap_or_default().to_owned())));
+    out
 }
 
 /// `step_payload` 24 (error message) → 3 → 2 (the text).

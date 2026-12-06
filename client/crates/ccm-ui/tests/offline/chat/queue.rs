@@ -52,6 +52,40 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
     assert!(wire.find(first.0.as_str()).is_some() && wire.rfind(second.0.as_str()) > wire.rfind(first.0.as_str()), "first, then second");
 }
 
+/// Backspace and Enter on a row still `Sending…` do nothing: Claude has not queued it, so it is not Claude's to give
+/// back, and the row stays as it was rather than waiting dimmed for an answer that never comes. Once Claude queues it,
+/// Backspace withdraws it.
+#[test]
+fn keys_on_a_row_still_sending_leave_it_be() {
+    let play = Replay::new("claude-wire/queue-withdraw").hold("queued", FOLLOW_UPS_QUEUED).logged();
+    let mut app = sent(Seed::new(), play, "Count to three hundred.", Running);
+    for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
+        type_text(&mut app.rt, text);
+        enter(&mut app.rt);
+    }
+    app.hold("queued");
+    app.pump_until("three sending", |rt| rt.state.chat_queued().len() == 3);
+    assert!(app.rt.state.chat_queued().iter().all(|q| q.sending), "Claude has queued none of them");
+    let first = queued(&app.rt)[0].0.clone();
+    press(&mut app.rt, Key::Tab, SHIFT);
+    key(&mut app.rt, Key::Up);
+    key(&mut app.rt, Key::Up);
+    assert_eq!(focused(&app.rt), Some(row(&first)));
+    key(&mut app.rt, Key::Backspace);
+    key(&mut app.rt, Key::Enter);
+    settle(&mut app.rt);
+    assert_eq!(focused(&app.rt), Some(row(&first)), "focus stays on the row the keys did nothing to");
+    assert!(app.rt.state.chat_queued().iter().all(|q| !q.taking), "no row waits dimmed: {:?}", app.rt.state.chat_queued());
+    app.release("queued");
+    app.pump_until("three queued", |rt| rt.state.chat_queued().iter().all(|q| !q.sending));
+    key(&mut app.rt, Key::Backspace);
+    app.pump_until("the first withdrawn", |rt| !queued(rt).iter().any(|(p, _)| *p == first));
+    assert_eq!(super::on_wire(&mut app, HOSTED, "cancel_async_message"), 1, "{}", app.wire(HOSTED));
+}
+
+/// The uuid of Claude's `queued` line for the first follow-up in `queue-withdraw`.
+const FOLLOW_UPS_QUEUED: &str = "31046699-ef1a-4493-9fdc-4afcd0158db2";
+
 /// Sent after the CLI has the first prompt and before it says the turn runs (the row reads Running, the box's run is
 /// idle), each follow-up waits in the tray as it is sent, and stays there as Claude queues it.
 #[test]
@@ -67,4 +101,24 @@ fn follow_ups_sent_before_the_cli_says_it_runs_wait_in_the_tray() {
     app.pump_until("three queued by Claude", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
     let withdrawable = app.rt.state.chat().map_or(0, |c| c.withdrawable().len());
     assert_eq!(withdrawable, 3, "Claude's queue and the tray agree");
+}
+
+/// Edit in one window and Withdraw in a second one that has not redrawn since: the first ask wins app-wide, so the
+/// prompt comes back into the box that asked for it, not to recall, and Claude is asked once.
+#[test]
+fn a_second_windows_withdraw_never_redirects_an_edit_in_flight() {
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw").logged(), "Count to three hundred.", Running);
+    for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
+        type_text(&mut app.rt, text);
+        enter(&mut app.rt);
+    }
+    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
+    let (first, text) = queued(&app.rt)[0].clone();
+    let (_, mut other) = app.second_window(Some(app.sid(HOSTED)));
+    app.rt.state.queue_edit(first.clone());
+    other.state.queue_withdraw(first.clone());
+    app.pump_with(&mut [&mut other], "the prompt back in the box that asked", |rt, _| rt.state.chat.draft.text.contains(&text));
+    let recalled = app.rt.state.chat().map_or(0, |c| c.timed.len());
+    assert_eq!(recalled, 0, "nothing went to recall");
+    assert_eq!(super::on_wire(&mut app, HOSTED, "cancel_async_message"), 1, "{}", app.wire(HOSTED));
 }

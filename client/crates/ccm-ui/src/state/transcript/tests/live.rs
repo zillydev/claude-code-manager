@@ -214,3 +214,57 @@ fn a_reply_continuing_real_thinking_draws_as_the_row_its_turn_becomes() {
     assert_eq!(tv.rows().last().map(|r| r.key.as_str()), Some("turn:a1"), "the same key, so the row stays mounted");
     assert_eq!(settled_open(&tv, 1), [(Some(1), Part::Input)], "the settled card is the one the reader opened");
 }
+
+/// A live call that names a background task heads by the task's name, as its settled card will: the live cards read
+/// the session's names, not none.
+#[test]
+fn a_live_call_reads_the_sessions_names_as_its_settled_card_will() {
+    let launch = Block::ToolCall {
+        id: "toolu_0".into(),
+        name: "Bash".into(),
+        input_json: r#"{"command":"cargo build","description":"Build and test"}"#.into(),
+        summary: "cargo build".into(),
+        result: Some(ccm_domain::backend::transcript::ToolResult::text("toolu_0", "Command running in background with ID: b7k2", false)),
+    };
+    let mut tv = opened(vec![user("u1", "go"), held(vec![launch.clone()])]);
+    let stop_input = r#"{"task_id":"b7k2"}"#;
+    let live = streamed(&[
+        ChatEvent::BlockStart {
+            message_id: "m1".into(),
+            index: 1,
+            block: BlockKind::ToolUse,
+            tool_name: Some("TaskStop".into()),
+            tool_id: Some("toolu_1".into()),
+        },
+        delta(1, stop_input),
+        stop(1),
+    ]);
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    let Some(ext) = tv.extension("turn:a1") else { panic!("the call continues a1: {:?}", tv.live_rows()) };
+    let live_card = ext.cards.first().map(|(_, c)| (*c.0).clone());
+    let summary = ccm_core::store::tool_summary("TaskStop", stop_input);
+    let names = crate::transcript::cards::Names::of(tv.turns());
+    let settled = crate::transcript::cards::card("TaskStop", stop_input, &summary, None, &names);
+    assert_eq!(live_card, Some(settled), "the live card heads as the settled one will");
+}
+
+/// `show all` under a live command's clamped terminal output lifts it while it is live, under the key its settled row
+/// keeps (the prompt's), as it does once settled.
+#[test]
+fn a_live_commands_output_lifts_when_the_reader_asks() {
+    let mut tv = opened(vec![user("u1", "go"), held(vec![text("Done.")])]);
+    let mut live = LiveTurn::new();
+    live.sent(ccm_domain::backend::chat::PromptId("p1".into()), "/context".into(), false);
+    live.apply(&ChatEvent::CommandOutput { uuid: Some("o1".into()), text: "\u{1b}[1mContext\u{1b}[0m\n".repeat(40) });
+    tv.live(Some(&live), false, appearance::by_id("truncated"));
+    let lifted = |tv: &TranscriptView| {
+        tv.live_rows().iter().find_map(|r| match &r.kind {
+            RowKind::Live(LiveRow::Command { lifted, .. }) => Some((r.id.clone(), lifted.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(lifted(&tv), Some(("p1".to_owned(), Vec::new())), "a live command row, clamped: {:?}", tv.live_rows());
+    tv.folds.toggle_lift(FoldKey::new("p1", None, Part::Body));
+    tv.live(Some(&live), false, appearance::by_id("truncated"));
+    assert_eq!(lifted(&tv), Some(("p1".to_owned(), vec![(None, Part::Body)])), "the press lifts it now");
+}

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, ModelChoice, PromptStage, RunState, SlashCommand, TurnFailure};
 use ccm_domain::machines::host::AgyWire;
+use claude_code_manager_core::store::agy::split_model_effort;
 use serde_json::Value;
 
 use super::{Output, Translator, failure, raw_input, rpc, stage};
@@ -129,7 +130,11 @@ impl Translator {
         let id = format!("agy-{}-{}", self.session.as_deref().unwrap_or("new"), self.stream.count);
         self.stream.message = Some(id.clone());
         let prompts = self.turn.as_ref().map(|t| t.prompts.clone()).unwrap_or_default();
-        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model: self.settings.model.clone(), effort: None, prompts });
+        // The step's header splits the thinking level off the model id; a model with none names the set one.
+        let (model, effort) = self.settings.model.as_deref().map(split_model_effort).unzip();
+        let effort = effort.flatten().map(str::to_owned).or_else(|| self.settings.effort.clone());
+        let model = model.map(str::to_owned);
+        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model, effort, prompts });
         id
     }
 

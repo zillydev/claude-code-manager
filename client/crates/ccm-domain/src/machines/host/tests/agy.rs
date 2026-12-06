@@ -6,7 +6,7 @@ use crate::machines::host::{AgyContinuation, AgyWire, classify_agy_turn};
 const NOW_MS: u64 = 1_700_000_000_000;
 
 fn row(idx: i64, step_type: i64, status: i64, error: Option<&str>) -> AgyStep {
-    AgyStep { idx, step_type, status, error: error.map(str::to_string) }
+    AgyStep { idx, step_type, status, error: error.map(str::to_string), holds: Vec::new() }
 }
 
 fn failed(steps: &[AgyStep]) -> crate::backend::chat::TurnFailure {

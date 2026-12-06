@@ -28,7 +28,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, Turn};
+use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, Turn, TurnKind};
 use ccm_domain::jump::Located;
 use ccm_domain::marks::{self, ForkRef, MarkInput, Marks, RefKind};
 use ccm_domain::{LineageRefs, SessionId, appearance::Mode, rows::row_keys};
@@ -66,6 +66,8 @@ pub struct Sources<'a> {
     /// The session's folder and the image files read so far, which its replies' images draw from.
     pub cwd: Option<&'a str>,
     pub pictures: &'a BTreeMap<String, Picture>,
+    /// A turn runs in the session: its last reply's calls with no result yet are still running.
+    pub running: bool,
 }
 
 /// A jump to a message the drawn rows do not hold: the mode hides it, or it is on a rewound branch. The banner that
@@ -121,6 +123,8 @@ pub struct TranscriptView {
     hovers: Hovers,
     /// The live tail after the settled rows.
     tail: live::Tail,
+    /// The rows were built with a turn running (`Sources::running`).
+    running: bool,
 }
 
 impl TranscriptView {
@@ -209,6 +213,11 @@ impl TranscriptView {
 
     pub fn diff_mut(&mut self, key: &str) -> &mut rune_kit::diff::DiffState {
         self.diffs.get_mut(key)
+    }
+
+    /// Whether the rows were built with a turn running in the session.
+    pub fn running(&self) -> bool {
+        self.running
     }
 
     pub fn tables(&self) -> std::rc::Rc<Tables> {
@@ -316,6 +325,7 @@ impl TranscriptView {
     /// elsewhere in the list or the meta leaves the virtual list alone. The image files no window has asked for yet.
     fn rebuild(&mut self, sources: &Sources<'_>) -> BTreeSet<String> {
         let mut wanted = BTreeSet::new();
+        self.running = sources.running;
         self.carry_folds();
         let Some(t) = &self.transcript else {
             if !self.rows.is_empty() {
@@ -357,6 +367,9 @@ impl TranscriptView {
         self.folds.reveal(self.search.reveal(|at| keys.get(at).cloned()));
         let search = &self.search;
         let found = |at: usize| search.found(at);
+        // Only the file's last turn can be the running turn's reply: one that ends in a prompt has saved none yet.
+        let last_reply = t.turns.len().checked_sub(1).filter(|&at| matches!(t.turns[at].kind, TurnKind::Assistant { .. }));
+        let pending = last_reply.filter(|_| sources.running);
         let input = RowInput {
             mode: sources.mode,
             marks: &self.marks,
@@ -367,6 +380,7 @@ impl TranscriptView {
             images: &self.images,
             found: &found,
             shots: &shots,
+            pending,
         };
         let rows = rows::build(&t.turns, &self.keys, &self.revs, &self.folds, &input);
         if rows != self.rows {

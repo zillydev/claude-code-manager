@@ -96,8 +96,6 @@ pub struct ChatPane {
     /// Shift+Tab gave the waiting card the keys.
     pub card_focused: bool,
     pub line: Option<Line>,
-    /// Queued rows this window asked back by Edit or Withdraw, until they leave the queue.
-    withdrawing: Vec<PromptId>,
     /// Queued rows opened to their whole text.
     pub queue_open: Vec<PromptId>,
     /// Image files are dragged over the dock.
@@ -120,11 +118,6 @@ impl ChatPane {
     /// The pane below the header as last laid out (zero before its first layout).
     pub fn pane(&self) -> [f32; 4] {
         self.pane
-    }
-
-    /// This window asked for queued `prompt` back and the host has not answered yet.
-    pub fn taking_back(&self, prompt: &PromptId) -> bool {
-        self.withdrawing.contains(prompt) || self.taking.iter().any(|(id, _)| id == prompt)
     }
 
     /// The new session waits for its first prompt: the dock is centred under its folder.
@@ -232,7 +225,6 @@ impl State {
             self.chat.snapshot_asked = true;
             self.send_chat(ChatCommand::Snapshot);
         }
-        self.chat.withdrawing.retain(|id| chat.queued().any(|p| p.prompt == *id));
         let taken = |id: &PromptId| chat.live.prompts().iter().any(|p| p.prompt == *id && p.is_taken());
         let pending = take_back::waiting(&self.chat.taking, &chat.unclaimed_texts(), taken);
         let hold: Vec<String> = if pending { self.chat.taking.iter().map(|(_, t)| t.clone()).collect() } else { Vec::new() };

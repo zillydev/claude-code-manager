@@ -51,10 +51,19 @@ fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
 }
 
 fn rebuild(tv: &mut TranscriptView, mode: &str, bookmarks: &[String]) {
-    rebuild_finding(tv, mode, bookmarks, None);
+    rebuild_with(tv, mode, bookmarks, None, false);
 }
 
 fn rebuild_finding(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>) {
+    rebuild_with(tv, mode, bookmarks, find, false);
+}
+
+/// `rebuild`, with a turn running in the session when `running`.
+fn rebuild_running(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], running: bool) {
+    rebuild_with(tv, mode, bookmarks, None, running);
+}
+
+fn rebuild_with(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>, running: bool) {
     let chip = |s: &SessionId, _: RefKind| Some(format!("fork {}", &s.as_str()[..4]));
     let clock = |at: Option<i64>| at.map_or_else(|| "--:--".to_owned(), |ms| ms.to_string());
     let pictures = std::collections::BTreeMap::new();
@@ -69,6 +78,7 @@ fn rebuild_finding(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], fi
         find,
         cwd,
         pictures: &pictures,
+        running,
     };
     tv.rebuild(&sources);
 }
@@ -241,6 +251,7 @@ fn a_fork_origin_names_a_listed_parent_and_shows_an_unlisted_ones_short_id() {
             find: None,
             cwd: None,
             pictures: &std::collections::BTreeMap::new(),
+            running: false,
         };
         tv.rebuild(&sources);
         let origin = tv.rows().iter().find_map(|r| match &r.kind {
@@ -380,4 +391,31 @@ fn a_find_step_rebuilds_only_the_rows_it_leaves_and_lands_on_as_a_full_rebuild_w
         rebuild_finding(&mut tv, "default", &[], Some(query));
         assert_eq!(tv.rows(), &stepped[..], "step {step}: the patched rows are the rows a full rebuild draws");
     }
+}
+
+/// A call the file holds with no result yet is still running while its session's turn runs, so its card leaves the
+/// result's place empty as the live card did; once the turn is over a call with no result says so. Only the last
+/// reply's calls can still run.
+#[test]
+fn a_settled_call_with_no_result_is_pending_only_in_a_running_turns_last_reply() {
+    let mut tv = opened(vec![user("u1", "go"), reply("a1", vec![bash_call("t1")]), user("u2", "more"), reply("a2", vec![bash_call("t2")])]);
+    let pending = |tv: &TranscriptView| -> Vec<bool> {
+        tv.rows()
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RowKind::Turn(tr) if !tr.cards.is_empty() => Some(tr.pending),
+                _ => None,
+            })
+            .collect()
+    };
+    rebuild_running(&mut tv, "default", &[], true);
+    assert_eq!(pending(&tv), [false, true], "the running turn's last reply");
+    rebuild_running(&mut tv, "default", &[], false);
+    assert_eq!(pending(&tv), [false, false], "the turn ended");
+    // Stopped with its call unanswered, then a follow-up sent: the new turn has saved no reply yet.
+    let stopped =
+        TranscriptDelta { from: 4, turns: vec![turn("", TurnKind::Interrupted), user("u3", "again")], ..TranscriptDelta::default() };
+    assert!(tv.delta(1, stopped));
+    rebuild_running(&mut tv, "default", &[], true);
+    assert_eq!(pending(&tv), [false, false], "an earlier turn's call says it has no result");
 }

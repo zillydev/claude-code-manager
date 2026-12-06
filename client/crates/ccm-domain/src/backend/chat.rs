@@ -334,6 +334,17 @@ pub struct AgyStep {
     pub status: i64,
     /// The error text: `step_payload` 24.3.2 for a type-17 row, `error_details` 2 for an errored planner row.
     pub error: Option<String>,
+    /// A planner row's blocks as the transcript draws them, which settle the live blocks they hold.
+    pub holds: Vec<StepBlock>,
+}
+
+/// One block a planner step holds, in the transcript's order: its thinking summary, its reply text, then its calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepBlock {
+    Thinking,
+    Text,
+    /// A tool call, by the id the wire streamed it under.
+    Call(String),
 }
 
 /// The step types and status ccm reads (agy's `CORTEX_STEP_TYPE_*`; claude-code-manager-core names no constants).
@@ -345,5 +356,12 @@ impl AgyStep {
     pub const CHECKPOINT: i64 = 23;
     /// A system notice, such as a finished background task's, rendered as its own turn.
     pub const SYSTEM_MESSAGE: i64 = 101;
+    pub const STATUS_DONE: i64 = 3;
+    pub const STATUS_CANCELED: i64 = 6;
     pub const STATUS_ERROR: i64 = 7;
+
+    /// agy has finished writing the row.
+    pub fn finished(&self) -> bool {
+        matches!(self.status, AgyStep::STATUS_DONE | AgyStep::STATUS_CANCELED | AgyStep::STATUS_ERROR)
+    }
 }

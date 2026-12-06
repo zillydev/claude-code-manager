@@ -280,7 +280,7 @@ mod tests {
         std::fs::write(files.transcript(), format!("{}\n", export.lines().next().unwrap())).unwrap();
         assert_eq!(found(), whole, "an export that stops short");
         std::fs::remove_file(files.transcript()).unwrap();
-        assert_eq!(found(), whole, "no export: `agy -p` and ACP runs");
+        assert_eq!(found(), whole, "no export");
         std::fs::remove_dir_all(&root).ok();
     }
 

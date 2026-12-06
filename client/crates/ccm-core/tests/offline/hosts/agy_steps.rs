@@ -1,17 +1,17 @@
 //! Agy's steps read as agy writes them: a prompt and the blocks a step holds settle once the step is in the database,
 //! mid-turn and in detached work alike, so the transcript and the live fold never both draw them; a prompt sent as a
 //! turn ends is named and classified with its own turn; a `refusal` carries the reset time its error step names. A
-//! view's tail reading a user step names its prompt at once, a snapshot carries that name, and the answering steps are
-//! left to the wire's reads.
+//! view's tail reading a user step names its prompt at once, a snapshot carries that name, and a live block settles on
+//! the finished step that holds it, whichever read finds that step first.
 
-use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, PromptId, PromptStage, RunState, StepBlock, TurnFailure};
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::machines::host::{LiveTurn, ViewItem};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
 
 use super::Harness;
-use super::agy::{ended, info, step, steps_db};
+use super::agy::{ended, info, planner, step, steps_db};
 use super::script::{Factory, Scripted, next};
 use crate::{MAIN, field};
 
@@ -81,7 +81,7 @@ fn steps_agy_writes_mid_turn_settle_what_they_hold_before_the_turn_ends() {
     let (s, db, prompt, host) = running(&mut h, &started);
     block(&host, "agy-1", 0, "looking");
     step(&db, 1, 14, 3);
-    step(&db, 2, 15, 3);
+    planner(&db, 2, &[StepBlock::Text]);
     host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 1, block: BlockKind::Text, tool_name: None, tool_id: None });
     let events = h.chats(&s);
     assert!(!events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { .. })));
@@ -132,21 +132,67 @@ fn a_snapshot_mid_turn_carries_the_name_a_tails_read_gave_the_prompt() {
     assert!(view.iter().all(|i| matches!(i, ViewItem::Turn(_))), "a window built from it draws the prompt once: {view:#?}");
 }
 
+/// The database can show a finished step before the wire stops its last block (a preamble streamed just before a
+/// slow tool): the step settles the blocks it holds at once, open or not, on whichever read comes first, so the window
+/// that draws the step never draws them live too.
 #[test]
-fn a_views_tail_read_leaves_the_answering_steps_to_settle_blocks_on_the_wires_read() {
+fn a_finished_step_settles_the_blocks_it_holds_even_before_they_stop() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     let (s, db, prompt, host) = running(&mut h, &started);
-    block(&host, "agy-1", 0, "looking");
+    host.say(text_start(0));
+    host.say(ChatEvent::Delta { message_id: "agy-1".into(), index: 0, text: "Let me look.".into() });
     step(&db, 1, 14, 3);
-    step(&db, 2, 15, 3);
+    planner(&db, 2, &[StepBlock::Text, StepBlock::Call("c1".into())]);
+    h.hosts.agy_steps_written(&s);
+    assert!(h.chats(&s).contains(&settled(&s, 0, 2)), "the open preamble settles on the step that holds it");
+    let (live, shown) = (fold(&mut h, &s, &prompt), file(&s, 1, &[2]));
+    assert!(live.view(&shown).iter().all(|i| matches!(i, ViewItem::Turn(_))), "drawn once");
+    host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 0 });
+    host.say(call_start(1, "c1"));
+    host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 1 });
+    assert!(h.chats(&s).contains(&settled(&s, 1, 2)), "the call settles on its step as the wire shows it");
+}
+
+/// A read can find the step holding a call together with the newer result step agy just wrote: the call settles on
+/// its own step, which the delta drawing it holds, never on the result step that delta may lack; a block no step
+/// holds yet waits for the one that does.
+#[test]
+fn a_block_settles_on_the_step_that_holds_it_not_the_newest() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, db, _, host) = running(&mut h, &started);
+    host.say(text_start(0));
+    host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 0 });
+    host.say(call_start(1, "c1"));
+    host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 1 });
+    step(&db, 1, 14, 3);
+    planner(&db, 2, &[StepBlock::Text, StepBlock::Call("c1".into())]);
+    step(&db, 3, 132, 1);
+    host.say(text_start(2));
     h.hosts.agy_steps_written(&s);
     let events = h.chats(&s);
-    assert_eq!(named(&events, &prompt), [uuid(&s, 1)]);
-    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Settled { .. })), "a tail's read settles no block: {events:#?}");
-    host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 1, block: BlockKind::Text, tool_name: None, tool_id: None });
-    let settled = ChatEvent::Settled { message_id: "agy-1".into(), index: 0, uuid: uuid(&s, 2) };
-    assert!(h.chats(&s).contains(&settled), "the answering step is still fresh for the wire's read");
+    let on: Vec<(u32, String)> = events
+        .iter()
+        .filter_map(|e| if let ChatEvent::Settled { index, uuid, .. } = e { Some((*index, uuid.clone())) } else { None })
+        .collect();
+    assert_eq!(on, [(0, uuid(&s, 2)), (1, uuid(&s, 2))], "the answer streaming now waits for its own step: {events:#?}");
+    planner(&db, 4, &[StepBlock::Text]);
+    host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 2 });
+    assert!(h.chats(&s).contains(&settled(&s, 2, 4)));
+}
+
+fn text_start(index: u32) -> ChatEvent {
+    ChatEvent::BlockStart { message_id: "agy-1".into(), index, block: BlockKind::Text, tool_name: None, tool_id: None }
+}
+
+fn call_start(index: u32, id: &str) -> ChatEvent {
+    let (tool_name, tool_id) = (Some("run_command".into()), Some(id.into()));
+    ChatEvent::BlockStart { message_id: "agy-1".into(), index, block: BlockKind::ToolUse, tool_name, tool_id }
+}
+
+fn settled(s: &SessionId, index: u32, step: u64) -> ChatEvent {
+    ChatEvent::Settled { message_id: "agy-1".into(), index, uuid: uuid(s, step) }
 }
 
 #[test]
@@ -173,9 +219,9 @@ fn a_system_message_agy_writes_mid_turn_is_no_step_a_block_settles_on() {
     let mut h = Harness::new(factory);
     let (s, db, _, host) = running(&mut h, &started);
     block(&host, "agy-1", 0, "running the build");
-    for (idx, step_type) in [(1, 14), (2, 15), (3, 101)] {
-        step(&db, idx, step_type, 3);
-    }
+    step(&db, 1, 14, 3);
+    planner(&db, 2, &[StepBlock::Text]);
+    step(&db, 3, 101, 3);
     host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 1, block: BlockKind::Text, tool_name: None, tool_id: None });
     let settled: Vec<ChatEvent> = h.chats(&s).into_iter().filter(|e| matches!(e, ChatEvent::Settled { .. })).collect();
     assert_eq!(settled, [ChatEvent::Settled { message_id: "agy-1".into(), index: 0, uuid: uuid(&s, 2) }], "a notice holds no block");

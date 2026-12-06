@@ -12,6 +12,7 @@ mod live_sandbox;
 mod probe;
 mod rig;
 mod scenarios;
+mod tail;
 mod turns;
 mod ultracode;
 
@@ -123,4 +124,10 @@ fn claude_background_sleep_keeps_the_session_running_past_idle() {
 #[ignore = "real model turns: make test-client-live"]
 fn claude_quit_mid_background_sleep_reaps_the_sleep() {
     background::quit_reaps_a_sleeping_grandchild();
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn agy_print_session_wakes_its_tail_mid_turn() {
+    tail::print_session_wakes_its_tail_mid_turn();
 }

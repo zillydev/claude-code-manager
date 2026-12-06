@@ -4,12 +4,12 @@
 //! upstream errors as `end_turn`, and a `refusal`'s reset time is only in its error step), and follow the session to
 //! the id agy's `session/new` minted.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{AgyStep, ChatEvent, PromptId, PromptStage, TurnFailure};
+use ccm_domain::backend::chat::{AgyStep, BlockKind, ChatEvent, PromptId, PromptStage, StepBlock, TurnFailure};
 use ccm_domain::machines::focus::RouterInput;
-use ccm_domain::machines::host::classify_agy_turn;
+use ccm_domain::machines::host::{LiveBlock, classify_agy_turn};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
 
@@ -32,8 +32,13 @@ pub(super) struct AgySteps {
     users: VecDeque<(i64, String)>,
     /// The turn the CLI runs, from its first prompt's `Started` to its `TurnEnded`.
     turn: Option<AgyTurn>,
-    /// The newest answering step since the running turn or detached stretch began.
+    /// The newest answering step since the running turn or detached stretch began: what its end settles the rest on.
     answer: Option<String>,
+    /// Finished planner steps' blocks no live block took yet, by step, each with its uuid: a live block settles on the
+    /// step that holds it.
+    held: BTreeMap<i64, (String, VecDeque<StepBlock>)>,
+    /// Planner rows read while agy was still writing them, read again until finished.
+    unfinished: BTreeSet<i64>,
     /// The failure the CLI reported for the running turn, which its steps may say more about.
     failure: Option<TurnFailure>,
 }
@@ -47,14 +52,13 @@ struct AgyTurn {
     last_user: Option<String>,
 }
 
-/// What an event asks of the steps: nothing, a read, a read that ends the turn or stretch (every block settles), or a
-/// view's tail read the database (only prompts are named).
+/// What an event (or a view's tail reading the database) asks of the steps: nothing, a read, or a read that ends the
+/// turn or stretch (every block settles).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Read {
     No,
     Some,
     Ending,
-    Names,
 }
 
 impl Step<'_> {
@@ -118,44 +122,59 @@ impl Step<'_> {
         }
     }
 
-    /// A view's tail read `session`'s database: the user steps agy wrote since the last read name their prompts now, so
-    /// a window hears each name before the delta that draws its step.
+    /// A view's tail read `session`'s database: the user steps agy wrote since the last read name their prompts now, and
+    /// a finished planner step settles the live blocks it holds, so a window hears both before the delta that draws it.
     pub(super) fn agy_steps_written(&mut self, session: &SessionId) {
         let Some(host) = self.st.registry.slot(session).map(|s| s.host) else { return };
-        let waiting = agy_session(&mut self.st.sessions, session).is_some_and(|s| s.agy.begun && !s.agy.unnamed.is_empty());
+        let unsettled = |s: &Session| s.live.blocks().iter().any(|b| b.uuid.is_none());
+        let waiting =
+            agy_session(&mut self.st.sessions, session).is_some_and(|s| s.agy.begun && (!s.agy.unnamed.is_empty() || unsettled(s)));
         if waiting {
-            self.agy_read(session, host, Read::Names);
+            self.agy_read(session, host, Read::Some);
         }
     }
 
-    /// Reads the steps agy added: user steps name the prompts it took, in order, and a new answering step settles the
-    /// finished blocks before it. At the end of a turn or detached stretch every live block settles, and a turn's
-    /// prompt with no user step of its own (a steer agy folded in) shares the turn's. `Read::Names` stops at the first
-    /// answering step, which the next wire event's read still finds fresh, so blocks settle as they would without it.
+    /// Reads the steps agy added: user steps name the prompts it took, in order, and each finished planner step settles
+    /// the live blocks it holds (`settle_held`), whenever the read comes. At the end of a turn or detached stretch every
+    /// live block left settles on its newest answering step, and a turn's prompt with no user step of its own (a steer
+    /// agy folded in) shares the turn's.
     fn agy_read(&mut self, session: &SessionId, host: u64, read: Read) {
         let ending = read == Read::Ending;
         let db = self.st.launch.agy_db(session);
         let Ok(cid) = uuid::Uuid::parse_str(session.as_str()) else { return };
         let Some(s) = agy_session(&mut self.st.sessions, session).filter(|s| s.agy.begun) else { return };
-        let rows = steps_after(&db, s.agy.read).unwrap_or_else(|err| {
+        // From the oldest planner row agy was still writing, else the newest row read.
+        let from = s.agy.unfinished.first().map_or(s.agy.read, |&idx| Some(idx - 1).min(s.agy.read));
+        let rows = steps_after(&db, from).unwrap_or_else(|err| {
             eprintln!("ccm-core: reading agy's steps for {session}: {err}");
             Vec::new()
         });
         let uuid_of = |s: &AgyStep| agy_step_uuid(cid, u64::try_from(s.idx).unwrap_or_default()).to_string();
         let a = &mut s.agy;
-        let mut fresh = false;
-        for row in &rows {
+        for row in rows {
+            let again = a.read.is_some_and(|read| row.idx <= read);
+            if again && !a.unfinished.contains(&row.idx) {
+                continue;
+            }
             // None of these holds a block of the model's answer.
             let answers =
                 !matches!(row.step_type, AgyStep::USER_INPUT | AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE);
-            if answers && read == Read::Names {
-                break;
-            }
             a.read = a.read.max(Some(row.idx));
             if row.step_type == AgyStep::USER_INPUT {
-                a.users.push_back((row.idx, uuid_of(row)));
-            } else if answers {
-                (a.answer, fresh) = (Some(uuid_of(row)), true);
+                a.users.push_back((row.idx, uuid_of(&row)));
+            } else if answers && !again {
+                a.answer = Some(uuid_of(&row));
+            }
+            if row.step_type != AgyStep::PLANNER_RESPONSE {
+                continue;
+            }
+            if !row.finished() {
+                a.unfinished.insert(row.idx);
+                continue;
+            }
+            a.unfinished.remove(&row.idx);
+            if !row.holds.is_empty() {
+                a.held.insert(row.idx, (uuid_of(&row), row.holds.into()));
             }
         }
         let mut settles = Vec::new();
@@ -173,13 +192,20 @@ impl Step<'_> {
             // A prompt of an ended turn with no user step never gets one: the next turn's is not its.
             a.unnamed.retain(|p| !turn.prompts.contains(p));
         }
-        if let Some(answer) = a.answer.clone().filter(|_| fresh || ending) {
-            for b in s.live.blocks().iter().filter(|b| b.uuid.is_none() && (b.done || ending)) {
-                settles.push(ChatEvent::Settled { message_id: b.message_id.clone(), index: b.index, uuid: answer.clone() });
-            }
-        }
+        settle_held(&mut a.held, s.live.blocks(), &mut settles);
         if ending {
-            s.agy.answer = None;
+            let settled = |b: &&LiveBlock| {
+                settles
+                    .iter()
+                    .any(|e| matches!(e, ChatEvent::Settled { message_id, index, .. } if *message_id == b.message_id && *index == b.index))
+            };
+            let rest: Vec<&LiveBlock> = s.live.blocks().iter().filter(|b| b.uuid.is_none()).filter(|b| !settled(b)).collect();
+            if let Some(answer) = &a.answer {
+                for b in rest {
+                    settles.push(ChatEvent::Settled { message_id: b.message_id.clone(), index: b.index, uuid: answer.clone() });
+                }
+            }
+            (a.answer, a.held, a.unfinished) = (None, BTreeMap::new(), BTreeSet::new());
         }
         for event in settles {
             self.observe(session, host, event);
@@ -229,6 +255,46 @@ impl Step<'_> {
             self.router(RouterInput::HostStarted { session: to.clone(), owner });
         }
         self.emit(Event::SessionRekeyed { from: from.clone(), to: to.clone() });
+    }
+}
+
+/// Settles the live blocks not yet settled, in order, on the finished steps that hold them: each takes the oldest held
+/// step's next block of its kind (a call by its id). A block no step read so far holds waits, and so does every one
+/// after it.
+fn settle_held(held: &mut BTreeMap<i64, (String, VecDeque<StepBlock>)>, blocks: &[LiveBlock], out: &mut Vec<ChatEvent>) {
+    for b in blocks.iter().filter(|b| b.uuid.is_none()) {
+        let Some(uuid) = take(held, b) else { break };
+        out.push(ChatEvent::Settled { message_id: b.message_id.clone(), index: b.index, uuid });
+    }
+}
+
+/// The uuid of the step whose next block `b` is, that block taken. A thinking or text the step holds and the wire
+/// streamed no block for is passed over; a finished thinking block with no text, which no step draws, goes with the
+/// step next in line.
+fn take(held: &mut BTreeMap<i64, (String, VecDeque<StepBlock>)>, b: &LiveBlock) -> Option<String> {
+    loop {
+        let mut step = held.first_entry()?;
+        let (uuid, holds) = step.get_mut();
+        let next = holds.front()?;
+        let fits = match (b.kind, next) {
+            (BlockKind::Thinking, StepBlock::Thinking) | (BlockKind::Text, StepBlock::Text) => true,
+            (BlockKind::ToolUse, StepBlock::Call(id)) => b.tool_id.as_deref() == Some(id.as_str()),
+            _ => false,
+        };
+        if !fits && b.kind == BlockKind::Thinking && b.text.trim().is_empty() {
+            return b.done.then(|| uuid.clone());
+        }
+        if !fits && matches!(next, StepBlock::Call(_)) {
+            return None;
+        }
+        let uuid = uuid.clone();
+        holds.pop_front();
+        if holds.is_empty() {
+            step.remove();
+        }
+        if fits {
+            return Some(uuid);
+        }
     }
 }
 

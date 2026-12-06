@@ -81,22 +81,16 @@ impl State {
 
     /// A queue row's Edit: the prompt comes back into the box, ahead of its text, and the box takes focus.
     pub fn queue_edit(&mut self, prompt: PromptId) {
-        if self.chat.taking_back(&prompt) {
-            return;
+        let Some(session) = self.active.clone() else { return };
+        if self.shared.take_back(&session, &self.key, &prompt, false) {
+            self.chat.draft.focused = true;
         }
-        self.chat.withdrawing.push(prompt.clone());
-        self.send_chat(ChatCommand::Withdraw { prompt });
-        self.chat.draft.focused = true;
     }
 
     /// A queue row's Withdraw: the prompt comes back out of the queue for ↑ recall, not into the box.
     pub fn queue_withdraw(&mut self, prompt: PromptId) {
         let Some(session) = self.active.clone() else { return };
-        if self.chat.taking_back(&prompt) {
-            return;
-        }
-        self.chat.withdrawing.push(prompt.clone());
-        self.shared.withdraw_away(&session, &self.key, prompt);
+        self.shared.take_back(&session, &self.key, &prompt, true);
     }
 
     /// The first queue row's Send now: the reply stops so the queue runs.
@@ -121,6 +115,7 @@ impl State {
             }
             Some(RowKey::Toggle) => self.toggle_queued(prompt),
             Some(RowKey::Swallow) => {}
+            Some(RowKey::Edit | RowKey::Withdraw) if !self.may_take_back(prompt) => {}
             Some(RowKey::Edit) => self.queue_edit(prompt.clone()),
             Some(RowKey::Withdraw) => {
                 self.queue_withdraw(prompt.clone());
@@ -134,6 +129,12 @@ impl State {
             None => return false,
         }
         true
+    }
+
+    /// `prompt` is the host's to give back (a row still sending is not yet the CLI's queue's) and no window asked for
+    /// it, as this window last drew the fold; the ask itself is claimed against the fold as it is now.
+    fn may_take_back(&self, prompt: &PromptId) -> bool {
+        self.chat().is_some_and(|c| c.withdrawable().contains(prompt))
     }
 
     /// A press on a queued row's text (or its key): it opens to its whole text, or clamps again.

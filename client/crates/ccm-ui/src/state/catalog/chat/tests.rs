@@ -154,3 +154,27 @@ fn a_rekey_moves_the_fold_and_the_draft_and_pick() {
     let writes = data.take_composer_writes();
     assert!(matches!(writes.last(), Some(ComposerCommand::MoveDraft { from, to }) if from == "s" && to == "t"), "{writes:?}");
 }
+
+/// A take-back is one ask app-wide, claimed against the fold as it is now: a second ask for the same prompt, from any
+/// window, is refused while the host has not answered. The host's own events release it: a prompt Claude takes and then
+/// puts back is the user's to ask for again, whatever a window last drew.
+#[test]
+fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
+    let mut data = Data::default();
+    let (main, other) = (WindowKey::parse("main#1"), WindowKey::parse("main#2"));
+    let (Some(main), Some(other)) = (main, other) else { panic!("keys") };
+    data.chat_mut(&sid("s")).live.sent(pid("p1"), "later".into(), true);
+    data.absorb(at(0, 1, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Queued }));
+    data.absorb(at(0, 2, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
+    let chat = data.chat_mut(&sid("s"));
+    assert!(chat.claim(&pid("p1"), &main, false), "the first ask");
+    assert!(!chat.claim(&pid("p1"), &other, true), "a second window's ask meets the first");
+    assert!(chat.away.is_empty(), "the refused Withdraw does not send the Edit's text to recall");
+    assert!(chat.withdrawable().is_empty(), "nothing more to take back");
+    for (seq, stage) in [(3, PromptStage::Started), (4, PromptStage::Queued)] {
+        data.absorb(at(0, seq, ChatEvent::Prompt { prompt: pid("p1"), stage }));
+    }
+    data.absorb(at(0, 5, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert_eq!(chat.withdrawable(), [pid("p1")], "taken, then put back: the user's to ask for again");
+}

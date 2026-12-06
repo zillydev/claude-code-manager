@@ -27,9 +27,9 @@ fn settling(lines: &Path) -> Replay {
     Replay::new(TRACE).hold("settle", BEFORE_RESULT).flags(&["--append", &file, "--before", BEFORE_RESULT])
 }
 
-/// The session lines the CLI writes for `TRACE`'s turn: each user and assistant line it printed, chained on from the
-/// session's last line, in its folder.
-fn session_lines(app: &TestApp) -> String {
+/// The session lines the CLI writes for `TRACE`'s turn: each user and assistant line it printed (through the line
+/// `through` names, when one does), chained on from the session's last line, in its folder.
+fn session_lines(app: &TestApp, through: Option<&str>) -> String {
     let file = session_file(&app.root, app.id(HOSTED));
     let stored = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let last = stored.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["uuid"].as_str().map(str::to_owned));
@@ -61,6 +61,9 @@ fn session_lines(app: &TestApp) -> String {
         parent = v["uuid"].clone();
         out.push_str(&line.to_string());
         out.push('\n');
+        if through.is_some_and(|u| v["uuid"] == u) {
+            break;
+        }
     }
     out
 }
@@ -72,7 +75,7 @@ fn live_turn() -> (TestApp, tempfile::TempDir) {
     let lines = dir.path().join("settle.jsonl");
     // Its own copy of the store: the append writes to the session's file.
     let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
-    std::fs::write(&lines, session_lines(&app)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    std::fs::write(&lines, session_lines(&app, None)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
     app.hold("settle");
     app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
@@ -153,4 +156,36 @@ fn a_live_bash_call_opened_by_a_press_stays_open_once_it_settles() {
     assert!(text_of(&app.rt, "script").is_some_and(|s| s.contains("wc -l")));
     press_labelled(&mut app.rt, "Hide the Bash call");
     assert!(text_of(&app.rt, "script").is_none(), "and it still closes");
+}
+
+/// `TRACE`'s first call's line (a Read) and its result's line.
+const CALL_LINE: &str = "91e0dbc5-4941-478c-9f3e-c84421f3bc8a";
+const RESULT_LINE: &str = "33a99a19-4ff9-493f-a984-c5a39a60b65d";
+
+fn says_no_result(rt: &Runtime<State>) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t == "output · no result" || t.contains("(no result)")))
+}
+
+/// The file holds a call while the CLI runs it: the settled card leaves the result's place empty, as the live
+/// one did, and says it has none only once the turn ended without one.
+#[test]
+fn a_settled_call_the_cli_still_runs_shows_no_missing_result() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let lines = dir.path().join("call.jsonl");
+    let file = lines.display().to_string();
+    // Held before the call line too, whose append reads the lines written once the session is laid out.
+    let play = Replay::new(TRACE).hold("call", CALL_LINE).flags(&["--append", &file, "--before", CALL_LINE]).hold("result", RESULT_LINE);
+    let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), play, "Go on.", Running);
+    std::fs::write(&lines, session_lines(&app, Some(CALL_LINE))).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    app.hold("call");
+    app.release("call");
+    app.hold("result");
+    app.pump_until("the file holding the call", |rt| !is_live(rt) && has_label(rt, "Show the Read call"));
+    press_labelled(&mut app.rt, "Show the Read call");
+    settle(&mut app.rt);
+    assert!(has_label(&app.rt, "Hide the Read call"), "the settled card is open");
+    assert!(!says_no_result(&app.rt), "a call still running has a result to come");
+    app.release("result");
+    app.until_host(HOSTED, ccm_domain::SessionState::Idle);
+    app.pump_until("the card says it has no result", says_no_result);
 }

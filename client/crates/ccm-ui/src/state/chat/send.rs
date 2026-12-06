@@ -97,15 +97,16 @@ impl State {
 
     /// ↑ in an empty box with prompts queued: every waiting prompt comes back, oldest first, ahead of the box's text.
     pub fn take_back(&mut self) -> bool {
-        let mut ids = self.chat().map(|c| c.withdrawable()).unwrap_or_default();
-        ids.retain(|id| !self.chat.taking_back(id));
+        let Some(session) = self.active.clone() else { return false };
+        let ids = self.chat().map(|c| c.withdrawable()).unwrap_or_default();
         let text = |id: &PromptId| self.chat().and_then(|c| c.queued().find(|p| p.prompt == *id).map(|p| p.text.clone()));
-        let taking: Vec<(PromptId, String)> = ids.iter().filter_map(|id| Some((id.clone(), text(id)?))).collect();
-        self.chat.taking.extend(taking);
-        for prompt in &ids {
-            self.send_chat(ChatCommand::Withdraw { prompt: prompt.clone() });
-        }
-        !ids.is_empty()
+        let asked: Vec<(PromptId, String)> = ids.iter().filter_map(|id| Some((id.clone(), text(id)?))).collect();
+        // Each one claimed app-wide as it is asked for: one another window asked for first is that window's.
+        let taken: Vec<(PromptId, String)> =
+            asked.into_iter().filter(|(id, _)| self.shared.take_back(&session, &self.key, id, false)).collect();
+        let any = !taken.is_empty();
+        self.chat.taking.extend(taken);
+        any
     }
 
     /// ⌃Enter: stop the reply so the queued prompts run now; with text, send it first and run it the moment it queues.

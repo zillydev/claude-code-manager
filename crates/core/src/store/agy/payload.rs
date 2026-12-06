@@ -1,5 +1,5 @@
-//! Export lines rebuilt from the database, for the steps an `agy` export lacks: as of 1.5.25, `agy -p` and ACP runs
-//! export nothing, and an export can stop short of its database (one restored beside an older export, an interactive
+//! Export lines rebuilt from the database, for the steps an `agy` export lacks: a session can have none, and an export
+//! trails its database while agy works and can stop short of it (one restored beside an older export, an interactive
 //! session resumed over ACP). `steps.step_payload` holds the whole step; the fields read here are the ones its
 //! exported line copies, checked against the lines and payloads of exported sessions.
 

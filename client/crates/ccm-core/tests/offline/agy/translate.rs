@@ -365,3 +365,17 @@ fn a_call_that_never_names_its_input_stops_at_its_status_or_the_turns_end() {
     let ended = end.events.iter().position(|e| matches!(e, ChatEvent::TurnEnded { .. }));
     assert!(stop < ended, "{:?}", end.events);
 }
+
+/// The live reply's head names the model and effort as the settled one does: agy's model id carries the thinking
+/// level as its suffix (`m-high`), which the step's header splits off.
+#[test]
+fn a_live_message_names_its_model_and_effort_apart() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let out = t.on_line(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "t"}})), 0);
+    let start = out.events.iter().find_map(|e| match e {
+        ChatEvent::StreamStart { model, effort, .. } => Some((model.clone(), effort.clone())),
+        _ => None,
+    });
+    assert_eq!(start, Some((Some("m".into()), Some("high".into()))), "{:?}", out.events);
+}

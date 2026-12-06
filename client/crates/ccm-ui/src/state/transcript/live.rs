@@ -20,9 +20,9 @@ use ccm_domain::backend::chat::BlockKind;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 use ccm_domain::machines::host::{LiveBlock, LiveTurn, ViewItem};
 
-use super::TranscriptView;
 use super::parts::CardRef;
 use super::rows::{Gap, Row, RowKind, Slot, block_slots, chosen, drawn_blocks};
+use super::{Part, TranscriptView};
 use crate::transcript::cards::{Names, card};
 
 /// A live row's content.
@@ -35,8 +35,9 @@ pub enum LiveRow {
     Reply { blocks: Vec<LivePiece>, base: usize, open: Vec<Slot>, lifted: Vec<Slot>, cards: Vec<(usize, CardRef)> },
     /// A local slash command's printed output with no prompt of its own in the tail.
     Output { text: String },
-    /// A local slash command and what it printed, as the file's command row draws them (one row, `› /cmd` over `⎿`).
-    Command { command: String, output: String },
+    /// A local slash command and what it printed, as the file's command row draws them (one row, `› /cmd` over `⎿`),
+    /// and whether the reader lifted its clamped output.
+    Command { command: String, output: String, lifted: Vec<Slot> },
     /// `⎿ Stopped by you` under a reply a Stop cut, until the file says so.
     Stopped,
 }
@@ -104,19 +105,21 @@ fn slots(mode: &Mode, base: usize, pieces: &[LivePiece], cards: &mut Cards) -> O
 /// A live call's card by its tool id, with the name, input and summary it was read from.
 type Read = HashMap<String, ([String; 3], CardRef)>;
 
-/// The tail's cards as it is built: each read again only when what it reads from moved, since rows compare cards by
-/// identity and a call that stopped streaming must leave its row's revision alone while the blocks after it stream.
-struct Cards {
+/// The tail's cards as it is built, under the session's names as the settled cards read them: each read again only when
+/// what it reads from moved, since rows compare cards by identity and a call that stopped streaming must leave its
+/// row's revision alone while the blocks after it stream.
+struct Cards<'n> {
+    names: &'n Names,
     was: Read,
     now: Read,
 }
 
-impl Cards {
+impl Cards<'_> {
     fn read(&mut self, id: &str, name: &str, input: &str, summary: &str) -> CardRef {
         let from = [name, input, summary].map(str::to_owned);
         let card = match self.was.remove(id) {
-            Some((was, c)) if was == from => c,
-            _ => CardRef(Arc::new(card(name, input, summary, None, &Names::default()))),
+            Some((was, c)) if was == from && self.names.still(&c.names) => c,
+            _ => CardRef(Arc::new(card(name, input, summary, None, self.names))),
         };
         self.now.insert(id.to_owned(), (from, card.clone()));
         card
@@ -188,7 +191,8 @@ impl TranscriptView {
     /// The tail again from `live` over the transcript's turns as `mode` draws them, `stopped` when a Stop cut the last
     /// turn; true when what it draws changed.
     pub(in crate::state) fn live(&mut self, live: Option<&LiveTurn>, stopped: bool, mode: &Mode) -> bool {
-        let mut cache = Cards { was: std::mem::take(&mut self.tail.cards), now: HashMap::new() };
+        let was = std::mem::take(&mut self.tail.cards);
+        let mut cache = Cards { names: self.parts.names(), was, now: HashMap::new() };
         let turns = self.turns();
         let items = live.map(|l| l.view(turns)).unwrap_or_default();
         let last = turns.len().checked_sub(1);
@@ -237,7 +241,8 @@ impl TranscriptView {
                     Some(Built { row: LiveRow::Prompt { text }, .. }) if !ends_in_reply => {
                         let command = std::mem::take(text);
                         if let Some(last) = built.last_mut() {
-                            last.row = LiveRow::Command { command, output: o.text.clone() };
+                            last.row = LiveRow::Command { command, output: o.text.clone(), lifted: Vec::new() };
+                            last.slots.insert((None, Part::Body), true);
                         }
                     }
                     _ => {
@@ -253,10 +258,13 @@ impl TranscriptView {
         if stopped && (ends_in_reply || continued) {
             built.push(Built::new("live:stopped".into(), None, LiveRow::Stopped));
         }
+        let cards = cache.now;
         self.hand_over(&built);
         for b in &mut built {
-            if let LiveRow::Reply { open, lifted, .. } = &mut b.row {
-                (*open, *lifted) = chosen(&b.id, &b.slots, &self.folds);
+            match &mut b.row {
+                LiveRow::Reply { open, lifted, .. } => (*open, *lifted) = chosen(&b.id, &b.slots, &self.folds),
+                LiveRow::Command { lifted, .. } => *lifted = chosen(&b.id, &b.slots, &self.folds).1,
+                LiveRow::Prompt { .. } | LiveRow::Output { .. } | LiveRow::Stopped => {}
             }
         }
         let extends = extends.map(|(e, slots)| {
@@ -277,7 +285,7 @@ impl TranscriptView {
         }
         self.tail.messages = built.into_iter().map(|b| b.message).collect();
         self.tail.rows = rows;
-        self.tail.cards = cache.now;
+        self.tail.cards = cards;
         if keys_moved {
             self.version += 1;
         }

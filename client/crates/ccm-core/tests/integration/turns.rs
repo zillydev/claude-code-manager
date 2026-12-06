@@ -1,11 +1,13 @@
 //! What a reply carries besides its text, on the installed CLIs: Claude's thinking summary and the effort its reply
 //! header names, and a real shell tool call (Claude's `Bash`, Agy's `run_command`) streamed live and kept once the file
-//! settles, each drawn exactly once by a window's live fold over the transcript.
+//! settles, each drawn exactly once by a window's live fold over the transcript, its live pieces the settled blocks one
+//! to one.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{BlockKind, ChatCommand};
+use ccm_domain::backend::chat::{BlockKind, ChatCommand, StepBlock};
 use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 use ccm_domain::machines::host::ViewItem;
+use claude_code_manager_core::store::agy::agy_step_uuid;
 
 use crate::rig::Rig;
 use crate::scenarios::asked;
@@ -30,6 +32,44 @@ fn settled_once(rig: &Rig, transcript: &Transcript) {
     let view = live.view(&transcript.turns);
     let rest: Vec<&ViewItem<'_>> = view.iter().skip(transcript.turns.len()).collect();
     assert!(rest.is_empty(), "the live fold draws below the settled transcript: {rest:#?}");
+}
+
+/// Fails unless the live blocks the turn settled are the reply's settled blocks one to one, in order: a window carries a
+/// fold opened on live piece k to the settled block at the same index, so a ∴ line or card opened while streaming
+/// stays on its own block.
+fn lines_up(rig: &Rig, transcript: &Transcript, prompt: &str) {
+    let live = rig.live();
+    let shape = |kind: BlockKind, id: Option<&str>| format!("{kind:?}{}", id.map(|i| format!(" {i}")).unwrap_or_default());
+    let streamed: Vec<String> = live.blocks().iter().map(|b| shape(b.kind, b.tool_id.as_deref())).collect();
+    let settled: Vec<String> = reply_blocks(transcript, prompt)
+        .iter()
+        .filter_map(|b| match b {
+            Block::Text { .. } => Some(shape(BlockKind::Text, None)),
+            Block::Thinking { .. } => Some(shape(BlockKind::Thinking, None)),
+            Block::ToolCall { id, .. } => Some(shape(BlockKind::ToolUse, Some(id))),
+            Block::Narration { .. } => None,
+        })
+        .collect();
+    assert_eq!(streamed, settled, "live pieces map 1:1 onto the settled blocks: {:#?}", live.blocks());
+}
+
+/// Fails unless each live block of Agy's turn settled on a step of its database that holds it (a call by its id), so
+/// what settled it was the step's content, not the turn's end.
+fn held_by_their_steps(rig: &Rig) {
+    let db = ccm_core::agy::steps::conversation_db(&ccm_core::agy::steps::root_in(&rig.agy_home), rig.session().as_str());
+    let steps = ccm_core::agy::steps::steps_after(&db, None).unwrap_or_else(|e| panic!("{e}"));
+    let cid = uuid::Uuid::parse_str(rig.session().as_str()).unwrap();
+    let holder = |uuid: &str| steps.iter().find(|s| agy_step_uuid(cid, u64::try_from(s.idx).unwrap()).to_string() == uuid);
+    let live = rig.live();
+    for b in live.blocks().iter().filter(|b| !(b.kind == BlockKind::Thinking && b.text.trim().is_empty())) {
+        let step = b.uuid.as_deref().and_then(holder).unwrap_or_else(|| panic!("no step of the database is {b:#?}"));
+        let holds = step.holds.iter().any(|h| match (b.kind, h) {
+            (BlockKind::Thinking, StepBlock::Thinking) | (BlockKind::Text, StepBlock::Text) => true,
+            (BlockKind::ToolUse, StepBlock::Call(id)) => b.tool_id.as_deref() == Some(id.as_str()),
+            _ => false,
+        });
+        assert!(holds, "the live block settled on step {} (holding {:?}), which does not hold it: {b:#?}", step.idx, step.holds);
+    }
 }
 
 /// Claude at `EFFORT`: every live block of the reply names it (the reply header), a thinking summary streams before the
@@ -92,5 +132,9 @@ pub fn shell_tool_call(provider: Provider) {
     let transcript = rig.transcript(1, "the tool call and its output in the file", ran);
     assert_eq!(asked(&transcript, &prompt), 1, "the prompt once: {:#?}", transcript.turns);
     settled_once(&rig, &transcript);
+    lines_up(&rig, &transcript, &prompt);
+    if provider == Provider::Agy {
+        held_by_their_steps(&rig);
+    }
     rig.finish();
 }

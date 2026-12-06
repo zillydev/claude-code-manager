@@ -92,6 +92,11 @@ impl Parts {
         self.turns.insert(at, TurnParts { rev, names: names_rev, ..parts });
     }
 
+    /// The session's names for background tasks and created tasks, which some cards read.
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
     /// Bumps whenever the session's names change, which some cards read.
     pub fn names_rev(&self) -> u64 {
         self.names_rev

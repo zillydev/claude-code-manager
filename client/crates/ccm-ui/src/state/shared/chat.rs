@@ -55,9 +55,6 @@ impl Shared {
             return self.answer(session, window, &step);
         }
         let mut out = Vec::new();
-        if let ChatCommand::Withdraw { prompt } = &command {
-            lock(&self.catalog).chat_mut(session).asked.insert(prompt.clone(), window.clone());
-        }
         if let ChatCommand::Send { prompt, text, .. } = &command {
             let mut catalog = lock(&self.catalog);
             let provider = catalog.provider_of(session);
@@ -79,10 +76,18 @@ impl Shared {
         self.wake_all(None);
     }
 
-    /// A queue row's Withdraw: its text goes to ↑ recall when it comes back, not into the box.
-    pub(in crate::state) fn withdraw_away(&self, session: &SessionId, window: &WindowKey, prompt: PromptId) {
-        lock(&self.catalog).chat_mut(session).away.insert(prompt.clone());
-        self.send_chat(session, window, ChatCommand::Withdraw { prompt });
+    /// `window` asks queued `prompt` back (`away`: a row's Withdraw, whose text goes to ↑ recall, not the box), claimed
+    /// against the fold as it is now so one ask app-wide wins; false when it was refused.
+    pub(in crate::state) fn take_back(&self, session: &SessionId, window: &WindowKey, prompt: &PromptId, away: bool) -> bool {
+        {
+            let mut catalog = lock(&self.catalog);
+            if !catalog.chat_of(session).is_some_and(|c| c.withdrawable().contains(prompt)) {
+                return false;
+            }
+            catalog.chat_mut(session).claim(prompt, window, away);
+        }
+        self.send_chat(session, window, ChatCommand::Withdraw { prompt: prompt.clone() });
+        true
     }
 
     /// One input on `session`'s cards, stepped on the app-wide lock; an answer it makes leaves at once, the flight

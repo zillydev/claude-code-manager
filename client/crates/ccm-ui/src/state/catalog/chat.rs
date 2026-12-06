@@ -54,6 +54,8 @@ pub struct SessionChat {
     pub asked: BTreeMap<PromptId, WindowKey>,
     /// Prompts a queue row's Withdraw took back: their `Returned` goes to recall (`timed`), not the box.
     pub away: BTreeSet<PromptId>,
+    /// Prompts a window asked back (Edit, Withdraw, ↑) that the host has not answered for: one ask per prompt app-wide.
+    pub taking: BTreeSet<PromptId>,
     pub timed: Vec<Timed>,
     /// Why the last input did nothing, numbered so a window shows each line once.
     pub line: Option<(u64, String)>,
@@ -90,6 +92,11 @@ impl SessionChat {
                     // Taken into a turn: a Withdraw that raced the CLI gets nothing back.
                     self.away.remove(prompt);
                 }
+                // The host answered the ask, or the CLI took the prompt: should Claude put it back, it is the user's to
+                // ask for again, as the host's queue says.
+                if !matches!(stage, PromptStage::Queued | PromptStage::Sending) {
+                    self.taking.remove(prompt);
+                }
                 if stage == PromptStage::Completed {
                     self.asked.remove(prompt);
                 }
@@ -121,6 +128,7 @@ impl SessionChat {
                 self.notice_at = self.rev;
                 (self.run, self.detached) = (RunState::Idle, false);
                 self.withdrawable.clear();
+                self.taking.clear();
                 let step = self.lock.step(LockInput::HostExited);
                 self.effects(step);
             }
@@ -159,6 +167,8 @@ impl SessionChat {
         }
         self.notice_at = self.rev;
         self.withdrawable.clone_from(&s.withdrawable);
+        let live = &self.live;
+        self.taking.retain(|id| live.prompts().iter().any(|p| p.prompt == *id && !p.is_taken()));
     }
 
     /// Texts a queue row withdrew go to recall; the rest wait for a window's box, the one that sent or asked for
@@ -203,9 +213,25 @@ impl SessionChat {
         self.live.prompts().iter().filter(|p| !p.is_taken())
     }
 
-    /// The prompts ↑ in an empty box takes back: those the host lists that the fold still draws in the queue.
+    /// The prompts ↑ in an empty box takes back: those the host lists that the fold still draws in the queue and no
+    /// window has asked back already.
     pub fn withdrawable(&self) -> Vec<PromptId> {
-        self.withdrawable.iter().filter(|id| self.queued().any(|p| p.prompt == **id)).cloned().collect()
+        let open = |id: &&PromptId| !self.taking.contains(*id) && self.queued().any(|p| p.prompt == **id);
+        self.withdrawable.iter().filter(open).cloned().collect()
+    }
+
+    /// `window` asks `prompt` back, `away` for a row's Withdraw (its text goes to recall, not a box): false when it is
+    /// not the host's to give back now, or another ask has it.
+    pub(in crate::state) fn claim(&mut self, prompt: &PromptId, window: &WindowKey, away: bool) -> bool {
+        if !self.withdrawable().contains(prompt) {
+            return false;
+        }
+        self.taking.insert(prompt.clone());
+        self.asked.insert(prompt.clone(), window.clone());
+        if away {
+            self.away.insert(prompt.clone());
+        }
+        true
     }
 
     /// A host runs for the session or is on its way.

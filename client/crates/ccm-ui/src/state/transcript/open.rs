@@ -92,15 +92,24 @@ impl State {
         }
     }
 
-    /// The live tail again from the shown session's fold.
+    /// The live tail again from the shown session's fold; the rows again first when a turn started or ended there.
     pub(in crate::state) fn follow_live(&mut self) {
+        if self.session_running() != self.transcript.running() {
+            return self.rebuild_rows();
+        }
         let fold = self.transcript.session().and_then(|id| self.data.chat.get(id)).cloned();
         let ended = |c: &SessionChat| c.activity.as_ref().and_then(|a| a.ended).map(|e| e.outcome);
         let stopped = fold.as_ref().is_some_and(|c| !c.busy() && ended(c) == Some(TurnOutcome::Stopped));
         self.transcript.live(fold.as_ref().map(|c| &c.live), stopped, self.mode);
     }
 
-    /// The rows again, after the turns, the mode, the folds, the bookmarks or the list's forks changed.
+    /// A turn runs in the shown session, by its host's fold, or by the list for a session another process runs.
+    fn session_running(&self) -> bool {
+        let Some(id) = self.transcript.session() else { return false };
+        self.data.chat.get(id).is_some_and(|c| c.busy()) || self.data.row(id).is_some_and(|r| r.state.is_busy())
+    }
+
+    /// The rows again, after the turns, the mode, the folds, the bookmarks, the list's forks or the session's run changed.
     pub(in crate::state) fn rebuild_rows(&mut self) {
         let (data, shared, mode) = (&self.data, &self.shared, self.mode);
         let Some(id) = self.transcript.session().cloned() else { return };
@@ -123,7 +132,8 @@ impl State {
             said.clone()
         };
         let (find, cwd, pictures) = (self.find_bar.query(), data.row(&id).and_then(|r| r.cwd.as_deref()), &data.pictures);
-        let sources = Sources { mode, derived: &derived, bookmarks, lineage, chip: &chip, clock: &clock, find, cwd, pictures };
+        let running = self.session_running();
+        let sources = Sources { mode, derived: &derived, bookmarks, lineage, chip: &chip, clock: &clock, find, cwd, pictures, running };
         let wanted = self.transcript.rebuild(&sources);
         self.transcript.clocks = clocks.into_inner();
         if !wanted.is_empty() {

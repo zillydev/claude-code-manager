@@ -3,7 +3,7 @@
 //! step, live blocks settled, an `end_turn` that hides an upstream error turned into a `Failure`).
 
 use ccm_core::driver::DriverInput;
-use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, ChatInfo, PromptStage, RunState};
+use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, ChatInfo, PromptStage, RunState, StepBlock};
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::machines::host::{LiveTurn, ViewItem};
 use ccm_domain::session::{Provider, SessionId};
@@ -124,6 +124,24 @@ pub fn steps_db(h: &Harness, s: &SessionId) -> rusqlite::Connection {
 
 pub fn step(db: &rusqlite::Connection, idx: i64, step_type: i64, status: i64) {
     db.execute("INSERT INTO steps (idx, step_type, status) VALUES (?1, ?2, ?3)", [idx, step_type, status])
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A finished planner row holding `blocks`, its payload as agy writes it: 20 holds 3 the thinking, 1 the text and 7[]
+/// the calls, each by its id (1).
+pub fn planner(db: &rusqlite::Connection, idx: i64, blocks: &[StepBlock]) {
+    use claude_code_manager_core::store::agy::proto::{Field, Value, encode};
+    let bytes = |number, b: &[u8]| encode(&[Field { number, value: Value::Bytes(b) }]);
+    let mut body = Vec::new();
+    for b in blocks {
+        body.extend(match b {
+            StepBlock::Thinking => bytes(3, b"weighing it"),
+            StepBlock::Text => bytes(1, b"said so"),
+            StepBlock::Call(id) => bytes(7, &bytes(1, id.as_bytes())),
+        });
+    }
+    let payload = bytes(20, &body);
+    db.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?1, 15, 3, ?2)", rusqlite::params![idx, payload])
         .unwrap_or_else(|e| panic!("{e}"));
 }
 

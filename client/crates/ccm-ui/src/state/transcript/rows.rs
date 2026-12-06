@@ -56,7 +56,7 @@ pub struct TurnRow {
     pub sender: Option<String>,
     /// The image files each text block names, as its document draws them.
     pub shots: Vec<(usize, Shots)>,
-    /// Live blocks the file does not hold yet: a call with no result is still running, so its card draws none.
+    /// Its calls may still run (live blocks, or the running turn's last reply): one with no result draws none yet.
     pub pending: bool,
 }
 
@@ -161,6 +161,8 @@ pub struct RowInput<'a> {
     pub found: &'a dyn Fn(usize) -> Vec<Found>,
     /// The image files each turn's text blocks name, as drawn now.
     pub shots: &'a HashMap<usize, Vec<(usize, Shots)>>,
+    /// The turn whose calls may still run: the file's last turn, while a turn runs and that turn is a reply.
+    pub pending: Option<usize>,
 }
 
 /// The kind of row above, for the next row's gap.
@@ -313,7 +315,7 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
     let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
     let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
     let shots = input.shots.get(&at).cloned().unwrap_or_default();
-    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: false }
+    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: input.pending == Some(at) }
 }
 
 /// `turn`'s foldable parts and whether the mode opens each (`blocks` the reply's drawn blocks, `parts` its cards).

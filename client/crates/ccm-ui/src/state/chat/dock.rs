@@ -21,8 +21,8 @@ use crate::state::{State, display_name};
 use crate::tokens::Theme;
 use crate::tokens::chat::RECENT_SESSIONS;
 
-/// A queue tray's row: the prompt, its text, whether the CLI is taking it now, and whether this window asked for it
-/// back (Edit, Withdraw or ↑) and waits for the host's answer.
+/// A queue tray's row: the prompt, its text, whether the CLI is taking it now, and whether a window asked for it back
+/// (Edit, Withdraw or ↑) and waits for the host's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     pub prompt: PromptId,
@@ -129,7 +129,7 @@ impl State {
                 prompt: p.prompt.clone(),
                 text: p.text.clone(),
                 sending: p.stage == PromptStage::Sending,
-                taking: self.chat.taking_back(&p.prompt),
+                taking: chat.taking.contains(&p.prompt),
             })
             .collect()
     }
