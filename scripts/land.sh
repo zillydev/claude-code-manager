@@ -102,10 +102,6 @@ done
 
 echo
 git worktree list
-active=$(($(git worktree list --porcelain | grep -c '^worktree ') - 1))
-if [[ "$active" -gt 2 ]]; then
-  warn "$active active worktrees remain; the WIP cap is 2; land or drop one before starting another"
-fi
 if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
   echo "main is $(git rev-list --count refs/remotes/origin/main..main) commit(s) ahead of origin/main (not pushed)"
 else

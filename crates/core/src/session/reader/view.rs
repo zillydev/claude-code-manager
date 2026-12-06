@@ -591,8 +591,7 @@ pub fn info(doc: &Doc, kin: &Kin, o: &Opts) -> String {
     }
     out.push_str(&about::children(kin, o));
     if doc.abandoned > 0 {
-        let s = if doc.abandoned == 1 { "" } else { "s" };
-        out.push_str(&format!("not read {} message{s} on abandoned branches\n", commas(doc.abandoned)));
+        out.push_str(&format!("not read {} message{} on abandoned branches\n", commas(doc.abandoned), if doc.abandoned == 1 { "" } else { "s" }));
     }
     let size_of = |d: Detail| f.sizes.iter().find(|(x, _)| *x == d).map_or(0, |(_, n)| *n);
     out.push_str(&format!(

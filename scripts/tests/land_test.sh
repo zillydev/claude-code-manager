@@ -136,20 +136,14 @@ a_failed_todo_done_warns_and_keeps_the_merge() {
   echo "ok a_failed_todo_done_warns_and_keeps_the_merge"
 }
 
-more_than_two_remaining_worktrees_warn() {
+many_remaining_worktrees_land_without_warning() {
   fixture
   local n
   for n in one two three; do git -C "$REPO" worktree add -q -b "$n" "$REPO/worktrees/$n" main; done
   land_in "$REPO" "$BR" "Land it"
   [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
-  [[ "$OUT" == *"3 active worktrees remain"* ]] || fail "no WIP warning: $OUT"
-  : >"$LOG"
-  echo x >"$REPO/worktrees/two/x.txt"
-  commit "$REPO/worktrees/two" x
-  land_in "$REPO" two "Land two"
-  [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
-  [[ "$OUT" != *"WIP cap"* ]] || fail "warned at exactly two remaining: $OUT"
-  echo "ok more_than_two_remaining_worktrees_warn"
+  [[ "$OUT" != *"WIP cap"* ]] || fail "unexpected WIP cap warning: $OUT"
+  echo "ok many_remaining_worktrees_land_without_warning"
 }
 
 a_dirty_main_checkout_is_refused() {
@@ -289,7 +283,7 @@ bad_arguments_print_usage() {
 }
 
 for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_todo_done_warns_and_keeps_the_merge \
-  more_than_two_remaining_worktrees_warn a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
+  many_remaining_worktrees_land_without_warning a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
   only_the_main_checkout_on_main_may_land a_missing_or_mismatched_worktree_is_refused a_locked_worktree_is_refused \
   a_worktree_without_agent_app_is_refused a_failed_agent_stop_leaves_main_as_it_was a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was bad_arguments_print_usage; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
