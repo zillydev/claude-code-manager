@@ -7,7 +7,7 @@ use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::backend::transcript::TurnKind;
 
 use super::{drawn_rows, long, opened, texts_under};
-use crate::support::{Seed, click, menu_item, prompt, rect, rect_in, reply, settle};
+use crate::support::{Seed, click, menu_item, prompt, reading_column, rect, rect_in, reply, settle};
 
 fn mode(rt: &mut rune::Runtime<ccm_ui::State>, name: &str) {
     click(rt, "header-mode");
@@ -41,7 +41,7 @@ fn a_prompt_sits_right_in_a_bubble_and_a_reply_runs_full_width_at_the_left() {
     // `rich.jsonl`'s "Run the tests" is a short prompt; `torture-formatting`'s first asks for its whole Markdown.
     let app = opened(Seed::new(), "rich");
     let rt = &app.rt;
-    let [cx, _, cw, _] = rect(rt, "reading-column");
+    let [cx, _, cw, _] = reading_column(rt);
     let column_right = cx + cw;
     let short = format!("turn:{}", prompt("rich", 0));
     let [bx, _, bw, _] = rect_in(rt, &short, "bubble");
@@ -59,7 +59,7 @@ fn a_prompt_sits_right_in_a_bubble_and_a_reply_runs_full_width_at_the_left() {
     let long_prompt = format!("turn:{}", prompt("torture-formatting", 0));
     crate::support::reveal_turn(&mut app.rt, &long_prompt);
     let rt = &app.rt;
-    let [cx, _, cw, _] = rect(rt, "reading-column");
+    let [cx, _, cw, _] = reading_column(rt);
     let [lx, _, lw, _] = rect_in(rt, &long_prompt, "bubble");
     assert!((lx + lw - (cx + cw)).abs() < 1.0);
     assert!(lw <= cw * 0.75 + 0.5 && lw > cw * 0.7, "a long prompt wraps at three quarters of the column: {lw} of {cw}");

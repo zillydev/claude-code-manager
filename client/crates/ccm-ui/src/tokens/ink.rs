@@ -78,9 +78,14 @@ impl Palette {
         self.muted
     }
 
-    /// The find ruler's tick for another match (the system tone, drawn at `opacity::RULER_TICK`).
+    /// The find ruler's tick for another match: the system tone.
     pub fn ruler_tick(&self) -> Color {
         self.warning
+    }
+
+    /// The ring round every ruler tick: the canvas, so a tick reads against it wherever it crosses the scroll thumb.
+    pub fn ruler_ring(&self) -> Color {
+        self.bg
     }
 
     /// An ANSI colour by its SGR index (0–15); out of range reads as the text colour.

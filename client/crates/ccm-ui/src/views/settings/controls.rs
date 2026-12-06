@@ -21,7 +21,7 @@ pub(super) fn labelled(label: &str, control: El, t: &Theme) -> El {
         .w_full()
         .gap(t.space.md)
         .center_y()
-        .child(text(label.to_owned()).shrink().font(t.font.control).color(t.p.text))
+        .child(text(label.to_owned()).font(t.font.control).color(t.p.text))
         .child(el().grow(size::FILL))
         .child(control)
 }

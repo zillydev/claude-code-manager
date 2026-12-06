@@ -9,7 +9,7 @@ use ccm_domain::{Provider, SessionRow};
 use rune::{El, Icon, row, text};
 
 use super::details::{DETAILS, HEADER};
-use super::parts::{button, giving_way, glyph, mono_provider, name_text};
+use super::parts::{button, giving_way, glyph, mono_provider, name_text, short};
 use crate::state::{Menu, MenuAnchor, State, display_name};
 use crate::tokens::glyphs::FORK_THIN;
 use crate::tokens::{Theme, Tone, radii, size};
@@ -63,14 +63,16 @@ fn bar(key: &str, t: &Theme) -> El {
 
 /// The mark and project in the accent, the name in the text colour, then the dim `› prompt`, which takes only the room
 /// left and gives way before the name.
-fn heading(provider: Provider, project: &str, name: String, prompt: Option<String>, t: &Theme) -> El {
-    let project = giving_way(text(project.to_owned()), project, t)
+fn heading(provider: Provider, project_name: &str, name: String, prompt: Option<String>, t: &Theme) -> El {
+    let project = giving_way(text(project_name.to_owned()), project_name, t)
         .key("session-project")
         .shrink()
         .max_w(size::HEADER_PROJECT_MAX_W)
         .font(t.font.name)
         .color(t.p.accent);
-    let marked = row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(mono_provider(provider, Tone::Accent, t)).child(project);
+    let marked = row().gap(t.space.xs).center_y().child(mono_provider(provider, Tone::Accent, t)).child(project);
+    // Only a project that gives way lets the pair shrink, and never past its few letters, so the name never covers it.
+    let marked = if short(project_name) { marked } else { marked.shrink().min_w(size::PROVIDER_SMALL + t.space.xs + t.min_text_w()) };
     let name = name_text(name, "session-name", t.font.name).min_w(t.min_text_w()).color(t.p.text);
     let line = row().grow(size::FILL).min_w(size::HEADING_MIN_W).gap(t.space.md).center_y().child(marked).child(name);
     match prompt {

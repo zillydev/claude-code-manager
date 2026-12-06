@@ -233,6 +233,13 @@ pub fn right_click(rt: &mut Runtime<State>, key: &str) {
     right_click_at(rt, x, y);
 }
 
+/// The reading column's text box (x, y, w, h): its rect less the room it keeps either side for the jump buttons.
+pub fn reading_column(rt: &Runtime<State>) -> [f32; 4] {
+    let [x, y, w, h] = rect(rt, ccm_ui::views::transcript::ROWS);
+    let room = ccm_ui::tokens::theme(rt.state.config(), true).jump_room();
+    [x + room, y, w - 2.0 * room, h]
+}
+
 /// The laid-out rect (x, y, w, h) of the live element keyed `key`.
 pub fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     let all = rt.elements();
@@ -285,6 +292,17 @@ const FRAME: f64 = 1.0 / 60.0;
 /// Presses the first element in view whose label is `label`, as a reader clicks the first such control they see.
 pub fn press_labelled(rt: &mut Runtime<State>, label: &str) {
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
+    press_found(rt, found, label);
+}
+
+/// Presses the last element in view whose label is `label`: opening a card bottom-up never pushes the next one out of
+/// view.
+pub fn press_last_labelled(rt: &mut Runtime<State>, label: &str) {
+    let found = rt.elements().into_iter().rfind(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
+    press_found(rt, found, label);
+}
+
+fn press_found(rt: &mut Runtime<State>, found: Option<rune::ElementInfo>, label: &str) {
     let Some(e) = found else { panic!("nothing labelled {label:?} in view") };
     let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
     rt.pointer_move(x, y);

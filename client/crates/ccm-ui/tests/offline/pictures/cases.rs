@@ -166,7 +166,11 @@ fn tag_editor(app: &mut TestApp, _: (f32, f32)) {
 fn bookmarks(app: &mut TestApp, _: (f32, f32)) {
     open(app, "inbox/store");
     cmd(&mut app.rt, '2');
-    app.pump_until("the bookmarks' previews", |rt| rt.state.data().previews.len() >= 2);
+    // Asked previews are entries too, so wait for answers, not asks.
+    app.pump_until("the bookmarks' previews", |rt| {
+        let previews = &rt.state.data().previews;
+        previews.len() >= 2 && previews.values().flat_map(|p| p.values()).all(|p| !matches!(p, ccm_ui::state::Preview::Asked))
+    });
 }
 
 fn search(app: &mut TestApp, query: &str) {

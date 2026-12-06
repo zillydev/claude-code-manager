@@ -328,6 +328,7 @@ pub fn prepend(s: &mut Transcript, older: Vec<Item>) {
 - `hover_fill` replaces the fill while hovered (`el/visuals.rs:472`), so a selected row needs a selection-tinted hover colour or it reads as unselected under the pointer (verified in `ccm-ui`'s `session_select.rs`).
 - **Gotcha (verified):** a margin on a virtual row's root (`mb`) is not part of the row's measured height, so rows draw flush; put the gap in a wrapper's padding (`col().pb(gap).child(card)`, `ccm-ui`'s `views/find/results.rs`).
 - **Measured in Switchboard:** under a hard flick Rune commits about every 0.25 viewport on its own (0.65–0.72 commits a frame); count your own view runs and rows built, not `stats.commits`.
+- **Gotcha (verified):** a resize keeps the reader's exact line only for what lays out from the new width in that same layout. A size the view computes from last frame's layout report (a padding from `on_layout` widths) lands a frame later, and that reflow keeps only the row's top, so a block inside a tall row jumps; a wrapper row between the scroll and the `virtual_rows` stack loses the anchor outright. Keep the stack the scroll's child and give it constant paddings and `max_w` (`tests/offline/transcript_gates/drift.rs`).
 
 ## 6. Selection, rich text, links
 
@@ -336,6 +337,7 @@ pub fn prepend(s: &mut Transcript, older: Vec<Item>) {
 - `link(Link::new(range, id))` (`el/text.rs:785`), `Link::href(url)` (`rune-text/src/layout/span.rs:644`), `on_link(Fn(&mut S, &str, &mut Tx))` (`:812`), `on_link_secondary` (`:822`), `on_link_hover` (`:861`). `.focusable(false)` (`el/focus.rs:191`) keeps links out of the Tab order. `link`, `on_link`, `pill`, `inline_image`, `wrap_anywhere` and `selectable` act only on a text element: on a `col()` they are silent no-ops.
 - `.wrap_anywhere()` (`el/text.rs:599`) on every message and tool output, or paths and hashes overflow. A one-line text with inline images must use `.truncate_fade()` (`:743`); `.truncate()` (`:628`) and `.max_lines(1)` drop the images.
 - **Gotcha (verified in Switchboard):** `grow(g)` is CSS `flex: g 1 0`, a zero basis (`rune-taffy/src/style/setters.rs:130-143`). A wrapping text with `grow(..).min_w(0)` inside a container sized by its content lays out 0 wide; give it `.shrink()`. The same zero basis collapses a `DiffView` in an auto-height parent (§8, verified).
+- **Gotcha (verified):** the line breaker widens a line by up to a padded span's pad (rune-kit's inline code, `Span::bg(_, pad)`) to keep its closing pad with its last word (`rune-text/src/layout/line_break.rs:9`), so the pill inks past the text's box. `MarkdownStyle::prose_width(w - pad)` caps paragraphs, lists and quotes inside the column while code blocks and tables keep its full width.
 - `selection_color(c)` (`el/text.rs:1093`) per surface: the default white at 0.2 (`el.rs:159`) vanishes on a light surface. It is not inherited: set it on every selectable text, and on Markdown through `MarkdownStyle::selection`.
 - **Gotcha (verified):** `Markdown::selectable(true)` makes its document a selection group of its own (`rune-kit/src/markdown.rs:704-706`), so a drag stops at the end of its reply. Call `.selection_group(false)` on the `El` that `render`/`build` returns (`selection_copy` with `copy_source` goes with it); paragraphs then copy joined by a blank line:
 
@@ -668,6 +670,8 @@ pub fn native(id: &str) -> El {
 Core tokens live at `rune::tok` (`rune-core/src/tok.rs`): `tok::theme(dark) -> Theme` (`:171`; fields `bg card card_border text text_secondary separator control_track control_off indicator knob hover press shadow shadow_soft edge knob_shadow`), `tok::accent(i, dark)` (`:215`), `tok::space::{S1=4,S2=8,S3=12,S6=24}`, `tok::radius::{SM=6,MD=8,LG=12}`, `tok::type_::{BODY,LABEL,SECTION,TITLE,MONO_CAPTION}`, `tok::motion::{SNAP, SETTLE, GLIDE, POP, SNAPPY, DEFAULT, ..}` (`rune-motion/src/tokens.rs:12-41`). Colours: `rune::{oklch, oklcha, hex}`, `Color::{WHITE, BLACK, TRANSPARENT}.alpha(a)`. rune-kit components read a `Kit` (`Kit::neutral(dark)`, `rune-kit/src/tokens/neutral.rs:17`).
 
 Read `cx.system_dark()` in the view so `--theme light|dark` and `Env::new(dark, scale)` both switch it. `ccm-ui/src/tokens` is the only place colour literals live (`checks.toml` `rust-ui-color-literal`); a spacing or size two views share gets a token there, and a one-off stays where it is used:
+
+Translucent fills composite in gamma (sRGB) space (`Color::premul_srgb`, `rune::color::over`), not linearly: a contrast check on a tinted row composites as the renderer does (`ccm-ui/src/tokens/tests.rs` `drawn_over`), which matches the PNG's pixels.
 
 ```rust
 pub mod size {

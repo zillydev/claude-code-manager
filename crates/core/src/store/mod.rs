@@ -187,6 +187,15 @@ pub struct MessagePreview {
     pub snippet: String,
     pub ts: Option<chrono::DateTime<chrono::Utc>>,
     pub tool: Option<ToolPreview>,
+    /// Who wrote what the snippet shows; `None` for a turn that is neither a prompt nor a reply.
+    pub role: Option<PreviewRole>,
+}
+
+/// Who wrote a previewed message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewRole {
+    User,
+    Assistant,
 }
 
 /// One-line, ~60-char previews of specific messages in one session file, each with its time: for views that

@@ -233,6 +233,15 @@ value. Name the color in ccm-ui's tokens palette, for both appearances, and use 
 """
 
 [[rule]]
+id = "rust-ui-tofu-glyph"
+pattern = '"[^"]*⮌'
+include = ["client/crates/ccm-ui/src/**/*.rs"]
+message = """
+No font the client draws with holds ⮌, so a text with it shows a tofu box. Draw the mark as an icon instead:
+glyph(&FORKED_FROM, size::META_ICON) from ccm-ui's tokens glyphs, before the text.
+"""
+
+[[rule]]
 id = "rust-ui-motion"
 pattern = '\.(?:cycle|sequence|looping|animate_layout|animated_changes|transition|transition_motion|enter_in_instant|opacity_motion|frame_motion|offset_motion|token_motion|motion_curve|animated)\s*\(|\.motion\s*\((?!STILL\))|\.scroll_(?:to|to_bottom|to_with|center|center_in)\s*\(|\bGrowthSpec::default\b|\b(?:Sequence|Cycle|Beat)\b|\bstreaming\s*\('
 include = ["client/crates/ccm-ui/src/**/*.rs"]

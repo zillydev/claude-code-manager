@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct MessagePreview {
     /// The message line that was asked for.
     pub message_uuid: String,
-    /// `user` or `assistant`, when the store can tell; core's previews of a real file carry no role.
+    /// `user` or `assistant`; `None` for a turn that is neither a prompt nor a reply.
     pub role: Option<String>,
     /// One line of the message's text (or its tool call), at most `naming::TITLE_MAX_CHARS` long.
     pub text: String,

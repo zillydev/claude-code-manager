@@ -1,5 +1,5 @@
 //! The open session's Details popover under the header's Details button (`TranscriptHeader.tsx`'s `StatsPanel`): each
-//! fact on a line under its dim label, only when it is known (its id with `copy resume` always; its folder, branch,
+//! fact on a line under its dim label, only when it is known (its id with `copy` always; its folder cut in its middle, branch,
 //! models with their efforts, context size, lifetime tokens, and its length and event count from the transcript's
 //! stats), then the session's note in a band of its own. A press outside or Escape closes it.
 
@@ -11,7 +11,7 @@ use super::parts::{menu_surface, small_button};
 use crate::list::paths::abbreviate;
 use crate::state::{State, keys, resume_command};
 use crate::tokens::typography::MEDIUM;
-use crate::tokens::{Theme, opacity, radii, size};
+use crate::tokens::{Theme, radii, size};
 
 /// The Details button's key, which its popover anchors under.
 pub const DETAILS: &str = "header-details";
@@ -22,16 +22,15 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let r = s.active()?;
     let p = t.p;
     let resume = resume_command(r.provider, &r.id);
-    let copy =
-        small_button("details-copy-resume", if s.resume_copied() { "copied ✓" } else { "copy resume" }, &format!("Copy: {resume}"), t)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
+    let copy = small_button("details-copy-resume", if s.resume_copied() { "copied ✓" } else { "copy" }, &format!("Copy: {resume}"), t)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
     let mut lines = vec![("session", row().gap(t.space.sm).center_y().child(id).child(copy))];
     if let Some(cwd) = &r.cwd {
         lines.push((
             "cwd",
-            text(abbreviate(cwd, s.shared().home())).key("details-cwd").wrap().w_full().font(t.font.mono_control).color(p.text),
+            text(abbreviate(cwd, s.shared().home())).key("details-cwd").truncate_middle().w_full().font(t.font.mono_control).color(p.text),
         ));
     }
     if let Some(branch) = &r.git_branch {
@@ -91,7 +90,7 @@ fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
 
 /// One line of the popover: its dim label, right-aligned in a column `label_w` wide, then its value.
 fn fact(label: &str, value: El, label_w: f32, t: &Theme) -> El {
-    let says = text(label.to_owned()).key("label").font(t.font.control).color(t.p.muted).opacity(opacity::LABEL);
+    let says = text(label.to_owned()).key("label").font(t.font.control).color(t.p.muted);
     let label = row().key("label-column").w(label_w).justify_end().child(says);
     row().w_full().gap(t.space.md).child(label).child(col().grow(size::FILL).min_w(size::ZERO).child(value))
 }

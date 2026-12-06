@@ -3,7 +3,7 @@
 
 use ccm_domain::appearance::{SCROLL_PX, line_count};
 use ccm_domain::backend::transcript::PeerKind;
-use rune::{El, Span, col, el, rich, row, text};
+use rune::{El, Icon, Span, col, el, rich, row, text};
 
 use super::body::{Sized, chevron, chip, cut, label, rule, says, selectable, sized, slot, terminal, tool_box};
 use super::ctx::RowCtx;
@@ -12,13 +12,14 @@ use super::prose::plain;
 use super::user::outcome;
 use crate::state::State;
 use crate::state::transcript::{FoldKey, ForkChip, Part, Row, TurnRow};
+use crate::tokens::glyphs::{FORK, FORKED_FROM};
 use crate::tokens::ink::{ChipTone, Ground};
 use crate::tokens::transcript::{CHIP_MAX_W, LEFT_RULE, TOP_BOTTOM_RULE};
 use crate::tokens::typography::baseline_drop;
 use crate::tokens::{Tone, opacity, radii, size};
 use crate::transcript::find::{Field, SegId};
 use crate::transcript::{peer_opens, task_report};
-use crate::views::parts::button;
+use crate::views::parts::{button, glyph};
 
 /// `12:00 PM system: text` in the system tone, softened: one run of text, the time small on its baseline.
 pub fn system(tr: &TurnRow, text_: &str, cx: &RowCtx) -> El {
@@ -220,17 +221,18 @@ pub struct Peer<'a> {
 /// `── ⑂ N FORKED FROM HERE [chip…] ──`.
 pub fn forks(chips: &[ForkChip], cx: &RowCtx) -> El {
     let marks = chips.iter().map(|c| marker_chip(&c.session, &c.label, cx));
-    marker(format!("⑂ {} forked from here", chips.len()), marks.collect(), cx)
+    marker(&FORK, format!("{} forked from here", chips.len()), marks.collect(), cx)
 }
 
 /// `── ⮌ FORKED FROM HERE · ABOVE IS COPIED FROM [parent] ──`: a chip opening a `listed` parent, else its label as text.
 pub fn origin(parent: &ccm_domain::SessionId, says_: &str, listed: bool, cx: &RowCtx) -> El {
     let chip_ =
         if listed { marker_chip(parent, says_, cx) } else { label(says_.to_owned(), "parent", cx.t.font.mono_control).color(cx.t.p.muted) };
-    marker("⮌ forked from here · above is copied from".to_owned(), vec![chip_], cx)
+    marker(&FORKED_FROM, "forked from here · above is copied from".to_owned(), vec![chip_], cx)
 }
 
-fn marker(says_: String, chips: Vec<El>, cx: &RowCtx) -> El {
+/// The marker's glyph is drawn, as the fonts lack ⑂ and ⮌.
+fn marker(mark: &'static Icon, says_: String, chips: Vec<El>, cx: &RowCtx) -> El {
     let p = cx.t.p;
     let centre = row()
         .key("marker")
@@ -238,6 +240,7 @@ fn marker(says_: String, chips: Vec<El>, cx: &RowCtx) -> El {
         .center_y()
         .flex_wrap()
         .shrink()
+        .child(glyph(mark, size::META_ICON).key("mark").color(p.muted))
         .child(label(says_.to_uppercase(), "text", cx.t.font.t.caption_caps).color(p.muted))
         .children(chips);
     row().key("fork-marker").w_full().gap(cx.t.space.md).center_y().child(rule().fill(p.border)).child(centre).child(rule().fill(p.border))

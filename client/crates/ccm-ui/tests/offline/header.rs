@@ -1,6 +1,6 @@
 //! The session header through Rune's real input: it names the session, then its latest prompt when that says more;
 //! Details opens a popover under the header, `right-3` in from its edge, naming the session's id, folder, branch and
-//! context size (a press outside, Escape, a second press on Details or another session's row closes it; copy resume
+//! context size (a press outside, Escape, a second press on Details or another session's row closes it; copy
 //! puts the CLI's resume command on the clipboard), and the mode trigger's menu sets this window's appearance mode,
 //! which the trigger then names in the accent.
 

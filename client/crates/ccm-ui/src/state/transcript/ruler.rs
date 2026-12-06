@@ -1,10 +1,10 @@
 //! Find's overview ruler: a mark per row holding a match, as far down the strip as the row sits in the transcript by
-//! the height cache. Placed whenever the rows are built, as Tauri's `gutterMarks` runs when the matches, the active one
+//! the height cache, crowded marks thinned so none touches the one above (the active one keeping its place). Placed whenever the rows are built, as Tauri's `gutterMarks` runs when the matches, the active one
 //! or a reveal change, so rows measured on the scroll path never move it and never run the view.
 
 use super::{RowKind, TranscriptView};
 use crate::tokens::size;
-use crate::tokens::transcript::{RULER_TICK, RULER_TICK_CURRENT};
+use crate::tokens::transcript::{RULER_GAP, RULER_TICK, RULER_TICK_CURRENT};
 
 /// A ruler mark: the row it stands for, its top down the strip, and whether the active match is in that row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,11 +25,20 @@ pub(super) struct Mark {
 impl TranscriptView {
     /// The ruler's marks down a strip `h` points tall; none while find has no match.
     pub fn ruler(&self, h: f32) -> Vec<Tick> {
-        let tick = |m: &Mark| {
-            let th = if m.active { RULER_TICK_CURRENT.1 } else { RULER_TICK.1 };
-            Tick { row: m.row, y: (m.at * h).min(h - th).max(size::ZERO), active: m.active }
-        };
-        self.ruler.iter().map(tick).collect()
+        let tick = |m: &Mark| Tick { row: m.row, y: (m.at * h).min(h - tick_h(m.active)).max(size::ZERO), active: m.active };
+        let crowds = |above: &Tick, next: &Tick| next.y < above.y + tick_h(above.active) + RULER_GAP;
+        let mut ticks: Vec<Tick> = Vec::with_capacity(self.ruler.len());
+        for next in self.ruler.iter().map(tick) {
+            if next.active {
+                while ticks.last().is_some_and(|above| crowds(above, &next)) {
+                    ticks.pop();
+                }
+                ticks.push(next);
+            } else if !ticks.last().is_some_and(|above| crowds(above, &next)) {
+                ticks.push(next);
+            }
+        }
+        ticks
     }
 
     /// Places the marks over the rows just built.
@@ -49,4 +58,9 @@ impl TranscriptView {
             self.ruler.push(Mark { row, at, active: tr.found.iter().any(|f| f.active.is_some()) });
         }
     }
+}
+
+/// A mark's height down the strip.
+fn tick_h(active: bool) -> f32 {
+    if active { RULER_TICK_CURRENT.1 } else { RULER_TICK.1 }
 }

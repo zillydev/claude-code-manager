@@ -156,14 +156,12 @@ pub mod opacity {
     pub const DISABLED: f32 = 0.4;
     /// A turn's action or menu item that cannot act now (`disabled:opacity-50`).
     pub const DISABLED_SOFT: f32 = 0.5;
-    /// A `system:` line (`opacity-70`), ANSI dim text, an answer's description and a Details label.
+    /// A `system:` line (`opacity-70`), ANSI dim text and an answer's description.
     pub const SYSTEM: f32 = 0.7;
     pub const ANSI_DIM: f32 = 0.65;
     pub const DESCRIPTION: f32 = 0.75;
-    pub const LABEL: f32 = 0.8;
-    /// The mark lane while the find bar is open, and the find ruler's other ticks.
+    /// The mark lane while the find bar is open.
     pub const LANE_DIMMED: f32 = 0.45;
-    pub const RULER_TICK: f32 = 0.55;
 }
 
 /// The note editor's height in lines, before it scrolls.

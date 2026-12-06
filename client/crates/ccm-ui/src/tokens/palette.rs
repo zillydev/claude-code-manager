@@ -38,7 +38,7 @@ pub struct Palette {
     pub selection: Color,
     /// A picked row in the sessions list (the accent at 9%).
     pub picked: Color,
-    /// The accent at 70%, as a row's branch and fork count draw it.
+    /// A quieter accent for a row's branch and fork count, opaque so it reads at AA contrast on every row's ground.
     pub accent_soft: Color,
     /// Selected text, in a field or a selectable value; visible on every surface of its appearance.
     pub text_selection: Color,
@@ -54,6 +54,8 @@ pub struct Palette {
     /// A CLI mid-turn: the running dot and the Open tab's badge, Tailwind's green-500 in both appearances as the Tauri
     /// app draws them.
     pub working: Color,
+    /// Text on a `working` fill: dark, as white on the bright green reads at barely 2:1.
+    pub on_working: Color,
     pub scrim: Color,
     pub shadow: Color,
     /// Transcript roles: who wrote a message.
@@ -72,6 +74,8 @@ pub struct Palette {
     /// In-session find's current match: its fill and the text on it.
     pub find_active: Color,
     pub find_active_text: Color,
+    /// The find ruler's tick for the current match: the find colour, darker in Light so it reads on the canvas.
+    pub ruler_current: Color,
     /// The transcript's scroll thumb: the dim text at 40%, 65% under the pointer.
     pub thumb: Color,
     pub thumb_hover: Color,
@@ -146,6 +150,21 @@ impl Palette {
         })
     }
 
+    /// A tag's name and × on its chip: the tag's hue, lightened in GitHub Dark or darkened in Light until it reads at
+    /// AA contrast on its chip over every ground a chip sits on (the surfaces, a hovered, picked or open row). A stored
+    /// colour is any `#rrggbb`, so its ink is found, not listed.
+    pub fn tag_ink(&self, tag: Color) -> Color {
+        let fill = self.tag_fill(tag);
+        let rows = [self.selection, self.picked].map(|tint| drawn_over(tint, self.surface));
+        let grounds = [self.surface, self.raised, self.bg, self.hover, rows[0], rows[1]].map(|g| drawn_over(fill, g));
+        let [l, a, b, _] = tag.to_oklab();
+        let step = if self.dark { TAG_INK_STEP } else { -TAG_INK_STEP };
+        (0..=TAG_INK_STEPS)
+            .map(|i| Color::from_oklab([(l + step * i as f32).clamp(0.0, 1.0), a, b, 1.0]))
+            .find(|ink| grounds.iter().all(|g| contrast(*ink, *g) >= AA_TEXT + TAG_INK_MARGIN))
+            .unwrap_or(self.text)
+    }
+
     /// A tag chip's fill under its text.
     pub fn tag_fill(&self, tag: Color) -> Color {
         tag.alpha(TAG_FILL_ALPHA)
@@ -160,6 +179,28 @@ impl Palette {
 /// The Tauri app's `TagChip`: its colour at `1f` under the name and `66` round it.
 const TAG_FILL_ALPHA: f32 = 0.12;
 const TAG_BORDER_ALPHA: f32 = 0.4;
+/// How far a tag's ink moves in OKLab lightness per try, and at most how many tries (the whole range).
+const TAG_INK_STEP: f32 = 0.01;
+const TAG_INK_STEPS: u16 = 100;
+/// Contrast to spare past AA, so the drawn ink's 8-bit rounding never takes it under.
+const TAG_INK_MARGIN: f32 = 0.1;
+
+/// WCAG AA's least contrast for text, and for a mark that is not text (a ruler tick).
+pub const AA_TEXT: f32 = 4.5;
+pub const AA_MARK: f32 = 3.0;
+
+/// WCAG's contrast ratio between two opaque colours (Rune's are linear sRGB, so luminance is a weighted sum).
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (hi, lo) = (a.luminance().max(b.luminance()), a.luminance().min(b.luminance()));
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// `top` composited on opaque `ground` as Rune's gamma-space (`srgb_blend`) targets draw it.
+pub fn drawn_over(top: Color, ground: Color) -> Color {
+    let [r, g, b, _] = rune::color::over(top.premul_srgb(1.0), ground.premul_srgb(1.0));
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    c(&format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)))
+}
 
 /// A Primer hex; every one below is well formed, so the fallback never draws.
 fn c(s: &str) -> Color {
@@ -185,7 +226,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     on_accent_rule: c("#ffffff40"),
     selection: c("#58a6ff29"),
     picked: c("#58a6ff17"),
-    accent_soft: c("#58a6ffb3"),
+    accent_soft: c("#5a9fea"),
     text_selection: c("#388bfd66"),
     composer_selection: c("#58a6ff59"),
     hover: c("#1c2128"),
@@ -194,6 +235,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger: c("#f85149"),
     warning: c("#d29922"),
     working: c("#00c950"),
+    on_working: c("#0d1117"),
     scrim: c("#010409b3"),
     shadow: c("#010409cc"),
     user: c("#79c0ff"),
@@ -205,6 +247,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     thinking: c("#484f58"),
     find_active: c("#f0883e"),
     find_active_text: c("#0d1117"),
+    ruler_current: c("#f0883e"),
     thumb: c("#8b949e66"),
     thumb_hover: c("#8b949ea6"),
     scrim_dim: c("#00000080"),
@@ -246,7 +289,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     on_accent_rule: c("#ffffff40"),
     selection: c("#0969da29"),
     picked: c("#0969da17"),
-    accent_soft: c("#0969dab3"),
+    accent_soft: c("#0a5cc2"),
     text_selection: c("#0969da40"),
     composer_selection: c("#0969da59"),
     hover: c("#eaeef2"),
@@ -255,6 +298,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger: c("#cf222e"),
     warning: c("#9a6700"),
     working: c("#00c950"),
+    on_working: c("#1f2328"),
     scrim: c("#1f232866"),
     shadow: c("#1f232833"),
     user: c("#0550ae"),
@@ -266,6 +310,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     thinking: c("#afb8c1"),
     find_active: c("#fb8f44"),
     find_active_text: c("#1f2328"),
+    ruler_current: c("#bc4c00"),
     thumb: c("#656d7666"),
     thumb_hover: c("#656d76a6"),
     scrim_dim: c("#00000080"),

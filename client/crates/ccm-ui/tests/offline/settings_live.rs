@@ -5,7 +5,7 @@ use ccm_ui::State;
 use ccm_ui::tokens::palette;
 use rune::Runtime;
 
-use crate::support::{Seed, TestApp, click, cmd, escape, frames, menu_item, paints, rect, settle};
+use crate::support::{Seed, TestApp, click, cmd, escape, frames, menu_item, paints, reading_column, rect, settle};
 
 fn app() -> TestApp {
     Seed::new().start()
@@ -28,7 +28,7 @@ fn the_window_restyles_as_each_setting_saves() {
     let login = app.row("inbox/login");
     let rt = &mut app.rt;
     click(rt, &login);
-    let (title, row, column) = (title_h(rt), row_h(rt), rect(rt, "reading-column")[2]);
+    let (title, row, column) = (title_h(rt), row_h(rt), reading_column(rt)[2]);
     assert_eq!(column, 14.0 * 56.0, "Centred: 56 ems of the 14 pt body");
 
     cmd(rt, ',');
@@ -40,7 +40,7 @@ fn the_window_restyles_as_each_setting_saves() {
     click(rt, "density-compact");
     assert!(row_h(rt) < row, "compact rows: {} < {row}", row_h(rt));
     click(rt, "reading-wide");
-    assert!(rect(rt, "reading-column")[2] > column, "Wide takes the whole pane");
+    assert!(reading_column(rt)[2] > column, "Wide takes the whole pane");
     click(rt, "theme-light");
     escape(rt);
     settle(rt);

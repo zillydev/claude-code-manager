@@ -12,7 +12,9 @@ use ccm_ui::state::turn_menu::more_key;
 use rune::Runtime;
 
 use super::{open, opened};
-use crate::support::{NARROW, SCALE, Seed, TestApp, click, elements, escape, frames, prompt, rect, rect_in, reply, right_click, settle};
+use crate::support::{
+    NARROW, SCALE, Seed, TestApp, click, elements, escape, frames, prompt, reading_column, rect, rect_in, reply, right_click, settle,
+};
 use crate::test_app::session_file;
 
 /// `inbox/discovery`: a prompt, then a reply headed by its Read call whose fork line is its closing text, past the head.
@@ -291,7 +293,7 @@ fn the_more_menu_after_a_width_change_copies_at_the_columns_width_now() {
     right_click(rt, &a1);
     let Some(point) = rt.state.turn_menu().map(|m| m.look) else { panic!("no menu") };
     assert_eq!(more, point, "both menus copy in the look the transcript draws in now");
-    let column = rect(rt, "reading-column")[2];
+    let column = reading_column(rt)[2];
     assert!((more.text_w - column).abs() < 0.5, "the copy is {} wide where the column is {column}", more.text_w);
 }
 

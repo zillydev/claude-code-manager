@@ -53,7 +53,10 @@ fn bookmarks_group_by_session_and_their_previews_arrive_and_stay() {
     assert_eq!(tree.text_in(&first, "project"), Some("core"));
     assert_eq!(tree.label_in(&first, "provider"), Some("claude"));
     let card = format!("bookmark:{cache}");
-    assert!(tree.label(&card).is_some_and(|l| l.ends_with(": It caches each session file's parsed head, keyed by file pa…")));
+    let label = tree.label(&card).unwrap_or_default();
+    assert_eq!(label, "Assistant: It caches each session file's parsed head, keyed by file pa…", "a reply's card names its writer");
+    let prompt_label = tree.label(&format!("bookmark:{store_prompt}")).unwrap_or_default();
+    assert!(prompt_label.starts_with("You: "), "a prompt's card names the reader: {prompt_label}");
     assert!(snippet(&app.rt, &store_reply).is_some_and(|s| s.starts_with("Split it by responsibility")));
     assert_eq!(tree.text_in(&first, "count"), Some("· 2"), "its two bookmarks");
     let time = tree.text_in(&card, "time").map(str::to_owned).unwrap_or_default();

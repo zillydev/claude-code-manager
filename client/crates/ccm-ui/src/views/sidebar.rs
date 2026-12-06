@@ -67,7 +67,7 @@ fn tab_button(s: &State, tab: Tab, selected: bool, t: &Theme) -> El {
 
 /// The count at the glyph's top right: green while a CLI is mid-turn.
 fn badge(count: String, working: bool, t: &Theme) -> El {
-    let (fill, ink) = if working { (t.p.working, t.p.on_accent) } else { (t.p.border, t.p.text) };
+    let (fill, ink) = if working { (t.p.working, t.p.on_working) } else { (t.p.border, t.p.text) };
     row()
         .key("open-badge")
         .absolute(size::BADGE_LEFT, -size::BADGE_RISE)

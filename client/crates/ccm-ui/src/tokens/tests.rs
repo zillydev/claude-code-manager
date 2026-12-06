@@ -7,6 +7,7 @@ use rune::tok::Family;
 
 use super::glyphs::{AGY, CLAUDE, Status, provider};
 use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
+use super::palette::{AA_MARK, AA_TEXT, contrast, drawn_over};
 use super::typography::{mono_family, ui_family};
 use super::{CHROME, Density, color_scheme, is_dark, palette, theme};
 use rune::ColorScheme;
@@ -101,12 +102,6 @@ fn status_dots_run_green_wait_amber_and_read_unread_in_the_accent() {
     assert_eq!(colors, [Some(p.working), Some(p.warning), Some(p.accent), None]);
 }
 
-/// WCAG's contrast ratio between two opaque colours (Rune's are linear sRGB, so luminance is a weighted sum).
-fn contrast(a: rune::Color, b: rune::Color) -> f32 {
-    let (hi, lo) = (a.luminance().max(b.luminance()), a.luminance().min(b.luminance()));
-    (hi + 0.05) / (lo + 0.05)
-}
-
 #[test]
 fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface() {
     for dark in [true, false] {
@@ -117,6 +112,43 @@ fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface(
         // Tauri's surface-hover steps away from the surface toward the text, in either appearance.
         let toward_text = (p.hover.luminance() > p.surface.luminance()) == dark;
         assert!(toward_text && contrast(p.hover, p.surface) >= 1.05, "dark: {dark}: {:.3}", contrast(p.hover, p.surface));
+    }
+}
+
+#[test]
+fn a_rows_soft_accent_and_the_running_badge_read_at_aa_contrast() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        let tint = |c: rune::Color| drawn_over(c, p.surface);
+        for (ground, what) in [(p.surface, "surface"), (p.hover, "hover"), (tint(p.selection), "open row"), (tint(p.picked), "picked row")]
+        {
+            let ratio = contrast(p.accent_soft, ground);
+            assert!(ratio >= 4.5, "dark: {dark}: a branch on the {what} reads at {ratio:.2}, under AA's 4.5: darken accent_soft");
+        }
+        let badge = contrast(p.on_working, p.working);
+        assert!(badge >= 4.5, "dark: {dark}: the running badge's count reads at {badge:.2}, under AA's 4.5");
+    }
+}
+
+#[test]
+fn tag_names_details_labels_and_find_ruler_ticks_read_at_aa_contrast() {
+    // The palette's tags, every team colour and colours users store (GitHub Dark's and Light's own).
+    let stored = ["#f85149", "#3fb950", "#58a6ff", "#d29922", "#a371f7", "#ffffff", "#000000", "#ffff00", "#0d1117"];
+    for dark in [true, false] {
+        let p = palette(dark);
+        let tags = p.tags.into_iter().chain(stored.iter().map(|s| p.tag(s, "")));
+        for tag in tags {
+            let ink = p.tag_ink(tag);
+            for ground in [p.surface, p.raised, drawn_over(p.selection, p.surface)].map(|g| drawn_over(p.tag_fill(tag), g)) {
+                let ratio = contrast(ink, ground);
+                assert!(ratio >= AA_TEXT, "dark: {dark}: tag {} reads at {ratio:.2} on its chip: tag_ink stops short", tag.hex());
+            }
+        }
+        let label = contrast(p.muted, p.raised);
+        assert!(label >= AA_TEXT, "dark: {dark}: a Details label reads at {label:.2}: draw it in muted at full strength");
+        // A tick's ring is what lies next to it, over the canvas or the scroll thumb alike.
+        let (tick, current) = (contrast(p.ruler_tick(), p.ruler_ring()), contrast(p.ruler_current, p.ruler_ring()));
+        assert!(tick >= AA_MARK && current >= AA_MARK, "dark: {dark}: ruler ticks read at {tick:.2} and {current:.2}, under 3:1");
     }
 }
 

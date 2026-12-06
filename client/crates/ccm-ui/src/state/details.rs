@@ -1,4 +1,4 @@
-//! The Details popover's `copy resume`: the resume command on the clipboard, and `copied ✓` in its place for a moment.
+//! The Details popover's `copy`: the resume command on the clipboard, and `copied ✓` in its place for a moment.
 
 use rune::Tx;
 
@@ -15,7 +15,7 @@ impl State {
         self.shared.wake(&self.key);
     }
 
-    /// `copy resume` says `copied ✓` now.
+    /// `copy` says `copied ✓` now.
     pub fn resume_copied(&self) -> bool {
         self.copied.is_some()
     }

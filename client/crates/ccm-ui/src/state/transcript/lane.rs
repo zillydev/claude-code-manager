@@ -76,7 +76,7 @@ impl TranscriptView {
     /// most the column's setting.
     pub fn text_w(&self, t: &Theme) -> Option<f32> {
         let v = self.scroll.viewport()?;
-        let w = (v[2] - t.chat().pad_left - self.pad_right(t)).max(size::ZERO);
+        let w = (v[2] - t.chat().pad_left - self.pad_right(t) - 2.0 * t.jump_room()).max(size::ZERO);
         Some(t.reading_w.map_or(w, |r| r.min(w)))
     }
 

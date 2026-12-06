@@ -29,6 +29,10 @@ pub const RULER_W: f32 = 10.0;
 pub const RULER_INSET: f32 = 1.0;
 pub const RULER_TICK: (f32, f32) = (6.0, 3.0);
 pub const RULER_TICK_CURRENT: (f32, f32) = (9.0, 4.0);
+/// The least room between one ruler tick's bottom and the next's top (a tick closer than that is dropped), and the
+/// ring in the canvas colour round each, which fills that room.
+pub const RULER_GAP: f32 = 1.0;
+pub const RULER_RING: f32 = 1.0;
 
 /// The ↑/↓ jump buttons (`h-8 w-8`), their glyph, and where they float: above the scroll's bottom, in from its right
 /// edge (`5u`), and how far outside the centred column's right edge they sit when the gutter has room (28 + 16).
@@ -301,5 +305,12 @@ impl Theme {
             Some(w) => edge.max((pane_w - w) / 2.0 - JUMP_OUTSIDE),
             None => edge,
         }
+    }
+
+    /// The reading column's own padding either side, so a column the pane narrows keeps the jump buttons' room at its
+    /// right past the scroll's padding (and the same at its left, staying centred); a column at its setting's width
+    /// sets it in the gutter.
+    pub fn jump_room(&self) -> f32 {
+        (JUMP_RIGHT + JUMP_BUTTON + self.space.xs - self.chat().pad_right).max(0.0)
     }
 }

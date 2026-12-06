@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     one_line_truncated, paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Hits,
-    MessageFilters, MessageHit, MessagePreview, SearchFile, ToolPreview,
+    MessageFilters, MessageHit, MessagePreview, PreviewRole, SearchFile, ToolPreview,
 };
 use crate::session::display::strip_ansi;
 use crate::session::event::{Block, Event, MessageContent, UserBlock};
@@ -144,10 +144,10 @@ pub(super) fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<U
         if !wanted.contains(&id) || out.contains_key(&id) {
             continue;
         }
-        if let Some((text, tool)) = preview_for_turn(&outcome.events, i) {
+        if let Some((text, tool, role)) = preview_for_turn(&outcome.events, i) {
             let line = one_line_truncated(&text, 60);
             if !line.is_empty() {
-                out.insert(id, MessagePreview { snippet: line, ts: ev.timestamp(), tool });
+                out.insert(id, MessagePreview { snippet: line, ts: ev.timestamp(), tool, role: Some(role) });
             }
         }
     }
@@ -222,12 +222,13 @@ fn preview_from_scan(scan: &TurnScan, prefer: Option<&str>) -> Option<(String, O
     Some((tool_line(call), Some(call.clone())))
 }
 
-/// Preview for the REPLY anchored at `events[i]` — see [`turn_scan`].
-fn preview_for_turn(events: &[Event], i: usize) -> Option<(String, Option<ToolPreview>)> {
+/// Preview for the REPLY anchored at `events[i]` — see [`turn_scan`] — and who wrote it (a scan reads the reply).
+fn preview_for_turn(events: &[Event], i: usize) -> Option<(String, Option<ToolPreview>, PreviewRole)> {
     if let Some(t) = preview_text(&events[i]) {
-        return Some((t, None));
+        let role = if matches!(events[i], Event::User(_)) { PreviewRole::User } else { PreviewRole::Assistant };
+        return Some((t, None, role));
     }
-    preview_from_scan(&turn_scan(events, i), None)
+    preview_from_scan(&turn_scan(events, i), None).map(|(t, tool)| (t, tool, PreviewRole::Assistant))
 }
 
 /// A user line's text as its turn shows it: a peer message is its sender and body, never its preamble.
@@ -1021,30 +1022,36 @@ mod tests {
     }
 
     #[test]
-    fn message_previews_carry_the_timestamp() {
+    fn message_previews_carry_the_timestamp_and_who_wrote_it() {
         use std::collections::HashSet;
         let root = std::env::temp_dir().join(format!("cm-prev-{}", std::process::id()));
         let proj = root.join("projects").join("-tmp-proj");
         fs::create_dir_all(&proj).unwrap();
         let path = proj.join("p.jsonl");
-        let u1 = "00000000-0000-0000-0000-0000000000b1";
+        let (u1, u2) = ("00000000-0000-0000-0000-0000000000b1", "00000000-0000-0000-0000-0000000000b2");
         fs::write(
             &path,
             format!(
                 concat!(
                     r#"{{"type":"user","uuid":"{u}","timestamp":"2026-08-05T10:00:00Z","message":{{"role":"user","content":"bookmark me"}}}}"#,
                     "\n",
+                    r#"{{"type":"assistant","uuid":"{a}","parentUuid":"{u}","timestamp":"2026-08-05T10:00:01Z","message":{{"role":"assistant","content":[{{"type":"text","text":"bookmarked"}}]}}}}"#,
+                    "\n",
                 ),
                 u = u1,
+                a = u2,
             ),
         )
         .unwrap();
 
-        let wanted: HashSet<Uuid> = [Uuid::parse_str(u1).unwrap()].into_iter().collect();
+        let wanted: HashSet<Uuid> = [u1, u2].map(|u| Uuid::parse_str(u).unwrap()).into_iter().collect();
         let got = message_previews(&path, &wanted);
         let p = got.get(&Uuid::parse_str(u1).unwrap()).unwrap();
         assert_eq!(p.snippet, "bookmark me");
         assert_eq!(p.ts.unwrap().timestamp(), 1_785_924_000);
+        assert_eq!(p.role, Some(PreviewRole::User));
+        let reply = got.get(&Uuid::parse_str(u2).unwrap()).unwrap();
+        assert_eq!((reply.snippet.as_str(), reply.role), ("bookmarked", Some(PreviewRole::Assistant)));
         std::fs::remove_dir_all(&root).ok();
     }
 

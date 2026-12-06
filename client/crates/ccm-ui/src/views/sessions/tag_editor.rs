@@ -31,7 +31,7 @@ pub(super) fn body(s: &State, t: &Theme) -> El {
 
 /// A tag on the session: its name in its colour, then the × that takes it off.
 fn removable(name: &str, stored: &str, t: &Theme) -> El {
-    let c = t.p.tag(stored, name);
+    let c = t.p.tag_ink(t.p.tag(stored, name));
     let tag = name.to_owned();
     let remove = button(
         row().key("remove").label(format!("Remove tag {name}")).size(size::CHIP_CLOSE, size::CHIP_CLOSE).center().radius(radii::PILL),
@@ -67,7 +67,7 @@ fn suggestions(s: &State, t: &Theme) -> Option<El> {
 }
 
 fn suggestion(tag: &TagDef, highlighted: bool, t: &Theme) -> El {
-    let c = t.p.tag(&tag.color, &tag.name);
+    let c = t.p.tag_ink(t.p.tag(&tag.color, &tag.name));
     let name = tag.name.clone();
     let shell = chip_shell(format!("suggest:{}", tag.name), &tag.name, &tag.color, t)
         .label(format!("Add tag {}", tag.name))

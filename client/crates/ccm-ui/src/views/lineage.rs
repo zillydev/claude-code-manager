@@ -6,11 +6,12 @@
 
 use ccm_domain::SessionId;
 use ccm_domain::lineage::LineageEdge;
-use rune::{El, Tx, col, row, text};
+use rune::{El, Icon, Tx, col, row, text};
 
-use super::parts::{button, dialog, mono_provider, scrim, scrolling};
+use super::parts::{button, dialog, glyph, mono_provider, scrim, scrolling};
 use crate::state::State;
 use crate::state::lineage::Node;
+use crate::tokens::glyphs::FORKED_FROM;
 use crate::tokens::transcript::{LINEAGE_MAX_W, LINEAGE_ROOM, lineage_indent};
 use crate::tokens::typography::SEMIBOLD;
 use crate::tokens::{Theme, Tone, radii, size};
@@ -89,7 +90,7 @@ fn edge(n: &Node<'_>, t: &Theme) -> El {
     edge.pt(t.space.xs + t.space.xxs)
 }
 
-/// Above the header of a session copied from another or copied on in others: `⮌ Copied from …` and `Also continued
+/// Above the header of a session copied from another or copied on in others: `⮌ Copied from …` (the ⮌ drawn) and `Also continued
 /// as … →`, each opening that session.
 pub(super) fn banner(s: &State, t: &Theme) -> Option<El> {
     let r = s.active()?;
@@ -97,14 +98,14 @@ pub(super) fn banner(s: &State, t: &Theme) -> Option<El> {
     let mut chips = Vec::new();
     if let Some((from, title)) = r.lineage.copied_from.as_ref().and_then(|f| Some((f.clone(), name(f)?))) {
         let says = match r.lineage.copied_overlap {
-            Some(n) => format!("⮌ Copied from {title} — {n} earlier messages live there"),
-            None => format!("⮌ Copied from {title}"),
+            Some(n) => format!("Copied from {title} — {n} earlier messages live there"),
+            None => format!("Copied from {title}"),
         };
-        chips.push(chip("copied-from", says, "Open the session this one's history was copied from", from, t));
+        chips.push(chip("copied-from", Some(&FORKED_FROM), says, "Open the session this one's history was copied from", from, t));
     }
     for (i, copy) in s.rows().iter().filter(|c| c.lineage.copied_from.as_ref() == Some(&r.id)).enumerate() {
         let says = format!("Also continued as {} →", name(&copy.id).unwrap_or_default());
-        chips.push(chip(&format!("continued-{i}"), says, "Open the session that was copied from this one", copy.id.clone(), t));
+        chips.push(chip(&format!("continued-{i}"), None, says, "Open the session that was copied from this one", copy.id.clone(), t));
     }
     if chips.is_empty() {
         return None;
@@ -113,11 +114,13 @@ pub(super) fn banner(s: &State, t: &Theme) -> Option<El> {
     Some(strip.fill(t.p.surface).children(chips))
 }
 
-fn chip(key: &str, says: String, help: &str, to: SessionId, t: &Theme) -> El {
+/// A banner chip: its glyph (drawn, as the fonts lack ⮌) before what it says.
+fn chip(key: &str, mark: Option<&'static Icon>, says: String, help: &str, to: SessionId, t: &Theme) -> El {
     let p = t.p;
-    let frame = row().key(key).label(help).help(help).px(t.space.sm).py(t.space.xxs).radius(radii::CONTROL).border(size::BORDER, p.border);
-    button(frame.hover_group())
+    let frame = row().key(key).label(help).help(help).px(t.space.sm).py(t.space.xxs).gap(t.space.xs).center_y();
+    button(frame.radius(radii::CONTROL).border(size::BORDER, p.border).hover_group())
         .hover_border(p.accent)
         .on_press(move |s: &mut State| s.select(&to))
+        .children(mark.map(|m| glyph(m, size::META_ICON).color(p.muted).group_color(p.accent)))
         .child(text(says).font(t.font.control).color(p.muted).group_color(p.accent).truncate())
 }

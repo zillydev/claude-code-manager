@@ -12,7 +12,7 @@ use rune::Runtime;
 
 use super::transcript::{AGY, CLAUDE, TORTURE, open, to_text, up};
 use super::{Case, plain};
-use crate::support::{TestApp, press_labelled, rect, settle};
+use crate::support::{TestApp, press_labelled, press_last_labelled, rect, settle};
 
 /// Fixture `$name` in Everything (or `$mode`), wheeled until its first prompt sits a quarter down the view, then on
 /// `$down` views (each stop 0.7 of a view past the last, so neighbouring pictures overlap).
@@ -94,8 +94,8 @@ fn at(app: &mut TestApp, name: &str, mode: &str, prompt: &str) {
 /// Default mode, two of the reply's Bash cards opened from their headers.
 fn claude_opened(app: &mut TestApp, _: (f32, f32)) {
     at(app, CLAUDE, "default", "Do these in order");
-    press_labelled(&mut app.rt, "Show the Bash call");
-    press_labelled(&mut app.rt, "Show the Bash call");
+    press_last_labelled(&mut app.rt, "Show the Bash call");
+    press_last_labelled(&mut app.rt, "Show the Bash call");
 }
 
 /// Default mode, a shell card opened from its header.

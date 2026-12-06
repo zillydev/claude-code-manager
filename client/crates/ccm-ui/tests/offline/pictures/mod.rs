@@ -65,13 +65,7 @@ const GROUPS: &[&[Case]] = &[
 const HOVERS: [&str; 2] = ["turn-actions", "turn-actions-prompt"];
 /// Layout bugs the captured sessions show, each tracked by its `proj todo`: the todo and what its failures say. Each
 /// must still fail in a full run, so a fix fails here until its line goes.
-const KNOWN: [(&str, &str); 5] = [
-    ("8f6c", ": overlap: under app-root/root/shell/main/session-header/#0, session-project "),
-    ("7c81", ": overflow: b0 "),
-    ("7278", ": window: details-cwd "),
-    ("3408", ": overlap: under app-root/root/shell/main/chat-body/transcript/find-ruler, ruler-"),
-    ("4ce9", "/settings-about/#5/#0 "),
-];
+const KNOWN: [(&str, &str); 0] = [];
 /// At most this much virtual time settles a case.
 const SETTLE_S: f64 = 1.0;
 const FRAME: f64 = 1.0 / 60.0;

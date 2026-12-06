@@ -1,6 +1,7 @@
 //! What find shows: highlights on the very characters matched, in Markdown and inside a card; the tool-calls toggle
 //! reaching into collapsed bodies, which open while the active match is in them; the reader's ▾ keeping one closed
-//! until the active match leaves its row; the ruler's marks; and the active match scrolled into view.
+//! until the active match leaves its row; the ruler's marks, thinned where rows crowd; and the active match scrolled
+//! into view.
 
 use ccm_ui::State;
 use ccm_ui::state::transcript::{Part, RowKind};
@@ -103,7 +104,7 @@ fn closing_a_body_find_opened_keeps_it_closed_until_the_active_match_leaves_its_
 }
 
 #[test]
-fn the_ruler_marks_each_row_with_a_match_and_a_press_goes_there() {
+fn the_ruler_marks_rows_with_a_match_never_touching_and_a_press_goes_there() {
     let mut app = long();
     let rt = &mut app.rt;
     find(rt, "sum_two");
@@ -117,20 +118,27 @@ fn the_ruler_marks_each_row_with_a_match_and_a_press_goes_there() {
         .filter(|(_, r)| matches!(&r.kind, RowKind::Turn(tr) if !tr.found.is_empty()))
         .map(|(i, _)| i)
         .collect();
-    let ticks: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("ruler-")).collect();
-    assert_eq!(ticks.len(), rows.len(), "a mark per row holding a match");
+    let ticks: Vec<[f32; 4]> =
+        rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ruler-"))).map(|e| e.rect).collect();
+    let marked: Vec<usize> = rt.state.transcript_view().ruler(rect(rt, "find-ruler")[3]).iter().map(|t| t.row).collect();
+    assert_eq!(ticks.len(), marked.len(), "a mark drawn per tick placed");
+    assert!(marked.iter().all(|r| rows.contains(r)) && marked.len() > 10, "marks stand for rows holding a match: {}", marked.len());
+    let mut by_y = ticks.clone();
+    by_y.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    assert!(by_y.windows(2).all(|w| w[0][1] + w[0][3] < w[1][1]), "crowded rows' marks thin out rather than touch");
     let [rx, ry, rw, rh] = rect(rt, "find-ruler");
     let [vx, vy, vw, vh] = viewport(rt);
     assert!((rx + rw - (vx + vw)).abs() < 1.0 && ry >= vy - 1.0 && ry + rh <= vy + vh + 1.0, "over the scroll's right edge");
-    let last = format!("ruler-{}", rows[rows.len() - 1]);
+    let (Some(&first), Some(&end)) = (marked.first(), marked.last()) else { panic!("marks") };
+    let last = format!("ruler-{end}");
     let [_, ly, ..] = rect(rt, &last);
-    let [_, fy, ..] = rect(rt, &format!("ruler-{}", rows[0]));
+    let [_, fy, ..] = rect(rt, &format!("ruler-{first}"));
     assert!(ly > fy, "marks run down the strip in order");
     click(rt, &last);
     settle(rt);
     let (active, _) = count(rt);
     let hit = &rt.state.transcript_view().search().hits()[active - 1];
-    assert_eq!(rt.state.transcript_view().rows()[rows[rows.len() - 1]].turn, hit.turn, "the press makes that row's match active");
+    assert_eq!(rt.state.transcript_view().rows()[end].turn, hit.turn, "the press makes that row's match active");
     let Some((_, words)) = active_mark(rt) else { panic!("the active match is mounted") };
     assert_eq!(words, "sum_two");
 }

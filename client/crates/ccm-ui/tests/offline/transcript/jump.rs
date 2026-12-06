@@ -1,9 +1,10 @@
 //! I7: the ↑/↓ buttons mount only while the transcript scrolls and the reader is away from that end: none at the
 //! bottom, ↓ alone at the top, both between; a transcript that fits has none. ↓ returns to the bottom. A hovered
-//! button's arrow turns the accent with its ring.
+//! button's arrow turns the accent with its ring. At any width the buttons sit right of the reading column, never over
+//! its text.
 
-use super::{at_bottom, long, open, opened, wheel};
-use crate::support::{Seed, click, elements, settle};
+use super::{at_bottom, long, long_in, open, opened, wheel};
+use crate::support::{NARROW, Seed, click, elements, rect, settle};
 
 fn shown(rt: &rune::Runtime<ccm_ui::State>) -> (bool, bool) {
     let tree = elements(rt);
@@ -25,6 +26,22 @@ fn the_buttons_mount_by_where_the_reader_is() {
     settle(rt);
     assert!(at_bottom(rt), "↓ lands on the newest turn");
     assert_eq!(shown(rt), (false, false));
+}
+
+#[test]
+fn the_buttons_sit_right_of_the_reading_column_at_any_width() {
+    for size in [ccm_ui::tokens::WINDOW, NARROW] {
+        let mut app = long_in(Seed::new().size(size));
+        let rt = &mut app.rt;
+        wheel(rt, 2000.0);
+        let turns = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("turn:")));
+        let end = turns.map(|e| e.rect[0] + e.rect[2]).fold(0.0, f32::max);
+        assert!(end > 0.0, "{size:?}: turns are drawn");
+        for key in ["jump-top", "jump-latest"] {
+            let [bx, ..] = rect(rt, key);
+            assert!(bx >= end, "{size:?}: {key} at {bx} covers the turns, which end at {end}: widen the column's jump room");
+        }
+    }
 }
 
 #[test]

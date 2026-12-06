@@ -15,7 +15,7 @@ use super::shots::{code_thumbs, hook};
 use crate::state::State;
 use crate::state::transcript::{Found, Shots};
 use crate::tokens::bars;
-use crate::tokens::markdown::{Doc, Margins, inline_span, table_min_w};
+use crate::tokens::markdown::{Doc, Margins, inline_code_pad, inline_span, table_min_w};
 use crate::tokens::size;
 use crate::tokens::transcript::QUOTE_SIDES;
 use crate::transcript::insight::{Segment, split};
@@ -62,7 +62,7 @@ fn render(key: &str, src: &str, doc: &Doc, inset: f32, look: Look<'_>, cx: &RowC
 
 /// `src`, the source's bytes from `at` on, as one document.
 fn document(src: &str, at: usize, style: &MarkdownStyle, width: Option<f32>, look: Look<'_>, cx: &RowCtx) -> El {
-    let sized = width.map(|w| style.clone().text_width(w));
+    let sized = width.map(|w| style.clone().text_width(w).prose_width(w - inline_code_pad(&cx.t)));
     let md = Markdown::new(src)
         .selectable(true)
         .scroll_wide(true)

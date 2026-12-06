@@ -13,7 +13,7 @@ use crate::session::display::tool_input_summary;
 use crate::session::render::{RenderedBlock, RenderedTurn};
 use crate::store::{
     one_line_truncated, pick_tool, snippet_excerpts, tool_line, BranchSnippet, Hits, MessageFilters, MessageHit,
-    MessagePreview, SearchFile, ToolPreview,
+    MessagePreview, PreviewRole, SearchFile, ToolPreview,
 };
 
 /// What a turn says, for search and previews: who said it, its texts, its calls, its reasoning.
@@ -228,8 +228,13 @@ pub(crate) fn previews(db_path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, 
             continue;
         }
         let shown = matches!(turn, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. } | RenderedTurn::Command { .. });
+        let role = match turn {
+            RenderedTurn::User { .. } => Some(PreviewRole::User),
+            RenderedTurn::Assistant { .. } => Some(PreviewRole::Assistant),
+            _ => None,
+        };
         for uuid in asked {
-            let preview = MessagePreview { snippet: snippet.clone(), ts: turn.timestamp(), tool: tool.clone() };
+            let preview = MessagePreview { snippet: snippet.clone(), ts: turn.timestamp(), tool: tool.clone(), role };
             out.entry(uuid).or_insert((preview, shown));
         }
     }

@@ -7,7 +7,7 @@ use super::controls::{checkbox, hint, labelled};
 use super::titled;
 use crate::list::paths::abbreviate;
 use crate::state::State;
-use crate::tokens::{Theme, Tone};
+use crate::tokens::{Theme, Tone, size};
 
 pub(super) fn integrations(s: &State, t: &Theme) -> El {
     let status = &s.shared().backend().paths().status_file;
@@ -25,8 +25,10 @@ pub(super) fn integrations(s: &State, t: &Theme) -> El {
 pub(super) fn about(s: &State, t: &Theme) -> El {
     let home = s.shared().home();
     let folder = abbreviate(&s.shared().backend().paths().config_dir.display().to_string(), home);
+    // A value cut in its middle (a folder keeps its leaf) gives way before its label does.
     let value = |key: &str, v: String| {
-        text(v).key(key).shrink().truncate().selectable(true).selection_color(t.p.text_selection).font(t.font.mono_small).color(t.p.muted)
+        let says = text(v).key(key).shrink().min_w(size::ZERO).truncate_middle().font(t.font.mono_small).color(t.p.muted);
+        says.selectable(true).selection_color(t.p.text_selection)
     };
     titled("settings-about", "About", t)
         .child(text(crate::TITLE).key("about-name").font(t.font.control_strong).color(t.p.text))

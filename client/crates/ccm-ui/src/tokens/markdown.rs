@@ -155,6 +155,12 @@ fn build(t: &Theme) -> Styles {
     }
 }
 
+/// Inline code's padding either side. Rune widens a line by up to this much to keep a pill's closing pad with its last
+/// word, so prose lays out this much inside its column.
+pub fn inline_code_pad(t: &Theme) -> f32 {
+    t.font.t.prose.size * INLINE_CODE_SCALE * INLINE_CODE_PAD_EM
+}
+
 fn base(t: &Theme) -> MarkdownStyle {
     let (p, f) = (t.p, &t.font.t);
     let em = f.prose.size;
@@ -168,7 +174,7 @@ fn base(t: &Theme) -> MarkdownStyle {
         .inline_code_bg(p.surface)
         .inline_code_text(p.text)
         .inline_code_font(INLINE_CODE_SCALE, SEMIBOLD)
-        .inline_code_pad(em * INLINE_CODE_SCALE * INLINE_CODE_PAD_EM)
+        .inline_code_pad(inline_code_pad(t))
         .code_block(p.bg, p.border)
         .code_block_padding(xs * CODE_PAD_EM.0, xs * CODE_PAD_EM.1)
         .code_block_radius(radii::MEDIUM)

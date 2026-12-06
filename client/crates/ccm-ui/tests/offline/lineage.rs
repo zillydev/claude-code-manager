@@ -1,7 +1,7 @@
 //! The header's right side through Rune's real input on the captured fork family: ⇧⌘D steps the appearance mode in its
 //! order and the trigger names it; `⑂ Tree` shows only for a session with a fork or copy family and opens the lineage
 //! tree, where this session is `● you`, a press on another node opens it here, a fork's branch label opens the parent
-//! at the branch point and Escape closes the tree; and the Details popover's figures from the transcript's stats, with `copy resume`
+//! at the branch point and Escape closes the tree; and the Details popover's figures from the transcript's stats, with `copy`
 //! saying `copied ✓` for a moment.
 
 use ccm_ui::State;
@@ -125,5 +125,5 @@ fn details_shows_the_transcripts_figures_and_the_note_in_its_band() {
     assert_eq!(board.text().map(|t| t.to_string()), Some(ccm_ui::state::resume_command(ccm_domain::Provider::Claude, &id)));
     app.rt.frame(1.3);
     settle(&mut app.rt);
-    assert_eq!(elements(&app.rt).texts_under("details-copy-resume").first().copied(), Some("copy resume"), "the note goes after a moment");
+    assert_eq!(elements(&app.rt).texts_under("details-copy-resume").first().copied(), Some("copy"), "the note goes after a moment");
 }

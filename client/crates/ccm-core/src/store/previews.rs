@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ccm_domain::backend::MessagePreview;
-use claude_code_manager_core::store::message_previews;
+use claude_code_manager_core::store::{PreviewRole, message_previews};
 use uuid::Uuid;
 
 use super::SessionFile;
@@ -17,7 +17,11 @@ pub(super) fn previews(file: &SessionFile, messages: &[String]) -> Vec<MessagePr
         .filter_map(|m| {
             let preview = found.get(&Uuid::parse_str(m).ok()?)?;
             let at_ms = preview.ts.map(|t| t.timestamp_millis());
-            Some(MessagePreview { message_uuid: m.clone(), role: None, text: preview.snippet.clone(), at_ms })
+            let role = preview.role.map(|r| match r {
+                PreviewRole::User => "user".to_owned(),
+                PreviewRole::Assistant => "assistant".to_owned(),
+            });
+            Some(MessagePreview { message_uuid: m.clone(), role, text: preview.snippet.clone(), at_ms })
         })
         .collect()
 }

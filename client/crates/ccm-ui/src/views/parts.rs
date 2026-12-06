@@ -75,7 +75,7 @@ pub(super) fn chip_shell(key: String, name: &str, stored: &str, t: &Theme) -> El
 
 /// A tag's chip in its colour, its name giving way to the row inside the drawn pill.
 pub(super) fn chip(name: &str, stored: &str, t: &Theme) -> El {
-    let says = text(name.to_owned()).font(t.font.caption).color(t.p.tag(stored, name));
+    let says = text(name.to_owned()).font(t.font.caption).color(t.p.tag_ink(t.p.tag(stored, name)));
     let says = if short(name) { says } else { says.truncate().min_w(t.chip_text_w()) };
     let shell = chip_shell(format!("tag:{name}"), name, stored, t);
     if short(name) { shell.child(says) } else { shell.shrink().min_w(t.chip_min_w()).child(says) }
@@ -93,7 +93,8 @@ pub(super) fn side_project(project: &str, t: &Theme) -> El {
     says.font(t.font.control).color(t.p.muted)
 }
 
-fn short(name: &str) -> bool {
+/// A name short enough to show whole, which never gives way.
+pub(super) fn short(name: &str) -> bool {
     name.chars().count() <= SHORT_TEXT_CHARS
 }
 

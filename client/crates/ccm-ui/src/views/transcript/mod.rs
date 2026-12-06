@@ -59,6 +59,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
     let mut rows = col()
         .key(ROWS)
         .w_full()
+        .px(t.jump_room())
         .pt(c.pad_top)
         .pb(c.pad_bottom)
         .growth(STILL_GROWTH)
@@ -74,7 +75,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .on_visible_rows(|s: &mut State, rows| s.transcript_showing(rows))
         .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_content(rect, tx));
     if let Some(w) = t.reading_w {
-        rows = rows.max_w(w);
+        rows = rows.max_w(w + 2.0 * t.jump_room());
     }
     let viewport = col()
         .key(SCROLL)
@@ -106,9 +107,9 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
 
 /// The fork banner as the reading column's first piece, above the rows' own top padding.
 fn fork_slot(banner: El, t: &Theme) -> El {
-    let slot = col().key("fork-slot").w_full().pt(t.chat().pad_top).child(banner);
+    let slot = col().key("fork-slot").w_full().px(t.jump_room()).pt(t.chat().pad_top).child(banner);
     match t.reading_w {
-        Some(w) => slot.max_w(w),
+        Some(w) => slot.max_w(w + 2.0 * t.jump_room()),
         None => slot,
     }
 }
