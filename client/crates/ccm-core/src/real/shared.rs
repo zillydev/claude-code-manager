@@ -149,18 +149,68 @@ impl Shared {
 }
 
 /// How either CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
-/// `claude_config_dir`, agy under its own home. Programs are found per start (`RealFactory`).
+/// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox). Programs are
+/// found per start (`RealFactory`).
 fn launch(cfg: &RealConfig) -> Launch {
     let env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
     let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: Vec::new(), env_remove: env_remove.clone() };
+    let mut agy = cli("agy");
+    if cfg.agy_sandboxed() {
+        agy.env.push((crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into()));
+    }
     Launch {
         claude: cli("claude"),
-        agy: cli("agy"),
+        agy,
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
         // A copy refused agy never starts it, so the home stays unset.
         agy_home: cfg.agy_home.clone().unwrap_or_default(),
         agy_config: Config::default().sessions.agy,
         confine: cfg.live.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV;
+    use crate::hosts::wall_clock;
+    use crate::persist::{ConfigDir, RecordingOpener};
+    use crate::real::LoginPath;
+
+    fn cfg_with(home: Option<&str>, agy_home: Result<&str, &str>) -> RealConfig {
+        RealConfig {
+            claude_root: PathBuf::from("/nohome/u/.claude"),
+            claude_config_dir: None,
+            agy_root: PathBuf::from("/nohome/u/.gemini/antigravity-cli"),
+            agy_home: agy_home.map(PathBuf::from).map_err(str::to_owned),
+            config_dir: ConfigDir::new("/nohome/u/.config/ccm"),
+            cache_dir: None,
+            open_cache: None,
+            claude_binary: None,
+            home: home.map(PathBuf::from),
+            login_path: Arc::new(LoginPath::fixed(None)),
+            opener: Arc::new(RecordingOpener::new()),
+            dev_build: false,
+            local_offset: Arc::new(|_| 0),
+            clock: wall_clock(),
+            poll_interval: None,
+            live: None,
+        }
+    }
+
+    #[test]
+    fn sandboxed_agy_home_forces_file_token_storage() {
+        let force = (FORCE_FILE_TOKEN_STORAGE_ENV.to_owned(), "1".to_owned());
+        let sandboxed = launch(&cfg_with(Some("/nohome/u"), Ok("/tmp/sandbox-agy")));
+        assert!(sandboxed.agy.env.contains(&force), "sandbox home bypasses macOS Keychain: {:?}", sandboxed.agy.env);
+        let no_home = launch(&cfg_with(None, Ok("/tmp/sandbox-agy")));
+        assert!(no_home.agy.env.contains(&force), "missing user HOME also bypasses Keychain: {:?}", no_home.agy.env);
+        let own = launch(&cfg_with(Some("/nohome/u"), Ok("/nohome/u")));
+        assert!(!own.agy.env.contains(&force), "the user's own home keeps Keychain sign-in: {:?}", own.agy.env);
+        let refused = launch(&cfg_with(Some("/nohome/u"), Err("refused")));
+        assert!(!refused.agy.env.contains(&force));
     }
 }

@@ -43,7 +43,7 @@ if [[ ! -s "$AGY_AUTH/antigravity-cli/antigravity-oauth-token" ]]; then
   exit 2
 fi
 CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' <"$TOKEN_FILE")"
-export CLAUDE_CODE_OAUTH_TOKEN CCM_LIVE_AGY_AUTH="$AGY_AUTH"
+export CLAUDE_CODE_OAUTH_TOKEN CCM_LIVE_AGY_AUTH="$AGY_AUTH" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 
 # Every test writes under the temp dir before ccm-app's guard runs, so an inherited TMPDIR never chooses it.
 TMPDIR="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
@@ -111,7 +111,7 @@ trap 'exit 130' INT TERM
 # Asked in the run folder, so not even a version check reads or writes the user's ~/.claude or ~/.gemini.
 mkdir -p "$RUN/version"
 say "claude $(cd "$RUN/version" && CLAUDE_CONFIG_DIR="$RUN/version" claude --version 2>/dev/null | head -1)"
-say "agy $(cd "$RUN/version" && HOME="$RUN/version" agy --version 2>/dev/null | head -1)"
+say "agy $(cd "$RUN/version" && HOME="$RUN/version" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy --version 2>/dev/null | head -1)"
 
 cd "$CLIENT"
 # Built first, so a compile error spends no model turn.

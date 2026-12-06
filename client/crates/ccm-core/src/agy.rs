@@ -31,3 +31,7 @@ pub const FORBIDDEN_MODES: [&str; 2] = ["yolo", "auto_edit"];
 
 /// The variables `agy` must never inherit: a Claude bypass flag would leak into the tools agy runs.
 pub const ENV_REMOVE: [&str; 1] = ["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"];
+
+/// Forces agy to read and write its OAuth token file instead of invoking `/usr/bin/security`, which pops up a macOS
+/// "Keychain Not Found" dialog when agy runs under a sandbox `HOME` without a login keychain.
+pub const FORCE_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";

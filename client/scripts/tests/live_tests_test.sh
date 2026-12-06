@@ -25,7 +25,8 @@ signed_in() {
   printf '%s\n' "$TOKEN" >"$HOME_DIR/.claude-code-oauth-token"
   echo '{"token": {}}' >"$AUTH/antigravity-cli/antigravity-oauth-token"
 }
-for cli in claude agy; do printf '#!/bin/sh\necho "%s 9.9"\n' "$cli" >"$TMP/bin/$cli"; done
+printf '#!/bin/sh\necho "claude 9.9"\n' >"$TMP/bin/claude"
+printf '#!/bin/sh\n[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ] || exit 1\necho "agy 9.9"\n' >"$TMP/bin/agy"
 # getconf: STUB_TEMP as the user's temp dir when set.
 cat >"$TMP/bin/getconf" <<'STUB'
 #!/bin/sh
@@ -36,6 +37,7 @@ STUB
 seen='printf "%s\n" "$*" >"'"$TMP"'/args-$1"
   echo "$TMPDIR" >"'"$TMP"'/tmpdir-$1"
   { echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-}"; echo "auth=${CCM_LIVE_AGY_AUTH:-}";
+    echo "file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}";
     compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_)" || true; } >"'"$TMP"'/env-$1"'
 # cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
 # exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length).
@@ -119,11 +121,12 @@ user_temp="$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 says "the slowest tree finished in 44.99s (budget 45s)"
 says "passed: 18 integration, 1 live"
 says "claude claude 9.9"
+says "agy agy 9.9"
 ran_tests
 [[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
 [[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture" ]] || fail "cargo got $(cat "$TMP/args-core")"
 for tree in core app; do
-  want="$(printf 'token=%s\nauth=%s' "$TOKEN" "$AUTH")"
+  want="$(printf 'token=%s\nauth=%s\nfile_store=1' "$TOKEN" "$AUTH")"
   [[ "$(cat "$TMP/env-$tree")" == "$want" ]] || fail "the $tree tree saw $(cat "$TMP/env-$tree"), not only the sign-ins"
 done
 

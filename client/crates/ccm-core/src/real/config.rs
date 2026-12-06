@@ -96,6 +96,11 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 }
 
 impl RealConfig {
+    /// Whether agy runs under a home other than the user's own (a sandbox without a macOS login keychain).
+    pub(super) fn agy_sandboxed(&self) -> bool {
+        matches!(&self.agy_home, Ok(agy) if self.home.as_deref().is_none_or(|user| !same_dir(agy, user)))
+    }
+
     /// The app's backend: the roots the environment names, the config dir `ConfigDir::from_process_env` finds, ccm's
     /// own discovery cache, CLIs looked up on the login shell's PATH, and the real Zed.
     pub fn from_env() -> Result<RealConfig, String> {

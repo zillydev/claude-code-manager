@@ -33,10 +33,11 @@ fixture() {
   cat >"$HOME/bin/agy" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == models ]]; then
+  [[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" == 1 ]] || { echo "missing AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1" >&2; exit 1; }
   if [[ -f "$HOME/.gemini/antigravity-cli/stub-token" ]]; then echo "Available models:"; else echo "Error: Please sign in to view available models."; exit 1; fi
   exit 0
 fi
-echo "home=$HOME cwd=$PWD key=${GEMINI_API_KEY:-} agy=${AGY_ACCOUNT:-} claude=${CLAUDE_CONFIG_DIR:-}"
+echo "home=$HOME cwd=$PWD file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-} key=${GEMINI_API_KEY:-} agy=${AGY_ACCOUNT:-} claude=${CLAUDE_CONFIG_DIR:-}"
 STUB
   chmod +x "$HOME/bin/agy"
   PATH="$HOME/bin:$BASE_PATH"
@@ -87,7 +88,7 @@ login_runs_agy_under_the_home_without_other_credentials() {
   fixture
   local out
   out="$(GEMINI_API_KEY=k AGY_ACCOUNT=a CLAUDE_CONFIG_DIR=/c "$LANE" login 2>/dev/null)"
-  [[ "$out" == "home=$AH cwd=$AH/workspace key= agy= claude=" ]] || fail "$out"
+  [[ "$out" == "home=$AH cwd=$AH/workspace file_store=1 key= agy= claude=" ]] || fail "$out"
   echo "ok login_runs_agy_under_the_home_without_other_credentials"
 }
 

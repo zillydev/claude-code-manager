@@ -4,8 +4,9 @@
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
-# agy keeps everything under $HOME/.gemini. Under another HOME macOS finds no login Keychain, so agy keeps this home's
-# sign-in in a file inside it and never reads or writes the user's own Keychain item.
+# agy keeps everything under $HOME/.gemini. Under another HOME macOS finds no login Keychain, so forcing file token
+# storage keeps this home's sign-in in a file inside it without macOS popping up "Keychain Not Found" dialogs and
+# never reads or writes the user's own Keychain item.
 LANE_SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/agy-home"
 LANE_HOLDER="${LANE_SANDBOX%/*}/agy-holder"
 LANE_MARK=agy-home
@@ -24,7 +25,7 @@ sandbox_agy() {
   for v in $(compgen -e); do
     if [[ "$v" == AGY_* || "$v" == GEMINI_* || "$v" == ANTIGRAVITY_* || "$v" == CLAUDE* ]]; then scrub+=(-u "$v"); fi
   done
-  env "${scrub[@]+"${scrub[@]}"}" HOME="$LANE_SANDBOX" agy "$@"
+  env "${scrub[@]+"${scrub[@]}"}" HOME="$LANE_SANDBOX" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy "$@"
 }
 
 # The user signs this home in once, in their own terminal: agy shows a Google sign-in link and takes the code back.

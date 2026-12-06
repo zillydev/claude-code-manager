@@ -38,6 +38,7 @@ pub fn print_session_wakes_its_tail_mid_turn() {
         .args(["-p", &prompt, "--dangerously-skip-permissions"])
         .current_dir(&cwd)
         .env("HOME", &sandbox.agy_home)
+        .env(ccm_core::agy::FORCE_FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
