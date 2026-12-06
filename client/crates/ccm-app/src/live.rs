@@ -40,6 +40,7 @@ pub fn live() -> Result<Arc<RealBackend>, String> {
         agy_home: Ok(agy_home),
         config_dir: ConfigDir::new(dirs.config()),
         cache_dir: Some(dirs.cache().to_path_buf()),
+        open_cache: None,
         claude_binary: None,
         home: Some(home),
         login_path: Arc::new(LoginPath::fixed(std::env::var("PATH").ok())),

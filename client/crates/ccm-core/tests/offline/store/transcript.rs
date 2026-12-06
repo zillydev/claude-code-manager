@@ -1,7 +1,9 @@
 //! Opening a session maps every rendered turn faithfully: ids, fork cuts, merged and queued prompts, tool results,
 //! compaction, and a rewound branch shown read-only and never followed.
 
-use ccm_core::store::{Opened, SessionFile, tool_summary};
+use std::sync::Arc;
+
+use ccm_core::store::{OpenCache, Opened, SessionFile, tool_summary};
 use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, EffortUsage, ModelUsage, ToolResult, Turn, TurnKind, TurnStats};
 
@@ -222,4 +224,22 @@ fn the_stats_split_cache_writes_from_reads_and_count_each_models_efforts() {
     let opus = ModelUsage { model: "claude-opus-5-5".into(), lines: 3, efforts: vec![effort("high", 2), effort("max", 1)] };
     let sonnet = ModelUsage { model: "claude-sonnet-5".into(), lines: 1, efforts: Vec::new() };
     assert_eq!(stats.models, [opus, sonnet]);
+}
+
+#[test]
+fn open_cache_reuses_unchanged_sessions_and_refreshes_on_change() {
+    let (_tmp, root) = temp();
+    let first = line(user("First."), RICH_ID, 1, None, 1);
+    let path = write_session(&root, "-work-app", RICH_ID, &first);
+    let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path: path.clone(), project: "app".to_owned() };
+    let cache = Arc::new(OpenCache::new());
+    let s = store(Some(&root), None).with_open_cache(Arc::clone(&cache));
+    let a = s.open(&file, None).unwrap_or_else(|e| panic!("first open: {e}"));
+    let b = s.open(&file, None).unwrap_or_else(|e| panic!("cached open: {e}"));
+    assert_eq!(a.transcript.turns.len(), 1);
+    assert_eq!(b.transcript.turns, a.transcript.turns);
+    let appended = format!("{first}{}", line(text_reply("msg_2", "Second."), RICH_ID, 2, Some(1), 2));
+    std::fs::write(&path, appended).unwrap_or_else(|e| panic!("rewrite: {e}"));
+    let c = s.open(&file, None).unwrap_or_else(|e| panic!("refreshed open: {e}"));
+    assert_eq!(c.transcript.turns.len(), 2, "a changed file invalidates the open cache");
 }

@@ -1,5 +1,10 @@
 //! Opening a session: its rendered `Transcript`, and the tail that carries on from exactly what the render covered.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::{Provider, SessionId};
 use claude_code_manager_core::session::render::{render_session, tail_seam};
@@ -12,11 +17,59 @@ use super::tail::{AgyTail, ClaudeTail, Tail};
 use super::turns;
 
 /// A rendered session and, unless it shows a rewound branch, the tail to follow it with.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Opened {
     pub transcript: Transcript,
     /// `None` for a branch view: new lines extend the live branch, and splicing them in would join diverged histories.
     pub tail: Option<Tail>,
+}
+
+type FileStamp = (u64, Option<SystemTime>);
+
+#[derive(Hash, PartialEq, Eq)]
+struct OpenKey {
+    path: PathBuf,
+    branch: Option<String>,
+    file: FileStamp,
+    wal: Option<FileStamp>,
+}
+
+/// In-memory cache of rendered transcripts keyed by `(path, branch, len, mtime)` (plus any SQLite `-wal`).
+/// Callers opt in when many backends open the same immutable session files repeatedly.
+#[derive(Default)]
+pub struct OpenCache {
+    entries: Mutex<HashMap<OpenKey, Opened>>,
+}
+
+impl OpenCache {
+    pub fn new() -> OpenCache {
+        OpenCache::default()
+    }
+
+    pub(super) fn open(&self, file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
+        let Some(key) = open_key(&file.path, branch) else {
+            return open(file, branch);
+        };
+        if let Some(hit) = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            return Ok(hit.clone());
+        }
+        let opened = open(file, branch)?;
+        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, opened.clone());
+        Ok(opened)
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+fn open_key(path: &Path, branch: Option<&str>) -> Option<OpenKey> {
+    let file = file_stamp(path)?;
+    let mut wal_os = path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal = file_stamp(Path::new(&wal_os));
+    Some(OpenKey { path: path.to_path_buf(), branch: branch.map(str::to_owned), file, wal })
 }
 
 pub(super) fn open(file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {

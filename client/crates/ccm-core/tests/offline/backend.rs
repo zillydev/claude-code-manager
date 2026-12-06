@@ -98,6 +98,7 @@ impl Rig {
             agy_home: Ok(dirs.agy_home.clone()),
             config_dir: ConfigDir::new(&dirs.config),
             cache_dir: None,
+            open_cache: None,
             claude_binary: Some(claude(&dirs, "turn-reply", &[])),
             home: Some(dir.clone()),
             login_path: Arc::new(LoginPath::fixed(None)),

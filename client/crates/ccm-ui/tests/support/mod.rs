@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use ccm_core::Command;
 use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
 use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::store::{DiscoverCache, OpenCache, Roots, Store as SessionStore};
 use ccm_domain::backend::chat::{ChatCommand, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
@@ -70,6 +71,7 @@ type WriteFiles = Box<dyn FnOnce(&ConfigDir, &Ids)>;
 /// Where a `TestApp`'s sessions come from.
 enum Store {
     Shared,
+    SharedLong,
     Copy(Prepare),
     Empty,
 }
@@ -126,6 +128,22 @@ impl Seed {
     /// A store with no sessions at all.
     pub fn empty(mut self) -> Seed {
         self.store = Store::Empty;
+        self
+    }
+
+    /// The shared read-only layout holding the generated 2,000-turn session (`long`) too.
+    pub fn with_long(mut self) -> Seed {
+        self.store = match self.store {
+            Store::Shared => Store::SharedLong,
+            Store::SharedLong => Store::SharedLong,
+            Store::Copy(prev) => Store::Copy(Box::new(move |root, ids| {
+                prev(root, ids);
+                ids.insert("long".into(), fixtures::long_session(root, 2_000));
+            })),
+            Store::Empty => Store::Copy(Box::new(|root, ids| {
+                ids.insert("long".into(), fixtures::long_session(root, 2_000));
+            })),
+        };
         self
     }
 
@@ -198,24 +216,28 @@ impl Seed {
         let Seed { size, dark, store, settings, meta, files, plays, clock, mounted, draw } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
         assert!(
-            !(appends && matches!(store, Store::Shared)),
+            !(appends && matches!(store, Store::Shared | Store::SharedLong)),
             "a replay with --append writes to its session's file, which every test shares here: start it on Seed::copied()"
         );
-        let (root, ids, copy) = match store {
+        let (root, ids, shared_cache, open_cache, copy) = match store {
             Store::Shared => {
-                let (root, ids, _lock) = shared();
-                (root.clone(), ids.clone(), None)
+                let s = shared();
+                (s.root.clone(), s.ids.clone(), Some(s.cache_db.clone()), Some(Arc::clone(&s.open_cache)), None)
+            }
+            Store::SharedLong => {
+                let s = shared_long();
+                (s.root.clone(), s.ids.clone(), Some(s.cache_db.clone()), Some(Arc::clone(&s.open_cache)), None)
             }
             Store::Copy(prepare) => {
                 let (copy, root) = temp_root();
                 let mut ids = fixtures::lay_out(&root);
                 prepare(&root, &mut ids);
-                (root, ids, Some(copy))
+                (root, ids, None, None, Some(copy))
             }
             Store::Empty => {
                 let (copy, root) = temp_root();
                 std::fs::create_dir_all(root.join("claude/projects")).unwrap_or_else(|e| panic!("{e}"));
-                (root, Ids::new(), Some(copy))
+                (root, Ids::new(), None, None, Some(copy))
             }
         };
         let config_dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
@@ -246,13 +268,21 @@ impl Seed {
         files.into_iter().for_each(|write| write(&config, &ids));
         let clock = Arc::new(AtomicI64::new(clock));
         let agy_home = if agy_runs { Ok(config.path().join("agy-home")) } else { Err(AGY_HOME_REFUSAL.to_owned()) };
+        let cache_dir = shared_cache.map(|src| {
+            let dir = config.path().join("cache");
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let dst = dir.join("discover-cache.db");
+            std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("{} -> {}: {e}", src.display(), dst.display()));
+            dir
+        });
         let backend = RealBackend::new(RealConfig {
             claude_root: root.join("claude"),
             claude_config_dir: Some(root.join("claude")),
             agy_root: agy_store(&root.join("agy-home")),
             agy_home,
             config_dir: config.clone(),
-            cache_dir: None,
+            cache_dir,
+            open_cache,
             claude_binary: Some(cli.join("claude")),
             home: Some(root.clone()),
             login_path: Arc::new(LoginPath::fixed(None)),
@@ -554,41 +584,77 @@ fn strict(app: App<State>, size: (f32, f32), dark: bool) -> Runtime<State> {
     rt
 }
 
-/// The read-only layout every `read_only` app in this process shares, under `CARGO_TARGET_TMPDIR`. Its `.lock` stays
-/// locked while this process lives, and `atexit` removes the layout as the test binary exits, passing or failing. A
-/// layout whose lock is free belongs to a process that is gone (killed before its exit ran), so it is removed first;
-/// one a live run holds, even paused in a debugger, is left alone.
-fn shared() -> &'static (PathBuf, Ids, std::fs::File) {
-    static SHARED: OnceLock<(PathBuf, Ids, std::fs::File)> = OnceLock::new();
-    extern "C" fn remove_layout() {
-        if let Some((root, ..)) = SHARED.get() {
-            remove_shared(root);
+struct SharedLayout {
+    root: PathBuf,
+    ids: Ids,
+    cache_db: PathBuf,
+    open_cache: Arc<OpenCache>,
+    _lock: std::fs::File,
+}
+
+static SHARED: OnceLock<SharedLayout> = OnceLock::new();
+static SHARED_LONG: OnceLock<SharedLayout> = OnceLock::new();
+
+extern "C" fn remove_shared_layouts() {
+    if let Some(s) = SHARED.get() {
+        remove_shared(&s.root);
+    }
+    if let Some(s) = SHARED_LONG.get() {
+        remove_shared(&s.root);
+    }
+}
+
+fn register_atexit() {
+    static REGISTERED: OnceLock<()> = OnceLock::new();
+    REGISTERED.get_or_init(|| {
+        // SAFETY: registers a plain function with no arguments; it only reads set OnceLocks.
+        unsafe { libc::atexit(remove_shared_layouts) };
+    });
+}
+
+/// A read-only layout shared by every read-only app in this process, under `CARGO_TARGET_TMPDIR`, with a pre-warmed
+/// discovery cache (`discover-cache.db`) so tests skip re-parsing every fixture JSONL file on startup. Its `.lock` stays
+/// locked while this process lives, and `atexit` removes it as the test binary exits, passing or failing.
+fn init_shared(include_long: bool) -> SharedLayout {
+    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
+    for old in std::fs::read_dir(parent).into_iter().flatten().filter_map(Result::ok) {
+        let gone = std::fs::File::open(old.path().join(".lock")).is_ok_and(|lock| lock.try_lock().is_ok());
+        if old.file_name().to_string_lossy().starts_with("ccm-fixtures-") && gone {
+            remove_shared(&old.path());
         }
     }
-    SHARED.get_or_init(|| {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
-        for old in std::fs::read_dir(parent).into_iter().flatten().filter_map(Result::ok) {
-            let gone = std::fs::File::open(old.path().join(".lock")).is_ok_and(|lock| lock.try_lock().is_ok());
-            if old.file_name().to_string_lossy().starts_with("ccm-fixtures-") && gone {
-                remove_shared(&old.path());
-            }
-        }
-        let dir = tempfile::Builder::new().prefix("ccm-fixtures-").tempdir_in(parent).unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let root = dir.keep().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
-        let lock = std::fs::File::create(root.join(".lock")).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
-        lock.try_lock().unwrap_or_else(|e| panic!("{}: {e}", root.display()));
-        let ids = fixtures::lay_out(&root);
-        // Every test reads this layout at once: one that wrote to it (a replay's `--append`, a fork) would change what
-        // the others read, so its store is read-only and such a write fails where it happens. Write through
-        // `Seed::copied`.
-        for store in STORES {
-            set_tree(&root.join(store), 0o555, 0o444);
-        }
-        // SAFETY: registers a plain function with no arguments; it only reads a set OnceLock.
-        unsafe { libc::atexit(remove_layout) };
-        (root, ids, lock)
-    })
+    let dir = tempfile::Builder::new().prefix("ccm-fixtures-").tempdir_in(parent).unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let root = dir.keep().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
+    let lock = std::fs::File::create(root.join(".lock")).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+    lock.try_lock().unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+    let mut ids = fixtures::lay_out(&root);
+    if include_long {
+        ids.insert("long".into(), fixtures::long_session(&root, 2_000));
+    }
+    // Pre-warm discovery once before freezing the store read-only; dropping the store checkpoints WAL into the single file.
+    let cache_dir = root.join("cache");
+    {
+        let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))) };
+        let store = SessionStore::new(roots, DiscoverCache::in_dir(&cache_dir));
+        store.discover().unwrap_or_else(|e| panic!("warming shared discovery cache: {e}"));
+    }
+    let cache_db = cache_dir.join("discover-cache.db");
+    // Every test reads this layout at once: one that wrote to it (a replay's `--append`, a fork) would change what
+    // the others read, so its store is read-only and such a write fails where it happens. Write through `Seed::copied`.
+    for store in STORES {
+        set_tree(&root.join(store), 0o555, 0o444);
+    }
+    register_atexit();
+    SharedLayout { root, ids, cache_db, open_cache: Arc::new(OpenCache::new()), _lock: lock }
+}
+
+fn shared() -> &'static SharedLayout {
+    SHARED.get_or_init(|| init_shared(false))
+}
+
+fn shared_long() -> &'static SharedLayout {
+    SHARED_LONG.get_or_init(|| init_shared(true))
 }
 
 /// The shared layout's session stores, read-only while tests run.

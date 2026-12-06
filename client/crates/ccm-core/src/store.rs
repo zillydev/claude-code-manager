@@ -14,6 +14,7 @@ mod transcript;
 mod turns;
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use ccm_domain::backend::MessagePreview;
 use ccm_domain::backend::find::FindPage;
@@ -28,7 +29,7 @@ pub use follow::Follower;
 pub use mutate::{Deleted, Forked};
 pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
 pub use tail::Tail;
-pub use transcript::Opened;
+pub use transcript::{OpenCache, Opened};
 pub use turns::tool_summary;
 
 /// How far back `Store::activity` reads files: core counts an unfinished turn as running until it is this quiet, so the
@@ -57,12 +58,19 @@ impl From<&SessionRow> for SessionFile {
 pub struct Store {
     roots: Roots,
     cache: DiscoverCache,
+    open_cache: Option<Arc<OpenCache>>,
 }
 
 impl Store {
     /// A store over exactly `roots`; `cache` is `DiscoverCache::in_memory()` or one in a directory the caller owns.
     pub fn new(roots: Roots, cache: DiscoverCache) -> Store {
-        Store { roots, cache }
+        Store { roots, cache, open_cache: None }
+    }
+
+    /// Reuses rendered transcripts from `open_cache` whenever the file's length and mtime are unchanged.
+    pub fn with_open_cache(mut self, open_cache: Arc<OpenCache>) -> Store {
+        self.open_cache = Some(open_cache);
+        self
     }
 
     /// The roots every call reads and changes.
@@ -89,7 +97,10 @@ impl Store {
     /// Renders `file` (the rewound branch ending at message `branch`, when that names one) and the tail that follows
     /// it; a branch view has none.
     pub fn open(&self, file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
-        transcript::open(file, branch)
+        match &self.open_cache {
+            Some(cache) => cache.open(file, branch),
+            None => transcript::open(file, branch),
+        }
     }
 
     /// Copies `file` up to and including message `at_message` into a new session beside it.

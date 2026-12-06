@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::hosts::{Clock, wall_clock};
 use crate::persist::{ConfigDir, Opener, ZedOpener};
+use crate::store::OpenCache;
 use crate::timing;
 
 use super::programs::LoginPath;
@@ -28,6 +29,8 @@ pub struct RealConfig {
     pub config_dir: ConfigDir,
     /// Discovery's cache folder; `None` keeps it in memory.
     pub cache_dir: Option<PathBuf>,
+    /// Optional shared cache of rendered transcripts, keyed by file stamp; `None` in production.
+    pub open_cache: Option<Arc<OpenCache>>,
     /// A `claude` to run; `None` looks it up. agy's comes from Settings (`sessions.agy.binaryPath`).
     pub claude_binary: Option<PathBuf>,
     /// The user's home: `~/` in a binary path and the `~/.local/bin` fallback.
@@ -108,6 +111,7 @@ impl RealConfig {
             agy_home: roots.agy_home,
             config_dir: ConfigDir::from_process_env(),
             cache_dir: claude_code_manager_core::store::paths::default_cache_dir(),
+            open_cache: None,
             claude_binary: None,
             home,
             login_path,

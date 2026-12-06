@@ -2,7 +2,9 @@
 //! session generator, the one fixture built at test time.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -11,6 +13,92 @@ pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ccm-core/tes
 
 /// Each laid-out session's id by its fixture's name (`claude-edit-diff`, `lineage-family/fork-a`, `agy-tool-cards`).
 pub type Ids = BTreeMap<String, String>;
+
+/// A parsed store `.jsonl` session ready to stamp into any destination root without re-parsing JSON.
+struct SessionTemplate {
+    name: String,
+    id: String,
+    orig_cwd: String,
+    newest_ms: Option<i64>,
+    raw_text: String,
+    companion: Option<PathBuf>,
+}
+
+/// An Agy `.db` fixture ready to copy into `<dir>/agy-home/...`.
+struct DbTemplate {
+    name: String,
+    id: String,
+    src: PathBuf,
+}
+
+struct StoreTemplates {
+    sessions: Vec<SessionTemplate>,
+    dbs: Vec<DbTemplate>,
+}
+
+fn store_templates() -> &'static StoreTemplates {
+    static TEMPLATES: OnceLock<StoreTemplates> = OnceLock::new();
+    TEMPLATES.get_or_init(|| {
+        let store = Path::new(FIXTURES).join("store");
+        let manifest = std::fs::read_to_string(store.join("MANIFEST.txt")).unwrap_or_else(|e| panic!("MANIFEST.txt: {e}"));
+        let mut sessions = Vec::new();
+        let mut dbs = Vec::new();
+        for path in sorted(&store) {
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("jsonl") => {
+                    let companion = store.join(&name);
+                    sessions.push(parse_session_template(name, &path, companion.is_dir().then_some(companion)));
+                }
+                Some("db") => {
+                    let line = manifest.lines().find(|l| l.starts_with(&format!("{name}.db\t")));
+                    let id = line.and_then(|l| l.split("conversation ").nth(1)).and_then(|r| r.get(..36));
+                    let id = id.unwrap_or_else(|| panic!("MANIFEST.txt names no conversation for {name}.db")).to_owned();
+                    dbs.push(DbTemplate { name, id, src: path });
+                }
+                None if path.is_dir() && !store.join(format!("{name}.jsonl")).is_file() => {
+                    for file in sorted(&path).into_iter().filter(|f| f.extension().is_some_and(|e| e == "jsonl")) {
+                        let member = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                        sessions.push(parse_session_template(format!("{name}/{member}"), &file, None));
+                    }
+                }
+                _ => {}
+            }
+        }
+        StoreTemplates { sessions, dbs }
+    })
+}
+
+fn parse_session_template(name: String, file: &Path, companion: Option<PathBuf>) -> SessionTemplate {
+    let raw_text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let lines: Vec<Value> = raw_text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let head = lines.iter().find(|v| v["sessionId"].is_string() && v["cwd"].is_string());
+    let Some(head) = head else { panic!("{}: no line names its session and cwd", file.display()) };
+    let id = head["sessionId"].as_str().unwrap_or_default().to_owned();
+    let orig_cwd = head["cwd"].as_str().unwrap_or_default().to_owned();
+    let newest_ms = lines.iter().filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).max();
+    SessionTemplate { name, id, orig_cwd, newest_ms, raw_text, companion }
+}
+
+fn write_session(id: &str, orig_cwd: &str, newest_ms: Option<i64>, raw_text: &str, dir: &Path) -> PathBuf {
+    let dir_s = dir.display().to_string();
+    let text = raw_text.replace("\"cwd\":\"/work", &format!("\"cwd\":\"{dir_s}/work"));
+    let cwd = orig_cwd.strip_prefix("/work").map_or_else(|| orig_cwd.to_owned(), |rest| format!("{dir_s}/work{rest}"));
+    if cwd.starts_with(&dir_s) {
+        std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{cwd}: {e}"));
+    }
+    let at = dir.join("claude/projects").join(project_dir(&cwd)).join(format!("{id}.jsonl"));
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
+    }
+    std::fs::write(&at, text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    if let Some(ms) = newest_ms {
+        let opened = std::fs::File::options().write(true).open(&at);
+        let dated = opened.and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())));
+        dated.unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    }
+    at
+}
 
 /// Lays every store fixture out under `dir`: `claude/projects/` as it is; each `store/<name>.jsonl` at
 /// `claude/projects/<cwd>/<sessionId>.jsonl` with `store/<name>/` as its companion folder (`subagents/`); each file
@@ -21,73 +109,26 @@ pub type Ids = BTreeMap<String, String>;
 pub fn lay_out(dir: &Path) -> Ids {
     let fixtures = Path::new(FIXTURES);
     copy_tree(&fixtures.join("claude"), &dir.join("claude"));
-    let store = fixtures.join("store");
-    let manifest = std::fs::read_to_string(store.join("MANIFEST.txt")).unwrap_or_else(|e| panic!("MANIFEST.txt: {e}"));
+    let templates = store_templates();
     let mut ids = Ids::new();
-    for path in sorted(&store) {
-        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("jsonl") => {
-                let (id, at) = session(&path, dir);
-                let companion = store.join(&name);
-                if companion.is_dir() {
-                    copy_tree(&companion, &at.with_extension(""));
-                }
-                ids.insert(name, id);
-            }
-            Some("db") => {
-                let line = manifest.lines().find(|l| l.starts_with(&format!("{name}.db\t")));
-                let id = line.and_then(|l| l.split("conversation ").nth(1)).and_then(|r| r.get(..36));
-                let id = id.unwrap_or_else(|| panic!("MANIFEST.txt names no conversation for {name}.db")).to_owned();
-                let to = dir.join("agy-home/.gemini/antigravity-cli/conversations").join(format!("{id}.db"));
-                copy(&path, &to);
-                ids.insert(name, id);
-            }
-            None if path.is_dir() && !store.join(format!("{name}.jsonl")).is_file() => {
-                for file in sorted(&path).into_iter().filter(|f| f.extension().is_some_and(|e| e == "jsonl")) {
-                    let member = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-                    ids.insert(format!("{name}/{member}"), session(&file, dir).0);
-                }
-            }
-            _ => {}
+    for tpl in &templates.sessions {
+        let at = write_session(&tpl.id, &tpl.orig_cwd, tpl.newest_ms, &tpl.raw_text, dir);
+        if let Some(companion) = &tpl.companion {
+            copy_tree(companion, &at.with_extension(""));
         }
+        ids.insert(tpl.name.clone(), tpl.id.clone());
+    }
+    for db in &templates.dbs {
+        let to = dir.join("agy-home/.gemini/antigravity-cli/conversations").join(format!("{}.db", db.id));
+        copy(&db.src, &to);
+        ids.insert(db.name.clone(), db.id.clone());
     }
     ids
 }
 
-/// Copies one session file to `claude/projects/<cwd>/<sessionId>.jsonl` under `dir`, its `/work…` folder moved under
-/// `dir` and made, dated by its newest line: its id and where it went.
-fn session(file: &Path, dir: &Path) -> (String, PathBuf) {
-    let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    place(&text, dir, &file.display().to_string())
-}
-
-/// `session` for a session's lines `text`, named `what` in a failure.
-fn place(text: &str, dir: &Path, what: &str) -> (String, PathBuf) {
-    let text = text.replace("\"cwd\":\"/work", &format!("\"cwd\":\"{}/work", dir.display()));
-    let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let head = lines.iter().find(|v| v["sessionId"].is_string() && v["cwd"].is_string());
-    let Some(head) = head else { panic!("{what}: no line names its session and cwd") };
-    let (id, cwd) = (head["sessionId"].as_str().unwrap_or_default(), head["cwd"].as_str().unwrap_or_default());
-    if cwd.starts_with(&dir.display().to_string()) {
-        std::fs::create_dir_all(cwd).unwrap_or_else(|e| panic!("{cwd}: {e}"));
-    }
-    let at = dir.join("claude/projects").join(project_dir(cwd)).join(format!("{id}.jsonl"));
-    if let Some(parent) = at.parent() {
-        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
-    }
-    std::fs::write(&at, text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    let newest = lines.iter().filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).max();
-    if let Some(ms) = newest {
-        let opened = std::fs::File::options().write(true).open(&at);
-        let dated = opened.and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())));
-        dated.unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    }
-    (id.to_owned(), at)
-}
-
 /// A message the transcript shows of a Claude fixture session, as a bookmark or a find hit names it: each typed prompt,
 /// and each reply by the first assistant line after its prompt (the turn's uuid) with the reply's text.
+#[derive(Clone)]
 pub struct Message {
     pub uuid: String,
     pub user: bool,
@@ -96,6 +137,11 @@ pub struct Message {
 
 /// Fixture `name`'s messages (`store/<name>.jsonl`), in file order.
 pub fn messages(name: &str) -> Vec<Message> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Vec<Message>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name) {
+        return hit.clone();
+    }
     let file = Path::new(FIXTURES).join("store").join(format!("{name}.jsonl"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let mut out: Vec<Message> = Vec::new();
@@ -122,6 +168,7 @@ pub fn messages(name: &str) -> Vec<Message> {
             _ => {}
         }
     }
+    cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned(), out.clone());
     out
 }
 
@@ -134,50 +181,166 @@ fn project_dir(cwd: &str) -> String {
 /// chained one after another under fresh ids and later times, each prompt ending `Step <n>.`, laid out under `dir` as `lay_out` lays out a fixture; its
 /// id. Only the long-list cases need a session that size, so it is built here rather than checked in.
 pub fn long_session(dir: &Path, turns: u32) -> String {
+    if turns == 2_000 {
+        static LONG_2000: OnceLock<SessionTemplate> = OnceLock::new();
+        let tpl = LONG_2000.get_or_init(|| build_repeated("claude-edit-diff", 2_000, 0xffff_ffff));
+        write_session(&tpl.id, &tpl.orig_cwd, tpl.newest_ms, &tpl.raw_text, dir);
+        return tpl.id.clone();
+    }
     repeated(dir, "claude-edit-diff", turns, 0xffff_ffff)
 }
 
 /// `long_session` over store fixture `template`'s turns, `copies` times, as session number `session`.
 pub fn repeated(dir: &Path, template: &str, copies: u32, session: u32) -> String {
-    let file = Path::new(FIXTURES).join(format!("store/{template}.jsonl"));
+    let tpl = build_repeated(template, copies, session);
+    write_session(&tpl.id, &tpl.orig_cwd, tpl.newest_ms, &tpl.raw_text, dir);
+    tpl.id
+}
+
+enum LinePart {
+    Lit(String),
+    Parent,
+    Step,
+    Ts(i64),
+    Id { index: usize, uuid: bool, raw: String },
+}
+
+/// Compiles `s` into literal chunks and substitution slots so each of `copies` turns emits with no per-turn JSON parse.
+fn compile_line(s: &str, ids: &[String], base_ms: Option<i64>) -> Vec<LinePart> {
+    let mut patterns: Vec<(&str, u8, usize)> = Vec::with_capacity(ids.len() + 3);
+    patterns.push(("\"__CCM_PARENT__\"", 0, 0));
+    patterns.push(("__CCM_STEP__", 1, 0));
+    if base_ms.is_some() {
+        patterns.push(("__CCM_TS__", 2, 0));
+    }
+    for (i, id) in ids.iter().enumerate() {
+        patterns.push((id.as_str(), 3, i));
+    }
+    let mut parts = Vec::new();
+    let mut rest = s;
+    while !rest.is_empty() {
+        let mut best: Option<(usize, usize, u8, usize)> = None;
+        for &(pat, kind, idx) in &patterns {
+            if let Some(pos) = rest.find(pat) {
+                let better = match best {
+                    None => true,
+                    Some((bpos, blen, _, _)) => pos < bpos || (pos == bpos && pat.len() > blen),
+                };
+                if better {
+                    best = Some((pos, pat.len(), kind, idx));
+                }
+            }
+        }
+        let Some((pos, len, kind, idx)) = best else {
+            parts.push(LinePart::Lit(rest.to_owned()));
+            break;
+        };
+        if pos > 0 {
+            parts.push(LinePart::Lit(rest[..pos].to_owned()));
+        }
+        match kind {
+            0 => parts.push(LinePart::Parent),
+            1 => parts.push(LinePart::Step),
+            2 => parts.push(LinePart::Ts(base_ms.unwrap_or(0))),
+            _ => parts.push(LinePart::Id { index: idx, uuid: ids[idx].len() == 36, raw: ids[idx].clone() }),
+        }
+        rest = &rest[pos + len..];
+    }
+    parts
+}
+
+fn build_repeated(template_name: &str, copies: u32, session: u32) -> SessionTemplate {
+    let file = Path::new(FIXTURES).join(format!("store/{template_name}.jsonl"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let template: Vec<Value> =
         text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["uuid"].is_string()).collect();
-    let recorded = template.iter().find_map(|v| v["sessionId"].as_str()).unwrap_or_default().to_owned();
+    let head = template.iter().find(|v| v["sessionId"].is_string() && v["cwd"].is_string());
+    let Some(head) = head else { panic!("{}: no line names its session and cwd", file.display()) };
+    let recorded = head["sessionId"].as_str().unwrap_or_default().to_owned();
+    let orig_cwd = head["cwd"].as_str().unwrap_or_default().to_owned();
     let times: Vec<i64> = template.iter().filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).collect();
     let (first, last) = (times.iter().min().copied().unwrap_or(0), times.iter().max().copied().unwrap_or(0));
     let span = last - first + 1_000;
     let mut ids = Vec::new();
     template.iter().for_each(|v| collect_ids(v, &recorded, &mut ids));
-    // Each copy's first prompt ends `Step <n>.`, so a search can find one copy among them all.
     let first_prompt = template.iter().position(|v| v["type"] == "user" && v["message"]["content"].is_string());
     let id = numbered(session, 0);
-    let (mut out, mut parent) = (String::new(), Value::Null);
+    let last_uuid = template.last().and_then(|v| v["uuid"].as_str()).map(|u| {
+        let idx = ids.iter().position(|x| x == u);
+        (u.to_owned(), idx)
+    });
+    let mut compiled = Vec::with_capacity(template.len());
+    let mut approx_turn_len = 0usize;
+    for (k, line) in template.iter().enumerate() {
+        let mut v = line.clone();
+        let base_ms = v["timestamp"].as_str().and_then(epoch_ms);
+        if k == 0 {
+            v["parentUuid"] = Value::String("__CCM_PARENT__".into());
+        }
+        if Some(k) == first_prompt
+            && let Some(said) = v["message"]["content"].as_str()
+        {
+            v["message"]["content"] = Value::String(format!("{said} Step __CCM_STEP__."));
+        }
+        if base_ms.is_some() {
+            v["timestamp"] = Value::String("__CCM_TS__".into());
+        }
+        let s = v.to_string().replace(&recorded, &id);
+        approx_turn_len += s.len() + 32;
+        compiled.push(compile_line(&s, &ids, base_ms));
+    }
+    let mut out = String::with_capacity(approx_turn_len * copies as usize);
+    let mut prev_parent: Option<String> = None;
     for n in 0..copies {
-        for (k, line) in template.iter().enumerate() {
-            let mut text = line.to_string().replace(&recorded, &id);
-            for (i, old) in ids.iter().enumerate() {
-                let new = if old.len() == 36 { numbered(n, i) } else { format!("{old}_{n}") };
-                text = text.replace(old.as_str(), &new);
+        for parts in &compiled {
+            for part in parts {
+                match part {
+                    LinePart::Lit(s) => out.push_str(s),
+                    LinePart::Parent => match &prev_parent {
+                        None => out.push_str("null"),
+                        Some(p) => {
+                            out.push('"');
+                            out.push_str(p);
+                            out.push('"');
+                        }
+                    },
+                    LinePart::Step => {
+                        let _ = write!(&mut out, "{n}");
+                    }
+                    LinePart::Ts(base) => {
+                        let _ = write_iso(&mut out, *base + i64::from(n) * span);
+                    }
+                    LinePart::Id { index, uuid: true, .. } => {
+                        let _ = write_numbered(&mut out, n, *index);
+                    }
+                    LinePart::Id { uuid: false, raw, .. } => {
+                        out.push_str(raw);
+                        out.push('_');
+                        let _ = write!(&mut out, "{n}");
+                    }
+                }
             }
-            let mut v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
-            if k == 0 {
-                v["parentUuid"] = parent.clone();
-            }
-            if Some(k) == first_prompt
-                && let Some(said) = v["message"]["content"].as_str()
-            {
-                v["message"]["content"] = Value::String(format!("{said} Step {n}."));
-            }
-            if let Some(ms) = v["timestamp"].as_str().and_then(epoch_ms) {
-                v["timestamp"] = Value::String(iso(ms + i64::from(n) * span));
-            }
-            parent = v["uuid"].clone();
-            out.push_str(&v.to_string());
             out.push('\n');
         }
+        prev_parent = last_uuid.as_ref().map(|(raw, idx)| match idx {
+            Some(i) if raw.len() == 36 => numbered(n, *i),
+            Some(_) => format!("{raw}_{n}"),
+            None => raw.clone(),
+        });
     }
-    place(&out, dir, &file.display().to_string()).0
+    let newest_ms = (copies > 0).then(|| last + i64::from(copies - 1) * span).filter(|_| !times.is_empty());
+    SessionTemplate { name: template_name.to_owned(), id, orig_cwd, newest_ms, raw_text: out, companion: None }
+}
+
+fn write_numbered(out: &mut String, turn: u32, i: usize) -> std::fmt::Result {
+    write!(out, "{turn:08x}-{i:04x}-4000-8000-{:012x}", u64::from(turn) << 16 | i as u64)
+}
+
+fn write_iso(out: &mut String, ms: i64) -> std::fmt::Result {
+    let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    let (y, m, d) = civil_from_days(days);
+    let (h, min, s, milli) = (rem / 3_600_000, rem / 60_000 % 60, rem / 1_000 % 60, rem % 1_000);
+    write!(out, "{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z")
 }
 
 /// Every uuid and `toolu_`/`msg_`/`req_` id in `v` but the session's own, once each.

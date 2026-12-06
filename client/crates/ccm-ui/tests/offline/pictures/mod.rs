@@ -1,9 +1,9 @@
 //! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at both window
 //! sizes and in both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the
 //! smallest window and the narrow one), brought to its state through Rune's real input and the hosts `ccm-replay` plays,
-//! settled, checked for the keys it must show and for every layout invariant (`invariants.rs`), then drawn offscreen on
-//! one shared GPU device. Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
-//! in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. `CCM_WRITE_SNAPS=1` also writes each picture as
+//! settled, checked for the keys it must show and for every layout invariant (`invariants.rs`). Every runtime runs with
+//! `support::strict`'s `set_paint_keep_strict(true)`, the in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs
+//! smoke-draw the first case offscreen on Metal; `CCM_WRITE_SNAPS=1` draws every case and writes each picture as
 //! `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under `target/tmp/snaps/` (`support::snap_path`) for the visual pass;
 //! `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose names start so.
 
@@ -85,7 +85,7 @@ pub fn plain() -> Seed {
     Seed::new()
 }
 
-fn render(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool, gpu: &Gpu, seen: &Mutex<Coverage>) -> Vec<String> {
+fn render(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool, draw: Option<&Gpu>, seen: &Mutex<Coverage>) -> Vec<String> {
     let variant = if min_sidebar { "-min-sidebar" } else { "" };
     let name = format!("{}{variant}-{}-{}x{}", case.name, if dark { "dark" } else { "light" }, size.0, size.1);
     let what = name.clone();
@@ -108,7 +108,9 @@ fn render(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool, gpu: &Gp
         let left = nodes.iter().filter(drawn).filter(|n| n.key.as_deref() == Some("actions"));
         failures.extend(left.map(|n| format!("{what}: a turn's hover actions show at {:?}, left by the pointer", n.rect)));
     }
-    picture(rt, gpu, size, &name);
+    if let Some(gpu) = draw {
+        picture(rt, gpu, size, &name);
+    }
     failures
 }
 
@@ -181,10 +183,11 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
         kept.dedup();
         eprintln!("CCM_SNAPS_ONLY={names}: {} renders of {}", runs.len(), kept.join(", "));
     }
+    let write_snaps = std::env::var("CCM_WRITE_SNAPS").as_deref() == Ok("1");
     let next = AtomicUsize::new(0);
     let seen = Mutex::new(Coverage::new());
-    // Half the cores, so sibling worktrees' suites running at the same time still get CPU.
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).max(1);
+    // Half the cores (at most 8): uses lower-power cores under `taskpolicy -c utility` without oversubscribing sibling suites.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(1, 8);
     let cases: std::collections::BTreeSet<&str> = runs.iter().map(|(case, ..)| case.name).collect();
     eprintln!("{} cases, {} renders on {workers} workers", cases.len(), runs.len());
     let failures: Vec<String> = std::thread::scope(|scope| {
@@ -192,8 +195,11 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
             .map(|_| {
                 scope.spawn(|| {
                     let mut failures = Vec::new();
-                    while let Some((case, size, dark, min)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        failures.extend(render(case, *size, *dark, *min, &gpu, &seen));
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((case, size, dark, min)) = runs.get(i) else { break };
+                        let draw = (write_snaps || i == 0).then_some(&gpu);
+                        failures.extend(render(case, *size, *dark, *min, draw, &seen));
                     }
                     failures
                 })

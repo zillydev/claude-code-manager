@@ -121,15 +121,20 @@ smoke-real:
 # since perf's frame-time gates move under load.
 HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
 
+# Keep offline client tests on macOS utility QoS (lower-power cores, no boosted Super-core wattage or disk I/O throttle).
+COOL := $(shell command -v taskpolicy >/dev/null 2>&1 && echo 'taskpolicy -c utility')
+
 # The Rust client (client/), outside the heavy-test lock since nothing here is timed, so sibling worktrees test at once:
-# the in-process tests run directly and the binary's only through app-tests.sh. perf/* and live/* are built, not run.
+# ccm-domain and ccm-ui build without ccm-core's `testkit` dev-dependency so app-tests.sh reuses them without a second
+# compile; ccm-core tests on its own with `testkit`; perf/* and live/* targets are compiled as part of their crates'
+# test runs, not executed.
 test-client:
 	python3 -B scripts/check
 	cd client && cargo fmt --check
-	cd client && cargo clippy --workspace --all-targets --locked -- -D warnings
-	cd client && cargo test --workspace --locked --no-run
-	cd client && cargo test --workspace --exclude ccm-app --locked
-	client/scripts/app-tests.sh
+	cd client && $(COOL) cargo clippy --workspace --all-targets --locked -- -D warnings
+	cd client && $(COOL) cargo test -p ccm-domain -p ccm-ui --locked -- --test-threads=6
+	cd client && $(COOL) cargo test -p ccm-core --locked -- --test-threads=6
+	client/scripts/app-tests.sh -- --test-threads=4
 	bash client/scripts/tests/check_structure_test.sh </dev/null
 	bash client/scripts/tests/app_tests_test.sh </dev/null
 	bash client/scripts/tests/live_tests_test.sh </dev/null

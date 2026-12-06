@@ -25,6 +25,7 @@ fn real(dir: &Path) -> Arc<RealBackend> {
         agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
         config_dir: ConfigDir::new(dir.join("config")),
         cache_dir: None,
+        open_cache: None,
         claude_binary: Some("/usr/bin/false".into()),
         home: Some(dir.to_path_buf()),
         login_path: Arc::new(LoginPath::fixed(None)),

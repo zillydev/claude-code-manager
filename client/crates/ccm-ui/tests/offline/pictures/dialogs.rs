@@ -10,16 +10,16 @@ use super::{Case, cases};
 use crate::support::{CMD, TestApp, click, click_with, cmd, inbox, press, rect, reveal, right_click, settle, type_text};
 
 pub const CASES: [Case; 13] = [
-    Case { name: "quit-guard", seed: cases::rich, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
-    Case { name: "host-guard", seed: cases::rich, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
+    Case { name: "quit-guard", seed: cases::rich_live, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
+    Case { name: "host-guard", seed: cases::rich_live, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
         name: "delete-confirm",
-        seed: cases::rich,
+        seed: cases::rich_live,
         setup: delete_confirm,
         shows: &["delete-dialog", "delete-title", "delete-trash", "delete-permanent"],
         sidebar: false,
     },
-    Case { name: "delete-report", seed: cases::rich, setup: delete_report, shows: &["delete-report"], sidebar: true },
+    Case { name: "delete-report", seed: cases::rich_live, setup: delete_report, shows: &["delete-report"], sidebar: true },
     Case { name: "rename-editor", seed: inbox, setup: rename, shows: &["rename-editor", "rename-field"], sidebar: false },
     Case { name: "note-editor", seed: inbox, setup: note, shows: &["note-editor", "note-field"], sidebar: false },
     Case { name: "tag-editor-empty", seed: inbox, setup: tags_empty, shows: &["tags-editor", "no-tags"], sidebar: false },

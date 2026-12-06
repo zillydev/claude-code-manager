@@ -14,7 +14,7 @@ use super::turns;
 
 /// The tail of one open transcript. `step` reads what changed and answers the delta for it, or `None` when nothing the
 /// view shows did.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Tail {
     Claude(Box<ClaudeTail>),
     Agy(AgyTail),
@@ -39,7 +39,7 @@ impl Tail {
 }
 
 /// Claude's tail: where the render stopped reading, and the state core's incremental render carries between batches.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ClaudeTail {
     pub(super) path: PathBuf,
     pub(super) offset: u64,
@@ -104,7 +104,7 @@ impl ClaudeTail {
 }
 
 /// Agy's tail: the turns the view shows, to compare the next render against.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AgyTail {
     pub(super) db: PathBuf,
     pub(super) project: String,

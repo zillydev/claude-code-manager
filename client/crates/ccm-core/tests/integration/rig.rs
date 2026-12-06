@@ -75,6 +75,7 @@ impl Rig {
             agy_home: Ok(agy_home.clone()),
             config_dir: ConfigDir::new(config.path()),
             cache_dir: None,
+            open_cache: None,
             claude_binary: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
             login_path: Arc::new(LoginPath::fixed(path)),

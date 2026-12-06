@@ -19,7 +19,7 @@ use crate::support::{
 pub const CASES: [Case; 18] = [
     Case {
         name: "sessions",
-        seed: rich,
+        seed: rich_live,
         setup: pick_three,
         shows: &["tab-strip", "sort-bar", "sort-arrow", "bulk-bar", "session-header", "session-prompt", "from", "forks"],
         sidebar: true,
@@ -33,7 +33,13 @@ pub const CASES: [Case; 18] = [
     Case { name: "find-autocomplete", seed: rich, setup: find_complete, shows: &["find-complete"], sidebar: true },
     Case { name: "find-calendar", seed: rich, setup: find_calendar, shows: &["find-calendar"], sidebar: true },
     Case { name: "find-errors", seed: rich, setup: find_errors, shows: &["find-error-0", "find-error-1"], sidebar: true },
-    Case { name: "open-hosts", seed: rich, setup: open_hosts, shows: &["hosts", "open-head", "close-idle", "open-badge"], sidebar: true },
+    Case {
+        name: "open-hosts",
+        seed: rich_live,
+        setup: open_hosts,
+        shows: &["hosts", "open-head", "close-idle", "open-badge"],
+        sidebar: true,
+    },
     Case {
         name: "details",
         seed: rich,
@@ -43,7 +49,7 @@ pub const CASES: [Case; 18] = [
     },
     Case { name: "mode-menu", seed: rich, setup: mode_menu, shows: &["menu", "header-mode"], sidebar: false },
     Case { name: "settings", seed: rich, setup: settings, shows: &["settings", "settings-body"], sidebar: false },
-    Case { name: "close-guard", seed: rich, setup: close_guard, shows: &["guard", "guard-confirm"], sidebar: false },
+    Case { name: "close-guard", seed: rich_live, setup: close_guard, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
         name: "sidebar-collapsed",
         seed: rich,
@@ -80,21 +86,25 @@ fn open(app: &mut TestApp, name: &str) {
     click(&mut app.rt, &row);
 }
 
-/// `inbox`'s marks, the 120-character tag and a note on the long-named worktree's session, an alias on a fork (so its
-/// header says its latest prompt), on a copy whose hosts `ccm-replay` plays: `inbox/login` holds mid-turn,
-/// `inbox/dark` asks a question and `inbox/store` replies and idles.
+/// `inbox`'s marks, the 120-character tag and a note on the long-named worktree's session, and an alias on a fork (so
+/// its header says its latest prompt), on the shared read-only fixtures.
 pub(super) fn rich() -> Seed {
+    Seed::new().meta(|m, ids| {
+        inbox_meta(m, ids);
+        m.tags.push(TagDef { name: LONG_TAG.into(), color: "#db61a2".into(), archived: false });
+        let long = m.sessions.entry(ids[LONG_NAMES].clone()).or_default();
+        long.tags.push(LONG_TAG.into());
+        long.note = Some("Flaky on CI only.".into());
+        m.sessions.entry(ids["lineage-family/fork-a"].clone()).or_default().alias = Some("Lantern, asked again".into());
+    })
+}
+
+/// `rich` on a writable copy whose hosts `ccm-replay` plays: `inbox/login` holds mid-turn, `inbox/dark` asks a
+/// question and `inbox/store` replies and idles.
+pub(super) fn rich_live() -> Seed {
     let turn = Replay::new("claude-wire/turn-reply");
-    Seed::new()
+    rich()
         .copied()
-        .meta(|m, ids| {
-            inbox_meta(m, ids);
-            m.tags.push(TagDef { name: LONG_TAG.into(), color: "#db61a2".into(), archived: false });
-            let long = m.sessions.entry(ids[LONG_NAMES].clone()).or_default();
-            long.tags.push(LONG_TAG.into());
-            long.note = Some("Flaky on CI only.".into());
-            m.sessions.entry(ids["lineage-family/fork-a"].clone()).or_default().alias = Some("Lantern, asked again".into());
-        })
         .replay("inbox/login", turn.clone().hold("end", BEFORE_RESULT))
         .replay("inbox/dark", Replay::new("claude-wire/question"))
         .replay("inbox/store", turn)

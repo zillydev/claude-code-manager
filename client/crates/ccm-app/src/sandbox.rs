@@ -40,6 +40,7 @@ pub fn sandboxed() -> Result<Arc<RealBackend>, String> {
         agy_home: Ok(agy_home),
         config_dir: ConfigDir::new(config),
         cache_dir: None,
+        open_cache: None,
         claude_binary: None,
         home: Some(home),
         login_path: Arc::new(LoginPath::fixed(std::env::var("PATH").ok())),

@@ -29,7 +29,6 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use crate::support::{Seed, TestApp, click, elements, reveal, settle};
-use crate::test_app::long_session;
 
 pub const SCROLL: &str = "transcript-scroll";
 pub const FRAME: f64 = 1.0 / 60.0;
@@ -53,14 +52,9 @@ pub fn opened(seed: Seed, name: &str) -> TestApp {
     app
 }
 
-/// `seed` on a copy holding a 2,000-turn session too, `long`, which it opens.
+/// `seed` on the shared layout holding the generated 2,000-turn session (`long`), which it opens.
 pub fn long_in(seed: Seed) -> TestApp {
-    opened(
-        seed.copy(|root, ids| {
-            ids.insert("long".into(), long_session(root, 2_000));
-        }),
-        "long",
-    )
+    opened(seed.with_long(), "long")
 }
 
 /// The 2,000-turn session open at the window's opening size.

@@ -5,7 +5,6 @@
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, settle};
-use crate::test_app::long_session;
 
 pub const CASES: [Case; 15] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll"], sidebar: false },
@@ -39,11 +38,9 @@ const fn torture_at(name: &'static str, setup: fn(&mut TestApp, (f32, f32))) -> 
     Case { name, seed: plain, setup, shows: &["transcript-scroll"], sidebar: false }
 }
 
-/// A copy of the fixtures holding the generated 2,000-turn session, `long`.
+/// The shared fixtures holding the generated 2,000-turn session, `long`.
 pub(super) fn long_seed() -> Seed {
-    Seed::new().copy(|root, ids| {
-        ids.insert("long".into(), long_session(root, 2_000));
-    })
+    Seed::new().with_long()
 }
 
 /// Opens fixture `name` from the list and lets its transcript land at its end.
