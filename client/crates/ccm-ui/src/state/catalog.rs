@@ -72,6 +72,17 @@ impl std::fmt::Display for Failure {
     }
 }
 
+/// A session `NewSession` minted: the ask it answered, its CLI, its folder and the branch checked out there, and
+/// whether a prompt went to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Created {
+    pub ask: u64,
+    pub provider: Provider,
+    pub cwd: String,
+    pub branch: Option<String>,
+    pub sent: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Deleted {
     pub sessions: Vec<SessionId>,
@@ -106,7 +117,9 @@ pub struct Data {
     pub pictures: Arc<BTreeMap<String, Picture>>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     pub deleted: Option<Arc<Deleted>>,
-    pub created: Option<(SessionId, Provider, String, Option<String>)>,
+    /// Every new session no list holds yet, by id (its new one once the CLI renames it), until a list holds it, it is
+    /// deleted, or the window that showed it leaves it before any prompt went to it.
+    pub created: Arc<BTreeMap<SessionId, Created>>,
     /// The latest forks' answers by ask: the session each made, or why it failed.
     pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
@@ -138,6 +151,7 @@ impl Data {
                     v.viewed += 1;
                 }
                 self.forget_missing_previews(&rows);
+                self.forget_created(|id| rows.iter().any(|r| r.id == *id));
                 let v = &mut self.versions;
                 self.rows = Arc::new(rows);
                 v.sessions += 1;
@@ -194,11 +208,12 @@ impl Data {
                 v.lineage += 1;
             }
             Event::Deleted { sessions, refused, warnings } => {
+                self.forget_created(|id| sessions.contains(id));
                 self.deleted = Some(Arc::new(Deleted { sessions, refused, warnings }));
-                v.outcomes += 1;
+                self.versions.outcomes += 1;
             }
-            Event::SessionCreated { session, provider, cwd, branch } => {
-                self.created = Some((session, provider, cwd, branch));
+            Event::SessionCreated { session, provider, cwd, branch, ask } => {
+                Arc::make_mut(&mut self.created).insert(session, Created { ask, provider, cwd, branch, sent: false });
                 v.outcomes += 1;
             }
             Event::Forked { ask, made, .. } => {
@@ -211,6 +226,19 @@ impl Data {
             }
             Event::SessionRekeyed { from, to } => {
                 self.rekey_chat(&from, &to);
+                if self.created.contains_key(&from) {
+                    let created = Arc::make_mut(&mut self.created);
+                    if let Some(made) = created.remove(&from) {
+                        created.insert(to.clone(), made);
+                    }
+                }
+                if self.viewed.contains_key(&from) {
+                    let viewed = Arc::make_mut(&mut self.viewed);
+                    if let Some(seen) = viewed.remove(&from) {
+                        viewed.insert(to.clone(), seen);
+                    }
+                    self.versions.viewed += 1;
+                }
                 Arc::make_mut(&mut self.rekeyed).insert(from, to);
                 self.versions.outcomes += 1;
             }
@@ -298,6 +326,30 @@ impl Data {
     /// A tag's stored colour, empty for a tag the registry lacks.
     pub fn tag_color(&self, tag: &str) -> &str {
         self.meta.tags.iter().find(|d| d.name == tag).map_or("", |d| d.color.as_str())
+    }
+
+    /// A prompt went to `session`: if it is a new one, leaving it no longer lets it go.
+    pub(super) fn sent_to(&mut self, session: &SessionId) {
+        if self.created.get(session).is_some_and(|c| !c.sent)
+            && let Some(made) = Arc::make_mut(&mut self.created).get_mut(session)
+        {
+            made.sent = true;
+        }
+    }
+
+    /// The new session `session` leaves if no prompt went to it; true when it did.
+    pub(super) fn forget_unsent(&mut self, session: &SessionId) -> bool {
+        self.created.get(session).is_some_and(|c| !c.sent) && self.forget_created(|id| id == session)
+    }
+
+    /// The new sessions `gone` names leave; true when any did.
+    pub(super) fn forget_created(&mut self, gone: impl Fn(&SessionId) -> bool) -> bool {
+        if !self.created.keys().any(&gone) {
+            return false;
+        }
+        Arc::make_mut(&mut self.created).retain(|id, _| !gone(id));
+        self.versions.outcomes += 1;
+        true
     }
 
     /// A window showed `session` up to its turn at `at_ms`; false when it had been seen that far already.

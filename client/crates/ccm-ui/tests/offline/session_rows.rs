@@ -6,7 +6,7 @@ use ccm_domain::backend::meta::SessionMeta;
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::support::{LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, inbox, paints_in, rect_in, reveal};
+use crate::support::{LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal};
 
 #[test]
 fn rows_go_by_alias_then_title_and_show_the_prompt_only_when_it_differs() {
@@ -169,6 +169,31 @@ fn an_unread_row_is_bold_until_a_window_shows_it_and_a_newer_turn_makes_it_unrea
     app.land_turn("inbox/dark");
     assert_eq!(elements(&app.rt).label_in(&target, "status"), Some("unread"), "a turn nobody has seen");
     assert_eq!(app.rt.state.active_id(), Some(&app.sid("inbox/login")));
+}
+
+#[test]
+fn a_reply_shown_in_a_window_without_focus_stays_unread_until_that_window_has_focus() {
+    let mut app = Seed::new().copied().size(TALL).start();
+    let (target, id) = (app.row("inbox/dark"), app.sid("inbox/dark"));
+    let (_, mut other) = app.second_window(Some(id.clone()));
+    app.pump_with(&mut [&mut other], "the other window showing it", |_, others| others[0].state.active_id() == Some(&id));
+    let status = |rt: &Runtime<State>| elements(rt).label_in(&target, "status").map(str::to_owned);
+    assert_eq!(status(&app.rt).as_deref(), Some("idle"));
+    app.land_turn("inbox/dark");
+    app.pump_with(&mut [&mut other], "the turn in both windows", |rt, others| {
+        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id == id).and_then(|r| r.last_event_ms);
+        last(rt) == last(others[0])
+    });
+    // Each window takes what the other marked read on its next frame.
+    frames(&mut [&mut app.rt, &mut other]);
+    frames(&mut [&mut app.rt, &mut other]);
+    let unread = |rt: &Runtime<State>| rt.state.data().row(&id).is_some_and(|r| rt.state.data().unread(r));
+    assert!(unread(&app.rt) && unread(&other), "shown in a window on another Space, so nobody has read it");
+    assert_eq!(status(&app.rt).as_deref(), Some("unread"));
+    app.rt.window_focus(false);
+    other.window_focus(true);
+    app.pump_with(&mut [&mut other], "read once its window has focus", |rt, others| !unread(rt) && !unread(others[0]));
+    assert_eq!(status(&app.rt).as_deref(), Some("idle"));
 }
 
 #[test]

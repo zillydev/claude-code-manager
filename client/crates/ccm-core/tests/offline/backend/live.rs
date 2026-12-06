@@ -1,9 +1,11 @@
 //! What the backend sends on its own: the poller's list (a new file, a host's state laid over its row, a session an
 //! outside CLI runs), a follower's deltas for its view only, and the status file, written only while Settings ask for it
-//! and it changed, and removed at the quit.
+//! and it changed, and removed at the quit; a session is read there only while a window with focus shows it.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use ccm_core::persist::ConfigStore;
 use ccm_core::real::agy_store;
@@ -16,6 +18,9 @@ use serde_json::Value;
 use super::{Rig, claude, failed, turn_lines};
 use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
 use crate::{MAIN, ended, sid};
+
+/// A second window beside `MAIN`.
+const OTHER: &str = "window#2";
 
 const LIVE: &str = "bbbbbbbb-2222-4222-8222-000000000002";
 
@@ -235,6 +240,59 @@ fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
     rig.chat(&s, ChatCommand::Stop);
     rig.host_state(&s, SessionState::Idle);
     rig.backend.shutdown();
+}
+
+/// 2026-11-30T11:00:00Z, which `store::line`'s timestamps count seconds from.
+const LINES_FROM_MS: i64 = 1_796_036_400_000;
+
+#[test]
+fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_that_window_has_focus() {
+    let clock = Arc::new(AtomicI64::new(LINES_FROM_MS + 60_000));
+    let at = |second: i64| LINES_FROM_MS + second * 1_000;
+    let ticks = Arc::clone(&clock);
+    let mut rig = Rig::with(|dirs, config| {
+        write_session(&dirs.claude, "-work-app", LIVE, &exchange(1, None, "first"));
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut settings = store.load();
+        settings.integrations.publish_status = true;
+        store.save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
+        config.clock = Arc::new(move || ticks.load(Ordering::Relaxed));
+    });
+    let path = rig.dirs().config.join("session-status.rune.json");
+    let file = rig.dirs().claude.join("projects/-work-app").join(format!("{LIVE}.jsonl"));
+    let s = sid(LIVE);
+    let state = |rig: &mut Rig, what: &str| {
+        // The worker takes commands in order: once the settings asked after them arrive, every window command landed.
+        rig.send(Command::LoadSettings);
+        rig.until(what, |e| matches!(e, Event::Settings(_)));
+        rig.backend.poll_now();
+        status(&path).and_then(|(_, doc)| state_of(&doc, &s))
+    };
+    let reply = |rig: &mut Rig, n: u8, second: u32| {
+        append(&file, &line(text_reply(&format!("msg_{n}"), "more"), LIVE, n, Some(n - 1), second));
+        rig.send(Command::LoadSessions);
+        rig.sessions_until("the newer reply", |rows| rows.iter().any(|r| r.id == s && r.last_event_ms == Some(at(i64::from(second)))));
+    };
+    rig.window(MAIN);
+    rig.window(OTHER);
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
+    assert_eq!(state(&mut rig, "read while shown with focus"), None, "{:?}", status(&path));
+
+    rig.send(Command::WindowFocused { key: OTHER.into() });
+    reply(&mut rig, 3, 120);
+    clock.store(at(180), Ordering::Relaxed);
+    assert_eq!(state(&mut rig, "focus in the other window").as_deref(), Some("unread"), "shown, but in a window nobody is looking at");
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    assert_eq!(state(&mut rig, "its window focused again"), None, "read once its window has focus");
+
+    // Another app or Space takes focus: no window of this app has it.
+    rig.send(Command::WindowBlurred { key: MAIN.into() });
+    reply(&mut rig, 4, 240);
+    clock.store(at(300), Ordering::Relaxed);
+    assert_eq!(state(&mut rig, "the app in the background").as_deref(), Some("unread"));
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    assert_eq!(state(&mut rig, "the app back"), None);
 }
 
 /// A prompt line written `ago` seconds before now, so its turn is the CLI's move.

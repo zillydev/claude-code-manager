@@ -307,7 +307,7 @@ impl Data {
 
     /// The CLI `session` runs under: the list's, else the new session's, else what its host said.
     pub fn provider_of(&self, session: &SessionId) -> Option<Provider> {
-        let created = self.created.as_ref().filter(|(id, ..)| id == session).map(|(_, p, ..)| *p);
+        let created = self.created.get(session).map(|c| c.provider);
         self.row(session).map(|r| r.provider).or(created).or_else(|| Some(self.chat_of(session)?.info.as_ref()?.provider))
     }
 

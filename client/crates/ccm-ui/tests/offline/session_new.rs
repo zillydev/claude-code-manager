@@ -1,7 +1,9 @@
 //! "+ Claude ▾": the main part starts a session of the last-picked CLI in the filtered folder (else the newest
 //! session's); the ▾ picks the CLI, remembers it in Settings and then lists recent folders, a typed path (a leading `~`
 //! expanded) and the folder dialog; `SessionCreated` opens the new session in the window that asked, carrying the tags
-//! the list is filtered by.
+//! the list is filtered by. Each window keeps its own unsent session beside another window's, and an Agy session keeps
+//! its pane, box and tags through the rekey its first send brings. A new session's first reply landing while its window
+//! has no focus reads unread.
 
 use std::path::PathBuf;
 
@@ -9,7 +11,7 @@ use ccm_domain::{Provider, SessionId};
 use ccm_ui::State;
 use rune::{FileDialogKind, Key, Mods, Runtime};
 
-use crate::support::{TALL, TestApp, click, elements, inbox, menu_item, press, settle, stored_meta, stored_settings, type_text};
+use crate::support::{Replay, TALL, TestApp, click, elements, inbox, menu_item, press, settle, stored_meta, stored_settings, type_text};
 
 fn app() -> TestApp {
     inbox().size(TALL).start()
@@ -27,6 +29,17 @@ fn created(app: &mut TestApp) -> SessionId {
     let listed = |rt: &Runtime<State>, id: &SessionId| rt.state.rows().iter().any(|r| &r.id == id);
     app.pump_until("the new session", |rt| rt.state.active_id().is_some_and(|id| !listed(rt, id)));
     app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"))
+}
+
+/// Whether the window shows a session the list does not hold yet.
+fn fresh(rt: &Runtime<State>) -> bool {
+    rt.state.active_id().is_some_and(|id| !rt.state.rows().iter().any(|r| &r.id == id))
+}
+
+/// Whether the window draws a new session's pane: its header over its box, never the empty state.
+fn new_pane_up(rt: &Runtime<State>) -> bool {
+    let tree = elements(rt);
+    tree.has("new-session-header") && tree.has("composer") && !tree.has("empty-state")
 }
 
 /// `path` as the app shows it: under the user's home with `~`.
@@ -150,4 +163,94 @@ fn other_folder_asks_the_folder_dialog_and_starts_in_what_it_answers() {
     created(&mut app);
     let want = shown(&app.rt, &elsewhere.display().to_string());
     assert!(facts(&app.rt).contains(&want), "{want} in {:?}", facts(&app.rt));
+}
+
+#[test]
+fn an_agy_first_send_follows_agys_own_id_with_the_pane_and_box_up_before_any_list_holds_it() {
+    let seed = inbox().size(TALL).settings(|c| c.ui.default_new_provider = Provider::Agy);
+    let mut app = seed.replay_agy(Replay::new("agy-wire/acp-session")).start();
+    click(&mut app.rt, "new-session");
+    let minted = created(&mut app);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "hi");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    app.pump_until("agy's own id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
+    assert!(fresh(&app.rt), "no list holds agy's id yet");
+    assert!(new_pane_up(&app.rt), "the pane and box stay up through the rekey: {:?}", elements(&app.rt).texts_under("main"));
+    assert_eq!(elements(&app.rt).label_in("new-session-header", "provider"), Some("agy"));
+}
+
+#[test]
+fn two_windows_each_keep_the_unsent_session_they_started() {
+    let mut app = app();
+    let (_, mut other) = app.second_window(None);
+    click(&mut app.rt, "new-session");
+    app.pump_until("the first window's new session", fresh);
+    let first = app.rt.state.active_id().cloned();
+    click(&mut other, "new-session");
+    app.pump_with(&mut [&mut other], "the second window's new session", |_, others| fresh(others[0]));
+    assert_eq!(app.rt.state.active_id(), first.as_ref(), "the first window still shows its own");
+    assert_ne!(other.state.active_id(), first.as_ref());
+    for rt in [&app.rt, &other] {
+        assert!(new_pane_up(rt), "a session started in another window leaves this one's up");
+    }
+
+    // Both ask at once, for the same CLI in the same folder: each opens the session its own ask made.
+    click(&mut app.rt, "new-session");
+    click(&mut other, "new-session");
+    let (was_mine, was_theirs) = (app.rt.state.active_id().cloned(), other.state.active_id().cloned());
+    let moved = |rt: &Runtime<State>, was: &Option<SessionId>| fresh(rt) && rt.state.active_id() != was.as_ref();
+    app.pump_with(&mut [&mut other], "both new sessions", |rt, others| moved(rt, &was_mine) && moved(others[0], &was_theirs));
+    app.quiet();
+    other.frame(0.0);
+    assert_ne!(app.rt.state.active_id(), other.state.active_id(), "each window opens the session it asked for");
+    for rt in [&app.rt, &other] {
+        assert!(new_pane_up(rt));
+    }
+}
+
+/// Picks the filter tag `name`, so a new session takes it.
+fn filter_by_tag(rt: &mut Runtime<State>, name: &str) {
+    click(rt, "filter-tags");
+    let item = menu_item(rt, name);
+    click(rt, &item);
+    press(rt, Key::Escape, Mods::default());
+}
+
+#[test]
+fn an_agy_session_keeps_the_filters_tags_through_the_rekey_its_first_send_brings() {
+    let seed = inbox().size(TALL).settings(|c| c.ui.default_new_provider = Provider::Agy);
+    let mut app = seed.replay_agy(Replay::new("agy-wire/acp-session")).start();
+    filter_by_tag(&mut app.rt, "bug");
+    click(&mut app.rt, "new-session");
+    let minted = created(&mut app);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "hi");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    app.pump_until("agy's own id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
+    let agys = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    let config = app.config.clone();
+    let (to, from) = (agys.clone(), minted.clone());
+    app.pump_until("the tags stored under agy's id", move |_| {
+        let doc = ccm_core::persist::MetaStore::new(config.meta_json()).load().map(|s| s.doc).unwrap_or_default();
+        doc.sessions.get(to.as_str()).is_some_and(|m| m.tags == ["bug"]) && !doc.sessions.contains_key(from.as_str())
+    });
+    let shown = app.rt.state.data().meta.sessions.get(agys.as_str()).map(|m| m.tags.clone());
+    assert_eq!(shown, Some(vec!["bug".to_owned()]), "every window's copy follows too, so the filter keeps admitting it");
+}
+
+#[test]
+fn a_new_sessions_first_reply_landing_while_its_window_has_no_focus_reads_unread() {
+    let mut app = inbox().copied().size(TALL).start();
+    click(&mut app.rt, "new-session");
+    let made = created(&mut app);
+    let cwd = app.rt.state.fresh_session().map(|(_, cwd)| cwd.to_owned()).unwrap_or_else(|| panic!("not a new session"));
+    app.advance_clock(1_000);
+    app.rt.window_focus(false);
+    app.land_first_turn(&made, &cwd);
+    let unread = |rt: &Runtime<State>| rt.state.data().row(&made).is_some_and(|r| rt.state.data().unread(r));
+    assert!(unread(&app.rt), "the first reply landed on another Space, so nobody has read it");
+    app.rt.window_focus(true);
+    app.rt.frame(0.0);
+    assert!(!unread(&app.rt), "read once its window has focus");
 }

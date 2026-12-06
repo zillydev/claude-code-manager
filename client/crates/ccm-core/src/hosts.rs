@@ -132,7 +132,7 @@ impl Hosts {
     /// any other back.
     pub fn handle(&self, command: Command) -> Option<Command> {
         match command {
-            Command::NewSession { provider, cwd } => self.step(|s| s.new_session(provider, cwd)),
+            Command::NewSession { provider, cwd, ask } => self.step(|s| s.new_session(provider, cwd, ask)),
             Command::Chat { session, window, command } => self.step(|s| s.chat(&session, &window, command)),
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
             Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),

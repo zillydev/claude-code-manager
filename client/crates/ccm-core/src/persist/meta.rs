@@ -133,6 +133,7 @@ pub fn edited(current: &MetaDoc, command: MetaCommand) -> MetaDoc {
                 None => e.bookmarks.push(message),
             })
         }
+        MetaCommand::Rekey { from, to } => rekeyed(current, from.as_str(), to.as_str()),
     };
     merge::normalized(doc)
 }
@@ -145,6 +146,26 @@ fn trimmed(text: Option<String>) -> Option<String> {
 fn with_entry(doc: &MetaDoc, session: &str, edit: impl FnOnce(&mut ccm_domain::backend::meta::SessionMeta)) -> MetaDoc {
     let mut doc = doc.clone();
     edit(doc.sessions.entry(session.to_owned()).or_default());
+    doc
+}
+
+/// `from`'s entry moved under `to`: `to`'s own alias and note win, and tags and bookmarks join, `to`'s first.
+fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
+    let mut doc = doc.clone();
+    let Some(moved) = doc.sessions.remove(from) else { return doc };
+    let e = doc.sessions.entry(to.to_owned()).or_default();
+    e.alias = e.alias.take().or(moved.alias);
+    e.note = e.note.take().or(moved.note);
+    for tag in moved.tags {
+        if !e.tags.contains(&tag) {
+            e.tags.push(tag);
+        }
+    }
+    for mark in moved.bookmarks {
+        if !e.bookmarks.contains(&mark) {
+            e.bookmarks.push(mark);
+        }
+    }
     doc
 }
 

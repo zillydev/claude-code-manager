@@ -251,11 +251,20 @@ impl Shared {
         view
     }
 
-    /// A number no view or fork ask has had: a fork's answer names its ask.
+    /// A number no view, fork ask or new-session ask has had: a fork's or new session's answer names its ask.
     pub(super) fn next_number(&self) -> u64 {
         let mut registry = lock(&self.registry);
         registry.numbers += 1;
         registry.numbers
+    }
+
+    /// `by` left the new session `session`: unless a prompt went to it or another window shows it, nothing reaches it
+    /// again. A sent one stays until the list holds it, since the user can open it again before then.
+    pub(in crate::state) fn abandoned(&self, by: &WindowKey, session: &SessionId) {
+        let shown = lock(&self.registry).windows.iter().any(|(key, slot)| key != by && slot.showing.as_ref() == Some(session));
+        if !shown && lock(&self.catalog).forget_unsent(session) {
+            self.wake_all(None);
+        }
     }
 
     /// Wakes `key`'s window, so its next poll runs.
@@ -335,6 +344,13 @@ impl Shared {
         }
         let failed = |name: &str| events.iter().any(|e| matches!(e, Event::Failed { what, .. } if what == name));
         let (unsaved, unwritten) = (failed(SETTINGS_FAILURE), failed(META_FAILURE));
+        let rekeyed: Vec<(SessionId, SessionId)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::SessionRekeyed { from, to } => Some((from.clone(), to.clone())),
+                _ => None,
+            })
+            .collect();
         let addressed: Vec<Event> = {
             let mut catalog = lock(&self.catalog);
             catalog.now_ms = self.now_ms();
@@ -347,6 +363,12 @@ impl Shared {
         }
         if unwritten {
             self.edit_meta(MetaCommand::Load);
+        }
+        // The tags a new session took from the filters (and anything else set before the CLI named it) follow it.
+        for (from, to) in rekeyed {
+            if lock(&self.catalog).meta.sessions.contains_key(from.as_str()) {
+                self.edit_meta(MetaCommand::Rekey { from, to });
+            }
         }
         let oldest = self.open_keys().into_iter().next();
         for event in addressed {

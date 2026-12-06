@@ -26,13 +26,17 @@ pub fn on_close(s: &mut State, _tx: &mut Tx) {
 }
 
 /// `App::on_focus`: a link with no better window goes to the window focused last, and so does a blocked quit's dialog.
-/// A window losing focus closes its menus, as native menus do.
+/// Only a focused window reads what it shows, so taking focus marks its session read. A window losing focus closes its
+/// menus, as native menus do.
 pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    s.window_focused = focused;
     if focused {
         s.shared.focused(&s.key);
         s.shared.send(Command::WindowFocused { key: s.key.to_string() });
         s.chat_refocused();
+        s.seen_active();
     } else {
+        s.shared.send(Command::WindowBlurred { key: s.key.to_string() });
         s.close_menu();
     }
     tx.live_only();

@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn each_followed_event_has_its_line() {
-        let created = |provider| Event::SessionCreated { session: id("s1"), provider, cwd: "/tmp/x".into(), branch: None };
+        let created = |provider| Event::SessionCreated { session: id("s1"), provider, cwd: "/tmp/x".into(), branch: None, ask: 1 };
         assert_eq!(line(&created(Provider::Claude)).as_deref(), Some("ccm-live: session claude s1"));
         assert_eq!(line(&created(Provider::Agy)).as_deref(), Some("ccm-live: session agy s1"));
         let rekeyed = Event::SessionRekeyed { from: id("s1"), to: id("s2") };

@@ -113,36 +113,46 @@ impl HostWatch {
     }
 }
 
-/// The open windows as the status file needs them: each one's OS window number and the session it shows.
+/// The open windows as the status file needs them: each one's OS window number, the session it shows, and which one
+/// has focus. Only the focused window's session is being read: one behind another app or on another Space is not.
 #[derive(Default)]
 pub(super) struct Windows {
     pub(super) numbers: BTreeMap<String, i64>,
-    pub(super) shows: BTreeMap<String, SessionId>,
+    shows: BTreeMap<String, SessionId>,
+    focused: Option<String>,
 }
 
 impl Windows {
-    /// Applies a window command; the sessions whose showing it started or ended (each is looked at until then).
+    /// The session the focused window shows.
+    pub(super) fn read(&self) -> Option<&SessionId> {
+        self.shows.get(self.focused.as_ref()?)
+    }
+
+    /// Applies a window command; the sessions read until now: the one read before it and the one read after.
     pub(super) fn apply(&mut self, command: &ccm_domain::Command) -> Vec<SessionId> {
         use ccm_domain::Command;
+        let before = self.read().cloned();
         match command {
-            Command::WindowOpened { key, window_number } => {
-                if let Some(number) = window_number {
-                    self.numbers.insert(key.clone(), *number);
-                }
-                Vec::new()
+            Command::WindowOpened { key, window_number: Some(number) } => {
+                self.numbers.insert(key.clone(), *number);
             }
-            Command::WindowShows { key, session } => {
-                let before = match session {
-                    Some(session) => self.shows.insert(key.clone(), session.clone()),
-                    None => self.shows.remove(key),
-                };
-                before.into_iter().chain(session.clone()).collect()
+            Command::WindowShows { key, session: Some(session) } => {
+                self.shows.insert(key.clone(), session.clone());
+            }
+            Command::WindowShows { key, session: None } => {
+                self.shows.remove(key);
             }
             Command::WindowClosed { key } => {
                 self.numbers.remove(key);
-                self.shows.remove(key).into_iter().collect()
+                self.shows.remove(key);
+                self.focused.take_if(|f| f == key);
             }
-            _ => Vec::new(),
+            Command::WindowFocused { key } => self.focused = Some(key.clone()),
+            Command::WindowBlurred { key } => {
+                self.focused.take_if(|f| f == key);
+            }
+            _ => {}
         }
+        before.into_iter().chain(self.read().cloned()).collect()
     }
 }

@@ -92,7 +92,7 @@ fn a_fresh_session_follows_the_id_agy_minted() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
-    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: h.work().display().to_string() });
+    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: h.work().display().to_string(), ask: 1 });
     let Some(Event::SessionCreated { session: minted, .. }) = h.drain().last().cloned() else { panic!("a created session") };
     h.send(&minted, MAIN, "hi");
     let host = next(&started);
@@ -241,7 +241,7 @@ fn a_rekeyed_host_stays_its_windows_and_its_session_starts_again_under_the_new_i
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
-    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: h.work().display().to_string() });
+    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: h.work().display().to_string(), ask: 1 });
     let Some(Event::SessionCreated { session: minted, .. }) = h.drain().last().cloned() else { panic!("a created session") };
     h.send(&minted, MAIN, "hi");
     let host = next(&started);

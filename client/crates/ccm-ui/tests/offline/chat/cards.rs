@@ -113,6 +113,7 @@ fn a_card_shown_again_anywhere_restarts_its_dwell_in_every_window() {
             app.pump_with(&mut [&mut other], "the card in the other window", |_, others| others[0].find("card-option-0").is_some());
             Some(other)
         } else {
+            app.rt.window_focus(false);
             app.rt.window_focus(true);
             app.rt.frame(0.0);
             None

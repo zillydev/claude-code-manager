@@ -72,4 +72,10 @@ pub enum MetaCommand {
         session: SessionId,
         message: String,
     },
+    /// The CLI renamed `from` (`Event::SessionRekeyed`): its alias, note, tags and bookmarks move to `to`, filling in
+    /// what `to` lacks.
+    Rekey {
+        from: SessionId,
+        to: SessionId,
+    },
 }

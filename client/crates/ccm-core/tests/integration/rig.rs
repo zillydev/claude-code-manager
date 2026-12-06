@@ -110,7 +110,7 @@ impl Rig {
         };
         rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
         rig.send(Command::WindowListening { key: MAIN.into() });
-        rig.send(Command::NewSession { provider, cwd: rig.cwd.display().to_string() });
+        rig.send(Command::NewSession { provider, cwd: rig.cwd.display().to_string(), ask: 1 });
         let at = rig.wait(0, "the new session", |e| matches!(e, Event::SessionCreated { .. }));
         let Event::SessionCreated { session, .. } = &rig.seen[at] else { panic!("not a SessionCreated") };
         let session = session.clone();

@@ -57,6 +57,7 @@ impl Shared {
         let mut out = Vec::new();
         if let ChatCommand::Send { prompt, text, .. } = &command {
             let mut catalog = lock(&self.catalog);
+            catalog.sent_to(session);
             let provider = catalog.provider_of(session);
             let doc = Arc::clone(&catalog.composer);
             let chat = catalog.chat_mut(session);

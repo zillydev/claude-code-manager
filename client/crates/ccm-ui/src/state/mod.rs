@@ -37,7 +37,7 @@ use ccm_domain::appearance::{self, Mode};
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
-use ccm_domain::{Provider, SessionId, SessionRow, WindowKey};
+use ccm_domain::{SessionId, SessionRow, WindowKey};
 use rune::ColorScheme;
 
 pub use catalog::{Data, Deleted, Failure, Preview, Versions};
@@ -70,6 +70,8 @@ pub struct State {
     key: WindowKey,
     /// The native window's number as last announced to the backend.
     window_number: Option<u32>,
+    /// The native window has focus: only then is what it shows being read.
+    window_focused: bool,
     /// The project filter seeded from Settings' default, until the list says whether that project still has sessions.
     default_unchecked: bool,
     /// When the time filter next lets a listed row go, by the backend's clock.
@@ -106,8 +108,8 @@ pub struct State {
     /// them; then that answer, until dismissed.
     pending_delete: Option<(Vec<SessionId>, Option<Arc<Deleted>>)>,
     delete_report: Option<Arc<Deleted>>,
-    /// The new session this window asked for (and the one created before it), until `SessionCreated` names it.
-    pending_new: Option<(Provider, String, Option<SessionId>)>,
+    /// The ask of the new session this window asked for, until `SessionCreated` answers it.
+    pending_new: Option<u64>,
     pub overlays: Overlays,
     /// The in-session find bar.
     pub find_bar: FindBar,
@@ -141,6 +143,7 @@ impl State {
             shared,
             key,
             window_number: None,
+            window_focused: false,
             default_unchecked: false,
             relist_at: None,
             scheme: None,
@@ -301,10 +304,19 @@ impl State {
         }
     }
 
-    /// The open session is read up to its last turn, in every window.
+    /// The open session is read up to its last turn, in every window, while this window has focus: a reply landing in
+    /// a window behind another app or on another Space stays unread until the user comes back to it. A new session no
+    /// list holds yet is read up to now, so its first reply has a mark to be newer than.
     fn seen_active(&mut self) {
-        let Some(row) = self.active.as_ref().and_then(|id| self.data.row(id)) else { return };
-        let (id, at) = (row.id.clone(), last_turn_ms(row));
+        if !self.window_focused {
+            return;
+        }
+        let Some(id) = self.active.clone() else { return };
+        let at = match self.data.row(&id) {
+            Some(row) => last_turn_ms(row),
+            None if self.data.created.contains_key(&id) => self.shared.now_ms(),
+            None => return,
+        };
         if self.data.view(&id, at) {
             self.shared.viewed(&self.key, &id, at);
         }

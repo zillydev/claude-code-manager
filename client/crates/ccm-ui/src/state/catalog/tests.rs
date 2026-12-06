@@ -34,7 +34,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::MessagePreviews { session: s.clone(), previews: vec![preview] },
         Event::Lineage { session: s.clone(), nodes: Vec::new() },
         Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
-        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into(), branch: None },
+        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask: 1 },
         Event::Forked { from: s.clone(), ask: 1, made: Ok(sid("f")) },
         Event::SessionRekeyed { from: s.clone(), to: sid("t") },
         Event::Failed { what: "delete".into(), error: "gone".into() },
@@ -86,6 +86,37 @@ fn the_newest_meta_rev_wins() {
     assert_eq!((data.meta_rev, data.meta.sessions["s"].note.as_deref()), (Some(3), Some("new")));
     data.absorb(Event::Meta { rev: 3, doc: meta("same rev, rewritten") });
     assert_eq!(data.meta.sessions["s"].note.as_deref(), Some("same rev, rewritten"));
+}
+
+#[test]
+fn each_new_session_is_kept_by_id_through_its_rekey_until_a_list_holds_it_or_it_is_deleted() {
+    let mut data = Data::default();
+    let made = |id: &str, ask| Event::SessionCreated { session: sid(id), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask };
+    let asks = |data: &Data| data.created.iter().map(|(id, c)| (id.as_str().to_owned(), c.ask)).collect::<Vec<_>>();
+    data.absorb(made("a", 1));
+    data.absorb(made("b", 2));
+    assert_eq!(asks(&data), [("a".into(), 1), ("b".into(), 2)], "a second window's new session leaves the first's");
+    data.absorb(Event::SessionRekeyed { from: sid("a"), to: sid("agys") });
+    assert_eq!(asks(&data), [("agys".into(), 1), ("b".into(), 2)], "the rekey moves it to agy's id, ask and all");
+    assert_eq!(data.provider_of(&sid("agys")), Some(Provider::Agy));
+    data.absorb(Event::Sessions(vec![row("agys")]));
+    assert_eq!(asks(&data), [("b".into(), 2)], "a listed session is the list's");
+    data.absorb(Event::Deleted { sessions: vec![sid("b")], refused: Vec::new(), warnings: Vec::new() });
+    assert!(data.created.is_empty());
+}
+
+#[test]
+fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() {
+    let mut data = Data::default();
+    for (id, ask) in [("unsent", 1), ("sent", 2)] {
+        data.absorb(Event::SessionCreated { session: sid(id), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask });
+    }
+    data.sent_to(&sid("sent"));
+    assert!(data.forget_unsent(&sid("unsent")));
+    assert!(!data.forget_unsent(&sid("sent")), "the user can still open it again before discovery lists it");
+    data.absorb(Event::SessionRekeyed { from: sid("sent"), to: sid("agys") });
+    assert!(!data.forget_unsent(&sid("agys")), "sent, under its new id too");
+    assert_eq!(data.created.keys().map(SessionId::as_str).collect::<Vec<_>>(), ["agys"]);
 }
 
 fn row(id: &str) -> SessionRow {

@@ -140,7 +140,7 @@ impl State {
             return None;
         }
         let (_, cwd) = self.fresh_session()?;
-        let branch = self.data.created.as_ref().and_then(|(.., branch)| branch.clone());
+        let branch = self.active.as_ref().and_then(|id| self.data.created.get(id)?.branch.clone());
         let project = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd).to_owned();
         let now = self.shared.now_ms();
         let mut here: Vec<_> = self.data.rows.iter().filter(|r| r.cwd.as_deref() == Some(cwd)).collect();

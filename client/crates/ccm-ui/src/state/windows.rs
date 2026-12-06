@@ -196,11 +196,9 @@ impl State {
             self.pending_delete = None;
             self.delete_report = Some(done);
         }
-        if let (Some((provider, cwd, before)), Some((session, made_by, made_in, _))) = (&self.pending_new, &self.data.created)
-            && (provider, cwd) == (made_by, made_in)
-            && before.as_ref() != Some(session)
+        if let Some(ask) = self.pending_new
+            && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == ask).map(|(id, _)| id.clone())
         {
-            let session = session.clone();
             self.pending_new = None;
             self.created(session);
         }

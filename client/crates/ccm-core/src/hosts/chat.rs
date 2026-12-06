@@ -22,12 +22,12 @@ use crate::util::now_ms;
 pub const CLOSE_REFUSED: &str = "The session is waiting for your answer.";
 
 impl Step<'_> {
-    pub(super) fn new_session(&mut self, provider: Provider, cwd: String) {
+    pub(super) fn new_session(&mut self, provider: Provider, cwd: String, ask: u64) {
         let Ok(session) = SessionId::new(uuid::Uuid::new_v4().to_string()) else { return };
         self.st.catalog.insert(session.clone(), (provider, Some(cwd.clone())));
         self.st.minted.insert(session.clone());
         let branch = (self.inner.stores.branch_of)(std::path::Path::new(&cwd));
-        self.emit(Event::SessionCreated { session, provider, cwd, branch });
+        self.emit(Event::SessionCreated { session, provider, cwd, branch, ask });
     }
 
     pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {

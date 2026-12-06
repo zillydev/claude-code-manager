@@ -52,6 +52,28 @@ fn a_missing_file_is_created_and_a_save_round_trips() {
 }
 
 #[test]
+fn a_rekey_moves_a_sessions_meta_to_its_new_id_filling_in_what_that_one_lacks() {
+    let dir = temp();
+    let store = store_in(dir.path());
+    let sid = |raw: &str| ccm_domain::SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"));
+    let apply = |command| store.apply(command).unwrap_or_else(|e| panic!("{e}")).doc;
+    apply(MetaCommand::SetTags { session: sid("minted"), tags: vec!["bug".into()] });
+    apply(MetaCommand::SetNote { session: sid("minted"), note: Some("from the start screen".into()) });
+    let doc = apply(MetaCommand::Rekey { from: sid("minted"), to: sid("agys") });
+    assert!(!doc.sessions.contains_key("minted"), "nothing stays under the old id");
+    let moved = &doc.sessions["agys"];
+    assert_eq!((moved.tags.as_slice(), moved.note.as_deref()), (&["bug".to_owned()][..], Some("from the start screen")));
+
+    apply(MetaCommand::SetTags { session: sid("second"), tags: vec!["wip".into()] });
+    apply(MetaCommand::SetNote { session: sid("agys"), note: Some("kept".into()) });
+    let doc = apply(MetaCommand::Rekey { from: sid("second"), to: sid("agys") });
+    let joined = &doc.sessions["agys"];
+    assert_eq!((joined.tags.as_slice(), joined.note.as_deref()), (&["bug".to_owned(), "wip".to_owned()][..], Some("kept")));
+    let unchanged = apply(MetaCommand::Rekey { from: sid("never-tagged"), to: sid("other") });
+    assert_eq!(unchanged, doc, "a session with no meta moves nothing");
+}
+
+#[test]
 fn partial_json_fills_defaults_and_empty_fields_are_not_written() {
     let dir = temp();
     let store = store_in(dir.path());

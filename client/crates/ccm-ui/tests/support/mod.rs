@@ -309,6 +309,8 @@ impl Seed {
         let rt = strict(app, size, dark);
         let mut app =
             TestApp { rt, backend, root, ids, config, clock, holds, holding: BTreeMap::new(), wakes, _config: config_dir, _copy: copy };
+        // A launch's window comes up with focus, as on the desktop; a second window has it only once a case gives it.
+        app.rt.window_focus(true);
         if mounted {
             let empty = app.ids.is_empty();
             let loaded = |rt: &Runtime<State>| {
@@ -413,6 +415,37 @@ impl TestApp {
         std::io::Write::write_all(&mut out, format!("{reply}\n").as_bytes()).unwrap_or_else(|e| panic!("{e}"));
         let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
         self.poll_until(&format!("{name}'s newer turn"), |rt| last(rt) == Some(now));
+        self.settle();
+    }
+
+    /// The first turn of new session `id` lands in its own file under `cwd`'s project folder, as its CLI writes it after
+    /// the first prompt: fixture `inbox/dark`'s first prompt and last reply, stamped now. Frames until the list holds it.
+    /// Only on a copy of the fixtures.
+    pub fn land_first_turn(&mut self, id: &SessionId, cwd: &str) {
+        assert!(self._copy.is_some(), "land_first_turn writes to the store: start the app on Seed::copy");
+        let template = session_file(&self.root, self.id("inbox/dark"));
+        let text = std::fs::read_to_string(&template).unwrap_or_else(|e| panic!("{}: {e}", template.display()));
+        let lines: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let first = |kind: &str| lines.iter().find(|v| v["type"] == kind).cloned();
+        let (Some(mut prompt), Some(mut reply)) = (first("user"), lines.iter().rev().find(|v| v["type"] == "assistant").cloned()) else {
+            panic!("inbox/dark has no prompt and reply")
+        };
+        let now = self.now_ms();
+        let uuid = |n: i64| format!("{:08x}-0000-4000-8000-{:012x}", (now + n) & 0xffff_ffff, (now + n) & 0xffff_ffff_ffff);
+        for (n, line) in [&mut prompt, &mut reply].into_iter().enumerate() {
+            let n = i64::try_from(n).unwrap_or_default();
+            line["sessionId"] = id.as_str().into();
+            line["cwd"] = cwd.into();
+            line["uuid"] = uuid(n).into();
+            line["parentUuid"] = if n == 0 { serde_json::Value::Null } else { uuid(n - 1).into() };
+            line["timestamp"] = fixtures::iso(now).into();
+        }
+        let dir: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let file = self.root.join("claude/projects").join(dir).join(format!("{id}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap_or(&self.root)).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&file, format!("{prompt}\n{reply}\n")).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let id = id.clone();
+        self.poll_until("the new session listed", move |rt| rt.state.data().row(&id).is_some());
         self.settle();
     }
 

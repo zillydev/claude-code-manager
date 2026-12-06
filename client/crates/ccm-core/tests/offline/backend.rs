@@ -165,7 +165,7 @@ impl Rig {
 
     /// A new session in the work folder, as `NewSession` minted it.
     pub fn new_session(&mut self, provider: Provider) -> SessionId {
-        self.send(Command::NewSession { provider, cwd: self.dirs().work.display().to_string() });
+        self.send(Command::NewSession { provider, cwd: self.dirs().work.display().to_string(), ask: 1 });
         match self.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) {
             Event::SessionCreated { session, .. } => session,
             other => panic!("{other:?}"),

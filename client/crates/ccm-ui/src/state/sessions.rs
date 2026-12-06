@@ -121,13 +121,13 @@ impl State {
         self.filter_folder().or_else(default).or_else(|| recent_folders(&self.data.rows, 1).pop()).or_else(|| home.map(str::to_owned))
     }
 
-    /// A new `provider` session in `cwd` (a leading `~` expanded); `SessionCreated` opens it here. A folder that is not
-    /// absolute once expanded (`~bob/x`, a relative path) starts nothing.
+    /// A new `provider` session in `cwd` (a leading `~` expanded); the `SessionCreated` answering its ask opens it here.
+    /// A folder that is not absolute once expanded (`~bob/x`, a relative path) starts nothing.
     pub fn new_session(&mut self, provider: Provider, cwd: &str) {
         let Some(cwd) = absolute(cwd, self.shared.home()) else { return };
-        let before = self.data.created.as_ref().map(|(id, ..)| id.clone());
-        self.pending_new = Some((provider, cwd.clone(), before));
-        self.shared.send(Command::NewSession { provider, cwd });
+        let ask = self.shared.next_number();
+        self.pending_new = Some(ask);
+        self.shared.send(Command::NewSession { provider, cwd, ask });
     }
 
     /// The CLI "+ New" starts: the last one picked from its ▾.
@@ -163,8 +163,8 @@ impl State {
     /// The open session when it is one just created and not listed yet: its CLI and folder.
     pub fn fresh_session(&self) -> Option<(Provider, &str)> {
         let active = self.active.as_ref()?;
-        let (id, provider, cwd, _) = self.data.created.as_ref().filter(|(id, ..)| self.data.row(id).is_none())?;
-        (id == active).then_some((*provider, cwd.as_str()))
+        let made = self.data.created.get(active).filter(|_| self.data.row(active).is_none())?;
+        Some((made.provider, made.cwd.as_str()))
     }
 
     /// The selection footer's Delete: asks first.

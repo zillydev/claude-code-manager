@@ -118,6 +118,7 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         provider: Provider::Claude,
         cwd: "/w".into(),
         branch: None,
+        ask: 0,
     };
     assert_eq!(created, want);
 }

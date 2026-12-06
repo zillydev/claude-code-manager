@@ -2,7 +2,7 @@
 //! re-discovers when the roots' signature moves, sends the list with each session's state laid over it (its host's,
 //! else core's verdict on the probe), follows a new session's view once its file is listed, and publishes the status
 //! file when Settings ask for it. It wakes every `RealConfig::poll_interval` and at once when a host's state changes
-//! or a window shows another session; it never sleeps.
+//! or a window shows another session or takes focus; it never sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -125,9 +125,9 @@ impl Shared {
     fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
         let activity = self.hosts.activity();
-        let (numbers, shown) = {
+        let (numbers, read) = {
             let windows = lock(&self.windows);
-            (windows.numbers.clone(), windows.shows.values().cloned().collect::<Vec<_>>())
+            (windows.numbers.clone(), windows.read().cloned())
         };
         let now = self.now_ms();
         let mut status = lock(&self.status);
@@ -138,8 +138,9 @@ impl Shared {
         for a in &activity {
             status.started.entry(a.session.clone()).or_insert(now);
         }
-        // A session a window shows is being looked at: it never turns unread under the user's eyes.
-        for session in shown {
+        // The session a focused window shows never turns unread under the user's eyes; one in a window nobody is
+        // looking at (behind another app, on another Space) does.
+        if let Some(session) = read {
             status.last_viewed.insert(session, now);
         }
         let hosted: Vec<HostedSession> = activity

@@ -187,7 +187,7 @@ fn a_new_sessions_prompts_are_written_ahead_under_its_folder_until_its_cli_takes
     let mut h = Harness::new(factory);
     h.window(MAIN);
     let work = path(&h.work());
-    h.cmd(Command::NewSession { provider: Provider::Claude, cwd: work.clone() });
+    h.cmd(Command::NewSession { provider: Provider::Claude, cwd: work.clone(), ask: 1 });
     let Event::SessionCreated { session: s, .. } = h.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
         panic!("not a SessionCreated")
     };

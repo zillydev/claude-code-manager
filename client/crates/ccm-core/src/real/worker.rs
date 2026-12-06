@@ -36,7 +36,14 @@ pub(super) fn run(shared: &Arc<Shared>, jobs: &Receiver<Job>, done: &Sender<()>)
 
 impl Shared {
     pub(super) fn handle(&self, command: Command) {
-        let window_change = matches!(command, Command::WindowOpened { .. } | Command::WindowShows { .. } | Command::WindowClosed { .. });
+        let window_change = matches!(
+            command,
+            Command::WindowOpened { .. }
+                | Command::WindowShows { .. }
+                | Command::WindowClosed { .. }
+                | Command::WindowFocused { .. }
+                | Command::WindowBlurred { .. }
+        );
         if window_change {
             let looked_at = lock(&self.windows).apply(&command);
             self.viewed(&looked_at);
@@ -96,6 +103,8 @@ impl Shared {
                 let read = read.map(|i| ImageAttachment { media_type: i.media_type, base64: i.data });
                 self.push([Event::ImageRead { path, read }]);
             }
+            // Only what is read changes, which `Windows` took above.
+            Command::WindowBlurred { .. } => {}
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
         }
     }

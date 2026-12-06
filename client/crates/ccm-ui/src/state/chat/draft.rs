@@ -78,9 +78,10 @@ impl State {
     }
 
     /// The start screen is left unsent: its draft and pick go back under its folder's key, its text after the text
-    /// another start screen already parked there.
+    /// another start screen already parked there, and the session itself is let go.
     pub(super) fn park_fresh(&mut self) {
         let Some((fresh, cwd)) = self.chat.fresh.take() else { return };
+        self.shared.abandoned(&self.key, &fresh);
         let (from, to) = (session_key(&fresh), folder_key(&cwd));
         self.shared.compose(ComposerCommand::MoveDraft { from: from.clone(), to: to.clone() });
         let doc = self.shared.composer_doc();

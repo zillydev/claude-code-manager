@@ -50,7 +50,7 @@ fn steps(at: &Path, rows: &[Row]) -> String {
 /// A fresh Agy session, already followed to the id agy minted for it once its first prompt `text` went.
 fn started(h: &mut Harness, text: &str) -> (SessionId, PromptId) {
     h.window(MAIN);
-    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: path(&h.work()) });
+    h.cmd(Command::NewSession { provider: Provider::Agy, cwd: path(&h.work()), ask: 1 });
     let Some(Event::SessionCreated { session: minted, .. }) = h.drain().last().cloned() else { panic!("a created session") };
     let prompt = h.send(&minted, MAIN, text);
     let Event::SessionRekeyed { to, .. } = h.until("the rekey", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == minted))

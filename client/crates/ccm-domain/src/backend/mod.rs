@@ -55,11 +55,13 @@ pub enum Command {
     CloseTranscript {
         view: u64,
     },
-    /// Mint a session id for a new conversation in `cwd`; answered by `Event::SessionCreated`. No CLI starts until the
-    /// first `ChatCommand::Send` (a host is spawned lazily, never on open).
+    /// Mint a session id for a new conversation in `cwd`; answered by `Event::SessionCreated` under the same `ask`, so
+    /// only the window that asked opens it. No CLI starts until the first `ChatCommand::Send` (a host is spawned lazily,
+    /// never on open).
     NewSession {
         provider: Provider,
         cwd: String,
+        ask: u64,
     },
     /// Talk to a session's host. Every answer arrives as `Event::Chat`. `window` is the sending window's key: its first
     /// `Send` claims the session's host for it, and another window's sends are refused while it owns the host.
@@ -115,7 +117,12 @@ pub enum Command {
     WindowClosed {
         key: String,
     },
+    /// The window took focus: a link with no better window goes to it, and what it shows is being read.
     WindowFocused {
+        key: String,
+    },
+    /// The window lost focus (another app, window or Space took it): what it shows is no longer being read.
+    WindowBlurred {
         key: String,
     },
     /// The window `key` shows `session` (or nothing), for link routing and the status file.
@@ -168,6 +175,9 @@ pub enum Event {
         /// The git branch checked out in `cwd` (a short sha when detached), for the start screen.
         #[serde(default)]
         branch: Option<String>,
+        /// The `NewSession` ask this answers.
+        #[serde(default)]
+        ask: u64,
     },
     Chat(ChatEnvelope),
     /// The CLI named the session anew (agy's `session/new` mints its own id): every later event says `to`, and a window
