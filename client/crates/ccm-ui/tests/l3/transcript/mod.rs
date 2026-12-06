@@ -22,48 +22,50 @@ mod modes;
 mod rows;
 mod scroll;
 mod select;
-mod shots;
 mod tables;
 mod widths;
 
-use std::sync::Arc;
-
-use ccm_core::FakeBackend;
-use ccm_core::fake::ScenarioData;
-use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::session_rows::ns;
-use crate::support::{click, data, elements, reveal, runtime_with, settle, sid};
+use crate::support::{Seed, TestApp, click, elements, reveal, settle};
+use crate::test_app::long_session;
 
 pub const SCROLL: &str = "transcript-scroll";
 pub const FRAME: f64 = 1.0 / 60.0;
 
-/// The app on `data` at `size`, dark, with session `id` opened from the list and settled.
-pub fn opened(d: ScenarioData, id: &str, size: (f32, f32)) -> (Arc<FakeBackend>, Runtime<State>) {
-    let backend = Arc::new(FakeBackend::from_data(d));
-    let mut rt = runtime_with(Arc::clone(&backend), size, true);
-    open(&mut rt, id);
-    (backend, rt)
-}
-
-/// Presses session `id` in the list and lets its transcript land.
-pub fn open(rt: &mut Runtime<State>, id: &str) {
+/// Presses fixture `name`'s session in the list, waits for its transcript and lets it settle.
+pub fn open(app: &mut TestApp, name: &str) {
+    let id = app.id(name).to_owned();
     let key = format!("session:{id}");
-    reveal(rt, &key);
-    click(rt, &key);
-    settle(rt);
+    reveal(&mut app.rt, &key);
+    click(&mut app.rt, &key);
+    app.pump_until(&format!("{name}'s transcript"), |rt| {
+        rt.state.transcript_view().session().is_some_and(|s| s.as_str() == id) && !rt.state.transcript_view().turns().is_empty()
+    });
+    settle(&mut app.rt);
 }
 
-/// `long-session`'s one session, open at the window's opening size.
-pub fn long() -> (Arc<FakeBackend>, Runtime<State>) {
-    opened(data("long-session"), &ns(0xa01), ccm_ui::tokens::WINDOW)
+/// `seed` started with fixture `name` open.
+pub fn opened(seed: Seed, name: &str) -> TestApp {
+    let mut app = seed.start();
+    open(&mut app, name);
+    app
 }
 
-/// The first `idle` session's id, which `idle_with` fills.
-pub fn first_idle() -> &'static str {
-    ccm_core::fake::SESSION_IDS[0]
+/// `seed` on a copy holding a 2,000-turn session too, `long`, which it opens.
+pub fn long_in(seed: Seed) -> TestApp {
+    opened(
+        seed.copy(|root, ids| {
+            ids.insert("long".into(), long_session(root, 2_000));
+        }),
+        "long",
+    )
+}
+
+/// The 2,000-turn session open at the window's opening size.
+pub fn long() -> TestApp {
+    long_in(Seed::new())
 }
 
 /// The drawn rows' keys, top to bottom.
@@ -96,38 +98,6 @@ pub fn wheel(rt: &mut Runtime<State>, dy: f32) {
 
 pub fn at_bottom(rt: &Runtime<State>) -> bool {
     rt.scroll_at_bottom(SCROLL) == Some(true)
-}
-
-/// A turn of `kind` with head `uuid`.
-pub fn turn(uuid: &str, kind: TurnKind) -> Turn {
-    Turn {
-        uuid: uuid.into(),
-        uuids: vec![uuid.into()],
-        sent_as: None,
-        merged_uuids: vec![],
-        message_ids: vec![],
-        fork_uuid: Some(uuid.into()),
-        at_ms: Some(1_764_720_000_000),
-        kind,
-    }
-}
-
-pub fn user(uuid: &str, text: &str) -> Turn {
-    turn(uuid, TurnKind::User { text: text.into(), images: vec![] })
-}
-
-pub fn reply(uuid: &str, text: &str) -> Turn {
-    turn(uuid, TurnKind::Assistant { model: Some("claude-opus-4-5".into()), effort: None, blocks: vec![Block::Text { text: text.into() }] })
-}
-
-/// `idle` with its first session's file replaced by `turns`.
-pub fn idle_with(turns: Vec<Turn>) -> ScenarioData {
-    let mut d = data("idle");
-    let first = sid(ccm_core::fake::SESSION_IDS[0]);
-    if let Some(t) = d.transcripts.get_mut(&first) {
-        t.turns = turns;
-    }
-    d
 }
 
 /// The texts drawn under the element keyed `key`.

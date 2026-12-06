@@ -5,27 +5,37 @@
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use crate::support::{click, cmd, escape, menu_item, press, rect, runtime, type_text};
+use crate::support::{Seed, busy, click, cmd, escape, inbox, menu_item, press, rect, type_text};
 use crate::transcript::{FRAME, SCROLL, at_bottom, long, wheel};
 
 /// Fails naming `what`, and every element still in motion, when the frame after its commit still animates or anything
-/// is still fading out.
+/// is still fading out. A long list mounts the rows past its fold over the next frames, moving nothing already drawn:
+/// those frames may ask for more, but none may move anything.
 pub fn still(rt: &mut Runtime<State>, what: &str) {
-    let animates = rt.frame(FRAME);
-    let between = |v: f32| v > 0.0 && v < 1.0;
-    let moving: Vec<String> = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.exiting || e.moving || e.revealing || e.scrolling || between(e.hover) || between(e.press))
-        .map(|e| {
-            format!(
-                "{} (moving {}, revealing {}, scrolling {}, hover {}, press {})",
-                e.path, e.moving, e.revealing, e.scrolling, e.hover, e.press
-            )
-        })
-        .collect();
-    assert!(!animates && moving.is_empty(), "{what}: the frame after the commit still animates: {moving:#?}");
+    for _ in 0..MOUNT_FRAMES {
+        let animates = rt.frame(FRAME);
+        let between = |v: f32| v > 0.0 && v < 1.0;
+        let moving: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.exiting || e.moving || e.revealing || e.scrolling || between(e.hover) || between(e.press))
+            .map(|e| {
+                format!(
+                    "{} (moving {}, revealing {}, scrolling {}, hover {}, press {})",
+                    e.path, e.moving, e.revealing, e.scrolling, e.hover, e.press
+                )
+            })
+            .collect();
+        assert!(moving.is_empty(), "{what}: the frame after the commit still animates: {moving:#?}");
+        if !animates {
+            return;
+        }
+    }
+    panic!("{what}: the view never settled");
 }
+
+/// The frames a long list takes to mount what lies past its fold.
+const MOUNT_FRAMES: usize = 4;
 
 /// Two seconds of frames: any loop on the dot would move its opacity within them.
 const PULSE_FRAMES: usize = 120;
@@ -38,56 +48,58 @@ fn hover(rt: &mut Runtime<State>, key: &str) {
 
 #[test]
 fn settings_menus_tabs_filters_and_hovers_land_in_the_frame_that_commits_them() {
-    let mut rt = runtime("inbox");
-    still(&mut rt, "the opened window");
+    let mut app = inbox().start();
+    let rt = &mut app.rt;
+    still(rt, "the opened window");
 
-    cmd(&mut rt, ',');
-    still(&mut rt, "Settings opening");
-    click(&mut rt, "settings-default-mode");
-    still(&mut rt, "the mode picker opening");
-    escape(&mut rt);
-    still(&mut rt, "the mode picker closing");
-    click(&mut rt, "settings-close");
-    still(&mut rt, "Settings closing");
+    cmd(rt, ',');
+    still(rt, "Settings opening");
+    click(rt, "settings-default-mode");
+    still(rt, "the mode picker opening");
+    escape(rt);
+    still(rt, "the mode picker closing");
+    click(rt, "settings-close");
+    still(rt, "Settings closing");
     assert!(!rt.state.settings_open());
 
     for tab in ["tab-bookmarks", "tab-find", "tab-open", "tab-sessions"] {
-        click(&mut rt, tab);
-        still(&mut rt, &format!("switching to {tab}"));
+        click(rt, tab);
+        still(rt, &format!("switching to {tab}"));
     }
 
-    click(&mut rt, "filter-time");
-    still(&mut rt, "the time menu opening");
-    let day = menu_item(&rt, "Last 24 hours");
-    click(&mut rt, &day);
-    still(&mut rt, "a time filter thinning the list");
-    click(&mut rt, "filters-clear");
-    still(&mut rt, "the filters clearing");
-    click(&mut rt, "session-filter");
-    type_text(&mut rt, "zz-no-session-says-this");
-    still(&mut rt, "the name box emptying the list");
-    press(&mut rt, Key::Escape, Mods::default());
-    click(&mut rt, "filters-clear");
-    still(&mut rt, "the list coming back");
+    click(rt, "filter-time");
+    still(rt, "the time menu opening");
+    let day = menu_item(rt, "Last 24 hours");
+    click(rt, &day);
+    still(rt, "a time filter thinning the list");
+    click(rt, "filters-clear");
+    still(rt, "the filters clearing");
+    click(rt, "session-filter");
+    type_text(rt, "zz-no-session-says-this");
+    still(rt, "the name box emptying the list");
+    press(rt, Key::Escape, Mods::default());
+    click(rt, "filters-clear");
+    still(rt, "the list coming back");
 
-    let row = format!("session:{}", rt.state.rows()[0].id);
-    hover(&mut rt, &row);
-    still(&mut rt, "a row's hover fill and ⋯");
-    hover(&mut rt, "sidebar-handle");
-    still(&mut rt, "the pointer leaving the row");
-    let [x, y, w, h] = rect(&rt, &row);
+    let row = rt.state.visible().next().map(|r| format!("session:{}", r.id)).unwrap_or_else(|| panic!("no row"));
+    hover(rt, &row);
+    still(rt, "a row's hover fill and ⋯");
+    hover(rt, "sidebar-handle");
+    still(rt, "the pointer leaving the row");
+    let [x, y, w, h] = rect(rt, &row);
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     rt.frame(0.0);
-    still(&mut rt, "a row's menu opening");
-    escape(&mut rt);
-    still(&mut rt, "a row's menu closing");
+    still(rt, "a row's menu opening");
+    escape(rt);
+    still(rt, "a row's menu closing");
 }
 
 #[test]
 fn a_running_sessions_dot_holds_still() {
-    let mut rt = runtime("busy");
-    assert!(rt.state.rows().iter().any(|r| r.state.is_busy()), "busy runs a session");
+    let mut app = busy(Seed::new(), "inbox/login");
+    let rt = &mut app.rt;
+    assert!(rt.state.rows().iter().any(|r| r.state.is_busy()), "a session runs");
     let mut seen = Vec::new();
     for _ in 0..PULSE_FRAMES {
         rt.frame(FRAME);
@@ -95,7 +107,7 @@ fn a_running_sessions_dot_holds_still() {
     }
     assert!(!seen.is_empty(), "a status dot draws");
     assert!(seen.iter().all(|&o| o == 1.0), "a running dot's opacity moves: {seen:?}");
-    still(&mut rt, "a running session's dot");
+    still(rt, "a running session's dot");
 }
 
 /// The transcript's scroll offset as the last frame drew it.
@@ -123,8 +135,9 @@ fn jumps(rt: &mut Runtime<State>, key: &str, want: impl Fn(&Runtime<State>) -> b
 
 #[test]
 fn the_jump_buttons_land_in_the_frame_that_commits_them() {
-    let (_backend, mut rt) = long();
-    wheel(&mut rt, 2000.0);
-    jumps(&mut rt, "jump-top", |rt| offset(rt) == 0.0);
-    jumps(&mut rt, "jump-latest", at_bottom);
+    let mut app = long();
+    let rt = &mut app.rt;
+    wheel(rt, 2000.0);
+    jumps(rt, "jump-top", |rt| offset(rt) == 0.0);
+    jumps(rt, "jump-latest", at_bottom);
 }

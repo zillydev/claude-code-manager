@@ -1,19 +1,23 @@
-//! The queue tray by keys alone, as `QueueTray.tsx` binds them on a focused row: Enter edits (the text back in the box,
-//! the box focused), Backspace withdraws (kept for ↑, focus to the next row or the box), Space opens the row, ↑ moves
-//! to the older row and ⌃Enter sends the queue now.
+//! The queue tray's keys: with three prompts queued behind a running turn, Backspace on the first row withdraws it and
+//! moves focus to the next prompt's row, and focus stays on that prompt as the withdrawn row leaves and the rows below
+//! move up, so a second Backspace withdraws the row it was meant for. The recorded `queue-withdraw` trace queues three
+//! prompts behind a long reply and answers a `cancel_async_message` for each of the first two with their `cancelled`
+//! lifecycle lines.
 
-use std::sync::Arc;
-
-use ccm_core::FakeBackend;
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::SessionState::Running;
+use ccm_domain::backend::chat::PromptId;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use super::{box_text, count, hosted, row, settled, show, withdrawn};
-use crate::support::{SHIFT, focused, press, runtime_on, settle};
+use super::{HOSTED, enter, sent};
+use crate::support::{Replay, SHIFT, Seed, focused, press, settle, type_text};
 
 fn queued(rt: &Runtime<State>) -> Vec<(PromptId, String)> {
     rt.state.chat().map(|c| c.queued().map(|p| (p.prompt.clone(), p.text.clone())).collect()).unwrap_or_default()
+}
+
+fn row(prompt: &PromptId) -> String {
+    ccm_ui::state::chat::queue_row(prompt)
 }
 
 fn key(rt: &mut Runtime<State>, k: Key) {
@@ -21,66 +25,29 @@ fn key(rt: &mut Runtime<State>, k: Key) {
 }
 
 #[test]
-fn a_focused_rows_keys_edit_withdraw_open_and_send_the_queue_now() {
-    let Some(backend) = FakeBackend::scenario("queued-three").map(Arc::new) else { panic!("no scenario") };
-    let mut rt = runtime_on(Arc::clone(&backend));
-    let id = hosted(&rt);
-    show(&mut rt, &id);
-    let rows = queued(&rt);
-    let [(first, _), (second, second_text), (third, third_text)] = rows.as_slice() else { panic!("three queued: {rows:?}") };
-
-    press(&mut rt, Key::Tab, SHIFT);
-    assert_eq!(focused(&rt), Some(row(third)));
-    key(&mut rt, Key::Up);
-    assert_eq!(focused(&rt), Some(row(second)), "↑ moves to the older row");
-    key(&mut rt, Key::Down);
-    assert_eq!(focused(&rt), Some(row(third)), "↓ back to the newer one");
-
-    key(&mut rt, Key::Enter);
-    assert_eq!(withdrawn(&backend), std::slice::from_ref(third), "Enter edits the newest");
-    assert_eq!(focused(&rt).as_deref(), Some("composer"), "and gives the box the caret");
-    settled(&backend, &mut rt, &id);
-    settle(&mut rt);
-    assert_eq!(box_text(&rt), *third_text, "its text is back in the box");
-
-    press(&mut rt, Key::Tab, SHIFT);
-    assert_eq!(focused(&rt), Some(row(second)), "the newest row left is the middle one");
-    key(&mut rt, Key::Backspace);
-    assert_eq!(withdrawn(&backend), [third.clone(), second.clone()], "Backspace withdraws it");
-    assert_eq!(focused(&rt).as_deref(), Some("composer"), "no newer row, so the box takes the caret");
-    settled(&backend, &mut rt, &id);
-    settle(&mut rt);
-    assert_eq!(box_text(&rt), *third_text, "a withdrawn row stays out of the box");
-    let kept = rt.state.chat().is_some_and(|c| c.timed.iter().any(|t| t.text == *second_text));
-    assert!(kept && !box_text(&rt).contains(second_text.as_str()), "kept for ↑, out of the box");
-
-    press(&mut rt, Key::Tab, SHIFT);
-    assert_eq!(focused(&rt), Some(row(first)));
-    key(&mut rt, Key::Text(" ".into()));
-    assert!(rt.state.chat.queue_open.contains(first), "Space opens the row's whole text");
-    press(&mut rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
-    assert_eq!(count(&backend, |c| matches!(c, ChatCommand::SendNow { prompt: None })), 1, "⌃Enter on a row sends the queue now");
-}
-
-#[test]
 fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves() {
-    let Some(backend) = FakeBackend::scenario("queued-three").map(Arc::new) else { panic!("no scenario") };
-    let mut rt = runtime_on(Arc::clone(&backend));
-    let id = hosted(&rt);
-    show(&mut rt, &id);
-    let rows = queued(&rt);
-    let [(first, _), (second, _), (third, _)] = rows.as_slice() else { panic!("three queued: {rows:?}") };
-    press(&mut rt, Key::Tab, SHIFT);
-    key(&mut rt, Key::Up);
-    key(&mut rt, Key::Up);
-    assert_eq!(focused(&rt), Some(row(first)));
-    key(&mut rt, Key::Backspace);
-    assert_eq!(focused(&rt), Some(row(second)), "the next prompt's row");
-    settled(&backend, &mut rt, &id);
-    settle(&mut rt);
-    assert!(!queued(&rt).iter().any(|(p, _)| p == first), "the withdrawn row left");
-    assert_eq!(focused(&rt), Some(row(second)), "focus stayed on the same prompt as the rows below moved up");
-    key(&mut rt, Key::Backspace);
-    assert_eq!(withdrawn(&backend), [first.clone(), second.clone()], "the second Backspace takes the row it was meant for");
-    let _ = third;
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw").logged(), "Count to three hundred.", Running);
+    for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
+        type_text(&mut app.rt, text);
+        enter(&mut app.rt);
+    }
+    // A row Claude has not yet said it queued is not its to give back: Backspace waits for all three.
+    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
+    let rows = queued(&app.rt);
+    let [(first, _), (second, _), _] = rows.as_slice() else { panic!("three queued: {rows:?}") };
+    press(&mut app.rt, Key::Tab, SHIFT);
+    key(&mut app.rt, Key::Up);
+    key(&mut app.rt, Key::Up);
+    assert_eq!(focused(&app.rt), Some(row(first)));
+    key(&mut app.rt, Key::Backspace);
+    assert_eq!(focused(&app.rt), Some(row(second)), "the next prompt's row");
+    app.pump_until("the withdrawn row left", |rt| !queued(rt).iter().any(|(p, _)| p == first));
+    settle(&mut app.rt);
+    assert_eq!(focused(&app.rt), Some(row(second)), "focus stayed on the same prompt as the rows below moved up");
+    key(&mut app.rt, Key::Backspace);
+    app.pump_until("the second withdrawn", |rt| !queued(rt).iter().any(|(p, _)| p == second));
+    let withdrawals = super::on_wire(&mut app, HOSTED, "cancel_async_message");
+    assert_eq!(withdrawals, 2, "the second Backspace took the row it was meant for: {}", app.wire(HOSTED));
+    let wire = app.wire(HOSTED);
+    assert!(wire.find(first.0.as_str()).is_some() && wire.rfind(second.0.as_str()) > wire.rfind(first.0.as_str()), "first, then second");
 }

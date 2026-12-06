@@ -1,5 +1,6 @@
-//! L3 in process: the whole app (`ccm_ui::app`) on `FakeBackend` scenarios and on `RealBackend` over the store
-//! fixtures (`TestApp`) under `headless_runtime`, one test target so cargo runs every case in one parallel harness.
+//! L3 in process: the whole app (`ccm_ui::app`) on `RealBackend` over the captured store fixtures (`TestApp`), its CLIs
+//! `ccm-replay` playing recorded traces, under `headless_runtime`; one test target so cargo runs every case in one
+//! parallel harness.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

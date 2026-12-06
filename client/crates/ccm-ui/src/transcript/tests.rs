@@ -151,28 +151,15 @@ fn a_copied_turn_draws_at_twice_its_size_until_it_would_pass_the_texture_limit()
     assert_eq!(capture_scale(0.0, 16384.0), Some(2.0));
 }
 
-/// The torture session's "Mix quotes and lists." reply parses as lists inside quotes inside lists all the way down,
-/// never as indented code (a line indented past its container's content reads as code).
+/// The torture "Mix quotes and lists." reply (`ccm-core/tests/fixtures/transcripts/torture-mix.md`) parses as lists
+/// inside quotes inside lists all the way down, never as indented code (a line indented past its container's content
+/// reads as code).
 #[test]
 fn the_torture_mix_nests_lists_and_quotes_in_each_other_all_the_way_down() {
-    use ccm_domain::backend::transcript::{Block, TurnKind};
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-    let Some(d) = ccm_core::fake::scenario_data("torture-formatting") else { panic!("no torture scenario") };
-    let turns = d.transcripts.values().flat_map(|t| &t.turns);
-    let mut after_prompt = false;
-    let mut mix = None;
-    for turn in turns {
-        match &turn.kind {
-            TurnKind::User { text, .. } => after_prompt = text == "Mix quotes and lists.",
-            TurnKind::Assistant { blocks, .. } if after_prompt => {
-                mix = blocks.iter().find_map(|b| if let Block::Text { text } = b { Some(text.clone()) } else { None });
-                break;
-            }
-            _ => {}
-        }
-    }
-    let Some(mix) = mix else { panic!("no mix reply") };
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccm-core/tests/fixtures/transcripts/torture-mix.md");
+    let mix = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let (mut depth, mut deepest, mut indented, mut items) = (0, 0, 0, 0);
     for event in Parser::new_ext(&mix, pulldown_cmark::Options::all()) {
         match event {

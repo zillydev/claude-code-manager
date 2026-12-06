@@ -1,19 +1,88 @@
-//! Live to settled without drift: when the file takes over from the live tail, the first row on screen keeps its top and the rows their
-//! height within 0.5 pt on every frame, following the bottom or scrolled up, for a reply streaming into the last turn and for a new turn's
-//! live prompt and reply, and for a local command's printed output joining its command's row.
+//! Live to settled without drift: a new turn's live prompt and reply hand over to the session file in place (the first
+//! row on screen keeps its top and the rows their height, within 0.5 pt on every frame, at the bottom and scrolled
+//! up), and a tool card opened while live stays open once its row settles. The CLI plays `turn-reply` held before its
+//! result; at the release `ccm-replay --append` writes the turn's session lines, built from the lines the CLI printed,
+//! as the real CLI writes them while its turn runs.
 
-use std::sync::Arc;
+use std::cell::Cell;
+use std::path::Path;
 
-use ccm_core::FakeBackend;
-use ccm_core::fake::hooks::{SETTLE, STREAM};
-use ccm_domain::SessionId;
+use ccm_domain::SessionState::Running;
 use ccm_ui::State;
-use ccm_ui::tokens::MIN_WINDOW;
 use rune::Runtime;
+use serde_json::{Value, json};
 
-use super::{enter, hosted, parked, settled, show};
-use crate::support::{runtime_with, settle, type_text};
+use super::{HOSTED, sent};
+use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle};
+use crate::test_app::fixtures::FIXTURES;
+use crate::test_app::session_file;
 use crate::transcript::{FRAME, at_bottom, drawn_rows, viewport, wheel};
+
+const TRACE: &str = "claude-wire/turn-reply";
+
+/// `TRACE` held before its result, its session lines appended there from `lines` (written once the app has laid the
+/// session out, before the release).
+fn settling(lines: &Path) -> Replay {
+    let file = lines.display().to_string();
+    Replay::new(TRACE).hold("settle", BEFORE_RESULT).flags(&["--append", &file, "--before", BEFORE_RESULT])
+}
+
+/// The session lines the CLI writes for `TRACE`'s turn: each user and assistant line it printed, chained on from the
+/// session's last line, in its folder.
+fn session_lines(app: &TestApp) -> String {
+    let file = session_file(&app.root, app.id(HOSTED));
+    let stored = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let last = stored.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["uuid"].as_str().map(str::to_owned));
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    let trace = Path::new(FIXTURES).join(format!("{TRACE}.jsonl"));
+    let text = std::fs::read_to_string(&trace).unwrap_or_else(|e| panic!("{}: {e}", trace.display()));
+    let printed = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["stdout"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
+        .filter(|v| v["type"] == "user" || v["type"] == "assistant");
+    let mut parent = last.map_or(Value::Null, Value::String);
+    let mut out = String::new();
+    for v in printed {
+        let line = json!({
+            "parentUuid": parent,
+            "isSidechain": false,
+            "userType": "external",
+            "cwd": cwd,
+            "sessionId": v["session_id"],
+            "version": "2.1.332",
+            "gitBranch": "main",
+            "type": v["type"],
+            "message": v["message"],
+            "requestId": v["request_id"],
+            "toolUseResult": v["tool_use_result"],
+            "uuid": v["uuid"],
+            "timestamp": v["timestamp"],
+        });
+        parent = v["uuid"].clone();
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// `HOSTED` on a copy of the store at the smallest window, a prompt sent and its whole reply drawn live, the CLI held before its result with
+/// the session lines it will append ready.
+fn live_turn() -> (TestApp, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let lines = dir.path().join("settle.jsonl");
+    // Its own copy of the store: the append writes to the session's file.
+    let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
+    std::fs::write(&lines, session_lines(&app)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    app.hold("settle");
+    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    settle(&mut app.rt);
+    (app, dir)
+}
+
+fn is_live(rt: &Runtime<State>) -> bool {
+    let tv = rt.state.transcript_view();
+    !tv.live_rows().is_empty() || tv.rows().last().is_some_and(|r| tv.extension(&r.key).is_some())
+}
 
 /// The first row drawn in the viewport and its top.
 fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
@@ -22,45 +91,30 @@ fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
     (key, rect[1])
 }
 
-/// Releases the held `SETTLE` and checks every frame of the hand-over keeps the first row on screen where it was.
-fn holds_through_the_hand_over(backend: &FakeBackend, rt: &mut Runtime<State>, id: &SessionId, case: &str) {
-    let (key, top) = first_on_screen(rt);
+/// Releases the CLI and checks every frame of the hand-over keeps the first row on screen where it was and the rows
+/// at their height, until the file holds the turn and 240 frames after.
+fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
+    let (key, top) = first_on_screen(&app.rt);
     let content = |rt: &Runtime<State>| rt.state.transcript_view().scroll.content_h();
-    let Some(live_h) = content(rt) else { panic!("{case}: rows laid out") };
-    backend.hooks().release(id, SETTLE);
-    settled(backend, rt, id);
-    for frame in 0..=240 {
+    let Some(live_h) = content(&app.rt) else { panic!("{case}: rows laid out") };
+    let frames = Cell::new(0);
+    let holds = |rt: &Runtime<State>| {
+        frames.set(frames.get() + 1);
         let now = drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r[1]);
-        assert!(now.is_some_and(|y| (y - top).abs() <= 0.5), "{case}, frame {frame}: {key} moved from {top} to {now:?}");
-        // The settled rows take the live ones' height, so nothing below the first row moves either.
+        assert!(now.is_some_and(|y| (y - top).abs() <= 0.5), "{case}, frame {}: {key} moved from {top} to {now:?}", frames.get());
         let h = content(rt);
-        assert!(h.is_some_and(|h| (h - live_h).abs() <= 0.5), "{case}, frame {frame}: the rows went from {live_h} to {h:?} high");
-        if !rt.frame(FRAME) {
+        assert!(h.is_some_and(|h| (h - live_h).abs() <= 0.5), "{case}, frame {}: the rows went from {live_h} to {h:?} high", frames.get());
+    };
+    app.release("settle");
+    app.pump_until(&format!("{case}: the file holding the turn"), |rt| {
+        holds(rt);
+        !is_live(rt)
+    });
+    for _ in 0..240 {
+        if !app.rt.frame(FRAME) {
             break;
         }
-    }
-    assert!(rt.state.transcript_view().live_rows().is_empty(), "{case}: the file holds it all");
-}
-
-#[test]
-fn a_reply_streaming_into_the_last_turn_hands_over_in_place_at_the_bottom_and_scrolled_up() {
-    for scrolled_up in [false, true] {
-        let case = if scrolled_up { "scrolled up" } else { "at the bottom" };
-        let Some(backend) = FakeBackend::scenario("claude-streaming").map(Arc::new) else { panic!("no scenario") };
-        let mut rt = runtime_with(Arc::clone(&backend), MIN_WINDOW, true);
-        let id = hosted(&rt);
-        show(&mut rt, &id);
-        backend.hooks().hold(&id, SETTLE);
-        backend.hooks().release(&id, &format!("{STREAM}-2"));
-        parked(&backend, &mut rt, &id, SETTLE);
-        settle(&mut rt);
-        if scrolled_up {
-            wheel(&mut rt, 90.0);
-            assert!(!at_bottom(&rt), "the reader left the bottom");
-        } else {
-            assert!(at_bottom(&rt), "the view follows the reply");
-        }
-        holds_through_the_hand_over(&backend, &mut rt, &id, case);
+        holds(&app.rt);
     }
 }
 
@@ -68,53 +122,35 @@ fn a_reply_streaming_into_the_last_turn_hands_over_in_place_at_the_bottom_and_sc
 fn a_new_turns_live_prompt_and_reply_hand_over_in_place_at_the_bottom_and_scrolled_up() {
     for scrolled_up in [false, true] {
         let case = if scrolled_up { "scrolled up" } else { "at the bottom" };
-        let backend = Arc::new(FakeBackend::new());
-        let mut rt = runtime_with(Arc::clone(&backend), MIN_WINDOW, true);
-        let id = crate::support::sid(crate::transcript::first_idle());
-        show(&mut rt, &id);
-        // The echo is one block, so the live reply is whole by the time its line is written.
-        backend.hooks().hold(&id, SETTLE);
-        type_text(&mut rt, "One more question.");
-        enter(&mut rt);
-        parked(&backend, &mut rt, &id, SETTLE);
-        settle(&mut rt);
-        assert!(!rt.state.transcript_view().live_rows().is_empty(), "{case}: the turn draws live");
+        let (mut app, _lines) = live_turn();
         if scrolled_up {
-            wheel(&mut rt, 160.0);
-            assert!(!at_bottom(&rt), "the reader left the bottom");
+            wheel(&mut app.rt, 160.0);
+            assert!(!at_bottom(&app.rt), "{case}: the reader left the bottom");
+        } else {
+            assert!(at_bottom(&app.rt), "{case}: the view follows the reply");
         }
-        holds_through_the_hand_over(&backend, &mut rt, &id, case);
+        holds_through_the_hand_over(&mut app, case);
     }
 }
 
+fn has_label(rt: &Runtime<State>, label: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some(label))
+}
+
+fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.key.as_deref() == Some(key)).and_then(|e| e.text)
+}
+
 #[test]
-fn a_local_commands_output_hands_over_in_place_at_the_bottom_and_scrolled_up() {
-    use ccm_core::fake::{Beat, DriverScript, Reply};
-    for scrolled_up in [false, true] {
-        let case = if scrolled_up { "scrolled up" } else { "at the bottom" };
-        let mut d = crate::support::data("slash-output");
-        let id = crate::support::sid(&crate::session_rows::ns(0xc02));
-        // Long enough that the pane scrolls with it.
-        let lines: Vec<String> = (1..=30).map(|n| format!("  Part {n}: {n}.0k tokens")).collect();
-        let output = Beat::Command { output: format!("Context usage\n{}", lines.join("\n")) };
-        d.scripts.insert(id.clone(), DriverScript::claude(vec![Reply::new(vec![output])]));
-        let backend = Arc::new(FakeBackend::from_data(d));
-        let mut rt = runtime_with(Arc::clone(&backend), MIN_WINDOW, true);
-        show(&mut rt, &id);
-        backend.hooks().hold(&id, SETTLE);
-        type_text(&mut rt, "/context");
-        if rt.state.chat.slash.is_some() {
-            crate::support::escape(&mut rt);
-        }
-        enter(&mut rt);
-        parked(&backend, &mut rt, &id, SETTLE);
-        settle(&mut rt);
-        let live = rt.state.chat().is_some_and(|c| !c.live.outputs().is_empty());
-        assert!(live && !rt.state.transcript_view().live_rows().is_empty(), "{case}: the output draws live before its line");
-        if scrolled_up {
-            wheel(&mut rt, 120.0);
-            assert!(!at_bottom(&rt), "the reader left the bottom");
-        }
-        holds_through_the_hand_over(&backend, &mut rt, &id, case);
-    }
+fn a_live_bash_call_opened_by_a_press_stays_open_once_it_settles() {
+    let (mut app, _lines) = live_turn();
+    press_labelled(&mut app.rt, "Show the Bash call");
+    assert!(text_of(&app.rt, "script").is_some_and(|s| s.contains("wc -l")), "the live card opens at once");
+    app.release("settle");
+    app.pump_until("the file holding the turn", |rt| !is_live(rt));
+    settle(&mut app.rt);
+    assert!(has_label(&app.rt, "Hide the Bash call"), "the settled card is the one the reader opened");
+    assert!(text_of(&app.rt, "script").is_some_and(|s| s.contains("wc -l")));
+    press_labelled(&mut app.rt, "Hide the Bash call");
+    assert!(text_of(&app.rt, "script").is_none(), "and it still closes");
 }

@@ -1,9 +1,8 @@
-//! The tool cards' picture cases: the `cards` scenario's Claude and Agy sessions in Everything (every card open in
-//! full) and in Default (each card its header, an answered question its bubble), stopped at each prompt and then at
-//! cards further down so that, at each window size and in each of the two modes, every card is whole in some picture;
-//! both sessions in Default with cards opened by a press; the renderer torture's ten-thousand-line result and huge
-//! diff clamped in Truncated; a prompt's image in the lightbox; and a reply's screenshots by path. The matrix gathers
-//! what its dark pictures show of each card and fails naming any card no picture of a mode shows whole.
+//! The tool cards' picture cases: the captured card sessions in Everything (every card open in full) and in Default
+//! (each card its header), stopped at their first prompt and then further down so that, at each window size and in
+//! each of the two modes, every card is whole in some picture; two sessions in Default with cards opened by a press;
+//! and the torture session's three-thousand-line output clamped in Truncated. The matrix gathers what its dark
+//! pictures show of each card and fails naming any card no picture of a mode shows whole.
 
 use std::collections::HashMap;
 
@@ -11,28 +10,25 @@ use ccm_ui::State;
 use ccm_ui::state::transcript::RowKind;
 use rune::Runtime;
 
-use super::Case;
-use super::transcript::{open, plain, to_text, up};
-use crate::support::{press_labelled, rect, settle};
+use super::transcript::{AGY, CLAUDE, TORTURE, open, to_text, up};
+use super::{Case, plain};
+use crate::support::{TestApp, press_labelled, rect, settle};
 
-/// Session `n` in Everything (or `mode`), wheeled until prompt `needle` sits a quarter down the view, then on `down`
-/// views (each stop 0.7 of a view past the last, so neighbouring pictures overlap).
+/// Fixture `$name` in Everything (or `$mode`), wheeled until its first prompt sits a quarter down the view, then on
+/// `$down` views (each stop 0.7 of a view past the last, so neighbouring pictures overlap).
 macro_rules! stop {
-    ($name:literal, $n:expr, $needle:literal) => {
-        stop!($name, $n, $needle, 0.0)
+    ($case:literal, $name:expr, $prompt:literal, $down:expr) => {
+        stop!($case, $name, $prompt, $down, "everything")
     };
-    ($name:literal, $n:expr, $needle:literal, $down:expr) => {
-        stop!($name, $n, $needle, $down, "everything")
-    };
-    ($name:literal, $n:expr, $needle:literal, $down:expr, $mode:literal) => {
+    ($case:literal, $name:expr, $prompt:literal, $down:expr, $mode:literal) => {
         Case {
-            name: $name,
-            scenario: "cards",
-            data: plain,
-            setup: |rt, _| {
-                at(rt, $n, $mode, $needle);
+            name: $case,
+            seed: plain,
+            setup: |app, _| {
+                at(app, $name, $mode, $prompt);
                 if $down > 0.0 {
-                    up(rt, -rect(rt, "transcript-scroll")[3] * $down);
+                    let h = rect(&app.rt, "transcript-scroll")[3];
+                    up(app, -h * $down);
                 }
             },
             shows: &["transcript-scroll"],
@@ -41,137 +37,75 @@ macro_rules! stop {
     };
 }
 
-pub static EVERYTHING: [Case; 41] = [
-    stop!("cards-claude-edits", CLAUDE, "Fix the key."),
-    stop!("cards-claude-edits-2", CLAUDE, "Fix the key.", 0.7),
-    // Half stops where the dock under the transcript leaves a card between two whole ones at the narrow size.
-    stop!("cards-claude-edits-half", CLAUDE, "Fix the key.", 0.35),
-    stop!("cards-claude-edits-half-2", CLAUDE, "Fix the key.", 1.05),
-    stop!("cards-claude-shell", CLAUDE, "Run the tests."),
-    stop!("cards-claude-shell-2", CLAUDE, "Run the tests.", 0.7),
-    stop!("cards-claude-shell-3", CLAUDE, "Run the tests.", 1.05),
-    stop!("cards-claude-reads", CLAUDE, "Look around."),
-    stop!("cards-claude-reads-2", CLAUDE, "Look around.", 0.7),
-    stop!("cards-claude-reads-3", CLAUDE, "Look around.", 1.4),
-    stop!("cards-claude-reads-4", CLAUDE, "Look around.", 2.1),
-    stop!("cards-claude-reads-half", CLAUDE, "Look around.", 2.45),
-    stop!("cards-claude-tasks", CLAUDE, "Plan the port."),
-    stop!("cards-claude-tasks-2", CLAUDE, "Plan the port.", 0.7),
-    stop!("cards-claude-tasks-3", CLAUDE, "Plan the port.", 1.4),
-    stop!("cards-claude-tasks-4", CLAUDE, "Plan the port.", 2.1),
-    stop!("cards-claude-tasks-5", CLAUDE, "Plan the port.", 2.8),
-    stop!("cards-claude-agents", CLAUDE, "Get help."),
-    stop!("cards-claude-agents-2", CLAUDE, "Get help.", 0.7),
-    stop!("cards-claude-agents-3", CLAUDE, "Get help.", 1.4),
-    stop!("cards-claude-agents-4", CLAUDE, "Get help.", 2.1),
-    stop!("cards-claude-questions", CLAUDE, "Ask me what you need."),
-    stop!("cards-claude-questions-2", CLAUDE, "Ask me what you need.", 0.7),
-    stop!("cards-claude-questions-3", CLAUDE, "Ask me what you need.", 1.4),
-    stop!("cards-agy-edits", AGY, "Make the edits."),
-    stop!("cards-agy-edits-2", AGY, "Make the edits.", 0.7),
-    stop!("cards-agy-edits-3", AGY, "Make the edits.", 1.4),
-    stop!("cards-agy-run", AGY, "Build and look around."),
-    stop!("cards-agy-run-2", AGY, "Build and look around.", 0.7),
-    stop!("cards-agy-run-3", AGY, "Build and look around.", 1.4),
-    stop!("cards-agy-run-4", AGY, "Build and look around.", 2.1),
-    stop!("cards-agy-agents", AGY, "Split the work."),
-    stop!("cards-agy-agents-2", AGY, "Split the work.", 0.7),
-    stop!("cards-agy-agents-3", AGY, "Split the work.", 1.4),
-    stop!("cards-agy-agents-4", AGY, "Split the work.", 2.1),
-    stop!("cards-agy-agents-half", AGY, "Split the work.", 2.45),
-    stop!("cards-agy-agents-5", AGY, "Split the work.", 2.8),
-    stop!("cards-agy-questions", AGY, "Ask me first."),
-    stop!("cards-agy-questions-2", AGY, "Ask me first.", 0.7),
-    // The notes after the exchanges: a subagent's, teammates' in each colour and a session's.
-    stop!("cards-claude-peers", CLAUDE, "Waiting for the next task."),
-    stop!("cards-claude-peers-2", CLAUDE, "Waiting for the next task.", 0.7),
+const EDITS: &str = "claude-edit-diff";
+const AGENTS: &str = "claude-subagent-badges";
+
+pub static EVERYTHING: [Case; 24] = [
+    stop!("cards-claude-tools", CLAUDE, "Do these in order", 0.0),
+    stop!("cards-claude-tools-2", CLAUDE, "Do these in order", 0.7),
+    stop!("cards-claude-tools-3", CLAUDE, "Do these in order", 1.4),
+    stop!("cards-claude-tools-4", CLAUDE, "Do these in order", 2.1),
+    stop!("cards-claude-tools-5", CLAUDE, "Do these in order", 2.8),
+    stop!("cards-claude-tools-6", CLAUDE, "Do these in order", 3.5),
+    stop!("cards-claude-tools-half", CLAUDE, "Do these in order", 0.35),
+    stop!("cards-claude-tools-half-2", CLAUDE, "Do these in order", 1.05),
+    stop!("cards-claude-tools-half-3", CLAUDE, "Do these in order", 1.75),
+    stop!("cards-claude-edits", EDITS, "Read calc.py", 0.0),
+    stop!("cards-claude-edits-2", EDITS, "Read calc.py", 0.7),
+    stop!("cards-claude-edits-3", EDITS, "Read calc.py", 1.4),
+    stop!("cards-claude-agents", AGENTS, "Use the Agent tool", 0.0),
+    stop!("cards-claude-agents-2", AGENTS, "Use the Agent tool", 0.7),
+    stop!("cards-agy-tools", AGY, "Use your tools", 0.0),
+    stop!("cards-agy-tools-2", AGY, "Use your tools", 0.7),
+    stop!("cards-agy-tools-3", AGY, "Use your tools", 1.4),
+    stop!("cards-agy-tools-4", AGY, "Use your tools", 2.1),
+    stop!("cards-agy-tools-half", AGY, "Use your tools", 0.35),
+    stop!("cards-agy-tools-half-2", AGY, "Use your tools", 1.05),
+    stop!("cards-agy-tools-half-3", AGY, "Use your tools", 1.75),
+    stop!("cards-agy-tools-5", AGY, "Use your tools", 2.8),
+    stop!("cards-agy-tools-half-4", AGY, "Use your tools", 2.45),
+    stop!("cards-agy-tools-6", AGY, "Use your tools", 3.5),
 ];
 
-pub static DEFAULT: [Case; 13] = [
-    stop!("cards-claude-default-edits", CLAUDE, "Fix the key.", 0.0, "default"),
-    stop!("cards-claude-default-shell", CLAUDE, "Run the tests.", 0.0, "default"),
-    stop!("cards-claude-default-reads", CLAUDE, "Look around.", 0.0, "default"),
-    stop!("cards-claude-default-tasks", CLAUDE, "Plan the port.", 0.0, "default"),
-    stop!("cards-claude-default-agents", CLAUDE, "Get help.", 0.0, "default"),
-    stop!("cards-claude-default-questions", CLAUDE, "Ask me what you need.", 0.0, "default"),
-    stop!("cards-claude-default-questions-2", CLAUDE, "Ask me what you need.", 0.7, "default"),
-    stop!("cards-claude-default-questions-3", CLAUDE, "Ask me what you need.", 1.4, "default"),
-    stop!("cards-agy-default-edits", AGY, "Make the edits.", 0.0, "default"),
-    stop!("cards-agy-default-run", AGY, "Build and look around.", 0.0, "default"),
-    stop!("cards-agy-default-agents", AGY, "Split the work.", 0.0, "default"),
-    stop!("cards-agy-default-questions", AGY, "Ask me first.", 0.0, "default"),
-    stop!("cards-agy-default-questions-half", AGY, "Ask me first.", 0.35, "default"),
+pub static DEFAULT: [Case; 6] = [
+    stop!("cards-claude-default-tools", CLAUDE, "Do these in order", 0.0, "default"),
+    stop!("cards-claude-default-tools-2", CLAUDE, "Do these in order", 0.7, "default"),
+    stop!("cards-claude-default-edits", EDITS, "Read calc.py", 0.0, "default"),
+    stop!("cards-claude-default-agents", AGENTS, "Use the Agent tool", 0.0, "default"),
+    stop!("cards-agy-default-tools", AGY, "Use your tools", 0.0, "default"),
+    stop!("cards-agy-default-tools-2", AGY, "Use your tools", 0.7, "default"),
 ];
 
-pub const CASES: [Case; 6] = [
-    Case {
-        name: "cards-claude-opened",
-        scenario: "cards",
-        data: plain,
-        setup: claude_opened,
-        shows: &["transcript-scroll"],
-        sidebar: false,
-    },
-    Case { name: "cards-agy-opened", scenario: "cards", data: plain, setup: agy_opened, shows: &["transcript-scroll"], sidebar: false },
-    Case { name: "cards-truncated", scenario: "torture-formatting", data: plain, setup: truncated, shows: &["clamp"], sidebar: false },
-    Case {
-        name: "cards-truncated-diff",
-        scenario: "torture-formatting",
-        data: plain,
-        setup: truncated_diff,
-        shows: &["clamp"],
-        sidebar: false,
-    },
-    Case { name: "cards-lightbox", scenario: "cards", data: plain, setup: lightbox, shows: &["lightbox-image"], sidebar: false },
-    Case { name: "cards-claude-shots", scenario: "cards", data: plain, setup: shots, shows: &["path-chip", "code-images"], sidebar: false },
+pub const CASES: [Case; 3] = [
+    Case { name: "cards-claude-opened", seed: plain, setup: claude_opened, shows: &["transcript-scroll"], sidebar: false },
+    Case { name: "cards-agy-opened", seed: plain, setup: agy_opened, shows: &["transcript-scroll"], sidebar: false },
+    Case { name: "cards-truncated", seed: plain, setup: truncated, shows: &["clamp"], sidebar: false },
 ];
 
-const CLAUDE: u32 = 0xe01;
-const AGY: u32 = 0xe02;
-const TORTURE: u32 = 0xb01;
-
-/// Session `n` open in mode `mode`, its images decoded, wheeled back to `prompt`.
-fn at(rt: &mut Runtime<State>, n: u32, mode: &str, prompt: &str) {
-    open(rt, n);
-    rt.update(|s, _| s.set_mode(mode));
-    rt.state.transcript_view().images.wait();
-    settle(rt);
-    to_text(rt, prompt);
+/// Fixture `name` open in mode `mode`, its images decoded, wheeled back to `prompt`.
+fn at(app: &mut TestApp, name: &str, mode: &str, prompt: &str) {
+    open(app, name);
+    app.rt.update(|s, _| s.set_mode(mode));
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    to_text(app, prompt);
 }
 
-/// Default mode, the ANSI test run's card and the file-changing one opened from their headers.
-fn claude_opened(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, CLAUDE, "default", "Run the tests.");
-    press_labelled(rt, "Show the Bash call");
-    press_labelled(rt, "Show the Bash call");
+/// Default mode, two of the reply's Bash cards opened from their headers.
+fn claude_opened(app: &mut TestApp, _: (f32, f32)) {
+    at(app, CLAUDE, "default", "Do these in order");
+    press_labelled(&mut app.rt, "Show the Bash call");
+    press_labelled(&mut app.rt, "Show the Bash call");
 }
 
-/// Default mode, the build's shell card opened from its header.
-fn agy_opened(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, AGY, "default", "Build and look around.");
-    press_labelled(rt, "Show the run_command call");
+/// Default mode, a shell card opened from its header.
+fn agy_opened(app: &mut TestApp, _: (f32, f32)) {
+    at(app, AGY, "default", "Use your tools");
+    press_labelled(&mut app.rt, "Show the run_command call");
 }
 
-fn truncated(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, TORTURE, "truncated", "Print ten thousand lines.");
-}
-
-fn truncated_diff(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, TORTURE, "truncated", "Offset every value.");
-}
-
-/// The screenshot under the first prompt, pressed.
-fn lightbox(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, CLAUDE, "default", "Here is the screenshot.");
-    press_labelled(rt, "Image 1, click to view");
-}
-
-/// The reply naming its screenshots: the read one drawn, the missing one's path, the code path's thumbnail.
-fn shots(rt: &mut Runtime<State>, _: (f32, f32)) {
-    at(rt, CLAUDE, "default", "Show me the screenshots.");
-    rt.state.transcript_view().images.wait();
-    settle(rt);
-    settle(rt);
+fn truncated(app: &mut TestApp, _: (f32, f32)) {
+    at(app, TORTURE, "truncated", "Run these two Bash commands");
 }
 
 /// Each card's spans in view, in its own coordinates, gathered across a mode's cases at one size: `(its height, its

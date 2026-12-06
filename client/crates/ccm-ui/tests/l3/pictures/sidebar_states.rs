@@ -1,105 +1,82 @@
 //! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches nothing, the Open
 //! tab with no CLI and with another window's host under its caption, the project, time and provider filter menus (the project menu also
-//! over nine projects, one split into folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a
-//! rule), the new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, and Open in Zed's failure
-//! under the filters.
+//! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the
+//! new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, and Open in Zed's failure under the
+//! filters for a folder that is gone.
 
-use ccm_core::fake::ScenarioData;
-use ccm_ui::State;
-use rune::{Key, Mods, Runtime};
+use ccm_domain::SessionState;
 
-use super::{Case, backend};
-use crate::session_rows::ns;
-use crate::support::{click, cmd, menu_item, press, second_window, settle, sid, start_host, type_text};
+use super::{Case, plain};
+use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, settle, type_text};
+use crate::test_app::relocate;
+use rune::{Key, Mods};
 
 pub const CASES: [Case; 14] = [
-    Case {
-        name: "bookmarks-empty",
-        scenario: "empty",
-        data: plain,
-        setup: |rt, _| cmd(rt, '2'),
-        shows: &["bookmarks-empty"],
-        sidebar: true,
-    },
-    Case { name: "find-legend", scenario: "inbox", data: plain, setup: |rt, _| cmd(rt, '3'), shows: &["find-legend"], sidebar: true },
-    Case { name: "find-none", scenario: "inbox", data: plain, setup: find_none, shows: &["find-count"], sidebar: true },
-    Case { name: "open-empty", scenario: "idle", data: plain, setup: |rt, _| cmd(rt, '4'), shows: &["hosts-empty"], sidebar: true },
-    Case {
-        name: "open-other-windows",
-        scenario: "inbox",
-        data: plain,
-        setup: other_windows,
-        shows: &["group-here", "group-others"],
-        sidebar: true,
-    },
-    Case {
-        name: "menu-project",
-        scenario: "inbox",
-        data: plain,
-        setup: |rt, _| click(rt, "filter-project"),
-        shows: &["menu"],
-        sidebar: true,
-    },
+    Case { name: "bookmarks-empty", seed: empty, setup: |app, _| cmd(&mut app.rt, '2'), shows: &["bookmarks-empty"], sidebar: true },
+    Case { name: "find-legend", seed: inbox, setup: |app, _| cmd(&mut app.rt, '3'), shows: &["find-legend"], sidebar: true },
+    Case { name: "find-none", seed: inbox, setup: find_none, shows: &["find-count"], sidebar: true },
+    Case { name: "open-empty", seed: plain, setup: |app, _| cmd(&mut app.rt, '4'), shows: &["hosts-empty"], sidebar: true },
+    Case { name: "open-other-windows", seed: other_seed, setup: other_windows, shows: &["group-here", "group-others"], sidebar: true },
+    Case { name: "menu-project", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-project"), shows: &["menu"], sidebar: true },
     Case {
         name: "menu-project-collide",
-        scenario: "inbox",
-        data: crate::project_selector::crowded_projects,
-        setup: |rt, _| click(rt, "filter-project"),
-        shows: &["menu", "menu-items", "menu-section-1"],
-        sidebar: true,
-    },
-    Case {
-        name: "menu-project-picked",
-        scenario: "inbox",
-        data: crate::project_selector::crowded_projects,
-        setup: project_picked,
-        shows: &["menu", "menu-rule-1", "menu-section-2"],
-        sidebar: true,
-    },
-    Case { name: "menu-time", scenario: "inbox", data: plain, setup: |rt, _| click(rt, "filter-time"), shows: &["menu"], sidebar: true },
-    Case {
-        name: "menu-provider",
-        scenario: "inbox",
-        data: plain,
-        setup: |rt, _| click(rt, "filter-provider"),
-        shows: &["menu"],
-        sidebar: true,
-    },
-    Case {
-        name: "menu-new-provider",
-        scenario: "inbox",
-        data: plain,
-        setup: |rt, _| click(rt, "new-session-menu"),
+        seed: collide,
+        setup: |app, _| click(&mut app.rt, "filter-project"),
         shows: &["menu", "menu-items"],
         sidebar: true,
     },
-    Case { name: "menu-new-folder", scenario: "inbox", data: plain, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
-    Case { name: "menu-empty", scenario: "inbox", data: plain, setup: menu_empty, shows: &["menu", "menu-empty"], sidebar: true },
-    Case { name: "zed-error", scenario: "inbox", data: plain, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
+    Case { name: "menu-project-picked", seed: collide, setup: project_picked, shows: &["menu", "menu-rule-1"], sidebar: true },
+    Case { name: "menu-time", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-time"), shows: &["menu"], sidebar: true },
+    Case { name: "menu-provider", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-provider"), shows: &["menu"], sidebar: true },
+    Case {
+        name: "menu-new-provider",
+        seed: inbox,
+        setup: |app, _| click(&mut app.rt, "new-session-menu"),
+        shows: &["menu", "menu-items"],
+        sidebar: true,
+    },
+    Case { name: "menu-new-folder", seed: inbox, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
+    Case { name: "menu-empty", seed: inbox, setup: menu_empty, shows: &["menu", "menu-empty"], sidebar: true },
+    Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
 ];
 
-fn plain(_: &mut ScenarioData) {}
+fn empty() -> Seed {
+    Seed::new().empty()
+}
 
-fn find_none(rt: &mut Runtime<State>, _: (f32, f32)) {
-    cmd(rt, '3');
-    type_text(rt, "zyzzyva");
-    press(rt, Key::Enter, Mods::default());
-    rt.frame(0.0);
-    assert_eq!(crate::support::elements(rt).text("find-count"), Some("No messages match"));
+/// `inbox` with core's store session moved to `<root>/srv/core`, so two folders share the name.
+fn collide() -> Seed {
+    inbox().copy(|root, ids| relocate(root, &ids["inbox/store"], &root.join("srv/core")))
+}
+
+fn other_seed() -> Seed {
+    let turn = Replay::new("claude-wire/turn-reply");
+    inbox().replay("inbox/discovery", turn.clone()).replay("inbox/store", turn)
+}
+
+fn find_none(app: &mut TestApp, _: (f32, f32)) {
+    cmd(&mut app.rt, '3');
+    type_text(&mut app.rt, "zyzzyva");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    app.pump_until("the empty answer", |rt| crate::support::elements(rt).text("find-count") == Some("No messages match"));
 }
 
 /// A second window over the same app starts `0x104`'s CLI, so this window's Open tab lists it under Other windows
 /// beside its own four.
-fn other_windows(rt: &mut Runtime<State>, _: (f32, f32)) {
-    let (key, _other) = second_window(rt, None);
-    start_host(&backend(), &sid(&ns(0x104)), &key);
-    rt.frame(0.0);
-    cmd(rt, '4');
-    settle(rt);
+/// A host this window started and one another window did: the Open tab captions each group.
+fn other_windows(app: &mut TestApp, _: (f32, f32)) {
+    let (key, _other) = app.second_window(None);
+    app.send_in(&key, "inbox/discovery", "Go on.");
+    app.send("inbox/store", "Go on.");
+    app.until_host("inbox/discovery", SessionState::Idle);
+    app.until_host("inbox/store", SessionState::Idle);
+    cmd(&mut app.rt, '4');
+    settle(&mut app.rt);
 }
 
 /// The ▾'s Claude folders, with a typed folder offered first ("Start in …").
-fn new_folder(rt: &mut Runtime<State>, _: (f32, f32)) {
+fn new_folder(app: &mut TestApp, _: (f32, f32)) {
+    let rt = &mut app.rt;
     click(rt, "new-session-menu");
     let claude = menu_item(rt, "New Claude session…");
     click(rt, &claude);
@@ -110,24 +87,27 @@ fn new_folder(rt: &mut Runtime<State>, _: (f32, f32)) {
 }
 
 /// One of core's two folders picked, the menu opened again over it.
-fn project_picked(rt: &mut Runtime<State>, _: (f32, f32)) {
+fn project_picked(app: &mut TestApp, _: (f32, f32)) {
+    let srv = app.root.join("srv/core").display().to_string();
+    let rt = &mut app.rt;
     click(rt, "filter-project");
-    let work = menu_item(rt, "/fake/work/core");
+    let home = rt.state.shared().home().map(str::to_owned);
+    let work = menu_item(rt, &ccm_ui::list::paths::abbreviate(&srv, home.as_deref()));
     click(rt, &work);
     click(rt, "filter-project");
 }
 
-fn menu_empty(rt: &mut Runtime<State>, _: (f32, f32)) {
-    click(rt, "filter-project");
-    type_text(rt, "zyzzyva");
+fn menu_empty(app: &mut TestApp, _: (f32, f32)) {
+    click(&mut app.rt, "filter-project");
+    type_text(&mut app.rt, "zyzzyva");
 }
 
 /// Open in Zed on the one folder the project filter names, on a Mac without Zed.
-fn zed_error(rt: &mut Runtime<State>, _: (f32, f32)) {
-    click(rt, "filter-project");
-    let core = menu_item(rt, "core");
-    click(rt, &core);
-    backend().fail_zed(Some("Zed isn't installed".into()));
-    click(rt, "open-in-zed");
-    rt.frame(0.0);
+/// The captured `/tmp/demo` sessions name a folder this Mac does not have: Open in Zed refuses it.
+fn zed_error(app: &mut TestApp, _: (f32, f32)) {
+    click(&mut app.rt, "filter-project");
+    let demo = menu_item(&app.rt, "demo");
+    click(&mut app.rt, &demo);
+    click(&mut app.rt, "open-in-zed");
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("zed-error"));
 }

@@ -15,11 +15,12 @@ pub type Ids = BTreeMap<String, String>;
 /// Lays every store fixture out under `dir`: `claude/projects/` as it is; each `store/<name>.jsonl` at
 /// `claude/projects/<cwd>/<sessionId>.jsonl` with `store/<name>/` as its companion folder (`subagents/`); each file
 /// of a `store/<family>/` with no such session as a session of its own; each `store/<name>.db` as agy's
-/// `conversations/<id>.db`, its id from `MANIFEST.txt`. Every session file is dated by its newest line, so nothing
-/// reads as just written.
+/// `conversations/<id>.db`, its id from `MANIFEST.txt`. A Claude session's scrubbed `/work…` folder becomes
+/// `<dir>/work…`, made on disk, so a host resumes it in a folder that exists. Every session file is dated by its
+/// newest line, so nothing reads as just written.
 pub fn lay_out(dir: &Path) -> Ids {
-    let (fixtures, claude) = (Path::new(FIXTURES), dir.join("claude"));
-    copy_tree(&fixtures.join("claude"), &claude);
+    let fixtures = Path::new(FIXTURES);
+    copy_tree(&fixtures.join("claude"), &dir.join("claude"));
     let store = fixtures.join("store");
     let manifest = std::fs::read_to_string(store.join("MANIFEST.txt")).unwrap_or_else(|e| panic!("MANIFEST.txt: {e}"));
     let mut ids = Ids::new();
@@ -27,7 +28,7 @@ pub fn lay_out(dir: &Path) -> Ids {
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
         match path.extension().and_then(|e| e.to_str()) {
             Some("jsonl") => {
-                let (id, at) = session(&path, &claude);
+                let (id, at) = session(&path, dir);
                 let companion = store.join(&name);
                 if companion.is_dir() {
                     copy_tree(&companion, &at.with_extension(""));
@@ -45,7 +46,7 @@ pub fn lay_out(dir: &Path) -> Ids {
             None if path.is_dir() && !store.join(format!("{name}.jsonl")).is_file() => {
                 for file in sorted(&path).into_iter().filter(|f| f.extension().is_some_and(|e| e == "jsonl")) {
                     let member = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-                    ids.insert(format!("{name}/{member}"), session(&file, &claude).0);
+                    ids.insert(format!("{name}/{member}"), session(&file, dir).0);
                 }
             }
             _ => {}
@@ -54,16 +55,28 @@ pub fn lay_out(dir: &Path) -> Ids {
     ids
 }
 
-/// Copies one session file to `projects/<cwd>/<sessionId>.jsonl` under `claude`, dated by its newest line: its id
-/// and where it went.
-fn session(file: &Path, claude: &Path) -> (String, PathBuf) {
+/// Copies one session file to `claude/projects/<cwd>/<sessionId>.jsonl` under `dir`, its `/work…` folder moved under
+/// `dir` and made, dated by its newest line: its id and where it went.
+fn session(file: &Path, dir: &Path) -> (String, PathBuf) {
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    place(&text, dir, &file.display().to_string())
+}
+
+/// `session` for a session's lines `text`, named `what` in a failure.
+fn place(text: &str, dir: &Path, what: &str) -> (String, PathBuf) {
+    let text = text.replace("\"cwd\":\"/work", &format!("\"cwd\":\"{}/work", dir.display()));
     let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let head = lines.iter().find(|v| v["sessionId"].is_string() && v["cwd"].is_string());
-    let Some(head) = head else { panic!("{}: no line names its session and cwd", file.display()) };
+    let Some(head) = head else { panic!("{what}: no line names its session and cwd") };
     let (id, cwd) = (head["sessionId"].as_str().unwrap_or_default(), head["cwd"].as_str().unwrap_or_default());
-    let at = claude.join("projects").join(project_dir(cwd)).join(format!("{id}.jsonl"));
-    copy(file, &at);
+    if cwd.starts_with(&dir.display().to_string()) {
+        std::fs::create_dir_all(cwd).unwrap_or_else(|e| panic!("{cwd}: {e}"));
+    }
+    let at = dir.join("claude/projects").join(project_dir(cwd)).join(format!("{id}.jsonl"));
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
+    }
+    std::fs::write(&at, text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
     let newest = lines.iter().filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).max();
     if let Some(ms) = newest {
         let opened = std::fs::File::options().write(true).open(&at);
@@ -73,16 +86,60 @@ fn session(file: &Path, claude: &Path) -> (String, PathBuf) {
     (id.to_owned(), at)
 }
 
+/// A message the transcript shows of a Claude fixture session, as a bookmark or a find hit names it: each typed prompt,
+/// and each reply by the first assistant line after its prompt (the turn's uuid) with the reply's text.
+pub struct Message {
+    pub uuid: String,
+    pub user: bool,
+    pub text: String,
+}
+
+/// Fixture `name`'s messages (`store/<name>.jsonl`), in file order.
+pub fn messages(name: &str) -> Vec<Message> {
+    let file = Path::new(FIXTURES).join("store").join(format!("{name}.jsonl"));
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let mut out: Vec<Message> = Vec::new();
+    for v in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let Some(uuid) = v["uuid"].as_str() else { continue };
+        match v["type"].as_str() {
+            Some("user") if v["message"]["content"].is_string() && v["isMeta"] != true => {
+                let text = v["message"]["content"].as_str().unwrap_or_default().to_owned();
+                out.push(Message { uuid: uuid.to_owned(), user: true, text });
+            }
+            Some("assistant") => {
+                let said: String = v["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect();
+                match out.last_mut() {
+                    Some(last) if !last.user => last.text.push_str(&said),
+                    _ => out.push(Message { uuid: uuid.to_owned(), user: false, text: said }),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Claude Code's project folder name for `cwd`: every character but a letter or digit becomes `-`.
 fn project_dir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 /// A Claude session of `turns` copies of `claude-edit-diff.jsonl`'s turn (a prompt, Read, Edit twice, a reply),
-/// chained one after another under fresh ids and later times, at `claude/projects/-work/<id>.jsonl` under `dir`; its
+/// chained one after another under fresh ids and later times, each prompt ending `Step <n>.`, laid out under `dir` as `lay_out` lays out a fixture; its
 /// id. Only the long-list cases need a session that size, so it is built here rather than checked in.
 pub fn long_session(dir: &Path, turns: u32) -> String {
-    let file = Path::new(FIXTURES).join("store/claude-edit-diff.jsonl");
+    repeated(dir, "claude-edit-diff", turns, 0xffff_ffff)
+}
+
+/// `long_session` over store fixture `template`'s turns, `copies` times, as session number `session`.
+pub fn repeated(dir: &Path, template: &str, copies: u32, session: u32) -> String {
+    let file = Path::new(FIXTURES).join(format!("store/{template}.jsonl"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let template: Vec<Value> =
         text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["uuid"].is_string()).collect();
@@ -92,9 +149,11 @@ pub fn long_session(dir: &Path, turns: u32) -> String {
     let span = last - first + 1_000;
     let mut ids = Vec::new();
     template.iter().for_each(|v| collect_ids(v, &recorded, &mut ids));
-    let id = numbered(0xffff_ffff, 0);
+    // Each copy's first prompt ends `Step <n>.`, so a search can find one copy among them all.
+    let first_prompt = template.iter().position(|v| v["type"] == "user" && v["message"]["content"].is_string());
+    let id = numbered(session, 0);
     let (mut out, mut parent) = (String::new(), Value::Null);
-    for n in 0..turns {
+    for n in 0..copies {
         for (k, line) in template.iter().enumerate() {
             let mut text = line.to_string().replace(&recorded, &id);
             for (i, old) in ids.iter().enumerate() {
@@ -105,6 +164,11 @@ pub fn long_session(dir: &Path, turns: u32) -> String {
             if k == 0 {
                 v["parentUuid"] = parent.clone();
             }
+            if Some(k) == first_prompt
+                && let Some(said) = v["message"]["content"].as_str()
+            {
+                v["message"]["content"] = Value::String(format!("{said} Step {n}."));
+            }
             if let Some(ms) = v["timestamp"].as_str().and_then(epoch_ms) {
                 v["timestamp"] = Value::String(iso(ms + i64::from(n) * span));
             }
@@ -113,10 +177,7 @@ pub fn long_session(dir: &Path, turns: u32) -> String {
             out.push('\n');
         }
     }
-    let at = dir.join("claude/projects/-work").join(format!("{id}.jsonl"));
-    std::fs::create_dir_all(dir.join("claude/projects/-work")).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(&at, out).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    id
+    place(&out, dir, &file.display().to_string()).0
 }
 
 /// Every uuid and `toolu_`/`msg_`/`req_` id in `v` but the session's own, once each.
@@ -150,7 +211,7 @@ pub fn epoch_ms(ts: &str) -> Option<i64> {
     Some(secs * 1_000 + frac)
 }
 
-fn iso(ms: i64) -> String {
+pub fn iso(ms: i64) -> String {
     let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     let (y, m, d) = civil_from_days(days);
     let (h, min, s, milli) = (rem / 3_600_000, rem / 60_000 % 60, rem / 1_000 % 60, rem % 1_000);

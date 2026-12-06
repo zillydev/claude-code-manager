@@ -1,205 +1,121 @@
-//! The transcript's picture cases: `long-session` at its newest turn and scrolled up (the jump buttons over it),
-//! `torture-formatting`'s renderer torture at its end and scrolled to each stress row (the huge code block, the wide
-//! tables, deep nesting, nested quotes and lists, RTL, emoji, the 20,000-char prompt and 12,000-char token, the long
-//! URLs, the empty and blank prompts), and the `cards` scenario's Claude and Agy sessions at their end and part way up, every turn
-//! kind the transcript draws.
+//! The transcript's picture cases: the 2,000-turn session at its newest turn and scrolled up (the jump buttons over it),
+//! `torture-formatting` at its end and scrolled to each stress row (its RTL and emoji lines, the wide table, the nested
+//! quotes and lists, the unbroken token and long link, the code block, the RTL prompt, the empty-looking line and the
+//! ten-thousand-line Bash output), and the captured Claude and Agy card sessions at their end and part way up.
 
-use ccm_core::fake::ScenarioData;
-use ccm_ui::State;
-use rune::Runtime;
+use super::{Case, plain};
+use crate::support::{Seed, TestApp, rect, settle};
+use crate::test_app::long_session;
 
-use super::Case;
-use crate::session_rows::ns;
-use crate::support::{click, rect, reveal, settle};
-
-pub const CASES: [Case; 18] = [
-    Case { name: "transcript-long", scenario: "long-session", data: plain, setup: long, shows: &["transcript-scroll"], sidebar: false },
-    Case {
-        name: "transcript-scrolled",
-        scenario: "long-session",
-        data: plain,
-        setup: long_scrolled,
-        shows: &["jump-top", "jump-latest"],
-        sidebar: false,
-    },
-    Case {
-        name: "transcript-torture",
-        scenario: "torture-formatting",
-        data: plain,
-        setup: torture,
-        shows: &["transcript-scroll"],
-        sidebar: false,
-    },
-    torture_at("transcript-torture-code", torture_code),
-    torture_at("transcript-torture-table", torture_table),
-    torture_at("transcript-torture-cells", torture_cells),
-    torture_at("transcript-torture-nesting", torture_nesting),
-    torture_at("transcript-torture-mixed", torture_mixed),
-    torture_at("transcript-torture-quote", torture_quote),
-    torture_at("transcript-torture-rtl", torture_rtl),
-    torture_at("transcript-torture-prompt", torture_prompt),
-    torture_at("transcript-torture-long", torture_long),
-    torture_at("transcript-torture-urls", torture_urls),
-    torture_at("transcript-torture-empty", torture_empty),
-    Case { name: "transcript-cards-claude", scenario: "cards", data: plain, setup: claude, shows: &["transcript-scroll"], sidebar: false },
+pub const CASES: [Case; 15] = [
+    Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll"], sidebar: false },
+    Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
+    Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
+    torture_at("transcript-torture-output", |app, _| at_top(app, TORTURE)),
+    torture_at("transcript-torture-rtl", |app, _| at(app, TORTURE, "مرحبا بالعالم")),
+    torture_at("transcript-torture-emoji", |app, _| at(app, TORTURE, "Family emoji")),
+    torture_at("transcript-torture-table", |app, _| at(app, TORTURE, "Column 0")),
+    torture_at("transcript-torture-nesting", |app, _| at(app, TORTURE, "Level one quote")),
+    torture_at("transcript-torture-long", |app, _| at(app, TORTURE, "Unbroken: ")),
+    torture_at("transcript-torture-code", |app, _| at(app, TORTURE, "Link: https://example.com")),
+    torture_at("transcript-torture-empty", |app, _| at(app, TORTURE, "Empty-looking line follows")),
+    Case { name: "transcript-cards-claude", seed: plain, setup: |app, _| open(app, CLAUDE), shows: &["transcript-scroll"], sidebar: false },
     Case {
         name: "transcript-cards-claude-mid",
-        scenario: "cards",
-        data: plain,
-        setup: claude_mid,
+        seed: plain,
+        setup: |app, s| mid(app, CLAUDE, s),
         shows: &["transcript-scroll"],
         sidebar: false,
     },
-    Case { name: "transcript-cards-agy", scenario: "cards", data: plain, setup: agy, shows: &["transcript-scroll"], sidebar: false },
-    Case {
-        name: "transcript-cards-agy-mid",
-        scenario: "cards",
-        data: plain,
-        setup: agy_mid,
-        shows: &["transcript-scroll"],
-        sidebar: false,
-    },
+    Case { name: "transcript-cards-agy", seed: plain, setup: |app, _| open(app, AGY), shows: &["transcript-scroll"], sidebar: false },
+    Case { name: "transcript-cards-agy-mid", seed: plain, setup: |app, s| mid(app, AGY, s), shows: &["transcript-scroll"], sidebar: false },
 ];
 
-const fn torture_at(name: &'static str, setup: fn(&mut Runtime<State>, (f32, f32))) -> Case {
-    Case { name, scenario: "torture-formatting", data: plain, setup, shows: &["transcript-scroll"], sidebar: false }
+pub(super) const TORTURE: &str = "torture-formatting";
+pub(super) const CLAUDE: &str = "claude-tool-cards";
+pub(super) const AGY: &str = "agy-tool-cards";
+
+const fn torture_at(name: &'static str, setup: fn(&mut TestApp, (f32, f32))) -> Case {
+    Case { name, seed: plain, setup, shows: &["transcript-scroll"], sidebar: false }
 }
 
-pub(super) fn plain(_: &mut ScenarioData) {}
+/// A copy of the fixtures holding the generated 2,000-turn session, `long`.
+pub(super) fn long_seed() -> Seed {
+    Seed::new().copy(|root, ids| {
+        ids.insert("long".into(), long_session(root, 2_000));
+    })
+}
 
-/// Opens session `n` from the list and lets its transcript land at its end.
-pub(super) fn open(rt: &mut Runtime<State>, n: u32) {
-    let key = format!("session:{}", ns(n));
-    reveal(rt, &key);
-    click(rt, &key);
-    settle(rt);
+/// Opens fixture `name` from the list and lets its transcript land at its end.
+pub(super) fn open(app: &mut TestApp, name: &str) {
+    crate::transcript::open(app, name);
 }
 
 /// Wheels the transcript up by `dy` points.
-pub(super) fn up(rt: &mut Runtime<State>, dy: f32) {
+pub(super) fn up(app: &mut TestApp, dy: f32) {
+    let rt = &mut app.rt;
     let Some((x, y)) = rt.find("transcript-scroll") else { panic!("no transcript") };
     rt.pointer_move(x, y);
     rt.wheel(x, y, dy);
     settle(rt);
 }
 
-fn long(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
+fn long(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "long");
 }
 
-fn long_scrolled(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
-    up(rt, SCROLLED);
+fn long_scrolled(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "long");
+    up(app, SCROLLED);
 }
 
-fn torture(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
+fn torture(app: &mut TestApp, _: (f32, f32)) {
+    open(app, TORTURE);
 }
 
-fn torture_code(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_top(rt);
+fn mid(app: &mut TestApp, name: &str, (_, h): (f32, f32)) {
+    open(app, name);
+    up(app, h * PAGES);
 }
 
-fn torture_table(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "Now a wide table.");
+/// Fixture `name` open, scrolled to `needle`.
+pub(super) fn at(app: &mut TestApp, name: &str, needle: &str) {
+    open(app, name);
+    to_text(app, needle);
 }
 
-fn torture_cells(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "And one wide by its cells.");
-}
-
-fn torture_nesting(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "Nest it deeply.");
-}
-
-fn torture_mixed(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "Mix quotes and lists.");
-}
-
-fn torture_quote(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "Quote a long passage.");
-}
-
-fn torture_rtl(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "مرحبا!");
-}
-
-fn torture_prompt(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "xxxxxxxxxx");
-}
-
-fn torture_long(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "A long unbroken token");
-}
-
-fn torture_urls(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "404?");
-}
-
-fn torture_empty(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xb01);
-    to_text(rt, "(That prompt was empty.)");
-}
-
-fn claude(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xe01);
-}
-
-fn claude_mid(rt: &mut Runtime<State>, (_, h): (f32, f32)) {
-    open(rt, 0xe01);
-    up(rt, h * PAGES);
-}
-
-fn agy(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xe02);
-}
-
-fn agy_mid(rt: &mut Runtime<State>, (_, h): (f32, f32)) {
-    open(rt, 0xe02);
-    up(rt, h * PAGES);
+fn at_top(app: &mut TestApp, name: &str) {
+    open(app, name);
+    for _ in 0..TRIES {
+        if app.rt.state.transcript_view().scroll.at_top() {
+            return;
+        }
+        up(app, TO_TOP);
+    }
+    panic!("the transcript never reached its top");
 }
 
 /// Wheels the transcript up a page at a time from where it is until a text containing `needle` is drawn, and brings
 /// that text a quarter of the way down the viewport (the row above it in view too), as a reader scrolls back to a turn.
-pub(super) fn to_text(rt: &mut Runtime<State>, needle: &str) {
-    let [_, top, _, h] = rect(rt, "transcript-scroll");
+pub(super) fn to_text(app: &mut TestApp, needle: &str) {
+    let [_, top, _, h] = rect(&app.rt, "transcript-scroll");
     for _ in 0..TRIES {
-        let found =
-            rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.text.as_deref().is_some_and(|t| t.contains(needle)));
+        let found = app.rt.elements().into_iter().find(|e| {
+            !e.exiting && e.visible[3] > 0.0 && e.path.contains("/transcript") && e.text.as_deref().is_some_and(|t| t.contains(needle))
+        });
         if let Some(e) = found {
-            up(rt, top + h * LAND - e.rect[1]);
+            up(app, top + h * LAND - e.rect[1]);
             return;
         }
-        up(rt, h * PAGE);
+        up(app, h * PAGE);
     }
     panic!("{needle:?} never scrolled into view");
-}
-
-/// Wheels the transcript to its very top.
-fn to_top(rt: &mut Runtime<State>) {
-    for _ in 0..TRIES {
-        if rt.state.transcript_view().scroll.at_top() {
-            return;
-        }
-        up(rt, TO_TOP);
-    }
-    panic!("the transcript never reached its top");
 }
 
 /// How far the scrolled cases wheel up: well off the bottom, short of the top.
 const SCROLLED: f32 = 2400.0;
 const PAGES: f32 = 1.5;
-/// Pages a search wheels before giving up; the torture session's stress rows lie within a few dozen pages of its end.
+/// Pages a search wheels before giving up.
 const TRIES: usize = 100;
 /// One wheel towards the top, past any session's height.
 const TO_TOP: f32 = 1.0e6;

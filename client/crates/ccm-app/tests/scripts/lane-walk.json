@@ -1,6 +1,7 @@
 [
   {"t": 0.0, "focus": true},
-  {"t": 0.1, "type": "tap", "key": "session:00000a01-5e55-4000-8000-000000000a01", "wait_s": 1},
+  {"t": 0.1, "type": "tap", "key": "session:ffffffff-0000-4000-8000-ffffffff0000", "wait_s": 1},
+  {"t": 0.5, "type": "move", "key": "mark-lane", "wait_s": 10},
   {"t": 1.0, "type": "key", "name": "[", "cmd": true},
   {"t": 1.6, "type": "mark", "name": "end"}
 ]

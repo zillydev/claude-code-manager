@@ -1,18 +1,28 @@
-//! Headless runs of the real binary on the fake backend. Rune's `--script --snap --tree` renders
-//! offscreen on the virtual clock, so there is no window, and nothing reads or writes the user's data:
-//! each run gets its own HOME, Rune dirs root and Claude config folder under the test's temp folder.
-//! `live` streams `--realtime` runs instead, on the fake or, for L4, on a test's own sandbox (`live_sandbox`).
+//! Headless runs of the real binary on the real backend over the store fixtures laid out in the run's own folder
+//! (`Store`), its CLIs `ccm-replay` playing recorded traces. Rune's `--script --snap --tree` renders offscreen on the
+//! virtual clock, so there is no window, and nothing reads or writes the user's data: each run gets its own HOME, Rune
+//! dirs root, Claude config folder, agy home and app config folder under the test's temp folder. `live` streams
+//! `--realtime` runs instead, on laid-out fixtures or, for L4, on a test's own sandbox (`live_sandbox`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
+use ccm_core::persist::{ConfigDir, MetaStore};
+use ccm_domain::backend::meta::MetaDoc;
 use serde_json::Value;
 
+#[allow(dead_code)]
+#[path = "../../../ccm-ui/tests/support/fixtures.rs"]
+pub mod fixtures;
 #[path = "../../../ccm-ui/tests/shared/gpu_slot.rs"]
 pub mod gpu_slot;
+#[allow(dead_code)]
+#[path = "../../../ccm-ui/tests/support/replay.rs"]
+pub mod replay;
 #[path = "../../../ccm-ui/tests/shared/elements.rs"]
 mod shared;
 // l3's dry run spawns the live walks on the fake and leaves the sandbox's checks to l4.
@@ -25,6 +35,98 @@ use shared::Element;
 pub use shared::Elements;
 
 const BIN: &str = env!("CARGO_BIN_EXE_ccm-app");
+/// How long a replay may take to reach a hold.
+pub const NEVER: Duration = Duration::from_secs(20);
+
+pub use fixtures::Ids;
+pub use replay::{For, Replay};
+
+/// A window (`WxH`) every laid-out session's row fits in.
+pub const TALL: &str = "1280x2000";
+
+/// What a run's store holds.
+#[derive(Clone, Copy)]
+pub enum Store {
+    /// Every store fixture (`fixtures::lay_out`).
+    Fixtures,
+    /// The fixtures and the generated 2,000-turn session, `long`.
+    Long,
+}
+
+/// The fixtures a run reads, its session meta (`session-meta.json`, from the laid-out folder and ids) and the traces
+/// its CLIs play, by fixture name.
+#[derive(Clone, Copy)]
+pub struct Seed<'a> {
+    pub store: Store,
+    pub meta: Option<Meta>,
+    pub plays: Plays<'a>,
+}
+
+/// A run's session meta, from its laid-out folder and ids.
+pub type Meta = fn(&Path, &Ids) -> MetaDoc;
+/// The trace each fixture's CLI plays, by fixture name.
+pub type Plays<'a> = &'a [(&'a str, fn() -> Replay)];
+
+impl Seed<'static> {
+    pub const FIXTURES: Seed<'static> = Seed { store: Store::Fixtures, meta: None, plays: &[] };
+    pub const LONG: Seed<'static> = Seed { store: Store::Long, meta: None, plays: &[] };
+}
+
+impl<'a> Seed<'a> {
+    pub const fn meta(self, meta: Meta) -> Seed<'a> {
+        Seed { meta: Some(meta), ..self }
+    }
+
+    pub const fn plays(self, plays: Plays<'a>) -> Seed<'a> {
+        Seed { plays, ..self }
+    }
+}
+
+/// The uuids of session `id`'s assistant lines that say something in text, oldest first, as laid out under `root`.
+pub fn replies(root: &Path, id: &str) -> Vec<String> {
+    let projects = root.join("claude/projects");
+    let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
+    let file = dirs.filter_map(Result::ok).map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
+    let file = file.unwrap_or_else(|| panic!("no file for {id}"));
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let says = |v: &Value| v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "text"));
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "assistant" && says(v))
+        .filter_map(|v| v["uuid"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Lays `seed` out in `dir` and points `command` at it: Claude's config dir, agy's home, the app's config dir and a
+/// `PATH` whose `claude` and `agy` are `ccm-replay` (a session no trace names starts nothing). Returns the ids.
+pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
+    let ids = match seed.store {
+        Store::Fixtures => fixtures::lay_out(dir),
+        Store::Long => {
+            let mut ids = fixtures::lay_out(dir);
+            ids.insert("long".into(), fixtures::long_session(dir, 2_000));
+            ids
+        }
+    };
+    let config = ConfigDir::new(dir.join("config"));
+    std::fs::create_dir_all(config.path()).unwrap_or_else(|e| panic!("{}: {e}", config.path().display()));
+    if let Some(meta) = seed.meta {
+        MetaStore::new(config.meta_json()).save(&MetaDoc::default(), meta(dir, &ids)).unwrap_or_else(|e| panic!("session-meta.json: {e}"));
+    }
+    let id = |name: &str| ids.get(name).cloned().unwrap_or_else(|| panic!("no fixture {name:?}"));
+    let plays: BTreeMap<For, Replay> = seed.plays.iter().map(|(name, play)| (For::Session(id(name)), play())).collect();
+    let cli = dir.join("cli");
+    replay::install(&cli, &plays);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let agy_home = dir.join("agy-home");
+    std::fs::create_dir_all(&agy_home).unwrap_or_else(|e| panic!("{}: {e}", agy_home.display()));
+    command
+        .env("PATH", format!("{}:{path}", cli.display()))
+        .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+        .env("CCM_AGY_HOME", &agy_home)
+        .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", config.path());
+    ids
+}
 
 /// Set only by `client/scripts/app-tests.sh`, once its structure gates and the tooling test passed.
 pub const APP_TESTS_ENV: &str = "CCM_APP_TESTS";
@@ -33,14 +135,16 @@ pub struct Run {
     pub png: Vec<u8>,
     pub tree: Elements,
     pub stderr: String,
+    /// The laid-out sessions' ids by fixture name.
+    pub ids: Ids,
 }
 
-/// One headless run: `--fake-scenario=<scenario>`, an optional script from `tests/scripts/` read at the end or at its
-/// mark `at`, a PNG unless `tree_only`, and the window's `--size` when not the opening one. `name` names the run's
-/// folder and must be unique in the target.
+/// One headless run on `seed`, an optional script from `tests/scripts/` read at the end or at its mark `at`, a PNG
+/// unless `tree_only`, and the window's `--size` when not the opening one. `name` names the run's folder and must be
+/// unique in the target.
 pub struct Job<'a> {
     pub name: &'a str,
-    pub scenario: &'a str,
+    pub seed: Seed<'a>,
     pub script: Option<&'a str>,
     pub tree_only: bool,
     pub size: Option<&'a str>,
@@ -48,24 +152,29 @@ pub struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    /// `script` on `scenario`, its tree only.
-    pub fn walk(name: &'a str, scenario: &'a str, script: &'a str) -> Job<'a> {
-        Job { name, scenario, script: Some(script), tree_only: true, size: None, at: None }
+    /// `script` on `seed`, its tree only.
+    pub fn walk(name: &'a str, seed: Seed<'a>, script: &'a str) -> Job<'a> {
+        Job { name, seed, script: Some(script), tree_only: true, size: None, at: None }
+    }
+
+    /// `walk` in a window every laid-out session's row fits in, so the script's tap on one finds it drawn.
+    pub fn walk_tall(name: &'a str, seed: Seed<'a>, script: &'a str) -> Job<'a> {
+        Job { size: Some(TALL), ..Job::walk(name, seed, script) }
     }
 
     /// `walk`, read at the script's mark `mark`.
-    pub fn walk_at(name: &'a str, scenario: &'a str, script: &'a str, mark: &'a str) -> Job<'a> {
-        Job { at: Some(mark), ..Job::walk(name, scenario, script) }
+    pub fn walk_at(name: &'a str, seed: Seed<'a>, script: &'a str, mark: &'a str) -> Job<'a> {
+        Job { at: Some(mark), ..Job::walk(name, seed, script) }
     }
 
-    /// `script` on `scenario` at `size`, as a PNG and its tree.
-    pub fn shot(name: &'a str, scenario: &'a str, script: &'a str, size: Option<&'a str>) -> Job<'a> {
-        Job { name, scenario, script: Some(script), tree_only: false, size, at: None }
+    /// `script` on `seed` at `size`, as a PNG and its tree.
+    pub fn shot(name: &'a str, seed: Seed<'a>, script: &'a str, size: Option<&'a str>) -> Job<'a> {
+        Job { name, seed, script: Some(script), tree_only: false, size, at: None }
     }
 
-    /// The first frame of `scenario` at `size` (`WxH` in points, or the opening size), as a PNG and its tree.
-    pub fn snap(name: &'a str, scenario: &'a str, size: Option<&'a str>) -> Job<'a> {
-        Job { name, scenario, script: None, tree_only: false, size, at: None }
+    /// The first frame of `seed` at `size` (`WxH` in points, or the opening size), as a PNG and its tree.
+    pub fn snap(name: &'a str, seed: Seed<'a>, size: Option<&'a str>) -> Job<'a> {
+        Job { name, seed, script: None, tree_only: false, size, at: None }
     }
 }
 
@@ -82,7 +191,7 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
     );
     let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
-    let mut command = Command::new(BIN);
+    let mut command = bare();
     command
         // Rune's debug self-check then panics, naming the subtree, on paint a release build would have copied stale.
         .env("RUNE_PAINT_KEEP_STRICT", "1")
@@ -94,6 +203,28 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
     set(&mut command);
     let _slot = gpu_slot::take();
     command.output().unwrap_or_else(|e| panic!("{BIN}: {e}"))
+}
+
+/// What a run may take from the test's own environment: the tools' `PATH`, the temp dir and the locale. Everything else
+/// a run reads (HOME, every config dir, agy's home and store) the test names itself, so an override in the shell that ran
+/// the tests (`CLAUDE_CODE_MANAGER_CONFIG_DIR`, `CCM_AGY_ROOT`, `XDG_CONFIG_HOME`) never leads a run out of its folder.
+pub const PASSED: [&str; 7] = ["PATH", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME", "RUST_BACKTRACE"];
+
+/// The binary with an empty environment but `PASSED`.
+pub fn bare() -> Command {
+    bare_of(Path::new(BIN))
+}
+
+/// `program` with an empty environment but `PASSED`.
+pub fn bare_of(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    for key in PASSED {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
 }
 
 /// Every run name the target has claimed, so a copy-pasted Job name fails loudly instead of two runs sharing a label.
@@ -139,8 +270,9 @@ pub fn claim(name: &str) -> Claimed {
 pub fn render(job: &Job) -> Run {
     let dir = claim(job.name);
     let (png, tree) = (dir.join("snap.png"), dir.join("tree.json"));
+    let mut ids = Ids::new();
     let out = spawn(&dir, |command| {
-        command.arg(format!("--fake-scenario={}", job.scenario));
+        ids = lay(&job.seed, &dir, command);
         if let Some(name) = job.script {
             command.arg("--script").arg(script(name));
         }
@@ -161,7 +293,7 @@ pub fn render(job: &Job) -> Run {
     if !job.tree_only {
         keep_snap(job.name, &png);
     }
-    Run { png: if job.tree_only { Vec::new() } else { read(&png) }, tree: parse_tree(&String::from_utf8_lossy(&read(&tree))), stderr }
+    Run { png: if job.tree_only { Vec::new() } else { read(&png) }, tree: parse_tree(&String::from_utf8_lossy(&read(&tree))), stderr, ids }
 }
 
 /// Under `CCM_WRITE_SNAPS=1`, a copy of run `name`'s picture in `$CARGO_TARGET_TMPDIR/snaps/`, beside ccm-ui's.

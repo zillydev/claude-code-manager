@@ -1,13 +1,15 @@
-//! The first frame at both window sizes, and pointer and key walks through the real binary on the fake backend.
+//! The first frame at both window sizes, and pointer and key walks through the real binary on the store fixtures.
 
-use ccm_core::fake::SESSION_IDS;
+use std::path::Path;
 
-use crate::support::{Job, render, render_all};
+use ccm_domain::backend::meta::{MetaDoc, SessionMeta};
+
+use crate::support::{Ids, Job, Seed, TALL, render, render_all, replies};
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn walk<'a>(name: &'a str, script: &'a str) -> Job<'a> {
-    Job::walk(name, "idle", script)
+    Job::walk(name, Seed::FIXTURES, script)
 }
 
 /// A PNG's width and height in pixels, from its header.
@@ -16,15 +18,35 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((be(16)?, be(20)?))
 }
 
+/// One bookmark, on `inbox/store`'s reply.
+fn one_bookmark(root: &Path, ids: &Ids) -> MetaDoc {
+    let id = &ids["inbox/store"];
+    let mut meta = MetaDoc::default();
+    meta.sessions.insert(id.clone(), SessionMeta { bookmarks: replies(root, id)[..1].to_vec(), ..SessionMeta::default() });
+    meta
+}
+
+/// Bookmarks on three of the long session's replies: near its top, in its middle and a few hundred turns above its
+/// bottom, out of the tall window's view.
+fn long_marks(root: &Path, ids: &Ids) -> MetaDoc {
+    let id = &ids["long"];
+    let said = replies(root, id);
+    let mut meta = MetaDoc::default();
+    let marks = [5, 1_000, said.len() - 300].iter().map(|&at| said[at].clone()).collect();
+    meta.sessions.insert(id.clone(), SessionMeta { bookmarks: marks, ..SessionMeta::default() });
+    meta
+}
+
 #[test]
-fn the_idle_scenario_snaps_its_sidebar_and_empty_state() {
-    let run = render(&Job::snap("idle-snap", "idle", None));
+fn the_store_snaps_its_sidebar_and_empty_state() {
+    let run = render(&Job::snap("store-snap", Seed::FIXTURES, None));
     assert!(run.png.starts_with(PNG_MAGIC) && run.png.len() > PNG_MAGIC.len(), "--snap wrote a PNG");
     assert_eq!(png_size(&run.png), Some((2560, 1600)), "the opening 1280×800 window at scale 2");
-    assert_eq!(run.tree.session_rows(), SESSION_IDS);
-    let first = format!("session:{}", SESSION_IDS[0]);
-    assert_eq!(run.tree.text_in(&first, "title"), Some("Fix the flaky login test"));
-    assert_eq!(run.tree.label_in(&first, "provider"), Some("claude"));
+    assert!(run.tree.session_rows().len() >= 10, "the laid-out sessions list: {:?}", run.tree.session_rows());
+    let login = format!("session:{}", run.ids["inbox/login"]);
+    let title = run.tree.text_in(&login, "title").unwrap_or_default();
+    assert!(title.starts_with("The login test fails"), "the row names its first prompt: {title:?}");
+    assert_eq!(run.tree.label_in(&login, "provider"), Some("claude"));
     for tab in ["tab-sessions", "tab-bookmarks", "tab-find", "tab-open", "pane-sessions"] {
         assert!(run.tree.has(tab), "{tab}");
     }
@@ -33,8 +55,10 @@ fn the_idle_scenario_snaps_its_sidebar_and_empty_state() {
 
 #[test]
 fn a_walk_selects_a_row_and_opens_a_window_the_open_tab_counts() {
-    let [run] = <[_; 1]>::try_from(render_all(&[walk("select-walk", "select-walk.json")])).unwrap_or_else(|_| panic!("one job, one run"));
-    assert_eq!(run.tree.text("session-name"), Some("Add dark mode to settings"), "the tapped row is open");
+    let [run] = <[_; 1]>::try_from(render_all(&[Job::walk_tall("select-walk", Seed::FIXTURES, "select-walk.json")]))
+        .unwrap_or_else(|_| panic!("one job, one run"));
+    let name = run.tree.text("session-name").unwrap_or_default();
+    assert_eq!(name, "In one sentence, where should that preference be stored?", "the tapped row is open, named by its latest prompt");
     // A headless run opens no window, but ⌘N's handle comes back and the Open tab (⌘4) counts it; whether Rune focuses
     // a window from another window's card is a real-window check.
     assert_eq!(run.tree.label("open-head"), Some("0 open, 2 windows"));
@@ -42,21 +66,22 @@ fn a_walk_selects_a_row_and_opens_a_window_the_open_tab_counts() {
 
 #[test]
 fn a_key_and_drag_walk_collapses_resizes_and_closes_settings() {
-    let [run] = <[_; 1]>::try_from(render_all(&[walk("shell-walk", "shell-walk.json")])).unwrap_or_else(|_| panic!("one job, one run"));
+    let job = Job::walk("shell-walk", Seed::FIXTURES.meta(one_bookmark), "shell-walk.json");
+    let [run] = <[_; 1]>::try_from(render_all(&[job])).unwrap_or_else(|_| panic!("one job, one run"));
     assert!(run.tree.has("sidebar"), "⌘B twice brings the sidebar back");
     assert_eq!(run.tree.width("sidebar"), Some(400.0), "the drag widened it from 320");
     assert!(!run.tree.has("settings"), "Escape closed Settings");
     assert!(run.tree.has("pane-bookmarks") && !run.tree.has("pane-sessions"), "⌘2 from the window's own key hook");
     assert_eq!(run.tree.text("bookmarks-summary"), Some("1 bookmark in 1 session"));
-    let group = format!("bookmarks:{}", SESSION_IDS[0]);
-    assert_eq!(run.tree.text_in(&group, "snippet"), Some("It races the session cookie."), "its preview came in");
+    let group = format!("bookmarks:{}", run.ids["inbox/store"]);
+    assert!(run.tree.text_in(&group, "snippet").is_some_and(|s| !s.is_empty()), "its preview came in");
     let when = run.tree.text_in(&group, "time").unwrap_or_default();
     assert!(when.ends_with("AM") || when.ends_with("PM"), "the card says when: {when:?}");
 }
 
 #[test]
 fn the_narrow_window_snaps_with_every_control_inside_it() {
-    let run = render(&Job::snap("inbox-narrow-snap", "inbox", Some("820x560")));
+    let run = render(&Job::snap("store-narrow-snap", Seed::FIXTURES, Some("820x560")));
     assert_eq!(png_size(&run.png), Some((1640, 1120)), "820×560 at scale 2");
     let rows = run.tree.session_rows();
     let last = rows.last().and_then(|id| run.tree.element(&format!("session:{id}"))).map(|e| e.top);
@@ -73,20 +98,20 @@ fn the_narrow_window_snaps_with_every_control_inside_it() {
 
 #[test]
 fn tab_shortcuts_and_cmd_n_reach_the_window_with_nothing_focused() {
-    let runs = render_all(&[Job::walk("tabs-find", "inbox", "tabs-find.json"), Job::walk("tabs-open", "inbox", "tabs-open.json")]);
+    let runs = render_all(&[walk("tabs-find", "tabs-find.json"), walk("tabs-open", "tabs-open.json")]);
     let [find, open] = <[_; 2]>::try_from(runs).unwrap_or_else(|_| panic!("two jobs, two runs"));
     // ⌘3 focuses the field, so the text typed next lands in it and Return runs it.
     assert!(find.tree.has("pane-find") && !find.tree.has("pane-bookmarks"), "⌘2 then ⌘3");
-    assert_eq!(find.tree.text("find-count"), Some("1 result"));
-    assert_eq!(find.tree.text_in("hit:0", "snippet"), Some("It races the session cookie."));
+    assert_eq!(find.tree.text("find-count"), Some("1 result"), "only inbox/login says cookie");
+    assert!(find.tree.text_in("hit:0", "snippet").is_some_and(|s| s.to_lowercase().contains("cookie")), "its hit");
     assert!(open.tree.has("pane-open"), "⌘3, ⌘2, then ⌘4");
-    assert_eq!(open.tree.label("open-head"), Some("4 open, 2 windows"), "⌘N opened a second window");
+    assert_eq!(open.tree.label("open-head"), Some("0 open, 2 windows"), "⌘N opened a second window");
 }
 
 #[test]
 fn a_walk_finds_in_the_open_transcript_and_steps_the_mode() {
-    let [run] =
-        <[_; 1]>::try_from(render_all(&[walk("transcript-walk", "transcript-walk.json")])).unwrap_or_else(|_| panic!("one job, one run"));
+    let [run] = <[_; 1]>::try_from(render_all(&[Job::walk_tall("transcript-walk", Seed::FIXTURES, "transcript-walk.json")]))
+        .unwrap_or_else(|_| panic!("one job, one run"));
     assert!(run.tree.has("find-bar"), "⌘F opened the find bar");
     assert_eq!(run.tree.text("find-bar-field"), Some("the"), "the text typed after ⌘F landed in its field");
     let total = run.tree.text("find-bar-total").unwrap_or_default().to_owned();
@@ -96,8 +121,8 @@ fn a_walk_finds_in_the_open_transcript_and_steps_the_mode() {
 
 #[test]
 fn a_walk_steps_back_from_the_bottom_to_the_previous_bookmark() {
-    let [run] = <[_; 1]>::try_from(render_all(&[Job::walk("lane-walk", "long-session", "lane-walk.json")]))
-        .unwrap_or_else(|_| panic!("one job, one run"));
+    let job = Job::walk_tall("lane-walk", Seed::LONG.meta(long_marks), "lane-walk.json");
+    let [run] = <[_; 1]>::try_from(render_all(&[job])).unwrap_or_else(|_| panic!("one job, one run"));
     assert!(run.tree.has("mark-lane"), "the marks' ticks beside the scroll");
     // The session opens at its bottom, where no ↓ shows; ⌘[ lands on a bookmark above it, centred.
     assert!(run.tree.has("jump-latest"), "⌘[ scrolled away from the bottom");
@@ -108,7 +133,8 @@ fn a_walk_steps_back_from_the_bottom_to_the_previous_bookmark() {
 
 #[test]
 fn a_walk_steps_to_a_mark_then_finds_and_steps_the_mode_in_the_open_transcript() {
-    let at = |name, mark| Job::walk_at(name, "long-session", "marks-find-walk.json", mark);
+    let seed = Seed::LONG.meta(long_marks);
+    let at = |name, mark| Job { size: Some(TALL), ..Job::walk_at(name, seed, "marks-find-walk.json", mark) };
     let jobs = [at("marks-find-stepped", "stepped"), at("marks-find-found", "found"), at("marks-find-end", "end")];
     let [stepped, found, end] = <[_; 3]>::try_from(render_all(&jobs)).unwrap_or_else(|_| panic!("three jobs, three runs"));
     // From the bottom, ⌘] goes to the last bookmark already in view, and again wraps to the first, near the top.
@@ -116,7 +142,7 @@ fn a_walk_steps_to_a_mark_then_finds_and_steps_the_mode_in_the_open_transcript()
     let top = |key: &str| stepped.tree.element(key).map(|e| e.top).unwrap_or_else(|| panic!("no {key}"));
     let at = top("bookmark-flag");
     assert!(at > top("mark-lane") && at < top("jump-latest"), "the bookmarked turn it landed on shows: {at}");
-    assert_eq!(end.tree.text("find-bar-field"), Some("module 12."), "the text typed after ⌘F landed in its field");
+    assert_eq!(end.tree.text("find-bar-field"), Some("Step 12"), "the text typed after ⌘F landed in its field");
     assert_eq!(end.tree.text("find-bar-total"), found.tree.text("find-bar-total"), "⌘G kept the matches");
     let total = end.tree.text("find-bar-total").unwrap_or_default();
     assert!(total.starts_with('/') && total.len() > 2, "it found several matches: {total:?}");
@@ -129,19 +155,20 @@ fn a_walk_steps_to_a_mark_then_finds_and_steps_the_mode_in_the_open_transcript()
 }
 
 #[test]
-fn the_cards_session_snaps_open_at_both_window_sizes() {
+fn the_tool_cards_session_snaps_open_at_both_window_widths() {
     let jobs = [
-        Job::shot("cards-snap", "cards", "cards-open.json", None),
-        Job::shot("cards-narrow-snap", "cards", "cards-open.json", Some("820x560")),
+        Job::shot("cards-snap", Seed::FIXTURES, "cards-open.json", Some(TALL)),
+        Job::shot("cards-narrow-snap", Seed::FIXTURES, "cards-open.json", Some("820x2000")),
     ];
     let [wide, narrow] = <[_; 2]>::try_from(render_all(&jobs)).unwrap_or_else(|_| panic!("two jobs, two runs"));
-    for (run, px) in [(&wide, (2560, 1600)), (&narrow, (1640, 1120))] {
+    for (run, px) in [(&wide, (2560, 4000)), (&narrow, (1640, 4000))] {
         assert_eq!(png_size(&run.png), Some(px), "the window at scale 2");
-        assert_eq!(run.tree.text("session-name"), Some("Every Claude card"), "the tapped session is open");
+        let name = run.tree.text("session-name").unwrap_or_default();
+        assert!(name.starts_with("Do these in order"), "the tapped session is open: {name:?}");
         assert!(run.tree.has("reading-column") && run.tree.has("transcript-scroll"), "its transcript shows");
         // Rows Rune measures off screen stay in the tree, so the last reply is the text drawn lowest, not the last listed.
         let drawn = run.tree.0.iter().filter(|e| !e.exiting && e.text.is_some() && e.path.contains("/reading-column/"));
         let lowest = drawn.max_by(|a, b| a.top.total_cmp(&b.top)).and_then(|e| e.text.as_deref());
-        assert_eq!(lowest, Some("The cache port is done; the docs remain."), "it opened at its last reply");
+        assert!(lowest.is_some_and(|t| t.starts_with("TodoWrite: not done.")), "it opened at its last reply: {lowest:?}");
     }
 }

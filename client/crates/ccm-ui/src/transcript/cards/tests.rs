@@ -1,18 +1,29 @@
-//! The card model against the `cards` scenario: every Claude and Agy tool there reads as the Tauri app's card does.
+//! The card model against `ccm-core/tests/fixtures/transcripts/cards-{claude,agy}.json`: a Claude and an Agy transcript
+//! that between them call every tool the transcript draws a card for, each reading as the Tauri app's card does.
 
 mod agy;
 mod claude;
 
-use ccm_domain::SessionId;
-use ccm_domain::backend::transcript::{Block, TurnKind};
+use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 
 use super::{Card, Drawn, Field, Input, Names, Output, card};
 
-/// The `cards` session `n`'s tool calls, in order, as (tool name, card).
-fn cards_of(n: u32) -> Vec<(String, Card)> {
-    let Some(data) = ccm_core::fake::scenario_data("cards") else { panic!("no cards scenario") };
-    let Ok(id) = SessionId::new(format!("{n:08x}-5e55-4000-8000-{n:012x}")) else { panic!("a bad id") };
-    let Some(t) = data.transcripts.get(&id) else { panic!("no session {n:x}") };
+/// Which of the two card transcripts.
+#[derive(Clone, Copy)]
+enum Of {
+    Claude,
+    Agy,
+}
+
+/// Transcript `of`'s tool calls, in order, as (tool name, card).
+fn cards_of(of: Of) -> Vec<(String, Card)> {
+    let name = match of {
+        Of::Claude => "cards-claude",
+        Of::Agy => "cards-agy",
+    };
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../ccm-core/tests/fixtures/transcripts/{name}.json"));
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let t: Transcript = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let names = Names::of(&t.turns);
     t.turns
         .iter()
@@ -66,8 +77,8 @@ fn terminal(c: &Card) -> (&str, bool) {
 
 #[test]
 fn every_part_a_card_draws_is_a_segment_find_searches() {
-    for n in [0xe01, 0xe02] {
-        for (name, c) in cards_of(n) {
+    for of in [Of::Claude, Of::Agy] {
+        for (name, c) in cards_of(of) {
             let segs = c.segments();
             if let Some(a) = &c.answer {
                 assert_eq!(segs, vec![(Field::Answer, Drawn::Plain(a.text()))], "{name}");

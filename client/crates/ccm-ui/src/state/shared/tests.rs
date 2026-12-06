@@ -1,53 +1,109 @@
 //! Global find's answers go back to the window that asked: a page by its query and number, a refusal (which names no
-//! query) to the oldest find in flight. Settings saves build on each other before the backend answers.
+//! query) to the oldest find in flight. Settings saves build on each other before the backend answers. Each runs on a
+//! `RealBackend` over the fixture root's two demo sessions, polled until its worker has answered.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use ccm_core::{Backend, Command, FakeBackend};
+use ccm_core::persist::{ConfigDir, RecordingOpener};
+use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::timing::poll_until;
 
 use super::{Shared, Versions, WindowEvent};
 
+const NEVER: Duration = Duration::from_secs(20);
+
+/// A `RealBackend` reading the fixture root's `claude/projects` (one session says "flaky"), its config in `dir`, with no
+/// timers and no CLI.
+fn real(dir: &Path) -> Arc<RealBackend> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccm-core/tests/fixtures");
+    let config = RealConfig {
+        claude_root: fixtures.join("claude"),
+        claude_config_dir: Some(fixtures.join("claude")),
+        agy_root: agy_store(&dir.join("agy-home")),
+        agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
+        config_dir: ConfigDir::new(dir.join("config")),
+        cache_dir: None,
+        claude_binary: Some("/usr/bin/false".into()),
+        home: Some(dir.to_path_buf()),
+        login_path: Arc::new(LoginPath::fixed(None)),
+        opener: Arc::new(RecordingOpener::new()),
+        dev_build: false,
+        local_offset: Arc::new(|_| 0),
+        clock: Arc::new(|| 0),
+        poll_interval: None,
+        live: None,
+    };
+    Arc::new(RealBackend::new(config).unwrap_or_else(|e| panic!("backend: {e}")))
+}
+
+fn shared_on(dir: &Path) -> Arc<Shared> {
+    Shared::new(real(dir), no_draw)
+}
+
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"))
+}
+
 #[test]
 fn each_find_answer_reaches_the_window_that_asked() {
-    let shared = Shared::new(Arc::new(FakeBackend::scenario("inbox").unwrap_or_else(|| panic!("inbox"))), no_draw);
+    let dir = temp();
+    let shared = shared_on(dir.path());
     let (a, b) = (shared.open_window("main", None), shared.open_window("window", None));
     shared.global_find(&a, "before:someday".into(), 0);
-    shared.global_find(&b, "cookie".into(), 0);
-    shared.global_find(&a, "cookie".into(), 0);
-    shared.absorb();
-    let (to_a, to_b) = (shared.take_inbox(&a), shared.take_inbox(&b));
+    shared.global_find(&b, "flaky".into(), 0);
+    shared.global_find(&a, "flaky".into(), 0);
+    let (mut to_a, mut to_b) = (Vec::new(), Vec::new());
+    let answered = poll_until(NEVER, || {
+        shared.absorb();
+        to_a.extend(shared.take_inbox(&a));
+        to_b.extend(shared.take_inbox(&b));
+        to_a.len() >= 2 && !to_b.is_empty()
+    });
+    assert!(answered, "every find answered: {to_a:?} {to_b:?}");
     assert!(
         matches!(&to_a[..], [WindowEvent::FindRefused(errors), WindowEvent::FindResults(page)]
-        if errors.len() == 1 && page.query == "cookie"),
+        if errors.len() == 1 && page.query == "flaky"),
         "{to_a:?}"
     );
     assert!(matches!(&to_b[..], [WindowEvent::FindResults(page)] if page.hits.len() == 1), "{to_b:?}");
     shared.absorb();
-    assert!(shared.take_inbox(&a).is_empty(), "every find was answered once");
+    assert!(shared.take_inbox(&a).is_empty() && shared.take_inbox(&b).is_empty(), "every find was answered once");
 }
 
 #[test]
 fn a_second_save_before_the_first_is_answered_keeps_both_edits() {
-    let backend = Arc::new(FakeBackend::new());
-    let shared = Shared::new(Arc::clone(&backend) as Arc<dyn Backend>, no_draw);
+    let dir = temp();
+    let shared = shared_on(dir.path());
+    let saved = dir.path().join("config/config.json");
     shared.save_settings(|c| c.sessions.agy.sandbox = true);
-    assert!(backend.sent().is_empty(), "nothing is saved before the settings load");
+    assert!(!saved.exists(), "nothing is saved before the settings load");
     shared.load_once();
-    shared.absorb();
+    let loaded = poll_until(NEVER, || {
+        shared.absorb();
+        shared.data_since(Versions::default()).is_some_and(|d| d.settings.is_some())
+    });
+    assert!(loaded, "the settings load");
     shared.save_settings(|c| c.sessions.agy.binary_path = "/opt/agy".into());
     shared.save_settings(|c| c.sessions.agy.sandbox = true);
-    let saves: Vec<_> = backend.sent().into_iter().filter_map(|c| if let Command::SaveSettings(c) = c { Some(c) } else { None }).collect();
-    let [_, second] = &saves[..] else { panic!("two saves: {saves:?}") };
-    assert_eq!((second.sessions.agy.binary_path.as_str(), second.sessions.agy.sandbox), ("/opt/agy", true));
-    shared.absorb();
-    let Some(data) = shared.data_since(Versions::default()) else { panic!("the catalog changed") };
-    assert_eq!(data.settings.as_deref(), Some(second), "both answers in, the last one stands");
+    let both =
+        |c: &ccm_domain::backend::settings::Config| (c.sessions.agy.binary_path.as_str(), c.sessions.agy.sandbox) == ("/opt/agy", true);
+    let stands = poll_until(NEVER, || {
+        shared.absorb();
+        shared.data_since(Versions::default()).and_then(|d| d.settings.clone()).is_some_and(|c| both(&c))
+    });
+    assert!(stands, "both answers in, the last one stands");
+    let on_disk = || -> Option<ccm_domain::backend::settings::Config> { serde_json::from_str(&std::fs::read_to_string(&saved).ok()?).ok() };
+    let written = poll_until(NEVER, || on_disk().is_some_and(|c| both(&c)));
+    assert!(written, "the second save carried the first's edit: {:?}", on_disk());
 }
 
 #[test]
 fn a_session_shown_in_one_window_wakes_the_others_to_read_it_as_read() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
+    let dir = temp();
+    let shared = shared_on(dir.path());
     let (a, b) = (shared.open_window("main", None), shared.open_window("window", None));
     let woken = |key| {
         let count = Arc::new(AtomicUsize::new(0));
@@ -79,7 +135,8 @@ fn sid(raw: &str) -> ccm_domain::SessionId {
 #[test]
 fn a_window_still_showing_a_renamed_session_keeps_its_handed_back_texts_from_the_draft() {
     use crate::state::catalog::Handed;
-    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
+    let dir = temp();
+    let shared = shared_on(dir.path());
     let a = shared.open_window("main", None);
     let (from, to) = (sid("minted"), sid("renamed"));
     shared.showing(&a, Some(from.clone()));
@@ -97,7 +154,8 @@ fn a_window_still_showing_a_renamed_session_keeps_its_handed_back_texts_from_the
 #[test]
 fn a_session_no_window_shows_lets_go_of_its_ended_turns() {
     use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
-    let shared = Shared::new(Arc::new(FakeBackend::new()), no_draw);
+    let dir = temp();
+    let shared = shared_on(dir.path());
     let a = shared.open_window("main", None);
     let (shown, background) = (sid("shown"), sid("background"));
     shared.showing(&a, Some(shown.clone()));

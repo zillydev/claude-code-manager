@@ -1,19 +1,16 @@
-//! Links end to end on `FakeBackend`: the `on_open_url` hook hands the URL to the core's router, which names a window
+//! Links end to end on `RealBackend`: the `on_open_url` hook hands the URL to the core's router, which names a window
 //! by what each window told it (opened, listening, showing, focused); the window it names selects the session and is
 //! asked to come forward, a link no window can take opens a new one showing it, and a refused link shows in the window
 //! focused last until dismissed or another session shows. A transcript reaches the window that claimed its view, and
 //! catalog events reach every window.
 
-use std::sync::Arc;
-
-use ccm_core::fake::SESSION_IDS;
-use ccm_core::{Backend, Command, FakeBackend};
+use ccm_core::{Backend, Command};
 use ccm_domain::backend::MetaCommand;
 use ccm_ui::State;
 use ccm_ui::state::{Preview, open_url};
 use rune::Runtime;
 
-use crate::support::{click, elements, frames, mounted, runtime, runtime_on, second_window, sent, sid, unmounted};
+use crate::support::{Seed, TestApp, click, elements, inbox, reply};
 
 fn link(id: &str) -> String {
     format!("claude-code-manager://session/{id}")
@@ -27,94 +24,100 @@ fn open(rt: &mut Runtime<State>, url: &str) {
 
 #[test]
 fn a_link_selects_its_session_in_the_one_window() {
-    let mut rt = runtime("idle");
-    open(&mut rt, &link(SESSION_IDS[2]));
+    let mut app = inbox().start();
+    let tokens = app.sid("inbox/tokens");
+    let rt = &mut app.rt;
+    open(rt, &link(tokens.as_str()));
     rt.frame(0.0);
-    assert_eq!(rt.state.active_id().map(ToString::to_string).as_deref(), Some(SESSION_IDS[2]));
-    let tree = elements(&rt);
+    assert_eq!(rt.state.active_id(), Some(&tokens));
+    let tree = elements(rt);
     assert!(!tree.has("deep-link"), "the session opening says it all");
-    assert_eq!(tree.text("session-name"), Some("Discovery cache profile"));
+    assert_eq!(tree.text("session-name"), Some("Tokens"));
     assert_eq!(rt.state.shared().focus_asked().as_ref(), Some(rt.state.key()), "its window is asked to come forward");
 }
 
 #[test]
 fn a_link_goes_to_the_window_showing_its_session() {
-    let mut main = runtime("idle");
-    let (_, mut other) = second_window(&main, None);
-    click(&mut other, &format!("session:{}", SESSION_IDS[1]));
-    open(&mut main, &link(SESSION_IDS[1]));
-    frames(&mut [&mut main, &mut other]);
-    assert_eq!(other.state.active_id(), Some(&sid(SESSION_IDS[1])));
-    assert_eq!(main.state.shared().focus_asked().as_ref(), Some(other.state.key()), "the window showing it comes forward");
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    let dark = app.sid("inbox/dark");
+    click(&mut other, &format!("session:{dark}"));
+    open(&mut app.rt, &link(dark.as_str()));
+    let key = other.state.key().clone();
+    app.pump_with(&mut [&mut other], "the window showing it to come forward", |main, _| {
+        main.state.shared().focus_asked() == Some(key.clone())
+    });
+    let main = &mut app.rt;
+    assert_eq!(other.state.active_id(), Some(&dark));
     assert_eq!(main.state.active_id(), None, "the window the hook ran in is not the one shown");
 }
 
 #[test]
 fn a_link_no_open_window_can_take_opens_a_new_window_showing_it() {
-    let mut rt = runtime("idle");
+    let mut app = TestApp::read_only();
+    let tokens = app.sid("inbox/tokens");
+    let rt = &mut app.rt;
     // The router forgets the only window, so the link it routes names none.
     rt.state.shared().send(Command::WindowClosed { key: rt.state.key().to_string() });
-    open(&mut rt, &link(SESSION_IDS[2]));
-    rt.frame(0.0);
+    open(rt, &link(tokens.as_str()));
+    app.pump_until("the new window", |rt| rt.state.open_window_keys().len() == 2);
+    let rt = &mut app.rt;
     let keys: Vec<String> = rt.state.open_window_keys().iter().map(ToString::to_string).collect();
     assert_eq!(keys, ["main#1", "window#2"]);
     let Some(opened) = rt.state.open_window_keys().pop() else { panic!("a new window") };
-    assert_eq!(rt.state.shared().opened_for(&opened), Some(sid(SESSION_IDS[2])), "the new window opens showing the linked session");
+    assert_eq!(rt.state.shared().opened_for(&opened), Some(tokens), "the new window opens showing the linked session");
     assert_eq!(rt.state.active_id(), None, "this window keeps what it showed");
 }
 
 #[test]
 fn a_link_that_arrives_before_the_window_listens_waits_for_it() {
-    let backend = Arc::new(FakeBackend::new());
-    let rt = unmounted(Arc::clone(&backend));
+    let mut app = Seed::new().unmounted().start();
+    let dark = app.sid("inbox/dark");
     // Setup told the router the window is open; nothing mounted yet, so the link waits.
-    backend.send(Command::OpenUrl { url: link(SESSION_IDS[1]) });
-    let rt = mounted(rt);
-    let order = sent(&backend, |c| match c {
-        Command::OpenUrl { .. } => Some("link"),
-        Command::WindowListening { .. } => Some("listening"),
-        _ => None,
-    });
-    assert_eq!(order, ["link", "listening"]);
-    assert_eq!(rt.state.active_id().map(ToString::to_string).as_deref(), Some(SESSION_IDS[1]), "delivered once the view mounted");
+    app.backend.send(Command::OpenUrl { url: link(dark.as_str()) });
+    app.pump_until("the link, once the view mounted", |rt| rt.state.active_id() == Some(&dark));
 }
 
 #[test]
 fn a_refused_link_shows_in_the_window_focused_last() {
-    let mut main = runtime("idle");
-    let (_, mut other) = second_window(&main, None);
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    let login = app.row("inbox/login");
     other.window_focus(true);
     other.frame(0.0);
-    open(&mut main, "https://example.com");
-    frames(&mut [&mut main, &mut other]);
+    // The backend's router answers off the UI thread: frame both windows until the refusal arrives.
+    let refused = |_: &Runtime<State>, others: &[&mut Runtime<State>]| elements(others[0]).has("deep-link");
+    open(&mut app.rt, "https://example.com");
+    app.pump_with(&mut [&mut other], "the refusal", refused);
     let Some(why) = other.state.link_refused() else { panic!("not refused") };
     assert!(why.starts_with("https://example.com: "), "{why}");
     assert!(elements(&other).text_in("deep-link", "text").is_some_and(|t| t.starts_with("Link refused: https://example.com")));
-    assert_eq!(main.state.link_refused(), None);
+    assert_eq!(app.rt.state.link_refused(), None);
     click(&mut other, "deep-link-dismiss");
     assert!(!elements(&other).has("deep-link"), "the ✕ takes the notice away");
-    open(&mut main, "https://example.com");
-    frames(&mut [&mut main, &mut other]);
-    assert!(elements(&other).has("deep-link"));
-    click(&mut other, &format!("session:{}", SESSION_IDS[0]));
+    open(&mut app.rt, "https://example.com");
+    app.pump_with(&mut [&mut other], "the second refusal", refused);
+    click(&mut other, &login);
     assert!(!elements(&other).has("deep-link"), "a session shown since takes the notice away");
 }
 
 #[test]
 fn meta_and_previews_reach_the_catalog() {
-    let backend = Arc::new(FakeBackend::new());
-    let mut rt = runtime_on(Arc::clone(&backend));
-    let first = sid(SESSION_IDS[0]);
-    let Some(rev) = rt.state.data().meta_rev else { panic!("setup loaded the meta") };
-    rt.state.shared().send(Command::Meta(MetaCommand::SetAlias { session: first.clone(), alias: Some("Login race".into()) }));
-    let bookmarks = rt.state.data().meta.sessions[first.as_str()].bookmarks.clone();
-    rt.state.shared().send(Command::MessagePreviews { session: first.clone(), messages: bookmarks.clone() });
-    rt.frame(0.0);
+    let mut app = inbox().start();
+    let first = app.sid("inbox/store");
+    let Some(rev) = app.rt.state.data().meta_rev else { panic!("setup loaded the meta") };
+    app.rt.state.shared().send(Command::Meta(MetaCommand::SetAlias { session: first.clone(), alias: Some("Login race".into()) }));
+    let bookmarks = app.rt.state.data().meta.sessions[first.as_str()].bookmarks.clone();
+    app.rt.state.shared().send(Command::MessagePreviews { session: first.clone(), messages: bookmarks.clone() });
+    let ready =
+        |rt: &Runtime<State>| rt.state.data().previews.get(&first).is_some_and(|p| p.values().all(|p| matches!(p, Preview::Ready(_))));
+    app.pump_until("the alias and the previews", |rt| ready(rt) && rt.state.data().meta_rev.is_some_and(|r| r > rev));
+    let rt = &app.rt;
     let data = rt.state.data();
     assert!(data.meta_rev.is_some_and(|r| r > rev));
-    assert_eq!(elements(&rt).text_in(&format!("session:{first}"), "title"), Some("Login race"), "the alias names the row at once");
+    assert_eq!(elements(rt).text_in(&format!("session:{first}"), "title"), Some("Login race"), "the alias names the row at once");
     let previews = &data.previews[&first];
     assert_eq!(previews.len(), bookmarks.len());
-    let Some(Preview::Ready(preview)) = previews.get(&bookmarks[0]) else { panic!("no preview of {}", bookmarks[0]) };
-    assert_eq!(preview.text, "It races the session cookie.");
+    let Some(Preview::Ready(preview)) = previews.get(&reply("inbox/store", 0)) else { panic!("no preview of its reply") };
+    assert!(preview.text.starts_with("Split it by responsibility"), "{}", preview.text);
 }

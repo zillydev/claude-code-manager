@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::real::scratch::Scratch;
-use ccm_core::real::{EnvRoots, LoginPath, RealConfig, os_offset_at, wall_clock};
+use ccm_core::real::{LoginPath, RealConfig, os_offset_at, wall_clock};
 use ccm_core::{Backend, RealBackend};
 use rune::dirs::AppDirs;
 
@@ -27,12 +27,7 @@ pub fn live() -> Result<Arc<dyn Backend>, String> {
     let scratch = Scratch::from_env()?;
     let root = std::env::var_os(rune::dirs::ROOT_ENV).map(PathBuf::from).unwrap_or_default();
     scratch.check(rune::dirs::ROOT_ENV, &root)?;
-    let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-    let home = std::env::home_dir().ok_or("a live run needs HOME")?;
-    let roots = EnvRoots::resolve(var, Some(&home))?;
-    let claude = scratch.check("CLAUDE_CONFIG_DIR", &roots.claude_root)?;
-    let agy_home = scratch.check("CCM_AGY_HOME", roots.agy_home.as_deref().unwrap_or(&home))?;
-    let agy_root = scratch.check("agy's store", &roots.agy_root)?;
+    let (home, claude, agy_home, agy_root) = crate::sandbox::roots(&scratch)?;
     let dirs = AppDirs::new(LIVE_ID).filter(AppDirs::is_rooted).ok_or("Rune's folders are not under RUNE_DIRS_ROOT")?;
     for dir in [dirs.config(), dirs.cache()] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

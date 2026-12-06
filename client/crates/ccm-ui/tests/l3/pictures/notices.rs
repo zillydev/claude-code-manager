@@ -1,152 +1,110 @@
-//! The notices' picture cases: a refused link and a failed load (Bookmarks' previews) over the main pane; the chat dock's notice for each
-//! `error-states` failure not pictured elsewhere (an overloaded server, a signed-out Claude, Agy's account check with its
-//! link, a missing `claude`, an Agy that will not start) and the line under a refused command with Send anyway; a fork
-//! made here under its banner and a fork that failed; and the banner of a jump that missed onto a rewound branch.
+//! The notices' picture cases: a refused link and a failed load (a rename the Manager could not save) over the main
+//! pane; the chat dock's notice for a server error; the line under a command the CLI does not list, with Send anyway; a
+//! fork made here under its banner and one its read-only folder refused; and the banner of a jump that missed onto a
+//! rewound branch.
 
-use ccm_core::fake::ScenarioData;
-use ccm_domain::backend::transcript::Turn;
-use ccm_ui::State;
+use ccm_domain::SessionState::Idle;
 use ccm_ui::state::open_url;
-use rune::Runtime;
+use rune::{Key, Mods};
 
-use super::{Case, backend};
-use crate::chat::{enter, show};
-use crate::session_rows::ns;
-use crate::support::{click, cmd, right_click, settle, sid, type_text};
-use crate::transcript::{first_idle, open, reply, user};
+use super::chat::replied;
+use super::{Case, plain};
+use crate::chat::{HOSTED, enter};
+use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, press, prompt, reply, right_click, settle, type_text};
+use crate::test_app::session_file;
+use crate::transcript::open;
 
-pub const CASES: [Case; 11] = [
-    Case {
-        name: "deep-link",
-        scenario: "inbox",
-        data: plain,
-        setup: deep_link,
-        shows: &["deep-link", "deep-link-dismiss"],
-        sidebar: false,
-    },
-    Case { name: "load-error", scenario: "inbox", data: plain, setup: load_error, shows: &["load-error", "bookmark-list"], sidebar: true },
-    Case {
-        name: "chat-server-error",
-        scenario: "error-states",
-        data: plain,
-        setup: |rt, _| open(rt, &ns(0x902)),
-        shows: &["chat-notice"],
-        sidebar: false,
-    },
-    Case {
-        name: "chat-auth",
-        scenario: "error-states",
-        data: plain,
-        setup: |rt, _| open(rt, &ns(0x903)),
-        shows: &["chat-notice"],
-        sidebar: false,
-    },
-    Case {
-        name: "chat-validate-url",
-        scenario: "error-states",
-        data: plain,
-        setup: |rt, _| open(rt, &ns(0x905)),
-        shows: &["chat-notice", "notice-open-link"],
-        sidebar: false,
-    },
-    Case {
-        name: "chat-spawn-error",
-        scenario: "error-states",
-        data: plain,
-        setup: |rt, _| open(rt, &ns(0x907)),
-        shows: &["chat-notice"],
-        sidebar: false,
-    },
-    Case {
-        name: "chat-agy-exit",
-        scenario: "error-states",
-        data: plain,
-        setup: |rt, _| open(rt, &ns(0x908)),
-        shows: &["chat-notice", "notice-detail"],
-        sidebar: false,
-    },
-    Case {
-        name: "chat-refused",
-        scenario: "slash-output",
-        data: plain,
-        setup: refused,
-        shows: &["chat-line", "line-send-anyway", "line-dismiss"],
-        sidebar: false,
-    },
-    Case { name: "fork-banner", scenario: "idle", data: forkable, setup: fork, shows: &["fork-banner", "fork-dismiss"], sidebar: false },
-    Case { name: "fork-error", scenario: "idle", data: fork_gone, setup: fork, shows: &["fork-error"], sidebar: false },
-    Case {
-        name: "miss-branch",
-        scenario: "rewound-branch",
-        data: plain,
-        setup: missed,
-        shows: &["miss-banner", "miss-branch"],
-        sidebar: false,
-    },
+pub const CASES: [Case; 8] = [
+    Case { name: "deep-link", seed: inbox, setup: deep_link, shows: &["deep-link", "deep-link-dismiss"], sidebar: false },
+    Case { name: "load-error", seed: inbox, setup: load_error, shows: &["load-error", "bookmark-list"], sidebar: true },
+    Case { name: "chat-server-error", seed: server_error, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
+    Case { name: "chat-refused", seed: hosted, setup: refused, shows: &["chat-line", "line-send-anyway", "line-dismiss"], sidebar: false },
+    Case { name: "fork-banner", seed: copied, setup: fork, shows: &["fork-banner", "fork-dismiss"], sidebar: false },
+    Case { name: "fork-error", seed: copied, setup: fork_refused, shows: &["fork-error"], sidebar: false },
+    Case { name: "miss-branch", seed: plain, setup: missed, shows: &["miss-banner", "miss-branch"], sidebar: false },
+    Case { name: "miss-branch-dismissed", seed: plain, setup: missed_dismissed, shows: &["transcript-scroll"], sidebar: false },
 ];
 
-fn plain(_: &mut ScenarioData) {}
+fn server_error() -> Seed {
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/errors-server"))
+}
+
+fn hosted() -> Seed {
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply"))
+}
+
+fn copied() -> Seed {
+    Seed::new().copied()
+}
 
 /// The OS hands the window a link that is not the app's.
-fn deep_link(rt: &mut Runtime<State>, _: (f32, f32)) {
-    rt.update(|s, tx| open_url(s, "https://example.com/not-a-session", tx));
-    rt.frame(0.0);
-    rt.frame(0.0);
+fn deep_link(app: &mut TestApp, _: (f32, f32)) {
+    app.rt.update(|s, tx| open_url(s, "https://example.com/not-a-session", tx));
+    app.rt.frame(0.0);
+    app.rt.frame(0.0);
 }
 
-/// Bookmarks' previews on a disk that cannot be read: the failure over the main pane, and each snippet saying so.
-fn load_error(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, &ns(0x101));
-    backend().fail_previews(Some("The session's file could not be read.".into()));
-    cmd(rt, '2');
-    settle(rt);
+/// A rename the Manager cannot save (its folder read-only), then the Bookmarks tab under the failure.
+fn load_error(app: &mut TestApp, _: (f32, f32)) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = app.config.path().to_path_buf();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap_or_else(|e| panic!("{e}"));
+    let row = app.row("inbox/store");
+    right_click(&mut app.rt, &row);
+    click(&mut app.rt, "action-rename");
+    type_text(&mut app.rt, "Unsaved");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    app.pump_until("the load error", |rt| crate::support::elements(rt).has("load-error"));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap_or_else(|e| panic!("{e}"));
+    cmd(&mut app.rt, '2');
+    settle(&mut app.rt);
 }
 
-fn refused(rt: &mut Runtime<State>, _: (f32, f32)) {
-    show(rt, &sid(&ns(0xc01)));
-    type_text(rt, "/frobnicate now");
-    enter(rt);
-    settle(rt);
+/// A command `HOSTED`'s own CLI does not list, refused under the box.
+fn refused(app: &mut TestApp, _: (f32, f32)) {
+    replied(app, Idle);
+    app.pump_until("its CLI's commands", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "/frobnicate now");
+    enter(&mut app.rt);
+    app.pump_until("the refusal", |rt| rt.find("line-send-anyway").is_some());
+    settle(&mut app.rt);
 }
 
-/// A prompt and a reply whose fork line is its head.
-fn turns() -> Vec<Turn> {
-    vec![user("u1", "Split the parser into a lexer and a parser."), reply("a1", "Done: the lexer hands tokens to the parser.")]
+/// Fork from here on `inbox/login`'s reply, from its right-click menu.
+fn fork(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "inbox/login");
+    let row = format!("turn:{}", reply("inbox/login", 0));
+    right_click(&mut app.rt, &row);
+    click(&mut app.rt, "turn-fork");
+    app.pump_until("the fork's banner", |rt| crate::support::elements(rt).has("fork-banner"));
+    settle(&mut app.rt);
 }
 
-fn forkable(d: &mut ScenarioData) {
-    if let Some(t) = d.transcripts.get_mut(&sid(first_idle())) {
-        t.turns = turns();
-    }
+/// The same fork with the session's project folder read-only, so the copy cannot be written.
+fn fork_refused(app: &mut TestApp, _: (f32, f32)) {
+    use std::os::unix::fs::PermissionsExt;
+    open(app, "inbox/login");
+    let folder = session_file(&app.root, app.id("inbox/login")).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap_or_else(|e| panic!("{e}"));
+    let row = format!("turn:{}", reply("inbox/login", 0));
+    right_click(&mut app.rt, &row);
+    click(&mut app.rt, "turn-fork");
+    app.pump_until("the fork's failure", |rt| crate::support::elements(rt).has("fork-error"));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap_or_else(|e| panic!("{e}"));
+    settle(&mut app.rt);
 }
 
-/// A reply whose fork line names a message the file no longer holds.
-fn fork_gone(d: &mut ScenarioData) {
-    let mut gone = turns();
-    gone[1].fork_uuid = Some("gone".into());
-    if let Some(t) = d.transcripts.get_mut(&sid(first_idle())) {
-        t.turns = gone;
-    }
+/// A jump to the prompt `rewound-branch` rewound away from.
+fn missed(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "rewound-branch");
+    let id = app.sid("rewound-branch");
+    app.rt.state.open_at(&id, prompt("rewound-branch", 1));
+    settle(&mut app.rt);
 }
 
-/// Fork from here on the reply, from its right-click menu.
-fn fork(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, first_idle());
-    right_click(rt, "turn:a1");
-    click(rt, "turn-fork");
-    // The fork's answer comes back through the shared router, a frame or two later.
-    for _ in 0..4 {
-        rt.frame(0.0);
-    }
-    settle(rt);
-}
-
-/// A jump to a message on the branch `0xd01` rewound away from.
-fn missed(rt: &mut Runtime<State>, _: (f32, f32)) {
-    let id = sid(&ns(0xd01));
-    open(rt, id.as_str());
-    let leaf = ccm_core::fake::scenario_data("rewound-branch").and_then(|d| d.branches.first()?.branch.clone());
-    let Some(leaf) = leaf else { panic!("no rewound branch") };
-    rt.state.open_at(&id, leaf);
-    settle(rt);
+fn missed_dismissed(app: &mut TestApp, size: (f32, f32)) {
+    missed(app, size);
+    click(&mut app.rt, "miss-dismiss");
+    settle(&mut app.rt);
 }

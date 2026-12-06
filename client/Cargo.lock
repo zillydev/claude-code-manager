@@ -578,6 +578,7 @@ dependencies = [
  "ccm-core",
  "ccm-domain",
  "ccm-ui",
+ "libc",
  "rune",
  "rune-notify",
  "serde_json",

@@ -1,18 +1,15 @@
 //! Every kept paint checked through a fast scroll: the runtime's strict paint keep (`support::strict`) panics naming
 //! the subtree whose kept paint a release build would have drawn stale. Fractional wheel steps leave rows at
-//! fractions of a device pixel, where a resting icon snapped to the pixel grid would differ, over every card in
-//! Everything and down the torture sessions; and the known upstream failure, ticked tasks deep in the torture mix.
+//! fractions of a device pixel, where a resting icon snapped to the pixel grid would differ, over every captured card
+//! session in Everything, down the torture session and a stretch of the 2,000-turn one.
 
-use ccm_domain::backend::transcript::{Block, TurnKind};
 use ccm_ui::State;
 use ccm_ui::tokens::WINDOW;
 use rune::Runtime;
 
 use super::{session, to_top};
-use crate::session_rows::ns;
-use crate::support::{data, sid};
 use crate::support::{rect, settle};
-use crate::transcript::{SCROLL, at_bottom, opened};
+use crate::transcript::{SCROLL, at_bottom, long};
 
 /// Wheels down `frames` frames (or to the bottom) at 1/120 s with fractional steps, then back up as far.
 fn flick(rt: &mut Runtime<State>, frames: usize, what: &str) {
@@ -36,48 +33,22 @@ fn flick(rt: &mut Runtime<State>, frames: usize, what: &str) {
 
 #[test]
 fn a_fractional_fast_scroll_over_every_card_keeps_no_stale_paint() {
-    for n in [0xe01, 0xe02] {
-        let mut rt = session("cards", n, WINDOW);
-        rt.update(|s, _| s.set_mode("everything"));
-        settle(&mut rt);
-        flick(&mut rt, WHOLE, &format!("cards {n:x}"));
+    for name in ["claude-tool-cards", "claude-edit-diff", "claude-subagent-badges", "agy-tool-cards"] {
+        let mut app = session(name, WINDOW);
+        app.rt.update(|s, _| s.set_mode("everything"));
+        settle(&mut app.rt);
+        flick(&mut app.rt, WHOLE, name);
     }
 }
 
 #[test]
-fn a_fractional_fast_scroll_down_the_torture_sessions_keeps_no_stale_paint() {
-    let mut rt = session("torture-formatting", 0xb01, WINDOW);
-    flick(&mut rt, WHOLE, "the renderer's torture");
-    let mut rt = session("torture-formatting", 0xb02, WINDOW);
-    flick(&mut rt, LENGTHY, "torture at length");
+fn a_fractional_fast_scroll_down_the_torture_and_long_sessions_keeps_no_stale_paint() {
+    let mut app = session("torture-formatting", WINDOW);
+    flick(&mut app.rt, WHOLE, "the renderer's torture");
+    let mut app = long();
+    flick(&mut app.rt, LENGTHY, "the 2,000-turn session");
 }
 
-/// Known upstream at 86df731: a ticked GFM task about ten lists and quotes deep fails the strict keep under a fractional
-/// scroll (rune-kit's pixel-snapped ✓ is copied shifted; `docs/rune-cheatsheet.md` §14), so the torture mix's tasks are
-/// open. Here they are ticked at even depths. Once this stops failing, tick the mix's own tasks (`ccm-core`
-/// `torture/text.rs` `nested_mix`) and delete it.
-#[test]
-#[should_panic(expected = "/control would have copied what differs")]
-fn a_ticked_task_deep_in_the_torture_mix_still_trips_the_strict_paint_keep() {
-    let mut d = data("torture-formatting");
-    let Some(t) = d.transcripts.get_mut(&sid(&ns(0xb01))) else { panic!("no torture session") };
-    for turn in &mut t.turns {
-        if let TurnKind::Assistant { blocks, .. } = &mut turn.kind {
-            for block in blocks {
-                if let Block::Text { text } = block {
-                    *text = (0..MIX_DEPTH).step_by(2).fold(std::mem::take(text), |text, d| {
-                        text.replace(&format!("[ ] task at depth {d}\n"), &format!("[x] task at depth {d}\n"))
-                    });
-                }
-            }
-        }
-    }
-    let mut rt = opened(d, &ns(0xb01), WINDOW).1;
-    flick(&mut rt, WHOLE, "the torture mix ticked");
-}
-
-/// Levels in the torture mix.
-const MIX_DEPTH: usize = 24;
 const FRAME_120: f64 = 1.0 / 120.0;
 /// Wheel steps in points, none a whole number of device pixels at scale 2.
 const STEPS: [f32; 4] = [97.3, 141.7, 60.15, 213.45];

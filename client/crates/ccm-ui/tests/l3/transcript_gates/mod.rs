@@ -1,6 +1,6 @@
 //! The transcript's exit gates beside `tests/perf/scroll.rs`: no drift of the reader's place across a width change (I5), the
-//! bottom kept through a resize, a fast fractional scroll over the cards and the torture session with every kept
-//! paint checked, and one drag-selection across every body surface copied with ⌘C. Helpers to place the reader and
+//! bottom kept through a resize, a fast fractional scroll over the captured card sessions and the torture session with
+//! every kept paint checked, and one drag-selection across every body surface copied with ⌘C. Helpers to place the reader and
 //! read the first block on screen.
 
 mod drift;
@@ -10,8 +10,7 @@ mod strict;
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::session_rows::ns;
-use crate::support::{data, rect, settle};
+use crate::support::{Seed, TestApp, rect, settle};
 use crate::transcript::{FRAME, SCROLL, at_bottom, opened};
 use ccm_ui::views::transcript::ROWS;
 
@@ -142,9 +141,9 @@ pub fn nudge(rt: &mut Runtime<State>) {
     assert_eq!(rt.paint_keep_mismatches(), 0, "a kept paint differed after the width change");
 }
 
-/// Scenario `name`'s session `n`, opened from the list at `size`.
-pub fn session(name: &str, n: u32, size: (f32, f32)) -> Runtime<State> {
-    opened(data(name), &ns(n), size).1
+/// Fixture `name`'s session, opened from the list at `size`.
+pub fn session(name: &str, size: (f32, f32)) -> TestApp {
+    opened(Seed::new().size(size), name)
 }
 
 /// How far a block may move: Rune's anchor holds it exactly, a half point allows for rounding.

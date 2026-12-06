@@ -1,46 +1,30 @@
-//! The header's and find's picture cases: the find bar over `long-session` with its matches painted and the ruler
-//! beside the scroll; find inside an opened card (`cards`, tool calls included) and on an edit's diff line, selected;
-//! the Details popover with the
-//! transcript's figures for a Claude and an Agy session; the mode menu; and the lineage tree over `long-session` and from
-//! three levels down `lineage-family`, whose two loop sessions fork from each other.
+//! The header's and find's picture cases: the find bar over a session of thirty exchanges with its matches painted and
+//! the ruler beside the scroll; find inside a card's output (tool calls included) and on an edit's diff line, selected; the
+//! Details popover with the transcript's figures for a Claude and an Agy session; and the lineage tree from the
+//! captured family's root and from a fork of a fork.
 
 use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
-use super::Case;
-use super::transcript::{open, plain};
-use crate::support::{click, settle};
+use super::transcript::{AGY, CLAUDE, long_seed, open};
+use super::{Case, plain};
+use crate::support::{TestApp, click, settle};
 
 pub const CASES: [Case; 8] = [
-    Case {
-        name: "find-long",
-        scenario: "long-session",
-        data: plain,
-        setup: find_long,
-        shows: &["find-bar", "find-ruler", "find-bar-index"],
-        sidebar: false,
-    },
-    Case { name: "find-card", scenario: "cards", data: plain, setup: find_card, shows: &["find-bar", "find-ruler"], sidebar: false },
-    Case { name: "find-diff", scenario: "cards", data: plain, setup: find_diff, shows: &["find-bar", "find-ruler"], sidebar: false },
-    Case { name: "find-invalid", scenario: "long-session", data: plain, setup: find_invalid, shows: &["find-bar-error"], sidebar: false },
+    Case { name: "find-long", seed: plain, setup: find_long, shows: &["find-bar", "find-ruler", "find-bar-index"], sidebar: false },
+    Case { name: "find-card", seed: plain, setup: find_card, shows: &["find-bar", "find-ruler"], sidebar: false },
+    Case { name: "find-diff", seed: plain, setup: find_diff, shows: &["find-bar", "find-ruler"], sidebar: false },
+    Case { name: "find-invalid", seed: long_seed, setup: find_invalid, shows: &["find-bar-error"], sidebar: false },
     Case {
         name: "details-claude",
-        scenario: "long-session",
-        data: plain,
+        seed: long_seed,
         setup: details_claude,
         shows: &["details", "details-models", "details-lifetime", "details-duration"],
         sidebar: false,
     },
-    Case {
-        name: "details-agy",
-        scenario: "cards",
-        data: plain,
-        setup: details_agy,
-        shows: &["details", "details-lifetime"],
-        sidebar: false,
-    },
-    Case { name: "lineage-family", scenario: "long-session", data: plain, setup: lineage, shows: &["lineage", "you"], sidebar: false },
-    Case { name: "lineage-deep", scenario: "lineage-family", data: plain, setup: lineage_deep, shows: &["lineage", "you"], sidebar: false },
+    Case { name: "details-agy", seed: plain, setup: details_agy, shows: &["details", "details-lifetime"], sidebar: false },
+    Case { name: "lineage-family", seed: plain, setup: lineage, shows: &["lineage", "you"], sidebar: false },
+    Case { name: "lineage-deep", seed: plain, setup: lineage_deep, shows: &["lineage", "you"], sidebar: false },
 ];
 
 /// ⌘F, `query`, and the typing pause.
@@ -60,51 +44,55 @@ fn next(rt: &mut Runtime<State>, n: usize) {
     }
 }
 
-fn find_long(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
-    find(rt, "module 7.");
-    next(rt, 2);
+/// `shapes/long-line`'s thirty exchanges, each prompt and reply saying "Then this.".
+fn find_long(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "shapes/long-line");
+    find(&mut app.rt, "Then this");
+    next(&mut app.rt, 2);
 }
 
-fn find_card(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xe01);
-    find(rt, "fetch_app_logs");
-    click(rt, "find-bar-tools");
-    next(rt, 1);
+/// A file the reply's Glob and Bash calls list, found in their output.
+fn find_card(app: &mut TestApp, _: (f32, f32)) {
+    open(app, CLAUDE);
+    find(&mut app.rt, "calc.py");
+    click(&mut app.rt, "find-bar-tools");
+    next(&mut app.rt, 1);
 }
 
-/// An Edit's changed line: its card opens and the line is selected in the middle of its box.
-fn find_diff(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xe01);
-    find(rt, "inode: u64");
-    click(rt, "find-bar-tools");
+/// An Edit's changed line: its card opens and the line is selected in its box.
+fn find_diff(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "claude-edit-diff");
+    find(&mut app.rt, "def sum_two");
+    click(&mut app.rt, "find-bar-tools");
 }
 
-fn find_invalid(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
-    find(rt, "(module");
-    click(rt, "find-bar-regex");
+fn find_invalid(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "long");
+    find(&mut app.rt, "(sum_two");
+    click(&mut app.rt, "find-bar-regex");
 }
 
-fn details_claude(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
-    click(rt, "header-details");
+fn details_claude(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "long");
+    click(&mut app.rt, "header-details");
 }
 
-fn details_agy(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xe02);
-    click(rt, "header-details");
+fn details_agy(app: &mut TestApp, _: (f32, f32)) {
+    open(app, AGY);
+    click(&mut app.rt, "header-details");
 }
 
-fn lineage(rt: &mut Runtime<State>, _: (f32, f32)) {
-    open(rt, 0xa01);
-    click(rt, "header-tree");
-    settle(rt);
+fn lineage(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "lineage-family/root");
+    click(&mut app.rt, "header-tree");
+    app.pump_until("the tree", |rt| crate::support::elements(rt).has("lineage"));
+    settle(&mut app.rt);
 }
 
-/// The tree from `0xc05`, a fork of a fork of the root.
-fn lineage_deep(rt: &mut Runtime<State>, _: (f32, f32)) {
-    crate::transcript::open(rt, &crate::session_rows::ns(0xc05));
-    click(rt, "header-tree");
-    settle(rt);
+/// The tree from `fork-a-a`, a fork of a fork of the root.
+fn lineage_deep(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "lineage-family/fork-a-a");
+    click(&mut app.rt, "header-tree");
+    app.pump_until("the tree", |rt| crate::support::elements(rt).has("lineage"));
+    settle(&mut app.rt);
 }

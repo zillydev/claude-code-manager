@@ -10,7 +10,8 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use super::invariants::{DEEP_NESTING, Node, violations};
-use crate::transcript::{first_idle, idle_with, opened, reply, user};
+use crate::support::{Seed, TestApp, messages, prompt, reply};
+use crate::transcript::opened;
 
 const WINDOW: (f32, f32) = (400.0, 300.0);
 const IDS: &[String] = &[];
@@ -76,12 +77,22 @@ fn a_sideways_scroll_holding_more_than_it_shows_draws_its_bar_at_rest() {
     assert_eq!(found, ["sideways bar: table scrolls sideways with no bar drawn at rest"]);
 }
 
-/// A prompt and a reply holding a list and a link, opened in the window, and its laid-out tree.
-fn real() -> (Runtime<State>, Vec<Node>) {
-    let d = idle_with(vec![user("u1", "Where is it?"), reply("a1", "It is:\n\n- here\n  - and [there](https://example.com)")]);
-    let (_, rt) = opened(d, first_idle(), ccm_ui::tokens::WINDOW);
-    let nodes = rt.elements().into_iter().map(Node::from_info).collect();
-    (rt, nodes)
+/// `shapes/links`: a prompt and a reply holding a path in inline code, a web link and a `~` link.
+const LINKS: &str = "shapes/links";
+
+/// The prompt's row key and the reply's.
+fn rows() -> (String, String) {
+    (format!("turn:{}", prompt(LINKS, 0)), format!("turn:{}", reply(LINKS, 0)))
+}
+
+/// `shapes/links` opened in the window with the pointer gone from the row it pressed (as the matrix's pictures are
+/// taken), and its laid-out tree.
+fn real() -> (TestApp, Vec<Node>) {
+    let mut app = opened(Seed::new(), LINKS);
+    app.rt.pointer_leave();
+    crate::support::settle(&mut app.rt);
+    let nodes = app.rt.elements().into_iter().map(Node::from_info).collect();
+    (app, nodes)
 }
 
 fn real_violations(rt: &Runtime<State>, nodes: &[Node]) -> Vec<String> {
@@ -97,29 +108,32 @@ fn path_of(nodes: &[Node], under: &str, key: &str) -> String {
 
 #[test]
 fn a_real_transcript_keeps_its_layout_with_a_link_inside_its_text() {
-    let (rt, nodes) = real();
+    let (app, nodes) = real();
     assert!(nodes.iter().any(|n| n.path.contains("#link-")), "the reply's link is reported");
-    assert_eq!(real_violations(&rt, &nodes), Vec::<String>::new());
+    assert_eq!(real_violations(&app.rt, &nodes), Vec::<String>::new());
 }
 
 #[test]
 fn a_prompt_past_its_rows_edge_overflows_through_the_clipping_body() {
-    let (rt, mut nodes) = real();
-    let body = path_of(&nodes, "turn:u1", "body:turn:u1");
+    let (app, mut nodes) = real();
+    let (u1, _) = rows();
+    let body = path_of(&nodes, &u1, &format!("body:{u1}"));
     assert!(nodes.iter().any(|n| n.path == body && n.clips), "the body column clips sideways");
-    let Some(prompt) = nodes.iter_mut().find(|n| n.path.contains("turn:u1") && n.text.as_deref() == Some("Where is it?")) else {
+    let said = messages(LINKS).into_iter().find(|m| m.user).map(|m| m.text).unwrap_or_default();
+    let Some(text) = nodes.iter_mut().find(|n| n.path.contains(&u1) && n.text.as_deref() == Some(said.as_str())) else {
         panic!("no prompt text")
     };
-    prompt.rect[2] = WIDE;
-    let found = real_violations(&rt, &nodes);
-    assert!(found.iter().any(|v| v.starts_with("overflow:") && v.contains("past turn:u1")), "{found:?}");
+    text.rect[2] = WIDE;
+    let found = real_violations(&app.rt, &nodes);
+    assert!(found.iter().any(|v| v.starts_with("overflow:") && v.contains(&format!("past {u1}"))), "{found:?}");
 }
 
 /// Pushes a list item nested `depth` deep under the reply's body, laid out past its row's right edge (its parents are
 /// not in the tree, so only the overflow check reads it).
 fn nested_item(nodes: &mut Vec<Node>, depth: usize) {
-    let body = path_of(nodes, "turn:a1", "body:turn:a1");
-    let Some(row) = nodes.iter().find(|n| n.key.as_deref() == Some("turn:a1")) else { panic!("no reply row") };
+    let (_, a1) = rows();
+    let body = path_of(nodes, &a1, &format!("body:{a1}"));
+    let Some(row) = nodes.iter().find(|n| n.key.as_deref() == Some(a1.as_str())) else { panic!("no reply row") };
     let past = [row.rect[0] + row.rect[2] - 1.0, row.rect[1], WIDE, row.rect[3]];
     let mut path = format!("{body}/list");
     for _ in 0..depth {
@@ -137,14 +151,14 @@ fn nested_item(nodes: &mut Vec<Node>, depth: usize) {
 
 #[test]
 fn a_shallow_list_past_its_rows_edge_overflows_and_one_nested_past_the_column_may() {
-    let (rt, mut nodes) = real();
+    let (app, mut nodes) = real();
     nested_item(&mut nodes, DEEP_NESTING + 1);
-    let found = real_violations(&rt, &nodes);
+    let found = real_violations(&app.rt, &nodes);
     assert!(!found.iter().any(|v| v.starts_with("overflow:")), "{found:?}");
-    let (rt, mut nodes) = real();
+    let (app, mut nodes) = real();
     nested_item(&mut nodes, 2);
-    let found = real_violations(&rt, &nodes);
-    assert!(found.iter().any(|v| v.starts_with("overflow: item") && v.contains("past turn:a1")), "{found:?}");
+    let found = real_violations(&app.rt, &nodes);
+    assert!(found.iter().any(|v| v.starts_with("overflow: item") && v.contains(&format!("past {}", rows().1))), "{found:?}");
 }
 
 /// Wider than any row.

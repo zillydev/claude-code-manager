@@ -1,9 +1,1 @@
-[
-  {"t": 0.0, "focus": true},
-  {"t": 0.1, "type": "tap", "key": "session:00000201-5e55-4000-8000-000000000201", "wait_s": 1},
-  {"t": 0.8, "type": "tap", "key": "composer"},
-  {"t": 1.0, "type": "type", "text": "keep this"},
-  {"t": 2.2, "type": "key", "name": "Escape"},
-  {"t": 2.4, "type": "move", "key": "activity-ended", "wait_s": 5},
-  {"t": 2.6, "type": "mark", "name": "end"}
-]
+[{"t": 0.0, "focus": true}, {"t": 0.1, "type": "tap", "key": "session:4427ec26-7d33-4b83-98d4-00d13c2df422", "wait_s": 1}, {"t": 0.8, "type": "tap", "key": "composer"}, {"t": 1.0, "type": "type", "text": "Go on."}, {"t": 2.2, "type": "key", "name": "Enter"}, {"t": 2.4, "type": "move", "key": "activity-line", "wait_s": 5}, {"t": 2.6, "type": "type", "text": "keep this"}, {"t": 2.8, "type": "key", "name": "Escape"}, {"t": 3.0, "type": "move", "key": "activity-ended", "wait_s": 5}, {"t": 3.2, "type": "mark", "name": "end"}]

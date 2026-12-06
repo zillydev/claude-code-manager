@@ -8,7 +8,7 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use crate::timing::{FRAME_120, Report, best_of, timed_frame};
-use crate::{LONG, SCROLL, WINDOW, counters, opened, scroll_y, wheel_to_top};
+use crate::{LONG, SCROLL, TORTURE, WINDOW, counters, opened, scroll_y, wheel_to_top};
 
 pub const FRAMES: usize = 400;
 const WARM_FRAMES: usize = 30;
@@ -23,9 +23,10 @@ pub const MAX_VIEWS: u64 = FRAMES as u64 / 10;
 pub const MAX_ROWS_PER_FRAME: f64 = 4.0;
 const MAX_BUILDS_PER_ROW: f64 = 1.1;
 
-/// The sessions the gate flicks (`long-session`'s and `torture-formatting`'s 2,000-turn ones) and the distinct rows
-/// each flick must present. The torture session's rows average about 165 pt, so its 96,000 pt pass fewer of them.
-const SESSIONS: [(&str, u32, usize); 2] = [("long-session", LONG, 1000), ("torture-formatting", 0xb02, 500)];
+/// The sessions the gate flicks (the generated 2,000-turn ones) and the distinct rows each flick must present: about
+/// 96,000 pt over each session's average row. The torture session's markdown reply runs over a thousand points, so its
+/// pass far fewer.
+const SESSIONS: [(&str, usize); 2] = [(LONG, 850), (TORTURE, 80)];
 
 struct Flick {
     moved: f32,
@@ -62,29 +63,30 @@ fn presented(rt: &Runtime<State>) -> impl Iterator<Item = String> {
         .filter_map(|e| e.key.filter(|k| k.starts_with("turn:") || k.starts_with("forks:") || k.starts_with("origin:")))
 }
 
-fn flick(scenario: &str, id: u32) -> Report<Flick> {
-    let (_backend, mut rt) = opened(scenario, id, WINDOW);
-    wheel_to_top(&mut rt);
+fn flick(scenario: &str) -> Report<Flick> {
+    let mut app = opened(scenario, WINDOW);
+    let rt = &mut app.rt;
+    wheel_to_top(rt);
     let Some((x, y)) = rt.find(SCROLL) else { panic!("no {SCROLL}") };
     for _ in 0..WARM_FRAMES {
         rt.frame(FRAME_120);
     }
-    let start_y = scroll_y(&rt);
-    let (views, rows, shaped, commits) = counters(&rt);
+    let start_y = scroll_y(rt);
+    let (views, rows, shaped, commits) = counters(rt);
     let mut seen = BTreeSet::new();
     let mut times = Vec::with_capacity(FRAMES);
     for _ in 0..FRAMES {
         rt.wheel(x, y, -FLICK);
-        times.push(timed_frame(&mut rt, FRAME_120));
-        seen.extend(presented(&rt));
+        times.push(timed_frame(rt, FRAME_120));
+        seen.extend(presented(rt));
     }
-    let (views2, rows2, shaped2, commits2) = counters(&rt);
+    let (views2, rows2, shaped2, commits2) = counters(rt);
     let at: Vec<usize> =
         rt.state.transcript_view().rows().iter().enumerate().filter(|(_, r)| seen.contains(&r.key)).map(|(i, _)| i).collect();
     let span = at.last().map_or(0, |last| last + 1 - at[0]);
     assert_eq!(rt.paint_keep_mismatches(), 0, "{scenario}: a kept paint differed");
     let detail = Flick {
-        moved: scroll_y(&rt) - start_y,
+        moved: scroll_y(rt) - start_y,
         presented: seen.len(),
         skipped: span - at.len(),
         views: views2 - views,
@@ -112,7 +114,7 @@ fn holds(scenario: &str, min_presented: usize, best: &Report<Flick>) {
 #[test]
 #[ignore = "perf: make perf-client"]
 fn a_fast_scroll_down_a_two_thousand_turn_session_stays_under_8ms_p90() {
-    for (scenario, id, min_presented) in SESSIONS {
-        holds(scenario, min_presented, &best_of(scenario, P90_MS, || flick(scenario, id)));
+    for (scenario, min_presented) in SESSIONS {
+        holds(scenario, min_presented, &best_of(scenario, P90_MS, || flick(scenario)));
     }
 }

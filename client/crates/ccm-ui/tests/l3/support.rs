@@ -1,16 +1,13 @@
-//! A runtime per test over a named fake scenario, its elements for the shared lookups, and Rune's real input paths:
-//! clicks, keys and drags.
+//! The seeds the l3 cases start `TestApp` on, its elements for the shared lookups, and Rune's real input paths: clicks,
+//! keys and drags.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use ccm_core::fake::{ScenarioData, scenario_data};
-use ccm_core::timing::FAKE_SCENARIO_START;
-use ccm_core::{Backend, Command, FakeBackend};
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
-use ccm_domain::{SessionId, SessionRow, WindowKey};
+use ccm_domain::backend::meta::{MetaDoc, SessionMeta, TagDef};
 use ccm_ui::State;
-use rune::{App, Color, Env, Key, KeyEvent, Mods, PhysicalInput, Runtime};
+use rune::{Color, Key, KeyEvent, Mods, PhysicalInput, Runtime};
+
+pub use crate::test_app::{Ids, Replay, SCALE, Seed, TestApp, messages};
 
 #[path = "../shared/gpu_slot.rs"]
 pub mod gpu_slot;
@@ -20,9 +17,7 @@ use shared::Element;
 pub use shared::Elements;
 
 pub const NARROW: (f32, f32) = (820.0, 560.0);
-/// Device pixels a point in every runtime here, which the drawn instances are measured in.
-pub const SCALE: f32 = 2.0;
-/// A window every `inbox` row fits in.
+/// A window every listed row fits in.
 pub const TALL: (f32, f32) = (1280.0, 1400.0);
 
 /// Where picture `name` is written for a visual pass, `$CARGO_TARGET_TMPDIR/snaps/<name>.png`, only under
@@ -32,56 +27,115 @@ pub fn snap_path(name: &str) -> Option<PathBuf> {
     on.then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("snaps").join(format!("{name}.png")))
 }
 
-/// The app on scenario `name` at the window's opening size, dark.
-pub fn runtime(name: &str) -> Runtime<State> {
-    let Some(backend) = FakeBackend::scenario(name) else { panic!("no fake scenario {name:?}") };
-    runtime_on(Arc::new(backend))
+/// The tags `inbox` defines: one archived, one long.
+pub const LONG_TAG: &str = "needs-a-long-investigation-before-the-release";
+
+/// The captured sessions with the Manager's own marks on them: tags (one archived, one long, four on one session),
+/// aliases (one in Hebrew), a note and bookmarks on a reply and on a prompt and a reply.
+pub fn inbox() -> Seed {
+    Seed::new().meta(inbox_meta)
 }
 
-/// Scenario `name` as data, for a test to change before it runs.
-pub fn data(name: &str) -> ScenarioData {
-    scenario_data(name).unwrap_or_else(|| panic!("no fake scenario {name:?}"))
+pub fn inbox_meta(meta: &mut MetaDoc, ids: &Ids) {
+    let tag = |name: &str, color: &str, archived: bool| TagDef { name: name.into(), color: color.into(), archived };
+    meta.tags = vec![
+        tag("bug", "#f85149", false),
+        tag("feature", "#3fb950", false),
+        tag("docs", "#58a6ff", false),
+        tag("q3", "#d29922", true),
+        tag(LONG_TAG, "#a371f7", false),
+    ];
+    let tags = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let alias = |a: &str| Some(a.to_owned());
+    let entries = [
+        ("inbox/login", SessionMeta { tags: tags(&["bug"]), ..SessionMeta::default() }),
+        (
+            "inbox/discovery",
+            SessionMeta {
+                note: alias("Re-run after the cache fix."),
+                bookmarks: vec![reply("inbox/discovery", 0)],
+                ..SessionMeta::default()
+            },
+        ),
+        ("inbox/dark", SessionMeta { tags: tags(&["feature"]), ..SessionMeta::default() }),
+        ("inbox/notes", SessionMeta { alias: alias("Release notes 0.9"), tags: tags(&["docs"]), ..SessionMeta::default() }),
+        (
+            "inbox/store",
+            SessionMeta {
+                tags: tags(&["feature", "bug"]),
+                bookmarks: vec![prompt("inbox/store", 0), reply("inbox/store", 0)],
+                ..SessionMeta::default()
+            },
+        ),
+        ("inbox/links", SessionMeta { alias: alias("תיקון קישורים שבורים"), ..SessionMeta::default() }),
+        ("inbox/long-names", SessionMeta { tags: tags(&[LONG_TAG, "bug", "q3", "feature"]), ..SessionMeta::default() }),
+        ("inbox/tokens", SessionMeta { alias: alias("Tokens"), ..SessionMeta::default() }),
+    ];
+    for (name, entry) in entries {
+        meta.sessions.insert(id(ids, name).to_owned(), entry);
+    }
 }
 
-/// The app on `backend`, which the test keeps to inspect.
-pub fn runtime_on(backend: Arc<FakeBackend>) -> Runtime<State> {
-    runtime_with(backend, ccm_ui::tokens::WINDOW, true)
+/// The uuid of fixture `name`'s `n`th prompt.
+pub fn prompt(name: &str, n: usize) -> String {
+    nth(name, n, true)
 }
 
-/// The app on `backend` in a window `size` big whose system appearance is dark or light, its first frames run: `poll`
-/// has drained the list, settings and meta, and the root has reported the window's width and mounted.
-pub fn runtime_with(backend: Arc<FakeBackend>, size: (f32, f32), dark: bool) -> Runtime<State> {
-    mounted(strict(ccm_ui::app(backend), size, dark))
+/// The uuid of fixture `name`'s `n`th reply.
+pub fn reply(name: &str, n: usize) -> String {
+    nth(name, n, false)
 }
 
-/// `app` (built on any backend) at the window's opening size, dark, its first frames run.
-pub fn runtime_for(app: App<State>) -> Runtime<State> {
-    mounted(strict(app, ccm_ui::tokens::WINDOW, true))
+fn nth(name: &str, n: usize, user: bool) -> String {
+    let all = messages(name);
+    let found = all.into_iter().filter(|m| m.user == user).nth(n).map(|m| m.uuid);
+    found.unwrap_or_else(|| panic!("{name} has no {} {n}", if user { "prompt" } else { "reply" }))
 }
 
-/// The app on `backend` with its setup run and no frame yet: the view has not mounted, so the window is open to the
-/// router but not listening for links.
-pub fn unmounted(backend: Arc<FakeBackend>) -> Runtime<State> {
-    strict(ccm_ui::app(backend), ccm_ui::tokens::WINDOW, true)
+/// The text of fixture `name`'s message `uuid`.
+pub fn said(name: &str, uuid: &str) -> String {
+    let found = messages(name).into_iter().find(|m| m.uuid == uuid).map(|m| m.text);
+    found.unwrap_or_else(|| panic!("{name} has no message {uuid}"))
 }
 
-/// A second window over `first`'s shared state, as ⌘N builds it, run beside it in its own runtime.
-pub fn second_window(first: &Runtime<State>, session: Option<SessionId>) -> (WindowKey, Runtime<State>) {
-    let (key, app) = ccm_ui::another_window(first.state.shared(), session);
-    (key, mounted(strict(app, ccm_ui::tokens::WINDOW, true)))
+pub fn id<'a>(ids: &'a Ids, name: &str) -> &'a str {
+    ids.get(name).unwrap_or_else(|| panic!("no fixture session {name:?}"))
 }
 
-fn strict(app: App<State>, size: (f32, f32), dark: bool) -> Runtime<State> {
-    let mut rt = app.headless_runtime(size, Env::new(dark, SCALE));
-    // A paint a release build would have copied stale panics here, naming the subtree.
-    rt.set_paint_keep_strict(true);
-    rt
+/// What `busy` holds a turn before: its result, so the reply has streamed and the turn has not ended.
+pub const BEFORE_RESULT: &str = "\"type\":\"result\"";
+
+/// `seed` with fixture `name`'s session running: its host plays a recorded turn held before the turn's end (hold
+/// `end`), so the sidebar shows it working, a window hosting it refuses to close and the app refuses to quit.
+pub fn busy(seed: Seed, name: &str) -> TestApp {
+    let mut app = seed.replay(name, Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT)).start();
+    app.send(name, "Fix it without a retry.");
+    app.hold("end");
+    let id = app.sid(name);
+    app.pump_until(&format!("{name} running"), |rt| {
+        rt.state.rows().iter().any(|r| r.id == id && r.state == ccm_domain::SessionState::Running)
+    });
+    app
 }
 
-pub fn mounted(mut rt: Runtime<State>) -> Runtime<State> {
-    rt.frame(0.0);
-    rt.frame(0.0);
-    rt
+/// What a Stop sends a Claude CLI.
+pub const INTERRUPT: &str = "\"subtype\":\"interrupt\"";
+
+/// `seed` with fixture `name`'s turn running until a Stop: its host plays a recorded turn that streams some text and
+/// then waits for the interrupt, which it answers by ending the turn. The CLI's stdin is logged (`TestApp::wire`).
+pub fn stoppable(seed: Seed, name: &str) -> TestApp {
+    let mut app = seed.replay(name, Replay::new("claude-wire/turn-interrupt-text").logged()).start();
+    app.send(name, "Explain it slowly.");
+    app.until_host(name, ccm_domain::SessionState::Running);
+    app
+}
+
+/// Frames until fixture `name`'s CLI has been sent `count` Stops.
+pub fn stops_reach(app: &mut TestApp, name: &str, count: usize) {
+    let id = app.id(name).to_owned();
+    let log = app.config.path().join("cli").join(format!("stdin-{id}.log"));
+    let sent = move || std::fs::read_to_string(&log).unwrap_or_default().matches(INTERRUPT).count() >= count;
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, sent), "{name}'s CLI never got {count} Stop(s)");
 }
 
 /// One frame on each runtime, so an event one window routed reaches the other.
@@ -89,45 +143,6 @@ pub fn frames(rts: &mut [&mut Runtime<State>]) {
     for rt in rts.iter_mut() {
         rt.frame(0.0);
     }
-}
-
-/// Starts `session`'s host from `window` with one prompt the fake CLI echoes, and waits until it is idle again.
-pub fn start_host(backend: &FakeBackend, session: &SessionId, window: &WindowKey) {
-    let send = ChatCommand::Send { prompt: PromptId(format!("p-{session}")), text: "Hello.".into(), images: Vec::new() };
-    backend.send(Command::Chat { session: session.clone(), window: window.to_string(), command: send });
-    if backend.hooks().wait_settled(session, FAKE_SCENARIO_START).is_none() {
-        panic!("{session}'s host never settled");
-    }
-}
-
-/// A newer turn lands in each of `ids`' files while the app runs, so each reads as unread (`list::unread`).
-pub fn newer_turns(rt: &mut Runtime<State>, backend: &FakeBackend, ids: &[SessionId]) {
-    let rows: Vec<_> = rt.state.rows().iter().filter(|r| ids.contains(&r.id)).cloned().map(newer).collect();
-    backend.hooks().inject_sessions(rows);
-    rt.frame(0.0);
-}
-
-/// Every listed reply that handed the turn back and runs no host gets a newer turn: a scenario's finished replies read
-/// as unread, as they would had they landed while the app ran.
-pub fn fresh_replies(rt: &mut Runtime<State>, backend: &FakeBackend) {
-    let ids: Vec<SessionId> =
-        rt.state.rows().iter().filter(|r| r.awaiting_input && rt.state.activity(&r.id).is_none()).map(|r| r.id.clone()).collect();
-    newer_turns(rt, backend, &ids);
-}
-
-fn newer(mut row: SessionRow) -> SessionRow {
-    let last = row.last_event_ms.unwrap_or(row.mtime_ms);
-    (row.last_event_ms, row.mtime_ms) = (Some(last + 1), row.mtime_ms.max(last + 1));
-    row
-}
-
-/// The commands sent so far that `pick` keeps.
-pub fn sent<T>(backend: &FakeBackend, pick: impl Fn(Command) -> Option<T>) -> Vec<T> {
-    backend.sent().into_iter().filter_map(pick).collect()
-}
-
-pub fn sid(raw: &str) -> SessionId {
-    SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The runtime's laid-out elements, for the shared lookups.
@@ -153,9 +168,18 @@ pub fn focused(rt: &Runtime<State>) -> Option<String> {
     rt.elements().into_iter().find(|e| e.focused && !e.exiting).and_then(|e| e.key)
 }
 
-/// A click at the centre of `key`, then a frame for its handler's commit. The frame steps past the double-click
-/// interval: presses at one virtual instant count as one multi-click, and the third drops.
+/// Scrolls a session row into the list's view first, as a user does before pressing a row below the fold.
+fn into_view(rt: &mut Runtime<State>, key: &str) {
+    if key.starts_with("session:") && rt.find("session-rows").is_some() {
+        reveal(rt, key);
+    }
+}
+
+/// A click at the centre of `key` (a session row scrolled into view first), then a frame for its handler's commit.
+/// The frame steps past the double-click interval: presses at one virtual instant count as one multi-click, and the
+/// third drops.
 pub fn click(rt: &mut Runtime<State>, key: &str) {
+    into_view(rt, key);
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to click") };
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -165,17 +189,21 @@ pub fn click(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// Wheels the session list until the row keyed `key` lies whole inside it, as a user scrolls to a row before pressing
-/// it; a row already in view stays put.
+/// it; a row already in view stays put. A row the list has not mounted yet is scrolled towards by its place in the list.
 pub fn reveal(rt: &mut Runtime<State>, key: &str) {
     for _ in 0..REVEAL_TRIES {
         let [_, ly, _, lh] = rect(rt, "session-rows");
-        let [_, ry, _, rh] = rect(rt, key);
-        let by = if ry < ly {
-            ly - ry
-        } else if ry + rh > ly + lh {
-            ly + lh - (ry + rh)
-        } else {
-            return;
+        let mounted = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect);
+        let by = match mounted {
+            Some([_, ry, ..]) if ry < ly => ly - ry,
+            Some([_, ry, _, rh]) if ry + rh > ly + lh => ly + lh - (ry + rh),
+            Some(_) => return,
+            None => {
+                let index = |k: &str| rt.state.visible().position(|r| k.strip_prefix("session:") == Some(r.id.as_str()));
+                let Some(want) = index(key) else { panic!("{key:?} is not in the list") };
+                let shown = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| index(e.key.as_deref()?)).next();
+                if shown.is_some_and(|at| at > want) { lh * 0.8 } else { -lh * 0.8 }
+            }
         };
         let Some((x, y)) = rt.find("session-rows") else { panic!("no session list") };
         rt.pointer_move(x, y);
@@ -185,7 +213,7 @@ pub fn reveal(rt: &mut Runtime<State>, key: &str) {
     panic!("{key:?} never scrolled into view");
 }
 
-const REVEAL_TRIES: usize = 8;
+const REVEAL_TRIES: usize = 16;
 
 /// A right-click at `x`, `y` (window points), then a frame for its handler's commit.
 pub fn right_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
@@ -195,8 +223,9 @@ pub fn right_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
     rt.frame(0.0);
 }
 
-/// A right-click at the centre of `key`.
+/// A right-click at the centre of `key`, a session row scrolled into view first.
 pub fn right_click(rt: &mut Runtime<State>, key: &str) {
+    into_view(rt, key);
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to right-click") };
     right_click_at(rt, x, y);
 }
@@ -317,4 +346,53 @@ pub fn paints_in(rt: &Runtime<State>, key: &str, color: Color) -> bool {
 pub fn paints(rt: &Runtime<State>, color: Color) -> bool {
     let want = if rt.srgb_blend() { color.premul_srgb(1.0) } else { color.premul(1.0) };
     rt.instances.iter().any(|i| i.fill.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.002))
+}
+
+/// `session-meta.json` as the backend last wrote it.
+pub fn stored_meta(app: &TestApp) -> MetaDoc {
+    let stored = ccm_core::persist::MetaStore::new(app.config.meta_json()).load();
+    stored.unwrap_or_else(|e| panic!("session-meta.json: {e}")).doc
+}
+
+/// `inbox` on a copy with a sidebar dot of every kind: `inbox/login` running (hold `end`), `inbox/dark` waiting on a
+/// question card, `inbox/notes` unread (a reply landed while the app ran), the rest idle.
+pub fn every_status(seed: Seed) -> TestApp {
+    let seed = seed.copied().replay("inbox/dark", Replay::new("claude-wire/question"));
+    let mut app = busy(seed, "inbox/login");
+    app.send("inbox/dark", "Which one?");
+    app.until_host("inbox/dark", ccm_domain::SessionState::AwaitingInput);
+    app.land_turn("inbox/notes");
+    app
+}
+
+/// `config.json` as the backend last wrote it.
+pub fn stored_settings(app: &TestApp) -> ccm_domain::backend::settings::Config {
+    ccm_core::persist::ConfigStore::new(app.config.config_json()).load()
+}
+
+/// Wheels the transcript until the turn row keyed `key` lies in view, as a reader scrolls to it; one the list has not
+/// mounted is scrolled towards by its place in the transcript.
+pub fn reveal_turn(rt: &mut Runtime<State>, key: &str) {
+    const SCROLL: &str = "transcript-scroll";
+    for _ in 0..64 {
+        let [_, vy, _, vh] = rect(rt, SCROLL);
+        let mounted = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect);
+        let by = match mounted {
+            Some([_, ry, _, rh]) if ry + rh.min(vh) > vy + vh => (vy + vh - (ry + rh.min(vh))).max(-vh),
+            Some([_, ry, ..]) if ry < vy => (vy - ry).min(vh),
+            Some(_) => return,
+            None => {
+                let tv = rt.state.transcript_view();
+                let index = |k: &str| tv.rows().iter().position(|r| r.key == k);
+                let Some(want) = index(key) else { panic!("{key:?} is not in the transcript") };
+                let shown = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| index(e.key.as_deref()?)).next();
+                if shown.is_some_and(|at| at > want) { vh * 0.8 } else { -vh * 0.8 }
+            }
+        };
+        let Some((x, y)) = rt.find(SCROLL) else { panic!("no transcript") };
+        rt.pointer_move(x, y);
+        rt.wheel(x, y, by);
+        settle(rt);
+    }
+    panic!("{key:?} never scrolled into view");
 }

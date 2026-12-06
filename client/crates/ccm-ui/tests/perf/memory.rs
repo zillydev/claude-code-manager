@@ -1,14 +1,14 @@
-//! What a second window over `long-session` adds to this process's footprint, and what five more opened and closed
-//! leave behind. Read in-process from `phys_footprint`: CPU-side only, since a headless runtime draws to no GPU
-//! target, so not comparable to the app binary's footprint. Runs alone (`--exact`), since earlier tests in the same
-//! process leave the allocator's high-water mark behind.
+//! What a second window over the generated 2,000-turn session adds to this process's footprint, and what five more
+//! opened and closed leave behind. Read in-process from `phys_footprint`: CPU-side only, since a headless runtime draws
+//! to no GPU target, so not comparable to the app binary's footprint. Runs alone (`--exact`), since earlier tests in the
+//! same process leave the allocator's high-water mark behind.
 
 use ccm_ui::State;
 use ccm_ui::state::on_close;
 use rune::Runtime;
 
-use crate::support::{second_window, settle, sid};
-use crate::{LONG, WINDOW, ns, opened, wheel_to_bottom, wheel_to_top};
+use crate::support::{TestApp, settle};
+use crate::{LONG, WINDOW, opened, wheel_to_bottom, wheel_to_top};
 
 const SECOND_WINDOW_MAX_MIB: f64 = 128.0;
 const CYCLE_GROWTH_MAX_MIB: f64 = 16.0;
@@ -21,37 +21,37 @@ fn footprint_mib() -> f64 {
     bytes as f64 / MIB
 }
 
-/// A second window on `long-session`'s session beside `first`, settled with it.
-fn another(first: &mut Runtime<State>) -> Runtime<State> {
-    let (_, mut rt) = second_window(first, Some(sid(&ns(LONG))));
+/// A second window on the long session beside `first`'s, settled with it.
+fn another(first: &mut TestApp) -> Runtime<State> {
+    let (_, mut rt) = first.second_window(Some(first.sid(LONG)));
+    first.pump_with(&mut [&mut rt], "the second window's transcript", |_, others| !others[0].state.transcript_view().rows().is_empty());
     settle(&mut rt);
-    settle(first);
-    assert!(!rt.state.transcript_view().rows().is_empty(), "the second window shows the session");
+    settle(&mut first.rt);
     rt
 }
 
 /// Closes `window` as Rune does (its `on_close`, then the runtime goes) and lets `first` take that in.
-fn close(first: &mut Runtime<State>, mut window: Runtime<State>) {
+fn close(first: &mut TestApp, mut window: Runtime<State>) {
     window.update(on_close);
     drop(window);
-    settle(first);
+    settle(&mut first.rt);
 }
 
 #[test]
 #[ignore = "perf: make perf-client"]
 fn a_second_window_and_five_open_close_cycles_keep_phys_footprint_bounded() {
-    let (_backend, mut rt) = opened("long-session", LONG, WINDOW);
-    wheel_to_top(&mut rt);
-    settle(&mut rt);
-    wheel_to_bottom(&mut rt);
-    settle(&mut rt);
+    let mut app = opened(LONG, WINDOW);
+    wheel_to_top(&mut app.rt);
+    settle(&mut app.rt);
+    wheel_to_bottom(&mut app.rt);
+    settle(&mut app.rt);
     let one = footprint_mib();
-    let second = another(&mut rt);
+    let second = another(&mut app);
     let two = footprint_mib();
-    close(&mut rt, second);
+    close(&mut app, second);
     for _ in 0..CYCLES {
-        let window = another(&mut rt);
-        close(&mut rt, window);
+        let window = another(&mut app);
+        close(&mut app, window);
     }
     let after = footprint_mib();
     eprintln!("memory (in-process, CPU-side, no GPU target): one {one:.1} MiB, two {two:.1} MiB, after {CYCLES} cycles {after:.1} MiB");

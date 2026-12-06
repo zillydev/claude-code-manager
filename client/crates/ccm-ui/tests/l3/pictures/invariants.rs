@@ -229,6 +229,14 @@ fn floats(n: &Node) -> bool {
     n.path.split('/').any(|part| FLOATS.contains(&part))
 }
 
+/// rune-kit's Markdown highlight over an inline span it cannot paint inside (a code chip), drawn as an element of its
+/// own beside the span: the `#mark-` Rune reports inside a text, in another form.
+const HIGHLIGHT: &str = "md-mark-";
+
+fn highlight(n: &Node) -> bool {
+    n.key.as_deref().is_some_and(|k| k.starts_with(HIGHLIGHT))
+}
+
 fn overlap(tree: &Tree, out: &mut Vec<String>) {
     let content: Vec<(&Node, [f32; 4])> = (0..tree.nodes.len())
         .filter(|&i| tree.content(i))
@@ -238,7 +246,7 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     for (at, (a, ra)) in content.iter().enumerate() {
         for (b, rb) in &content[at + 1..] {
             let cross = intersect(*ra, *rb);
-            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) || floats(a) != floats(b) {
+            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) || floats(a) != floats(b) || highlight(a) || highlight(b) {
                 continue;
             }
             let common = common_path(&a.path, &b.path);

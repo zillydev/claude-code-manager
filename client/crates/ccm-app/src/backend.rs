@@ -1,7 +1,7 @@
-//! Which backend the windows drive: the user's sessions and CLIs (`RealBackend::from_env`); `FakeBackend` for
-//! `--fake-backend` / `--fake-scenario=NAME` runs (headless snapshots and scripts), which touch no disk and whose clock
-//! moves with the script's virtual time; or, for `--live`, the live suite's run of the real backend on a test's own
-//! sandbox (`crate::live`).
+//! Which backend the windows drive: the user's sessions and CLIs (`RealBackend::from_env`); for any other headless run
+//! (snapshots and scripts), the real backend on the folders the test laid out (`crate::sandbox`); for `--live`, the live
+//! suite's run on a test's own sandbox (`crate::live`); and `FakeBackend` for the footprint walk's
+//! `--fake-backend` / `--fake-scenario=NAME`, which touch no disk and whose clock moves with the script's virtual time.
 
 use std::sync::Arc;
 
@@ -33,9 +33,9 @@ pub fn choose(args: &[String]) -> Result<Arc<dyn Backend>, String> {
     if args.iter().any(|a| a == FAKE_FLAG) {
         return Ok(Arc::new(FakeBackend::new().following_frames()));
     }
-    // A headless run is a test or a snapshot: it never reads the user's sessions, whatever HOME points at.
+    // A headless run is a test or a snapshot: it reads only the folders it was given, never the user's sessions.
     if rune::is_headless() {
-        return Err(format!("a headless run needs {FAKE_FLAG} or {SCENARIO_FLAG}=NAME: it never reads the real sessions"));
+        return crate::sandbox::sandboxed();
     }
     Ok(Arc::new(RealBackend::from_env()?))
 }

@@ -4,7 +4,7 @@
 use ccm_ui::State;
 use rune::{ChromeInsets, Runtime};
 
-use crate::support::{rect, runtime, second_window};
+use crate::support::{TestApp, rect};
 
 /// Headless runs report the window's chrome as its real window would at rest: with content under a full-size
 /// titlebar, `leading` is the traffic lights' trailing edge (`Cx::titlebar_inset`).
@@ -16,12 +16,12 @@ fn assert_tab_strip_uncovered(rt: &Runtime<State>, window: &str) {
 
 #[test]
 fn the_first_window_keeps_the_tab_strip_clear_of_the_traffic_lights() {
-    assert_tab_strip_uncovered(&runtime("idle"), "main");
+    assert_tab_strip_uncovered(&TestApp::read_only().rt, "main");
 }
 
 #[test]
 fn a_new_window_shares_the_standard_titlebar() {
-    let first = runtime("idle");
-    let (key, second) = second_window(&first, None);
+    let first = TestApp::read_only();
+    let (key, second) = first.second_window(None);
     assert_tab_strip_uncovered(&second, &key.to_string());
 }

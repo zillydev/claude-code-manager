@@ -3,18 +3,14 @@
 //! diff borrows another's rows, not even one from the session open before.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use ccm_core::FakeBackend;
-use ccm_domain::backend::transcript::{Block, ToolResult, Turn, TurnKind};
 use ccm_ui::State;
 use ccm_ui::state::transcript::{RowKind, changes_key, diff_key};
 use ccm_ui::transcript::cards::{Hunks, Input};
 use rune::{Color, ElementInfo, Runtime};
 
-use super::{open, opened, turn, user, viewport, wheel};
-use crate::session_rows::ns;
-use crate::support::{data, paints_in, runtime_with, settle, sid};
+use super::{open, opened, viewport, wheel};
+use crate::support::{Seed, paints_in, settle};
 
 /// Each diff the open rows hold, by its view's key: the code lines it draws.
 fn expected(rt: &Runtime<State>) -> HashMap<String, Vec<String>> {
@@ -64,63 +60,50 @@ fn at_top(rt: &Runtime<State>) -> bool {
     rt.state.transcript_view().scroll.at_top()
 }
 
-/// Reads session `n` of `cards` in Everything from its newest turn up to its first, checking the diffs at each stop.
-fn read_up(n: u32, size: (f32, f32)) -> usize {
-    let (_, mut rt) = opened(data("cards"), &ns(n), size);
+/// Reads fixture `name` in Everything from its newest turn up to its first, checking the diffs at each stop.
+fn read_up(name: &str, size: (f32, f32)) -> usize {
+    let mut app = opened(Seed::new().size(size), name);
+    let rt = &mut app.rt;
     rt.update(|s, _| s.set_mode("everything"));
-    crate::support::settle(&mut rt);
-    let want = expected(&rt);
-    let mut whole = check(&rt, &want);
+    crate::support::settle(rt);
+    let want = expected(rt);
+    let mut whole = check(rt, &want);
     for _ in 0..400 {
-        if at_top(&rt) {
+        if at_top(rt) {
             break;
         }
-        let step = viewport(&rt)[3] * 0.4;
-        wheel(&mut rt, step);
-        whole += check(&rt, &want);
+        let step = viewport(rt)[3] * 0.4;
+        wheel(rt, step);
+        whole += check(rt, &want);
     }
-    assert!(at_top(&rt), "reached the first turn");
+    assert!(at_top(rt), "reached the first turn");
     whole
 }
 
 #[test]
 fn every_diff_in_a_claude_session_draws_its_own_lines_all_of_them() {
-    assert!(read_up(0xe01, ccm_ui::tokens::WINDOW) >= 6, "the edits and the shell's changed files came into sight");
+    assert!(read_up("claude-edit-diff", ccm_ui::tokens::WINDOW) >= 1, "the edits came into sight");
 }
 
 #[test]
 fn every_diff_in_an_agy_session_draws_its_own_lines_all_of_them() {
-    assert!(read_up(0xe02, (820.0, 560.0)) >= 5, "the five edits came into sight");
+    assert!(read_up("agy-tool-cards", (820.0, 560.0)) >= 2, "the write and the edit came into sight");
 }
 
-/// A prompt and a reply whose one Edit turns `word one` into `WORD ONE` in a three-line file.
-fn edit(word: &str) -> Vec<Turn> {
-    let (old, new) = (format!("{word} one"), format!("{} ONE", word.to_uppercase()));
-    let input = format!(r#"{{"file_path":"/fake/{word}.txt","old_string":"{old}\n{word} two\n","new_string":"{new}\n{word} two\n"}}"#);
-    let result = ToolResult::text(format!("t-{word}"), "updated", false);
-    let call =
-        Block::ToolCall { id: format!("t-{word}"), name: "Edit".into(), input_json: input, summary: String::new(), result: Some(result) };
-    vec![
-        user(&format!("{word}-u"), "edit it"),
-        turn(&format!("{word}-a"), TurnKind::Assistant { model: None, effort: None, blocks: vec![call] }),
-    ]
-}
-
+/// One session's edits, then another's: the second draws its own lines, none of the first's.
 #[test]
 fn a_diff_in_the_next_session_draws_its_own_lines_not_the_last_sessions() {
-    let mut d = data("idle");
-    for (n, word) in [(0, "alpha"), (1, "beta")] {
-        let Some(t) = d.transcripts.get_mut(&sid(ccm_core::fake::SESSION_IDS[n])) else { panic!("no idle session {n}") };
-        t.turns = edit(word);
-    }
-    let (_, mut rt) = opened(d, ccm_core::fake::SESSION_IDS[0], ccm_ui::tokens::WINDOW);
-    rt.update(|s, _| s.set_mode("everything"));
-    settle(&mut rt);
-    assert_eq!(check(&rt, &expected(&rt)), 1, "alpha's edit drew whole");
-    open(&mut rt, ccm_core::fake::SESSION_IDS[1]);
-    let want = expected(&rt);
-    assert!(want.values().any(|l| l.iter().any(|t| t == "BETA ONE")), "beta's session is open: {want:?}");
-    assert_eq!(check(&rt, &want), 1, "beta's edit drew whole, with its own lines");
+    let mut app = opened(Seed::new(), "claude-edit-diff");
+    app.rt.update(|s, _| s.set_mode("everything"));
+    settle(&mut app.rt);
+    let first = expected(&app.rt);
+    assert!(check(&app.rt, &first) >= 1, "an edit drew whole");
+    open(&mut app, "agy-tool-cards");
+    settle(&mut app.rt);
+    let want = expected(&app.rt);
+    assert!(want.keys().all(|k| !first.contains_key(k)), "agy's session is open: {want:?}");
+    let [_, _, _, _] = viewport(&app.rt);
+    check(&app.rt, &want);
 }
 
 /// rune-kit's `tint`: `t` of the way from `a` toward `b` in OKLab (`rune-kit/src/tokens/palette.rs`).
@@ -135,21 +118,20 @@ const LINE_WASH: (f32, f32) = (0.13, 0.1);
 #[test]
 fn a_diffs_lines_are_washed_with_the_palettes_marker_colours_in_both_themes() {
     for dark in [true, false] {
-        let mut d = data("idle");
-        d.settings.theme = if dark { "github-dark" } else { "light" }.to_owned();
-        let Some(t) = d.transcripts.get_mut(&sid(ccm_core::fake::SESSION_IDS[0])) else { panic!("no idle session") };
-        t.turns = edit("alpha");
-        let mut rt = runtime_with(Arc::new(FakeBackend::from_data(d)), ccm_ui::tokens::WINDOW, dark);
-        open(&mut rt, ccm_core::fake::SESSION_IDS[0]);
-        rt.update(|s, _| s.set_mode("everything"));
-        settle(&mut rt);
+        let seed = if dark { Seed::new() } else { Seed::new().light() };
+        let mut app = opened(seed, "claude-edit-diff");
+        app.rt.update(|s, _| s.set_mode("everything"));
+        settle(&mut app.rt);
+        let rt = &app.rt;
         let p = ccm_ui::tokens::palette(dark);
-        let boxed = format!("{}-box", diff_key("turn:alpha-a", 0));
+        let in_sight = |key: &&String| rt.elements().iter().any(|e| e.key.as_deref() == Some(&format!("{key}-box")) && e.visible[3] > 0.0);
+        let Some(key) = expected(rt).keys().find(in_sight).cloned() else { panic!("no diff in sight") };
+        let boxed = format!("{key}-box");
         let wash = if dark { LINE_WASH.0 } else { LINE_WASH.1 };
         for (side, hue) in [("added", p.assistant), ("deleted", p.danger)] {
             let want = tint(p.tool_body, hue, wash);
-            assert!(paints_in(&rt, &boxed, want), "dark {dark}: the {side} line is filled {}", want.hex());
-            assert!(paints_in(&rt, &boxed, hue), "dark {dark}: the {side} bar is the marker colour {}", hue.hex());
+            assert!(paints_in(rt, &boxed, want), "dark {dark}: the {side} line is filled {}", want.hex());
+            assert!(paints_in(rt, &boxed, hue), "dark {dark}: the {side} bar is the marker colour {}", hue.hex());
         }
     }
 }

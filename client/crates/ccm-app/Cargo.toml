@@ -13,6 +13,8 @@ rune.workspace = true
 rune-notify.workspace = true
 
 [dev-dependencies]
+# The shared replay support opens its hold FIFOs without blocking.
+libc.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

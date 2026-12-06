@@ -1,0 +1,775 @@
+{
+  "session": "00000e02-5e55-4000-8000-000000000e02",
+  "provider": "agy",
+  "title": "Every Agy card",
+  "latest_prompt": "Carry on.",
+  "turns": [
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000001",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000001"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000001",
+      "at_ms": 1798365660000,
+      "kind": {
+        "type": "user",
+        "text": "Port the steps reader; this is the old one.",
+        "images": [
+          {
+            "media_type": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII="
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000002",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000002",
+        "00000e02-0000-4000-8000-000000000003"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000003",
+      "at_ms": 1798365720000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "thinking",
+            "text": "Reading the steps table first.",
+            "summarized": true
+          },
+          {
+            "type": "text",
+            "text": "I'll port it in three passes."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000004",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000004"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000004",
+      "at_ms": 1798365780000,
+      "kind": {
+        "type": "user",
+        "text": "Make the edits.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000005",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000005",
+        "00000e02-0000-4000-8000-000000000006",
+        "00000e02-0000-4000-8000-000000000007",
+        "00000e02-0000-4000-8000-000000000008",
+        "00000e02-0000-4000-8000-000000000009",
+        "00000e02-0000-4000-8000-00000000000a",
+        "00000e02-0000-4000-8000-00000000000b",
+        "00000e02-0000-4000-8000-00000000000c",
+        "00000e02-0000-4000-8000-00000000000d",
+        "00000e02-0000-4000-8000-00000000000e"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000000e",
+      "at_ms": 1798365840000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000001",
+            "name": "replace_file_content",
+            "input_json": "{\"ReplacementContent\":\"x = 2\",\"TargetContent\":\"x = 1\",\"TargetFile\":\"/fake/code/a.py\"}",
+            "summary": "/fake/code/a.py",
+            "result": {
+              "tool_id": "toolu_00000e02_000001",
+              "text": "Edited a.py",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000002",
+            "name": "multi_replace_file_content",
+            "input_json": "{\"ReplacementChunks\":[{\"ReplacementContent\":\"a = 2\",\"TargetContent\":\"a = 1\"},{\"ReplacementContent\":\"d = 4\",\"TargetContent\":\"c = 3\"}],\"TargetFile\":\"/fake/code/a.py\"}",
+            "summary": "/fake/code/a.py",
+            "result": {
+              "tool_id": "toolu_00000e02_000002",
+              "text": "Edited a.py in 2 places",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000003",
+            "name": "write_to_file",
+            "input_json": "{\"CodeContent\":\"package main\\n\\nfunc main() {}\\n\",\"TargetFile\":\"/fake/code/b.go\"}",
+            "summary": "/fake/code/b.go",
+            "result": {
+              "tool_id": "toolu_00000e02_000003",
+              "text": "Created b.go",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000004",
+            "name": "edit_file",
+            "input_json": "{\"Path\":\"/fake/code/c.ts\",\"Replacement\":\"const a\",\"Target\":\"let a\"}",
+            "summary": "/fake/code/c.ts",
+            "result": {
+              "tool_id": "toolu_00000e02_000004",
+              "text": "Edited c.ts",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000005",
+            "name": "write_file",
+            "input_json": "{\"Content\":\"# D\\n\",\"Path\":\"/fake/code/d.md\"}",
+            "summary": "/fake/code/d.md",
+            "result": {
+              "tool_id": "toolu_00000e02_000005",
+              "text": "Wrote d.md",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000000f",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000000f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000000f",
+      "at_ms": 1798365900000,
+      "kind": {
+        "type": "user",
+        "text": "Build and look around.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000010",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000010",
+        "00000e02-0000-4000-8000-000000000011",
+        "00000e02-0000-4000-8000-000000000012",
+        "00000e02-0000-4000-8000-000000000013",
+        "00000e02-0000-4000-8000-000000000014",
+        "00000e02-0000-4000-8000-000000000015",
+        "00000e02-0000-4000-8000-000000000016",
+        "00000e02-0000-4000-8000-000000000017",
+        "00000e02-0000-4000-8000-000000000018",
+        "00000e02-0000-4000-8000-000000000019",
+        "00000e02-0000-4000-8000-00000000001a",
+        "00000e02-0000-4000-8000-00000000001b",
+        "00000e02-0000-4000-8000-00000000001c",
+        "00000e02-0000-4000-8000-00000000001d",
+        "00000e02-0000-4000-8000-00000000001e",
+        "00000e02-0000-4000-8000-00000000001f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000001f",
+      "at_ms": 1798365960000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-flash",
+        "effort": "low",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000006",
+            "name": "run_command",
+            "input_json": "{\"BypassSandbox\":true,\"CommandLine\":\"npm run build\\nnpm test\",\"Cwd\":\"/fake/code/web\",\"IsDaemon\":true,\"NotificationTimeoutSeconds\":120,\"toolSummary\":\"Build and test\"}",
+            "summary": "npm run build npm test",
+            "result": {
+              "tool_id": "toolu_00000e02_000006",
+              "text": "The command is still running in the background as task-3",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000007",
+            "name": "run_command",
+            "input_json": "{\"CommandLine\":\"make nope\",\"Cwd\":\"/fake/code\"}",
+            "summary": "make nope",
+            "result": {
+              "tool_id": "toolu_00000e02_000007",
+              "text": "make: *** No rule to make target 'nope'.  Stop.",
+              "is_error": true,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000008",
+            "name": "view_file",
+            "input_json": "{\"AbsolutePath\":\"/fake/code/a.py\"}",
+            "summary": "/fake/code/a.py",
+            "result": {
+              "tool_id": "toolu_00000e02_000008",
+              "text": "1: a = 2\n2: x = 2",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000009",
+            "name": "grep_search",
+            "input_json": "{\"Query\":\"def main\",\"SearchPath\":\"/fake/code\"}",
+            "summary": "def main",
+            "result": {
+              "tool_id": "toolu_00000e02_000009",
+              "text": "a.py:3: def main():",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000010",
+            "name": "find_by_name",
+            "input_json": "{\"Pattern\":\"*.py\",\"SearchDirectory\":\"/fake/code\"}",
+            "summary": "*.py in /fake/code",
+            "result": {
+              "tool_id": "toolu_00000e02_000010",
+              "text": "a.py\nb.py",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000011",
+            "name": "list_dir",
+            "input_json": "{\"DirectoryPath\":\"/fake/code\"}",
+            "summary": "/fake/code",
+            "result": {
+              "tool_id": "toolu_00000e02_000011",
+              "text": "a.py\nb.go\nc.ts\nd.md",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000012",
+            "name": "search_web",
+            "input_json": "{\"query\":\"acp protocol\"}",
+            "summary": "acp protocol",
+            "result": {
+              "tool_id": "toolu_00000e02_000012",
+              "text": "Agent Client Protocol — spec",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000013",
+            "name": "read_url_content",
+            "input_json": "{\"Url\":\"https://example.com\"}",
+            "summary": "https://example.com",
+            "result": {
+              "tool_id": "toolu_00000e02_000013",
+              "text": "Example Domain",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000020",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000020"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000020",
+      "at_ms": 1798366020000,
+      "kind": {
+        "type": "user",
+        "text": "Split the work.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000021",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000021",
+        "00000e02-0000-4000-8000-000000000022",
+        "00000e02-0000-4000-8000-000000000023",
+        "00000e02-0000-4000-8000-000000000024",
+        "00000e02-0000-4000-8000-000000000025",
+        "00000e02-0000-4000-8000-000000000026",
+        "00000e02-0000-4000-8000-000000000027",
+        "00000e02-0000-4000-8000-000000000028",
+        "00000e02-0000-4000-8000-000000000029",
+        "00000e02-0000-4000-8000-00000000002a",
+        "00000e02-0000-4000-8000-00000000002b",
+        "00000e02-0000-4000-8000-00000000002c",
+        "00000e02-0000-4000-8000-00000000002d",
+        "00000e02-0000-4000-8000-00000000002e",
+        "00000e02-0000-4000-8000-00000000002f",
+        "00000e02-0000-4000-8000-000000000030",
+        "00000e02-0000-4000-8000-000000000031",
+        "00000e02-0000-4000-8000-000000000032"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000032",
+      "at_ms": 1798366080000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-pro",
+        "effort": "low",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000014",
+            "name": "invoke_subagent",
+            "input_json": "{\"Effort\":\"high\",\"Model\":\"gemini-3-pro\",\"Subagents\":[{\"Prompt\":\"Find the steps table.\",\"Role\":\"researcher\",\"TypeName\":\"general\"},{\"Prompt\":\"Review it.\",\"Role\":\"reviewer\"}]}",
+            "summary": "researcher",
+            "result": {
+              "tool_id": "toolu_00000e02_000014",
+              "text": "Started subagent researcher. Conversation ID: 4f1e9a2b-0000-4000-8000-000000000001",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000015",
+            "name": "invoke_subagent",
+            "input_json": "{\"Prompt\":\"Draft the **docs**.\",\"Role\":\"writer\"}",
+            "summary": "writer",
+            "result": {
+              "tool_id": "toolu_00000e02_000015",
+              "text": "The docs are drafted.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000016",
+            "name": "define_subagent",
+            "input_json": "{\"description\":\"Runs lints\",\"enable_write_tools\":true,\"name\":\"linter\",\"system_prompt\":\"You lint.\"}",
+            "summary": "linter",
+            "result": {
+              "tool_id": "toolu_00000e02_000016",
+              "text": "Defined linter",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000017",
+            "name": "send_message",
+            "input_json": "{\"Message\":\"Any progress?\",\"Recipient\":\"4f1e9a2b-0000-4000-8000-000000000001\",\"Summary\":\"Ping\"}",
+            "summary": "Ping",
+            "result": {
+              "tool_id": "toolu_00000e02_000017",
+              "text": "Message sent to researcher.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000018",
+            "name": "post_message",
+            "input_json": "{\"Message\":\"Halfway.\",\"Summary\":\"Status\"}",
+            "summary": "Status",
+            "result": {
+              "tool_id": "toolu_00000e02_000018",
+              "text": "Posted.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000019",
+            "name": "manage_task",
+            "input_json": "{\"Action\":\"send_input\",\"Input\":\"y\",\"TaskId\":\"task-3\"}",
+            "summary": "send_input · task-3",
+            "result": {
+              "tool_id": "toolu_00000e02_000019",
+              "text": "Sent.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000020",
+            "name": "schedule",
+            "input_json": "{\"DurationSeconds\":300,\"MaxIterations\":3,\"Prompt\":\"Check the build.\",\"TimerCondition\":\"any\"}",
+            "summary": "in 300s · Check the build.",
+            "result": {
+              "tool_id": "toolu_00000e02_000020",
+              "text": "Scheduled.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000021",
+            "name": "update_steps",
+            "input_json": "{\"steps\":[{\"status\":\"done\",\"title\":\"Read\"},{\"status\":\"in_progress\",\"title\":\"Port\"},{\"status\":\"pending\",\"title\":\"Test\"},{\"status\":\"skipped\",\"title\":\"Docs\"},{\"status\":\"failed\",\"title\":\"Ship\"}]}",
+            "summary": "Read",
+            "result": {
+              "tool_id": "toolu_00000e02_000021",
+              "text": "Steps updated.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000022",
+            "name": "run_workflow",
+            "input_json": "{\"Description\":\"Nightly\",\"Script\":\"print('hi')\"}",
+            "summary": "Nightly",
+            "result": {
+              "tool_id": "toolu_00000e02_000022",
+              "text": "hi",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000033",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000033"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000033",
+      "at_ms": 1798366140000,
+      "kind": {
+        "type": "user",
+        "text": "Ask me first.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000034",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000034",
+        "00000e02-0000-4000-8000-000000000035",
+        "00000e02-0000-4000-8000-000000000036",
+        "00000e02-0000-4000-8000-000000000037",
+        "00000e02-0000-4000-8000-000000000038"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000038",
+      "at_ms": 1798366200000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000023",
+            "name": "ask_question",
+            "input_json": "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"staging\",\"production\"],\"question\":\"Which env?\"}]}",
+            "summary": "Which env?",
+            "result": {
+              "tool_id": "toolu_00000e02_000023",
+              "text": "A1: staging",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e02_000024",
+            "name": "ask_question",
+            "input_json": "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"staging\",\"production\"],\"question\":\"Which env?\"}]}",
+            "summary": "Which env?",
+            "result": {
+              "tool_id": "toolu_00000e02_000024",
+              "text": "A1: User Skipped",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "text",
+            "text": "Deploying to staging."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000039",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000039"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000039",
+      "at_ms": 1798366260000,
+      "kind": {
+        "type": "system",
+        "text": "Context is 80% full."
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000003a",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000003a"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000003a",
+      "at_ms": 1798366320000,
+      "kind": {
+        "type": "task_notification",
+        "text": "build ok\n12 tests passed",
+        "status": "completed",
+        "summary": "Background task #3 completed"
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000003b",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000003b"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000003b",
+      "at_ms": 1798366380000,
+      "kind": {
+        "type": "task_notification",
+        "text": "The steps table is `steps(id, status, title)`.",
+        "status": "completed",
+        "summary": "Agent researcher finished"
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000003c",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000003c"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000003c",
+      "at_ms": 1798366440000,
+      "kind": {
+        "type": "user",
+        "text": "Stop that.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000003d",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000003d",
+        "00000e02-0000-4000-8000-00000000003e"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000003e",
+      "at_ms": 1798366500000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-flash",
+        "effort": null,
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Stopping the build."
+          },
+          {
+            "type": "text",
+            "text": "[Canceled by user]"
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-00000000003f",
+      "uuids": [
+        "00000e02-0000-4000-8000-00000000003f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-00000000003f",
+      "at_ms": 1798366560000,
+      "kind": {
+        "type": "api_error",
+        "text": "Error"
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000040",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000040"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000040",
+      "at_ms": 1798366620000,
+      "kind": {
+        "type": "compaction",
+        "messages_before": 7,
+        "summary": "Ported the steps reader."
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000041",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000041"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000041",
+      "at_ms": 1798366680000,
+      "kind": {
+        "type": "user",
+        "text": "Carry on.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e02-0000-4000-8000-000000000042",
+      "uuids": [
+        "00000e02-0000-4000-8000-000000000042"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e02-0000-4000-8000-000000000042",
+      "at_ms": 1798366740000,
+      "kind": {
+        "type": "assistant",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "The reader is ported."
+          }
+        ]
+      }
+    }
+  ],
+  "branch": null,
+  "stats": {
+    "input_tokens": 68400,
+    "output_tokens": 5700,
+    "context_tokens": 22800,
+    "messages": 19,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 45600,
+    "duration_secs": 1080,
+    "models": [
+      {
+        "model": "gemini-3-pro",
+        "lines": 5,
+        "efforts": [
+          {
+            "effort": "high",
+            "lines": 4
+          },
+          {
+            "effort": "low",
+            "lines": 1
+          }
+        ]
+      },
+      {
+        "model": "gemini-3-flash",
+        "lines": 2,
+        "efforts": [
+          {
+            "effort": "low",
+            "lines": 1
+          }
+        ]
+      }
+    ]
+  }
+}

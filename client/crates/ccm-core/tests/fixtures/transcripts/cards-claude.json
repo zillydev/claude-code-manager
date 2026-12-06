@@ -1,0 +1,1587 @@
+{
+  "session": "00000e01-5e55-4000-8000-000000000e01",
+  "provider": "claude",
+  "title": "Every Claude card",
+  "latest_prompt": "Where were we?",
+  "turns": [
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000001",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000001"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000001",
+      "at_ms": 1798362060000,
+      "kind": {
+        "type": "user",
+        "text": "Here is the screenshot.",
+        "images": [
+          {
+            "media_type": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII="
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000002",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000002",
+        "00000e01-0000-4000-8000-000000000003"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000002",
+        "msg_00000e01_000002"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000003",
+      "at_ms": 1798362120000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "`★ Insight ─────────────────────────────────────`\nThe cache key ignores the inode, so a replaced file reads as unchanged.\n`─────────────────────────────────────────────────`\n\nSee `docs/shot.png` and `core/src/cache.rs`."
+          },
+          {
+            "type": "text",
+            "text": "# The cache\n\n## Why it misses\n\nThe key is the **path** alone; see [the design](https://example.com/design) and the [issue](https://github.com/example/repo/issues/42).\n\n| file | hits | misses |\n|---|---:|---:|\n| cache.rs | 120 | 4 |\n| store.rs | 98 | 31 |\n\n- [x] Reproduce\n- [ ] Fix the key\n  - [ ] Migrate old entries\n\n> A quote, with `inline code`.\n\n```rust\nfn key(p: &Path) -> String {\n    p.display().to_string()\n}\n```\n\n1. First\n2. Second\n\n---\n\n*Done.*"
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000004",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000004"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000004",
+      "at_ms": 1798362180000,
+      "kind": {
+        "type": "user",
+        "text": "Think it through first.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000005",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000005",
+        "00000e01-0000-4000-8000-000000000006",
+        "00000e01-0000-4000-8000-000000000007",
+        "00000e01-0000-4000-8000-000000000008"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000005",
+        "msg_00000e01_000005",
+        "msg_00000e01_000005",
+        "msg_00000e01_000005"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000008",
+      "at_ms": 1798362240000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-sonnet-4-5-20250929",
+        "effort": "medium",
+        "blocks": [
+          {
+            "type": "thinking",
+            "text": "",
+            "summarized": false
+          },
+          {
+            "type": "thinking",
+            "text": "Compare the two caches before editing.",
+            "summarized": true
+          },
+          {
+            "type": "narration",
+            "text": "Checked both caches"
+          },
+          {
+            "type": "text",
+            "text": "Both caches key on the path."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000009",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000009"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000009",
+      "at_ms": 1798362300000,
+      "kind": {
+        "type": "user",
+        "text": "Fix the key.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000000a",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000000a",
+        "00000e01-0000-4000-8000-00000000000b",
+        "00000e01-0000-4000-8000-00000000000c",
+        "00000e01-0000-4000-8000-00000000000d",
+        "00000e01-0000-4000-8000-00000000000e",
+        "00000e01-0000-4000-8000-00000000000f",
+        "00000e01-0000-4000-8000-000000000010",
+        "00000e01-0000-4000-8000-000000000011",
+        "00000e01-0000-4000-8000-000000000012"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000010",
+        "msg_00000e01_000010",
+        "msg_00000e01_000010",
+        "msg_00000e01_000010",
+        "msg_00000e01_000010"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000012",
+      "at_ms": 1798362360000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000001",
+            "name": "Edit",
+            "input_json": "{\"file_path\":\"/fake/code/core/src/cache.rs\",\"new_string\":\"fn key(p: &Path, inode: u64) -> String {\\n    format!(\\\"{}#{inode}\\\", p.display())\\n}\",\"old_string\":\"fn key(p: &Path) -> String {\\n    p.display().to_string()\\n}\"}",
+            "summary": "/fake/code/core/src/cache.rs",
+            "result": {
+              "tool_id": "toolu_00000e01_000001",
+              "text": "The file /fake/code/core/src/cache.rs has been updated.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000002",
+            "name": "Write",
+            "input_json": "{\"content\":\"//! New module.\\npub fn hello() -> &'static str {\\n    \\\"hi\\\"\\n}\\n\",\"file_path\":\"/fake/code/core/src/new.rs\"}",
+            "summary": "/fake/code/core/src/new.rs",
+            "result": {
+              "tool_id": "toolu_00000e01_000002",
+              "text": "File created successfully at: /fake/code/core/src/new.rs",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000003",
+            "name": "MultiEdit",
+            "input_json": "{\"edits\":[{\"new_string\":\"const a = 2;\",\"old_string\":\"const a = 1;\"},{\"new_string\":\"let b = 'y';\",\"old_string\":\"let b = 'x';\"}],\"file_path\":\"/fake/code/web/app.ts\"}",
+            "summary": "/fake/code/web/app.ts",
+            "result": {
+              "tool_id": "toolu_00000e01_000003",
+              "text": "Applied 2 edits to /fake/code/web/app.ts",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000004",
+            "name": "NotebookEdit",
+            "input_json": "{\"cell_id\":\"c3\",\"new_source\":\"df.describe()\",\"notebook_path\":\"/fake/code/nb/analysis.ipynb\"}",
+            "summary": "/fake/code/nb/analysis.ipynb",
+            "result": {
+              "tool_id": "toolu_00000e01_000004",
+              "text": "Updated cell c3",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "text",
+            "text": "The key now carries the inode."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000013",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000013"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000013",
+      "at_ms": 1798362420000,
+      "kind": {
+        "type": "user",
+        "text": "Run the tests.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000014",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000014",
+        "00000e01-0000-4000-8000-000000000015",
+        "00000e01-0000-4000-8000-000000000016",
+        "00000e01-0000-4000-8000-000000000017",
+        "00000e01-0000-4000-8000-000000000018",
+        "00000e01-0000-4000-8000-000000000019",
+        "00000e01-0000-4000-8000-00000000001a",
+        "00000e01-0000-4000-8000-00000000001b",
+        "00000e01-0000-4000-8000-00000000001c"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000020",
+        "msg_00000e01_000020",
+        "msg_00000e01_000020",
+        "msg_00000e01_000020",
+        "msg_00000e01_000020"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000001c",
+      "at_ms": 1798362480000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "max",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000006",
+            "name": "Bash",
+            "input_json": "{\"command\":\"cargo test -p ccm-core 2>&1 | tail -3\",\"description\":\"Run the core tests\",\"run_in_background\":false,\"timeout\":300000}",
+            "summary": "cargo test -p ccm-core 2>&1 | tail -3",
+            "result": {
+              "tool_id": "toolu_00000e01_000006",
+              "text": "\u001b[32mtest result: ok\u001b[0m. 48 passed; 0 failed\n\u001b[1mDoc-tests\u001b[0m ccm_core\n\u001b[33m1 ignored\u001b[0m",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000005",
+            "name": "Bash",
+            "input_json": "{\"command\":\"sed -i '' s/foo/bar/ README.md && touch NOTES.md\",\"description\":\"Rename foo\"}",
+            "summary": "sed -i '' s/foo/bar/ README.md && touch NOTES.md",
+            "result": {
+              "tool_id": "toolu_00000e01_000005",
+              "text": "",
+              "is_error": false,
+              "images": [],
+              "file_changes": {
+                "files": [
+                  {
+                    "path": "/fake/code/README.md",
+                    "created": false,
+                    "hunks": [
+                      {
+                        "old_start": 12,
+                        "old_lines": 2,
+                        "new_start": 12,
+                        "new_lines": 2,
+                        "lines": [
+                          " ## Usage",
+                          "-Run foo.",
+                          "+Run bar."
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "path": "/fake/code/NOTES.md",
+                    "created": true,
+                    "hunks": [
+                      {
+                        "old_start": 0,
+                        "old_lines": 0,
+                        "new_start": 1,
+                        "new_lines": 2,
+                        "lines": [
+                          "+# Notes",
+                          "+bar"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "more": 2
+              }
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000007",
+            "name": "Bash",
+            "input_json": "{\"command\":\"npm run dev\",\"run_in_background\":true}",
+            "summary": "npm run dev",
+            "result": {
+              "tool_id": "toolu_00000e01_000007",
+              "text": "Command running in background with ID: b7k2",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000008",
+            "name": "Bash",
+            "input_json": "{\"command\":\"false\"}",
+            "summary": "false",
+            "result": {
+              "tool_id": "toolu_00000e01_000008",
+              "text": "Error: exit 1",
+              "is_error": true,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "text",
+            "text": "The tests pass; the dev server runs as b7k2."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000001d",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000001d"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000001d",
+      "at_ms": 1798362540000,
+      "kind": {
+        "type": "user",
+        "text": "Look around.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000001e",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000001e",
+        "00000e01-0000-4000-8000-00000000001f",
+        "00000e01-0000-4000-8000-000000000020",
+        "00000e01-0000-4000-8000-000000000021",
+        "00000e01-0000-4000-8000-000000000022",
+        "00000e01-0000-4000-8000-000000000023",
+        "00000e01-0000-4000-8000-000000000024",
+        "00000e01-0000-4000-8000-000000000025",
+        "00000e01-0000-4000-8000-000000000026",
+        "00000e01-0000-4000-8000-000000000027",
+        "00000e01-0000-4000-8000-000000000028",
+        "00000e01-0000-4000-8000-000000000029",
+        "00000e01-0000-4000-8000-00000000002a",
+        "00000e01-0000-4000-8000-00000000002b"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030",
+        "msg_00000e01_000030"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000002b",
+      "at_ms": 1798362600000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-haiku-4-5",
+        "effort": null,
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000009",
+            "name": "Read",
+            "input_json": "{\"file_path\":\"/fake/code/docs/shot.png\"}",
+            "summary": "/fake/code/docs/shot.png",
+            "result": {
+              "tool_id": "toolu_00000e01_000009",
+              "text": "[image]",
+              "is_error": false,
+              "images": [
+                {
+                  "media_type": "image/png",
+                  "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII="
+                }
+              ],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000010",
+            "name": "Grep",
+            "input_json": "{\"path\":\"/fake/code/core\",\"pattern\":\"fn key\"}",
+            "summary": "fn key",
+            "result": {
+              "tool_id": "toolu_00000e01_000010",
+              "text": "core/src/cache.rs:12:fn key(p: &Path) -> String {\ncore/src/store.rs:40:    let k = key(&path);\ncore/src/tail.rs:7:use crate::cache::key;",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000011",
+            "name": "Glob",
+            "input_json": "{\"pattern\":\"**/*.rs\"}",
+            "summary": "**/*.rs",
+            "result": {
+              "tool_id": "toolu_00000e01_000011",
+              "text": "core/src/cache.rs\ncore/src/store.rs",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000012",
+            "name": "WebFetch",
+            "input_json": "{\"prompt\":\"Summarize\",\"url\":\"https://example.com/spec\"}",
+            "summary": "https://example.com/spec",
+            "result": {
+              "tool_id": "toolu_00000e01_000012",
+              "text": "The spec defines a path-keyed cache.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000013",
+            "name": "WebSearch",
+            "input_json": "{\"query\":\"rune virtual rows\"}",
+            "summary": "rune virtual rows",
+            "result": {
+              "tool_id": "toolu_00000e01_000013",
+              "text": "1. Rune virtual rows — docs\n2. Rune scroll anchors",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000014",
+            "name": "mcp__deployer-prod__fetch_app_logs",
+            "input_json": "{\"app\":\"web\",\"lines\":50}",
+            "summary": "{\"app\":\"web\",\"lines\":50}",
+            "result": {
+              "tool_id": "toolu_00000e01_000014",
+              "text": "{\"logs\":[{\"level\":\"warn\",\"msg\":\"slow query\",\"ms\":812}],\"next\":null}",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000015",
+            "name": "Grep",
+            "input_json": "{\"pattern\":\"inode\"}",
+            "summary": "inode",
+            "result": null
+          },
+          {
+            "type": "text",
+            "text": "Nothing else keys on the path."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000002c",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000002c"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000002c",
+      "at_ms": 1798362660000,
+      "kind": {
+        "type": "user",
+        "text": "Plan the port.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000002d",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000002d",
+        "00000e01-0000-4000-8000-00000000002e",
+        "00000e01-0000-4000-8000-00000000002f",
+        "00000e01-0000-4000-8000-000000000030",
+        "00000e01-0000-4000-8000-000000000031",
+        "00000e01-0000-4000-8000-000000000032",
+        "00000e01-0000-4000-8000-000000000033",
+        "00000e01-0000-4000-8000-000000000034",
+        "00000e01-0000-4000-8000-000000000035",
+        "00000e01-0000-4000-8000-000000000036",
+        "00000e01-0000-4000-8000-000000000037",
+        "00000e01-0000-4000-8000-000000000038",
+        "00000e01-0000-4000-8000-000000000039",
+        "00000e01-0000-4000-8000-00000000003a",
+        "00000e01-0000-4000-8000-00000000003b",
+        "00000e01-0000-4000-8000-00000000003c",
+        "00000e01-0000-4000-8000-00000000003d",
+        "00000e01-0000-4000-8000-00000000003e",
+        "00000e01-0000-4000-8000-00000000003f",
+        "00000e01-0000-4000-8000-000000000040"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045",
+        "msg_00000e01_000045"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000040",
+      "at_ms": 1798362720000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000016",
+            "name": "TodoWrite",
+            "input_json": "{\"todos\":[{\"activeForm\":\"Writing the spec\",\"content\":\"Write the spec\",\"status\":\"in_progress\"},{\"activeForm\":\"Building\",\"content\":\"Build it\",\"status\":\"pending\"},{\"activeForm\":\"Shipping\",\"content\":\"Ship it\",\"status\":\"completed\"}]}",
+            "summary": "Write the spec",
+            "result": {
+              "tool_id": "toolu_00000e01_000016",
+              "text": "Todos have been modified successfully.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000017",
+            "name": "ExitPlanMode",
+            "input_json": "{\"plan\":\"1. Add the inode to the key\\n2. Migrate the cache\"}",
+            "summary": "{\"plan\":\"1. Add the inode to the key\\n2. Migrate the cache\"}",
+            "result": {
+              "tool_id": "toolu_00000e01_000017",
+              "text": "User has approved your plan.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000018",
+            "name": "TaskCreate",
+            "input_json": "{\"activeForm\":\"Porting the cache\",\"description\":\"Move cache.rs to ccm-core.\",\"subject\":\"Port the cache\"}",
+            "summary": "Port the cache",
+            "result": {
+              "tool_id": "toolu_00000e01_000018",
+              "text": "Task #3 created successfully: Port the cache",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000019",
+            "name": "TaskUpdate",
+            "input_json": "{\"addBlockedBy\":[\"1\",\"2\"],\"status\":\"in_progress\",\"taskId\":\"3\"}",
+            "summary": "#3 addBlockedBy 1, 2 · status in_progress",
+            "result": {
+              "tool_id": "toolu_00000e01_000019",
+              "text": "Updated task #3 status",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000020",
+            "name": "TaskUpdate",
+            "input_json": "{\"status\":\"completed\",\"taskId\":\"3\"}",
+            "summary": "#3 status completed",
+            "result": {
+              "tool_id": "toolu_00000e01_000020",
+              "text": "Updated task #3 status",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000021",
+            "name": "TaskGet",
+            "input_json": "{\"taskId\":\"3\"}",
+            "summary": "3",
+            "result": {
+              "tool_id": "toolu_00000e01_000021",
+              "text": "#3 Port the cache [completed]",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000022",
+            "name": "TaskList",
+            "input_json": "{}",
+            "summary": "all tasks",
+            "result": {
+              "tool_id": "toolu_00000e01_000022",
+              "text": "#1 [completed] Reproduce\n#2 [completed] Write the spec\n#3 [in_progress] Port the cache",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000023",
+            "name": "TaskOutput",
+            "input_json": "{\"block\":true,\"task_id\":\"b7k2\",\"timeout\":30000}",
+            "summary": "b7k2",
+            "result": {
+              "tool_id": "toolu_00000e01_000023",
+              "text": "<retrieval_status>success</retrieval_status>\n<task_id>b7k2</task_id>\n<task_type>local_bash</task_type>\n<status>running</status>\n<output>\nready on :5173\n</output>",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000024",
+            "name": "TaskOutput",
+            "input_json": "{\"block\":false,\"task_id\":\"b7k2\"}",
+            "summary": "b7k2",
+            "result": {
+              "tool_id": "toolu_00000e01_000024",
+              "text": "<retrieval_status>not_ready</retrieval_status>\n<task_id>b7k2</task_id>\n<task_type>local_bash</task_type>\n<status>running</status>",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000025",
+            "name": "TaskStop",
+            "input_json": "{\"task_id\":\"b7k2\"}",
+            "summary": "b7k2",
+            "result": {
+              "tool_id": "toolu_00000e01_000025",
+              "text": "{\"message\":\"Successfully stopped task: b7k2 (npm run dev)\"}",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000041",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000041"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000041",
+      "at_ms": 1798362780000,
+      "kind": {
+        "type": "user",
+        "text": "Get help.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000042",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000042",
+        "00000e01-0000-4000-8000-000000000043",
+        "00000e01-0000-4000-8000-000000000044",
+        "00000e01-0000-4000-8000-000000000045",
+        "00000e01-0000-4000-8000-000000000046",
+        "00000e01-0000-4000-8000-000000000047",
+        "00000e01-0000-4000-8000-000000000048",
+        "00000e01-0000-4000-8000-000000000049",
+        "00000e01-0000-4000-8000-00000000004a",
+        "00000e01-0000-4000-8000-00000000004b",
+        "00000e01-0000-4000-8000-00000000004c",
+        "00000e01-0000-4000-8000-00000000004d",
+        "00000e01-0000-4000-8000-00000000004e",
+        "00000e01-0000-4000-8000-00000000004f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000066",
+        "msg_00000e01_000066",
+        "msg_00000e01_000066",
+        "msg_00000e01_000066",
+        "msg_00000e01_000066",
+        "msg_00000e01_000066",
+        "msg_00000e01_000066"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000004f",
+      "at_ms": 1798362840000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-sonnet-4-5-20250929",
+        "effort": "low",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000026",
+            "name": "Skill",
+            "input_json": "{\"args\":\"check the **transcript**\",\"skill\":\"verify-ui\"}",
+            "summary": "verify-ui · check the **transcript**",
+            "result": {
+              "tool_id": "toolu_00000e01_000026",
+              "text": "Launching skill: verify-ui",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000027",
+            "name": "Agent",
+            "input_json": "{\"description\":\"Audit the cache\",\"effort\":\"high\",\"isolation\":\"worktree\",\"model\":\"opus\",\"prompt\":\"Read **cache.rs** first:\\n- `key()`\\n- `evict()`\",\"run_in_background\":true,\"subagent_type\":\"general-purpose\"}",
+            "summary": "Audit the cache",
+            "result": {
+              "tool_id": "toolu_00000e01_000027",
+              "text": "Async agent launched successfully.\nagentId: a1b2c3 (internal ID)\nThe agent is working in the background.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000028",
+            "name": "Agent",
+            "input_json": "{\"description\":\"Check the docs\",\"prompt\":\"Check `README.md`.\"}",
+            "summary": "Check the docs",
+            "result": {
+              "tool_id": "toolu_00000e01_000028",
+              "text": "## Found\n- 2 stale links\n\n| file | line |\n|---|---|\n| README.md | 12 |",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000029",
+            "name": "Agent",
+            "input_json": "{\"description\":\"Broken\",\"prompt\":\"x\"}",
+            "summary": "Broken",
+            "result": {
+              "tool_id": "toolu_00000e01_000029",
+              "text": "Agent failed: model overloaded",
+              "is_error": true,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000030",
+            "name": "Task",
+            "input_json": "{\"description\":\"Older brief\",\"prompt\":\"List the modules.\",\"subagent_type\":\"Explore\"}",
+            "summary": "Older brief",
+            "result": {
+              "tool_id": "toolu_00000e01_000030",
+              "text": "core, web, docs",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000031",
+            "name": "SendMessage",
+            "input_json": "{\"message\":\"Please also read **evict()**.\",\"summary\":\"Also check evict()\",\"to\":\"a1b2c3\"}",
+            "summary": "Also check evict()",
+            "result": {
+              "tool_id": "toolu_00000e01_000031",
+              "text": "{\"success\":true,\"message\":\"Resuming agent a1b2c3 with your message\"}",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000032",
+            "name": "Workflow",
+            "input_json": "{\"args\":{\"fast\":true},\"script\":\"export const meta = { name: 'gate', description: 'lint and test' };\\nawait run('make lint');\"}",
+            "summary": "gate · lint and test",
+            "result": {
+              "tool_id": "toolu_00000e01_000032",
+              "text": "Workflow launched in background. Task ID: w9\nRun ID: run_42\nSummary: lint and test",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000050",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000050"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000050",
+      "at_ms": 1798362900000,
+      "kind": {
+        "type": "user",
+        "text": "Ask me what you need.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000051",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000051",
+        "00000e01-0000-4000-8000-000000000052",
+        "00000e01-0000-4000-8000-000000000053",
+        "00000e01-0000-4000-8000-000000000054",
+        "00000e01-0000-4000-8000-000000000055",
+        "00000e01-0000-4000-8000-000000000056",
+        "00000e01-0000-4000-8000-000000000057",
+        "00000e01-0000-4000-8000-000000000058"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000081",
+        "msg_00000e01_000081",
+        "msg_00000e01_000081",
+        "msg_00000e01_000081",
+        "msg_00000e01_000081"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000058",
+      "at_ms": 1798362960000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000033",
+            "name": "AskUserQuestion",
+            "input_json": "{\"questions\":[{\"header\":\"Database\",\"multiSelect\":false,\"options\":[{\"description\":\"One file\",\"label\":\"SQLite\",\"preview\":\"CREATE TABLE t (id INTEGER);\"},{\"description\":\"A server\",\"label\":\"Postgres\"}],\"question\":\"Which database?\"},{\"header\":\"Features\",\"multiSelect\":true,\"options\":[{\"label\":\"Due dates\"},{\"label\":\"Tags\"},{\"label\":\"Sync\"}],\"question\":\"Which features?\"}]}",
+            "summary": "Which database?",
+            "result": {
+              "tool_id": "toolu_00000e01_000033",
+              "text": "User has answered your questions: \"Which database?\"=\"SQLite\" selected preview:\nCREATE TABLE t (id INTEGER);, \"Which features?\"=\"Due dates, Tags\". You can now continue with the user's answers in mind.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000034",
+            "name": "AskUserQuestion",
+            "input_json": "{\"questions\":[{\"header\":\"Database\",\"multiSelect\":false,\"options\":[{\"description\":\"One file\",\"label\":\"SQLite\"},{\"description\":\"A server\",\"label\":\"Postgres\"}],\"question\":\"Which database?\"}]}",
+            "summary": "Which database?",
+            "result": {
+              "tool_id": "toolu_00000e01_000034",
+              "text": "User has answered your questions: \"Which database?\"=(no option selected) notes: whatever is fastest. You can now continue with the user's answers in mind.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000035",
+            "name": "AskUserQuestion",
+            "input_json": "{\"questions\":[{\"header\":\"Database\",\"multiSelect\":false,\"options\":[{\"description\":\"One file\",\"label\":\"SQLite\"},{\"description\":\"A server\",\"label\":\"Postgres\"}],\"question\":\"Which database?\"}]}",
+            "summary": "Which database?",
+            "result": {
+              "tool_id": "toolu_00000e01_000035",
+              "text": "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+              "is_error": false,
+              "images": [],
+              "file_changes": null
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "toolu_00000e01_000036",
+            "name": "AskUserQuestion",
+            "input_json": "{\"questions\":[{\"header\":\"Database\",\"multiSelect\":false,\"options\":[{\"description\":\"One file\",\"label\":\"SQLite\"},{\"description\":\"A server\",\"label\":\"Postgres\"}],\"question\":\"Which database?\"}]}",
+            "summary": "Which database?",
+            "result": null
+          },
+          {
+            "type": "text",
+            "text": "SQLite it is."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000059",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000059"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000059",
+      "at_ms": 1798363020000,
+      "kind": {
+        "type": "user",
+        "text": "Show me the screenshots.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005a",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005a"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000090"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005a",
+      "at_ms": 1798363080000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Here is the settings page after the fix:\n\n![The settings page](/fake/shots/after.png)\n\nThe one before is `/fake/shots/before.png`, and the crash dialog was `~/shots/crash.png`.\n\n![](/fake/shots/gone.png)"
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005b",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005b"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005b",
+      "at_ms": 1798363140000,
+      "kind": {
+        "type": "bash",
+        "command": "ls nope",
+        "output": null,
+        "stderr": "ls: nope: No such file or directory"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005c",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005c"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005c",
+      "at_ms": 1798363200000,
+      "kind": {
+        "type": "bash",
+        "command": "cargo build",
+        "output": "   Compiling ccm-core v0.0.1",
+        "stderr": "warning: unused import: `Path`"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005d",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005d"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005d",
+      "at_ms": 1798363260000,
+      "kind": {
+        "type": "bash",
+        "command": "",
+        "output": "output of a command the file did not keep",
+        "stderr": null
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005e",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005e"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005e",
+      "at_ms": 1798363320000,
+      "kind": {
+        "type": "command",
+        "command": "/model opus",
+        "output": "Set model to \u001b[1mopus\u001b[22m"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000005f",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000005f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000005f",
+      "at_ms": 1798363380000,
+      "kind": {
+        "type": "command",
+        "command": "/compact",
+        "output": "Compacted"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000060",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000060"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000060",
+      "at_ms": 1798363440000,
+      "kind": {
+        "type": "command",
+        "command": "/clear",
+        "output": null
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000061",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000061"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000061",
+      "at_ms": 1798363500000,
+      "kind": {
+        "type": "command",
+        "command": "/cost",
+        "output": "**Total cost:** $1.20\n- input: 1.2M\n- output: 40k"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000062",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000062"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000062",
+      "at_ms": 1798363560000,
+      "kind": {
+        "type": "task_notification",
+        "text": "## Audit\n\nThe cache key ignores the inode in **two** places:\n\n1. `key()`\n2. `evict()`\n\n... (truncated 4096 chars, full result in /tmp/out.txt)",
+        "status": "completed",
+        "summary": "Agent \"Audit the cache\" completed"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000063",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000063"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000063",
+      "at_ms": 1798363620000,
+      "kind": {
+        "type": "task_notification",
+        "text": "\u001b[31mFAIL\u001b[0m src/app.test.ts\n  ✕ renders (12 ms)\n\nTests: 1 failed, 11 passed",
+        "status": "failed",
+        "summary": "Background command \"npm test\" failed with exit code 1"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000064",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000064"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000064",
+      "at_ms": 1798363680000,
+      "kind": {
+        "type": "task_notification",
+        "text": "",
+        "status": "stopped",
+        "summary": "Background command \"npm run dev\" was stopped"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000065",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000065"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000065",
+      "at_ms": 1798363740000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "subagent",
+        "from": "a1b2c3",
+        "color": null,
+        "tag": null,
+        "text": "Found two stale links.\nREADME.md:12\ndocs/setup.md:40"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000066",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000066"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000066",
+      "at_ms": 1798363800000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "planner",
+        "color": "blue",
+        "tag": "idle",
+        "text": "Waiting for the next task."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000067",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000067"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000067",
+      "at_ms": 1798363860000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "red-mate",
+        "color": "red",
+        "tag": null,
+        "text": "Hello from the red teammate."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000068",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000068"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000068",
+      "at_ms": 1798363920000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "green-mate",
+        "color": "green",
+        "tag": null,
+        "text": "Hello from the green teammate."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000069",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000069"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000069",
+      "at_ms": 1798363980000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "yellow-mate",
+        "color": "yellow",
+        "tag": null,
+        "text": "Hello from the yellow teammate."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006a",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006a"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006a",
+      "at_ms": 1798364040000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "purple-mate",
+        "color": "purple",
+        "tag": null,
+        "text": "Hello from the purple teammate."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006b",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006b"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006b",
+      "at_ms": 1798364100000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "orange-mate",
+        "color": "orange",
+        "tag": null,
+        "text": "Hello in orange."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006c",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006c"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006c",
+      "at_ms": 1798364160000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "pink-mate",
+        "color": "pink",
+        "tag": null,
+        "text": "Hello in pink."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006d",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006d"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006d",
+      "at_ms": 1798364220000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "cyan-mate",
+        "color": "cyan",
+        "tag": null,
+        "text": "Hello in cyan."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006e",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006e"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006e",
+      "at_ms": 1798364280000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "teammate",
+        "from": "odd-mate",
+        "color": "magenta",
+        "tag": null,
+        "text": "Hello in magenta."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-00000000006f",
+      "uuids": [
+        "00000e01-0000-4000-8000-00000000006f"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-00000000006f",
+      "at_ms": 1798364340000,
+      "kind": {
+        "type": "peer_message",
+        "kind": "session",
+        "from": "web-app",
+        "color": null,
+        "tag": null,
+        "text": "Can you also look at the login flow? It fails on the second redirect after the token refresh. It fails on the second redirect after the token refresh. It fails on the second redirect after the token refresh. It fails on the second redirect after the token refresh. It fails on the second redirect after the token refresh."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000070",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000070"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000070",
+      "at_ms": 1798364400000,
+      "kind": {
+        "type": "system",
+        "text": "Context left until auto-compact: 8%"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000071",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000071"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000071",
+      "at_ms": 1798364460000,
+      "kind": {
+        "type": "api_error",
+        "text": "Prompt is too long"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000072",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000072"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000072",
+      "at_ms": 1798364520000,
+      "kind": {
+        "type": "user",
+        "text": "Try once more.",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000073",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000073"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000115"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000073",
+      "at_ms": 1798364580000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Starting over with a smaller context."
+          }
+        ]
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000074",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000074"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000074",
+      "at_ms": 1798364640000,
+      "kind": {
+        "type": "interrupted"
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000075",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000075"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000075",
+      "at_ms": 1798364700000,
+      "kind": {
+        "type": "compaction",
+        "messages_before": 42,
+        "summary": "1. Step 1 of the cache port is done.\n2. Step 2 of the cache port is done.\n3. Step 3 of the cache port is done.\n4. Step 4 of the cache port is done.\n5. Step 5 of the cache port is done.\n6. Step 6 of the cache port is done.\n7. Step 7 of the cache port is done.\n8. Step 8 of the cache port is done.\n9. Step 9 of the cache port is done.\n10. Step 10 of the cache port is done.\n11. Step 11 of the cache port is done.\n12. Step 12 of the cache port is done.\n13. Step 13 of the cache port is done.\n14. Step 14 of the cache port is done.\n15. Step 15 of the cache port is done.\n16. Step 16 of the cache port is done.\n17. Step 17 of the cache port is done.\n18. Step 18 of the cache port is done.\n19. Step 19 of the cache port is done.\n20. Step 20 of the cache port is done.\n21. Step 21 of the cache port is done.\n22. Step 22 of the cache port is done.\n23. Step 23 of the cache port is done.\n24. Step 24 of the cache port is done.\n25. Step 25 of the cache port is done."
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000076",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000076"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000076",
+      "at_ms": 1798364760000,
+      "kind": {
+        "type": "user",
+        "text": "Where were we?",
+        "images": []
+      }
+    },
+    {
+      "uuid": "00000e01-0000-4000-8000-000000000077",
+      "uuids": [
+        "00000e01-0000-4000-8000-000000000077"
+      ],
+      "sent_as": null,
+      "merged_uuids": [],
+      "message_ids": [
+        "msg_00000e01_000119"
+      ],
+      "fork_uuid": "00000e01-0000-4000-8000-000000000077",
+      "at_ms": 1798364820000,
+      "kind": {
+        "type": "assistant",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "The cache port is done; the docs remain."
+          }
+        ]
+      }
+    }
+  ],
+  "branch": null,
+  "stats": {
+    "input_tokens": 169200,
+    "output_tokens": 14100,
+    "context_tokens": 56400,
+    "messages": 47,
+    "cache_write_tokens": 28200,
+    "cache_read_tokens": 112800,
+    "duration_secs": 2760,
+    "models": [
+      {
+        "model": "claude-opus-4-5",
+        "lines": 30,
+        "efforts": [
+          {
+            "effort": "high",
+            "lines": 25
+          },
+          {
+            "effort": "max",
+            "lines": 5
+          }
+        ]
+      },
+      {
+        "model": "claude-sonnet-4-5-20250929",
+        "lines": 11,
+        "efforts": [
+          {
+            "effort": "low",
+            "lines": 7
+          },
+          {
+            "effort": "medium",
+            "lines": 4
+          }
+        ]
+      },
+      {
+        "model": "claude-haiku-4-5",
+        "lines": 8,
+        "efforts": []
+      }
+    ]
+  }
+}

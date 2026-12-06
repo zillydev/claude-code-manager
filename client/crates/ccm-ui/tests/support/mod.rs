@@ -1,28 +1,47 @@
 //! `TestApp`: the whole app (`ccm_ui::app`) on a `RealBackend` over the store fixtures, under Rune's headless runtime.
-//! Read-only tests share one laid-out copy of the fixtures; a test that changes them gets its own. The backend's clock
-//! is pinned and its poller has no timer; every wait is for the backend's waker or Rune's own next wake, moved to on
-//! Rune's virtual clock (no sleeps); and the backend shuts down when the `TestApp` drops. No CLI can start: Claude's program is `false` and agy is refused a home.
+//! Read-only tests share one laid-out copy of the fixtures; a test that changes them gets its own, and an empty store is
+//! a folder of its own. The Manager's own files (settings, tags and notes, drafts, returned and pending prompts) start
+//! as a `Seed` writes them through the backend's stores, in a config folder each app has to itself. The backend's
+//! clock reads a value the test moves and its poller has no timer; every wait is for the backend's waker or Rune's own
+//! next wake, moved to on Rune's virtual clock (no sleeps); and the backend shuts down when the `TestApp` drops. A CLI
+//! starts only where the `Seed` named a recorded trace for it (`replay`); agy is otherwise refused a home.
 
 pub mod fixtures;
+pub mod replay;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use ccm_core::Backend;
-use ccm_core::persist::{ConfigDir, RecordingOpener};
+use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
 use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::{Backend, Command};
+use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::meta::MetaDoc;
+use ccm_domain::backend::settings::Config;
+use ccm_domain::{SessionId, SessionRow};
 use ccm_ui::State;
-use rune::{Env, Runtime};
+use rune::{App, Env, Runtime};
 
-pub use fixtures::{Ids, long_session};
+pub use fixtures::{Ids, long_session, messages};
+pub use replay::{For, Replay};
 
 /// Bounds every wait: only a stuck backend or view reaches it.
 pub const NEVER: Duration = Duration::from_secs(20);
+/// How long the backend must stay quiet before `pump_until` moves the clocks on to a timer.
+const QUIET: Duration = Duration::from_millis(25);
 
-/// What the backend's clock reads: 2026-12-07T00:00:00Z, after every fixture's newest line.
+/// What the backend's clock reads at the start: 2026-12-07T00:00:00Z, after every fixture's newest line.
 pub const NOW_MS: i64 = 1_796_601_600_000;
+
+/// At most this many frames settle a started app's first view.
+const SETTLE_FRAMES: usize = 8;
+
+/// Device pixels a point in every runtime here.
+pub const SCALE: f32 = 2.0;
 
 pub struct TestApp {
     pub rt: Runtime<State>,
@@ -31,43 +50,219 @@ pub struct TestApp {
     pub root: PathBuf,
     /// Each fixture session's id by its fixture's name.
     pub ids: Ids,
+    /// The Manager's own folder.
+    pub config: ConfigDir,
+    clock: Arc<AtomicI64>,
+    holds: BTreeMap<String, PathBuf>,
+    /// The writers keeping replays at their holds, by hold.
+    holding: BTreeMap<String, replay::Release>,
     wakes: Receiver<()>,
     _config: tempfile::TempDir,
     _copy: Option<tempfile::TempDir>,
 }
 
-impl TestApp {
-    /// The app on the shared read-only layout, its session list loaded.
-    pub fn read_only() -> TestApp {
-        let (root, ids, _lock) = shared();
-        TestApp::on(root.to_path_buf(), ids.clone(), None)
+/// Readies a copy of the store before the backend reads it.
+type Prepare = Box<dyn FnOnce(&Path, &mut Ids)>;
+type EditSettings = Box<dyn FnOnce(&mut Config)>;
+type EditMeta = Box<dyn FnOnce(&mut MetaDoc, &Ids)>;
+type WriteFiles = Box<dyn FnOnce(&ConfigDir, &Ids)>;
+
+/// Where a `TestApp`'s sessions come from.
+enum Store {
+    Shared,
+    Copy(Prepare),
+    Empty,
+}
+
+/// What a `TestApp` starts on: the window, the store, the Manager's own files and the CLIs.
+pub struct Seed {
+    size: (f32, f32),
+    dark: bool,
+    store: Store,
+    settings: Vec<EditSettings>,
+    meta: Vec<EditMeta>,
+    files: Vec<WriteFiles>,
+    plays: Vec<(Play, Replay)>,
+    clock: i64,
+    mounted: bool,
+    draw: Option<ccm_ui::state::capture::Draw>,
+}
+
+/// Which session a seeded `Replay` plays for, before the ids are known.
+enum Play {
+    Fixture(String),
+    AnyClaude,
+    Agy,
+}
+
+impl Seed {
+    /// The window at its opening size, dark, on the shared fixtures, nothing else seeded.
+    pub fn new() -> Seed {
+        Seed {
+            size: ccm_ui::tokens::WINDOW,
+            dark: true,
+            store: Store::Shared,
+            settings: Vec::new(),
+            meta: Vec::new(),
+            files: Vec::new(),
+            plays: Vec::new(),
+            clock: NOW_MS,
+            mounted: true,
+            draw: None,
+        }
     }
 
-    /// The app on a fresh copy of the fixtures, which `prepare` may change before the app starts.
-    pub fn mutating(prepare: impl FnOnce(&Path, &mut Ids)) -> TestApp {
-        let copy = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let root = copy.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
-        let mut ids = fixtures::lay_out(&root);
-        prepare(&root, &mut ids);
-        TestApp::on(root, ids, Some(copy))
+    pub fn size(mut self, size: (f32, f32)) -> Seed {
+        self.size = size;
+        self
     }
 
-    fn on(root: PathBuf, ids: Ids, copy: Option<tempfile::TempDir>) -> TestApp {
-        let config = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    /// The system appearance light, and the theme with it.
+    pub fn light(mut self) -> Seed {
+        self.dark = false;
+        self.settings(|c| c.theme = "light".into())
+    }
+
+    /// A store with no sessions at all.
+    pub fn empty(mut self) -> Seed {
+        self.store = Store::Empty;
+        self
+    }
+
+    /// A copy of the fixtures of this app's own, which `prepare` may change before the app starts.
+    /// A fresh copy of the store, as `copy` with nothing added: for a case that writes to it.
+    pub fn copied(self) -> Seed {
+        self.copy(as_laid_out)
+    }
+
+    pub fn copy(mut self, prepare: impl FnOnce(&Path, &mut Ids) + 'static) -> Seed {
+        self.store = Store::Copy(Box::new(prepare));
+        self
+    }
+
+    /// `config.json` as `edit` leaves the defaults.
+    pub fn settings(mut self, edit: impl FnOnce(&mut Config) + 'static) -> Seed {
+        self.settings.push(Box::new(edit));
+        self
+    }
+
+    /// `session-meta.json` (tags, aliases, notes, bookmarks) as `edit` writes it, given the fixtures' ids.
+    pub fn meta(mut self, edit: impl FnOnce(&mut MetaDoc, &Ids) + 'static) -> Seed {
+        self.meta.push(Box::new(edit));
+        self
+    }
+
+    /// Any other of the Manager's files, written through its store (`ComposerStore`, `ReturnedStore`, `PendingStore`).
+    pub fn files(mut self, write: impl FnOnce(&ConfigDir, &Ids) + 'static) -> Seed {
+        self.files.push(Box::new(write));
+        self
+    }
+
+    /// `play` for fixture `name`'s session when a host starts it.
+    pub fn replay(mut self, name: &str, play: Replay) -> Seed {
+        self.plays.push((Play::Fixture(name.to_owned()), play));
+        self
+    }
+
+    /// `play` for any Claude session no other trace names: a new session's first host among them.
+    pub fn replay_any(mut self, play: Replay) -> Seed {
+        self.plays.push((Play::AnyClaude, play));
+        self
+    }
+
+    /// `play` for every agy host, which also gives agy a home of its own to run in.
+    pub fn replay_agy(mut self, play: Replay) -> Seed {
+        self.plays.push((Play::Agy, play));
+        self
+    }
+
+    /// The backend's clock at `ms` when the app starts.
+    pub fn clock(mut self, ms: i64) -> Seed {
+        self.clock = ms;
+        self
+    }
+
+    /// No frame run yet: the view has not mounted, so the window is open to the router but not listening for links.
+    pub fn unmounted(mut self) -> Seed {
+        self.mounted = false;
+        self
+    }
+
+    /// Copy as image drawn by `draw` in place of the offscreen renderer.
+    pub fn drawing(mut self, draw: ccm_ui::state::capture::Draw) -> Seed {
+        self.draw = Some(draw);
+        self
+    }
+
+    pub fn start(self) -> TestApp {
+        let Seed { size, dark, store, settings, meta, files, plays, clock, mounted, draw } = self;
+        let appends = plays.iter().any(|(_, play)| play.appends());
+        assert!(
+            !(appends && matches!(store, Store::Shared)),
+            "a replay with --append writes to its session's file, which every test shares here: start it on Seed::copied()"
+        );
+        let (root, ids, copy) = match store {
+            Store::Shared => {
+                let (root, ids, _lock) = shared();
+                (root.clone(), ids.clone(), None)
+            }
+            Store::Copy(prepare) => {
+                let (copy, root) = temp_root();
+                let mut ids = fixtures::lay_out(&root);
+                prepare(&root, &mut ids);
+                (root, ids, Some(copy))
+            }
+            Store::Empty => {
+                let (copy, root) = temp_root();
+                std::fs::create_dir_all(root.join("claude/projects")).unwrap_or_else(|e| panic!("{e}"));
+                (root, Ids::new(), Some(copy))
+            }
+        };
+        let config_dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let config = ConfigDir::new(config_dir.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}")));
+        let by_id: BTreeMap<For, Replay> = plays
+            .into_iter()
+            .map(|(play, replay)| {
+                let who = match play {
+                    Play::Fixture(name) => For::Session(id_of(&ids, &name).to_owned()),
+                    Play::AnyClaude => For::AnyClaude,
+                    Play::Agy => For::Agy,
+                };
+                (who, replay)
+            })
+            .collect();
+        let agy_runs = by_id.contains_key(&For::Agy);
+        let cli = config.path().join("cli");
+        let holds = replay::install(&cli, &by_id);
+        let mut config_doc = Config::default();
+        config_doc.sessions.agy.binary_path = cli.join("agy").display().to_string();
+        settings.into_iter().for_each(|edit| edit(&mut config_doc));
+        ConfigStore::new(config.config_json()).save(config_doc).unwrap_or_else(|e| panic!("config.json: {e}"));
+        if !meta.is_empty() {
+            let mut doc = MetaDoc::default();
+            meta.into_iter().for_each(|edit| edit(&mut doc, &ids));
+            MetaStore::new(config.meta_json()).save(&MetaDoc::default(), doc).unwrap_or_else(|e| panic!("session-meta.json: {e}"));
+        }
+        files.into_iter().for_each(|write| write(&config, &ids));
+        let clock = Arc::new(AtomicI64::new(clock));
+        let agy_home = if agy_runs { Ok(config.path().join("agy-home")) } else { Err(AGY_HOME_REFUSAL.to_owned()) };
         let backend = RealBackend::new(RealConfig {
             claude_root: root.join("claude"),
             claude_config_dir: Some(root.join("claude")),
             agy_root: agy_store(&root.join("agy-home")),
-            agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
-            config_dir: ConfigDir::new(config.path()),
+            agy_home,
+            config_dir: config.clone(),
             cache_dir: None,
-            claude_binary: Some(PathBuf::from("/usr/bin/false")),
+            claude_binary: Some(cli.join("claude")),
             home: Some(root.clone()),
             login_path: Arc::new(LoginPath::fixed(None)),
             opener: Arc::new(RecordingOpener::new()),
             dev_build: false,
             local_offset: Arc::new(|_| 0),
-            clock: Arc::new(|| NOW_MS),
+            clock: {
+                let clock = Arc::clone(&clock);
+                Arc::new(move || clock.load(Ordering::Relaxed))
+            },
             poll_interval: None,
             live: None,
         });
@@ -76,42 +271,237 @@ impl TestApp {
         backend.add_waker(Arc::new(move || {
             tx.send(()).ok();
         }));
-        let mut rt = ccm_ui::app(Arc::clone(&backend) as Arc<dyn Backend>).headless_runtime(ccm_ui::tokens::WINDOW, Env::new(true, 2.0));
-        rt.set_paint_keep_strict(true);
-        let mut app = TestApp { rt, backend, root, ids, wakes, _config: config, _copy: copy };
-        app.pump_until("the session list", |rt| !rt.state.rows().is_empty());
+        let as_dyn = Arc::clone(&backend) as Arc<dyn Backend>;
+        let app = match draw {
+            Some(draw) => ccm_ui::app_drawing(as_dyn, draw),
+            None => ccm_ui::app(as_dyn),
+        };
+        let rt = strict(app, size, dark);
+        let mut app =
+            TestApp { rt, backend, root, ids, config, clock, holds, holding: BTreeMap::new(), wakes, _config: config_dir, _copy: copy };
+        if mounted {
+            let empty = app.ids.is_empty();
+            let loaded = |rt: &Runtime<State>| {
+                let data = rt.state.data();
+                data.settings.is_some() && data.meta_rev.is_some() && data.agy.is_some() && (empty || !data.rows.is_empty())
+            };
+            app.pump_until("the session list, settings and meta", loaded);
+            // The list mounts its rows past the fold over the next frames; a user's first look is at the settled view.
+            app.settle();
+        }
         app
+    }
+}
+
+impl Default for Seed {
+    fn default() -> Seed {
+        Seed::new()
+    }
+}
+
+impl TestApp {
+    /// The app on the shared read-only layout, its session list loaded.
+    pub fn read_only() -> TestApp {
+        Seed::new().start()
+    }
+
+    /// The app on a fresh copy of the fixtures, which `prepare` may change before the app starts.
+    pub fn mutating(prepare: impl FnOnce(&Path, &mut Ids) + 'static) -> TestApp {
+        Seed::new().copy(prepare).start()
     }
 
     /// The id of fixture `name`'s session.
     pub fn id(&self, name: &str) -> &str {
-        self.ids.get(name).unwrap_or_else(|| panic!("no fixture session {name:?} in {:?}", self.ids.keys()))
+        id_of(&self.ids, name)
     }
 
-    /// Frames until `done` holds. Between frames it takes a waiting backend event first; else, when the view waits on a
-    /// timer of its own (a typing pause, a clock), it moves Rune's clock to that wake; else it waits for the backend.
+    /// Fixture `name`'s session id, typed.
+    pub fn sid(&self, name: &str) -> SessionId {
+        SessionId::new(self.id(name)).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The key of fixture `name`'s row in the session list.
+    pub fn row(&self, name: &str) -> String {
+        format!("session:{}", self.id(name))
+    }
+
+    /// Fixture `name`'s listed row.
+    pub fn listed(&self, name: &str) -> SessionRow {
+        let id = self.id(name);
+        let found = self.rt.state.rows().iter().find(|r| r.id.as_str() == id).cloned();
+        found.unwrap_or_else(|| panic!("{name} ({id}) is not listed"))
+    }
+
+    /// What the backend's clock reads.
+    pub fn now_ms(&self) -> i64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    /// Moves the backend's clock by `ms`.
+    pub fn advance_clock(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    /// Sends `text` to fixture `name`'s session from this window, as its chat box's Return does.
+    pub fn send(&self, name: &str, text: &str) -> PromptId {
+        self.send_in(self.rt.state.key(), name, text)
+    }
+
+    /// `send` from the window keyed `window`, which then owns the host.
+    pub fn send_in(&self, window: &ccm_domain::WindowKey, name: &str, text: &str) -> PromptId {
+        let session = self.sid(name);
+        let prompt = PromptId(format!("p-{}-{}", session, self.now_ms()));
+        let send = ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() };
+        self.backend.send(Command::Chat { session, window: window.to_string(), command: send });
+        prompt
+    }
+
+    /// Frames until fixture `name`'s host is live and `state`.
+    pub fn until_host(&mut self, name: &str, state: ccm_domain::SessionState) {
+        let id = self.sid(name);
+        let live = |rt: &Runtime<State>| {
+            rt.state.activity(&id).is_some_and(|a| a.phase == ccm_domain::backend::chat::HostPhase::Live && a.state == state)
+        };
+        self.pump_until(&format!("{name}'s host {state:?}"), live);
+    }
+
+    /// A newer reply lands in fixture `name`'s file while the app runs, as its CLI would write one, so the session reads
+    /// as unread (`list::unread`). Only on a copy of the fixtures.
+    pub fn land_turn(&mut self, name: &str) {
+        assert!(self._copy.is_some(), "land_turn writes to the store: start the app on Seed::copy");
+        let id = self.id(name).to_owned();
+        let file = session_file(&self.root, &id);
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let lines: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let parent = lines.iter().rev().find_map(|v| v["uuid"].as_str()).unwrap_or_default().to_owned();
+        let Some(mut reply) = lines.iter().rev().find(|v| v["type"] == "assistant").cloned() else { panic!("{name} has no reply") };
+        let now = self.now_ms();
+        reply["uuid"] = format!("{:08x}-0000-4000-8000-{:012x}", now & 0xffff_ffff, now & 0xffff_ffff_ffff).into();
+        reply["parentUuid"] = parent.into();
+        reply["timestamp"] = fixtures::iso(now).into();
+        let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        std::io::Write::write_all(&mut out, format!("{reply}\n").as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
+        self.poll_until(&format!("{name}'s newer turn"), |rt| last(rt) == Some(now));
+        self.settle();
+    }
+
+    /// Frames until no backend event waits and the view asks for no more: what the backend still had to say from
+    /// earlier work (an open, a load) has landed.
+    pub fn quiet(&mut self) {
+        for _ in 0..SETTLE_FRAMES * 4 {
+            let woke = self.wakes.try_recv().is_ok();
+            if !self.rt.frame(0.0) && !woke {
+                break;
+            }
+        }
+    }
+
+    /// Frames until the view asks for no more (the list re-sorted, rows mounted), at most `SETTLE_FRAMES`.
+    pub fn settle(&mut self) {
+        for _ in 0..SETTLE_FRAMES {
+            if !self.rt.frame(0.0) {
+                break;
+            }
+        }
+    }
+
+    /// Every line fixture `name`'s CLI was sent so far, when its `Replay` is `logged`.
+    pub fn wire(&self, name: &str) -> String {
+        let log = self.config.path().join("cli").join(format!("stdin-{}.log", self.id(name)));
+        std::fs::read_to_string(log).unwrap_or_default()
+    }
+
+    /// Sends fixture `name`'s live host a request that goes down its stdin after anything sent before it, and frames
+    /// until its CLI has it: past this, whatever an earlier input sent is on the wire too.
+    pub fn barrier(&mut self, name: &str) {
+        let (session, window) = (self.sid(name), self.rt.state.key().to_string());
+        let before = self.wire(name).matches("set_model").count();
+        self.backend.send(Command::Chat { session, window, command: ChatCommand::SetModel { model: Some("barrier".into()) } });
+        let log = self.config.path().join("cli").join(format!("stdin-{}.log", self.id(name)));
+        let seen = move || std::fs::read_to_string(&log).unwrap_or_default().matches("set_model").count() > before;
+        assert!(ccm_core::timing::poll_until(NEVER, seen), "{name}'s CLI never got the barrier");
+    }
+
+    /// Waits until hold `name`'s replay is there, and keeps it there until `release`.
+    pub fn hold(&mut self, name: &str) {
+        let fifo = self.holds.get(name).unwrap_or_else(|| panic!("no hold {name:?} in {:?}", self.holds.keys()));
+        self.holding.insert(name.to_owned(), replay::at_hold(fifo));
+    }
+
+    /// Lets the replay at hold `name` go on.
+    pub fn release(&mut self, name: &str) {
+        assert!(self.holding.remove(name).is_some(), "hold {name:?} is not held");
+    }
+
+    /// Frames until `done` holds. Between frames it takes a backend event that arrives within `QUIET`; else, when a
+    /// window waits on a timer (a typing pause, a clock), it moves every window's clock and the backend's to that wake;
+    /// else it waits for the backend.
     pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+        self.pump_with(&mut [], what, |rt, _| done(rt));
+    }
+
+    /// `pump_until` with `others` (windows over the same shared state) framed beside this one.
+    pub fn pump_with(
+        &mut self,
+        others: &mut [&mut Runtime<State>],
+        what: &str,
+        done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool,
+    ) {
         let deadline = Instant::now() + NEVER;
         loop {
             self.rt.frame(0.0);
-            if done(&self.rt) {
+            others.iter_mut().for_each(|rt| {
+                rt.frame(0.0);
+            });
+            if done(&self.rt, others) {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 panic!("no {what} within {NEVER:?}");
             }
-            if self.wakes.try_recv().is_ok() {
+            // The backend goes first: time moves on only once it has been quiet a moment, so a replay still writing
+            // lands before any timer fires.
+            if self.wakes.recv_timeout(QUIET.min(left)).is_ok() {
                 continue;
             }
-            if let Some(due) = self.rt.wake_deadline().filter(|due| *due > self.rt.clock) {
-                self.rt.frame(due - self.rt.clock);
+            // A window waiting on a timer (a typing pause, the activity clock, a card's dwell) moves every window and
+            // the backend's clock on to the soonest wake together, as wall time moves them in the app.
+            let windows = || std::iter::once(&self.rt).chain(others.iter().map(|rt| &**rt));
+            let step = windows().filter_map(|rt| rt.wake_deadline().map(|due| due - rt.clock)).filter(|dt| *dt > 0.0).reduce(f64::min);
+            let Some(step) = step else {
+                self.wait(deadline, what);
                 continue;
-            }
-            if self.wakes.recv_timeout(left).is_err() {
-                panic!("no {what} within {NEVER:?}");
-            }
+            };
+            self.rt.frame(step);
+            others.iter_mut().for_each(|rt| {
+                rt.frame(step);
+            });
+            self.advance_clock((step * 1_000.0).round() as i64);
         }
+    }
+
+    /// Blocks until the backend has events for the window (a frame takes them), failing as `what` at `deadline`.
+    pub fn wait(&self, deadline: Instant, what: &str) {
+        if self.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+            panic!("no {what} within {NEVER:?}");
+        }
+    }
+
+    /// Re-reads the store now (the poller has no timer here), then runs frames until `done` holds.
+    pub fn poll_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+        self.backend.poll_now();
+        self.pump_until(what, done);
+    }
+
+    /// A second window over this app's shared state, as ⌘N builds it, run beside it in its own runtime.
+    pub fn second_window(&self, session: Option<SessionId>) -> (ccm_domain::WindowKey, Runtime<State>) {
+        let (key, app) = ccm_ui::another_window(self.rt.state.shared(), session);
+        let mut rt = strict(app, ccm_ui::tokens::WINDOW, true);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        (key, rt)
     }
 }
 
@@ -119,6 +509,50 @@ impl Drop for TestApp {
     fn drop(&mut self) {
         self.backend.shutdown();
     }
+}
+
+/// Where session `id`'s file lies under `root`'s Claude projects.
+pub fn session_file(root: &Path, id: &str) -> PathBuf {
+    let projects = root.join("claude/projects");
+    let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
+    let found = dirs.filter_map(Result::ok).map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
+    found.unwrap_or_else(|| panic!("no file for {id} under {}", projects.display()))
+}
+
+/// Moves session `id`'s file under `root` to the folder `cwd` (made on disk), as if it had been run there: a second
+/// checkout of a project, say. For `Seed::copy`'s `prepare`.
+pub fn relocate(root: &Path, id: &str, cwd: &Path) {
+    let from = session_file(root, id);
+    let text = std::fs::read_to_string(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+    let old = text.lines().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["cwd"].as_str().map(str::to_owned));
+    let Some(old) = old else { panic!("{} names no cwd", from.display()) };
+    std::fs::create_dir_all(cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let moved = text.replace(&format!("\"cwd\":\"{old}\""), &format!("\"cwd\":\"{}\"", cwd.display()));
+    let dir: String = cwd.display().to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let to = root.join("claude/projects").join(dir).join(format!("{id}.jsonl"));
+    std::fs::create_dir_all(to.parent().unwrap_or(root)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&to, moved).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+    let modified = std::fs::metadata(&from).and_then(|m| m.modified()).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::File::options().write(true).open(&to).and_then(|f| f.set_modified(modified)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::remove_file(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+}
+
+fn id_of<'a>(ids: &'a Ids, name: &str) -> &'a str {
+    ids.get(name).unwrap_or_else(|| panic!("no fixture session {name:?} in {:?}", ids.keys()))
+}
+
+fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let copy = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let root = copy.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
+    (copy, root)
+}
+
+/// `app` in a window `size` big whose system appearance is dark or light; a paint a release build would have copied
+/// stale panics, naming the subtree.
+fn strict(app: App<State>, size: (f32, f32), dark: bool) -> Runtime<State> {
+    let mut rt = app.headless_runtime(size, Env::new(dark, SCALE));
+    rt.set_paint_keep_strict(true);
+    rt
 }
 
 /// The read-only layout every `read_only` app in this process shares, under `CARGO_TARGET_TMPDIR`. Its `.lock` stays
@@ -129,7 +563,7 @@ fn shared() -> &'static (PathBuf, Ids, std::fs::File) {
     static SHARED: OnceLock<(PathBuf, Ids, std::fs::File)> = OnceLock::new();
     extern "C" fn remove_layout() {
         if let Some((root, ..)) = SHARED.get() {
-            std::fs::remove_dir_all(root).ok();
+            remove_shared(root);
         }
     }
     SHARED.get_or_init(|| {
@@ -138,7 +572,7 @@ fn shared() -> &'static (PathBuf, Ids, std::fs::File) {
         for old in std::fs::read_dir(parent).into_iter().flatten().filter_map(Result::ok) {
             let gone = std::fs::File::open(old.path().join(".lock")).is_ok_and(|lock| lock.try_lock().is_ok());
             if old.file_name().to_string_lossy().starts_with("ccm-fixtures-") && gone {
-                std::fs::remove_dir_all(old.path()).ok();
+                remove_shared(&old.path());
             }
         }
         let dir = tempfile::Builder::new().prefix("ccm-fixtures-").tempdir_in(parent).unwrap_or_else(|e| panic!("tempdir: {e}"));
@@ -146,8 +580,44 @@ fn shared() -> &'static (PathBuf, Ids, std::fs::File) {
         let lock = std::fs::File::create(root.join(".lock")).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
         lock.try_lock().unwrap_or_else(|e| panic!("{}: {e}", root.display()));
         let ids = fixtures::lay_out(&root);
+        // Every test reads this layout at once: one that wrote to it (a replay's `--append`, a fork) would change what
+        // the others read, so its store is read-only and such a write fails where it happens. Write through
+        // `Seed::copied`.
+        for store in STORES {
+            set_tree(&root.join(store), 0o555, 0o444);
+        }
         // SAFETY: registers a plain function with no arguments; it only reads a set OnceLock.
         unsafe { libc::atexit(remove_layout) };
         (root, ids, lock)
     })
 }
+
+/// The shared layout's session stores, read-only while tests run.
+const STORES: [&str; 2] = ["claude", "agy-home"];
+
+/// Sets every folder under `root` (itself included) to `dirs` and every file to `files`.
+fn set_tree(root: &Path, dirs: u32, files: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(root) else { return };
+    if meta.is_dir() {
+        // Opened for listing before the folder loses its write bit, and given it back before its entries change.
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).ok();
+        for entry in std::fs::read_dir(root).into_iter().flatten().filter_map(Result::ok) {
+            set_tree(&entry.path(), dirs, files);
+        }
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(dirs)).ok();
+    } else if meta.is_file() {
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(files)).ok();
+    }
+}
+
+/// A shared layout, its stores made writable again so it can go.
+fn remove_shared(root: &Path) {
+    for store in STORES {
+        set_tree(&root.join(store), 0o755, 0o644);
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// `Seed::copied`'s preparer: the copy stays as laid out.
+fn as_laid_out(_: &Path, _: &mut Ids) {}

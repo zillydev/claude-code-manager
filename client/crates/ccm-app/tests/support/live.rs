@@ -17,7 +17,7 @@ use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
 use super::live_sandbox::{self, Sandbox};
-use super::{APP_TESTS_ENV, BIN, Elements, claim, gpu_slot, parse_tree, script};
+use super::{APP_TESTS_ENV, BIN, Elements, bare, claim, gpu_slot, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
 pub const RUN: &str = "@RUN@";
@@ -38,10 +38,12 @@ pub enum Action {
     Footprint,
 }
 
-/// The backend a run drives: the real one on a test's sandbox, or a fake scenario.
+/// The backend a run drives: the real one on a test's sandbox (L4), on store fixtures laid out in the run's folder with
+/// `ccm-replay` for its CLIs (l3's dry runs), or a fake scenario (the footprint walk).
 #[derive(Clone, Copy)]
 pub enum Backend<'a> {
     Live(&'a Sandbox),
+    Fixtures(super::Seed<'a>),
     Fake(&'a str),
 }
 
@@ -55,8 +57,8 @@ pub struct LiveJob<'a> {
     pub size: Option<&'a str>,
     pub tokens: &'a [(&'a str, String)],
     pub actions: &'a [(&'a str, Action)],
-    /// Keys whose marks print without waiting for them: the fake plays a whole turn within one frame, so no frame draws
-    /// it running (`activity-line`).
+    /// Keys whose marks print without waiting for them: a replayed or fake turn can end within one frame, so no frame
+    /// draws it running (`activity-line`).
     pub unwaited: &'a [&'a str],
 }
 
@@ -87,14 +89,24 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     let text = if job.unwaited.is_empty() { text } else { unwait(&text, job.unwaited) };
     std::fs::write(&walk, text).unwrap_or_else(|e| panic!("{}: {e}", walk.display()));
     std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
-    let mut command = Command::new(BIN);
+    let mut command = bare();
     match job.backend {
         Backend::Live(sandbox) => {
+            // The sandbox's sign-in: a per-test config dir cannot reach the Keychain.
+            if let Some(token) = std::env::var_os(live_sandbox::TOKEN_ENV) {
+                command.env(live_sandbox::TOKEN_ENV, token);
+            }
             command
                 .arg("--live")
                 .env("CLAUDE_CONFIG_DIR", &sandbox.claude)
                 .env("CCM_AGY_HOME", &sandbox.agy_home)
                 .env_remove("CCM_AGY_ROOT");
+        }
+        Backend::Fixtures(seed) => {
+            let home = dir.join("home");
+            std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
+            super::lay(&seed, &dir, &mut command);
+            command.env("HOME", &home);
         }
         Backend::Fake(scenario) => {
             let home = dir.join("home");

@@ -1,9 +1,9 @@
-//! Claude's tools in `cards` 0xe01.
+//! Claude's tools in `cards-claude.json`.
 
 use super::super::{AskKind, Input, Output};
-use super::{cards_of, json, line, nth, prose, terminal};
+use super::{Of, cards_of, json, line, nth, prose, terminal};
 
-const SESSION: u32 = 0xe01;
+const SESSION: Of = Of::Claude;
 
 #[test]
 fn edits_read_as_diffs_of_their_two_texts() {

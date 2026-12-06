@@ -2,11 +2,15 @@
 //! result, landing in a later delta than its call, settles the call already drawn; the same delta twice changes
 //! nothing.
 
+use std::io::Write;
+
 use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, TurnKind};
 use ccm_ui::state::WindowEvent;
+use serde_json::Value;
 
-use super::{drawn_rows, first_idle, idle_with, opened, reply, turn, user};
-use crate::support::{settle, sid};
+use super::{drawn_rows, open, opened};
+use crate::support::{Seed, settle};
+use crate::test_app::session_file;
 
 fn result_text(rt: &rune::Runtime<ccm_ui::State>, at: usize) -> Option<String> {
     let t = rt.state.transcript()?;
@@ -17,41 +21,61 @@ fn result_text(rt: &rune::Runtime<ccm_ui::State>, at: usize) -> Option<String> {
     })
 }
 
+/// `claude-unhosted-bg`'s Bash call, its CLI killed while it ran: a call with no result yet.
 #[test]
 fn a_late_result_settles_the_call_already_drawn_and_twice_changes_nothing() {
-    let call =
-        Block::ToolCall { id: "toolu_slow".into(), name: "Bash".into(), input_json: "{}".into(), summary: "sleep 9".into(), result: None };
-    let calling = turn("a1", TurnKind::Assistant { model: None, effort: None, blocks: vec![call] });
-    let (_backend, mut rt) = opened(idle_with(vec![user("u1", "Wait for it."), calling]), first_idle(), ccm_ui::tokens::WINDOW);
-    assert_eq!(result_text(&rt, 1), None);
+    let mut app = opened(Seed::new(), "claude-unhosted-bg");
+    let rt = &mut app.rt;
+    let (at, id) = {
+        let turns = rt.state.transcript_view().turns();
+        let calling = turns.iter().position(|t| matches!(&t.kind, TurnKind::Assistant { blocks, .. } if blocks.iter().any(|b| matches!(b, Block::ToolCall { result: None, .. }))));
+        let Some(at) = calling else { panic!("no unresolved call") };
+        let TurnKind::Assistant { blocks, .. } = &turns[at].kind else { unreachable!() };
+        let id = blocks.iter().find_map(|b| if let Block::ToolCall { id, .. } = b { Some(id.clone()) } else { None }).unwrap_or_default();
+        (at, id)
+    };
+    assert_eq!(result_text(rt, at), None);
     let view = rt.state.transcript_view().view().unwrap_or_else(|| panic!("a view"));
-    let late = ToolResult::text("toolu_slow", "done after 9s", false);
-    let delta = TranscriptDelta { from: 2, results: vec![late], ..TranscriptDelta::default() };
+    let late = ToolResult::text(id.as_str(), "done after 150s", false);
+    let delta = TranscriptDelta { from: u32::try_from(at + 1).unwrap_or(u32::MAX), results: vec![late], ..TranscriptDelta::default() };
     let (key, shared) = (rt.state.key().clone(), std::sync::Arc::clone(rt.state.shared()));
     shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta: delta.clone() });
-    settle(&mut rt);
-    assert_eq!(result_text(&rt, 1).as_deref(), Some("done after 9s"));
+    settle(rt);
+    assert_eq!(result_text(rt, at).as_deref(), Some("done after 150s"));
     let (rows, version) = (rt.state.transcript_view().rows().to_vec(), rt.state.transcript_view().version());
     shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta });
-    settle(&mut rt);
+    settle(rt);
     assert_eq!(rt.state.transcript_view().rows(), rows, "folding it again draws the same rows");
     assert_eq!(rt.state.transcript_view().version(), version, "nor does the list reread its keys");
 }
 
+/// Claude Code writes a reply's next content block as another line of the same message, then the next prompt.
 #[test]
 fn the_file_growing_adds_rows_and_grows_the_last_reply_in_place() {
-    let (backend, mut rt) = opened(idle_with(vec![user("u1", "Go."), reply("a1", "Working")]), first_idle(), ccm_ui::tokens::WINDOW);
-    let before: Vec<String> = drawn_rows(&rt).into_iter().map(|(k, _)| k).collect();
-    assert_eq!(before, ["turn:u1", "turn:a1"]);
-    let grown =
-        TranscriptDelta { from: 1, turns: vec![reply("a1", "Working on it, done."), user("u2", "Thanks.")], ..TranscriptDelta::default() };
-    backend.hooks().inject_delta(&sid(first_idle()), &grown);
-    for _ in 0..8 {
-        rt.frame(1.0 / 60.0);
-    }
-    settle(&mut rt);
-    let after: Vec<String> = drawn_rows(&rt).into_iter().map(|(k, _)| k).collect();
-    assert_eq!(after, ["turn:u1", "turn:a1", "turn:u2"], "the reply keeps its row");
-    let says = super::texts_under(&rt, "turn:a1").join(" ");
-    assert!(says.contains("Working on it, done."), "{says}");
+    let mut app = Seed::new().copied().start();
+    open(&mut app, "inbox/tokens");
+    let before: Vec<String> = drawn_rows(&app.rt).into_iter().map(|(k, _)| k).collect();
+    let file = session_file(&app.root, app.id("inbox/tokens"));
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{e}"));
+    let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let last = lines.iter().rev().find_map(|v| v["uuid"].as_str()).unwrap_or_default().to_owned();
+    let Some(mut more) = lines.iter().rev().find(|v| v["type"] == "assistant").cloned() else { panic!("no reply") };
+    more["uuid"] = "6a3f4c1e-0000-4000-8000-000000000001".into();
+    more["parentUuid"] = last.into();
+    more["message"]["content"] = serde_json::json!([{ "type": "text", "text": "And one more: Highlight." }]);
+    let Some(mut prompt) = lines.iter().find(|v| v["type"] == "user" && v["message"]["content"].is_string()).cloned() else {
+        panic!("no prompt")
+    };
+    prompt["uuid"] = "6a3f4c1e-0000-4000-8000-000000000002".into();
+    prompt["parentUuid"] = "6a3f4c1e-0000-4000-8000-000000000001".into();
+    prompt["message"]["content"] = "Thanks.".into();
+    prompt["promptId"] = "6a3f4c1e-0000-4000-8000-000000000003".into();
+    let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap_or_else(|e| panic!("{e}"));
+    writeln!(out, "{more}\n{prompt}").unwrap_or_else(|e| panic!("{e}"));
+    app.poll_until("the grown file", |rt| drawn_rows(rt).len() == before.len() + 1);
+    settle(&mut app.rt);
+    let after: Vec<String> = drawn_rows(&app.rt).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(after[..before.len()], before[..], "the reply keeps its row");
+    let says = super::texts_under(&app.rt, &before[before.len() - 1]).join(" ");
+    assert!(says.contains("Highlight."), "the reply grew in place: {says}");
 }

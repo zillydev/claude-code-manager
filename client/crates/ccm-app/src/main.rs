@@ -7,6 +7,7 @@
 mod backend;
 mod live;
 mod platform;
+mod sandbox;
 
 /// Flags only a test or snapshot run passes, matched on the raw command line (also in `--flag=value` form),
 /// so a build whose Rune parses no tooling flags still knows it was asked for a headless run.

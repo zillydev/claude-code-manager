@@ -1,9 +1,9 @@
-//! Agy's tools in `cards` 0xe02.
+//! Agy's tools in `cards-agy.json`.
 
 use super::super::{Drawn, Input};
-use super::{cards_of, json, line, nth, prose, terminal};
+use super::{Of, cards_of, json, line, nth, prose, terminal};
 
-const SESSION: u32 = 0xe02;
+const SESSION: Of = Of::Agy;
 
 #[test]
 fn agy_edits_read_as_diffs() {
