@@ -8,6 +8,7 @@
 
 pub mod fixtures;
 pub mod replay;
+pub mod screenshots;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

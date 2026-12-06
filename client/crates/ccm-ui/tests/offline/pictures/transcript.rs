@@ -1,12 +1,14 @@
 //! The transcript's picture cases: the 2,000-turn session at its newest turn and scrolled up (the jump buttons over it),
 //! `torture-formatting` at its end and scrolled to each stress row (its RTL and emoji lines, the wide table, the nested
 //! quotes and lists, the unbroken token and long link, the code block, the RTL prompt, the empty-looking line and the
-//! ten-thousand-line Bash output), and the captured Claude and Agy card sessions at their end and part way up.
+//! ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, and the
+//! generated screenshots session at its prompt's images and at its tool result's.
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, settle};
+use crate::test_app::screenshots::{NAME, PROMPT, with_screenshots};
 
-pub const CASES: [Case; 15] = [
+pub const CASES: [Case; 17] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -28,6 +30,14 @@ pub const CASES: [Case; 15] = [
     },
     Case { name: "transcript-cards-agy", seed: plain, setup: |app, _| open(app, AGY), shows: &["transcript-scroll"], sidebar: false },
     Case { name: "transcript-cards-agy-mid", seed: plain, setup: |app, s| mid(app, AGY, s), shows: &["transcript-scroll"], sidebar: false },
+    Case { name: "transcript-images", seed: shots_seed, setup: |app, _| shots(app, PROMPT), shows: &["images"], sidebar: false },
+    Case {
+        name: "transcript-images-result",
+        seed: shots_seed,
+        setup: |app, _| shots(app, REPLY),
+        shows: &["result-images"],
+        sidebar: false,
+    },
 ];
 
 pub(super) const TORTURE: &str = "torture-formatting";
@@ -55,6 +65,19 @@ pub(super) fn up(app: &mut TestApp, dy: f32) {
     rt.pointer_move(x, y);
     rt.wheel(x, y, dy);
     settle(rt);
+}
+
+fn shots_seed() -> Seed {
+    with_screenshots(Seed::new())
+}
+
+/// The screenshots session in Everything, its images decoded, scrolled to `needle`.
+fn shots(app: &mut TestApp, needle: &str) {
+    open(app, NAME);
+    app.rt.update(|s, _| s.set_mode("everything"));
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    to_text(app, needle);
 }
 
 fn long(app: &mut TestApp, _: (f32, f32)) {
@@ -109,6 +132,8 @@ pub(super) fn to_text(app: &mut TestApp, needle: &str) {
     panic!("{needle:?} never scrolled into view");
 }
 
+/// The screenshots session's reply, under its tool result.
+const REPLY: &str = "The wide strip is cut off";
 /// How far the scrolled cases wheel up: well off the bottom, short of the top.
 const SCROLLED: f32 = 2400.0;
 const PAGES: f32 = 1.5;

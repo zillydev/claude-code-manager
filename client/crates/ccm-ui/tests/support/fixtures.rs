@@ -80,7 +80,7 @@ fn parse_session_template(name: String, file: &Path, companion: Option<PathBuf>)
     SessionTemplate { name, id, orig_cwd, newest_ms, raw_text, companion }
 }
 
-fn write_session(id: &str, orig_cwd: &str, newest_ms: Option<i64>, raw_text: &str, dir: &Path) -> PathBuf {
+pub(super) fn write_session(id: &str, orig_cwd: &str, newest_ms: Option<i64>, raw_text: &str, dir: &Path) -> PathBuf {
     let dir_s = dir.display().to_string();
     let text = raw_text.replace("\"cwd\":\"/work", &format!("\"cwd\":\"{dir_s}/work"));
     let cwd = orig_cwd.strip_prefix("/work").map_or_else(|| orig_cwd.to_owned(), |rest| format!("{dir_s}/work{rest}"));
