@@ -1,5 +1,5 @@
-//! Opening a project folder in a new Zed window (`zed -n <dir>`), behind `Opener` so tests, the fake backend and the
-//! agent copy record the effect instead of launching Zed.
+//! Opening a project folder in a new Zed window (`zed -n <dir>`), behind `Opener` so tests and headless runs record
+//! the effect instead of launching Zed.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ fn drain(mut stdout: impl Read + Send + 'static, mut stderr: impl Read + Send + 
     Ok(rx)
 }
 
-/// Records each open as `("zed", dir)` and opens nothing: tests, the fake backend and the agent copy use it.
+/// Records each open as `("zed", dir)` and opens nothing: tests and headless runs use it.
 #[derive(Debug, Default)]
 pub struct RecordingOpener {
     effects: Mutex<Vec<(String, String)>>,

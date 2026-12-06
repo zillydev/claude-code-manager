@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ccm_core::Backend;
 use ccm_domain::{Command, Event, SessionState};
 
 use super::Rig;

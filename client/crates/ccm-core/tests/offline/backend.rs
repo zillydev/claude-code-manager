@@ -15,7 +15,6 @@ mod worker;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
-use ccm_core::Backend;
 use ccm_core::persist::{ConfigDir, ConfigStore, Opener, RecordingOpener};
 use ccm_core::real::{LoginPath, RealBackend, RealConfig, agy_store};
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};

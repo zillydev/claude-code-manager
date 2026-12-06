@@ -9,13 +9,13 @@ const SESSION: Of = Of::Claude;
 fn edits_read_as_diffs_of_their_two_texts() {
     let cards = cards_of(SESSION);
     let Input::Diff(edit) = nth(&cards, "Edit", 0).input else { panic!("Edit is no diff") };
-    assert_eq!(edit.path.as_deref(), Some("/fake/code/core/src/cache.rs"));
+    assert_eq!(edit.path.as_deref(), Some("/work/code/core/src/cache.rs"));
     assert_eq!((edit.hunks.added(), edit.hunks.removed()), (2, 2));
     assert_eq!(edit.hunks.lines.last().map(|l| l.text.as_str()), Some("}"), "the unchanged closing line is kept");
     let Input::Diff(write) = nth(&cards, "Write", 0).input else { panic!("Write is no diff") };
     assert_eq!((write.hunks.added(), write.hunks.removed()), (4, 0));
     let Input::Diff(multi) = nth(&cards, "MultiEdit", 0).input else { panic!("MultiEdit is no diff") };
-    assert_eq!(multi.path.as_deref(), Some("/fake/code/web/app.ts"), "its heading names the file, as multi-replace's does");
+    assert_eq!(multi.path.as_deref(), Some("/work/code/web/app.ts"), "its heading names the file, as multi-replace's does");
     let texts: Vec<&str> = multi.hunks.lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(texts, ["const a = 1;", "const a = 2;", "", "let b = 'x';", "let b = 'y';"], "hunks a blank line apart");
     let Input::Diff(nb) = nth(&cards, "NotebookEdit", 0).input else { panic!("NotebookEdit is no diff") };
@@ -39,10 +39,10 @@ fn shell_calls_read_as_snippets_with_their_settings_as_notes() {
     let changed = nth(&cards, "Bash", 1);
     let Some(ch) = &changed.changes else { panic!("no file changes") };
     assert_eq!((ch.count(), ch.added(), ch.removed()), (4, 3, 1));
-    assert_eq!(ch.files[0].heading().text().0, "Updated /fake/code/README.md +1 −1");
-    assert_eq!(ch.files[1].heading().text().0, "Created /fake/code/NOTES.md +2");
+    assert_eq!(ch.files[0].heading().text().0, "Updated /work/code/README.md +1 −1");
+    assert_eq!(ch.files[1].heading().text().0, "Created /work/code/NOTES.md +2");
     assert_eq!(ch.more_text().as_deref(), Some("…and 2 more files"));
-    assert!(ch.files[1].hunks.patch.starts_with("--- /dev/null\n+++ b/fake/code/NOTES.md\n@@ -0,0 +1,2 @@\n+# Notes"));
+    assert!(ch.files[1].hunks.patch.starts_with("--- /dev/null\n+++ b/work/code/NOTES.md\n@@ -0,0 +1,2 @@\n+# Notes"));
 
     let Input::Shell(bg) = nth(&cards, "Bash", 2).input else { panic!("no snippet") };
     assert_eq!(bg[0].text, "# runs in the background");
@@ -53,7 +53,7 @@ fn shell_calls_read_as_snippets_with_their_settings_as_notes() {
 fn reads_searches_and_mcp_calls_read_as_json_over_terminal_text() {
     let cards = cards_of(SESSION);
     let read = nth(&cards, "Read", 0);
-    assert_eq!(json(&read), "{\n  \"file_path\": \"/fake/code/docs/shot.png\"\n}");
+    assert_eq!(json(&read), "{\n  \"file_path\": \"/work/code/docs/shot.png\"\n}");
     assert_eq!(terminal(&read), ("[image]", false));
     for name in ["Grep", "Glob", "WebFetch", "WebSearch"] {
         let c = nth(&cards, name, 0);

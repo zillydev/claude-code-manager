@@ -1,4 +1,4 @@
-//! L3 in process: the whole app (`ccm_ui::app`) on `RealBackend` over the captured store fixtures (`TestApp`), its CLIs
+//! Offline, in process: the whole app (`ccm_ui::app`) on `RealBackend` over the captured store fixtures (`TestApp`), its CLIs
 //! `ccm-replay` playing recorded traces, under `headless_runtime`; one test target so cargo runs every case in one
 //! parallel harness.
 

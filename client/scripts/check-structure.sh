@@ -37,7 +37,7 @@ check_boundary() {
     fi
     found="$(awk '$1 ~ /^rune/ { print $1 }' <<<"$tree" | sort -u)"
     if [[ -n "$found" ]]; then
-      fail "$crate depends on rune; move the UI-facing code to ccm-ui, behind the Backend trait" "$(tr '\n' ' ' <<<"$found")"
+      fail "$crate depends on rune; move the UI-facing code to ccm-ui, which drives RealBackend" "$(tr '\n' ' ' <<<"$found")"
     fi
   done
 }

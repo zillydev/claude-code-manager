@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ccm_core::Backend;
 use ccm_core::persist::{ComposerStore, Opener};
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase};
 use ccm_domain::backend::composer::ComposerCommand;

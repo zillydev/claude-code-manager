@@ -1,4 +1,4 @@
-//! L1: the composer document's edits, its sweep and its wire shape, with Tauri's `drafts.test.ts` move cases.
+//! The composer document's edits, its sweep and its wire shape, with Tauri's `drafts.test.ts` move cases.
 
 use super::*;
 

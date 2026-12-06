@@ -1,4 +1,4 @@
-//! The seeds the l3 cases start `TestApp` on, its elements for the shared lookups, and Rune's real input paths: clicks,
+//! The seeds the offline cases start `TestApp` on, its elements for the shared lookups, and Rune's real input paths: clicks,
 //! keys and drags.
 
 use std::path::{Path, PathBuf};

@@ -2,7 +2,6 @@
 //! new Claude session listed by the title Claude wrote for it, a resumed untitled one asking with its file's first prompt,
 //! a delete refused while a turn runs, and the quit ending every CLI's group while handing back the prompt it never read.
 
-use ccm_core::Backend;
 use ccm_core::persist::ReturnedStore;
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::BUSY;

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ccm_core::{Backend, Command, Event, Waker};
+use ccm_core::{Command, Event, RealBackend, Waker};
 use ccm_domain::backend::{Config, MetaCommand};
 use ccm_domain::{SessionId, WindowKey, WindowKeys};
 use rune::WindowHandle;
@@ -17,7 +17,7 @@ use super::capture::Draw;
 use super::catalog::{Data, META_FAILURE, SETTINGS_FAILURE, Versions};
 
 pub struct Shared {
-    backend: Arc<dyn Backend>,
+    backend: Arc<RealBackend>,
     keys: Mutex<WindowKeys>,
     catalog: Mutex<Data>,
     registry: Mutex<Registry>,
@@ -66,7 +66,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    pub fn new(backend: Arc<dyn Backend>, draw: Draw) -> Arc<Shared> {
+    pub fn new(backend: Arc<RealBackend>, draw: Draw) -> Arc<Shared> {
         Arc::new(Shared {
             backend,
             keys: Mutex::new(WindowKeys::new()),
@@ -86,8 +86,8 @@ impl Shared {
         self.backend.send(command);
     }
 
-    pub(crate) fn backend(&self) -> &dyn Backend {
-        &*self.backend
+    pub(crate) fn backend(&self) -> &RealBackend {
+        &self.backend
     }
 
     pub fn home(&self) -> Option<&str> {

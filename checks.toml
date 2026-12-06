@@ -7,9 +7,9 @@ tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
 rust-sleeps = ["client/crates/ccm-core/src/timing.rs"]
 # Each holds crate::support::gpu_slot::take() around its draw.
 rust-test-gpu-slot = [
-  "client/crates/ccm-ui/tests/l3/pictures/mod.rs",
-  "client/crates/ccm-ui/tests/l3/cheatsheet/transcript.rs",
-  "client/crates/ccm-ui/tests/l3/transcript/capture.rs",
+  "client/crates/ccm-ui/tests/offline/pictures/mod.rs",
+  "client/crates/ccm-ui/tests/offline/cheatsheet/transcript.rs",
+  "client/crates/ccm-ui/tests/offline/transcript/capture.rs",
 ]
 
 [[rule]]

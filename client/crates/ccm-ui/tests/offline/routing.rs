@@ -4,7 +4,7 @@
 //! focused last until dismissed or another session shows. A transcript reaches the window that claimed its view, and
 //! catalog events reach every window.
 
-use ccm_core::{Backend, Command};
+use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
 use ccm_ui::State;
 use ccm_ui::state::{Preview, open_url};

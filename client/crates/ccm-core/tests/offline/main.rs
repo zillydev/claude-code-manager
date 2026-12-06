@@ -1,4 +1,4 @@
-//! L2 offline: the backends and drivers against temp folders, recorded CLI traces replayed by `ccm-replay`, scripted CLI
+//! `ccm-core` offline: the backend and drivers against temp folders, recorded CLI traces replayed by `ccm-replay`, scripted CLI
 //! stdio and short-lived shell children, with no network, no real CLI and no sleeps. One test binary, so
 //! `cargo test -p ccm-core` links once.
 
@@ -8,7 +8,6 @@ mod agy;
 mod backend;
 mod claude;
 mod cli;
-mod fake;
 mod hosts;
 mod persist;
 mod process;

@@ -35,7 +35,7 @@ pub use programs::{FALLBACK_DIRS, Found, LoginPath, find_program, is_runnable, s
 pub use zone::{OffsetAt, offset_at, os_offset_at};
 
 use crate::util::lock;
-use crate::{Backend, Command, DataPaths, Event, Waker, timing};
+use crate::{Command, DataPaths, Event, Waker, timing};
 use live_log::LiveLog;
 use shared::Shared;
 use watch::Wake;
@@ -93,27 +93,16 @@ impl RealBackend {
     pub fn poll_now(&self) {
         self.shared.tick();
     }
-}
 
-fn spawn(name: &str, shared: &Arc<Shared>, run: impl FnOnce(&Arc<Shared>, &Sender<()>) + Send + 'static) -> Result<Thread, String> {
-    let (done, said) = mpsc::channel();
-    let shared = Arc::clone(shared);
-    let handle = std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || run(&shared, &done))
-        .map_err(|e| format!("could not start the backend's {name} thread: {e}"))?;
-    Ok(Thread { handle, done: said })
-}
-
-impl Backend for RealBackend {
-    fn add_waker(&self, waker: Waker) {
+    /// Adds a waker every later batch of events calls; each window registers its own.
+    pub fn add_waker(&self, waker: Waker) {
         self.shared.outbox.add_waker(waker);
     }
 
     /// Queues `command` for the worker; never blocks. Once the quit began, what writes the user's own data (a later
     /// window's draft flush, the composer, meta and settings) is written at once on the caller's thread, the worker
     /// being done or going; anything else is dropped.
-    fn send(&self, command: Command) {
+    pub fn send(&self, command: Command) {
         if !self.shared.stopping() {
             self.jobs.send(Job::Command(Box::new(command))).ok();
         } else if matches!(command, Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_)) {
@@ -121,11 +110,14 @@ impl Backend for RealBackend {
         }
     }
 
-    fn guard(&self, window: Option<&str>) -> CloseDecision {
+    /// Whether window `window` (a `label#nonce` key) may close, or with `None` whether the app may quit: never while a
+    /// session whose host it owns (any host, for a quit) is running or waits for the user, by the driver's run state.
+    pub fn guard(&self, window: Option<&str>) -> CloseDecision {
         self.shared.hosts.guard(window)
     }
 
-    fn drain(&self) -> Vec<Event> {
+    /// The events queued since the last drain, oldest first.
+    pub fn drain(&self) -> Vec<Event> {
         let events = self.shared.outbox.drain();
         if let Some(log) = &self.live_log {
             for event in &events {
@@ -135,23 +127,26 @@ impl Backend for RealBackend {
         events
     }
 
-    fn now_ms(&self) -> i64 {
+    /// The configured clock, epoch milliseconds: views measure "3h ago" and time filters from it.
+    pub fn now_ms(&self) -> i64 {
         self.shared.now_ms()
     }
 
-    fn utc_offset_min(&self, at_ms: i64) -> i32 {
+    /// The local zone's offset from UTC at `at_ms` (minutes, local minus UTC), so a view can name today's date.
+    pub fn utc_offset_min(&self, at_ms: i64) -> i32 {
         zone::offset_at_instant(at_ms.div_euclid(1000), &*self.shared.offset_at)
     }
 
-    fn paths(&self) -> Option<DataPaths> {
-        Some(self.paths.clone())
+    /// The config folder and status file on disk, for Settings to name.
+    pub fn paths(&self) -> &DataPaths {
+        &self.paths
     }
 
     /// Stops the poller and the followers, closes every host (unread prompts go back to their open window or into
     /// `returned.json` before this returns), lets the worker finish the commands sent before it, removes the status
     /// file, and joins what ended, all within `timing::EXIT_AFTER_FLUSH` plus the hosts' own end. A second call does
     /// nothing.
-    fn shutdown(&self) {
+    pub fn shutdown(&self) {
         if self.shared.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -172,6 +167,16 @@ impl Backend for RealBackend {
             eprintln!("{}", live_log::SHUT_DOWN);
         }
     }
+}
+
+fn spawn(name: &str, shared: &Arc<Shared>, run: impl FnOnce(&Arc<Shared>, &Sender<()>) + Send + 'static) -> Result<Thread, String> {
+    let (done, said) = mpsc::channel();
+    let shared = Arc::clone(shared);
+    let handle = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || run(&shared, &done))
+        .map_err(|e| format!("could not start the backend's {name} thread: {e}"))?;
+    Ok(Thread { handle, done: said })
 }
 
 impl Drop for RealBackend {

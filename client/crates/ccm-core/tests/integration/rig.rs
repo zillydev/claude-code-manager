@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use ccm_core::Backend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::{LoginPath, RealBackend, RealConfig};

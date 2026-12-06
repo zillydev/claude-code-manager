@@ -1,4 +1,4 @@
-//! L4's streaming spawn: a `--realtime` run of the binary whose stdout is read line by line, so the harness acts at each
+//! The live walks' streaming spawn: a `--realtime` run of the binary whose stdout is read line by line, so the harness acts at each
 //! `rune-mark NAME T` as the script passes it, and the checks every live walk ends with: `on_quit` ran once and nothing
 //! the run started outlived it. Waiting is reading lines, a child's exit or `ccm_core::timing`; nothing sleeps.
 //! Live scripts wait on keys, never on time, so no mark is held to the script's clock.
@@ -38,13 +38,12 @@ pub enum Action {
     Footprint,
 }
 
-/// The backend a run drives: the real one on a test's sandbox (L4), on store fixtures laid out in the run's folder with
-/// `ccm-replay` for its CLIs (l3's dry runs), or a fake scenario (the footprint walk).
+/// The backend a run drives: the real one on a test's sandbox (the live walks), or on store fixtures laid out in the
+/// run's folder with `ccm-replay` for its CLIs (the dry runs and the footprint walk).
 #[derive(Clone, Copy)]
 pub enum Backend<'a> {
     Live(&'a Sandbox),
     Fixtures(super::Seed<'a>),
-    Fake(&'a str),
 }
 
 /// One realtime run of `script` (from `tests/scripts/`, `tokens` replaced) read at its mark `at`, `actions` taken at
@@ -57,7 +56,7 @@ pub struct LiveJob<'a> {
     pub size: Option<&'a str>,
     pub tokens: &'a [(&'a str, String)],
     pub actions: &'a [(&'a str, Action)],
-    /// Keys whose marks print without waiting for them: a replayed or fake turn can end within one frame, so no frame
+    /// Keys whose marks print without waiting for them: a replayed turn can end within one frame, so no frame
     /// draws it running (`activity-line`).
     pub unwaited: &'a [&'a str],
 }
@@ -107,11 +106,6 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
             std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
             super::lay(&seed, &dir, &mut command);
             command.env("HOME", &home);
-        }
-        Backend::Fake(scenario) => {
-            let home = dir.join("home");
-            std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
-            command.arg(format!("--fake-scenario={scenario}")).env("HOME", &home).env("CLAUDE_CONFIG_DIR", dir.join("claude"));
         }
     }
     command.args(["--realtime", "--theme", "dark", "--at"]).arg(format!("mark:{}", job.at));

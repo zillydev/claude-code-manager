@@ -13,11 +13,11 @@ fn agy_edits_read_as_diffs() {
         other => panic!("{name} reads as {other:?}"),
     };
     let replace = diff("replace_file_content");
-    assert_eq!((replace.path.as_deref(), replace.hunks.added(), replace.hunks.removed()), (Some("/fake/code/a.py"), 1, 1));
+    assert_eq!((replace.path.as_deref(), replace.hunks.added(), replace.hunks.removed()), (Some("/work/code/a.py"), 1, 1));
     let multi = diff("multi_replace_file_content");
     assert_eq!((multi.hunks.added(), multi.hunks.removed(), multi.hunks.lines.len()), (2, 2, 5));
     assert_eq!((diff("write_to_file").hunks.added(), diff("write_to_file").hunks.removed()), (3, 0));
-    assert_eq!(diff("edit_file").path.as_deref(), Some("/fake/code/c.ts"));
+    assert_eq!(diff("edit_file").path.as_deref(), Some("/work/code/c.ts"));
     assert_eq!(diff("write_file").hunks.added(), 1);
 }
 
@@ -31,7 +31,7 @@ fn run_command_reads_as_a_snippet_and_names_its_background_task() {
         texts,
         [
             "# Build and test",
-            "# in /fake/code/web",
+            "# in /work/code/web",
             "# keeps running as a daemon",
             "# runs outside the sandbox",
             "# notifies after 2m",

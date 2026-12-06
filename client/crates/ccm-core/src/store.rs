@@ -27,7 +27,6 @@ pub use discover::{Activity, Discovered};
 pub use follow::Follower;
 pub use mutate::{Deleted, Forked};
 pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
-pub(crate) use search::{find_ci, match_ranges};
 pub use tail::Tail;
 pub use transcript::Opened;
 pub use turns::tool_summary;

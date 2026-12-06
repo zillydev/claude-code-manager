@@ -222,7 +222,7 @@ fn a_recorded_form_becomes_numbered_questions_and_its_answer_matches() {
 }
 
 /// The cards the translator built from real agy's asks are the domain builders' cards for the same raw asks, and the
-/// replies it wrote are the domain's payloads: the real driver and FakeBackend share one card and answer path.
+/// replies it wrote are the domain's payloads: the driver and the domain share one card and answer path.
 #[test]
 fn recorded_asks_become_the_domain_builders_cards() {
     let form = replay("acp-elicitation.jsonl", "c", false);

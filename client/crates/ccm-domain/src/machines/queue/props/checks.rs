@@ -1,4 +1,4 @@
-//! The harness's invariants: what each effect may do given the fake CLI's state, and what must hold after every step.
+//! The harness's invariants: what each effect may do given the model CLI's state, and what must hold after every step.
 
 use std::collections::BTreeSet;
 

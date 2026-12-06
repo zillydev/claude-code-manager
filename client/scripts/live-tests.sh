@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # client/scripts/live-tests.sh --budget S [TEST NAME FILTER...] (`make test-client-live`): every live test against the
-# installed claude and agy, both trees at once: ccm-core's integration tests (RealBackend) and ccm-app's l4 walks (the
+# installed claude and agy, both trees at once: ccm-core's integration tests (RealBackend) and ccm-app's live walks (the
 # binary, through app-tests.sh; default filter live::). Every test makes its own sandbox
 # (crates/ccm-core/tests/shared/live_sandbox.rs); this script only hands down the sign-ins: ~/.claude-code-oauth-token as
 # CLAUDE_CODE_OAUTH_TOKEN, and the signed-in agy home's .gemini (scripts/real-agy.sh) as CCM_LIVE_AGY_AUTH, whose auth
@@ -150,8 +150,8 @@ passed() {
     END { print n + 0 }' "$1"
 }
 core_passed="$(passed "$RUN/core.log" '/integration-[0-9a-f]+\)$')"
-app_passed="$(passed "$RUN/app.log" '/l4-[0-9a-f]+\)$')"
-say "passed: $core_passed integration, $app_passed l4"
+app_passed="$(passed "$RUN/app.log" '/live-[0-9a-f]+\)$')"
+say "passed: $core_passed integration, $app_passed live"
 # A failed run keeps its own exit code: its panic, not the count, is the diagnosis. A filter may match one tree only.
 if [[ "$status" -eq 0 ]]; then
   if [[ "$#" -eq 0 && ("$core_passed" -lt 1 || "$app_passed" -lt 1) ]] || [[ $((core_passed + app_passed)) -lt 1 ]]; then

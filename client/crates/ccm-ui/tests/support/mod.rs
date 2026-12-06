@@ -16,9 +16,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use ccm_core::Command;
 use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
 use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
-use ccm_core::{Backend, Command};
 use ccm_domain::backend::chat::{ChatCommand, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
@@ -271,10 +271,9 @@ impl Seed {
         backend.add_waker(Arc::new(move || {
             tx.send(()).ok();
         }));
-        let as_dyn = Arc::clone(&backend) as Arc<dyn Backend>;
         let app = match draw {
-            Some(draw) => ccm_ui::app_drawing(as_dyn, draw),
-            None => ccm_ui::app(as_dyn),
+            Some(draw) => ccm_ui::app_drawing(Arc::clone(&backend), draw),
+            None => ccm_ui::app(Arc::clone(&backend)),
         };
         let rt = strict(app, size, dark);
         let mut app =

@@ -56,10 +56,6 @@ pub const DISCOVERY_POLL: Duration = Duration::from_secs(2);
 /// How long a delete waits for an idle host it closed to be gone: `CLOSE_GRACE`, then `KILL_REAP`, then `PIPE_DRAIN`.
 pub const HOST_END: Duration = Duration::from_millis(4000);
 
-/// How long `FakeBackend` waits at construction for each mid-turn session to park where its scenario says (a held
-/// point, an open card): a scripted driver gets there in microseconds, so only a broken script reaches it.
-pub const FAKE_SCENARIO_START: Duration = Duration::from_secs(10);
-
 /// How long an opt-in real-lane test (`tests/integration`) waits for one event of the real `claude` or `agy`: a start,
 /// a resume, a reply from the lane's cheapest model. A passing run spends seconds; only a stuck CLI reaches it.
 pub const REAL_CLI_EVENT: Duration = Duration::from_secs(180);

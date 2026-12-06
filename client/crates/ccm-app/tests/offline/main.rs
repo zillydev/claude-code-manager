@@ -1,4 +1,4 @@
-//! L3 through the real binary as one test target, so cargo runs every test that spawns the binary in
+//! The real binary offline, on the store fixtures, as one test target, so cargo runs every test that spawns the binary in
 //! one harness, in parallel. Run it only through `client/scripts/app-tests.sh`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

@@ -1,7 +1,7 @@
 //! What the host manager keeps outside itself: prompts handed back with no window to take them (`returned.json`),
 //! prompts written ahead before the CLI took them (`pending.json`), each provider's last `ChatInfo` (`chat-info.rune.json`),
-//! a folder's git branch and the clock. The real backend keeps them on disk; the fake and the tests in memory, where a
-//! test reads what a restart would find.
+//! a folder's git branch and the clock. The real backend keeps them on disk; the tests in memory, where a test reads
+//! what a restart would find.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -105,11 +105,6 @@ impl MemoryPrompts {
 
     pub fn pending(&self) -> BTreeMap<SessionId, Vec<(PromptId, String)>> {
         lock(&self.0).pending.clone()
-    }
-
-    /// The folder of each pending session its CLI has written no file for yet.
-    pub fn pending_folders(&self) -> BTreeMap<SessionId, String> {
-        lock(&self.0).folders.clone()
     }
 }
 

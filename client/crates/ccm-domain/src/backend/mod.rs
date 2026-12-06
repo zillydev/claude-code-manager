@@ -1,5 +1,5 @@
 //! What the UI asks of a backend and what it hears back: coarse, serializable data, so the same shapes serve the real
-//! store, the in-memory fake and any later transport. One `Command` may answer with several `Event`s, in order; a
+//! store, the tests and any later transport. One `Command` may answer with several `Event`s, in order; a
 //! command that fails answers `Event::Failed` naming it.
 
 pub mod chat;

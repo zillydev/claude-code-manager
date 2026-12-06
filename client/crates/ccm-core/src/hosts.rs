@@ -1,5 +1,5 @@
-//! The host manager: every session's CLI host, app-wide, over drivers from any `DriverFactory`, so the real backend
-//! (real CLIs) and the fake one (scripted drivers) share one implementation.
+//! The host manager: every session's CLI host, app-wide, over drivers from any `DriverFactory`, so the real backend's
+//! CLIs and the tests' scripted drivers run through one implementation.
 //!
 //! It runs the domain machines and nothing else decides: the `HostRegistry` (one host per session, spawned lazily on
 //! the first `Send`, never on open; generations, numbering, phases), a `Queue` per session (what to write and when, and

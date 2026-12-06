@@ -35,7 +35,6 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
 /// `AppSpec::poll`, at the start of every frame: what changed, the native chrome Settings' theme asks for, and the time
 /// filter's next relist when a row ages out.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    s.shared.backend().frame_clock(now);
     s.chat.focus_free = tx.focused().is_none();
     let mut changed = s.refresh();
     changed |= s.flush_transcript(now, tx);

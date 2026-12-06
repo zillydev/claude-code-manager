@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ccm_core::RealBackend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::real::scratch::Scratch;
 use ccm_core::real::{LoginPath, RealConfig, os_offset_at, wall_clock};
-use ccm_core::{Backend, RealBackend};
 use rune::dirs::AppDirs;
 
 pub const REALTIME: &str = "a live run needs a headless --realtime run (--script and --tree with --realtime)";
@@ -19,7 +19,7 @@ const LIVE_ID: &str = "claude-code-manager.live";
 
 /// The real backend on the sandbox `CLAUDE_CONFIG_DIR` and `CCM_AGY_HOME` name, its own folders under `RUNE_DIRS_ROOT`,
 /// every one of them and every host's working folder held to `Scratch`'s rule.
-pub fn live() -> Result<Arc<dyn Backend>, String> {
+pub fn live() -> Result<Arc<RealBackend>, String> {
     // `rune::extra_args` leaves out Rune's own flags, `--realtime` among them.
     if !rune::is_headless() || !std::env::args().any(|a| a == "--realtime") {
         return Err(REALTIME.to_owned());

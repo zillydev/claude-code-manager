@@ -75,7 +75,7 @@ fn a_link_opens_on_the_web_or_resolves_to_a_file_in_the_sessions_folder() {
 
 #[test]
 fn a_table_cells_long_path_takes_breaks_and_nothing_else_does() {
-    let path = "/fake/code/deeply/nested/directory/file_0.rs";
+    let path = "/work/code/deeply/nested/directory/file_0.rs";
     let src = format!(
         "Outside {path} stays.\n\n| Path | Code | Link | Short |\n|---|---|---|---|\n| {path} | `code_span_that_does_not_break` | https://example.com/a/very/long/link | a b |\n"
     );
@@ -83,7 +83,7 @@ fn a_table_cells_long_path_takes_breaks_and_nothing_else_does() {
     let unbroken = out.replace(BREAK, "");
     assert_eq!(unbroken, src, "only breaks are added");
     assert!(out.starts_with(&format!("Outside {path} stays.")), "prose outside a table keeps its path whole");
-    assert!(out.contains(&format!("/{BREAK}fake/{BREAK}code/{BREAK}deeply")), "{out}");
+    assert!(out.contains(&format!("/{BREAK}work/{BREAK}code/{BREAK}deeply")), "{out}");
     assert!(out.contains(&format!("code_{BREAK}span_{BREAK}that")), "code breaks after its separators: {out}");
     assert!(out.contains("https://example.com/a/very/long/link"), "a bare link stays whole: {out}");
     assert!(out.contains("| a b |"));

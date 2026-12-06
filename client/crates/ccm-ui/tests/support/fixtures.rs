@@ -245,11 +245,19 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// What a laid-out file no line dates is dated: the start of the day the store fixtures were captured, before every
+/// dated session's newest line. Left at the copy's own time, it would outrank them from that hour of the day on.
+const UNDATED: &str = "2026-12-06T00:00:00.000Z";
+
 fn copy(from: &Path, to: &Path) {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
     }
     std::fs::copy(from, to).unwrap_or_else(|e| panic!("{} -> {}: {e}", from.display(), to.display()));
+    let ms = epoch_ms(UNDATED).unwrap_or_else(|| panic!("{UNDATED}"));
+    let dated =
+        std::fs::File::options().write(true).open(to).and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())));
+    dated.unwrap_or_else(|e| panic!("{}: {e}", to.display()));
 }
 
 pub fn copy_tree(from: &Path, to: &Path) {

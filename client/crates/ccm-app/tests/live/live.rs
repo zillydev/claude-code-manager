@@ -1,4 +1,4 @@
-//! L4 live smoke (`make test-client-live`): the real binary on the installed claude and agy, on the test's own sandbox
+//! The live smoke (`make test-client-live`): the real binary on the installed claude and agy, on the test's own sandbox
 //! (`--live`). A Claude walk and an Agy walk run at once: a new session in a folder inside the sandbox, a reply, a
 //! follow-up, a Stop once the third reply streams, then a quit while idle; the Claude session's row names the title
 //! Claude wrote for it. As soon as the Claude walk ends a second run forks its session from the first reply and finds
@@ -36,7 +36,7 @@ struct Walked {
 fn walk_new_reply_follow_up_stop_then_fork_and_find() {
     let sandbox = Sandbox::new();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    let run = format!("l4{:08x}", std::process::id() ^ nanos);
+    let run = format!("live{:08x}", std::process::id() ^ nanos);
     let claude_dir = sandbox.workdir(Provider::Claude, &run);
     let agy_dir = sandbox.workdir(Provider::Agy, &run);
     let (sandbox, run) = (&sandbox, run.as_str());

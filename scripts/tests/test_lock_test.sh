@@ -37,13 +37,13 @@ dead_pid() { sh -c 'exit 0' & local p=$!; wait "$p"; echo "$p"; }
 
 # Mutual exclusion: B waits, names A's pid, checkout and label, and runs only after A ends.
 log="$TMP/order"
-spawn --label "make test-client-l3" sh -c "echo A-start >>'$log'; until [ -e '$TMP/go' ]; do sleep 0.05; done; echo A-end >>'$log'"
+spawn --label "make test-client" sh -c "echo A-start >>'$log'; until [ -e '$TMP/go' ]; do sleep 0.05; done; echo A-end >>'$log'"
 a=$!
 until_true "A to hold the lock" holder_is "$a"
 spawn --label B sh -c "echo B >>'$log'" 2>"$TMP/b.err"
 b=$!
 until_true "B's waiting message" grep -q 'waiting for the heavy-test lock' "$TMP/b.err"
-grep -q "held by pid $a (checkout $(pwd -P), make test-client-l3) since " "$TMP/b.err" || fail "B's message: $(cat "$TMP/b.err")"
+grep -q "held by pid $a (checkout $(pwd -P), make test-client) since " "$TMP/b.err" || fail "B's message: $(cat "$TMP/b.err")"
 [ "$(grep -c waiting "$TMP/b.err")" = 1 ] || fail "B repeated its message within a minute: $(cat "$TMP/b.err")"
 grep -q B "$log" && fail "B ran while A held the lock"
 touch "$TMP/go"

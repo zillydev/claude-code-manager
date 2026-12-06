@@ -1,4 +1,4 @@
-//! L2 against the real CLIs, opt in: `RealBackend` over a sandbox of the test's own (`live_sandbox`) runs the installed
+//! `ccm-core` against the real CLIs, opt in: `RealBackend` over a sandbox of the test's own (`live_sandbox`) runs the installed
 //! `claude` and `agy` through Commands only and waits on its Events. Every test is `#[ignore]`d, so `cargo test -p
 //! ccm-core` never spends a model turn; `client/scripts/live-tests.sh` (`make test-client-live`) scrubs the environment,
 //! hands down the sign-ins and runs them with `--ignored`, in parallel, and every rig refuses to start without them.

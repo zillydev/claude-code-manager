@@ -6,9 +6,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-// The L3 suite's runtime helpers: this binary opens sessions through the same input paths.
+// The offline target's runtime helpers: this binary opens sessions through the same input paths.
 #[allow(dead_code, unused_imports)]
-#[path = "../l3/support.rs"]
+#[path = "../offline/support.rs"]
 mod support;
 #[allow(dead_code, unused_imports)]
 #[path = "../support/mod.rs"]

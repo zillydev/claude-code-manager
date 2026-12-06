@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install-app.sh into a throwaway INSTALL_DIR with a prebuilt fake bundle (SKIP_BUILD=1) and a codesign stub: it
+# install-app.sh into a throwaway INSTALL_DIR with a prebuilt stub bundle (SKIP_BUILD=1) and a codesign stub: it
 # refuses an agent session, installs and reports build and commit, replaces in place, refuses while the installed copy
 # runs or for another bundle (the Tauri app's id included), leaves the installed copy alone when the new one doesn't
 # verify, and builds into client/build whatever BUNDLE_DIR says.

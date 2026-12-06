@@ -5,7 +5,6 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use ccm_core::Backend;
 use ccm_core::persist::ConfigStore;
 use ccm_core::real::agy_store;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent};

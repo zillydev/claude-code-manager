@@ -25,10 +25,10 @@ client/
 └── crates/
     ├── ccm-domain/            # Pure Rust: zero I/O, zero async, zero Rune.
     │                          # Backend Command/Event DTOs + pure state machines + proptests.
-    ├── ccm-core/              # Backend trait, RealBackend (../crates/core store/watcher +
-    │                          # ClaudeDriver + AgyDriver + config/meta + status_file), FakeBackend.
+    ├── ccm-core/              # RealBackend (../crates/core store/watcher + ClaudeDriver +
+    │                          # AgyDriver + config/meta + status_file), ccm-replay test bin.
     │                          # ZERO `rune*` dependency.
-    ├── ccm-ui/                # Thin Rune + rune-kit views & single `tokens` module via Backend.
+    ├── ccm-ui/                # Thin Rune + rune-kit views & single `tokens` module over RealBackend.
     └── ccm-app/               # Binary: RealBackend, Rune multi-window shell, headless CLI guards,
                                # fail-closed raw-arg check, orderly_exit() child-group teardown.
 ```
@@ -49,25 +49,26 @@ Full parity with current Manager features (`FEATURES.md`, minus Terminal tab) pl
 - **Transcript & Navigation:** 120 fps `virtual_rows` + `stick_bottom()` + cross-row `selection_group`, `rune-kit` streaming Markdown/GFM tables/syntax highlighting, `DiffView` for file edits & `bashEditDiff`, all Claude & Agy tool/subagent/peer/AskAnswer/thinking cards, appearance modes (`⌘⇧D`), compaction & rewound branches, in-session Find (`⌘F`) + overview ruler, mark ticks (`⌘[`/`⌘]`), lineage tree, fork/delete/multi-delete, Copy as image (offscreen Metal PNG), inline image thumbnails + lightbox.
 - **Default Chat Pane (Claude + Agy):** `auto_grow` composer, streaming turns, queued/steered messages, Stop/interrupt, Question & Permission cards, live activity row & clocks, `/` slash menu + command output, model/effort/mode picker (`⌥P`), error notices + Retry, per-session drafts & ↑/↓ recall surviving restarts.
 
-## 5. Four-Layer Verification Pyramid (< 2 min total, 0 OS windows)
+## 5. Verification (0 OS windows)
 
-| Layer | Command | Scope & Budget |
+Every test runs `RealBackend`: offline on store fixtures captured from real CLI runs, its CLIs `ccm-replay` playing recorded traces; live on the installed CLIs in a sandbox per test. `client/README.md` ("Tests") holds the detail.
+
+| Target | Command | Scope & Budget |
 |---|---|---|
-| **L1 Domain** | `cargo test -p ccm-domain` | Pure unit + `proptest` invariants (< 2 s) |
-| **L2 Core** | `cargo test -p ccm-core` | Offline store + scripted stdio `ClaudeDriver`/`AgyDriver` + `FakeBackend` (< 20 s); opt-in `make smoke-real-core` against `scripts/real-claude.sh` & `scripts/real-agy.sh` |
-| **L3 UI + Binary** | `cargo test -p ccm-ui` + `client/scripts/app-tests.sh` | In-process `headless_runtime` + Metal renders (dark/light × 1280×800 & 820×560), layout-geometry invariants (no collapse/overflow/clip/anchor-drift), `RUNE_PAINT_KEEP_STRICT=1`, thin headless binary walks through `app-tests.sh` (0 windows; < 15 s) |
-| **L4 Live Smoke** | `make test-client-l4` | Thin `--realtime` headless runs of `ccm-app` against real `claude` and real `agy acp` on agent lanes (< 45 s) |
+| **Offline** | `make test-client` | `ccm-domain` unit + `proptest` invariants; `ccm-core` drivers, hosts, store and backend over temp folders and `ccm-replay`; `ccm-ui` in-process `headless_runtime` + Metal renders (dark/light × 1280×800 & 820×560), layout-geometry invariants, `RUNE_PAINT_KEEP_STRICT=1`; headless binary walks through `app-tests.sh` |
+| **Live** | `make test-client-live` | `ccm-core`'s integration tests and `ccm-app`'s `--realtime` walks against real `claude` and real `agy acp`, each test in its own sandbox (< 45 s) |
+| **Perf** | `make perf-client` | Scroll, streaming, find, memory and binary footprint gates |
 
-**Hard gates (enforced from Phase 1, zero debt in `client/`):** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `#![deny(clippy::unwrap_used, clippy::expect_used)]`, 400 LOC max per `.rs` file, `check-structure.sh` (rune-free `domain`/`core` + `profiles.sha256` lock), raw-arg fail-closed headless guard in `main()`, zero sleeps outside `Timing`, all UI colors/spacing in `tokens`. Client build and test changes get no `CHANGELOG.md` entry.
+**Hard gates (enforced from Phase 1, zero debt in `client/`):** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `#![deny(clippy::unwrap_used, clippy::expect_used)]`, `check-structure.sh` (rune-free `domain`/`core` + `profiles.sha256` lock), raw-arg fail-closed headless guard in `main()`, zero sleeps outside `Timing`, all UI colors/spacing in `tokens`. Client build and test changes get no `CHANGELOG.md` entry.
 
 ## 6. Phased Milestones & Exit Gates (1 Opus 5.5 Session per Phase/Slice)
 
 | Phase | Branch | Deliverables | Exit Gate |
 |---|---|---|---|
-| **Phase 1** | `feat/rune-bootstrap` | `client/` workspace (Rune `86df731b`, Rust `1.99.1`, `../crates/core` dep), `docs/rune-cheatsheet.md`, `check-structure.sh`, `profiles.sha256`, `test-lock.sh`, multi-window spike (`open_window`, `window_number`, `focus`, `on_close_request`, `on_open_url`), L1+L3 skeleton. | Clean `clippy -D warnings`; `../crates/core` + `rune` + `rune-kit` link cleanly; L1+L3 < 10 s; headless runs open 0 windows; multi-window APIs verified. |
-| **Phase 2** | `feat/rune-domain-core` | `ccm-domain` (4 state machines + `proptest`) + `ccm-core` (`RealBackend`, `ClaudeDriver`, `AgyDriver` via `agy acp`, `FakeBackend`, process-group teardown, config/meta/status_file) + L2 offline & real-lane tests. | L1 < 2 s, L2 offline < 20 s, real `claude` + real `agy acp` smoke pass with zero orphaned processes; zero `rune*` in domain/core; ≤ 400 LOC/file. |
-| **Phase 3A** | `feat/rune-ui-shell` | `tokens`, multi-window shell, sidebar tabs (`⌘1`–`⌘4`), filters/tags/aliases/notes/status dots, focus & Escape router, Settings (`⌘,`), deep links, Open in Zed. | L3 dark/light renders + layout invariants green; multi-window & focus tests pass; 0 windows. |
+| **Phase 1** | `feat/rune-bootstrap` | `client/` workspace (Rune `86df731b`, Rust `1.99.1`, `../crates/core` dep), `docs/rune-cheatsheet.md`, `check-structure.sh`, `profiles.sha256`, `test-lock.sh`, multi-window spike (`open_window`, `window_number`, `focus`, `on_close_request`, `on_open_url`), domain and in-process UI test skeleton. | Clean `clippy -D warnings`; `../crates/core` + `rune` + `rune-kit` link cleanly; headless runs open 0 windows; multi-window APIs verified. |
+| **Phase 2** | `feat/rune-domain-core` | `ccm-domain` (4 state machines + `proptest`) + `ccm-core` (`RealBackend`, `ClaudeDriver`, `AgyDriver` via `agy acp`, process-group teardown, config/meta/status_file) + offline and live tests. | Offline domain and core tests green; real `claude` + real `agy acp` smoke pass with zero orphaned processes; zero `rune*` in domain/core. |
+| **Phase 3A** | `feat/rune-ui-shell` | `tokens`, multi-window shell, sidebar tabs (`⌘1`–`⌘4`), filters/tags/aliases/notes/status dots, focus & Escape router, Settings (`⌘,`), deep links, Open in Zed. | Dark/light renders + layout invariants green; multi-window & focus tests pass; 0 windows. |
 | **Phase 3B** | `feat/rune-ui-transcript` | Virtualized 120 fps transcript, `rune-kit` Markdown/tables/syntax, `DiffView`, all Claude & Agy tool/subagent/peer/AskAnswer/thinking cards, appearance modes, compaction/branches, `⌘F` find + ruler, marks, lineage tree, fork/delete, Copy as image, lightbox. | Fast-scroll `p90 < 8 ms`; 0-px anchor drift; torture fixtures pass layout invariants in dark/light × wide/narrow. |
-| **Phase 3C** | `feat/rune-ui-chat` | Default unified Chat Pane (Claude + Agy): `auto_grow` composer, live streaming, queue/steer + Stop, Question/Permission cards, activity clocks, `/` slash menu + output, model/effort/mode picker, error notices + Retry, drafts/recall across restarts. | All chat state-machine invariants + L3 interaction walks (incl. double-Enter, restart persistence, Agy `interaction_*` + `qN` forms) green. |
-| **Phase 3D** | `feat/rune-l4-perf` | L4 `--realtime` live smoke on real `claude` + real `agy acp`, full dark/light picture matrix, footprint & 120 fps scroll gates (`make perf-client`), root `Makefile` integration (`make test-client`, `make test-client-l4`). | Full pyramid (L1–L4) < 2 min; 0 windows; memory & frame gates green. |
+| **Phase 3C** | `feat/rune-ui-chat` | Default unified Chat Pane (Claude + Agy): `auto_grow` composer, live streaming, queue/steer + Stop, Question/Permission cards, activity clocks, `/` slash menu + output, model/effort/mode picker, error notices + Retry, drafts/recall across restarts. | All chat state-machine invariants + in-process interaction walks (incl. double-Enter, restart persistence, Agy `interaction_*` + `qN` forms) green. |
+| **Phase 3D** | `feat/rune-l4-perf` | `--realtime` live smoke on real `claude` + real `agy acp`, full dark/light picture matrix, footprint & 120 fps scroll gates (`make perf-client`), root `Makefile` integration (`make test-client`, `make test-client-live`). | Offline and live targets green; 0 windows; memory & frame gates green. |
 | **Phase 4** | `feat-rune-dogfood` | Ad-hoc signed `Claude Code Manager Rune.app` (`make build-client-app`: bundle id `com.zillydev.claude-code-manager.rune` beside the Tauri app, `ccm://` only, `session-status.rune.json`; flag overrides refused, quit-path teardown and the release binary's headless refusal checked, `codesign --verify --strict`), real-window macOS check (Spaces, clipboard, IME, deep links), 7-day daily use on Claude + Agy; then a cutover branch takes the Tauri name, bundle id, `claude-code-manager://` and `session-status.json`, and retires `crates/app`. | 7 days daily use without reverting to Tauri; Tauri frontend deleted cleanly. |

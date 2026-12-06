@@ -67,7 +67,7 @@ result() {
   echo "test result: $verdict. $1 passed; $2 failed; 0 ignored; 0 measured; 1 filtered out${3:+; finished in $3s}"
 }
 # canned CORE_PASSED APP_PASSED SECS [APP_FAILED]: the integration target's log, and ccm-app's as app-tests.sh prints
-# it (the tooling test, the bin's and l3's empty runs, then l4).
+# it (the tooling test, the bin's and the offline target's empty runs, then the live target).
 canned() {
   {
     echo "     Running tests/integration/main.rs (target/debug/deps/integration-51f344a0d812ffb7)"
@@ -78,9 +78,9 @@ canned() {
     result 1 0 "${3:+0.00}"
     echo "     Running unittests src/main.rs (target/debug/deps/ccm_app-909aded68de9e39e)"
     result 0 0 "${3:+0.00}"
-    echo "     Running tests/l3/main.rs (target/debug/deps/l3-51f344a0d812ffb7)"
+    echo "     Running tests/offline/main.rs (target/debug/deps/offline-51f344a0d812ffb7)"
     result 0 0 "${3:+0.00}"
-    echo "     Running tests/l4/main.rs (target/debug/deps/l4-33266d130431af63)"
+    echo "     Running tests/live/main.rs (target/debug/deps/live-33266d130431af63)"
     result "$2" "${4:-0}" "$3"
   } >"$TMP/app.log"
 }
@@ -117,7 +117,7 @@ user_temp="$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
   || fail "the trees saw TMPDIR $(cat "$TMP/tmpdir-core"), not $user_temp"
 [[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the run wrote into the inherited TMPDIR: $(ls -A "$HOME_DIR/Library/tmp")"
 says "the slowest tree finished in 44.99s (budget 45s)"
-says "passed: 18 integration, 1 l4"
+says "passed: 18 integration, 1 live"
 says "claude claude 9.9"
 ran_tests
 [[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"

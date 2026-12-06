@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bundle-app.sh on a scratch copy of the files it reads, with cargo, swiftc, iconutil and codesign stubbed and a fake
+# bundle-app.sh on a scratch copy of the files it reads, with cargo, swiftc, iconutil and codesign stubbed and a stand-in
 # release binary: the bundle's identity, executable and ccm:// scheme, and each refusal (an argument, a build-flag
 # override in the environment or a cargo config, a quit path missing orderly_exit or the backend's shutdown, teardown
 # tests that did not all pass, and a binary that lacks or skips the headless guard) stopping it before a bundle exists.

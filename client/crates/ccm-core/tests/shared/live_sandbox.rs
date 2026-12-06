@@ -2,7 +2,7 @@
 //! inherited `CLAUDE_CODE_OAUTH_TOKEN`, and a `HOME` for agy holding a copy of only the auth and settings files under
 //! `$CCM_LIVE_AGY_AUTH` (a signed-in `.gemini`). Nothing a test runs reads or writes another test's folders or the
 //! user's own `~/.claude` and `~/.gemini`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
-//! `ccm-core`'s integration tests and `ccm-app`'s l4 walks, with `record`, where both note what `live-tests.sh` checks
+//! `ccm-core`'s integration tests and `ccm-app`'s live walks, with `record`, where both note what `live-tests.sh` checks
 //! for orphans.
 
 use std::io::Write;

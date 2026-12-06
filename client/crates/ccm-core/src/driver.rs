@@ -127,7 +127,7 @@ pub trait ChatDriver: Send {
 /// A probe's answer, called once from any thread.
 pub type ProbeDone = Box<dyn FnOnce(Result<ChatInfo, DriverError>) + Send>;
 
-/// Starts drivers; the real one spawns CLIs, the fake one scripted in-memory hosts.
+/// Starts drivers; the real one spawns CLIs, a test's scripted in-memory ones.
 pub trait DriverFactory: Send + Sync {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError>;
 

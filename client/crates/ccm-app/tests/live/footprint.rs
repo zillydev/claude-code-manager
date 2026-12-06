@@ -1,30 +1,27 @@
-//! The binary's `phys_footprint` on `long-session` (`make perf-client`): idle on the 2,000-turn session, after wheeling
-//! to its top and back, and after ten switches between it and its forks, each read while the run goes on.
+//! The binary's `phys_footprint` on the generated 2,000-turn session (`make perf-client`): idle on it, after wheeling to
+//! its top and back, and after ten switches between it and the lineage family's sessions, each read while the run goes
+//! on.
 
-use ccm_core::fake::scenario_data;
-use ccm_domain::SessionId;
-
-use crate::support::live::{Action, Backend, LAST, LiveJob, last_row, spawn_live};
+use crate::support::live::{Action, Backend, FIRST, LAST, LiveJob, SESSION, last_row, reply_row, spawn_live};
+use crate::support::{Seed, Store, TALL, read_back};
 
 const MIB: u64 = 1024 * 1024;
-/// The fork the walk's last switch shows.
-const LAST_SHOWN: &str = "00000a03-5e55-4000-8000-000000000a03";
 
 #[test]
 #[ignore = "perf: make perf-client"]
 fn a_long_session_walk_keeps_its_phys_footprint_bounded() {
     let actions = [("idle", Action::Footprint), ("scrolled", Action::Footprint), ("switched", Action::Footprint)];
-    let data = scenario_data("long-session").unwrap_or_else(|| panic!("no long-session scenario"));
-    let id = SessionId::new(LAST_SHOWN).unwrap_or_else(|e| panic!("{e:?}"));
-    let transcript = data.transcripts.get(&id).unwrap_or_else(|| panic!("long-session has no {LAST_SHOWN}"));
-    // `switched` waits on that fork's last row, so the footprint is read once the last switch's transcript is in.
-    let tokens = [(LAST, last_row(transcript))];
+    // The script's last switch shows `lineage-family/fork-a`.
+    let [(long, opened), (_, last_shown)] = read_back("footprint-store", Store::Long, ["long", "lineage-family/fork-a"]);
+    // `top` waits on the long session's first reply, `switched` on that fork's last row, so each footprint is read
+    // once its transcript is in.
+    let tokens = [(SESSION, long), (FIRST, reply_row(&opened)), (LAST, last_row(&last_shown))];
     let job = LiveJob {
         name: "footprint-long-session",
         script: "footprint-walk.json",
         at: "end",
-        backend: Backend::Fake("long-session"),
-        size: None,
+        backend: Backend::Fixtures(Seed::LONG),
+        size: Some(TALL),
         tokens: &tokens,
         actions: &actions,
         unwaited: &[],

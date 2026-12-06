@@ -1,7 +1,6 @@
 //! Every command that is not a chat's, answered with its events: transcripts and branches, find, meta, fork, lineage,
 //! delete, settings, Zed, windows and links, and the failures each names.
 
-use ccm_core::Backend;
 use ccm_core::persist::ConfigStore;
 use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::meta::MetaCommand;
@@ -134,11 +133,11 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
 #[test]
 fn the_backend_names_its_config_folder_and_status_file() {
     let rig = Rig::new();
-    let Some(paths) = rig.backend.paths() else { panic!("a real backend keeps its files on disk") };
+    let paths = rig.backend.paths();
     assert_eq!(paths.config_dir, rig.dirs().config);
     assert_eq!(paths.status_file, rig.dirs().config.join("session-status.rune.json"), "a release build's own status file");
     let dev = Rig::with(|_, config| config.dev_build = true);
-    let Some(paths) = dev.backend.paths() else { panic!("a real backend keeps its files on disk") };
+    let paths = dev.backend.paths();
     assert_eq!(paths.status_file, dev.dirs().config.join("session-status.rune.dev.json"));
 }
 

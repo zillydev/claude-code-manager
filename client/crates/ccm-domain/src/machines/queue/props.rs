@@ -1,6 +1,6 @@
 //! Random interleavings of user inputs and CLI events, for Claude and for Agy before and from 1.5.0, through
-//! `Queue::apply`, against a fake CLI that only ever speaks of prompts it was written. Every invariant is checked after
-//! every step. The fake Agy holds what it is written until its session opens, and works detached or asks on a card
+//! `Queue::apply`, against a model CLI that only ever speaks of prompts it was written. Every invariant is checked after
+//! every step. The model Agy holds what it is written until its session opens, and works detached or asks on a card
 //! with no prompt RPC open, so a Stop there gets no `TurnEnded`.
 
 use std::collections::BTreeSet;
@@ -79,7 +79,7 @@ struct Harness {
     agy: bool,
     steers: bool,
     q: Queue,
-    // The fake CLI.
+    // The model CLI.
     written: Vec<Written>,
     running: bool,
     turn: Vec<PromptId>,

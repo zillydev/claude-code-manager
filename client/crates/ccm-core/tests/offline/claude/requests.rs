@@ -95,7 +95,7 @@ fn a_deny_with_words_and_a_bare_dismiss_say_what_the_old_app_said() {
 }
 
 /// The cards the translator built from Claude's recorded asks are the domain builders' cards for the same raw asks,
-/// and the answers it wrote are the domain's payloads: the real driver and FakeBackend share one card and answer path.
+/// and the answers it wrote are the domain's payloads: the driver and the domain share one card and answer path.
 #[test]
 fn recorded_asks_become_the_domain_builders_cards() {
     let tea = |_: &RequestCard| answers(&[("Tea or coffee?", &["Tea"])]);

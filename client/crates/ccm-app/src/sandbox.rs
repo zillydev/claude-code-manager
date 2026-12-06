@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ccm_core::RealBackend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::real::scratch::Scratch;
 use ccm_core::real::{EnvRoots, LoginPath, RealConfig, os_offset_at, wall_clock};
-use ccm_core::{Backend, RealBackend};
 
 /// Where a headless run keeps its settings and session meta.
 pub const CONFIG_ENV: &str = "CLAUDE_CODE_MANAGER_CONFIG_DIR";
@@ -26,7 +26,7 @@ pub fn roots(scratch: &Scratch) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), 
 
 /// The real backend on the folders a headless test run's environment names; CLIs from its `PATH`, started only in a
 /// scratch folder.
-pub fn sandboxed() -> Result<Arc<dyn Backend>, String> {
+pub fn sandboxed() -> Result<Arc<RealBackend>, String> {
     let scratch = Scratch::from_env()?;
     let (home, claude, agy_home, agy_root) = roots(&scratch)?;
     scratch.check("HOME", &home)?;

@@ -310,7 +310,7 @@ impl State {
         }
     }
 
-    /// Stops the backend: `on_quit` calls it in every open window, so `Backend::shutdown` is idempotent.
+    /// Stops the backend: `on_quit` calls it in every open window, so `RealBackend::shutdown` is idempotent.
     pub fn shutdown(&mut self) {
         self.shared.backend().shutdown();
     }

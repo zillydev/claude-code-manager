@@ -1,9 +1,7 @@
 //! The session Details popover's figures: models with their efforts, token totals and the session's length, worded as
 //! the Tauri app words them.
 
-use std::collections::BTreeMap;
-
-use crate::backend::transcript::{EffortUsage, ModelUsage, Turn, TurnKind, TurnStats};
+use crate::backend::transcript::{ModelUsage, TurnStats};
 use crate::session::Provider;
 
 /// A model as the transcript names it everywhere: no `claude-`, no trailing `-YYYYMMDD`.
@@ -87,44 +85,10 @@ pub fn lifetime(stats: &TurnStats, provider: Provider) -> Lifetime {
     }
 }
 
-/// Model use summed from the turns, for a render that carries no store totals: a reply counts a line per API message
-/// line (one when it has no message ids), each at the reply's effort. Most used first, ties by name.
-pub fn models_from_turns(turns: &[Turn]) -> Vec<ModelUsage> {
-    let mut counts: BTreeMap<&str, (u32, BTreeMap<&str, u32>)> = BTreeMap::new();
-    for turn in turns {
-        let TurnKind::Assistant { model: Some(model), effort, .. } = &turn.kind else { continue };
-        let lines = u32::try_from(turn.message_ids.len().max(1)).unwrap_or(u32::MAX);
-        let (count, efforts) = counts.entry(model).or_default();
-        *count = count.saturating_add(lines);
-        if let Some(effort) = effort {
-            let e = efforts.entry(effort).or_default();
-            *e = e.saturating_add(lines);
-        }
-    }
-    let mut models: Vec<ModelUsage> = counts
-        .into_iter()
-        .map(|(model, (lines, efforts))| {
-            let mut efforts: Vec<EffortUsage> =
-                efforts.into_iter().map(|(effort, lines)| EffortUsage { effort: effort.to_owned(), lines }).collect();
-            efforts.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.effort.cmp(&b.effort)));
-            ModelUsage { model: model.to_owned(), lines, efforts }
-        })
-        .collect();
-    models.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.model.cmp(&b.model)));
-    models
-}
-
-/// From the earliest turn's time to the latest's, in whole seconds; `None` when no turn has a time.
-pub fn duration_from_turns(turns: &[Turn]) -> Option<u64> {
-    let times = turns.iter().filter_map(|t| t.at_ms);
-    let (first, last) = (times.clone().min()?, times.max()?);
-    u64::try_from((last - first) / 1_000).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appearance::testkit::{assistant, text, user};
+    use crate::backend::transcript::EffortUsage;
 
     fn usage(model: &str, lines: u32, efforts: &[(&str, u32)]) -> ModelUsage {
         let efforts = efforts.iter().map(|(e, n)| EffortUsage { effort: (*e).to_owned(), lines: *n }).collect();
@@ -178,23 +142,5 @@ mod tests {
         let agy = TurnStats { cache_write_tokens: 0, input_tokens: 49_000, ..stats };
         assert_eq!(lifetime(&agy, Provider::Agy).parts, "9k in · 1k out · 40k cache-r");
         assert_eq!(lifetime(&agy, Provider::Claude).parts, "9k in · 1k out · 0 cache-w · 40k cache-r");
-    }
-
-    #[test]
-    fn models_and_duration_sum_from_the_turns() {
-        let reply = |model: &str, effort: Option<&str>, lines: usize, at: i64| {
-            let mut t = assistant(&["a"], vec![text("x")]);
-            t.kind = TurnKind::Assistant { model: Some(model.into()), effort: effort.map(Into::into), blocks: Vec::new() };
-            t.message_ids = vec!["m".to_owned(); lines];
-            t.at_ms = Some(at);
-            t
-        };
-        let mut first = user("u", "hi");
-        first.at_ms = Some(1_000);
-        let turns =
-            [first, reply("opus", Some("high"), 2, 5_000), reply("sonnet", None, 1, 9_000), reply("opus", Some("low"), 0, 3_726_000)];
-        assert_eq!(models_from_turns(&turns), [usage("opus", 3, &[("high", 2), ("low", 1)]), usage("sonnet", 1, &[])]);
-        assert_eq!(duration_from_turns(&turns), Some(3_725));
-        assert_eq!(duration_from_turns(&[user("u", "no time")]), None);
     }
 }

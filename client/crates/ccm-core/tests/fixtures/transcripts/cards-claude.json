@@ -164,11 +164,11 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000001",
             "name": "Edit",
-            "input_json": "{\"file_path\":\"/fake/code/core/src/cache.rs\",\"new_string\":\"fn key(p: &Path, inode: u64) -> String {\\n    format!(\\\"{}#{inode}\\\", p.display())\\n}\",\"old_string\":\"fn key(p: &Path) -> String {\\n    p.display().to_string()\\n}\"}",
-            "summary": "/fake/code/core/src/cache.rs",
+            "input_json": "{\"file_path\":\"/work/code/core/src/cache.rs\",\"new_string\":\"fn key(p: &Path, inode: u64) -> String {\\n    format!(\\\"{}#{inode}\\\", p.display())\\n}\",\"old_string\":\"fn key(p: &Path) -> String {\\n    p.display().to_string()\\n}\"}",
+            "summary": "/work/code/core/src/cache.rs",
             "result": {
               "tool_id": "toolu_00000e01_000001",
-              "text": "The file /fake/code/core/src/cache.rs has been updated.",
+              "text": "The file /work/code/core/src/cache.rs has been updated.",
               "is_error": false,
               "images": [],
               "file_changes": null
@@ -178,11 +178,11 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000002",
             "name": "Write",
-            "input_json": "{\"content\":\"//! New module.\\npub fn hello() -> &'static str {\\n    \\\"hi\\\"\\n}\\n\",\"file_path\":\"/fake/code/core/src/new.rs\"}",
-            "summary": "/fake/code/core/src/new.rs",
+            "input_json": "{\"content\":\"//! New module.\\npub fn hello() -> &'static str {\\n    \\\"hi\\\"\\n}\\n\",\"file_path\":\"/work/code/core/src/new.rs\"}",
+            "summary": "/work/code/core/src/new.rs",
             "result": {
               "tool_id": "toolu_00000e01_000002",
-              "text": "File created successfully at: /fake/code/core/src/new.rs",
+              "text": "File created successfully at: /work/code/core/src/new.rs",
               "is_error": false,
               "images": [],
               "file_changes": null
@@ -192,11 +192,11 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000003",
             "name": "MultiEdit",
-            "input_json": "{\"edits\":[{\"new_string\":\"const a = 2;\",\"old_string\":\"const a = 1;\"},{\"new_string\":\"let b = 'y';\",\"old_string\":\"let b = 'x';\"}],\"file_path\":\"/fake/code/web/app.ts\"}",
-            "summary": "/fake/code/web/app.ts",
+            "input_json": "{\"edits\":[{\"new_string\":\"const a = 2;\",\"old_string\":\"const a = 1;\"},{\"new_string\":\"let b = 'y';\",\"old_string\":\"let b = 'x';\"}],\"file_path\":\"/work/code/web/app.ts\"}",
+            "summary": "/work/code/web/app.ts",
             "result": {
               "tool_id": "toolu_00000e01_000003",
-              "text": "Applied 2 edits to /fake/code/web/app.ts",
+              "text": "Applied 2 edits to /work/code/web/app.ts",
               "is_error": false,
               "images": [],
               "file_changes": null
@@ -206,8 +206,8 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000004",
             "name": "NotebookEdit",
-            "input_json": "{\"cell_id\":\"c3\",\"new_source\":\"df.describe()\",\"notebook_path\":\"/fake/code/nb/analysis.ipynb\"}",
-            "summary": "/fake/code/nb/analysis.ipynb",
+            "input_json": "{\"cell_id\":\"c3\",\"new_source\":\"df.describe()\",\"notebook_path\":\"/work/code/nb/analysis.ipynb\"}",
+            "summary": "/work/code/nb/analysis.ipynb",
             "result": {
               "tool_id": "toolu_00000e01_000004",
               "text": "Updated cell c3",
@@ -296,7 +296,7 @@
               "file_changes": {
                 "files": [
                   {
-                    "path": "/fake/code/README.md",
+                    "path": "/work/code/README.md",
                     "created": false,
                     "hunks": [
                       {
@@ -313,7 +313,7 @@
                     ]
                   },
                   {
-                    "path": "/fake/code/NOTES.md",
+                    "path": "/work/code/NOTES.md",
                     "created": true,
                     "hunks": [
                       {
@@ -425,8 +425,8 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000009",
             "name": "Read",
-            "input_json": "{\"file_path\":\"/fake/code/docs/shot.png\"}",
-            "summary": "/fake/code/docs/shot.png",
+            "input_json": "{\"file_path\":\"/work/code/docs/shot.png\"}",
+            "summary": "/work/code/docs/shot.png",
             "result": {
               "tool_id": "toolu_00000e01_000009",
               "text": "[image]",
@@ -444,7 +444,7 @@
             "type": "tool_call",
             "id": "toolu_00000e01_000010",
             "name": "Grep",
-            "input_json": "{\"path\":\"/fake/code/core\",\"pattern\":\"fn key\"}",
+            "input_json": "{\"path\":\"/work/code/core\",\"pattern\":\"fn key\"}",
             "summary": "fn key",
             "result": {
               "tool_id": "toolu_00000e01_000010",
@@ -1018,7 +1018,7 @@
         "blocks": [
           {
             "type": "text",
-            "text": "Here is the settings page after the fix:\n\n![The settings page](/fake/shots/after.png)\n\nThe one before is `/fake/shots/before.png`, and the crash dialog was `~/shots/crash.png`.\n\n![](/fake/shots/gone.png)"
+            "text": "Here is the settings page after the fix:\n\n![The settings page](/work/shots/after.png)\n\nThe one before is `/work/shots/before.png`, and the crash dialog was `~/shots/crash.png`.\n\n![](/work/shots/gone.png)"
           }
         ]
       }

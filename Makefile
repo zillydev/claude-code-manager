@@ -122,7 +122,7 @@ smoke-real:
 HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
 
 # The Rust client (client/), outside the heavy-test lock since nothing here is timed, so sibling worktrees test at once:
-# the in-process tests run directly and the binary's only through app-tests.sh. perf/* and l4/* are built, not run.
+# the in-process tests run directly and the binary's only through app-tests.sh. perf/* and live/* are built, not run.
 test-client:
 	python3 -B scripts/check
 	cd client && cargo fmt --check
@@ -136,7 +136,7 @@ test-client:
 	bash client/scripts/tests/bundle_app_test.sh </dev/null
 	bash client/scripts/tests/install_app_test.sh </dev/null
 
-# The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's l4 walks on the installed
+# The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
 # claude and agy at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
 # `finished in` must stay under the budget. Real model turns, so never part of `test` or `proofs`.
 LIVE_BUDGET_S := 45

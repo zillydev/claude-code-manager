@@ -1,9 +1,8 @@
 //! The close and quit guards through the very `fn`s `ccm_ui::app` registers as `on_close_request`, `on_quit_request` and
-//! `on_close`, deciding by `Backend::guard`: a blocked close draws a dialog naming what runs, whose "anyway" asks Rune to
+//! `on_close`, deciding by `RealBackend::guard`: a blocked close draws a dialog naming what runs, whose "anyway" asks Rune to
 //! close or quit (`rt.shell_request`) and whose Cancel and Escape dismiss it. Rune's in-process `Runtime` keeps no App
 //! hooks, so the binary's `--script` walks cover Rune delivering them.
 
-use ccm_core::Backend;
 use ccm_domain::CloseDecision;
 use ccm_ui::State;
 use ccm_ui::state::{close_request, on_close, quit_request};

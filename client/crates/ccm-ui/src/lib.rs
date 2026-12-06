@@ -1,5 +1,5 @@
-//! Claude Code Manager's Rune views, design tokens and window wiring, driven only through
-//! `ccm_core::Backend`, so every view runs deterministically on `FakeBackend` under Rune's virtual clock.
+//! Claude Code Manager's Rune views, design tokens and window wiring over `ccm_core::RealBackend`: tests point it at
+//! fixture folders and recorded CLIs and drive the views under Rune's virtual clock.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,7 +16,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use ccm_core::{Backend, FakeBackend};
+use ccm_core::RealBackend;
 use ccm_domain::window::MAIN_LABEL;
 use ccm_domain::{SessionId, WindowKey};
 pub use rune;
@@ -29,12 +29,12 @@ pub const RUNE_REV: &str = "86df731b";
 
 /// The app on `backend`: its first window, keyed `main#<nonce>`, whose `on_ready` hands its native handle to the
 /// shared registry. The binary runs it; tests call `headless_runtime` on it.
-pub fn app(backend: Arc<dyn Backend>) -> App<State> {
+pub fn app(backend: Arc<RealBackend>) -> App<State> {
     app_drawing(backend, views::transcript::capture::render)
 }
 
 /// `app` with Copy as image drawn by `draw`.
-pub fn app_drawing(backend: Arc<dyn Backend>, draw: state::capture::Draw) -> App<State> {
+pub fn app_drawing(backend: Arc<RealBackend>, draw: state::capture::Draw) -> App<State> {
     let shared = Shared::new(backend, draw);
     let key = shared.open_window(MAIN_LABEL, None);
     let (registry, ready) = (Arc::clone(&shared), key.clone());
@@ -73,9 +73,8 @@ fn spec() -> AppSpec<State> {
     }
 }
 
-/// `AppSpec` needs a capture-free first state; `App::init` replaces it with the real one.
+/// `AppSpec` needs a capture-free first state, but every window sets `App::init`, which Rune builds the first state
+/// from instead (rune app.rs:1337), so this is never called.
 fn detached() -> State {
-    let shared = Shared::new(Arc::new(FakeBackend::new()), views::transcript::capture::render);
-    let key = shared.open_window(MAIN_LABEL, None);
-    State::new(shared, key, None)
+    unreachable!("every ccm-ui window sets App::init, so Rune never calls AppSpec::init")
 }

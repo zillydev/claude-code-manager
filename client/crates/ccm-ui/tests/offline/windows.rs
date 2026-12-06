@@ -3,7 +3,7 @@
 //! router learns what each shows (a link for a session goes to the window opened for it). Whether Rune focuses a window
 //! or reports its number is a real-window check, not one these tests make.
 
-use ccm_core::{Backend, Command};
+use ccm_core::Command;
 use ccm_domain::SessionState::Idle;
 use ccm_ui::state::Tab;
 

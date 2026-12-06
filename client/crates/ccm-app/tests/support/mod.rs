@@ -2,7 +2,7 @@
 //! (`Store`), its CLIs `ccm-replay` playing recorded traces. Rune's `--script --snap --tree` renders offscreen on the
 //! virtual clock, so there is no window, and nothing reads or writes the user's data: each run gets its own HOME, Rune
 //! dirs root, Claude config folder, agy home and app config folder under the test's temp folder. `live` streams
-//! `--realtime` runs instead, on laid-out fixtures or, for L4, on a test's own sandbox (`live_sandbox`).
+//! `--realtime` runs instead, on laid-out fixtures or, for the live walks, on a test's own sandbox (`live_sandbox`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
@@ -12,7 +12,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ccm_core::persist::{ConfigDir, MetaStore};
+use ccm_core::store::{DiscoverCache, SessionFile};
 use ccm_domain::backend::meta::MetaDoc;
+use ccm_domain::backend::transcript::Transcript;
 use serde_json::Value;
 
 #[allow(dead_code)]
@@ -25,7 +27,7 @@ pub mod gpu_slot;
 pub mod replay;
 #[path = "../../../ccm-ui/tests/shared/elements.rs"]
 mod shared;
-// l3's dry run spawns the live walks on the fake and leaves the sandbox's checks to l4.
+// The offline target's dry run spawns the live walks on the fixtures and leaves the sandbox's checks to the live one.
 #[allow(dead_code)]
 pub mod live;
 #[allow(dead_code)]
@@ -100,14 +102,7 @@ pub fn replies(root: &Path, id: &str) -> Vec<String> {
 /// Lays `seed` out in `dir` and points `command` at it: Claude's config dir, agy's home, the app's config dir and a
 /// `PATH` whose `claude` and `agy` are `ccm-replay` (a session no trace names starts nothing). Returns the ids.
 pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
-    let ids = match seed.store {
-        Store::Fixtures => fixtures::lay_out(dir),
-        Store::Long => {
-            let mut ids = fixtures::lay_out(dir);
-            ids.insert("long".into(), fixtures::long_session(dir, 2_000));
-            ids
-        }
-    };
+    let ids = lay_store(seed.store, dir);
     let config = ConfigDir::new(dir.join("config"));
     std::fs::create_dir_all(config.path()).unwrap_or_else(|e| panic!("{}: {e}", config.path().display()));
     if let Some(meta) = seed.meta {
@@ -126,6 +121,31 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
         .env("CCM_AGY_HOME", &agy_home)
         .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", config.path());
     ids
+}
+
+/// Lays `store` out under `dir`: its sessions' ids by fixture name.
+fn lay_store(store: Store, dir: &Path) -> Ids {
+    let mut ids = fixtures::lay_out(dir);
+    if let Store::Long = store {
+        ids.insert("long".into(), fixtures::long_session(dir, 2_000));
+    }
+    ids
+}
+
+/// `store` laid out in a folder `name` of its own and read back as the app's store reads it: each of `fixtures`' id
+/// and transcript, for a script's keys.
+pub fn read_back<const N: usize>(name: &str, store: Store, fixtures: [&str; N]) -> [(String, Transcript); N] {
+    let dir = claim(name);
+    let ids = lay_store(store, &dir);
+    let roots = ccm_core::store::Roots { claude: Some(dir.join("claude")), agy: None };
+    let store = ccm_core::store::Store::new(roots, DiscoverCache::in_memory());
+    let rows = store.discover().unwrap_or_else(|e| panic!("{name}: discovering the fixtures: {e}")).rows;
+    fixtures.map(|fixture| {
+        let id = ids.get(fixture).cloned().unwrap_or_else(|| panic!("{name}: no fixture {fixture:?}"));
+        let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("{name}: discovery lists no {fixture}"));
+        let opened = store.open(&SessionFile::from(row), None).unwrap_or_else(|e| panic!("{name}: opening {fixture}: {e}"));
+        (id, opened.transcript)
+    })
 }
 
 /// Set only by `client/scripts/app-tests.sh`, once its structure gates and the tooling test passed.

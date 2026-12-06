@@ -126,7 +126,7 @@ fn hit(h: MessageHit, text: &str) -> Option<FindHit> {
 }
 
 /// The byte range of every case-insensitive, non-overlapping occurrence of `needle` in `haystack`, in order.
-pub(crate) fn match_ranges(haystack: &str, needle: &str) -> Vec<(u32, u32)> {
+fn match_ranges(haystack: &str, needle: &str) -> Vec<(u32, u32)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some((start, end)) = haystack.get(from..).and_then(|rest| find_ci(rest, needle)) {
@@ -137,7 +137,7 @@ pub(crate) fn match_ranges(haystack: &str, needle: &str) -> Vec<(u32, u32)> {
 }
 
 /// The byte range of `needle`'s first case-insensitive occurrence in `haystack`; `None` for an empty needle.
-pub(crate) fn find_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+fn find_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
     if needle.is_empty() {
         return None;
     }

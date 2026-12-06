@@ -1,4 +1,4 @@
-//! The fake CLI's side of a turn: Agy opening its session, a prompt starting, the interrupt, the turn's end.
+//! The model CLI's side of a turn: Agy opening its session, a prompt starting, the interrupt, the turn's end.
 
 use super::{Harness, Wire};
 use crate::backend::chat::{ChatEvent, PromptStage, RunState};
@@ -58,7 +58,7 @@ impl Harness {
     }
 
     /// The running turn ends: Claude starts a starter it has not yet reported, Agy reports each steer's fate, the
-    /// started prompts complete, Agy's starters are answered by the prompt RPC's reply, then `TurnEnded`. The fake
+    /// started prompts complete, Agy's starters are answered by the prompt RPC's reply, then `TurnEnded`. The model
     /// withdraws a detached card with the turn that ran over it.
     pub(super) fn end_turn(&mut self, interrupted: bool) {
         if !self.agy {
