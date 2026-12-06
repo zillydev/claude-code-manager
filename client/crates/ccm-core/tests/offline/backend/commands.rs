@@ -147,7 +147,7 @@ fn settings_reach_every_window_and_the_next_cli_start() {
     let mut rig = Rig::new();
     rig.send(Command::LoadSettings);
     let Event::Settings(config) = rig.until("the settings", |e| matches!(e, Event::Settings(_))) else { panic!() };
-    assert!(config.sessions.agy.binary_path.ends_with("fake-agy-acp"), "the file the rig wrote");
+    assert!(config.sessions.agy.binary_path.ends_with("bin/agy"), "the file the rig wrote");
     let Event::AgyProgram { found } = rig.until("where agy is", |e| matches!(e, Event::AgyProgram { .. })) else { panic!() };
     assert_eq!(found, Ok(config.sessions.agy.binary_path.clone()), "the explicit binary resolves to itself");
     let mut next = config.clone();

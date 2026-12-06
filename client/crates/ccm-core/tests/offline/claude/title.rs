@@ -6,17 +6,15 @@ use std::path::{Path, PathBuf};
 
 use ccm_core::claude::{Translator, title_hint};
 use ccm_core::driver::{DriverInput, DriverSpec, TitleHint};
-use ccm_core::timing::poll_until;
-use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId};
+use ccm_domain::backend::chat::PromptId;
 use serde_json::{Value, json};
 
 use super::driver::Host;
 use super::parsed;
-use crate::{NEVER, ended, sid};
+use crate::cli::{asked, logged_until, path};
+use crate::{ended, sid};
 
 const PROMPT: &str = "Fix the flaky login test in auth_test.rs";
-/// What `scripts/fake-claude` names a session from `PROMPT`: its first four words.
-const FAKE_TITLE: &str = "Titled Fix the flaky login";
 
 /// The hint of a session whose file has no title and no prompt yet, as a new session's is.
 const NEW: Option<TitleHint> = Some(TitleHint { first_prompt: None });
@@ -150,27 +148,23 @@ fn a_titled_session_never_asks_and_a_long_prompt_is_cut_to_what_claude_reads() {
     assert_eq!(asks[0]["request"]["description"].as_str().map(|d| d.chars().count()), Some(2000));
 }
 
-fn ai_titles(host: &Host) -> Vec<String> {
-    let lines = host.session_lines();
-    lines.iter().filter(|l| l["type"] == "ai-title").filter_map(|l| l["aiTitle"].as_str().map(str::to_string)).collect()
-}
-
-/// A round trip after the turn: the stand-in serves stdin in order, so any ask written before it has been answered.
-fn settle(host: &mut Host) {
+/// A replay of `turn-reply` logging its stdin, `edit` changing the spec last, run through one turn of `PROMPT`; the
+/// descriptions of the title asks the driver wrote. A round trip after the turn is logged behind any ask written first.
+fn title_asks(edit: impl FnOnce(&mut DriverSpec)) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let log = dir.path().join("stdin.jsonl");
+    let mut host = Host::replay_with("turn-reply", &["--log".into(), path(&log)], edit);
+    host.send(PROMPT, false);
+    host.until("the turn's end", ended);
     host.input(DriverInput::SetEffort { effort: Some("high".into()) });
-    host.until("the effort's settings", |e| matches!(e, ChatEvent::Settings(Applied { effort: Some(e), .. }) if e == "high"));
+    let lines = logged_until(&log, "the effort", |l| asked(l, "apply_flag_settings"));
+    let asks = lines.iter().filter(|l| asked(l, "generate_session_title"));
+    asks.map(|l| l["request"]["description"].as_str().unwrap_or_default().to_owned()).collect()
 }
 
 #[test]
-fn a_new_sessions_file_gets_one_ai_title_line_after_its_first_turn() {
-    let mut host = Host::fake();
-    host.send(PROMPT, false);
-    host.until("the turn's end", ended);
-    assert!(poll_until(NEVER, || ai_titles(&host) == [FAKE_TITLE]), "the file's titles: {:?}", ai_titles(&host));
-    host.send("And now the signup test too, please", false);
-    host.until("the second turn's end", ended);
-    settle(&mut host);
-    assert_eq!(ai_titles(&host), [FAKE_TITLE], "one title line");
+fn a_new_session_asks_claude_for_its_title_with_its_first_prompt_once_its_turn_ends() {
+    assert_eq!(title_asks(|_| {}), [PROMPT]);
 }
 
 /// A user line of `text`, with `flags` among its keys.
@@ -236,36 +230,23 @@ fn a_session_files_hint_is_its_first_typed_prompt_until_it_holds_a_title() {
 }
 
 #[test]
-fn a_resumed_untitled_session_is_titled_by_its_first_prompt() {
-    let mut host = Host::fake_with(|spec| resume(spec, &untitled()));
-    host.send(PROMPT, false);
-    host.until("the turn's end", ended);
-    let titled = || ai_titles(&host) == ["Titled Rename the sidebar component"];
-    assert!(poll_until(NEVER, titled), "the file's titles: {:?}", ai_titles(&host));
+fn a_resumed_untitled_session_asks_with_its_files_first_prompt() {
+    assert_eq!(title_asks(|spec| resume(spec, &untitled())), ["Rename the sidebar component in the app"]);
 }
 
 #[test]
 fn a_titled_session_is_never_asked_for_a_title() {
-    // The hint, not the file, decides: an untitled file shows any ask as a new line.
-    let mut host = Host::fake_with(|spec| {
+    // The hint, not the file, decides: the file holds no title.
+    let asks = title_asks(|spec| {
         resume(spec, &[user("earlier", &json!({}))]);
         spec.title = None;
     });
-    host.send(PROMPT, false);
-    host.until("the turn's end", ended);
-    settle(&mut host);
-    assert!(host.session_lines().len() > 1, "the resumed turn wrote to the file");
-    assert_eq!(ai_titles(&host), Vec::<String>::new());
+    assert_eq!(asks, Vec::<String>::new());
 }
 
 #[test]
 fn a_session_whose_cli_opts_out_of_nonessential_traffic_is_never_asked_for_a_title() {
     for key in ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] {
-        let mut host = Host::fake_with(|spec| spec.env.push((key.into(), "1".into())));
-        host.send(PROMPT, false);
-        host.until("the turn's end", ended);
-        settle(&mut host);
-        assert!(!host.session_lines().is_empty(), "the turn wrote the file");
-        assert_eq!(ai_titles(&host), Vec::<String>::new(), "{key} keeps Claude's title call off");
+        assert_eq!(title_asks(|spec| spec.env.push((key.into(), "1".into()))), Vec::<String>::new(), "{key} keeps Claude's title call off");
     }
 }

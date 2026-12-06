@@ -1,6 +1,7 @@
-//! Hosts over the real `ClaudeDriverFactory` against `scripts/fake-claude` (python3 -I, a temp `CLAUDE_CONFIG_DIR`).
+//! Hosts over the real `ClaudeDriverFactory` against `ccm-replay` playing Claude Code 2.1.332's recordings (a temp
+//! `CLAUDE_CONFIG_DIR`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ccm_core::claude::ClaudeDriverFactory;
@@ -10,21 +11,17 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptStage};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::session::{Provider, SessionId};
 
-use super::{Harness, path};
+use super::Harness;
+use crate::cli::{REPLAY, asked, claude_trace, fifo, hold, logged, path, script};
+use crate::store::{line, user};
 use crate::{MAIN, NEVER, ended};
 
-fn fake_claude() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/fake-claude")
-}
-
-fn harness() -> Harness {
-    Harness::with(Arc::new(ClaudeDriverFactory), |launch, dir| {
-        launch.claude = Cli {
-            program: "python3".into(),
-            args: vec!["-I".into(), path(&fake_claude())],
-            env: Vec::new(),
-            env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()],
-        };
+/// Hosts whose every Claude replays `trace` with the flags `flags` gives for the temp folder.
+fn harness(trace: &str, flags: impl FnOnce(&Path) -> Vec<String> + 'static) -> Harness {
+    let trace = claude_trace(trace);
+    Harness::with(Arc::new(ClaudeDriverFactory), move |launch, dir| {
+        let args = std::iter::once(trace).chain(flags(dir)).collect();
+        launch.claude = Cli { program: REPLAY.into(), args, env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] };
         launch.claude_config_dir = Some(dir.join("claude"));
     })
 }
@@ -35,35 +32,18 @@ fn streamed(h: &mut Harness, session: &SessionId) -> String {
 }
 
 #[test]
-fn a_claude_session_replies_queues_asks_and_ends_with_its_group() {
-    let mut h = harness();
+fn a_claude_session_stops_its_turn_runs_the_queued_prompt_and_ends_with_its_group() {
+    let mut h = harness("interrupt-queued", |_| Vec::new());
     h.window(MAIN);
     let s = h.session(Provider::Claude);
-    h.send(&s, MAIN, "hello there");
-    h.chat_until(&s, "the reply's end", ended);
-    assert!(streamed(&mut h, &s).contains("Echo: hello there"));
-
-    h.send(&s, MAIN, "hold");
+    h.send(&s, MAIN, "sleep");
     h.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
-    let queued = h.send(&s, MAIN, "after the stop");
+    let queued = h.send(&s, MAIN, "after the interrupt");
     h.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
     h.chat(&s, MAIN, ChatCommand::Stop);
     h.chat_until(&s, "the stopped turn", |e| matches!(e, ChatEvent::TurnEnded { interrupted: true, .. }));
     h.chat_until(&s, "the queued prompt's turn", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Completed });
-    assert!(streamed(&mut h, &s).contains("Echo: after the stop"));
-
-    h.send(&s, MAIN, "ask");
-    let asked = h.chat_until(&s, "the question", |e| matches!(e, ChatEvent::Request { .. }));
-    let ChatEvent::Request { card } = asked.event else { panic!() };
-    let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
-    let pick = Answer { chosen: vec![questions[0].options[0].value.clone()], typed: None };
-    let answer = RequestAnswer::Answers { answers: vec![(questions[0].key.clone(), pick)] };
-    h.chat(&s, MAIN, ChatCommand::Answer { request: card.id.clone(), answer: answer.clone() });
-    h.chat(&s, MAIN, ChatCommand::Answer { request: card.id.clone(), answer });
-    h.chat_until(&s, "the answered turn's end", ended);
-    let settles = h.chats(&s).into_iter().filter(|e| matches!(e, ChatEvent::RequestSettled { ok: true, .. })).count();
-    assert_eq!(settles, 1, "a double answer reached Claude once");
-    assert!(streamed(&mut h, &s).contains("You picked First option"));
+    assert!(streamed(&mut h, &s).contains("after the interrupt"));
 
     let pgid = h.hosts.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     h.hosts.shutdown();
@@ -72,11 +52,54 @@ fn a_claude_session_replies_queues_asks_and_ends_with_its_group() {
 }
 
 #[test]
-fn a_claude_crash_returns_the_queued_prompt() {
-    let mut h = harness();
+fn a_double_answer_reaches_claude_once() {
+    let mut h = harness("question", |dir| vec!["--log".into(), path(&dir.join("stdin.jsonl"))]);
     h.window(MAIN);
     let s = h.session(Provider::Claude);
-    h.send(&s, MAIN, "hold");
+    h.send(&s, MAIN, "ask");
+    let asked_card = h.chat_until(&s, "the question", |e| matches!(e, ChatEvent::Request { .. }));
+    let ChatEvent::Request { card } = asked_card.event else { panic!() };
+    let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
+    let pick = Answer { chosen: vec![questions[0].options[0].value.clone()], typed: None };
+    let answer = RequestAnswer::Answers { answers: vec![(questions[0].key.clone(), pick)] };
+    h.chat(&s, MAIN, ChatCommand::Answer { request: card.id.clone(), answer: answer.clone() });
+    h.chat(&s, MAIN, ChatCommand::Answer { request: card.id.clone(), answer });
+    h.chat_until(&s, "the answered turn's end", ended);
+    let settles = h.chats(&s).into_iter().filter(|e| matches!(e, ChatEvent::RequestSettled { ok: true, .. })).count();
+    assert_eq!(settles, 1);
+    // Any second answer would be written before the title ask the turn's end sends.
+    let log = h.dir.path().join("stdin.jsonl");
+    let lines = crate::cli::logged_until(&log, "the title ask", |l| asked(l, "generate_session_title"));
+    let answers = lines.iter().filter(|l| l["type"] == "control_response").count();
+    assert_eq!(answers, 1, "a double answer reached Claude once: {:#?}", logged(&log));
+    h.hosts.shutdown();
+}
+
+/// The first Claude plays `interrupt-queued`, writing its prompt's line as it echoes it; one started with `--resume`
+/// plays `turn-reply` to its end. Every launch's argv goes to `argv`.
+fn crash_then_resume(dir: &Path) -> Cli {
+    let recorded = crate::claude::recording("interrupt-queued").session();
+    let prompt = dir.join("prompt.jsonl");
+    std::fs::write(&prompt, line(user("sleep"), recorded.as_str(), 1, None, 1)).unwrap_or_else(|e| panic!("{e}"));
+    let (argv, first, resumed) = (path(&dir.join("argv")), claude_trace("interrupt-queued"), claude_trace("turn-reply"));
+    let body = format!(
+        "echo \"$@\" >> '{argv}'\ncase \" $* \" in *' --resume '*) exec '{REPLAY}' '{resumed}' \"$@\";; esac\n\
+         exec '{REPLAY}' '{first}' --append '{}' --after '\"type\":\"user\"' \"$@\"",
+        path(&prompt)
+    );
+    let program = script(&dir.join("claude.sh"), &body);
+    Cli { program, args: Vec::new(), env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] }
+}
+
+#[test]
+fn a_claude_crash_returns_the_queued_prompt_and_the_next_send_resumes_the_file() {
+    let mut h = Harness::with(Arc::new(ClaudeDriverFactory), |launch, dir| {
+        launch.claude = crash_then_resume(dir);
+        launch.claude_config_dir = Some(dir.join("claude"));
+    });
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.send(&s, MAIN, "sleep");
     h.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     let queued = h.send(&s, MAIN, "never read");
     h.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
@@ -87,19 +110,25 @@ fn a_claude_crash_returns_the_queued_prompt() {
     assert!(matches!(exit.event, ChatEvent::Exit { exit } if !exit.closed && exit.during_turn));
     assert_eq!(h.returned_texts(&s), ["never read"]);
     assert!(wait_group_gone(pgid, NEVER));
-    h.send(&s, MAIN, "again");
-    h.chat_until(&s, "a new host's reply", ended);
-    assert!(streamed(&mut h, &s).contains("Echo: again"), "the next send starts a new host, resuming the file");
+
+    let again = h.send(&s, MAIN, "again");
+    h.chat_until(&s, "the resumed host's reply", |e| *e == ChatEvent::Prompt { prompt: again.clone(), stage: PromptStage::Completed });
+    assert!(streamed(&mut h, &s).ends_with("`wc -l` reports 3 lines."));
+    let argv = std::fs::read_to_string(h.dir.path().join("argv")).unwrap_or_else(|e| panic!("{e}"));
+    let launches: Vec<&str> = argv.lines().collect();
+    assert_eq!(launches.len(), 2, "{argv}");
+    assert!(launches[0].contains(&format!("--session-id {s}")), "a new session first: {argv}");
+    assert!(launches[1].contains(&format!("--resume {s}")), "the next send resumes the file the crash left: {argv}");
     h.hosts.shutdown();
 }
 
 #[test]
 fn a_claude_crash_settles_the_lines_claude_wrote_before_its_exit() {
-    let mut h = harness();
+    // The question's line and its request are out; the replay holds before its block's stop, never released.
+    let mut h = harness("question", |dir| hold("content_block_stop", &fifo(dir, "never")));
     h.window(MAIN);
     let s = h.session(Provider::Claude);
-    // The question's line and its request are out; the stand-in holds before its block's stop (its 17th line).
-    h.send(&s, MAIN, "ask hold=@17");
+    h.send(&s, MAIN, "ask");
     h.chat_until(&s, "the question", |e| matches!(e, ChatEvent::Request { .. }));
     assert!(!h.chats(&s).iter().any(|e| matches!(e, ChatEvent::BlockStop { .. } | ChatEvent::Settled { .. })), "held before the stop");
     let pgid = h.hosts.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));

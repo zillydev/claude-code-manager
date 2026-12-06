@@ -1,5 +1,5 @@
 //! A new session's model menu before its first send, through `RealBackend`: showing a session of a provider nothing
-//! has cached asks its CLI (the stand-ins' `initialize` and `agy models`), whose answer every window hears as
+//! has cached asks its CLI (`initialize` and `agy models` as recorded), whose answer every window hears as
 //! `Event::ProviderInfo` and `chat-info.rune.json` keeps, with no host started and no session file written.
 
 use ccm_core::persist::InfoStore;

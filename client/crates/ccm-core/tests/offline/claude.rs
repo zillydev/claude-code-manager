@@ -1,5 +1,5 @@
 //! `ClaudeDriver`: the translator replaying sessions Claude Code 2.1.332 recorded (`tests/fixtures/claude-wire/`), the
-//! wire builders against the lines those sessions wrote, and the driver over `scripts/fake-claude` and `ccm-replay`.
+//! wire builders against the lines those sessions wrote, and the driver over `ccm-replay` playing them.
 
 mod ccm_replay;
 mod driver;
@@ -10,7 +10,6 @@ mod requests;
 mod scripted;
 mod title;
 mod turns;
-mod ultracode;
 mod wire;
 
 use std::path::{Path, PathBuf};

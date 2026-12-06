@@ -1,6 +1,6 @@
-//! `AgyDriver`: the translator against scripted and recorded ACP lines, and the driver against `scripts/fake-agy-acp`
-//! and `ccm-replay` under a temp HOME. Nothing waits on a clock: every wait is for the event itself, bounded by a
-//! deadline a passing run never reaches.
+//! `AgyDriver`: the translator against scripted and recorded ACP lines, and the driver against `ccm-replay` playing
+//! agy 1.5.22's recordings (`tests/fixtures/agy-wire/`) under a temp HOME. Nothing waits on a clock: every wait is for
+//! the event itself, bounded by a deadline a passing run never reaches.
 
 mod asks;
 mod ccm_replay;
@@ -20,21 +20,25 @@ use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use ccm_domain::session::SessionId;
 
 use crate::NEVER;
+use crate::cli::{REPLAY, agy_trace, path};
 
 const MINTED: &str = "00000000-0000-4000-8000-000000000001";
 
-fn fake() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-agy-acp")
+/// A replay of `trace` under `home` with `flags`, logging its stdin to `home/stdin.jsonl`.
+fn replay_args(trace: &str, home: &Path, flags: &[&str]) -> Vec<String> {
+    let log = path(&home.join("stdin.jsonl"));
+    [agy_trace(trace), "--log".into(), log].into_iter().chain(flags.iter().map(|f| (*f).to_owned())).collect()
 }
 
+/// A fresh session's spec for a replay of `acp-session` under `home`.
 fn spec(home: &Path, resume: bool) -> DriverSpec {
     DriverSpec {
         session: SessionId::new(MINTED).unwrap_or_else(|e| panic!("{e}")),
         cwd: home.to_path_buf(),
         resume,
-        program: fake(),
-        program_args: Vec::new(),
-        env: vec![("HOME".into(), home.display().to_string()), ("FAKE_AGY_ACP_LOG".into(), home.join("stdin.jsonl").display().to_string())],
+        program: PathBuf::from(REPLAY),
+        program_args: replay_args("acp-session", home, &[]),
+        env: vec![("HOME".into(), home.display().to_string())],
         env_remove: Vec::new(),
         model: None,
         effort: None,
@@ -44,7 +48,7 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
     }
 }
 
-/// A driver over the stand-in with everything it reported so far.
+/// A driver over a replay with everything it reported so far.
 struct Run {
     driver: Box<dyn ChatDriver>,
     events: mpsc::Receiver<ChatEvent>,
@@ -62,7 +66,14 @@ impl Run {
         Run::launch(home, |spec| spec.resume = resume)
     }
 
-    /// Starts the stand-in with `edit` applied to the test spec.
+    /// A replay of `trace` with `flags` ahead of the driver's arguments.
+    fn replay(trace: &str, flags: &[&str]) -> Run {
+        let home = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let args = replay_args(trace, home.path(), flags);
+        Run::launch(home, |spec| spec.program_args = args)
+    }
+
+    /// Starts the replay with `edit` applied to the test spec.
     fn launch(home: tempfile::TempDir, edit: impl FnOnce(&mut DriverSpec)) -> Run {
         let (tx, events) = mpsc::channel();
         let sink = Arc::new(move |event| {
@@ -119,10 +130,9 @@ impl Run {
         self.seen.iter().position(pred).unwrap_or_else(|| panic!("no {what} in {:#?}", self.seen))
     }
 
-    /// The lines the driver wrote to the stand-in's stdin, as JSON.
-    fn written(&self) -> Vec<serde_json::Value> {
-        let log = std::fs::read_to_string(self.home.path().join("stdin.jsonl")).unwrap_or_else(|e| panic!("stdin log: {e}"));
-        log.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+    /// The lines the driver wrote to the replay's stdin once one is a line `done` accepts.
+    fn written_until(&self, what: &str, done: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+        crate::cli::logged_until(&self.home.path().join("stdin.jsonl"), what, done)
     }
 
     fn close(&mut self) -> ccm_domain::backend::chat::HostExit {

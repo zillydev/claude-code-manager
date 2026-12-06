@@ -1,5 +1,5 @@
-//! `agy::probe` over `scripts/fake-agy-acp models` and `agy::parse_models` over agy 1.5.23's own output: the ids a
-//! session can be set to, with no host flags and no conversation; a signed-out agy, garbage and a hang as errors.
+//! `agy::probe` over what `agy models` printed on agy 1.5.23 and `agy::parse_models` over it: the ids a session can be
+//! set to, with no host flags and no conversation; a signed-out agy, garbage and a hang as errors.
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use super::replay::replay;
 use super::{Run, spec};
 use crate::NEVER;
+use crate::cli::agy_models;
 
 fn home() -> tempfile::TempDir {
     tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"))
@@ -21,10 +22,20 @@ fn ids(info: &ChatInfo) -> Vec<String> {
     info.models.iter().map(|m| m.id.clone()).collect()
 }
 
+/// A `/bin/sh` agy whose `models` prints `out`, its argv kept in `HOME/argv`.
+fn models(home: &Path, out: &str) -> DriverSpec {
+    let script = format!("echo \"$@\" > \"$HOME/argv\"; echo 'Fetching available models...' >&2; {out}");
+    DriverSpec { program: "/bin/sh".into(), program_args: vec!["-c".into(), script, "agy".into()], ..spec(home, false) }
+}
+
+fn recorded(home: &Path) -> DriverSpec {
+    models(home, &format!("cat '{}'", agy_models()))
+}
+
 #[test]
 fn agy_models_lists_the_ids_session_new_reports() {
     let home = home();
-    let probed = probe(&spec(home.path(), false), NEVER).unwrap_or_else(|e| panic!("{e}"));
+    let probed = probe(&recorded(home.path()), NEVER).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((probed.provider, &probed.version, probed.modes.len(), probed.session.clone()), (Provider::Agy, &None, 0, None));
     assert!(probed.models.iter().all(|m| m.efforts.is_empty()), "an id carries its thinking level");
     let conversations = home.path().join(".gemini/antigravity-cli/conversations");
@@ -39,16 +50,15 @@ fn agy_models_lists_the_ids_session_new_reports() {
 #[test]
 fn the_probe_runs_models_with_no_host_flags() {
     let home = home();
-    probe(&spec(home.path(), false), NEVER).unwrap_or_else(|e| panic!("{e}"));
-    let log = std::fs::read_to_string(home.path().join("stdin.jsonl")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(log.trim(), r#"{"argv": ["models"]}"#);
+    probe(&recorded(home.path()), NEVER).unwrap_or_else(|e| panic!("{e}"));
+    let argv = std::fs::read_to_string(home.path().join("argv")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(argv.trim(), "models");
 }
 
 #[test]
 fn a_signed_out_agy_says_so() {
     let home = home();
-    let mut signed_out = spec(home.path(), false);
-    signed_out.env.push(("FAKE_AGY_SIGNED_OUT".into(), "1".into()));
+    let signed_out = models(home.path(), "echo 'Please sign in to view available models'");
     let Err(DriverError::Spawn(why)) = probe(&signed_out, NEVER) else { panic!("signed out lists nothing") };
     assert!(why.ends_with("Antigravity is signed out"), "{why}");
     assert_eq!(parse_models("Please sign in to view available models\n"), Err("Antigravity is signed out".into()));

@@ -1,54 +1,89 @@
-//! The driver's turn lifecycle over the stand-in: one process per test, every wait on an event.
+//! The driver's turn lifecycle over `ccm-replay` and the process faults around it: one process per test, every wait on
+//! an event.
 
-use ccm_core::agy::steps;
 use ccm_core::driver::DriverInput;
 use ccm_core::process::wait_group_gone;
-use ccm_domain::backend::chat::{AgyStep, BlockKind, ChatEvent, HostPhase, PromptId, PromptStage};
+use ccm_domain::backend::chat::{ChatEvent, HostPhase, PromptId, PromptStage};
+use ccm_domain::backend::request::RequestAnswer;
 
 use super::Run;
 use crate::NEVER;
+use crate::cli::{REPLAY, agy_trace};
 
 fn stage(prompt: &str, stage: PromptStage) -> impl Fn(&ChatEvent) -> bool {
     move |e| matches!(e, ChatEvent::Prompt { prompt: p, stage: s } if p.0 == prompt && *s == stage)
 }
 
-fn delta(text: &'static str) -> impl Fn(&ChatEvent) -> bool {
-    move |e| matches!(e, ChatEvent::Delta { text: t, .. } if t == text)
+fn delta(e: &ChatEvent) -> bool {
+    matches!(e, ChatEvent::Delta { .. })
 }
 
+fn turn_ends(run: &Run) -> usize {
+    run.count(|e| matches!(e, ChatEvent::TurnEnded { .. }))
+}
+
+/// `acp-session` from its first prompt to its last: a reply, a permission, a steer and a Stop, each through the driver.
 #[test]
-fn an_echo_turn_streams_and_ends_once() {
+fn the_recorded_session_plays_turn_by_turn_through_the_driver() {
     let mut run = Run::start();
     // Sent before the session is open: held, then written once `session/new` answers.
-    run.prompt("p1", "echo hi", false);
+    run.prompt("p1", "reply ok", false);
     let ended = run.turn_ended();
-    assert_eq!(ended, ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: Some("Echo: echo hi".into()) });
+    assert_eq!(ended, ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: Some("ok".into()) });
     let Some(ChatEvent::Info { info }) = run.seen.iter().find(|e| matches!(e, ChatEvent::Info { .. })) else { panic!("no Info") };
-    assert_eq!(info.version.as_deref(), Some("1.5.22"));
-    assert_eq!(info.modes, ["default", "accept-edits", "auto", "plan"]);
-    assert_eq!(info.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), [] as [&str; 0], "commands come after the reply");
-    let session = info.session.clone().unwrap_or_else(|| panic!("session/new names the session"));
-    assert_ne!(session.as_str(), super::MINTED, "agy mints its own id");
+    assert_eq!(
+        (info.version.as_deref(), info.modes.as_slice()),
+        (Some("1.5.22"), ["default", "accept-edits", "auto", "plan"].map(String::from).as_slice())
+    );
+    assert_ne!(info.session.as_ref().map(|s| s.as_str()), Some(super::MINTED), "agy mints its own id");
     let live = run.position("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let started = run.position("Started", stage("p1", PromptStage::Started));
     assert!(live < started, "the prompt waits for the session");
-    assert!(run.count(|e| matches!(e, ChatEvent::BlockStart { block: BlockKind::Thinking, .. })) == 1);
     run.until("Completed", stage("p1", PromptStage::Completed));
+
+    run.prompt("p2", "echo hi", false);
+    let ChatEvent::Request { card } = run.until("the permission", |e| matches!(e, ChatEvent::Request { .. })) else { unreachable!() };
+    run.input(DriverInput::Answer { card, answer: RequestAnswer::Permit { option: "allow".into(), reason: None } });
+    assert_eq!(run.turn_ended(), ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: Some("hi".into()) });
+    let reply = run.written_until("the permission's reply", |l| l["id"] == "1" && l.get("result").is_some());
+    let reply = reply.iter().find(|l| l["id"] == "1" && l.get("result").is_some()).map(|l| l["result"].clone());
+    assert_eq!(reply, Some(serde_json::json!({"outcome": {"outcome": "selected", "optionId": "allow"}})));
+
+    run.prompt("p3", "ask", false);
+    run.turn_ended();
+
+    run.prompt("p4", "count to 60", false);
+    run.until("Started p4", stage("p4", PromptStage::Started));
+    run.until("half a reply", delta);
+    run.prompt("p5", "steer", true);
+    run.until("Completed p5", stage("p5", PromptStage::Completed));
+    assert_eq!(turn_ends(&run), 4, "the steer joins p4's turn: {:#?}", run.seen);
+    assert_eq!((run.count(stage("p5", PromptStage::Steered)), run.count(stage("p4", PromptStage::Completed))), (1, 1));
+    assert!(run.text().ends_with("steered"), "{}", run.text());
+
+    run.prompt("p6", "count to 300", false);
+    run.until("Started p6", stage("p6", PromptStage::Started));
+    run.until("half a reply", delta);
+    run.input(DriverInput::Interrupt { for_prompts: vec![PromptId("p6".into())] });
+    let ended = run.turn_ended();
+    assert!(matches!(ended, ChatEvent::TurnEnded { ok: true, interrupted: true, .. }), "{ended:?}");
+    run.until("Cancelled", stage("p6", PromptStage::Cancelled));
+    let written = run.written_until("the cancel", |l| l["method"] == "session/cancel");
+    let methods: Vec<&str> =
+        written.iter().filter_map(|l| l["method"].as_str()).filter(|m| m.starts_with("session/") && *m != "session/new").collect();
+    assert_eq!(methods, [["session/prompt"; 6].as_slice(), &["session/cancel"]].concat(), "a steer is a session/prompt, never a cancel");
+    let cancel = written.iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
+    assert!(cancel.get("id").is_none(), "session/cancel is a notification");
     let exit = run.close();
     assert!(exit.closed && !exit.during_turn && !exit.at_start, "{exit:?}");
-    let commands = run.seen.iter().rev().find_map(|e| if let ChatEvent::Info { info } = e { Some(info.commands.clone()) } else { None });
-    assert_eq!(commands.as_ref().map(Vec::len), Some(1), "available_commands_update re-sends Info");
-    assert!(commands.iter().flatten().all(|c| c.builtin), "agy's list is the CLI's own: a borrowed list offers it whole");
 }
 
 #[test]
 fn initialize_never_advertises_file_writes_or_a_terminal() {
     let mut run = Run::start();
     run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
+    let written = run.written_until("session/new", |l| l["method"] == "session/new");
     run.close();
-    let raw = std::fs::read_to_string(run.home.path().join("stdin.jsonl")).unwrap_or_else(|e| panic!("{e}"));
-    assert!(!raw.contains("\"writeTextFile\":true") && !raw.contains("\"terminal\":true"), "{raw}");
-    let written = run.written();
     let caps = &written[0]["params"]["clientCapabilities"];
     assert_eq!(written[0]["method"], "initialize");
     assert_eq!(caps["fs"]["writeTextFile"], false);
@@ -59,95 +94,28 @@ fn initialize_never_advertises_file_writes_or_a_terminal() {
 }
 
 #[test]
-fn a_prompt_mid_turn_steers_it_and_the_turn_ends_once() {
-    let mut run = Run::start();
-    run.prompt("p1", "hold on", false);
-    run.until("holding", delta("holding"));
-    run.prompt("p2", "go on", true);
-    run.until("Completed p2", stage("p2", PromptStage::Completed));
-    assert_eq!(run.count(|e| matches!(e, ChatEvent::TurnEnded { .. })), 1, "{:#?}", run.seen);
-    assert_eq!(run.count(stage("p2", PromptStage::Steered)), 1);
-    assert_eq!(run.count(stage("p1", PromptStage::Completed)), 1);
-    assert!(run.text().ends_with("steered: go on"));
-    let prompts = run.written().iter().filter(|l| l["method"] == "session/prompt").count();
-    assert_eq!(prompts, 2, "a steer is a second session/prompt, never a cancel");
-    run.close();
-}
-
-#[test]
-fn stop_sends_cancel_and_the_turn_ends_on_the_prompt_reply() {
-    let mut run = Run::start();
-    run.prompt("p1", "hold", false);
-    let info = run.until("Info", |e| matches!(e, ChatEvent::Info { .. }));
-    let ChatEvent::Info { info } = info else { panic!() };
-    let db = steps::conversation_db(&steps::root_in(run.home.path()), info.session.as_ref().map_or("", |s| s.as_str()));
-    run.until("holding", delta("holding"));
-    run.input(DriverInput::Interrupt { for_prompts: vec![PromptId("p1".into())] });
-    let ended = run.turn_ended();
-    assert_eq!(ended, ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: Some("holding".into()) });
-    run.until("Cancelled", stage("p1", PromptStage::Cancelled));
-    let cancel = run.written().into_iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
-    assert!(cancel.get("id").is_none(), "session/cancel is a notification");
-    let last = steps::steps_after(&db, None).unwrap_or_else(|e| panic!("{e}")).pop();
-    assert_eq!(last.map(|s| (s.step_type, s.status)), Some((15, 6)), "the canceled planner row");
-    run.close();
-}
-
-#[test]
-fn an_upstream_error_ends_the_turn_as_end_turn_and_the_step_reader_finds_it() {
-    let mut run = Run::start();
-    let ChatEvent::Info { info } = run.until("Info", |e| matches!(e, ChatEvent::Info { .. })) else { panic!() };
-    let session = info.session.unwrap_or_else(|| panic!("no session"));
-    let db = steps::conversation_db(&steps::root_in(run.home.path()), session.as_str());
-    let baseline = steps::baseline(&db).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(baseline, None, "a new session has no steps");
-    run.prompt("p1", "echo first", false);
-    run.turn_ended();
-    let baseline = steps::baseline(&db).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(baseline, Some(1));
-    run.prompt("p2", "fail now", false);
-    let ended = run.turn_ended();
-    assert!(matches!(ended, ChatEvent::TurnEnded { ok: true, .. }), "agy says end_turn: {ended:?}");
-    let rows = steps::steps_after(&db, baseline).unwrap_or_else(|e| panic!("{e}"));
-    let shape: Vec<_> = rows.iter().map(|s| (s.idx, s.step_type, s.status)).collect();
-    assert_eq!(shape, [(2, 14, 3), (3, 15, 7), (4, AgyStep::ERROR_MESSAGE, 3)]);
-    assert_eq!(rows[1].error.as_deref(), Some("API error (attempt 1): stream idle timeout"));
-    assert_eq!(rows[2].error.as_deref(), Some("RESOURCE_EXHAUSTED: quota exceeded"));
-    run.close();
-}
-
-#[test]
-fn work_that_outlives_the_turn_is_detached_until_usage_update() {
-    let mut run = Run::start();
-    run.prompt("p1", "bg", false);
-    run.until("detached end", |e| matches!(e, ChatEvent::Detached { active: false }));
-    let ended = run.position("TurnEnded", |e| matches!(e, ChatEvent::TurnEnded { .. }));
-    let on = run.position("Detached on", |e| matches!(e, ChatEvent::Detached { active: true }));
-    let done = run.position("ToolDone", |e| matches!(e, ChatEvent::ToolDone { tool_id, is_error: false } if tool_id == "call_bg"));
-    assert!(ended < on && on < done, "{:#?}", run.seen);
-    assert_eq!(run.count(|e| matches!(e, ChatEvent::BlockStart { tool_id: Some(id), .. } if id == "call_bg")), 1);
-    assert!(run.text().ends_with("background done"));
-    run.close();
-}
-
-#[test]
 fn a_crash_mid_turn_is_an_exit_during_the_turn() {
-    let mut run = Run::start();
-    run.prompt("p1", "crash", false);
+    let mut run = Run::replay("acp-session", &["--exit-code", "3", "--before", "\"stopReason\""]);
+    run.prompt("p1", "reply ok", false);
     let ChatEvent::Exit { exit } = run.until("Exit", |e| matches!(e, ChatEvent::Exit { .. })) else { panic!() };
     assert_eq!((exit.code, exit.closed, exit.during_turn, exit.at_start), (Some(3), false, true, false), "{exit:?}");
-    assert_eq!(exit.stderr_tail, ["fake-agy-acp: crashing on purpose"]);
-    assert_eq!(run.text(), "about to");
+    assert_eq!(exit.stderr_tail, ["ccm-replay: exiting 3 on purpose"]);
+    assert_eq!(run.text(), "ok", "every line written before the exit is reported before it");
     assert_eq!(run.driver.pgid(), None);
     assert!(run.driver.input(DriverInput::Interrupt { for_prompts: Vec::new() }).is_err(), "nothing is written after the exit");
 }
 
 #[test]
 fn close_ends_the_whole_group_with_a_grandchild_that_ignores_sigterm() {
-    let mut run = Run::start();
-    run.prompt("p1", "spawn", false);
-    run.turn_ended();
-    let pid: i32 = run.text().trim_start_matches("grandchild ").parse().unwrap_or_else(|e| panic!("{e}: {}", run.text()));
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let pidfile = home.path().join("grandchild");
+    let wrapper = "(trap '' TERM; exec tail -f /dev/null) </dev/null >/dev/null 2>&1 & echo $! > \"$HOME/grandchild\"; exec \"$0\" \"$@\"";
+    let mut run = Run::launch(home, |spec| {
+        spec.program = "/bin/sh".into();
+        spec.program_args = vec!["-c".into(), wrapper.into(), REPLAY.into(), agy_trace("acp-session")];
+    });
+    run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
+    let pid: i32 = std::fs::read_to_string(&pidfile).ok().and_then(|p| p.trim().parse().ok()).unwrap_or_else(|| panic!("no pid"));
     let pgid = run.driver.pgid().unwrap_or_else(|| panic!("running"));
     // SAFETY: getpgid(2) reads no memory of ours.
     assert_eq!(unsafe { libc::getpgid(pid) }, pgid, "the grandchild shares the CLI's group");
@@ -156,55 +124,87 @@ fn close_ends_the_whole_group_with_a_grandchild_that_ignores_sigterm() {
     assert!(wait_group_gone(pgid, NEVER), "process group {pgid} still has members");
 }
 
+/// agy refuses to resume a session it never wrote: the start fails, and the driver ends the CLI, which keeps running.
 #[test]
 fn a_session_that_cannot_be_resumed_exits_at_start() {
     let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let mut run = Run::start_with(home, true);
-    run.prompt("p1", "echo", false);
+    let resumed = home.path().join("resume.json");
+    let refuse = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"1.5.22"}}}'
+read l; echo "$l" > "$HOME/resume.json"
+echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed to read session"}}'
+exec tail -f /dev/null"#;
+    let mut run = Run::launch(home, |spec| {
+        spec.resume = true;
+        spec.program = "/bin/sh".into();
+        spec.program_args = vec!["-c".into(), refuse.into()];
+    });
+    run.prompt("p1", "anything", false);
     let ChatEvent::Exit { exit } = run.until("Exit", |e| matches!(e, ChatEvent::Exit { .. })) else { panic!() };
     assert!(exit.at_start && !exit.closed, "{exit:?}");
     let failure = run.seen.iter().find_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure.clone()) } else { None });
-    assert!(failure.is_some_and(|f| f.kind == "session_start" && f.message.contains("Failed to read session")));
-    let written = run.written();
-    assert_eq!(written[1]["method"], "session/resume", "never session/load");
-    assert_eq!(written[1]["params"]["sessionId"], super::MINTED);
-}
-
-#[test]
-fn file_and_terminal_requests_from_agy_are_refused() {
-    let mut run = Run::start();
-    run.prompt("p1", "fs", false);
-    run.turn_ended();
-    assert_eq!(run.text(), "fs refused -32601");
-    run.close();
+    assert!(failure.is_some_and(|f| f.kind == "session_start" && f.message.contains("Failed to read session")), "{:#?}", run.seen);
+    let line: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&resumed).unwrap_or_default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((&line["method"], &line["params"]["sessionId"]), (&serde_json::json!("session/resume"), &serde_json::json!(super::MINTED)));
 }
 
 #[test]
 fn the_claude_bypass_flag_never_reaches_agy() {
     let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let env = home.path().join("env");
     let bypass = ("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS".to_string(), "1".to_string());
-    let mut run = Run::launch(home, |spec| spec.env.push(bypass));
-    run.prompt("p1", "env", false);
-    run.turn_ended();
-    assert_eq!(run.text(), "bypass unset");
+    let mut run = Run::launch(home, |spec| {
+        spec.env.push(bypass);
+        spec.program = "/bin/sh".into();
+        spec.program_args = vec!["-c".into(), "env > \"$HOME/env\"; exec \"$0\" \"$@\"".into(), REPLAY.into(), agy_trace("acp-session")];
+    });
+    run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
+    let seen = std::fs::read_to_string(&env).unwrap_or_else(|e| panic!("{e}"));
+    assert!(seen.contains("HOME=") && !seen.contains("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"), "{seen}");
     run.close();
 }
 
+/// A CLI that stops reading its stdin mid-turn: the replay is fed only up to the first prompt, then the group's `tail`
+/// holds the pipe and never reads it. A 1 MiB steer fills the pipe; closing stdin never ends the CLI, only the group's
+/// SIGTERM does.
 #[test]
 fn close_ends_a_cli_that_stops_reading_its_stdin() {
-    let mut run = Run::start();
-    run.prompt("p1", "deaf", false);
-    run.until("deaf", delta("deaf"));
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let release = crate::cli::fifo(home.path(), "never");
+    let (trace, release) = (agy_trace("acp-session"), release.display());
+    let deaf = format!(
+        "while read l; do printf '%s\\n' \"$l\"; case $l in *'\"session/prompt\"'*) break;; esac; done | \
+         \"$0\" '{trace}' --hold-before '\"stopReason\"' --release '{release}' \"$@\"\nexec tail -f /dev/null"
+    );
+    let mut run = Run::launch(home, |spec| {
+        spec.program = "/bin/sh".into();
+        spec.program_args = vec!["-c".into(), deaf, REPLAY.into()];
+    });
+    run.prompt("p1", "reply ok", false);
+    run.until("ok", |e| matches!(e, ChatEvent::Delta { text, .. } if text == "ok"));
+    run.prompt("p2", &"x".repeat(1 << 20), true);
     let pgid = run.driver.pgid().unwrap_or_else(|| panic!("running"));
-    // Closing stdin alone never ends it: only the group's SIGTERM does.
     let exit = run.close();
     assert!(exit.closed && exit.during_turn && !exit.at_start, "{exit:?}");
     assert!(wait_group_gone(pgid, NEVER), "process group {pgid} still has members");
 }
 
+/// 3000 one-character chunks, then exit 5 at once: the CLI's last lines are still in the pipe when it exits.
 #[test]
 fn exit_comes_after_every_line_left_in_the_pipe() {
-    let mut run = Run::start();
+    let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let update = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}"#;
+    let chunk = format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s-1","update":{update}}}}}"#);
+    let flood = format!(
+        "read l; echo '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"agentInfo\":{{\"version\":\"1.5.22\"}}}}}}'\n\
+         read l; echo '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s-1\"}}}}'\n\
+         while read l; do case $l in *'\"session/prompt\"'*) break;; esac; done\n\
+         yes '{chunk}' | head -n 3000\nexit 5"
+    );
+    let mut run = Run::launch(home, |spec| {
+        spec.program = "/bin/sh".into();
+        spec.program_args = vec!["-c".into(), flood];
+    });
     run.prompt("p1", "flood", false);
     let ChatEvent::Exit { exit } = run.until("Exit", |e| matches!(e, ChatEvent::Exit { .. })) else { panic!() };
     assert_eq!((exit.code, exit.during_turn), (Some(5), true), "{exit:?}");

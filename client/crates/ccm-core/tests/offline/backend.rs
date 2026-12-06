@@ -1,7 +1,8 @@
 //! `RealBackend` end to end over temp folders: both roots, the config dir and an in-memory discovery cache named
-//! explicitly, `scripts/fake-claude` and `client/scripts/fake-agy-acp` as the CLIs (through the binary settings), a
-//! fixed login PATH (the shell is never asked) and a recording Zed opener. Every wait is for the event itself, through
-//! the backend's waker, bounded by a deadline a passing run never reaches.
+//! explicitly, `ccm-replay` as both CLIs (through the binary settings: a `/bin/sh` wrapper each, Claude's replaying the
+//! test's trace, agy's `acp-session` and the models agy 1.5.23 listed), a fixed login PATH (the shell is never asked) and
+//! a recording Zed opener. Every wait is for the event itself, through the backend's waker, bounded by a deadline a
+//! passing run never reaches.
 
 mod chat;
 mod commands;
@@ -21,11 +22,9 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow, SessionState};
 
+use crate::cli::{REPLAY, agy_models, agy_trace, claude_trace, replay_script, script};
+use crate::store::{line, text_reply, user};
 use crate::{MAIN, NEVER};
-
-fn script(rel: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
-}
 
 /// A backend over temp folders and every event it sent.
 pub struct Rig {
@@ -46,18 +45,38 @@ pub struct Dirs {
     pub agy_home: PathBuf,
     pub config: PathBuf,
     pub work: PathBuf,
+    /// The CLI wrappers.
+    pub bin: PathBuf,
 }
 
 impl Dirs {
     fn under(dir: &Path) -> Dirs {
-        Dirs { claude: dir.join("claude"), agy_home: dir.join("agy-home"), config: dir.join("config"), work: dir.join("work") }
+        let at = |name: &str| dir.join(name);
+        Dirs { claude: at("claude"), agy_home: at("agy-home"), config: at("config"), work: at("work"), bin: at("bin") }
     }
 }
 
+/// `bin/claude`, replaying `trace` with `flags` ahead of the CLI's own arguments.
+pub fn claude(dirs: &Dirs, trace: &str, flags: &[String]) -> PathBuf {
+    replay_script(&dirs.bin.join("claude"), &claude_trace(trace), flags)
+}
+
+/// The lines Claude writes for a turn of `prompt` answered `reply`, under `turn-reply`'s recorded session id: a replay's
+/// `--append` swaps it for the live one.
+pub fn turn_lines(prompt: &str, reply: &str) -> String {
+    let recorded = crate::claude::recording("turn-reply").session();
+    line(user(prompt), recorded.as_str(), 1, None, 1) + &line(text_reply("msg_1", reply), recorded.as_str(), 2, Some(1), 2)
+}
+
 impl Rig {
-    /// A backend with the fake CLIs and default settings.
+    /// A backend whose Claude replays `turn-reply`, with default settings.
     pub fn new() -> Rig {
         Rig::with(|_, _| {})
+    }
+
+    /// A backend whose Claude replays `trace`.
+    pub fn replaying(trace: &str) -> Rig {
+        Rig::with(|dirs, config| config.claude_binary = Some(claude(dirs, trace, &[])))
     }
 
     /// `new`, with `prepare` given the folders (to seed sessions or settings) and the config before the backend starts.
@@ -65,11 +84,12 @@ impl Rig {
         let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let dir = tmp.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
         let dirs = Dirs::under(&dir);
-        for d in [&dirs.claude, &dirs.agy_home, &dirs.config, &dirs.work] {
+        for d in [&dirs.claude, &dirs.agy_home, &dirs.config, &dirs.work, &dirs.bin] {
             std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
         }
+        let agy = format!("[ \"$1\" = models ] && exec cat '{}'\nexec '{REPLAY}' '{}' \"$@\"", agy_models(), agy_trace("acp-session"));
         let mut settings = Config::default();
-        settings.sessions.agy.binary_path = script("../../scripts/fake-agy-acp").display().to_string();
+        settings.sessions.agy.binary_path = script(&dirs.bin.join("agy"), &agy).display().to_string();
         ConfigStore::new(dirs.config.join("config.json")).save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
         let opener = Arc::new(RecordingOpener::new());
         let mut config = RealConfig {
@@ -79,7 +99,7 @@ impl Rig {
             agy_home: Ok(dirs.agy_home.clone()),
             config_dir: ConfigDir::new(&dirs.config),
             cache_dir: None,
-            claude_binary: Some(script("../../../scripts/fake-claude")),
+            claude_binary: Some(claude(&dirs, "turn-reply", &[])),
             home: Some(dir.clone()),
             login_path: Arc::new(LoginPath::fixed(None)),
             opener: Arc::clone(&opener) as Arc<dyn Opener>,

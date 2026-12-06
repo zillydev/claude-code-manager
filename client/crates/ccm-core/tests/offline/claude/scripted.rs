@@ -1,4 +1,4 @@
-//! `ClaudeDriver` over a scripted stand-in that checks what fake-claude cannot: the environment the CLI gets, a reply
+//! `ClaudeDriver` over a scripted stand-in that checks what a recorded trace cannot: the environment the CLI gets, a reply
 //! written back to its stdin, the stderr tail's last lines, and every stdout line reported before the exit.
 
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ const LINES: usize = 2000;
 #[test]
 fn the_cli_gets_its_env_its_replies_and_reports_every_line_before_it_exits() {
     let mut host = Host::start_with(
-        |dir| (PathBuf::from("python3"), vec!["-I".into(), "-c".into(), CLI.into(), LINES.to_string()], dir),
+        |_| (PathBuf::from("python3"), vec!["-I".into(), "-c".into(), CLI.into(), LINES.to_string()]),
         |spec| {
             spec.env.push(("CCM_SPEC".into(), "from-spec".into()));
             spec.env_remove.push("HOME".into());

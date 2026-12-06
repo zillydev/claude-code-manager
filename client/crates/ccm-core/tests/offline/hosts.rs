@@ -1,6 +1,6 @@
 //! `ccm_core::hosts`: the host manager over a scripted `DriverFactory` (every event one the test sends), and end to end
-//! over the real `ClaudeDriverFactory` against `scripts/fake-claude` and the real `AgyDriverFactory` against
-//! `client/scripts/fake-agy-acp`. Every wait is for the event itself, bounded by a deadline a passing run never reaches.
+//! over the real `ClaudeDriverFactory` and `AgyDriverFactory` against `ccm-replay` playing recorded traces. Every wait is
+//! for the event itself, bounded by a deadline a passing run never reaches.
 
 mod agy;
 mod agy_steps;

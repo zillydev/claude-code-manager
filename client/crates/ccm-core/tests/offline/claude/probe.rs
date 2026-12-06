@@ -1,5 +1,6 @@
-//! `claude::probe` over `scripts/fake-claude` and over CLIs that never answer: what `initialize` says, with no session
-//! file, and an error saying why when the CLI fails to start, prints garbage or hangs past the deadline.
+//! `claude::probe` over `ccm-replay` playing Claude Code 2.1.332's `initialize` and over CLIs that never answer: what
+//! `initialize` says, with no session file, and an error saying why when the CLI fails to start, prints garbage or hangs
+//! past the deadline.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,20 +28,18 @@ fn the_probe_reads_initialize_and_leaves_no_session_file() {
     let info = probe(&sandbox_spec(dir.path()), NEVER).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((info.provider, info.version.as_deref(), info.session), (Provider::Claude, Some("2.1.332"), None));
     let ids: Vec<&str> = info.models.iter().map(|m| m.id.as_str()).collect();
-    assert!(ids.contains(&"default") && ids.contains(&"claude-opus-4-6"), "{ids:?}");
-    assert!(info.commands.iter().any(|c| c.name == "compact"), "the commands come along");
+    assert!(ids.contains(&"default") && ids.contains(&"opus"), "{ids:?}");
+    assert!(info.commands.iter().any(|c| c.name == "deep-research"), "the commands come along");
     assert_eq!(jsonl_under(dir.path()), Vec::<PathBuf>::new(), "no session file");
 }
 
 #[test]
 fn a_probe_of_a_cli_that_fails_to_start_says_why() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let spec = sandbox_spec(dir.path());
-    let holds = dir.path().join("config/fake-claude");
-    std::fs::create_dir_all(&holds).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(holds.join("holds"), "fail-start\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut spec = sandbox_spec(dir.path());
+    spec.program_args.extend(["--exit-code", "1", "--before", "\"request_id\":\"rec-1\""].map(String::from));
     let Err(DriverError::Spawn(why)) = probe(&spec, NEVER) else { panic!("a failed start is an error") };
-    assert!(why.contains("failed to start on purpose"), "{why}");
+    assert!(why.contains("ccm-replay: exiting 1 on purpose"), "{why}");
 }
 
 #[test]

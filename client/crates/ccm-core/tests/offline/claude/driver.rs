@@ -1,6 +1,6 @@
-//! `ClaudeDriver` over `scripts/fake-claude` (Claude Code 2.1.332's stand-in, run with `python3 -I` on a temp
-//! `CLAUDE_CONFIG_DIR` sandbox). Every step waits on the event that says it happened, never on a clock: the `hold`
-//! scenario parks a turn mid-reply until an interrupt reaches it.
+//! `ClaudeDriver` over `ccm-replay` playing what Claude Code 2.1.332 recorded (`tests/fixtures/claude-wire/`) on a temp
+//! `CLAUDE_CONFIG_DIR` sandbox. Every step waits on the event that says it happened, never on a clock: a recorded turn
+//! waits mid-reply for the stdin line its recording read next, an interrupt or an answer.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,17 +10,15 @@ use ccm_core::claude::{ClaudeDriver, ClaudeDriverFactory};
 use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, TitleHint};
 use ccm_core::process::wait_group_gone;
 use ccm_core::timing::poll_until;
-use ccm_domain::backend::chat::{Applied, BlockKind, ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::{Provider, SessionId};
+use serde_json::json;
 
+use crate::cli::{REPLAY, claude_trace, logged_until, path};
 use crate::{NEVER, ended};
 
-fn fake_claude() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/fake-claude")
-}
-
-/// A fresh session's spec for the stand-in in `dir`: `config/` its `CLAUDE_CONFIG_DIR`, `work/` its folder.
+/// A fresh session's spec for a replay of `turn-reply` in `dir`: `config/` its `CLAUDE_CONFIG_DIR`, `work/` its folder.
 pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
     let (config, work) = (dir.join("config"), dir.join("work"));
     for d in [&config, &work] {
@@ -30,8 +28,8 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
         session: SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}")),
         cwd: work,
         resume: false,
-        program: PathBuf::from("python3"),
-        program_args: vec!["-I".into(), path(&fake_claude())],
+        program: PathBuf::from(REPLAY),
+        program_args: vec![claude_trace("turn-reply")],
         env: vec![("CLAUDE_CONFIG_DIR".into(), path(&config))],
         env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()],
         model: None,
@@ -53,26 +51,27 @@ pub(super) struct Host {
 }
 
 impl Host {
-    /// The stand-in, started fresh on a new session in a sandbox of its own.
-    pub(super) fn fake() -> Host {
-        Host::fake_with(|_| {})
+    /// A replay of `trace` with `flags`, started fresh on a new session in a sandbox of its own.
+    pub(super) fn replay(trace: &str, flags: &[String]) -> Host {
+        Host::replay_with(trace, flags, |_| {})
     }
 
-    /// The stand-in, with `edit` changing the spec last.
-    pub(super) fn fake_with(edit: impl FnOnce(&mut DriverSpec)) -> Host {
-        Host::start_with(|dir| (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir), edit)
+    /// As `replay`, with `edit` changing the spec last.
+    pub(super) fn replay_with(trace: &str, flags: &[String], edit: impl FnOnce(&mut DriverSpec)) -> Host {
+        let args: Vec<String> = std::iter::once(claude_trace(trace)).chain(flags.iter().cloned()).collect();
+        Host::start_with(|_| (PathBuf::from(REPLAY), args), edit)
     }
 
     /// `command` gets the temp dir and gives the program and the args before the driver's own.
-    pub(super) fn start(command: impl FnOnce(&Path) -> (PathBuf, Vec<String>, &Path)) -> Host {
+    pub(super) fn start(command: impl FnOnce(&Path) -> (PathBuf, Vec<String>)) -> Host {
         Host::start_with(command, |_| {})
     }
 
     /// As `start`, with `edit` changing the spec last.
-    pub(super) fn start_with(command: impl FnOnce(&Path) -> (PathBuf, Vec<String>, &Path), edit: impl FnOnce(&mut DriverSpec)) -> Host {
+    pub(super) fn start_with(command: impl FnOnce(&Path) -> (PathBuf, Vec<String>), edit: impl FnOnce(&mut DriverSpec)) -> Host {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let config = dir.path().join("config");
-        let (program, program_args, _) = command(dir.path());
+        let (program, program_args) = command(dir.path());
         let mut spec = DriverSpec { program, program_args, ..sandbox_spec(dir.path()) };
         edit(&mut spec);
         let session = spec.session.clone();
@@ -131,11 +130,7 @@ impl Host {
     }
 }
 
-pub(super) fn path(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
-}
-
-fn stage(prompt: &PromptId, stage: PromptStage) -> impl Fn(&ChatEvent) -> bool {
+pub(super) fn stage(prompt: &PromptId, stage: PromptStage) -> impl Fn(&ChatEvent) -> bool {
     move |e| matches!(e, ChatEvent::Prompt { prompt: p, stage: s } if p == prompt && *s == stage)
 }
 
@@ -144,18 +139,20 @@ fn text(events: &[ChatEvent]) -> String {
 }
 
 #[test]
-fn a_full_turn_streams_settles_and_ends() {
-    let mut host = Host::fake();
-    let prompt = host.send("hello there", false);
+fn a_recorded_turn_streams_settles_and_ends_under_the_live_ids() {
+    let mut host = Host::replay("turn-reply", &[]);
+    let prompt = host.send("whatever the test says", false);
     let turn = host.until("the turn's end", ended);
     let at = |want: &dyn Fn(&ChatEvent) -> bool| turn.iter().position(want);
     let live = at(&|e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let started = at(&stage(&prompt, PromptStage::Started));
     let settled = at(&|e| matches!(e, ChatEvent::Settled { .. }));
-    assert!(matches!((live, started, settled), (Some(a), Some(b), Some(c)) if a < b && b < c), "{turn:?}");
+    assert!(
+        matches!((live, started, settled), (Some(a), Some(b), Some(c)) if a < b && b < c),
+        "the recorded uuid became the live prompt's: {turn:?}"
+    );
     assert!(turn.iter().any(|e| matches!(e, ChatEvent::Info { info } if info.version.as_deref() == Some("2.1.332"))));
-    assert!(turn.iter().any(|e| matches!(e, ChatEvent::Settings(Applied { model: Some(_), .. }))), "get_settings was answered");
-    assert!(text(&turn).contains("Echo: hello there"), "{turn:?}");
+    assert!(text(&turn).ends_with("`wc -l` reports 3 lines."), "{turn:?}");
     assert_eq!(turn.last(), Some(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None }));
     let after = host.until("idle", |e| matches!(e, ChatEvent::Run { run: RunState::Idle }));
     assert!(after.iter().any(stage(&prompt, PromptStage::Completed)), "{after:?}");
@@ -165,26 +162,43 @@ fn a_full_turn_streams_settles_and_ends() {
     assert!(exit.closed && !exit.at_start && !exit.during_turn, "{exit:?}");
 }
 
+/// The answer the driver wrote to Claude's request `request`: the `response` of its `control_response`.
+fn answer_sent(log: &Path, request: &str) -> serde_json::Value {
+    let answered = |l: &serde_json::Value| l["type"] == "control_response" && l["response"]["request_id"] == request;
+    let lines = logged_until(log, "the answer", answered);
+    let mut answers = lines.into_iter().filter(answered);
+    let answer = answers.next().map(|l| l["response"]["response"].clone()).unwrap_or_default();
+    assert_eq!(answers.count(), 0, "one answer per request");
+    answer
+}
+
+/// The recorder picked Tea; the answer Claude reads is the one the user picked here.
 #[test]
-fn a_question_is_answered_and_the_turn_goes_on() {
-    let mut host = Host::fake();
+fn a_question_is_answered_with_the_pick_and_the_turn_goes_on() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let log = dir.path().join("stdin.jsonl");
+    let mut host = Host::replay("question", &["--log".into(), path(&log)]);
     host.send("ask", false);
     let events = host.until("the question", |e| matches!(e, ChatEvent::Request { .. }));
     let Some(ChatEvent::Request { card }) = events.last() else { panic!() };
     let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
-    let pick = Answer { chosen: vec![questions[0].options[0].value.clone()], typed: None };
+    let coffee = questions[0].options.iter().find(|o| o.label == "Coffee").unwrap_or_else(|| panic!("{questions:?}"));
+    let pick = Answer { chosen: vec![coffee.value.clone()], typed: None };
     let answer = RequestAnswer::Answers { answers: vec![(questions[0].key.clone(), pick)] };
     host.input(DriverInput::Answer { card: card.clone(), answer });
     let rest = host.until("the turn's end", ended);
     let settled = ChatEvent::RequestSettled { request: card.id.clone(), ok: true, error: None };
     assert!(rest.contains(&settled), "{rest:?}");
-    assert!(text(&rest).contains("You picked First option"), "{rest:?}");
+    let sent = answer_sent(&log, &card.id);
+    assert_eq!((&sent["behavior"], &sent["updatedInput"]["answers"]), (&json!("allow"), &json!({ "Tea or coffee?": "Coffee" })), "{sent}");
 }
 
 #[test]
 fn a_denied_permission_fails_only_its_call() {
-    let mut host = Host::fake();
-    host.send("perm bash", false);
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let log = dir.path().join("stdin.jsonl");
+    let mut host = Host::replay("requests-guard", &["--log".into(), path(&log)]);
+    host.send("rm", false);
     let events = host.until("the permission", |e| matches!(e, ChatEvent::Request { .. }));
     let Some(ChatEvent::Request { card }) = events.last() else { panic!() };
     assert!(matches!(&card.body, RequestBody::Permission(p) if p.tool == "Bash"), "{card:?}");
@@ -193,25 +207,28 @@ fn a_denied_permission_fails_only_its_call() {
     let rest = host.until("the turn's end", ended);
     assert!(rest.iter().any(|e| matches!(e, ChatEvent::ToolDone { is_error: true, .. })), "{rest:?}");
     assert!(matches!(rest.last(), Some(ChatEvent::TurnEnded { ok: true, .. })), "{rest:?}");
+    let sent = answer_sent(&log, &card.id);
+    assert_eq!(sent["behavior"], "deny", "{sent}");
+    assert!(sent["message"].as_str().is_some_and(|m| m.ends_with("not in this folder")), "the user's reason reaches Claude: {sent}");
 }
 
 #[test]
 fn an_interrupt_stops_the_turn_it_names() {
-    let mut host = Host::fake();
-    let prompt = host.send("hold", false);
+    let mut host = Host::replay("turn-interrupt-text", &[]);
+    let prompt = host.send("rivers", false);
     host.until("half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     host.input(DriverInput::Interrupt { for_prompts: vec![prompt.clone()] });
     let rest = host.until("the turn's end", ended);
-    assert_eq!(rest.last(), Some(&ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, text: None }));
+    assert!(matches!(rest.last(), Some(ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, .. })), "{rest:?}");
     host.until("the prompt cancelled", stage(&prompt, PromptStage::Cancelled));
 }
 
 #[test]
 fn a_prompt_sent_behind_a_turn_waits_then_runs() {
-    let mut host = Host::fake();
-    let first = host.send("hold", false);
+    let mut host = Host::replay("interrupt-queued", &[]);
+    let first = host.send("sleep", false);
     host.until("half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
-    let second = host.send("after the stop", true);
+    let second = host.send("after the interrupt", true);
     host.until("the second prompt queued", stage(&second, PromptStage::Queued));
     host.input(DriverInput::Interrupt { for_prompts: vec![first.clone()] });
     let rest = host.until("the second prompt done", stage(&second, PromptStage::Completed));
@@ -219,51 +236,26 @@ fn a_prompt_sent_behind_a_turn_waits_then_runs() {
     let cancelled = at(&stage(&first, PromptStage::Cancelled));
     let started = at(&stage(&second, PromptStage::Started));
     assert!(matches!((cancelled, started), (Some(a), Some(b)) if a < b), "{rest:?}");
-    assert!(text(&rest).contains("Echo: after the stop"), "{rest:?}");
+    assert!(text(&rest).contains("after the interrupt"), "{rest:?}");
 }
 
 #[test]
 fn a_failed_turn_names_its_kind_and_the_host_stays_up() {
-    let mut host = Host::fake();
-    let prompt = host.send("error server", false);
+    let mut host = Host::replay("errors-server", &[]);
+    let prompt = host.send("server", false);
     let turn = host.until("the turn's end", ended);
     let failure = turn.iter().find_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure.clone()) } else { None });
     let Some(failure) = failure else { panic!("no failure: {turn:?}") };
     assert_eq!((failure.kind.as_str(), failure.status, failure.prompts.clone()), ("server_error", Some(500), vec![prompt]));
     assert!(matches!(turn.last(), Some(ChatEvent::TurnEnded { ok: false, interrupted: false, .. })));
-    host.send("still here", false);
+    host.send("after server", false);
     let next = host.until("the next turn's end", ended);
-    assert!(text(&next).contains("Echo: still here"));
-}
-
-#[test]
-fn a_crash_mid_turn_is_an_exit_during_the_turn() {
-    let mut host = Host::fake();
-    host.send("crash", false);
-    let exit = host.exit();
-    assert!(!exit.closed && !exit.at_start && exit.during_turn, "{exit:?}");
-    assert_eq!(exit.code, Some(1));
-    assert_eq!(exit.stderr_tail, ["fake-claude: crashed mid-turn on purpose"]);
-    assert_eq!(host.driver.input(DriverInput::SendNow), Err(DriverError::Gone));
-}
-
-#[test]
-fn a_cli_that_dies_before_initialize_exits_at_start() {
-    let mut host = Host::start(|dir| {
-        let holds = dir.join("config/fake-claude");
-        std::fs::create_dir_all(&holds).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(holds.join("holds"), "fail-start\n").unwrap_or_else(|e| panic!("{e}"));
-        (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir)
-    });
-    let exit = host.exit();
-    assert!(exit.at_start && !exit.closed && !exit.during_turn, "{exit:?}");
-    assert_eq!(exit.code, Some(1));
-    assert!(exit.stderr_tail.iter().any(|l| l.contains("failed to start on purpose")), "{exit:?}");
+    assert!(text(&next).contains("after server"), "{next:?}");
 }
 
 #[test]
 fn close_ends_every_process_of_the_group() {
-    let mut host = Host::fake();
+    let mut host = Host::replay("turn-reply", &[]);
     host.until("live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let Some(pgid) = host.driver.pgid() else { panic!("a running host has a group") };
     host.driver.close();
@@ -275,7 +267,7 @@ fn close_ends_every_process_of_the_group() {
 
 #[test]
 fn dropping_the_driver_closes_it() {
-    let mut host = Host::fake();
+    let mut host = Host::replay("turn-reply", &[]);
     host.until("live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let Host { driver, events, _dir, .. } = host;
     drop(driver);
@@ -292,8 +284,8 @@ fn dropping_the_driver_closes_it() {
 /// A tool Claude left running in the background (a process of the CLI's group, as a Bash call's is) dies with it.
 #[test]
 fn close_leaves_no_orphan_of_a_background_tool() {
-    let stray = "python3 -I -c 'import signal; signal.pause()' </dev/null >/dev/null 2>&1 & echo $! >&2; exec python3 -I \"$0\" \"$@\"";
-    let mut host = Host::start(|dir| (PathBuf::from("/bin/sh"), vec!["-c".into(), stray.into(), path(&fake_claude())], dir));
+    let stray = "python3 -I -c 'import signal; signal.pause()' </dev/null >/dev/null 2>&1 & echo $! >&2; exec \"$0\" \"$@\"";
+    let mut host = Host::start(|_| (PathBuf::from("/bin/sh"), vec!["-c".into(), stray.into(), REPLAY.into(), claude_trace("turn-reply")]));
     host.send("bg", false);
     host.until("the turn's end", ended);
     let Some(pgid) = host.driver.pgid() else { panic!("no group") };
@@ -311,8 +303,7 @@ fn close_leaves_no_orphan_of_a_background_tool() {
 #[test]
 fn a_large_prompt_never_blocks_the_caller() {
     // A CLI that never reads its stdin: the 1 MiB prompt fills the pipe and the writer thread waits, not the caller.
-    let mut host =
-        Host::start(|dir| (PathBuf::from("python3"), vec!["-I".into(), "-c".into(), "import signal; signal.pause()".into()], dir));
+    let mut host = Host::start(|_| (PathBuf::from("python3"), vec!["-I".into(), "-c".into(), "import signal; signal.pause()".into()]));
     let (done, sent) = mpsc::channel();
     let mut driver = host.driver;
     let writer = std::thread::spawn(move || {
@@ -352,59 +343,4 @@ fn the_factory_starts_claude_only() {
     let flag = DriverSpec { session: SessionId::new("-rf").unwrap_or_else(|e| panic!("{e}")), program: PathBuf::from("/bin/sh"), ..spec };
     let refused = factory.start(Provider::Claude, flag, sink);
     assert!(matches!(&refused, Err(DriverError::Spawn(why)) if why.contains("flag")), "an id read as a flag never reaches argv");
-}
-
-/// Runs `scripts/hold VERB start` on the stand-in in `config`, which must succeed.
-fn hold_start(config: &Path, verb: &str) {
-    let hold = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/hold");
-    let status = std::process::Command::new("python3")
-        .args(["-I", &path(&hold), verb, "start", "--sandbox", &path(config)])
-        .status()
-        .unwrap_or_else(|e| panic!("scripts/hold: {e}"));
-    assert!(status.success(), "hold {verb} start: {status}");
-}
-
-#[test]
-fn a_stop_before_claude_answers_initialize_cancels_the_prompt_it_never_read() {
-    let mut config = PathBuf::new();
-    let mut host = Host::start(|dir| {
-        config = dir.join("config");
-        std::fs::create_dir_all(config.join("fake-claude")).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(config.join("fake-claude/holds"), "start\n").unwrap_or_else(|e| panic!("{e}"));
-        (PathBuf::from("python3"), vec!["-I".into(), path(&fake_claude())], dir)
-    });
-    let prompt = host.send("never read", false);
-    hold_start(&config, "wait");
-    host.input(DriverInput::Interrupt { for_prompts: Vec::new() });
-    hold_start(&config, "release");
-    let events = host.until("the cancel", stage(&prompt, PromptStage::Cancelled));
-    assert!(events.contains(&ChatEvent::Phase { phase: HostPhase::Live }), "{events:?}");
-    assert!(!events.iter().any(stage(&prompt, PromptStage::Started)), "Claude never got it: {events:?}");
-    host.send("next one", false);
-    let turn = host.until("the next turn", ended);
-    assert!(text(&turn).contains("Echo: next one") && !text(&turn).contains("never read"), "the host stays: {turn:?}");
-}
-
-/// The stand-in streams `reply`'s thinking as its summary only once ccm set the display, which ccm does ahead of the
-/// prompt when the user's settings ask for summaries; otherwise thinking arrives empty, as on the wire.
-#[test]
-fn thinking_arrives_summarized_when_the_users_settings_ask_for_it() {
-    let thinking_text = |summaries: bool| {
-        let mut host = Host::fake_with(|spec| spec.env.extend(summaries.then(|| ("FAKE_CLAUDE_SUMMARIES".into(), "1".into()))));
-        host.send("reply", false);
-        let turn = host.until("the turn's end", ended);
-        let thinking = turn.iter().find_map(|e| match e {
-            ChatEvent::BlockStart { message_id, index, block: BlockKind::Thinking, .. } => Some((message_id.clone(), *index)),
-            _ => None,
-        });
-        let Some((message, at)) = thinking else { panic!("no thinking: {turn:?}") };
-        let deltas = turn.iter().filter_map(|e| match e {
-            ChatEvent::Delta { message_id, index, text } if *message_id == message && *index == at => Some(text.as_str()),
-            _ => None,
-        });
-        deltas.collect::<String>()
-    };
-    let summary = thinking_text(true);
-    assert!(summary.starts_with("I'll read notes.txt first"), "summarized: {summary:?}");
-    assert_eq!(thinking_text(false), "", "the user's settings ask for none");
 }

@@ -1,6 +1,6 @@
-//! Chat through `RealBackend` on the fake CLIs: a turn end to end on each provider and on a listed session it resumes, a
-//! new or resumed untitled Claude session listed by the title Claude wrote for it, a delete refused while a turn runs,
-//! and the quit ending every CLI's group while handing back the prompt it never read.
+//! Chat through `RealBackend` on replayed CLIs: a turn end to end on each provider and on a listed session it resumes, a
+//! new Claude session listed by the title Claude wrote for it, a resumed untitled one asking with its file's first prompt,
+//! a delete refused while a turn runs, and the quit ending every CLI's group while handing back the prompt it never read.
 
 use ccm_core::Backend;
 use ccm_core::persist::ReturnedStore;
@@ -9,9 +9,28 @@ use ccm_core::real::BUSY;
 use ccm_domain::backend::chat::{ChatEvent, PromptStage};
 use ccm_domain::{CloseDecision, Command, Event, Provider, SessionState};
 
-use super::Rig;
+use claude_code_manager_core::store::paths::encode_project_dir;
+
+use super::{Rig, claude, turn_lines};
+use crate::cli::{asked, logged_until, path};
 use crate::store::{RICH, RICH_ID, write_session};
 use crate::{MAIN, NEVER, ended, sid};
+
+const RESULT: &str = "\"type\":\"result\"";
+const FLAKY: &str = "Fix the flaky login test in auth_test.rs";
+
+/// `lines` in a file of the rig's, for a replay's `--append`.
+fn companion(dir: &std::path::Path, name: &str, lines: &str) -> String {
+    let file = dir.join(name);
+    std::fs::write(&file, lines).unwrap_or_else(|e| panic!("{e}"));
+    path(&file)
+}
+
+/// The `ai-title` line Claude writes once asked, under `turn-reply`'s recorded session id.
+fn ai_title(title: &str) -> String {
+    let recorded = crate::claude::recording("turn-reply").session();
+    format!("{}\n", serde_json::json!({ "type": "ai-title", "aiTitle": title, "sessionId": recorded.as_str() }))
+}
 
 #[test]
 fn a_claude_prompt_is_answered_and_its_turn_ends() {
@@ -20,7 +39,7 @@ fn a_claude_prompt_is_answered_and_its_turn_ends() {
     let s = rig.new_session(Provider::Claude);
     rig.prompt(&s, "hello there");
     rig.chat_until(&s, "the turn's end", ended);
-    assert!(rig.streamed(&s).contains("Echo: hello there"));
+    assert!(rig.streamed(&s).ends_with("`wc -l` reports 3 lines."));
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER), "no member of the CLI's group outlives the quit");
@@ -28,13 +47,25 @@ fn a_claude_prompt_is_answered_and_its_turn_ends() {
 
 #[test]
 fn a_new_claude_session_goes_by_the_title_claude_writes_for_it() {
-    let mut rig = Rig::new();
+    // The turn's lines land as it ends, the title after it, as Claude writes them.
+    let mut rig = Rig::with(|dirs, config| {
+        let turn = companion(&dirs.bin, "turn.jsonl", &turn_lines(FLAKY, "Fixed."));
+        let title = companion(&dirs.bin, "title.jsonl", &ai_title("Flaky login test"));
+        let log = path(&dirs.bin.join("stdin.jsonl"));
+        let flags = ["--log", &log, "--append", &turn, "--before", RESULT, "--append", &title, "--after", RESULT].map(String::from);
+        config.claude_binary = Some(claude(dirs, "turn-reply", &flags));
+    });
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "Fix the flaky login test in auth_test.rs");
+    rig.prompt(&s, FLAKY);
     rig.chat_until(&s, "the turn's end", ended);
+    // The replay writes the title whatever it is asked; the ask is what ccm owns.
+    let lines = logged_until(&rig.dirs().bin.join("stdin.jsonl"), "the title ask", |l| asked(l, "generate_session_title"));
+    let asks: Vec<_> = lines.iter().filter(|l| asked(l, "generate_session_title")).map(|l| l["request"].clone()).collect();
+    let want = serde_json::json!({ "subtype": "generate_session_title", "description": FLAKY, "persist": true });
+    assert_eq!(asks, [want]);
     // No LoadSessions: the poller sees the appended ai-title line move the file's signature, as the app relies on.
-    rig.sessions_until("the row by Claude's title", |rows| rows.iter().any(|r| r.id == s && r.title == "Titled Fix the flaky login"));
+    rig.sessions_until("the row by Claude's title", |rows| rows.iter().any(|r| r.id == s && r.title == "Flaky login test"));
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
@@ -50,7 +81,7 @@ fn an_agy_prompt_is_answered_under_the_id_agy_minted() {
         panic!()
     };
     rig.chat_until(&to, "the turn's end", ended);
-    assert!(rig.streamed(&to).contains("Echo: hello agy"));
+    assert_eq!(rig.streamed(&to), "ok");
     let pgid = rig.backend.pgid(&to).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
@@ -58,10 +89,10 @@ fn an_agy_prompt_is_answered_under_the_id_agy_minted() {
 
 #[test]
 fn a_running_session_is_refused_a_delete_and_holds_its_window_open() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::replaying("turn-interrupt-text");
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "sleep");
     rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     rig.send(Command::Delete { sessions: vec![s.clone()] });
     let Event::Deleted { sessions, refused, .. } = rig.until("the refusal", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
@@ -77,7 +108,10 @@ fn a_running_session_is_refused_a_delete_and_holds_its_window_open() {
 
 #[test]
 fn an_idle_host_is_closed_before_its_session_is_deleted() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::with(|dirs, config| {
+        let turn = companion(&dirs.bin, "turn.jsonl", &turn_lines("hello", "hi"));
+        config.claude_binary = Some(claude(dirs, "turn-reply", &["--append".into(), turn, "--before".into(), RESULT.into()]));
+    });
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
     rig.prompt(&s, "hello");
@@ -96,13 +130,13 @@ fn an_idle_host_is_closed_before_its_session_is_deleted() {
 
 #[test]
 fn the_quit_ends_every_cli_and_hands_back_what_none_read() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::replaying("interrupt-queued");
     rig.window(MAIN);
     let (claude, agy) = (rig.new_session(Provider::Claude), rig.new_session(Provider::Agy));
     rig.prompt(&agy, "hello");
     let Event::SessionRekeyed { to: agy, .. } = rig.until("agy's id", |e| matches!(e, Event::SessionRekeyed { .. })) else { panic!() };
     rig.chat_until(&agy, "agy's turn", ended);
-    rig.prompt(&claude, "hold");
+    rig.prompt(&claude, "sleep");
     rig.chat_until(&claude, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     let queued = rig.prompt(&claude, "never read");
     rig.chat_until(&claude, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
@@ -124,10 +158,10 @@ fn the_quit_ends_every_cli_and_hands_back_what_none_read() {
 
 #[test]
 fn a_closed_windows_unread_prompt_is_kept_on_disk() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::replaying("interrupt-queued");
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "sleep");
     rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     let queued = rig.prompt(&s, "kept for later");
     rig.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
@@ -141,10 +175,13 @@ fn a_closed_windows_unread_prompt_is_kept_on_disk() {
 }
 
 #[test]
-fn a_listed_untitled_session_resumes_in_its_own_folder_and_is_titled_by_its_first_prompt() {
-    let mut rig = Rig::with(|dirs, _| {
+fn a_listed_untitled_session_resumes_in_its_own_folder_and_asks_for_its_title_with_its_first_prompt() {
+    let mut rig = Rig::with(|dirs, config| {
         let work = dirs.work.display().to_string();
         drop(write_session(&dirs.claude, "-work-app", RICH_ID, &RICH.replace("/work/app", &work)));
+        let title = companion(&dirs.bin, "title.jsonl", &ai_title("Run the tests"));
+        let flags = ["--log", &path(&dirs.bin.join("stdin.jsonl")), "--append", &title, "--before", RESULT].map(String::from);
+        config.claude_binary = Some(claude(dirs, "turn-reply", &flags));
     });
     rig.window(MAIN);
     rig.send(Command::LoadSessions);
@@ -152,8 +189,14 @@ fn a_listed_untitled_session_resumes_in_its_own_folder_and_is_titled_by_its_firs
     let s = sid(RICH_ID);
     rig.prompt(&s, "hello again");
     rig.chat_until(&s, "the resumed turn's end", ended);
-    assert!(rig.streamed(&s).contains("Echo: hello again"));
-    rig.sessions_until("the row by its first prompt's title", |rows| rows.iter().any(|r| r.id == s && r.title == "Titled Run the tests"));
+    assert!(rig.streamed(&s).ends_with("`wc -l` reports 3 lines."));
+    let lines = logged_until(&rig.dirs().bin.join("stdin.jsonl"), "the title ask", |l| asked(l, "generate_session_title"));
+    let ask = lines.iter().find(|l| asked(l, "generate_session_title")).map(|l| l["request"]["description"].clone());
+    assert_eq!(ask, Some(serde_json::json!("Run the tests")), "the file's first prompt, never this host's");
+    // The replay appends where Claude writes: the folder of the cwd it was started in.
+    let folder = rig.dirs().claude.join("projects").join(encode_project_dir(&rig.dirs().work.display().to_string()));
+    let appended = std::fs::read_to_string(folder.join(format!("{RICH_ID}.jsonl"))).unwrap_or_default();
+    assert!(appended.contains("\"aiTitle\":\"Run the tests\""), "started in the session's own folder: {appended}");
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
@@ -165,12 +208,7 @@ fn a_listed_untitled_session_resumes_in_its_own_folder_and_is_titled_by_its_firs
 fn a_retrys_deadline_is_on_the_backends_clock() {
     const PINNED: i64 = 4_000_000_000_000;
     let mut rig = Rig::with(|dirs, config| {
-        let trace = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude-wire/api-retry.jsonl");
-        let wrapper = dirs.config.join("claude");
-        let script = format!("#!/bin/sh\nexec '{}' '{trace}' \"$@\"\n", env!("CARGO_BIN_EXE_ccm-replay"));
-        std::fs::write(&wrapper, script).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
-        config.claude_binary = Some(wrapper);
+        config.claude_binary = Some(claude(dirs, "api-retry", &[]));
         config.clock = std::sync::Arc::new(|| PINNED);
     });
     rig.window(MAIN);

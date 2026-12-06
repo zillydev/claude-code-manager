@@ -13,17 +13,20 @@
 //! until stdin closes. An agy trace plays its first process only. The first argument that is not a flag below starts
 //! the CLI's own arguments.
 //!
-//!   --hold-before MATCH   wait before the output line containing MATCH until the FIFO named by the `--release` after
-//!   --release FIFO          it is opened for writing and closed again: the writer's open returns once the replay is
+//!   --hold-before MATCH   wait before the output line containing MATCH until a byte is written to the FIFO named by
+//!   --release FIFO          the `--release` after it: a writer's non-blocking open fails (ENXIO) until the replay is
 //!                           at the hold. One FIFO per hold; closing stdin at a hold ends the replay
-//!   --append FILE         append FILE's lines (live ids in place) to the session file under $CLAUDE_CONFIG_DIR
+//!   --append FILE         Claude: append FILE's lines (live ids in place) to the session file under $CLAUDE_CONFIG_DIR;
+//!                           agy: copy the rows of the SQLite database FILE into the session's conversation database
+//!                           under $HOME, as agy writes its steps there
 //!   --exit-code N         exit with N, or raise SIGNAL (KILL or TERM), at the trace's end or where `--before` or
 //!   --signal SIGNAL         `--after` says
 //!   --before MATCH, --after MATCH  where the flag before it acts: around the output line containing MATCH
+//!   --log FILE            append every stdin line to FILE as it is read, before the replay acts on it
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -128,6 +131,7 @@ struct Plan {
     /// Each hold's match and the FIFO that releases it.
     holds: VecDeque<(String, Option<PathBuf>)>,
     acts: Vec<(Act, At)>,
+    log: Option<PathBuf>,
     cli_args: Vec<String>,
 }
 
@@ -154,12 +158,27 @@ fn run() -> Result<(), String> {
     let mut plan = parse(std::env::args().skip(1).collect())?;
     let text = std::fs::read_to_string(&plan.trace).map_err(|e| format!("{}: {e}", plan.trace.display()))?;
     let (wire, steps, recorded) = load(&text)?;
-    let session = session_arg(&plan.cli_args);
-    let text = recorded.zip(session.clone()).into_iter().collect();
+    // agy names its own session, so the recorded id is the live one; Claude is started on an id of the client's.
+    let (session, text) = match wire {
+        Wire::Claude => {
+            let session = session_arg(&plan.cli_args);
+            (session.clone(), recorded.zip(session).into_iter().collect())
+        }
+        Wire::Agy => (recorded, Vec::new()),
+    };
     let mut live = Live { wire, session, responses: HashMap::new(), text };
+    let mut log = match &plan.log {
+        Some(path) => Some(open_log(path)?),
+        None => None,
+    };
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(log) = log.as_mut()
+                && let Err(e) = writeln!(log, "{line}").and_then(|()| log.flush())
+            {
+                eprintln!("ccm-replay: --log: {e}");
+            }
             if tx.send(line).is_err() {
                 break;
             }
@@ -256,6 +275,7 @@ fn parse(args: Vec<String>) -> Result<Plan, String> {
             "--append" => plan.acts.push((Act::Append(value.into()), At::End)),
             "--exit-code" => plan.acts.push((Act::Exit(value.parse().map_err(|_| format!("--exit-code {value}"))?), At::End)),
             "--signal" => plan.acts.push((Act::Signal(signal(&value)?), At::End)),
+            "--log" => plan.log = Some(value.into()),
             place => {
                 let Some((_, at)) = plan.acts.last_mut() else {
                     return Err(format!("{place} follows no --append, --exit-code or --signal"));
@@ -274,7 +294,11 @@ fn parse(args: Vec<String>) -> Result<Plan, String> {
     Ok(plan)
 }
 
-const FLAGS: [&str; 7] = ["--hold-before", "--release", "--append", "--exit-code", "--signal", "--before", "--after"];
+const FLAGS: [&str; 8] = ["--hold-before", "--release", "--append", "--exit-code", "--signal", "--before", "--after", "--log"];
+
+fn open_log(path: &PathBuf) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 fn signal(name: &str) -> Result<i32, String> {
     match name.trim_start_matches("SIG") {
@@ -284,7 +308,8 @@ fn signal(name: &str) -> Result<i32, String> {
     }
 }
 
-/// The trace's wire, its steps in order, and the session id a Claude recording was started on.
+/// The trace's wire, its steps in order, and the session id a Claude recording was started on or agy's `session/new`
+/// answered with.
 fn load(text: &str) -> Result<(Wire, Vec<Step>, Option<String>), String> {
     let lines: Vec<Value> = text.lines().filter(|l| !l.trim().is_empty()).map(parsed).collect::<Result<_, _>>()?;
     let agy = lines.first().filter(|v| v.get("msg").is_some()).map(|v| v["proc"].clone());
@@ -303,7 +328,12 @@ fn load(text: &str) -> Result<(Wire, Vec<Step>, Option<String>), String> {
     };
     let args: Vec<String> =
         lines.iter().filter_map(|v| v["meta"]["args"].as_array()).flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
-    Ok((wire, steps.into_iter().collect::<Result<_, _>>()?, session_arg(&args)))
+    let steps: Vec<Step> = steps.into_iter().collect::<Result<_, _>>()?;
+    let session = match wire {
+        Wire::Claude => session_arg(&args),
+        Wire::Agy => steps.iter().find_map(|s| s.v.pointer("/result/sessionId").and_then(Value::as_str).map(str::to_owned)),
+    };
+    Ok((wire, steps, session))
 }
 
 fn session_arg(args: &[String]) -> Option<String> {
@@ -354,15 +384,30 @@ fn emit(line: &str) -> Result<(), String> {
     writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| format!("stdout: {e}"))
 }
 
-/// Blocks until a writer opens `fifo` and closes it again, or until stdin closes, which ends the replay.
+/// Blocks until a byte is written to `fifo`, or until stdin closes, which ends the replay. The replay keeps a write end
+/// of its own, so a writer's open and close never read as the release: macOS can lose a close that lands while the
+/// reader's blocking open is still waking, leaving it waiting for an EOF that already happened.
 fn hold(fifo: &PathBuf) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
     HOLDING.store(true, Ordering::SeqCst);
     if STDIN_CLOSED.load(Ordering::SeqCst) {
         std::process::exit(0);
     }
-    let opened = std::fs::File::open(fifo).and_then(|mut r| r.read_to_end(&mut Vec::new()));
+    let open = |read: bool, nonblock: bool| {
+        let flags = if nonblock { libc::O_NONBLOCK } else { 0 };
+        std::fs::OpenOptions::new().read(read).write(!read).custom_flags(flags).open(fifo)
+    };
+    // The non-blocking read end lets our own write end open; with it held, the blocking read end opens at once.
+    let released = open(true, true).and_then(|probe| {
+        let own = open(false, true)?;
+        let mut reader = open(true, false)?;
+        drop(probe);
+        let read = reader.read_exact(&mut [0]);
+        drop(own);
+        read
+    });
     HOLDING.store(false, Ordering::SeqCst);
-    opened.map(drop).map_err(|e| format!("{}: {e}", fifo.display()))
+    released.map_err(|e| format!("{}: {e}", fifo.display()))
 }
 
 /// Runs the acts `here` picks, in the order they were given.
@@ -386,11 +431,18 @@ fn act(acts: &mut Vec<(Act, At)>, here: impl Fn(&At) -> bool, live: &Live) -> Re
     Ok(())
 }
 
-/// Appends `file`'s lines, live ids in place, to the session file the real CLI writes for this cwd.
+/// Appends `file` where the real CLI writes this session: Claude's `.jsonl` for this cwd, agy's conversation database.
 fn append(file: &PathBuf, live: &Live) -> Result<(), String> {
-    let (Wire::Claude, Some(session)) = (live.wire, &live.session) else {
-        return Err("--append needs a Claude trace and --session-id".into());
+    let Some(session) = &live.session else {
+        return Err("--append needs the session: Claude's --session-id or --resume, agy's session/new".into());
     };
+    match live.wire {
+        Wire::Claude => append_lines(file, live, session),
+        Wire::Agy => append_steps(file, session),
+    }
+}
+
+fn append_lines(file: &PathBuf, live: &Live, session: &str) -> Result<(), String> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR").ok_or("--append needs CLAUDE_CONFIG_DIR")?;
     let cwd = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
     let dir = PathBuf::from(config).join("projects").join(encode_project_dir(&cwd.to_string_lossy()));
@@ -401,4 +453,29 @@ fn append(file: &PathBuf, live: &Live) -> Result<(), String> {
         .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
         .and_then(|mut out| out.write_all(body.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Copies every table's rows of the database `file` into `$HOME/.gemini/antigravity-cli/conversations/<session>.db`,
+/// creating the tables it lacks, in one transaction.
+fn append_steps(file: &Path, session: &str) -> Result<(), String> {
+    let home = std::env::var_os("HOME").ok_or("--append needs HOME")?;
+    let dir = PathBuf::from(home).join(".gemini/antigravity-cli/conversations");
+    let path = dir.join(format!("{session}.db"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let copy = || -> rusqlite::Result<()> {
+        let mut db = rusqlite::Connection::open(&path)?;
+        db.execute("ATTACH DATABASE ?1 AS src", [file.to_string_lossy()])?;
+        let tables: Vec<(String, String)> = db
+            .prepare("SELECT name, sql FROM src.sqlite_master WHERE type = 'table'")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let tx = db.transaction()?;
+        for (name, sql) in tables {
+            let columns = sql.find('(').map_or("", |at| &sql[at..]);
+            tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS main.\"{name}\" {columns}"))?;
+            tx.execute(&format!("INSERT INTO main.\"{name}\" SELECT * FROM src.\"{name}\""), [])?;
+        }
+        tx.commit()
+    };
+    copy().map_err(|e| format!("{}: {e}", path.display()))
 }

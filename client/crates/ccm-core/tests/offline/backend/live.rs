@@ -14,7 +14,7 @@ use ccm_domain::{Command, Event, Provider, SessionId, SessionState};
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
 use serde_json::Value;
 
-use super::{Rig, failed};
+use super::{Rig, claude, failed, turn_lines};
 use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
 use crate::{MAIN, ended, sid};
 
@@ -37,14 +37,15 @@ fn the_poller_lists_a_new_session_file_unasked() {
 #[test]
 fn the_poller_lays_a_hosts_state_over_its_row() {
     // A listed session, so each host change's wake lays its state at once rather than at the next unasked pass.
-    let mut rig = Rig::with(|dirs, _| {
+    let mut rig = Rig::with(|dirs, config| {
         let work = dirs.work.display().to_string();
         drop(write_session(&dirs.claude, "-work-app", RICH_ID, &RICH.replace("/work/app", &work)));
+        config.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
     });
     rig.window(MAIN);
     let s = sid(RICH_ID);
     rig.sessions_until("the listed session", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Idle));
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "rivers");
     rig.sessions_until("the running row", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Running));
     rig.chat(&s, ChatCommand::Stop);
     rig.sessions_until("the idle row", |rows| rows.iter().any(|r| r.id == s && r.state == SessionState::Idle));
@@ -102,7 +103,12 @@ fn says(transcript: &Transcript, prompt: &str, reply: &str) -> bool {
 
 #[test]
 fn a_new_claude_session_opens_empty_and_follows_its_file_once_listed() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::with(|dirs, config| {
+        let turn = dirs.bin.join("turn.jsonl");
+        std::fs::write(&turn, turn_lines("hello there", "General Kenobi")).unwrap_or_else(|e| panic!("{e}"));
+        let flags = ["--append".into(), crate::cli::path(&turn), "--before".into(), "\"type\":\"result\"".into()];
+        config.claude_binary = Some(claude(dirs, "turn-reply", &flags));
+    });
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
     rig.send(Command::OpenTranscript { view: 3, session: s.clone(), branch: None });
@@ -113,14 +119,14 @@ fn a_new_claude_session_opens_empty_and_follows_its_file_once_listed() {
     rig.prompt(&s, "hello there");
     rig.chat_until(&s, "the turn's end", ended);
     rig.backend.poll_now();
-    while !shown(&rig.seen, 3).is_some_and(|t| says(&t, "hello there", "Echo: hello there")) {
+    while !shown(&rig.seen, 3).is_some_and(|t| says(&t, "hello there", "General Kenobi")) {
         rig.until("view 3's delta", |e| matches!(e, Event::TranscriptDelta { view: 3, .. }));
     }
     rig.send(Command::OpenTranscript { view: 4, session: s.clone(), branch: None });
     let Event::Transcript { transcript, .. } = rig.until("the listed render", |e| matches!(e, Event::Transcript { view: 4, .. })) else {
         panic!()
     };
-    assert!(says(&transcript, "hello there", "Echo: hello there"), "{transcript:#?}");
+    assert!(says(&transcript, "hello there", "General Kenobi"), "{transcript:#?}");
     assert!(!rig.seen.iter().any(|e| failed(e, "open transcript")), "{:#?}", rig.seen);
 }
 
@@ -164,13 +170,13 @@ fn state_of(doc: &Value, session: &SessionId) -> Option<String> {
 
 #[test]
 fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::replaying("turn-interrupt-text");
     let path = rig.dirs().config.join("session-status.rune.json");
     let tauri = rig.dirs().config.join("session-status.json");
     std::fs::write(&tauri, "the Tauri app's file").unwrap_or_else(|e| panic!("{e}"));
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "rivers");
     rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     rig.host_state(&s, SessionState::Running);
     rig.backend.poll_now();
@@ -201,18 +207,19 @@ fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit()
 
 #[test]
 fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
-    let mut rig = Rig::with(|dirs, _| {
+    let mut rig = Rig::with(|dirs, real| {
         let store = ConfigStore::new(dirs.config.join("config.json"));
         let mut config = store.load();
         config.integrations.publish_status = true;
         store.save(config).unwrap_or_else(|e| panic!("settings: {e}"));
+        real.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
     });
     let path = rig.dirs().config.join("session-status.rune.json");
     // A window announces itself on mount with no number, and again once the OS gave it one.
     rig.send(Command::WindowOpened { key: MAIN.into(), window_number: None });
     rig.send(Command::WindowListening { key: MAIN.into() });
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "rivers");
     rig.host_state(&s, SessionState::Running);
     rig.backend.poll_now();
     let window = |path: &Path| {
@@ -265,10 +272,17 @@ fn a_session_mid_turn_in_an_outside_cli_lists_and_publishes_as_running() {
 
 #[test]
 fn a_turn_a_host_here_left_unfinished_is_not_running_once_the_host_is_gone() {
-    let mut rig = Rig::new();
+    // The prompt's line, written as Claude echoes it: a fresh turn its file never finishes.
+    let mut rig = Rig::with(|dirs, config| {
+        let recorded = crate::claude::recording("turn-interrupt-text").session();
+        let prompt = dirs.bin.join("prompt.jsonl");
+        std::fs::write(&prompt, prompt_line(recorded.as_str(), 0)).unwrap_or_else(|e| panic!("{e}"));
+        let flags = ["--append".into(), crate::cli::path(&prompt), "--after".into(), "\"type\":\"user\"".into()];
+        config.claude_binary = Some(claude(dirs, "turn-interrupt-text", &flags));
+    });
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
-    rig.prompt(&s, "hold");
+    rig.prompt(&s, "rivers");
     rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     rig.chat(&s, ChatCommand::Close { force: true });
     rig.until("the host gone", |e| matches!(e, Event::Activity(list) if !list.iter().any(|a| a.session == s)));

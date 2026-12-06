@@ -3,7 +3,7 @@
 use ccm_core::agy::{Output, Translator};
 use ccm_core::driver::{DriverError, DriverInput};
 use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, RunState};
-use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
+use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestSource};
 use serde_json::{Value, json};
 
 fn parsed(lines: &[String]) -> Vec<Value> {
@@ -142,6 +142,52 @@ fn agent_requests_for_files_or_terminals_are_refused() {
         assert_eq!((&reply[0]["id"], &reply[0]["error"]["code"]), (&id, &json!(-32601)), "{method}");
         assert!(out.events.is_empty());
     }
+}
+
+/// A permission on an `interaction_` tool call is agy asking a question: one single choice, answered with the option
+/// picked, never permitted.
+#[test]
+fn an_interaction_permission_is_a_single_choice_question() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "ask"));
+    let options = [
+        json!({"optionId": "opt_red", "name": "Red", "kind": "allow_once"}),
+        json!({"optionId": "opt_blue", "name": "Blue", "kind": "allow_once"}),
+    ];
+    let call = json!({"toolCallId": "interaction_1", "title": "Which color do you prefer?", "status": "pending"});
+    let params = json!({"sessionId": "s-1", "toolCall": call, "options": options});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": params})), 0);
+    let card = out.events.iter().find_map(|e| if let ChatEvent::Request { card } = e { Some(card.clone()) } else { None });
+    let Some(card) = card else { panic!("{:?}", out.events) };
+    assert_eq!(card.source, RequestSource::AgyInteraction);
+    let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
+    let q = &questions[0];
+    assert_eq!((q.key.as_str(), q.text.as_str(), q.multi_select), ("interaction_1", "Which color do you prefer?", false));
+    let labels: Vec<_> = q.options.iter().map(|o| (o.value.as_str(), o.label.as_str())).collect();
+    assert_eq!(labels, [("opt_red", "Red"), ("opt_blue", "Blue")]);
+    let answer =
+        RequestAnswer::Answers { answers: vec![("interaction_1".into(), Answer { chosen: vec!["opt_blue".into()], typed: None })] };
+    let reply = parsed(&input(&mut t, DriverInput::Answer { card, answer }).lines);
+    assert_eq!((&reply[0]["id"], &reply[0]["result"]), (&json!("1"), &json!({"outcome": {"outcome": "selected", "optionId": "opt_blue"}})));
+}
+
+/// A session agy cannot open (a resume of one it never wrote) fails the start, which ends the host.
+#[test]
+fn a_session_agy_cannot_open_fails_the_start() {
+    let mut t = Translator::new(super::spec(&std::env::temp_dir(), true));
+    t.start();
+    let opened = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.5.22"}}})), 0);
+    let resume = parsed(&opened.lines);
+    assert_eq!(
+        (&resume[0]["method"], &resume[0]["params"]["sessionId"]),
+        (&json!("session/resume"), &json!(super::MINTED)),
+        "never session/load"
+    );
+    let error = json!({"code": -32603, "message": "Failed to read session; retry, or load it with session/load"});
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 2, "error": error})), 0);
+    assert!(out.fail_start);
+    let failure = out.events.iter().find_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure) } else { None });
+    assert!(failure.is_some_and(|f| f.kind == "session_start" && f.message.starts_with("Failed to read")), "{:?}", out.events);
 }
 
 #[test]
