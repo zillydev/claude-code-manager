@@ -10,14 +10,14 @@ use uuid::Uuid;
 
 use super::{CachedFile, Stamp};
 use crate::session::summary::SessionSummary;
-use crate::store::lineage::SessionUuids;
+use crate::store::lineage::{DerivedFork, SessionUuids};
 use crate::store::Provider;
 
 /// The columns [`encode`] fills and [`decode`] reads, in that order.
 pub(super) const COLUMNS: &str = "path, projects, size, mtime_ns, project_label, cwd, git_branch, title, latest_prompt, \
      last_event_ns, awaiting_input, total_tokens, forked_from, forked_from_message, fork_boundary, fork_label, head, \
-     uuids, tools";
-pub(super) const COLUMN_COUNT: usize = 19;
+     uuids, tools, derived";
+pub(super) const COLUMN_COUNT: usize = 20;
 
 /// Nanoseconds from the epoch, negative before it; `None` when that does not fit an `i64`.
 pub(super) fn to_ns(t: SystemTime) -> Option<i64> {
@@ -66,13 +66,52 @@ fn tools_of(mut blob: &[u8]) -> Option<HashMap<String, usize>> {
     Some(tools)
 }
 
+/// The parent's 16 bytes, `[u32 LE count]` and each message's 16 bytes, then per label run `[u32 LE from]` and a
+/// flag byte, with `[u32 LE length][label]` after a flag of 1.
+fn derived_blob(d: &DerivedFork) -> Vec<u8> {
+    let mut out = d.parent.as_bytes().to_vec();
+    out.extend_from_slice(&(d.messages.len() as u32).to_le_bytes());
+    for m in &d.messages {
+        out.extend_from_slice(m.as_bytes());
+    }
+    for (from, label) in &d.labels {
+        out.extend_from_slice(&from.to_le_bytes());
+        out.push(u8::from(label.is_some()));
+        if let Some(label) = label {
+            out.extend_from_slice(&(label.len() as u32).to_le_bytes());
+            out.extend_from_slice(label.as_bytes());
+        }
+    }
+    out
+}
+
+fn derived_of(blob: &[u8]) -> Option<DerivedFork> {
+    let (parent, rest) = blob.split_first_chunk::<16>()?;
+    let (count, rest) = rest.split_first_chunk::<4>()?;
+    let (messages, mut rest) = rest.split_at_checked(u32::from_le_bytes(*count) as usize * 16)?;
+    let messages = messages.as_chunks::<16>().0.iter().map(|m| Uuid::from_bytes(*m)).collect();
+    let mut labels = Vec::new();
+    while !rest.is_empty() {
+        let (from, r) = rest.split_first_chunk::<4>()?;
+        let (&flag, mut r) = r.split_first()?;
+        let mut label = None;
+        if flag == 1 {
+            let (len, after) = r.split_first_chunk::<4>()?;
+            let (text, after) = after.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+            label = Some(std::str::from_utf8(text).ok()?.to_owned());
+            r = after;
+        }
+        labels.push((u32::from_le_bytes(*from), label));
+        rest = r;
+    }
+    Some(DerivedFork { parent: Uuid::from_bytes(*parent), messages, labels: labels.into() })
+}
+
 /// Each uuid's 16 bytes, which are its `u128` big-endian. Lineage needs them sorted and deduplicated, as
 /// `SessionUuids::new` leaves them, so a blob that is not is no row.
 fn uuids_of(blob: &[u8]) -> Option<Box<[u128]>> {
-    if !blob.len().is_multiple_of(16) {
-        return None;
-    }
-    let uuids: Box<[u128]> = blob.chunks_exact(16).map(|c| u128::from_be_bytes(c.try_into().expect("16-byte chunk"))).collect();
+    let (chunks, []) = blob.as_chunks::<16>() else { return None };
+    let uuids: Box<[u128]> = chunks.iter().map(|c| u128::from_be_bytes(*c)).collect();
     uuids.windows(2).all(|w| w[0] < w[1]).then_some(uuids)
 }
 
@@ -127,6 +166,7 @@ pub(super) fn encode(path: &Path, f: &CachedFile) -> Option<[Value; COLUMN_COUNT
         f.uuids.head.map_or(Value::Null, |h| Value::Blob(h.as_bytes().to_vec())),
         Value::Blob(uuids),
         Value::Blob(tools_blob(&f.tools)),
+        f.uuids.derived.as_ref().map_or(Value::Null, |d| Value::Blob(derived_blob(d))),
     ])
 }
 
@@ -147,7 +187,11 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
     };
     let uuids = uuids_of(row.get_ref(17)?.as_blob()?);
     let tools = tools_of(row.get_ref(18)?.as_blob()?);
-    let (Some(id), Some(head), Some(uuids), Some(tools)) = (id, head, uuids, tools) else {
+    let derived = match row.get_ref(19)?.as_blob_or_null()? {
+        None => Some(None),
+        Some(b) => derived_of(b).map(Some),
+    };
+    let (Some(id), Some(head), Some(uuids), Some(tools), Some(derived)) = (id, head, uuids, tools, derived) else {
         return Ok(None);
     };
     let mtime = from_ns(row.get(3)?);
@@ -173,7 +217,8 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
         fork_label: row.get(15)?,
         provider: Provider::Claude,
     };
-    let uuids = SessionUuids { id, head, uuids, forked: forked_from.is_some() };
+    let forked = forked_from.is_some() || derived.is_some();
+    let uuids = SessionUuids { id, head, uuids, forked, derived };
     let stamp = Stamp { len: row.get::<_, i64>(2)? as u64, mtime };
     Ok(Some(CachedFile { stamp, summary, uuids, tools }))
 }

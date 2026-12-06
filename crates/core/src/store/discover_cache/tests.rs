@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use super::*;
+use crate::store::lineage::DerivedFork;
 use crate::store::paths::Roots;
 use crate::store::{discover, Discovery, Provider};
 
@@ -388,12 +389,12 @@ fn the_schema_is_pinned_to_its_version() {
     let actual = sql::SCHEMA.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     assert_eq!(
         (SCHEMA_VERSION, actual),
-        (2, hash),
+        (3, hash),
         "schema SQL changed: bump SCHEMA_VERSION and update SCHEMA_SQL_HASH in discover_cache/tests.rs"
     );
 }
 
-const SCHEMA_SQL_HASH: u64 = 0xfbed_5c10_401b_c01d;
+const SCHEMA_SQL_HASH: u64 = 0x589c_206d_25ce_1f6d;
 
 /// A bulk delete of transcripts sends thousands of paths through these in one transaction; a table scan each would
 /// stall discovery for seconds.
@@ -517,6 +518,7 @@ proptest! {
         head in proptest::option::of(any::<u128>()),
         uuids in proptest::collection::vec(any::<u128>(), 0..20),
         tools in proptest::collection::hash_map(".{0,8}", 0usize..1 << 40, 0..5),
+        derived in proptest::option::of((any::<u128>(), proptest::collection::vec(any::<u128>(), 0..6), proptest::collection::vec((any::<u32>(), arb_text()), 0..4))),
     ) {
         let id = uuid(0x1d);
         let path = PathBuf::from(format!("/r/projects/-p/{id}.jsonl"));
@@ -542,12 +544,14 @@ proptest! {
             provider: Provider::Claude,
         };
         let forked = summary.forked_from.is_some();
-        let file = CachedFile {
-            stamp: Stamp { len, mtime },
-            summary,
-            uuids: SessionUuids::new(id, head.map(Uuid::from_u128), uuids.into_iter().map(Uuid::from_u128), forked),
-            tools,
-        };
+        let mut session_uuids = SessionUuids::new(id, head.map(Uuid::from_u128), uuids.into_iter().map(Uuid::from_u128), forked);
+        session_uuids.derived = derived.map(|(parent, messages, labels)| DerivedFork {
+            parent: Uuid::from_u128(parent),
+            messages: messages.into_iter().map(Uuid::from_u128).collect(),
+            labels: labels.into(),
+        });
+        session_uuids.forked |= session_uuids.derived.is_some();
+        let file = CachedFile { stamp: Stamp { len, mtime }, summary, uuids: session_uuids, tools };
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(sql::SCHEMA).unwrap();
         prop_assert_eq!(sql::write(&mut conn, "fp", &[(&path, &file)], &Default::default(), false), Ok(1));

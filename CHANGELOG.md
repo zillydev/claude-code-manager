@@ -63,6 +63,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Forks made by Claude Code 2.1.337 sit under the session they came from.** A `claude --resume <id> --fork-session` fork that records its parent, a fork of one, and a Manager fork of either now show in the lineage tree under the session they were forked from, marked on its transcript at the reply they branched after and named by the first prompt typed in them, where they used to list as unrelated sessions. A fork Claude Code wrote without recording its parent (seen with a custom API endpoint and nonessential traffic turned off) still lists on its own.
+
 - **Antigravity sessions open whole even when agy's transcript export is missing or behind.** `agy -p` and agy 1.5.25's ACP runs write no export, and an export can stop short of its session, so these sessions opened empty or cut off. They now fill in every step from agy's own database, with pasted screenshots and returned images, list under their prompt with their token count, and turn up in global find.
 - **Re-written screenshots at the same path refresh in later turns.** Inline image reads no longer stay cached for the whole session, so when an agent overwrites an image at the same path and names it again in a later turn, the new turn renders the updated image instead of the earlier one.
 - **The "Scroll to top" (↑) button stays visible when scrolled all the way to the bottom** of a long transcript, with enough bottom clearance that it never covers the newest line.

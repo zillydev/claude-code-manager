@@ -44,6 +44,55 @@ fn every_fixture_session_is_listed_under_its_provider() {
     }
 }
 
+/// A `--fork-session` fork names its parent only on its `derived-from` line and shares the parent's message uuids,
+/// so it is linked at the last message it copied and labelled by the first prompt typed after it.
+#[test]
+fn claude_forks_link_to_the_parent_their_derived_from_line_names() {
+    let app = TestApp::read_only();
+    let rows = app.rt.state.rows();
+    let lineage = |name: &str| {
+        let id = app.id(&format!("lineage-family/{name}"));
+        rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("{name} is not listed")).lineage.clone()
+    };
+    let parent = |name: &str| Some(app.id(&format!("lineage-family/{name}")).to_owned());
+    // Each parent's last reply before the fork: root's "noted." (not the `prompt_snapshot` after it), fork-a's "lantern".
+    let (root_end, fork_a_end) = ("db84cca0", "df875184");
+    for (name, from, at, label) in [
+        ("fork-a", "root", root_end, "Which word did I ask you to remember? One word."),
+        ("fork-b", "root", root_end, "Spell the word I asked you to remember backwards. One word."),
+        ("fork-a-a", "fork-a", fork_a_end, "How many letters does that word have? One number."),
+    ] {
+        let l = lineage(name);
+        assert_eq!(l.forked_from.as_ref().map(|s| s.as_str().to_owned()), parent(from), "{name}'s parent: {l:?}");
+        assert!(l.forked_from_message.as_deref().is_some_and(|m| m.starts_with(at)), "{name} forked at {at}: {l:?}");
+        assert_eq!(l.fork_boundary, l.forked_from_message, "{name} shares its parent's uuids: {l:?}");
+        assert_eq!(l.fork_label.as_deref(), Some(label), "{name}: {l:?}");
+        assert_eq!(l.copied_from, None, "{name}: {l:?}");
+    }
+    assert_eq!(lineage("root"), Default::default());
+}
+
+/// Each fork shows on its parent's transcript at the turn it branched after, and its own transcript marks its origin.
+#[test]
+fn claude_forks_mark_the_turn_they_branched_at() {
+    let mut app = TestApp::read_only();
+    let id = |app: &TestApp, name: &str| app.id(&format!("lineage-family/{name}")).to_owned();
+    let marked = |app: &mut TestApp, name: &str| {
+        open(app, &format!("lineage-family/{name}"));
+        let marks = app.rt.state.transcript_view().marks().clone();
+        let refs: Vec<String> = marks.rows.values().flat_map(|r| r.refs.iter().map(|f| f.session.as_str().to_owned())).collect();
+        let origin = marks.rows.values().find_map(|r| r.origin.as_ref()).map(|o| o.parent.as_str().to_owned());
+        (refs, origin)
+    };
+    let (mut refs, origin) = marked(&mut app, "root");
+    refs.sort();
+    let mut want = vec![id(&app, "fork-a"), id(&app, "fork-b")];
+    want.sort();
+    assert_eq!((refs, origin), (want, None), "root's forks");
+    assert_eq!(marked(&mut app, "fork-a"), (vec![id(&app, "fork-a-a")], Some(id(&app, "root"))), "fork-a's fork and origin");
+    assert_eq!(marked(&mut app, "fork-a-a"), (vec![], Some(id(&app, "fork-a"))), "fork-a-a's origin");
+}
+
 /// An Edit's diff is drawn from its input (`file_changes` is Bash's `bashEditDiff`).
 #[test]
 fn a_captured_edit_opens_with_the_strings_its_diff_is_drawn_from() {

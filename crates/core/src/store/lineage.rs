@@ -2,7 +2,8 @@
 //! shared message uuids. When Claude Code forks/resumes/background-copies a
 //! session it reuses the SAME message uuids for the copied portion, so a large
 //! uuid overlap is the reliable lineage signal — Claude Code does not always
-//! write an explicit `forkedFrom`.
+//! write an explicit `forkedFrom`. A fork whose `derived-from` line names its
+//! parent shares its uuids the same way, which is how its branch point is found.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -24,6 +25,8 @@ pub struct SessionUuids {
     /// Whether the session already has an explicit `forked_from` (skip — the
     /// explicit fork link already covers it).
     pub forked: bool,
+    /// What the session's `derived-from` line says, when it has one.
+    pub derived: Option<DerivedFork>,
 }
 
 impl SessionUuids {
@@ -31,7 +34,35 @@ impl SessionUuids {
         let mut all: Vec<u128> = uuids.into_iter().map(|u| u.as_u128()).collect();
         all.sort_unstable();
         all.dedup();
-        SessionUuids { id, head, uuids: all.into_boxed_slice(), forked }
+        SessionUuids { id, head, uuids: all.into_boxed_slice(), forked, derived: None }
+    }
+
+    fn has(&self, u: Uuid) -> bool {
+        self.uuids.binary_search(&u.as_u128()).is_ok()
+    }
+}
+
+/// A fork whose `derived-from` line names its parent. It keeps the parent's uuids for every message it copied and
+/// marks nowhere where the copy ends, so only the parent's uuids tell where it branched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedFork {
+    /// The line's last source: the session this one was forked from.
+    pub parent: Uuid,
+    /// Its user and assistant lines, in file order: the copied ones, then its own. Each is drawn in some turn, so the
+    /// fork point is always one a transcript can mark, as with a stamped fork.
+    pub messages: Box<[Uuid]>,
+    /// `(i, label)`: what to call the fork if it branched after `messages[i]` or a later one, up to the next entry.
+    pub labels: Box<[(u32, Option<String>)]>,
+}
+
+impl DerivedFork {
+    /// The last message `parent` has before the first it lacks, and the fork's label there; `None` when the fork's
+    /// first message is not the parent's.
+    pub fn branch(&self, parent: &SessionUuids) -> Option<(Uuid, Option<&str>)> {
+        let own = self.messages.iter().position(|m| !parent.has(*m)).unwrap_or(self.messages.len());
+        let at = own.checked_sub(1)?;
+        let run = self.labels.partition_point(|(from, _)| *from as usize <= at).checked_sub(1);
+        Some((self.messages[at], run.and_then(|r| self.labels[r].1.as_deref())))
     }
 }
 
@@ -174,6 +205,19 @@ mod tests {
         let links = copy_lineage(&[a, b]);
         assert_eq!(links.get(&u(0xB)), Some(&(u(0xA), 1)));
         assert_eq!(links.get(&u(0xA)), None);
+    }
+
+    #[test]
+    fn a_derived_fork_branches_at_the_last_message_its_parent_has() {
+        let parent = su(0xA, 1, &[1, 2, 3, 4], false);
+        let labels = [(0, None), (1, Some("first own".into())), (3, Some("later".into()))];
+        let fork = |messages: &[u128]| DerivedFork { parent: u(0xA), messages: messages.iter().map(|n| u(*n)).collect(), labels: labels.clone().into() };
+        assert_eq!(fork(&[1, 2, 5, 6, 7]).branch(&parent), Some((u(2), Some("first own"))));
+        assert_eq!(fork(&[1, 2, 3, 4, 5]).branch(&parent), Some((u(4), Some("later"))));
+        assert_eq!(fork(&[1, 2, 3, 4]).branch(&parent), Some((u(4), Some("later"))), "a fork with nothing of its own yet");
+        assert_eq!(fork(&[1, 5]).branch(&parent), Some((u(1), None)));
+        assert_eq!(fork(&[9, 1, 2]).branch(&parent), None, "a fork whose first message its parent never had");
+        assert_eq!(fork(&[]).branch(&parent), None);
     }
 
     /// The pairwise definition `copy_lineage` must agree with: every candidate ancestor is checked directly.

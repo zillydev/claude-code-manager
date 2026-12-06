@@ -16,7 +16,7 @@ use crate::session::summary::SessionSummary;
 use sql::Failure;
 
 /// The table layout, kept in `pragma user_version`. What the rows hold is covered by [`PARSER_FP`] instead.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 pub const FILE_NAME: &str = "discover-cache.db";
 /// A hash of the sources that decide what a row holds (build.rs), part of every row's key: rows another build wrote
 /// are never hits, and they stay for that build, since the installed app and a dev build share one cache dir.

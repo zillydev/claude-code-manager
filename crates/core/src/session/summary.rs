@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::display::{classify_user_text, extract_tag, BashBlock, UserText};
+use crate::store::lineage::DerivedFork;
 use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
 use super::render::Heading;
@@ -34,7 +35,8 @@ pub struct SessionSummary {
     /// count Claude Code's TUI shows, not a cumulative lifetime sum.
     pub total_tokens: u64,
     /// The session this one was forked from: the `forkedFrom.sessionId` of the last stamped message
-    /// line, which the fork that created this session wrote. `None` if not a fork.
+    /// line, which the fork that created this session wrote. `store::discover` sets it, and the three
+    /// fork fields below, for a fork its `derived-from` line names instead. `None` if not a fork.
     pub forked_from: Option<String>,
     /// Ancestor session this one's history was copied from, inferred from shared
     /// message uuids (fork / resume / background-restart copies that Claude Code
@@ -131,13 +133,8 @@ pub fn summarize(
     }
 
     let heading = Naming::of(events).heading();
-    // A fork copies its parent's renames too, so only lines after the boundary describe the fork.
     let (fork_boundary, fork_label) = match boundary {
-        Some((at, uuid)) => {
-            let own = &events[at + 1..];
-            let label = latest_custom_title(own).or_else(|| own.iter().find_map(typed_prompt_of));
-            (uuid, label.map(truncate_title))
-        }
+        Some((at, uuid)) => (uuid, fork_label_of(&events[at + 1..])),
         None => (None, None),
     };
 
@@ -209,6 +206,36 @@ impl Naming {
             latest_prompt: self.prompt.clone().map(strip_command_markup),
         }
     }
+}
+
+/// What to call a fork whose own lines are `own`. A fork copies its parent's renames too, so only lines after its
+/// boundary describe it: the latest rename there, else the first prompt typed there.
+fn fork_label_of(own: &[Event]) -> Option<String> {
+    latest_custom_title(own).or_else(|| own.iter().find_map(typed_prompt_of)).map(truncate_title)
+}
+
+/// What the file's `derived-from` line says, with the messages and labels `DerivedFork::branch` needs to place the
+/// fork against its parent.
+pub fn derived_fork(events: &[Event]) -> Option<DerivedFork> {
+    let parent = events.iter().find_map(Event::derived_fork_parent)?.parse().ok()?;
+    // `fork_label_of` for the lines after each message, linear in the file: the latest rename after one is the
+    // file's latest if that comes after it, and the first typed prompt is rarely past the next prompt.
+    let rename = events.iter().rposition(|e| matches!(e, Event::CustomTitle(_)));
+    let label = |at: usize| match rename.filter(|&r| r > at) {
+        Some(r) => fork_label_of(&events[r..]),
+        None => events[at + 1..].iter().find_map(typed_prompt_of).map(truncate_title),
+    };
+    let mut messages = Vec::new();
+    let mut labels: Vec<(u32, Option<String>)> = Vec::new();
+    for (i, ev) in events.iter().enumerate() {
+        let (Event::User(_) | Event::Assistant(_), Some(uuid)) = (ev, ev.uuid()) else { continue };
+        let here = label(i);
+        if labels.last().is_none_or(|(_, l)| *l != here) {
+            labels.push((messages.len() as u32, here));
+        }
+        messages.push(uuid);
+    }
+    Some(DerivedFork { parent, messages: messages.into(), labels: labels.into() })
 }
 
 /// The most recent `/rename` in these events.
@@ -800,6 +827,56 @@ mod tests {
             Some("deepest-copied"),
             "fork point is the deepest copied message"
         );
+    }
+
+    /// A `--fork-session` fork as Claude Code 2.1.337 writes it: the `derived-from` line, the copied messages with
+    /// their own uuids (ending on a `prompt_snapshot` attachment), then the fork's, the first an image with no
+    /// caption; `rename_at` puts a `/rename` after that many lines.
+    fn derived_fork_lines(rename_at: Option<usize>) -> Vec<Event> {
+        let uuid = |n: u8| format!("00000000-0000-0000-0000-0000000000{n:02}");
+        let user = |n: u8, content: &str| format!(r#"{{"type":"user","uuid":"{}","message":{{"role":"user","content":{content}}}}}"#, uuid(n));
+        let text = |t: &str| format!("\"{t}\"");
+        let reply = |n: u8| format!(r#"{{"type":"assistant","uuid":"{}","message":{{"role":"assistant","content":[{{"type":"text","text":"ok"}}]}}}}"#, uuid(n));
+        let parent = "00000000-0000-0000-0000-00000000000b";
+        let mut lines = vec![
+            format!(r#"{{"type":"derived-from","sessions":[{{"id":"00000000-0000-0000-0000-00000000000a","via":"fork"}},{{"id":"{parent}","via":"fork"}}]}}"#),
+            user(1, &text("copied prompt")),
+            reply(2),
+            format!(r#"{{"type":"attachment","uuid":"{}","attachment":{{"type":"prompt_snapshot"}}}}"#, uuid(3)),
+            user(4, r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]"#),
+            reply(5),
+            user(6, &text("/compact")),
+            user(7, &text("typed later")),
+        ];
+        if let Some(at) = rename_at {
+            lines.insert(at + 1, r#"{"type":"custom-title","customTitle":"renamed"}"#.to_owned());
+        }
+        lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+    }
+
+    #[test]
+    fn a_derived_from_line_is_read_for_the_store_and_leaves_the_summary_unforked() {
+        let events = derived_fork_lines(None);
+        let s = summarize_events(&events);
+        assert_eq!((s.forked_from, s.forked_from_message, s.fork_boundary, s.fork_label), (None, None, None, None));
+        let d = derived_fork(&events).unwrap();
+        let u = |n: u128| Uuid::from_u128(n);
+        assert_eq!(d.parent, u(0xb), "the last source is the direct parent");
+        assert_eq!(&*d.messages, [u(1), u(2), u(4), u(5), u(6), u(7)], "user and assistant lines, an image-only one too");
+        assert!(derived_fork(&[stamped("other", None)]).is_none());
+    }
+
+    #[test]
+    fn a_derived_forks_labels_are_those_a_cut_after_each_message_would_get() {
+        for rename_at in [None, Some(0), Some(2), Some(5)] {
+            let events = derived_fork_lines(rename_at);
+            let d = derived_fork(&events).unwrap();
+            for (i, m) in d.messages.iter().enumerate() {
+                let run = d.labels.iter().rposition(|(from, _)| *from as usize <= i).unwrap();
+                let at = events.iter().position(|e| e.uuid() == Some(*m)).unwrap();
+                assert_eq!(d.labels[run].1, fork_label_of(&events[at + 1..]), "rename after {rename_at:?}, cut after {m}");
+            }
+        }
     }
 
     fn stamped(session: &str, msg: Option<&str>) -> Event {

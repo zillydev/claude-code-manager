@@ -10,6 +10,9 @@ use uuid::Uuid;
 
 use super::status::Line;
 
+mod provenance;
+pub use provenance::{DerivedFromEvent, DerivedSession, ForkedFrom};
+
 /// One line of a Claude Code session jsonl.
 ///
 /// Forward-compat: unknown `type` values fall through to `Unknown` so that a
@@ -29,6 +32,7 @@ pub enum Event {
     PermissionMode(PermissionModeEvent),
     FileHistorySnapshot(FileHistorySnapshotEvent),
     PrLink(PrLinkEvent),
+    DerivedFrom(DerivedFromEvent),
     #[serde(other)]
     Unknown,
 }
@@ -133,16 +137,6 @@ impl AssistantEvent {
     pub fn turn_effort(&self) -> Option<&str> {
         self.per_turn_effort.as_deref().or(self.effort.as_deref())
     }
-}
-
-/// Fork provenance recorded on a copied message line. Claude Code's `/branch` and
-/// `--fork-session` write this; claude-code-manager's `commit` writes it too.
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
-pub struct ForkedFrom {
-    #[serde(rename = "sessionId")]
-    pub session_id: String,
-    #[serde(default, rename = "messageUuid")]
-    pub message_uuid: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -573,25 +567,6 @@ impl Event {
             _ => None,
         }
     }
-
-    /// The source session id this line was forked from, if any.
-    pub fn forked_from_session(&self) -> Option<&str> {
-        match self {
-            Event::User(e) => e.forked_from.as_ref().map(|f| f.session_id.as_str()),
-            Event::Assistant(e) => e.forked_from.as_ref().map(|f| f.session_id.as_str()),
-            _ => None,
-        }
-    }
-
-    /// The source MESSAGE uuid this line was forked at (`forkedFrom.messageUuid`),
-    /// if any. This is the branch point in the source session.
-    pub fn forked_from_message(&self) -> Option<&str> {
-        match self {
-            Event::User(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
-            Event::Assistant(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -694,6 +669,13 @@ mod tests {
         let line = r#"{"type":"pr-link","prNumber":7,"prUrl":"https://example.test/pull/7","prRepository":"a/b","timestamp":"2026-06-19T09:44:22.303Z"}"#;
         let Event::PrLink(p) = serde_json::from_str(line).unwrap() else { panic!("expected pr-link") };
         assert_eq!((p.number, p.repository.as_deref()), (Some(7), Some("a/b")));
+
+        let line = r#"{"type":"derived-from","v":1,"sessions":[{"type":"claude_code_session","id":"a","via":"fork"},{"type":"claude_code_session","id":"b","via":"fork"}]}"#;
+        assert_eq!(serde_json::from_str::<Event>(line).unwrap().derived_fork_parent(), Some("b"), "the last source is the parent");
+        let line = r#"{"type":"derived-from","sessions":[{"id":"a","via":"fork"},{"id":"b","via":"resume"}]}"#;
+        assert_eq!(serde_json::from_str::<Event>(line).unwrap().derived_fork_parent(), None, "a parent that did not fork it");
+        let line = r#"{"type":"derived-from","sessions":[{"via":"fork"}]}"#;
+        assert!(matches!(serde_json::from_str::<Event>(line).unwrap(), Event::DerivedFrom(DerivedFromEvent { sessions: None })));
     }
 
     #[test]

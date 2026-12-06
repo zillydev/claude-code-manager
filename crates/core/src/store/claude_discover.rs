@@ -14,7 +14,7 @@ use super::lineage::{self, SessionUuids};
 use super::{par, paths};
 use super::Found;
 use crate::session::parse::{parse_file, ParseOutcome};
-use crate::session::summary::{summarize, tool_call_counts};
+use crate::session::summary::{derived_fork, summarize, tool_call_counts, SessionSummary};
 
 /// Parses at most this many files at once on a cold start: the largest are near 100 MB, and so is each one's parse.
 const PARSE_WORKERS: usize = 4;
@@ -142,11 +142,12 @@ pub(super) fn discover(root: &Path, cache: &mut Inner) -> Result<Found> {
     Ok(found)
 }
 
-/// Pushes the directory's summaries with copy-lineage stamped: a descendant's branch point in its ancestor is its
-/// own head.
+/// Pushes the directory's summaries with lineage that needs other sessions stamped: a copy's branch point in its
+/// ancestor is its own head, and a `derived-from` fork's is the last message it shares with its parent.
 fn stamp_lineage(files: &[Arc<CachedFile>], found: &mut Found) {
     let uuids: Vec<&SessionUuids> = files.iter().map(|f| &f.uuids).collect();
     let links: HashMap<Uuid, (Uuid, usize)> = lineage::copy_lineage(&uuids);
+    let by_id: HashMap<Uuid, &SessionUuids> = uuids.iter().map(|u| (u.id, *u)).collect();
     for file in files {
         let mut summary = file.summary.clone();
         if let Some((ancestor_id, overlap)) = links.get(&summary.id) {
@@ -154,8 +155,24 @@ fn stamp_lineage(files: &[Arc<CachedFile>], found: &mut Found) {
             summary.copied_overlap = Some(*overlap);
             summary.copied_from_message = file.uuids.head.map(|h| h.to_string());
         }
+        if let Some(d) = file.uuids.derived.as_ref().filter(|d| !inherited(d, &summary, &by_id)) {
+            let branch = by_id.get(&d.parent).and_then(|p| d.branch(p));
+            summary.forked_from = Some(d.parent.to_string());
+            // The fork kept the parent's uuid for that message, so it is the fork's boundary too.
+            summary.forked_from_message = branch.map(|(at, _)| at.to_string());
+            summary.fork_boundary = summary.forked_from_message.clone();
+            summary.fork_label = branch.and_then(|(_, label)| label.map(str::to_owned));
+        }
         found.sessions.push(summary);
     }
+}
+
+/// Whether a fork's `derived-from` line came with lines a stamped (ccm) fork copied, in which case the stamp names
+/// its parent. A ccm fork copies its source's line byte for byte, so the stamped source's own line names the same
+/// parent; a `--fork-session` fork writes a line of its own over any stamp it copied.
+fn inherited(d: &lineage::DerivedFork, summary: &SessionSummary, by_id: &HashMap<Uuid, &SessionUuids>) -> bool {
+    let Some(stamped) = summary.forked_from.as_deref().and_then(|s| Uuid::parse_str(s).ok()) else { return false };
+    stamped == d.parent || by_id.get(&stamped).and_then(|s| s.derived.as_ref()).is_some_and(|s| s.parent == d.parent)
 }
 
 fn parse(miss: &Miss) -> Result<CachedFile, String> {
@@ -167,8 +184,14 @@ fn parse(miss: &Miss) -> Result<CachedFile, String> {
         .unwrap_or_else(|| miss.fallback_label.to_string());
     let summary = summarize(&events, miss.id, miss.path.clone(), project_label, miss.stamp.mtime);
     let head = events.iter().find_map(|e| e.uuid());
-    let uuids = SessionUuids::new(miss.id, head, events.iter().filter_map(|e| e.uuid()), summary.forked_from.is_some());
+    let derived = derived_fork(&events);
+    let forked = summary.forked_from.is_some() || derived.is_some();
+    let mut uuids = SessionUuids::new(miss.id, head, events.iter().filter_map(|e| e.uuid()), forked);
+    uuids.derived = derived;
     // Counted here, from the parse discovery already does, so tool: autocomplete costs no extra reading.
     let tools = tool_call_counts(&events);
     Ok(CachedFile { stamp: miss.stamp, summary, uuids, tools })
 }
+
+#[cfg(test)]
+mod tests;

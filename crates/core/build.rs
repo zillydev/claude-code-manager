@@ -9,6 +9,7 @@ use std::path::Path;
 const SOURCES: &[&str] = &[
     "src/session/summary.rs",
     "src/session/event.rs",
+    "src/session/event/provenance.rs",
     "src/session/parse.rs",
     "src/session/display.rs",
     "src/session/status.rs",

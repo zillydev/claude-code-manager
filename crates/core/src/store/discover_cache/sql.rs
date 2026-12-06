@@ -23,7 +23,7 @@ create table claude_files(
   project_label text not null, cwd text, git_branch text, title text not null, latest_prompt text,
   last_event_ns integer, awaiting_input integer not null, total_tokens integer not null,
   forked_from text, forked_from_message text, fork_boundary text, fork_label text,
-  head blob, uuids blob not null, tools blob not null,
+  head blob, uuids blob not null, tools blob not null, derived blob,
   unique(fp, path));
 create index claude_files_projects on claude_files(fp, projects);
 create index claude_files_path on claude_files(path);
