@@ -87,9 +87,9 @@ pub struct ChatPane {
     held: Held,
     /// Notices dismissed, by session and the fold's notice number.
     dismissed: BTreeSet<(SessionId, u64)>,
-    /// The new session shown on its start screen until its first send, and its folder: its draft and pick are parked
-    /// under the folder's key again if it is left unsent.
-    fresh: Option<(SessionId, String)>,
+    /// The new session this window shows, until the window leaves it: left before any file lists it, its draft goes
+    /// back under its folder's key.
+    fresh: Option<Fresh>,
     pub keys_open: bool,
     /// No control had focus when the frame began: a card arriving may give the box focus.
     pub(in crate::state) focus_free: bool,
@@ -122,8 +122,16 @@ impl ChatPane {
 
     /// The new session waits for its first prompt: the dock is centred under its folder.
     pub fn start_screen(&self) -> bool {
-        self.fresh.is_some()
+        self.fresh.as_ref().is_some_and(|f| !f.sent)
     }
+}
+
+/// A new session, by its id and folder, and whether a prompt went from its start screen.
+#[derive(Debug)]
+struct Fresh {
+    session: SessionId,
+    cwd: String,
+    sent: bool,
 }
 
 impl State {
@@ -132,8 +140,11 @@ impl State {
         self.data.chat_of(self.active.as_ref()?)
     }
 
-    /// The shown session's CLI.
+    /// The CLI the shown view chats with: none on a rewound branch, which no turn extends (Tauri's `chatOffered`).
     pub fn chat_provider(&self) -> Option<Provider> {
+        if self.transcript.branched() {
+            return None;
+        }
         self.data.provider_of(self.active.as_ref()?)
     }
 
@@ -153,7 +164,7 @@ impl State {
             return self.chat_rekeyed(to);
         }
         self.store_draft();
-        if self.chat.fresh.as_ref().is_some_and(|(id, _)| Some(id) == was.as_ref()) {
+        if self.chat.fresh.as_ref().is_some_and(|f| Some(&f.session) == was.as_ref()) {
             self.park_fresh();
         }
         self.chat.fresh = None;
@@ -174,7 +185,7 @@ impl State {
         if let Some((_, cwd)) = self.fresh_session() {
             let cwd = cwd.to_owned();
             self.shared.compose(ComposerCommand::MoveDraft { from: folder_key(&cwd), to: session_key(&session) });
-            self.chat.fresh = Some((session.clone(), cwd));
+            self.chat.fresh = Some(Fresh { session: session.clone(), cwd, sent: false });
         }
         let key = session_key(&session);
         let text = self.shared.composer_doc().draft(&key).to_owned();
@@ -198,7 +209,7 @@ impl State {
     /// fold already moved what was stored under the old one).
     fn chat_rekeyed(&mut self, to: SessionId) {
         if let Some(fresh) = self.chat.fresh.as_mut() {
-            fresh.0 = to.clone();
+            fresh.session = to.clone();
         }
         let stored = self.shared.composer_doc().draft(&session_key(&to)).to_owned();
         (self.chat.key, self.chat.saved) = (Some(session_key(&to)), stored);

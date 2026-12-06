@@ -77,12 +77,16 @@ impl State {
         self.shared.chat_absorbed();
     }
 
-    /// The start screen is left unsent: its draft and pick go back under its folder's key, its text after the text
-    /// another start screen already parked there, and the session itself is let go.
+    /// A new session is left: unsent, its draft and pick go back under its folder's key, its text after the text
+    /// another parked there; sent, its texts go there only once its CLI turned out never to take a prompt, now or when
+    /// that is known (`Shared::chat_absorbed`).
     pub(super) fn park_fresh(&mut self) {
-        let Some((fresh, cwd)) = self.chat.fresh.take() else { return };
-        self.shared.abandoned(&self.key, &fresh);
-        let (from, to) = (session_key(&fresh), folder_key(&cwd));
+        let Some(fresh) = self.chat.fresh.take() else { return };
+        if fresh.sent {
+            return self.shared.park_unborn(&fresh.session);
+        }
+        let (from, to) = (session_key(&fresh.session), folder_key(&fresh.cwd));
+        self.shared.abandoned(&self.key, &fresh.session);
         self.shared.compose(ComposerCommand::MoveDraft { from: from.clone(), to: to.clone() });
         let doc = self.shared.composer_doc();
         let left = doc.draft(&from);

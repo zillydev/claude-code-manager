@@ -5,9 +5,9 @@
 use ccm_domain::backend::chat::{
     Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
 };
-use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
-use ccm_domain::machines::queue::Timed;
+use ccm_domain::machines::queue::{Timed, return_to_box};
 use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
 use ccm_domain::{Provider, SessionId, WindowKey};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +70,8 @@ pub struct SessionChat {
     pub notice_at: u64,
     /// The info is the session's own CLI's, not the provider's cached list standing in.
     pub own_info: bool,
+    /// A new session's folder, from its first send until its CLI takes a prompt (its file holds the session then).
+    pub folder: Option<String>,
     /// Bumps on every change, so a window redraws only the sessions that moved.
     pub rev: u64,
 }
@@ -88,7 +90,7 @@ impl SessionChat {
             ChatEvent::Run { run } => self.run = run,
             ChatEvent::Prompt { ref prompt, stage } => {
                 if matches!(stage, PromptStage::Started | PromptStage::Steered) {
-                    self.failure = None;
+                    (self.failure, self.folder) = (None, None);
                     // Taken into a turn: a Withdraw that raced the CLI gets nothing back.
                     self.away.remove(prompt);
                 }
@@ -126,7 +128,9 @@ impl SessionChat {
                 self.live.apply(&event);
                 self.exit = Some(exit.clone());
                 self.notice_at = self.rev;
-                (self.run, self.detached) = (RunState::Idle, false);
+                // `Exit` is the host's move to `Exited` (the registry stamps no `Phase` for it); its turn and activity
+                // end with it, as the core's snapshot says.
+                (self.phase, self.run, self.activity, self.detached) = (HostPhase::Exited, RunState::Idle, None, false);
                 self.withdrawable.clear();
                 self.taking.clear();
                 let step = self.lock.step(LockInput::HostExited);
@@ -169,6 +173,9 @@ impl SessionChat {
         self.withdrawable.clone_from(&s.withdrawable);
         let live = &self.live;
         self.taking.retain(|id| live.prompts().iter().any(|p| p.prompt == *id && !p.is_taken()));
+        if live.prompts().iter().any(LivePrompt::is_taken) {
+            self.folder = None;
+        }
     }
 
     /// Texts a queue row withdrew go to recall; the rest wait for a window's box, the one that sent or asked for
@@ -250,6 +257,11 @@ impl SessionChat {
         self.hosted() && self.activity.as_ref().is_some_and(|a| a.background > 0)
     }
 
+    /// The folder a new session's texts go back to: its CLI never took a prompt and none is on its way to it.
+    pub fn unborn(&self) -> Option<&str> {
+        self.folder.as_deref().filter(|_| !self.busy() && self.queued().next().is_none())
+    }
+
     /// The host starts for a prompt sent to it, no turn running yet.
     pub fn starting(&self) -> bool {
         self.phase == HostPhase::Starting && !self.live.prompts().is_empty()
@@ -266,6 +278,27 @@ impl Data {
         }
         self.chat_floors.forget(from);
         self.compose(ComposerCommand::MoveDraft { from: session_key(from), to: session_key(to) });
+    }
+
+    /// `session`, a new one no file lists whose first prompt never reached its CLI, gives its stored draft and the
+    /// texts handed back to it to its folder's draft, after what that holds; any other session keeps them.
+    pub(in crate::state) fn park_unborn(&mut self, session: &SessionId) {
+        let Some(cwd) = self.chat_of(session).and_then(SessionChat::unborn).filter(|_| self.row(session).is_none()) else {
+            return;
+        };
+        let (cwd, key) = (cwd.to_owned(), session_key(session));
+        let handed = self.chat_of(session).map(SessionChat::unclaimed_texts).unwrap_or_default();
+        if !handed.is_empty() {
+            self.chat_mut(session).unclaimed.clear();
+        }
+        let text = return_to_box(self.composer.draft(&key), &handed);
+        if text.trim().is_empty() {
+            return;
+        }
+        let folder = folder_key(&cwd);
+        let parked = return_to_box(&text, &[self.composer.draft(&folder).to_owned()]);
+        self.compose(ComposerCommand::SetDraft { key: folder, text: parked });
+        self.compose(ComposerCommand::SetDraft { key, text: String::new() });
     }
 
     /// The host's ultracode (a typed `/effort ultracode off`, a level move) becomes the session's stored pick, so a

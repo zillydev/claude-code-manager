@@ -1,22 +1,51 @@
 //! Branch banners over `rewound-branch` (a session whose file holds an exchange it rewound away from): a jump to a
 //! message on that branch says so and offers it; `Show this branch` reopens the session there (a fresh view naming the
 //! branch), frozen under its banner with no lane, landing on the message; `Back to current branch` reopens it at the
-//! tip, lane and all.
+//! tip, lane and all. A branch view of a session whose tip runs a turn offers no box, draws no live tail, and its
+//! Escape and ⌘. leave that turn running.
 
 use ccm_domain::backend::meta::SessionMeta;
+use ccm_ui::State;
+use rune::Runtime;
 
-use super::opened;
-use crate::support::{Seed, TestApp, click, elements, prompt, settle};
+use super::{open, opened};
+use crate::support::{BEFORE_RESULT, INTERRUPT, Replay, Seed, TestApp, click, cmd, elements, escape, prompt, settle};
 
 const SESSION: &str = "rewound-branch";
 
 /// `rewound-branch` with its first prompt (on both branches) bookmarked, so the tip draws a lane; and the rewound
 /// branch's prompt, a message off the current branch.
 fn rewound() -> (TestApp, String) {
-    let seed = Seed::new().meta(|m, ids| {
+    (opened(bookmarked(), SESSION), prompt(SESSION, 1))
+}
+
+fn bookmarked() -> Seed {
+    Seed::new().meta(|m, ids| {
         m.sessions.insert(ids[SESSION].clone(), SessionMeta { bookmarks: vec![prompt(SESSION, 0)], ..SessionMeta::default() });
-    });
-    (opened(seed, SESSION), prompt(SESSION, 1))
+    })
+}
+
+/// The view draws the session's live turn: rows of its own, or blocks continuing the last settled row.
+fn draws_live(rt: &Runtime<State>) -> bool {
+    let tv = rt.state.transcript_view();
+    !tv.live_rows().is_empty() || tv.rows().iter().any(|r| tv.extension(&r.key).is_some())
+}
+
+/// `rewound-branch` with a turn running at its tip, held before its result (its CLI's stdin logged), shown with that
+/// reply drawn live and then on its rewound branch.
+fn running_on_branch() -> TestApp {
+    let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).logged();
+    let mut app = bookmarked().replay(SESSION, play).start();
+    app.send(SESSION, "Fix it without a retry.");
+    app.hold("end");
+    open(&mut app, SESSION);
+    app.pump_until("the live reply at the tip", |rt| rt.find("dock").is_some() && draws_live(rt));
+    let id = app.sid(SESSION);
+    app.rt.state.open_at(&id, prompt(SESSION, 1));
+    settle(&mut app.rt);
+    click(&mut app.rt, "miss-branch");
+    on_branch(&mut app, true);
+    app
 }
 
 /// Frames until the view shows the session on the branch it names (`None`: the tip), with its turns.
@@ -87,4 +116,28 @@ fn a_jump_from_a_branch_view_to_a_message_on_the_current_branch_lands_there_at_t
     assert_eq!(tv.miss(), None, "the message is on the current branch: no banner");
     assert_eq!(landed(&app), Some(tip), "it lands on the message");
     assert!(!elements(&app.rt).has("miss-banner") && !elements(&app.rt).has("branch-banner"));
+}
+
+#[test]
+fn a_branch_view_of_a_running_session_offers_no_box_and_draws_no_live_tail() {
+    let mut app = running_on_branch();
+    assert!(!elements(&app.rt).has("dock"), "nothing sent from a branch could show on it");
+    assert!(!draws_live(&app.rt) && !app.rt.state.transcript_view().running(), "the tip's turn is not this branch's");
+    app.rt.state.chat.draft.replace_text("Sent from the branch.".to_owned());
+    assert_eq!(app.rt.state.submit(false), None, "Enter sends nothing to the tip");
+
+    click(&mut app.rt, "branch-back");
+    on_branch(&mut app, false);
+    app.pump_until("the live reply back at the tip", |rt| rt.find("dock").is_some());
+    assert!(draws_live(&app.rt), "back at the tip, the live turn draws again");
+}
+
+#[test]
+fn escape_and_the_stop_chord_on_a_branch_view_leave_the_tips_turn_running() {
+    let mut app = running_on_branch();
+    escape(&mut app.rt);
+    cmd(&mut app.rt, '.');
+    settle(&mut app.rt);
+    app.barrier(SESSION);
+    assert_eq!(app.wire(SESSION).matches(INTERRUPT).count(), 0, "the turn runs on: {}", app.wire(SESSION));
 }

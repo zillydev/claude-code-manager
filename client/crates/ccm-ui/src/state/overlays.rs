@@ -140,14 +140,16 @@ impl State {
         let menu = |open: bool, id| open.then_some(Overlay { kind: OverlayKind::Menu, id });
         let dock = menu(self.chat.slash.is_some(), SLASH_MENU).into_iter().chain(menu(self.chat.model.is_some(), MODEL_MENU));
         let sheet = self.chat.keys_open.then_some(Overlay { kind: OverlayKind::Modal, id: KEYS_SHEET });
+        // A rewound branch draws no card and has no turn of its own: Escape and the stop chords leave the tip's alone.
+        let live = !self.transcript.branched();
         EscSnapshot {
             overlays: selection.into_iter().chain(popup).chain(dock).chain(layers).chain(sheet).collect(),
             find_open: self.find_bar.is_open(),
-            card_shown: self.chat().is_some_and(|c| c.lock.head().is_some()),
+            card_shown: live && self.chat().is_some_and(|c| c.lock.head().is_some()),
             focus: self.focus,
             composer_has_text: !self.chat.draft.text.trim().is_empty(),
             ime_composing: self.chat.draft.is_composing(),
-            turn: self.turn(),
+            turn: if live { self.turn() } else { TurnActivity::Idle },
         }
     }
 

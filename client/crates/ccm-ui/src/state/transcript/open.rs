@@ -82,12 +82,14 @@ impl State {
         }
     }
 
-    /// The fold lets go of what the shown file holds; a rewound branch is not the file's tip, so it hands over nothing.
+    /// The session whose live turn this view draws: none on a rewound branch, which is not the file's tip.
+    fn live_session(&self) -> Option<&SessionId> {
+        self.transcript.session().filter(|_| !self.transcript.branched())
+    }
+
+    /// The fold lets go of what the shown file holds.
     fn hand_over_live(&self) {
-        if self.transcript.branched() {
-            return;
-        }
-        if let Some(id) = self.transcript.session() {
+        if let Some(id) = self.live_session() {
             self.shared.hand_over(id, self.transcript.turns());
         }
     }
@@ -97,15 +99,15 @@ impl State {
         if self.session_running() != self.transcript.running() {
             return self.rebuild_rows();
         }
-        let fold = self.transcript.session().and_then(|id| self.data.chat.get(id)).cloned();
+        let fold = self.live_session().and_then(|id| self.data.chat.get(id)).cloned();
         let ended = |c: &SessionChat| c.activity.as_ref().and_then(|a| a.ended).map(|e| e.outcome);
         let stopped = fold.as_ref().is_some_and(|c| !c.busy() && ended(c) == Some(TurnOutcome::Stopped));
         self.transcript.live(fold.as_ref().map(|c| &c.live), stopped, self.mode);
     }
 
-    /// A turn runs in the shown session, by its host's fold, or by the list for a session another process runs.
+    /// A turn runs in the live session, by its host's fold, or by the list for a session another process runs.
     fn session_running(&self) -> bool {
-        let Some(id) = self.transcript.session() else { return false };
+        let Some(id) = self.live_session() else { return false };
         self.data.chat.get(id).is_some_and(|c| c.busy()) || self.data.row(id).is_some_and(|r| r.state.is_busy())
     }
 

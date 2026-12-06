@@ -49,14 +49,18 @@ impl State {
         self.submit(true);
     }
 
-    /// `text` to the shown session as a new prompt; the start screen is done with.
+    /// `text` to the shown session as a new prompt; the start screen is done with, though the session's texts stay its
+    /// folder's until its CLI takes a prompt.
     fn send_prompt(
         &mut self,
         text: String,
         images: Vec<ccm_domain::backend::chat::ImageAttachment>,
     ) -> ccm_domain::backend::chat::PromptId {
         let prompt = new_prompt_id();
-        self.chat.fresh = None;
+        if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
+            fresh.sent = true;
+            self.shared.first_send(&fresh.session, &fresh.cwd);
+        }
         self.chat.line = None;
         self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images });
         prompt

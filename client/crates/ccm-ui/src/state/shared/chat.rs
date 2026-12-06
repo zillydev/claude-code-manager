@@ -14,7 +14,7 @@ use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockSt
 use ccm_domain::{SessionId, WindowKey};
 
 use super::{Shared, lock};
-use crate::state::catalog::{Handed, SessionChat};
+use crate::state::catalog::{Data, Handed, SessionChat};
 
 impl Shared {
     /// `key`'s window now shows `session`: texts handed back to it wait for that window's box.
@@ -31,10 +31,25 @@ impl Shared {
 
     /// Stores a draft or pick: every window sees it at once, and the backend writes it.
     pub(in crate::state) fn compose(&self, command: ComposerCommand) {
+        self.composing(|catalog| catalog.compose(command));
+    }
+
+    /// `session`'s first prompt goes from its start screen in `cwd`: until its CLI takes one, its texts are the folder's.
+    pub(in crate::state) fn first_send(&self, session: &SessionId, cwd: &str) {
+        lock(&self.catalog).chat_mut(session).folder = Some(cwd.to_owned());
+    }
+
+    /// A window left `session`: a new one its CLI never took a prompt for gives its texts back to its folder.
+    pub(in crate::state) fn park_unborn(&self, session: &SessionId) {
+        self.composing(|catalog| catalog.park_unborn(session));
+    }
+
+    /// `f`'s drafts and picks, which every window sees at once and the backend writes.
+    fn composing(&self, f: impl FnOnce(&mut Data)) {
         let writes = {
             let mut catalog = lock(&self.catalog);
             catalog.now_ms = self.now_ms();
-            catalog.compose(command);
+            f(&mut catalog);
             catalog.take_composer_writes()
         };
         writes.into_iter().for_each(|w| self.send(Command::Composer(w)));
@@ -162,8 +177,9 @@ impl Shared {
     }
 
     /// After a drain, a window's close or the quit: the composer writes the fold made go out, texts handed back to a
-    /// session no window shows go into its stored draft, ahead of what it holds, and such a session's fold lets go of
-    /// the turns its file holds, which the transcript reads when a window shows it again.
+    /// session no window shows go into its stored draft, ahead of what it holds (a new session's whose CLI never took a
+    /// prompt, with that draft, into its folder's), and such a session's fold lets go of the turns its file holds,
+    /// which the transcript reads when a window shows it again.
     pub(in crate::state) fn chat_absorbed(&self) {
         let shown: BTreeSet<SessionId> = lock(&self.registry).windows.values().filter_map(|s| s.showing.clone()).collect();
         let writes = {
@@ -173,6 +189,7 @@ impl Shared {
                 shown.iter().flat_map(|id| [Some(id.clone()), catalog.rekeyed.get(id).cloned()]).flatten().collect();
             let unshown: Vec<SessionId> = catalog.chat.keys().filter(|id| !shown.contains(*id)).cloned().collect();
             for id in unshown {
+                catalog.park_unborn(&id);
                 let Some(chat) = catalog.chat_of(&id) else { continue };
                 let (orphaned, retired) = (!chat.unclaimed.is_empty(), chat.live.has_ended());
                 if retired {

@@ -1,11 +1,13 @@
 //! The app-wide chat fold: each envelope once, past its floor; texts handed back wait for one box (or go to recall when
-//! a queue row withdrew them); a snapshot rebuilds the session; a host's exit hands back what its cards kept.
+//! a queue row withdrew them); a snapshot rebuilds the session; a host's exit hands back what its cards kept and ends
+//! its phase and activity.
 
-use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{Activity, ChatEnvelope, ChatEvent, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState};
 use ccm_domain::backend::composer::{ComposerCommand, session_key};
 use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, RawQuestion, claude_question};
-use ccm_domain::{Event, SessionId, WindowKey};
+use ccm_domain::{Event, Provider, SessionId, WindowKey};
 
+use crate::chat::activity::row_line;
 use crate::state::catalog::{Data, Handed};
 
 fn sid(raw: &str) -> SessionId {
@@ -140,6 +142,26 @@ fn an_exit_drops_the_cards_and_a_new_host_clears_the_exit() {
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert!(chat.exit.is_none());
     assert_eq!(chat.notice_at, notice, "only a new failure or exit is a new notice");
+}
+
+#[test]
+fn a_crash_mid_reply_ends_the_phase_and_activity_so_no_row_says_writing_under_its_notice() {
+    let mut data = Data::default();
+    data.absorb(at(1, 1, ChatEvent::Phase { phase: HostPhase::Live }));
+    data.absorb(at(1, 2, ChatEvent::Run { run: RunState::Running }));
+    let writing = Activity { label: Some("responding".into()), since_ms: Some(0), turn_since_ms: Some(0), ..Activity::default() };
+    data.absorb(at(1, 3, ChatEvent::Activity { activity: writing }));
+    let row = |data: &Data| {
+        let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+        row_line(chat.activity.as_ref(), chat.phase, chat.run, Provider::Claude, 1_000)
+    };
+    assert!(row(&data).is_some_and(|r| r.writing), "the reply is being written");
+    let exit = HostExit { code: Some(134), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    data.absorb(at(1, 4, ChatEvent::Exit { exit }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    assert_eq!((chat.phase, chat.run, chat.activity.as_ref()), (HostPhase::Exited, RunState::Idle, None));
+    assert!(chat.exit.is_some() && !chat.hosted() && !chat.busy(), "the crash notice shows over a host that is gone");
+    assert_eq!(row(&data), None, "no activity row beside the crash notice");
 }
 
 #[test]

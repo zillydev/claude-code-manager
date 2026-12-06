@@ -1,13 +1,18 @@
 //! Races the box wins only by its order: a Stop while the host starts keeps the draft and hands the prompt back ahead of
-//! it; ⌃↩ with text queues it and interrupts the reply so it runs, also before the CLI says its turn runs; and a command
-//! the CLI does not list is refused until Send anyway. The recorded `queue-send-now` trace expects the queued prompt and
+//! it; a new session's first prompt its CLI never took goes back to its folder's draft once the session is left and
+//! the failure known, with the draft typed behind it, while a draft behind a turn the CLI took stays the session's; ⌃↩
+//! with text queues it and interrupts the reply so it runs, also before the CLI says its turn runs; and a command the
+//! CLI does not list is refused until Send anyway. The recorded `queue-send-now` trace expects the queued prompt and
 //! then the interrupt, in that order.
 
 use ccm_domain::SessionState::{Idle, Running};
+use ccm_domain::backend::chat::RunState;
+use ccm_domain::backend::composer::{folder_key, session_key};
+use ccm_domain::{Provider, SessionId};
 use rune::{Key, Mods};
 
 use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, sent, show};
-use crate::support::{INTERRUPT, Replay, Seed, click, escape, press, settle, type_text};
+use crate::support::{BEFORE_RESULT, INTERRUPT, Replay, Seed, TestApp, click, elements, escape, press, settle, type_text};
 
 const QUEUE: &str = "claude-wire/queue-send-now";
 /// The first prompt `queue-send-now` recorded, and the one it sent now.
@@ -31,6 +36,74 @@ fn a_stop_while_the_host_starts_keeps_the_draft_and_hands_the_prompt_back_ahead_
     app.pump_until("the prompt back", |rt| box_text(rt).starts_with("Start the work."));
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "Start the work.\n\nand then this", "the prompt back, ahead of the draft");
+}
+
+/// What a Claude CLI prints answering `initialize`.
+const COMMANDS: &str = "\"commands\":[";
+
+/// A new Claude session in `HOSTED`'s folder, on its start screen with the caret in its box: its id and folder.
+fn started(app: &mut TestApp) -> (SessionId, String) {
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(Provider::Claude, &cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    let fresh = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"));
+    click(&mut app.rt, "composer");
+    (fresh, cwd)
+}
+
+/// The drafts stored under `fresh`'s folder and under `fresh`.
+fn drafts(app: &TestApp, fresh: &SessionId, cwd: &str) -> (String, String) {
+    let doc = app.rt.state.shared().composer_doc();
+    (doc.draft(&folder_key(cwd)).to_owned(), doc.draft(&session_key(fresh)).to_owned())
+}
+
+#[test]
+fn a_new_sessions_first_prompt_its_cli_failed_to_take_goes_back_to_its_folders_draft_when_left() {
+    // Every Claude CLI exits before it answers `initialize`: the new session's host dies at its start, its prompt untaken.
+    let mut app = Seed::new().replay_any(Replay::new("claude-wire/turn-reply").flags(&["--exit-code", "1", "--before", COMMANDS])).start();
+    let (fresh, cwd) = started(&mut app);
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    app.pump_until("the prompt back", |rt| box_text(rt) == "Start the work.");
+    show(&mut app, HOSTED);
+    settle(&mut app.rt);
+    assert_eq!(drafts(&app, &fresh, &cwd), ("Start the work.".into(), String::new()), "the next new session in the folder finds it");
+}
+
+#[test]
+fn a_new_sessions_first_prompt_failing_after_it_was_left_goes_back_to_its_folder_with_the_draft_behind_it() {
+    // Every Claude CLI waits before it answers `initialize`, then exits: first the start screen's probe, then the host.
+    let play = Replay::new("claude-wire/turn-reply").hold("start", COMMANDS).flags(&["--exit-code", "1", "--before", COMMANDS]);
+    let mut app = Seed::new().replay_any(play).start();
+    let (fresh, cwd) = started(&mut app);
+    app.hold("start");
+    app.release("start");
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    app.hold("start");
+    type_text(&mut app.rt, "and then this");
+    show(&mut app, HOSTED);
+    settle(&mut app.rt);
+    assert_eq!(drafts(&app, &fresh, &cwd), (String::new(), "and then this".into()), "left while starting, nothing is parked yet");
+    app.release("start");
+    app.pump_until("the prompt parked", |rt| !rt.state.shared().composer_doc().draft(&folder_key(&cwd)).is_empty());
+    let parked = ("Start the work.\n\nand then this".into(), String::new());
+    assert_eq!(drafts(&app, &fresh, &cwd), parked, "the failed start's prompt, then the draft typed behind it");
+}
+
+#[test]
+fn a_draft_typed_behind_a_new_sessions_first_turn_stays_with_the_session_when_left() {
+    // Held before its result: the CLI took the prompt, so the session is its own though no list shows it yet.
+    let mut app = Seed::new().replay_any(Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT)).start();
+    let (fresh, cwd) = started(&mut app);
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    app.hold("end");
+    app.pump_until("the turn running", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Running));
+    type_text(&mut app.rt, "and then this");
+    show(&mut app, HOSTED);
+    settle(&mut app.rt);
+    assert_eq!(drafts(&app, &fresh, &cwd), (String::new(), "and then this".into()), "no other session in the folder gets it");
 }
 
 #[test]
