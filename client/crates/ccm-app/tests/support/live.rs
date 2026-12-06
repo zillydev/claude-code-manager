@@ -1,6 +1,6 @@
 //! L4's streaming spawn: a `--realtime` run of the binary whose stdout is read line by line, so the harness acts at each
-//! `rune-mark NAME T` as the script passes it, and the checks every walk on the lanes ends with: `on_quit` ran once and
-//! nothing the run started outlived it. Waiting is reading lines, a child's exit or `ccm_core::timing`; nothing sleeps.
+//! `rune-mark NAME T` as the script passes it, and the checks every live walk ends with: `on_quit` ran once and nothing
+//! the run started outlived it. Waiting is reading lines, a child's exit or `ccm_core::timing`; nothing sleeps.
 //! Live scripts wait on keys, never on time, so no mark is held to the script's clock.
 
 use std::io::{BufRead, BufReader};
@@ -9,11 +9,14 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use ccm_core::process::{phys_footprint, wait_group_gone};
-use ccm_core::real::lanes::refused;
+pub use ccm_core::real::live_log::{
+    FORKED as LIVE_FORKED, GROUP as LIVE_GROUP, REKEYED as LIVE_REKEYED, SESSION as LIVE_SESSION, SHUT_DOWN as LIVE_SHUT_DOWN,
+};
 use ccm_core::timing::{HOST_END, poll_until};
 use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
+use super::live_sandbox::{self, Sandbox};
 use super::{APP_TESTS_ENV, BIN, Elements, claim, gpu_slot, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
@@ -28,13 +31,6 @@ pub const FIRST: &str = "@FIRST@";
 pub const LAST: &str = "@LAST@";
 const TOKENS: [&str; 5] = [RUN, CWD, SESSION, FIRST, LAST];
 
-/// `ccm-app/src/live.rs`'s stderr protocol, pinned by `l3::live_dry`.
-pub const LIVE_SESSION: &str = "ccm-live: session";
-pub const LIVE_REKEYED: &str = "ccm-live: rekeyed";
-pub const LIVE_FORKED: &str = "ccm-live: forked";
-pub const LIVE_GROUP: &str = "ccm-live: group";
-pub const LIVE_SHUT_DOWN: &str = "ccm-live: shut down";
-
 /// What the harness does when the script passes a mark.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
@@ -42,10 +38,10 @@ pub enum Action {
     Footprint,
 }
 
-/// The backend a run drives: the real one on the claimed lanes, or a fake scenario.
-#[derive(Clone, Copy, Debug)]
+/// The backend a run drives: the real one on a test's sandbox, or a fake scenario.
+#[derive(Clone, Copy)]
 pub enum Backend<'a> {
-    Lanes,
+    Live(&'a Sandbox),
     Fake(&'a str),
 }
 
@@ -93,12 +89,12 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
     let mut command = Command::new(BIN);
     match job.backend {
-        Backend::Lanes => {
-            command.arg("--live-lanes");
-            // The binary refuses these itself; dropping them here lets a run inside a Claude Code session still start.
-            for (key, _) in std::env::vars_os().filter(|(key, _)| refused(key)) {
-                command.env_remove(key);
-            }
+        Backend::Live(sandbox) => {
+            command
+                .arg("--live")
+                .env("CLAUDE_CONFIG_DIR", &sandbox.claude)
+                .env("CCM_AGY_HOME", &sandbox.agy_home)
+                .env_remove("CCM_AGY_ROOT");
         }
         Backend::Fake(scenario) => {
             let home = dir.join("home");
@@ -154,7 +150,11 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     assert!(status.success(), "{} failed ({status}) after marks {marks:?}:\n{said}", job.name);
     assert!(failed.is_empty(), "{} (marks {marks:?}): {failed:?}\n{said}", job.name);
     let raw = std::fs::read_to_string(&tree).unwrap_or_else(|e| panic!("{}: {e}", tree.display()));
-    LiveRun { name: job.name.to_owned(), marks, footprints, stderr, tree: parse_tree(&raw) }
+    let run = LiveRun { name: job.name.to_owned(), marks, footprints, stderr, tree: parse_tree(&raw) };
+    if let Backend::Live(_) = job.backend {
+        run.record();
+    }
+    run
 }
 
 /// `script` with every mark keyed one of `keys` unkeyed, so it prints without waiting.
@@ -222,6 +222,12 @@ impl LiveRun {
     /// The process groups the run's CLIs led.
     fn groups(&self) -> Vec<i32> {
         self.said(LIVE_GROUP).into_iter().filter_map(|w| w.first()?.parse().ok()).collect()
+    }
+
+    /// Notes the run's groups and sessions where `live-tests.sh` checks, once every test is done, that none outlived it.
+    fn record(&self) {
+        live_sandbox::record("groups", &self.groups().iter().map(i32::to_string).collect::<Vec<_>>());
+        live_sandbox::record("sessions", &self.sessions_named());
     }
 }
 

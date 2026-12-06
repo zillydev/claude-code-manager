@@ -10,6 +10,7 @@ use ccm_domain::session::{Provider, SessionId};
 use crate::agy::steps;
 use crate::claude::title_hint;
 use crate::driver::{DriverInput, DriverSpec, TitleHint};
+use crate::real::scratch::Scratch;
 
 /// One CLI's command line and environment, before the driver's own arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub struct Launch {
     pub agy_home: PathBuf,
     /// Settings → Sessions → Antigravity.
     pub agy_config: AgyConfig,
+    /// A live test run's scratch places: a host starts only in a working folder they accept.
+    pub confine: Option<Scratch>,
 }
 
 /// The settings a session asked for before its host started, applied at the start.

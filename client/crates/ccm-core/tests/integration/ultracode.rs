@@ -25,7 +25,7 @@ pub fn round_trip() {
     let from = rig.mark();
     rig.prompt("/effort");
     let first = hosted_from(&mut rig, from, "the first settings", |_| true);
-    assert_eq!(first.ultracode, Some(true), "the lane's CLI did not start with ultracode on (None: not offered): {first:?}");
+    assert_eq!(first.ultracode, Some(true), "the CLI did not start with ultracode on (None: not offered): {first:?}");
     let usage = rig.turn_end(from);
     assert!(usage.ok, "/effort failed: {:#?}", rig.chats(from));
 

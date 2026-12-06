@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# client/scripts/tests/live_tests_test.sh: live-tests.sh on a scratch copy of client/scripts beside stub lane scripts
-# (scripts/real-claude.sh, real-agy.sh), a stub app-tests.sh that prints a canned multi-target cargo log, and stub
-# cargo, claude and agy on PATH. A signed-out lane and a lane another live pid holds exit 2 before anything runs; the
-# inherited CLAUDE*/ANTHROPIC_* variables never reach the tests; the l4 target must pass a test and stay under the
-# budget, while a failed run keeps its own exit code; and the lanes are given back whether the tests pass or fail.
-# Nothing real runs: no CLI, no model turn.
+# client/scripts/tests/live_tests_test.sh: live-tests.sh on a scratch copy of client/scripts under a scratch HOME
+# holding the two sign-ins, with a stub cargo that prints a canned integration log, a stub app-tests.sh that prints a
+# canned multi-target log, and stub claude and agy on PATH. A missing sign-in exits 2 before anything runs; the token
+# and agy's auth folder reach both trees while the inherited CLAUDE*/ANTHROPIC_*/CCM_AGY_* variables do not, and the
+# token is never printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
+# each tree must pass a test (a filter may match one) and the slowest stay under the budget, while a failed run keeps
+# its own exit code; a process group a test recorded that outlives the run fails it; and a TERM to the runner ends both
+# trees before it exits. Nothing real runs: no CLI, no model turn.
 set -Eeuo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -14,66 +16,82 @@ trap 'rc=$?; rm -rf "$TMP"; exit $rc' EXIT
 fail() { echo "live_tests_test: $*" >&2; exit 1; }
 trap 'echo "live_tests_test: line $LINENO exited $?" >&2' ERR
 
-mkdir -p "$TMP/client/scripts" "$TMP/scripts" "$TMP/bin" "$TMP/agents/claude" "$TMP/agents/agy-home"
-cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/lanes.sh" "$TMP/client/scripts/"
-
-# lanes.sh finds the lane scripts at <client>/../scripts. Each stub claims by writing the holder file the real ones do
-# (checkout, pid, start), releases by noting it and removing that file, and reads as held while STUB_HOLDER_PID is set.
-for cli in claude agy; do
-  lane="$TMP/agents/claude" holder="$TMP/agents/holder"
-  if [[ "$cli" == agy ]]; then lane="$TMP/agents/agy-home" holder="$TMP/agents/agy-holder"; fi
-  cat >"$TMP/scripts/real-$cli.sh" <<STUB
-#!/usr/bin/env bash
-case "\$1" in
-  status) echo "login=\${STUB_LOGIN:-yes}" ;;
-  path) echo "$lane" ;;
-  holder) if [[ -n "\${STUB_HOLDER_PID:-}" ]]; then echo "running ($TMP)"; else echo free; fi ;;
-  claim) printf '%s\n%s\n%s\n' "$TMP" "\$3" start >"$holder" ;;
-  release) echo "$cli" >>"$TMP/released"; rm -f "$holder" ;;
-esac
+TOKEN="sk-ant-oat01-stub-token-never-printed"
+HOME_DIR="$TMP/home"
+AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
+mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
+cp "$CLIENT/scripts/live-tests.sh" "$TMP/client/scripts/"
+signed_in() {
+  printf '%s\n' "$TOKEN" >"$HOME_DIR/.claude-code-oauth-token"
+  echo '{"token": {}}' >"$AUTH/antigravity-cli/antigravity-oauth-token"
+}
+for cli in claude agy; do printf '#!/bin/sh\necho "%s 9.9"\n' "$cli" >"$TMP/bin/$cli"; done
+# getconf: STUB_TEMP as the user's temp dir when set.
+cat >"$TMP/bin/getconf" <<'STUB'
+#!/bin/sh
+if [ -n "${STUB_TEMP:-}" ] && [ "$1" = DARWIN_USER_TEMP_DIR ]; then echo "$STUB_TEMP"; else exec /usr/bin/getconf "$@"; fi
 STUB
-  printf '#!/bin/sh\necho "%s 9.9"\n' "$cli" >"$TMP/bin/$cli"
-done
-printf '#!/bin/sh\nexit 0\n' >"$TMP/bin/cargo"
 
-# Records what reached it, then prints STUB_LOG's cargo output and exits STUB_RC.
+# Records what reached a tree: its args, the sign-ins and any inherited variable that should have been dropped.
+seen='printf "%s\n" "$*" >"'"$TMP"'/args-$1"
+  echo "$TMPDIR" >"'"$TMP"'/tmpdir-$1"
+  { echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-}"; echo "auth=${CCM_LIVE_AGY_AUTH:-}";
+    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_)" || true; } >"'"$TMP"'/env-$1"'
+# cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
+# exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length).
+cat >"$TMP/bin/cargo" <<STUB
+#!/usr/bin/env bash
+for a in "\$@"; do [[ "\$a" == --no-run ]] && exit 0; done
+set -- core "\$@"
+$seen
+if [[ -n "\${STUB_GROUP:-}" ]]; then echo "\$STUB_GROUP" >"\$CCM_LIVE_RUN/groups/stub"; fi
+if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.1"; fi
+cat "\$STUB_CORE_LOG"
+exit "\${STUB_CORE_RC:-0}"
+STUB
 cat >"$TMP/client/scripts/app-tests.sh" <<STUB
 #!/usr/bin/env bash
-compgen -e | grep -E '^(CLAUDE|ANTHROPIC_)' >"$TMP/env-seen" || true
-echo "\$*" >"$TMP/args"
-cat "\$STUB_LOG"
-exit "\${STUB_RC:-0}"
+set -- app "\$@"
+$seen
+if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.2"; fi
+cat "\$STUB_APP_LOG"
+exit "\${STUB_APP_RC:-0}"
 STUB
-chmod +x "$TMP/scripts/"*.sh "$TMP/bin/"* "$TMP/client/scripts/"*.sh
+chmod +x "$TMP/bin/"* "$TMP/client/scripts/"*.sh
 
-# A cargo log over ccm-app's targets as app-tests.sh prints it: the tooling test, the bin's and l3's empty runs (every
-# filter is ignored-only), then l4 running L4 tests; FINISHED is l4's `finished in`, or empty to leave every one out,
-# and FAILED (default 0) is how many of l4's tests failed.
+# result PASSED FAILED [SECS]: a libtest summary line; SECS empty leaves the `finished in` out.
+result() {
+  local verdict=ok
+  if [[ "$2" != 0 ]]; then verdict=FAILED; fi
+  echo "running $(($1 + $2)) tests"
+  echo "test result: $verdict. $1 passed; $2 failed; 0 ignored; 0 measured; 1 filtered out${3:+; finished in $3s}"
+}
+# canned CORE_PASSED APP_PASSED SECS [APP_FAILED]: the integration target's log, and ccm-app's as app-tests.sh prints
+# it (the tooling test, the bin's and l3's empty runs, then l4).
 canned() {
-  local l4="$1" finished="${2:+; finished in $2s}" low="${2:+; finished in 0.00s}" failed="${3:-0}" verdict=ok
-  if [[ "$failed" != 0 ]]; then verdict=FAILED; fi
+  {
+    echo "     Running tests/integration/main.rs (target/debug/deps/integration-51f344a0d812ffb7)"
+    result "$1" 0 "$3"
+  } >"$TMP/core.log"
   {
     echo "     Running unittests src/main.rs (target/debug/deps/ccm_app-909aded68de9e39e)"
-    echo "running 1 test"
-    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out$low"
+    result 1 0 "${3:+0.00}"
     echo "     Running unittests src/main.rs (target/debug/deps/ccm_app-909aded68de9e39e)"
-    echo "running 0 tests"
-    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out$low"
+    result 0 0 "${3:+0.00}"
     echo "     Running tests/l3/main.rs (target/debug/deps/l3-51f344a0d812ffb7)"
-    echo "running 0 tests"
-    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out$low"
+    result 0 0 "${3:+0.00}"
     echo "     Running tests/l4/main.rs (target/debug/deps/l4-33266d130431af63)"
-    echo "running $((l4 + failed)) tests"
-    echo "test result: $verdict. $l4 passed; $failed failed; 0 ignored; 0 measured; 1 filtered out$finished"
-  } >"$TMP/log"
+    result "$2" "${4:-0}" "$3"
+  } >"$TMP/app.log"
 }
 
 # Runs live-tests.sh with the inherited variables a Claude Code session carries; its output lands in $out.
 live() {
   local rc=0
-  rm -f "$TMP/released" "$TMP/env-seen" "$TMP/args"
-  env "$@" STUB_LOG="$TMP/log" CLAUDECODE=1 ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere PATH="$TMP/bin:$PATH" \
-    bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/out" 2>&1 </dev/null || rc=$?
+  rm -f "$TMP"/args-* "$TMP"/env-*
+  env -u XDG_CONFIG_HOME TMPDIR="$HOME_DIR/Library/tmp" "$@" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" CLAUDECODE=1 \
+    ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere CCM_AGY_ROOT=/elsewhere PATH="$TMP/bin:$PATH" \
+    bash "$TMP/client/scripts/live-tests.sh" --budget 45 ${FILTER:-} >"$TMP/out" 2>&1 </dev/null || rc=$?
   out="$(cat "$TMP/out")"
   return "$rc"
 }
@@ -82,66 +100,115 @@ expect_exit() {
   shift
   live "$@" || rc=$?
   [[ "$rc" == "$want" ]] || fail "$* exited $rc, not $want: $out"
+  ! grep -qF -- "$TOKEN" <<<"$out" || fail "the token was printed: $out"
 }
 says() { grep -qF -- "$1" <<<"$out" || fail "no \"$1\" in: $out"; }
 says_not() { ! grep -qF -- "$1" <<<"$out" || fail "\"$1\" in: $out"; }
-released() {
-  local got=""
-  if [[ -f "$TMP/released" ]]; then got="$(sort "$TMP/released" | tr '\n' ' ')"; fi
-  [[ "$got" == "$1" ]] || fail "released [$got], not [$1]: $out"
-}
-ran_tests() { [[ -f "$TMP/args" ]] || fail "app-tests.sh never ran: $out"; }
-ran_no_tests() { [[ ! -f "$TMP/args" ]] || fail "app-tests.sh ran: $out"; }
+ran_tests() { [[ -f "$TMP/args-core" && -f "$TMP/args-app" ]] || fail "a tree never ran: $out"; }
+ran_no_tests() { [[ ! -f "$TMP/args-core" && ! -f "$TMP/args-app" ]] || fail "a tree ran: $out"; }
 
-canned 1 44.99
+signed_in
+mkdir -p "$HOME_DIR/Library/tmp"
+canned 18 1 44.99
 expect_exit 0
-says "L4 finished in 44.99s (budget 45s)"
-released "agy claude "
+# The inherited TMPDIR (inside ~/Library) is never used: the trees see the user's temp dir, and nothing landed there.
+user_temp="$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
+[[ "$(cat "$TMP/tmpdir-core")" == "$user_temp" && "$(cat "$TMP/tmpdir-app")" == "$user_temp" ]] \
+  || fail "the trees saw TMPDIR $(cat "$TMP/tmpdir-core"), not $user_temp"
+[[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the run wrote into the inherited TMPDIR: $(ls -A "$HOME_DIR/Library/tmp")"
+says "the slowest tree finished in 44.99s (budget 45s)"
+says "passed: 18 integration, 1 l4"
+says "claude claude 9.9"
 ran_tests
-[[ "$(cat "$TMP/args")" == "live:: -- --ignored --test-threads=1 --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args")"
-[[ ! -s "$TMP/env-seen" ]] || fail "inherited variables reached the tests: $(cat "$TMP/env-seen")"
-[[ ! -e "$TMP/agents/holder" && ! -e "$TMP/agents/agy-holder" ]] || fail "a claim outlived the run"
+[[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
+[[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture" ]] || fail "cargo got $(cat "$TMP/args-core")"
+for tree in core app; do
+  want="$(printf 'token=%s\nauth=%s' "$TOKEN" "$AUTH")"
+  [[ "$(cat "$TMP/env-$tree")" == "$want" ]] || fail "the $tree tree saw $(cat "$TMP/env-$tree"), not only the sign-ins"
+done
 
-canned 1 45.00
+canned 18 1 45.00
 expect_exit 1
-says "L4 over budget: 45.00s >= 45s"
-released "agy claude "
+says "over budget: 45.00s >= 45s"
 
-canned 1 ""
+canned 18 1 ""
 expect_exit 1
 says "no cargo test printed a finished in"
-released "agy claude "
 
-canned 0 3.10
+canned 18 0 3.10
 expect_exit 1
-says "the l4 target passed no test"
-released "agy claude "
+says "a tree passed no test"
 
-canned 1 12.00
-expect_exit 101 STUB_RC=101
-released "agy claude "
+canned 0 1 3.10
+expect_exit 1
+says "a tree passed no test"
+
+# A filter goes to both trees, and may match only one of them.
+canned 1 0 3.10
+FILTER=background expect_exit 0
+[[ "$(cat "$TMP/args-app")" == "app background -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
+[[ "$(cat "$TMP/args-core")" == *"--ignored --nocapture background" ]] || fail "cargo got $(cat "$TMP/args-core")"
 
 # A walk that panics keeps cargo's exit code and is not described as a filter that matched nothing or a slow run.
-canned 0 50.00 1
-expect_exit 101 STUB_RC=101
+canned 18 0 50.00 1
+expect_exit 101 STUB_APP_RC=101
 says_not "passed no test"
 says_not "over budget"
-released "agy claude "
+canned 17 1 12.00
+expect_exit 101 STUB_CORE_RC=101
 
-expect_exit 2 STUB_LOGIN=no
-says "log it in once"
-released ""
+# A process group a test ran that is still alive once both trees end: this test's own.
+canned 18 1 12.00
+expect_exit 1 STUB_GROUP="$(ps -o pgid= -p $$ | tr -d ' ')"
+says "processes outlived the tests"
+
+# A user temp dir inside the user's own folders stops the run before anything is written or run.
+expect_exit 2 STUB_TEMP="$HOME_DIR/Library/tmp"
+says "is under $HOME_DIR/Library, the user's own"
+ran_no_tests
+[[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the refused run wrote into ~/Library: $(ls -A "$HOME_DIR/Library/tmp")"
+
+# A TERM to the runner ends both trees' process groups and waits for them before it exits.
+canned 18 1 12.00
+hang="$((300 + $$ % 100))"
+rm -f "$TMP"/args-*
+env -u XDG_CONFIG_HOME STUB_HANG="$hang" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" \
+  PATH="$TMP/bin:$PATH" bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/out" 2>&1 </dev/null &
+runner=$!
+for _ in $(seq 100); do
+  if [[ -f "$TMP/args-core" && -f "$TMP/args-app" ]]; then break; fi
+  sleep 0.1
+done
+[[ -f "$TMP/args-core" && -f "$TMP/args-app" ]] || fail "the trees never started: $(cat "$TMP/out")"
+kill -TERM "$runner"
+for _ in $(seq 100); do
+  if ! kill -0 "$runner" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+if kill -0 "$runner" 2>/dev/null; then
+  pkill -f "sleep $hang\.[12]" || true
+  fail "the runner still waits 10 s after a TERM: its trees never ended"
+fi
+rc=0
+wait "$runner" || rc=$?
+[[ "$rc" == 130 ]] || fail "a TERM exited $rc, not 130: $(cat "$TMP/out")"
+left="$(pgrep -lf "sleep $hang\.[12]" || true)"
+if [[ -n "$left" ]]; then
+  pkill -f "sleep $hang\.[12]" || true
+  fail "a tree outlived the TERM: $left"
+fi
+
+rm "$HOME_DIR/.claude-code-oauth-token"
+expect_exit 2
+says "claude setup-token"
 ran_no_tests
 
-# Another live process holds the lanes (this checkout's agent copy, or make smoke-real): taking them over would pull them
-# from under it, so the run stops naming it and gives back nothing it never claimed.
-printf '%s\n%s\n%s\n' "$TMP" "$$" start >"$TMP/agents/holder"
-expect_exit 2 STUB_HOLDER_PID=$$
-says "held by running ($TMP) for pid $$"
-released ""
+signed_in
+rm "$AUTH/antigravity-cli/antigravity-oauth-token"
+expect_exit 2
+says "real-agy.sh login"
 ran_no_tests
-[[ "$(sed -n 2p "$TMP/agents/holder")" == "$$" ]] || fail "the other run's claim was touched"
-rm -f "$TMP/agents/holder"
+signed_in
 
 rc=0
 bash "$TMP/client/scripts/live-tests.sh" live:: >"$TMP/out" 2>&1 </dev/null || rc=$?

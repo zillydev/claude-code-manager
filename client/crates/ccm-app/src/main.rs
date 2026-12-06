@@ -100,12 +100,12 @@ mod tests {
             &["--script", "s.json"],
             &["--script=s.json"],
             &["--realtime"],
-            &["--live-lanes"],
-            &["--live-lanes=1"],
+            &["--live"],
+            &["--live=1"],
         ] {
             assert!(asks_for_test_run(args(asks)), "{asks:?}");
         }
-        for plain in [&[][..], &["--snapshot-dir", "x"], &["--fake"], &["ccm://session/x"], &["--trees"], &["--live"]] {
+        for plain in [&[][..], &["--snapshot-dir", "x"], &["--fake"], &["ccm://session/x"], &["--trees"], &["--lively"]] {
             assert!(!asks_for_test_run(args(plain)), "{plain:?}");
         }
     }
@@ -114,7 +114,7 @@ mod tests {
     fn a_test_run_that_rune_does_not_see_as_headless_is_refused() {
         assert!(refusal(args(&["--fake-scenario=idle", "--snap", "x.png"]), false).is_some());
         assert!(refusal(args(&["--script=s.json"]), false).is_some());
-        assert!(refusal(args(&["--live-lanes"]), false).is_some(), "a live run Rune does not see as headless");
+        assert!(refusal(args(&["--live"]), false).is_some(), "a live run Rune does not see as headless");
         assert_eq!(refusal(args(&["--fake-scenario=idle", "--snap", "x.png"]), true), None, "a headless test run goes ahead");
         assert_eq!(refusal(args(&[]), false), None, "a plain launch goes ahead");
     }

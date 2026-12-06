@@ -1,7 +1,7 @@
 //! Headless runs of the real binary on the fake backend. Rune's `--script --snap --tree` renders
 //! offscreen on the virtual clock, so there is no window, and nothing reads or writes the user's data:
 //! each run gets its own HOME, Rune dirs root and Claude config folder under the test's temp folder.
-//! `live` streams `--realtime` runs instead, on the fake or, for L4, on the agents' lanes alone.
+//! `live` streams `--realtime` runs instead, on the fake or, for L4, on a test's own sandbox (`live_sandbox`).
 
 use std::collections::BTreeSet;
 use std::ops::Deref;
@@ -15,9 +15,12 @@ use serde_json::Value;
 pub mod gpu_slot;
 #[path = "../../../ccm-ui/tests/shared/elements.rs"]
 mod shared;
-// l3's dry run spawns the live walks on the fake and leaves the lanes' checks to l4.
+// l3's dry run spawns the live walks on the fake and leaves the sandbox's checks to l4.
 #[allow(dead_code)]
 pub mod live;
+#[allow(dead_code)]
+#[path = "../../../ccm-core/tests/shared/live_sandbox.rs"]
+pub mod live_sandbox;
 use shared::Element;
 pub use shared::Elements;
 

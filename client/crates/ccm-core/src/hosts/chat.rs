@@ -116,6 +116,9 @@ impl Step<'_> {
             }
         });
         let s = self.st.sessions.get_mut(session).ok_or_else(|| "the session went away".to_string())?;
+        if let Some(scratch) = &self.st.launch.confine {
+            scratch.check("the working folder", &s.cwd)?;
+        }
         let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants);
         let driver: Box<dyn ChatDriver> = self.inner.factory.start(s.provider, spec, sink).map_err(|e| e.to_string())?;
         s.driver = Some(driver);

@@ -4,7 +4,7 @@
 
 use ccm_core::fake::{SESSION_IDS, SHUTDOWN_MARK};
 
-use crate::support::{Job, claim, render_all, spawn};
+use crate::support::{Job, claim, render_all, script, spawn};
 
 #[test]
 fn close_and_quit_requests_ask_while_a_host_runs_and_go_ahead_when_idle() {
@@ -70,4 +70,34 @@ fn a_headless_run_without_the_fake_backend_refuses_the_real_sessions() {
     assert_eq!(written, [std::ffi::OsString::from("home")], "the refused run wrote nothing beside the empty HOME");
     let home: Vec<_> = std::fs::read_dir(dir.join("home")).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     assert!(home.is_empty(), "the refused run wrote {home:?}");
+}
+
+/// `--live` holds every folder it would write to `Scratch`'s rule before the backend starts: a Rune folder that a
+/// symlink takes into `~/Library`, or a Claude config dir in `~/.claude`, is refused and nothing lands there.
+#[test]
+fn a_live_run_refuses_folders_that_lead_into_the_users_own() {
+    let runs = [("live-linked-dirs", "RUNE_DIRS_ROOT", "leads out"), ("live-users-claude", "CLAUDE_CONFIG_DIR", "the user's own")];
+    for (name, refused, why) in runs {
+        let dir = claim(name);
+        let (home, root) = (dir.join("home"), dir.join("dirs"));
+        let library = home.join("Library");
+        for folder in [&library, &home.join(".claude"), &root, &dir.join("claude"), &dir.join("agy/.gemini/antigravity-cli")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let claude = if refused == "CLAUDE_CONFIG_DIR" { home.join(".claude") } else { dir.join("claude") };
+        if refused == "RUNE_DIRS_ROOT" {
+            std::os::unix::fs::symlink(&library, root.join("config")).unwrap();
+        }
+        let out = spawn(&dir, |command| {
+            command.args(["--live", "--realtime", "--script"]).arg(script("quit-request.json")).arg("--tree").arg(dir.join("tree.json"));
+            command.env("CLAUDE_CONFIG_DIR", &claude).env("CCM_AGY_HOME", dir.join("agy")).env_remove("CCM_AGY_ROOT");
+        });
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains(refused) && stderr.contains(why), "{name}: {stderr}");
+        for folder in [&library, &home.join(".claude")] {
+            let written: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).collect();
+            assert!(written.is_empty(), "{name}: the refused run wrote {written:?}");
+        }
+    }
 }

@@ -1,4 +1,4 @@
-.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client build-client-app install-client-app print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real test-client test-client-live perf-client build-client-app install-client-app print clean
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
 .DEFAULT_GOAL := help
@@ -23,9 +23,8 @@ help:
 	  claude-version 'check the SDK wire recordings match the installed claude' \
 	  proofs 'replay every scripts/proofs/*.sh on a fresh agent copy' \
 	  smoke-real 'the installed claude and agy in the hidden copy (real model turns)' \
-	  smoke-real-core "ccm-core's L2 tests against the installed claude and agy on the lanes (real model turns)" \
 	  test-client "the Rust client's scripts/check, fmt, clippy, offline tests and script tests" \
-	  test-client-l4 "the Rust client's L4: ccm-app --realtime on the installed claude and agy on the lanes (real model turns)" \
+	  test-client-live "the Rust client's live tests on the installed claude and agy, each in its own sandbox (real model turns)" \
 	  perf-client "the Rust client's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  build-client-app 'client/build/Claude Code Manager Rune.app: the release Rust client, checked and signed ad hoc, never launched' \
 	  install-client-app 'make build-client-app, then install it beside the Tauri app in /Applications (your own terminal only)' \
@@ -118,16 +117,9 @@ proofs:
 smoke-real:
 	scripts/smoke-real.sh
 
-# The Rust client's timed and real-CLI targets run their _<target> body under this Mac's one heavy-test lock
-# (scripts/test-lock.sh): perf's frame-time gates move under load, and the real-lane and L4 runs share the two lanes.
+# The Rust client's timed targets run their _<target> body under this Mac's one heavy-test lock (scripts/test-lock.sh),
+# since perf's frame-time gates move under load.
 HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
-
-# The Rust client's opt-in real-lane L2 tests (client/scripts/real-lane-tests.sh): RealBackend driving the installed
-# claude and agy on the agents' lanes. Real model turns, so never part of `test` or `proofs`.
-smoke-real-core:
-	@+$(HEAVY)
-_smoke-real-core:
-	client/scripts/real-lane-tests.sh
 
 # The Rust client (client/), outside the heavy-test lock since nothing here is timed, so sibling worktrees test at once:
 # the in-process tests run directly and the binary's only through app-tests.sh. perf/* and l4/* are built, not run.
@@ -144,16 +136,15 @@ test-client:
 	bash client/scripts/tests/bundle_app_test.sh </dev/null
 	bash client/scripts/tests/install_app_test.sh </dev/null
 
-# L4: ccm-app --realtime walks on the installed claude and agy on the lanes (client/scripts/live-tests.sh); the largest
-# cargo `finished in` must stay under the budget. Real model turns, so never part of `test` or `proofs`.
-L4_BUDGET_S := 45
-test-client-l4:
-	@+$(HEAVY)
-_test-client-l4:
-	client/scripts/live-tests.sh --budget $(L4_BUDGET_S)
+# The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's l4 walks on the installed
+# claude and agy at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
+# `finished in` must stay under the budget. Real model turns, so never part of `test` or `proofs`.
+LIVE_BUDGET_S := 45
+test-client-live:
+	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
 
-# The perf gates one test at a time, since load moves p90; never --workspace with --ignored, which runs the real-lane
-# tests. The memory gate gets its own process, so the other gates' allocator high-water mark is not its baseline.
+# The perf gates one test at a time, since load moves p90; never --workspace with --ignored, which runs the live tests.
+# The memory gate gets its own process, so the other gates' allocator high-water mark is not its baseline.
 PERF_MEMORY := memory::a_second_window_and_five_open_close_cycles_keep_phys_footprint_bounded
 PERF_FOOTPRINT := footprint::a_long_session_walk_keeps_its_phys_footprint_bounded
 # $(call ran,COMMAND,TEST): libtest exits 0 on `running 0 tests`, so a renamed gate fails here rather than passing unrun.

@@ -212,7 +212,7 @@ wait "$p" || fail "the nested call failed"
 CCM_HEAVY_LOCK_HELD="$(dead_pid)" "$LOCK_SH" sh -c "test -f '$LOCK/holder.'\$CCM_HEAVY_LOCK_HELD" \
 	|| fail "a stale CCM_HEAVY_LOCK_HELD skipped the lock"
 
-# Each timed or real-CLI client target runs its _<target> body only through test-lock.sh, labelled `make <target>`:
+# Each timed client target runs its _<target> body only through test-lock.sh, labelled `make <target>`:
 # against a stub lock that runs nothing, a recipe that bypasses the lock fails here or leaves a cargo marker.
 fx="$TMP/make"
 mkdir -p "$fx/scripts" "$fx/bin" "$fx/client"
@@ -220,7 +220,7 @@ cp "$(dirname "$LOCK_SH")/../Makefile" "$fx/Makefile"
 printf '#!/bin/sh\necho "$*" >"%s/lock-args"\n' "$fx" >"$fx/scripts/test-lock.sh"
 printf '#!/bin/sh\necho "cargo $*" >>"%s/cargo-ran"\n' "$fx" >"$fx/bin/cargo"
 chmod +x "$fx/scripts/test-lock.sh" "$fx/bin/cargo"
-for t in test-client-l4 perf-client smoke-real-core; do
+for t in perf-client; do
 	rm -f "$fx/lock-args"
 	out="$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL PATH="$fx/bin:$PATH" make -s -C "$fx" "$t" </dev/null 2>&1)" \
 		|| fail "make $t failed against the stub lock; its recipe must be only @+\$(HEAVY): $out"
@@ -233,7 +233,7 @@ for t in test-client-l4 perf-client smoke-real-core; do
 done
 [ ! -e "$fx/cargo-ran" ] || fail "a client target ran cargo outside the heavy-test lock: $(cat "$fx/cargo-ran")"
 # Untimed client targets never queue behind another checkout's lock, so sibling worktrees build and test at once.
-for t in test-client build-client-app install-client-app; do
+for t in test-client test-client-live build-client-app install-client-app; do
 	recipe="$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$fx" "$t" </dev/null 2>&1)" || fail "make -n $t failed: $recipe"
 	case "$recipe" in
 	*test-lock.sh*) fail "make $t goes through scripts/test-lock.sh; nothing in it is timed, so run its body directly" ;;

@@ -87,6 +87,7 @@ impl Rig {
             local_offset: Arc::new(|_| 0),
             clock: ccm_core::real::wall_clock(),
             poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
+            live: None,
         };
         prepare(&dirs, &mut config);
         let backend = RealBackend::new(config).unwrap_or_else(|e| panic!("backend: {e}"));

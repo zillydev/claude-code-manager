@@ -1,5 +1,5 @@
 //! The L4 walks' scripts dry-run on the fake through the same realtime spawn, so a key they wait on or press that no
-//! view draws fails here, offline, before a walk on the lanes spends a model turn on it. The fake plays a whole echo
+//! view draws fails here, offline, before a live walk spends a model turn on it. The fake plays a whole echo
 //! within one frame, so the new-session walks pass `activity-line` unwaited and run to `followed` (no Stop could land
 //! after it); the fork-and-find walk runs whole.
 
@@ -7,10 +7,7 @@ use ccm_core::fake::{SHUTDOWN_MARK, scenario_data};
 use ccm_domain::SessionId;
 
 use crate::support::claim;
-use crate::support::live::{
-    Backend, CWD, FIRST, LAST, LIVE_FORKED, LIVE_GROUP, LIVE_REKEYED, LIVE_SESSION, LIVE_SHUT_DOWN, LiveJob, RUN, SESSION, find_count,
-    hit_sessions, last_row, reply_row, spawn_live,
-};
+use crate::support::live::{Backend, CWD, FIRST, LAST, LiveJob, RUN, SESSION, find_count, hit_sessions, last_row, reply_row, spawn_live};
 
 /// `long-session`'s 2,000-turn session.
 const LONG: &str = "00000a01-5e55-4000-8000-000000000a01";
@@ -79,13 +76,4 @@ fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fake() {
     assert!(hit_sessions(&run.tree) >= 1, "find drew a session's header");
     let shutdowns = run.stderr.iter().filter(|l| *l == SHUTDOWN_MARK).count();
     assert_eq!(shutdowns, 1, "the walk's quit_request found nothing running and stopped the backend once: {:?}", run.stderr);
-}
-
-/// The harness reads the binary's `ccm-live:` lines by these prefixes, so each must be one of `src/live.rs`'s strings.
-#[test]
-fn the_harness_reads_the_lines_the_live_backend_writes() {
-    let source = include_str!("../../src/live.rs");
-    for line in [LIVE_SESSION, LIVE_REKEYED, LIVE_FORKED, LIVE_GROUP, LIVE_SHUT_DOWN] {
-        assert!(source.contains(&format!("&str = \"{line}\";")), "src/live.rs writes no {line:?}");
-    }
 }

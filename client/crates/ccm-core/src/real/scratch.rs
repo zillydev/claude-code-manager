@@ -1,0 +1,152 @@
+//! Where a live test run may read, write and start a CLI: `Scratch`. `ccm-app --live` checks every folder its
+//! environment names with it, a live backend starts hosts only in a folder it accepts (`RealConfig::live`), and the
+//! live tests' sandboxes check themselves with it before writing anything.
+
+use std::path::{Path, PathBuf};
+
+/// The rule `Scratch::check` holds a folder to.
+pub const RULE: &str = "an existing folder strictly inside the temp dir or this checkout's client/target, under none of \
+                        ~/Library, ~/.claude, ~/.gemini and <config>/claude-code-manager, with no symlink in it leading out";
+
+/// Folders strictly inside one of `allowed` and under none of `users`, all canonical.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scratch {
+    allowed: Vec<PathBuf>,
+    users: Vec<PathBuf>,
+}
+
+impl Scratch {
+    /// Scratch folders inside `allowed`, never under `home`'s Library, .claude and .gemini or `config_home`'s
+    /// claude-code-manager (each as spelled and, when it exists, as it resolves).
+    pub fn new(allowed: impl IntoIterator<Item = PathBuf>, home: &Path, config_home: &Path) -> Scratch {
+        let users = [home.join("Library"), home.join(".claude"), home.join(".gemini"), config_home.join("claude-code-manager")];
+        let users = users.into_iter().flat_map(|dir| [dir.canonicalize().ok(), Some(dir)]).flatten().collect();
+        Scratch { allowed: allowed.into_iter().filter_map(|dir| dir.canonicalize().ok()).collect(), users }
+    }
+
+    /// This checkout's: the temp dir and `client/target`, around `$HOME` and `$XDG_CONFIG_HOME` (else `~/.config`).
+    pub fn from_env() -> Result<Scratch, String> {
+        let home = std::env::home_dir().filter(|h| h.is_absolute()).ok_or("a live run needs an absolute HOME")?;
+        let config_home = config_home(&home);
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        Ok(Scratch::new([std::env::temp_dir(), target], &home, &config_home))
+    }
+
+    /// Whether `dir` (canonical) is one of the user's own folders or under one.
+    pub fn users_own(&self, dir: &Path) -> bool {
+        self.users.iter().any(|user| dir.starts_with(user))
+    }
+
+    /// `dir`, canonical, when it holds to `RULE`; why `what` is refused otherwise.
+    pub fn check(&self, what: &str, dir: &Path) -> Result<PathBuf, String> {
+        let refused = |why: &str| format!("a live run refuses {what} {}: {why}; it must be {RULE}", dir.display());
+        if !dir.is_absolute() {
+            return Err(refused("not an absolute path"));
+        }
+        let canonical = dir.canonicalize().ok().filter(|d| d.is_dir()).ok_or_else(|| refused("no such folder"))?;
+        if self.users_own(&canonical) {
+            return Err(refused("the user's own"));
+        }
+        if !self.allowed.iter().any(|place| canonical != *place && canonical.starts_with(place)) {
+            return Err(refused("outside the scratch places"));
+        }
+        match leading_out(&canonical) {
+            Some(link) => Err(refused(&format!("{} leads out of it", link.display()))),
+            None => Ok(canonical),
+        }
+    }
+}
+
+/// `$XDG_CONFIG_HOME` when absolute, else `home/.config`: where `<config>/claude-code-manager` lies.
+pub fn config_home(home: &Path) -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(xdg) if xdg.is_absolute() => xdg,
+        _ => home.join(".config"),
+    }
+}
+
+/// The first symlink under `dir` (canonical) that does not resolve to a path inside it; symlinks are never followed.
+fn leading_out(dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else { continue };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => {
+                    if !path.canonicalize().is_ok_and(|to| to.starts_with(dir)) {
+                        return Some(path);
+                    }
+                }
+                Ok(kind) if kind.is_dir() => stack.push(path),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn mkdir(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_scratch_folder_lies_inside_an_allowed_place_and_outside_the_users_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, cfg, places) = (temp.join("home"), temp.join("cfg"), mkdir(&temp.join("places")));
+        let scratch = Scratch::new([places.clone()], &home, &cfg);
+        let ok = mkdir(&places.join("ok"));
+        assert_eq!(scratch.check("X", &ok), Ok(ok.clone()));
+        let refused = |dir: &Path| scratch.check("X", dir).unwrap_err();
+
+        let library = mkdir(&home.join("Library/x"));
+        for dir in
+            [library.clone(), mkdir(&home.join(".claude/x")), mkdir(&home.join(".gemini/x")), mkdir(&cfg.join("claude-code-manager/a"))]
+        {
+            assert!(refused(&dir).contains("the user's own"), "{}", dir.display());
+        }
+        symlink(&library, places.join("link")).unwrap();
+        assert!(refused(&places.join("link")).contains("the user's own"), "a symlink to the user's own");
+        std::fs::write(places.join("file"), "").unwrap();
+        assert!(refused(&places.join("file")).contains("no such folder"));
+        assert!(refused(&places.join("missing")).contains("no such folder"));
+        assert!(refused(&places).contains("outside the scratch places"), "the place itself");
+        assert!(refused(&mkdir(&temp.join("elsewhere"))).contains("outside the scratch places"));
+        assert!(refused(Path::new("places/ok")).contains("not an absolute path"));
+    }
+
+    #[test]
+    fn a_scratch_place_under_the_users_stores_accepts_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap().join("home");
+        // A TMPDIR pointed into ~/Library makes the temp dir an allowed place; the user's own still wins.
+        let scratch = Scratch::new([mkdir(&home.join("Library/tmp"))], &home, &home.join(".config"));
+        assert!(scratch.check("X", &mkdir(&home.join("Library/tmp/run"))).unwrap_err().contains("the user's own"));
+    }
+
+    #[test]
+    fn a_symlink_inside_a_scratch_folder_may_only_point_inside_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let scratch = Scratch::new([temp.clone()], &temp.join("home"), &temp.join("cfg"));
+        let dir = mkdir(&temp.join("root"));
+        mkdir(&dir.join("log"));
+        std::fs::write(dir.join("log/cli.log"), "").unwrap();
+        symlink("log/cli.log", dir.join("cli.log")).unwrap();
+        assert_eq!(scratch.check("X", &dir), Ok(dir.clone()), "agy's own cli.log link");
+        let library = mkdir(&temp.join("home/Library"));
+        symlink(&library, mkdir(&dir.join("deep/er")).join("config")).unwrap();
+        assert!(scratch.check("X", &dir).unwrap_err().contains("deep/er/config leads out"));
+        std::fs::remove_file(dir.join("deep/er/config")).unwrap();
+        symlink(dir.join("gone"), dir.join("dangling")).unwrap();
+        assert!(scratch.check("X", &dir).unwrap_err().contains("dangling leads out"), "a dangling link resolves nowhere");
+    }
+}

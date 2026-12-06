@@ -1,5 +1,5 @@
-//! One conversation on a real CLI through `RealBackend`: the lane's folders as the roots, a scratch working folder and a
-//! config dir of its own, every event kept in order with when it was drained, and every wait for an event itself
+//! One conversation on a real CLI through `RealBackend`: the test's own sandbox (`live_sandbox`) as the roots and working
+//! folder, a config dir of its own, every event kept in order with when it was drained, and every wait for an event itself
 //! (drained after the waker), bounded by `timing::REAL_CLI_EVENT`.
 
 mod files;
@@ -12,7 +12,6 @@ use std::time::Instant;
 use ccm_core::Backend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
-use ccm_core::real::lanes::{self, Lanes};
 use ccm_core::real::{LoginPath, RealBackend, RealConfig};
 use ccm_core::timing;
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId};
@@ -20,22 +19,9 @@ use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
+use crate::live_sandbox::Sandbox;
+
 pub const MAIN: &str = "main#1";
-
-/// The lanes this run's wrapper claimed, fail-closed: a bare `cargo test -- --ignored` stops here rather than touch the
-/// user's own `~/.claude` or `~/.gemini`.
-fn lanes() -> Lanes {
-    lanes::claimed().unwrap_or_else(|reason| panic!("real-lane: {reason}"))
-}
-
-/// `$CCM_REAL_RUN`, where the wrapper reads the groups and sessions to check once every test is done: a run that could
-/// not record them never starts.
-fn run_dir() -> PathBuf {
-    std::env::var_os("CCM_REAL_RUN")
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| panic!("real-lane: CCM_REAL_RUN names no folder: run client/scripts/real-lane-tests.sh (make smoke-real-core)"))
-}
 
 /// A prompt sent: how many events were seen before it (so a live fold replays it where it happened), and when.
 struct Sent {
@@ -68,34 +54,25 @@ pub struct Rig {
     pub claude_dir: PathBuf,
     pub agy_home: PathBuf,
     pub cwd: PathBuf,
-    run: PathBuf,
     name: &'static str,
     started: Instant,
-    _scratch: tempfile::TempDir,
+    _sandbox: Sandbox,
     config: tempfile::TempDir,
 }
 
 impl Rig {
-    /// A backend over the lanes, with a window open and listening, and a new `provider` conversation in a scratch folder
-    /// inside that provider's sandbox.
+    /// A backend over a fresh sandbox, with a window open and listening, and a new `provider` conversation in a working
+    /// folder inside it.
     pub fn new(name: &'static str, provider: Provider) -> Rig {
-        let (lanes, run) = (lanes(), run_dir());
-        let sandbox = lanes.of(provider);
-        let scratch = tempfile::Builder::new().prefix("ccm-integ-").tempdir_in(sandbox).unwrap_or_else(|e| panic!("scratch: {e}"));
-        let cwd = scratch.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
-        assert!(
-            lanes::inside(sandbox, &cwd),
-            "real-lane: the scratch folder {} is not inside the lane {}",
-            cwd.display(),
-            sandbox.display()
-        );
-        let (claude_dir, agy_home) = (lanes.claude.clone(), lanes.agy_home.clone());
+        let sandbox = Sandbox::new();
+        let cwd = sandbox.workdir(provider, name);
+        let (claude_dir, agy_home) = (sandbox.claude.clone(), sandbox.agy_home.clone());
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("config dir: {e}"));
         let path = std::env::var("PATH").ok();
         let cfg = RealConfig {
             claude_root: claude_dir.clone(),
             claude_config_dir: Some(claude_dir.clone()),
-            agy_root: lanes.agy_store(),
+            agy_root: sandbox.agy_store(),
             agy_home: Ok(agy_home.clone()),
             config_dir: ConfigDir::new(config.path()),
             cache_dir: None,
@@ -107,6 +84,7 @@ impl Rig {
             local_offset: Arc::new(|_| 0),
             clock: ccm_core::real::wall_clock(),
             poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
+            live: None,
         };
         let backend = RealBackend::new(cfg).unwrap_or_else(|e| panic!("backend: {e}"));
         let (tx, wakes) = mpsc::channel();
@@ -125,10 +103,9 @@ impl Rig {
             claude_dir,
             agy_home,
             cwd,
-            run,
             name,
             started: Instant::now(),
-            _scratch: scratch,
+            _sandbox: sandbox,
             config,
         };
         rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
@@ -156,7 +133,7 @@ impl Rig {
     }
 
     fn learn(&mut self, id: SessionId) {
-        self.record("sessions", id.as_str());
+        crate::live_sandbox::record("sessions", &[id.to_string()]);
         self.ids.push(id);
     }
 
@@ -284,7 +261,7 @@ impl Rig {
     pub fn note_group(&mut self) -> i32 {
         let pgid = self.backend.pgid(&self.session()).unwrap_or_else(|| panic!("{}: no CLI runs for {}", self.name, self.session()));
         if self.groups.insert(pgid) {
-            self.record("groups", &pgid.to_string());
+            crate::live_sandbox::record("groups", &[pgid.to_string()]);
         }
         pgid
     }
@@ -350,12 +327,12 @@ impl Rig {
             left.is_empty()
         });
         assert!(gone, "{}: processes still name the test's sessions: {left:#?}", self.name);
-        eprintln!("real-lane: {} ({}) passed in {:.1}s", self.name, self.provider.as_str(), self.started.elapsed().as_secs_f64());
+        eprintln!("live: {} ({}) passed in {:.1}s", self.name, self.provider.as_str(), self.started.elapsed().as_secs_f64());
     }
 }
 
 /// Every process whose command line names `id` (`pgrep -lf`): a `claude --resume <id>`, or anything agy started for it.
-fn naming(id: &str) -> Vec<String> {
+pub fn naming(id: &str) -> Vec<String> {
     let out = std::process::Command::new("pgrep").args(["-lf", id]).output().unwrap_or_else(|e| panic!("pgrep: {e}"));
     String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect()
 }

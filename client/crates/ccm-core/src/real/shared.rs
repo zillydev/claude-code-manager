@@ -157,5 +157,6 @@ fn launch(cfg: &RealConfig) -> Launch {
         // A copy refused agy never starts it, so the home stays unset.
         agy_home: cfg.agy_home.clone().unwrap_or_default(),
         agy_config: Config::default().sessions.agy,
+        confine: cfg.live.clone(),
     }
 }

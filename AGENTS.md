@@ -14,7 +14,7 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 
 1. `make test-client`: `scripts/check`, fmt, clippy, the offline tests and `check-structure.sh`. Add `make perf-client` after a transcript, list, find or streaming change, and root `make test` after a change under `crates/` or `scripts/`.
 2. UI: write the case's PNG, crop the changed region at 2× beside the pinned target, and look at both. The headless PNG and its element tree are this client's user-level exercise.
-3. Run `make test-client-l4` and `make smoke-real-core` (the installed `claude` and `agy`, real model turns) after a change to `ccm-core`'s `claude/`, `agy/`, `hosts/` or `real/`, to `crates/core/src/store/` or to `ccm-app`'s live path, and after upgrading either CLI; report the versions they print. A CLI's lifecycle (start, exit, fork, resume) is never verified by a stand-in alone.
+3. Run `make test-client-live` (the installed `claude` and `agy`, real model turns, each test in its own sandbox) after a change to `ccm-core`'s `claude/`, `agy/`, `hosts/` or `real/`, to `crates/core/src/store/` or to `ccm-app`'s live path, and after upgrading either CLI; report the versions they print. A CLI's lifecycle (start, exit, fork, resume) is never verified by a stand-in alone.
 4. Report 1–3 screenshot paths (target beside result), split into **Verified mechanically** and **What only the user can check**: usually empty; a macOS desktop seam (bundle launch, Dock icon, Spaces/focus, the system clipboard, opening Zed or a browser) adds exactly one line for the user's `make install-client-app`.
 
 ## Shared Mac
@@ -22,7 +22,7 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 - Never run `ccm-app` yourself: only through `client/scripts/app-tests.sh`, which runs it headless (`--snap`, `--tree`, `--script`). The release binary runs only inside `make build-client-app`'s refusal probe; never `open` the built `Claude Code Manager Rune.app`, and leave `make install-client-app` to the user.
 - `client/scripts/profiles.sha256` pins the cargo profiles, build flags and Rune features that keep headless runs windowless. Change them only with the user's sign-off, in the same commit.
 - Other sessions work in sibling worktrees at the same time: a test keeps its files, CLI config dirs and homes in its own `TempDir`, never at a fixed path under `/tmp`, `~/.config` or `client/target`; whatever it draws on the GPU holds a GPU slot (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), and `app-tests.sh` refuses a cargo target dir shared with another checkout.
-- `make perf-client` and the real-CLI targets queue behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
+- `make perf-client` queues behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
 
 ## Code
 

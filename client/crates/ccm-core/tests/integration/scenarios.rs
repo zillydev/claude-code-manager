@@ -1,4 +1,4 @@
-//! What every real-lane test walks, for either provider: a new session's first turn and its round trip through the
+//! What every live test walks, for either provider: a new session's first turn and its round trip through the
 //! file, a Stop mid-reply, a resume in a new host generation, and a quit mid-turn. Each ends with `Rig::finish`, which
 //! checks no process of the test outlived its quit.
 
@@ -89,7 +89,7 @@ pub fn create(provider: Provider) {
         let written = timing::poll_until(timing::REAL_CLI_EVENT, || rig.ai_title().is_some_and(|t| !t.trim().is_empty()));
         let title = rig.ai_title().filter(|_| written).unwrap_or_else(|| panic!("no ai-title line in {:?}", rig.session_files()));
         let listed = rig.transcript(2, "the session by Claude's title", |t| t.title == title);
-        eprintln!("real-lane: claude titled the session {:?}", listed.title);
+        eprintln!("live: claude titled the session {:?}", listed.title);
     }
     let transcript = rig.transcript(1, "the reply in the file", |t| answered(t, OK, "ok"));
     assert_eq!(asked(&transcript, OK), 1, "the prompt once: {:#?}", transcript.turns);
@@ -129,7 +129,7 @@ fn handshake_held(rig: &Rig, prompt: &PromptId, from: usize, live: usize) {
     );
     let refused = indices(&|e: &ChatEvent| matches!(e, ChatEvent::Refused { what, .. } if what == "initialize"));
     assert!(refused.is_empty(), "Claude refused initialize: {:#?}", rig.chats(from));
-    eprintln!("real-lane: claude live in {} ms, first delta in {} ms", rig.ms_after(prompt, live), rig.ms_after(prompt, delta));
+    eprintln!("live: claude live in {} ms, first delta in {} ms", rig.ms_after(prompt, live), rig.ms_after(prompt, delta));
 }
 
 /// Agy's `end_turn`: the prompt settles as completed and the run goes idle after the turn, with no failure.

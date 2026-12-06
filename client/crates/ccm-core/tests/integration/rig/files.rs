@@ -1,15 +1,16 @@
-//! What the rig reads and writes on disk: the session's file in its lane, the backend's own `pending.json` and
-//! `chat-info.rune.json`, and the run's record of groups and sessions for the wrapper. The backend writes its files
-//! before it hands back the events of the same pass, so an event already seen means its write is on disk.
+//! What the rig reads and writes on disk: the session's file in its sandbox, the backend's own `pending.json`,
+//! `chat-info.rune.json` and `session-status.rune.json`. The backend writes its files before it hands back the events
+//! of the same pass, so an event already seen means its write is on disk.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 
 use ccm_core::persist::ConfigDir;
 use ccm_core::real::agy_store;
-use ccm_domain::Provider;
 use ccm_domain::backend::chat::ChatInfo;
+use ccm_domain::backend::settings::Config;
+use ccm_domain::backend::status::{Indicator, StatusDoc};
+use ccm_domain::{Command, Provider};
 
 use super::Rig;
 
@@ -59,10 +60,17 @@ impl Rig {
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}: {text}", path.display()))
     }
 
-    /// Appends `line` to `$CCM_REAL_RUN/<file>`, where the wrapper reads what to check once every test is done.
-    pub(super) fn record(&self, file: &str, line: &str) {
-        let path = self.run.join(file);
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        writeln!(f, "{line}").unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    /// Turns on `integrations.publishStatus`, so the backend writes `session-status.rune.json`.
+    pub fn publish_status(&self) {
+        let mut settings = Config::default();
+        settings.integrations.publish_status = true;
+        self.send(Command::SaveSettings(settings));
+    }
+
+    /// The session's state as `session-status.rune.json` shows it now; `None` while the file or its entry is missing.
+    pub fn published_state(&self) -> Option<Indicator> {
+        let text = std::fs::read_to_string(ConfigDir::new(self.config_path()).status_json(false)).ok()?;
+        let doc: StatusDoc = serde_json::from_str(&text).ok()?;
+        doc.sessions.get(self.session().as_str()).map(|s| s.state)
     }
 }

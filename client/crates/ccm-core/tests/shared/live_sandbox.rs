@@ -1,0 +1,122 @@
+//! One live test's sandbox (`make test-client-live`): a fresh `TempDir` holding Claude's config dir, signed in by the
+//! inherited `CLAUDE_CODE_OAUTH_TOKEN`, and a `HOME` for agy holding a copy of only the auth and settings files under
+//! `$CCM_LIVE_AGY_AUTH` (a signed-in `.gemini`). Nothing a test runs reads or writes another test's folders or the
+//! user's own `~/.claude` and `~/.gemini`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
+//! `ccm-core`'s integration tests and `ccm-app`'s l4 walks, with `record`, where both note what `live-tests.sh` checks
+//! for orphans.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use ccm_core::real::scratch::{self, Scratch};
+use ccm_domain::Provider;
+
+pub const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+pub const AGY_AUTH_ENV: &str = "CCM_LIVE_AGY_AUTH";
+pub const RUN_ENV: &str = "CCM_LIVE_RUN";
+const RUNNER: &str = "run client/scripts/live-tests.sh (make test-client-live)";
+
+/// What is copied from `$CCM_LIVE_AGY_AUTH`; the sign-in first, which must be there.
+const AGY_FILES: [&str; 8] = [
+    "antigravity-cli/antigravity-oauth-token",
+    "antigravity-cli/settings.json",
+    "antigravity-cli/installation_id",
+    "antigravity-cli/jetski_state.pbtxt",
+    "config/config.json",
+    "config/mcp_config.json",
+    "config/.migrated",
+    "config/projects/default-cli-project.json",
+];
+
+pub struct Sandbox {
+    _dir: tempfile::TempDir,
+    /// The sandbox folder, canonical.
+    pub root: PathBuf,
+    /// `CLAUDE_CONFIG_DIR` and Claude's root.
+    pub claude: PathBuf,
+    /// agy's `HOME`.
+    pub agy_home: PathBuf,
+}
+
+impl Sandbox {
+    /// A signed-in sandbox, or a panic naming the runner when the token, agy's sign-in or the run folder was not handed
+    /// down, or naming the rule a folder broke.
+    pub fn new() -> Sandbox {
+        assert!(std::env::var(TOKEN_ENV).is_ok_and(|t| !t.is_empty()), "{TOKEN_ENV} is unset: {RUNNER}");
+        let auth = agy_auth();
+        let scratch = Scratch::from_env().unwrap();
+        // In the run's folder, which the runner removes once the tests stopped: a test killed before its `Drop` leaves no
+        // copy of a sign-in behind. Checked before anything is written in it.
+        let run = scratch.check(RUN_ENV, &run_dir()).unwrap_or_else(|e| panic!("{e}"));
+        let dir = tempfile::Builder::new().prefix("ccm-live-").tempdir_in(run).unwrap();
+        let root = scratch.check("the sandbox", dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        let claude = root.join("claude");
+        std::fs::create_dir(&claude).unwrap();
+        // The cheapest model, as every turn here only checks what the CLI and the backend do with it, and the thinking
+        // summaries the user's own settings ask for (`get_settings`' `showThinkingSummaries`).
+        std::fs::write(claude.join("settings.json"), "{\"model\": \"haiku\", \"showThinkingSummaries\": true}\n").unwrap();
+        let agy_home = root.join("agy-home");
+        for file in AGY_FILES {
+            let (from, to) = (auth.join(file), agy_home.join(".gemini").join(file));
+            if plain_file(&from) {
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+            }
+        }
+        scratch.check("the sandbox", &root).unwrap_or_else(|e| panic!("{e}"));
+        Sandbox { _dir: dir, root, claude, agy_home }
+    }
+
+    /// agy's store under its home.
+    pub fn agy_store(&self) -> PathBuf {
+        ccm_core::real::agy_store(&self.agy_home)
+    }
+
+    /// A new folder `name` for `provider`'s sessions to start in, canonical.
+    pub fn workdir(&self, provider: Provider, name: &str) -> PathBuf {
+        let dir = self.root.join(format!("work-{}-{name}", provider.as_str()));
+        std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        dir.canonicalize().unwrap()
+    }
+}
+
+/// `$CCM_LIVE_AGY_AUTH`, canonical: a signed-in `.gemini` that resolves inside `<config>/claude-code-manager` (the agents'
+/// agy home), never one a symlink takes to the user's own `~/.gemini`.
+fn agy_auth() -> PathBuf {
+    let home = std::env::home_dir().unwrap();
+    let agents = scratch::config_home(&home).join("claude-code-manager").canonicalize();
+    let auth = std::env::var_os(AGY_AUTH_ENV).map(PathBuf::from).and_then(|dir| dir.canonicalize().ok());
+    let auth = auth.filter(|dir| agents.as_ref().is_ok_and(|agents| dir.starts_with(agents) && dir != agents));
+    let auth = auth.unwrap_or_else(|| panic!("{AGY_AUTH_ENV} names no folder inside <config>/claude-code-manager: {RUNNER}"));
+    assert!(plain_file(&auth.join(AGY_FILES[0])), "{} is no signed-in .gemini: {RUNNER}", auth.display());
+    auth
+}
+
+/// Whether `path` (under a canonical folder) is a regular file; one that is a symlink, or is reached through one, fails
+/// the test, since the sandbox copies only plain files from inside the agents' agy home.
+fn plain_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    assert!(!meta.file_type().is_symlink(), "{} is a symlink: the sandbox copies only plain files", path.display());
+    assert!(path.canonicalize().is_ok_and(|p| p == path), "{} is reached through a symlink", path.display());
+    meta.file_type().is_file()
+}
+
+/// `$CCM_LIVE_RUN`, where `live-tests.sh` reads what to check once every test is done: a run that could not record
+/// it never starts.
+fn run_dir() -> PathBuf {
+    let run = std::env::var_os(RUN_ENV).map(PathBuf::from).filter(|p| p.is_dir());
+    run.unwrap_or_else(|| panic!("{RUN_ENV} names no folder: {RUNNER}"))
+}
+
+/// Notes `lines` in a new file of its own under `$CCM_LIVE_RUN/<kind>/` (`groups`: process groups; `sessions`: ids),
+/// so tests running at once never write one file.
+pub fn record(kind: &str, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let dir = run_dir().join(kind);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut file = tempfile::Builder::new().prefix("record-").tempfile_in(&dir).unwrap();
+    file.write_all(lines.iter().map(|line| format!("{line}\n")).collect::<String>().as_bytes()).unwrap();
+    file.keep().unwrap();
+}

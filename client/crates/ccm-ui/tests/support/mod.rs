@@ -69,6 +69,7 @@ impl TestApp {
             local_offset: Arc::new(|_| 0),
             clock: Arc::new(|| NOW_MS),
             poll_interval: None,
+            live: None,
         });
         let backend = Arc::new(backend.unwrap_or_else(|e| panic!("backend: {e}")));
         let (tx, wakes) = mpsc::channel();

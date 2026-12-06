@@ -1,14 +1,15 @@
 //! How a host starts (each provider's command line, environment and resume decision, the settings chosen before and
-//! while it runs), who may send, and the snapshot a window attaching mid-turn gets.
+//! while it runs, a live run's scratch folders), who may send, and the snapshot a window attaching mid-turn gets.
 
 use ccm_core::driver::DriverInput;
+use ccm_core::real::scratch::Scratch;
 use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
 use ccm_domain::backend::settings::AgyConfig;
-use ccm_domain::session::Provider;
+use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
 
 use super::script::{Factory, next};
-use super::{Harness, OTHER};
+use super::{Harness, OTHER, row};
 use crate::MAIN;
 
 #[test]
@@ -204,4 +205,27 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let snap = h.chat_until(&s, "the snapshot after the turn", |e| matches!(e, ChatEvent::Snapshot { .. }));
     let ChatEvent::Snapshot { snapshot } = snap.event else { panic!() };
     assert!(snapshot.stream.is_empty(), "the file holds a settled turn: {:?}", snapshot.stream);
+}
+
+#[test]
+fn a_live_run_starts_a_host_only_in_a_scratch_folder() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::with(factory, |launch, dir| {
+        let dir = dir.canonicalize().unwrap();
+        launch.confine = Some(Scratch::new([dir.clone()], &dir.join("home"), &dir.join("cfg")));
+    });
+    h.window(MAIN);
+    let library = h.dir.path().join("home/Library");
+    std::fs::create_dir_all(&library).unwrap();
+    let theirs = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap();
+    h.hosts.learn(&[row(&theirs, Provider::Claude, &library)]);
+    h.send(&theirs, MAIN, "a");
+    let exit = h.chat_until(&theirs, "the refused start", |e| matches!(e, ChatEvent::Exit { .. }));
+    let ChatEvent::Exit { exit } = exit.event else { unreachable!() };
+    assert!(exit.at_start && exit.stderr_tail.iter().any(|l| l.contains("the user's own")), "{exit:?}");
+    assert!(started.try_recv().is_err(), "no CLI started in ~/Library");
+
+    let ours = h.session(Provider::Claude);
+    h.send(&ours, MAIN, "b");
+    assert_eq!(next(&started).spec.cwd, h.work(), "a scratch folder starts");
 }

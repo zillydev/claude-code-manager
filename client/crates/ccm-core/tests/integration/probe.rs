@@ -1,5 +1,5 @@
 //! A new session's model menu before its first send, on the installed CLIs: showing a session on a cold cache asks the
-//! provider (`claude -p` answering `initialize`, `agy models` under the lane's HOME) with no host and no session file,
+//! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME) with no host and no session file,
 //! and the first turn's own list holds every id the probe gave, so a pick replays as the CLI expects.
 
 use std::collections::BTreeSet;
@@ -19,7 +19,7 @@ fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
     paths.flat_map(|p| if p.is_dir() { files_under(&p) } else { BTreeSet::from([p]) }).collect()
 }
 
-/// Where a session of the lane's provider writes its file: Claude's `projects/`, Agy's `conversations/`.
+/// Where a session of the provider writes its file: Claude's `projects/`, Agy's `conversations/`.
 fn session_store(rig: &Rig) -> BTreeSet<PathBuf> {
     match rig.provider {
         Provider::Claude => files_under(&rig.claude_dir.join("projects")),
@@ -41,7 +41,7 @@ pub fn cold_models(provider: Provider) {
     assert_eq!(rig.cached_infos().get(&provider).map(|i| &i.models), Some(&probed.models), "chat-info.rune.json keeps them");
     let written: Vec<_> = session_store(&rig).difference(&before).cloned().collect();
     assert!(written.is_empty(), "asking wrote a session file: {written:#?}");
-    eprintln!("real-lane: {} listed {} models before a send", provider.as_str(), probed.models.len());
+    eprintln!("live: {} listed {} models before a send", provider.as_str(), probed.models.len());
 
     let turn = rig.mark();
     rig.prompt(OK);

@@ -10,9 +10,10 @@ mod catalog;
 mod config;
 mod delete;
 mod find;
-pub mod lanes;
+pub mod live_log;
 mod poller;
 mod programs;
+pub mod scratch;
 mod shared;
 mod views;
 mod watch;
@@ -35,6 +36,7 @@ pub use zone::{OffsetAt, offset_at, os_offset_at};
 
 use crate::util::lock;
 use crate::{Backend, Command, DataPaths, Event, Waker, timing};
+use live_log::LiveLog;
 use shared::Shared;
 use watch::Wake;
 use worker::Job;
@@ -44,6 +46,7 @@ pub struct RealBackend {
     paths: DataPaths,
     jobs: Sender<Job>,
     threads: Mutex<Vec<Thread>>,
+    live_log: Option<LiveLog>,
 }
 
 /// A thread the quit stops, and how it says it has.
@@ -60,6 +63,7 @@ impl RealBackend {
             DataPaths { config_dir: config.config_dir.path().to_path_buf(), status_file: config.config_dir.status_json(config.dev_build) };
         let (wake, wakes) = mpsc::channel();
         let interval = config.poll_interval;
+        let live_log = config.live.is_some().then(LiveLog::default);
         let shared = Arc::new(Shared::new(config, wake));
         let (jobs, queue) = mpsc::channel();
         let worker = spawn("ccm-worker", &shared, move |shared, done| worker::run(shared, &queue, done))?;
@@ -71,7 +75,7 @@ impl RealBackend {
                 return Err(err);
             }
         };
-        Ok(RealBackend { shared, paths, jobs, threads: Mutex::new(vec![worker, poller]) })
+        Ok(RealBackend { shared, paths, jobs, threads: Mutex::new(vec![worker, poller]), live_log })
     }
 
     /// The app's backend: the user's own roots, config dir and discovery cache, as the environment names them.
@@ -122,7 +126,13 @@ impl Backend for RealBackend {
     }
 
     fn drain(&self) -> Vec<Event> {
-        self.shared.outbox.drain()
+        let events = self.shared.outbox.drain();
+        if let Some(log) = &self.live_log {
+            for event in &events {
+                log.observe(event, |session| self.pgid(session));
+            }
+        }
+        events
     }
 
     fn now_ms(&self) -> i64 {
@@ -158,6 +168,9 @@ impl Backend for RealBackend {
             }
         }
         self.shared.unpublish();
+        if self.live_log.is_some() {
+            eprintln!("{}", live_log::SHUT_DOWN);
+        }
     }
 }
 

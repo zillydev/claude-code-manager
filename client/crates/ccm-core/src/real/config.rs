@@ -10,6 +10,7 @@ use crate::persist::{ConfigDir, Opener, ZedOpener};
 use crate::timing;
 
 use super::programs::LoginPath;
+use super::scratch::Scratch;
 use super::zone::{OffsetAt, os_offset_at};
 
 /// The roots, the Manager's own folders, the CLIs and the Zed opener of one backend.
@@ -42,6 +43,9 @@ pub struct RealConfig {
     pub clock: Clock,
     /// How often the poller re-discovers unprompted; `None` runs it only when woken, and a test calls `poll_now`.
     pub poll_interval: Option<Duration>,
+    /// A live test run's (`ccm-app --live`): the backend writes the `ccm-live:` stderr lines its harness follows
+    /// (`live_log`) and starts a host only in a working folder this accepts.
+    pub live: Option<Scratch>,
 }
 
 /// The roots and agy's home the environment names.
@@ -112,6 +116,7 @@ impl RealConfig {
             local_offset: os_offset_at(),
             clock: wall_clock(),
             poll_interval: Some(timing::DISCOVERY_POLL),
+            live: None,
         })
     }
 }
