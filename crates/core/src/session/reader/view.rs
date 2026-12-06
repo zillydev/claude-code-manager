@@ -11,7 +11,7 @@ use super::paging::{emit, page, Piece};
 pub use super::paging::Frame;
 pub use super::paging::LineFilter;
 pub use super::touch::{commands, files};
-use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, op, Addr, Call, CallResult, Doc, Kind, Op, Part, Slice, Turn, Unit};
+use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, Addr, Call, CallResult, Doc, Kind, Op, Part, Slice, Turn, Unit};
 
 /// How much of each tool call `read` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,7 +438,7 @@ pub fn prompts(doc: &Doc, slices: &[Slice], to: Option<Addr>, full: bool, o: &Op
                 text.push_str(&format!("#{} {} {when}\n! {}\n", turn.n, turn.addr(), cut(&cmd, show)));
             }
             Kind::Assistant => {
-                for c in turn.calls().filter(|c| op(&c.name) == Some(Op::Ask)) {
+                for c in turn.calls().filter(|c| c.op() == Some(Op::Ask)) {
                     if let Some(r) = c.result.as_ref().filter(|r| !r.text.trim().is_empty()) {
                         let addr = format!("{}.{}", turn.addr(), c.k);
                         let fetch = format!("{} show {} {addr}", o.cmd, o.session);
@@ -556,15 +556,12 @@ pub fn info(doc: &Doc, kin: &Kin, o: &Opts) -> String {
         doc.provider.as_str(),
         one_line(&doc.title, 100)
     );
-    let mut project: Vec<String> = Vec::new();
-    if let Some(cwd) = &doc.cwd {
-        project.push(cwd.clone());
-    }
-    if let Some(b) = &doc.git_branch {
-        project.push(b.clone());
-    }
+    let project: Vec<&str> = [doc.cwd.as_deref(), doc.git_branch.as_deref()].into_iter().flatten().collect();
     if !project.is_empty() {
         out.push_str(&format!("project  {}\n", project.join(" · ")));
+    }
+    if let Some(parent) = &doc.forked_from {
+        out.push_str(&format!("forked   {parent} · earlier turns: {} read {parent}\n", o.cmd));
     }
     if let Some((a, b)) = f.span {
         let fmt = "%Y-%m-%d %H:%M";
@@ -659,6 +656,7 @@ pub fn info_json(doc: &Doc, kin: &Kin, o: &Opts) -> Value {
         "path": doc.path,
         "cwd": doc.cwd,
         "git_branch": doc.git_branch,
+        "forked_from": doc.forked_from,
         "models": doc.models,
         "first": f.span.map(|s| s.0),
         "last": f.span.map(|s| s.1),

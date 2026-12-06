@@ -1,5 +1,9 @@
 //! What a session's rows need beyond the reader's `Doc`, read from what each CLI records.
-//! Each provider fills one [`Facts`]; [`crate::rows::build`] owns every rule the two share.
+//! Each provider fills one [`Facts`]; [`crate::rows::build`] owns every rule they share.
+
+mod codex;
+
+pub use codex::codex;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -9,7 +13,7 @@ use uuid::Uuid;
 
 use claude_code_manager_core::session::event::{AssistantEvent, Block, Event, MessageContent, UserBlock};
 use claude_code_manager_core::session::reader::stats::{self, DECLINED};
-use claude_code_manager_core::session::reader::{call_path, op, rewound, tool, Doc, Kind, Op, Turn};
+use claude_code_manager_core::session::reader::{call_path, rewound, tool, Doc, Kind, Op, Turn};
 use claude_code_manager_core::session::usage::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
 use claude_code_manager_core::store::agy::transcript::{
@@ -420,7 +424,7 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         }
         let read_skills: Vec<&str> = turn
             .calls()
-            .filter(|c| op(&c.name) == Some(Op::Read))
+            .filter(|c| c.op() == Some(Op::Read))
             .filter_map(|c| skill_read(call_path(&c.input)?))
             .collect();
         let turn_skill = (turn.kind == Kind::Assistant).then(|| read_skills.first().map(|s| s.to_string()).or(skill.clone())).flatten();
@@ -483,7 +487,7 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
     for c in doc.turns.iter().flat_map(Turn::calls) {
         let Some(result) = &c.result else { continue };
         let f = calls.entry(c.id.clone()).or_default();
-        if op(&c.name) == Some(Op::Agent) {
+        if c.op() == Some(Op::Agent) {
             if let Some(child) = spawned_conversation(&result.text) {
                 f.meta.insert("agentId".to_string(), json!(child));
             }

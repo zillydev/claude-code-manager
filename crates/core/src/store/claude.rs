@@ -606,7 +606,7 @@ mod tests {
 
     /// Discovery of a Claude root on its own, through the same entry point the app uses.
     fn discover_with(root: &Path, cache: &DiscoverCache) -> Result<Discovery> {
-        crate::store::discover(&Roots { claude: Some(root.to_path_buf()), agy: None }, cache)
+        crate::store::discover(&Roots { claude: Some(root.to_path_buf()), ..Roots::default() }, cache)
     }
 
     /// claude writes a turn's last lines within the second its first ones landed in: a poll between them must

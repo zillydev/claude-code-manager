@@ -11,7 +11,7 @@ use super::paging::Piece;
 use super::view::{Detail, Opts};
 use serde_json::Value;
 
-use super::{op, Call, Doc, Kind, Op, Turn};
+use super::{Call, Doc, Kind, Op, Turn};
 
 /// What a turn is to a wakeup run.
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ const READS: [&str; 5] = ["status", "list", "members", "read", "board"];
 
 fn quiet(doc: &Doc, t: &Turn, c: &Call) -> bool {
     let action = c.input.get("action").or_else(|| c.input.get("Action")).and_then(Value::as_str).unwrap_or_default();
-    let reads = match op(&c.name) {
+    let reads = match c.op() {
         Some(Op::Message) => true,
         Some(Op::Swarm) => c.name == "swarm_wait" || READS.contains(&action.to_ascii_lowercase().as_str()),
         _ => false,

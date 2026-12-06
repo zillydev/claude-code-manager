@@ -20,7 +20,7 @@ regex = "1"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 
 [features]
-# agy::testkit: builds Antigravity CLI roots for other crates' tests.
+# agy::testkit and codex::testkit: build Antigravity CLI and Codex CLI roots for other crates' tests.
 testkit = []
 
 [target.'cfg(unix)'.dependencies]

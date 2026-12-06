@@ -669,7 +669,7 @@ fn init_shared(include_long: bool) -> SharedLayout {
     // Pre-warm discovery once before freezing the store read-only; dropping the store checkpoints WAL into the single file.
     let cache_dir = root.join("cache");
     {
-        let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))) };
+        let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))), codex: None };
         let store = SessionStore::new(roots, DiscoverCache::in_dir(&cache_dir));
         store.discover().unwrap_or_else(|e| panic!("warming shared discovery cache: {e}"));
     }

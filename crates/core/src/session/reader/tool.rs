@@ -42,20 +42,31 @@ impl Op {
     }
 }
 
-/// What the tool `name` does: Claude Code's and Antigravity's names, and `!`, the user's own shell command.
+/// What the tool `name` does: Claude Code's, Antigravity's and Codex's names, and `!`, the user's own shell command.
+/// A call's own [`super::Call::op`] also reads its input.
 pub fn op(name: &str) -> Option<Op> {
     Some(match name {
-        "Bash" | "run_command" | "!" => Op::Shell,
-        "Read" | "read_file" | "view_file" => Op::Read,
-        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => Op::Edit,
+        "Bash" | "run_command" | "exec_command" | "!" => Op::Shell,
+        "Read" | "read_file" | "view_file" | "view_image" => Op::Read,
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" => Op::Edit,
         "Write" | "write_file" | "write_to_file" => Op::Write,
         "AskUserQuestion" | "ask_question" => Op::Ask,
-        "Agent" | "Task" | "invoke_subagent" | WORKFLOW_AGENT => Op::Agent,
+        "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | WORKFLOW_AGENT => Op::Agent,
         "Workflow" | "run_workflow" => Op::Workflow,
         "swarm" | "swarm_wait" | "manage_subagents" => Op::Swarm,
         "SendMessage" | "send_message" | "post_message" | "read_board" => Op::Message,
         _ => return None,
     })
+}
+
+impl super::Call {
+    /// What the call does: its tool's [`op`], except that Codex's `apply_patch` writes the file it adds.
+    pub fn op(&self) -> Option<Op> {
+        match self.name.as_str() {
+            "apply_patch" if self.input.get("kind").and_then(Value::as_str) == Some("add") => Some(Op::Write),
+            name => op(name),
+        }
+    }
 }
 
 /// The file or directory a call names: Claude Code's `file_path`, `notebook_path` or `path`, Antigravity's `Path`,
@@ -74,6 +85,8 @@ pub fn input_text(name: &str, input: &Value) -> String {
     match name {
         "Bash" | "!" => s("command").to_string(),
         "run_command" => s("CommandLine").to_string(),
+        "exec_command" => s("cmd").to_string(),
+        "apply_patch" => format!("{}\n{}", s("path"), s("unified_diff")),
         "task" => s("summary").to_string(),
         WORKFLOW_AGENT => s("prompt").to_string(),
         "Edit" => edit("file_path", "old_string", "new_string"),
@@ -111,11 +124,22 @@ pub fn input_text(name: &str, input: &Value) -> String {
     }
 }
 
+/// Codex's calls to its agents, other than `spawn_agent`, whose arguments are a few scalars.
+const CODEX_AGENT_CALLS: &[&str] = &["wait_agent", "list_agents", "interrupt_agent", "followup_task"];
+
 /// One line naming what a call did.
 pub fn call_summary(name: &str, input: &Value) -> String {
     match name {
-        "Bash" | "!" | "task" | "run_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
+        "Bash" | "!" | "task" | "run_command" | "exec_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
         WORKFLOW_AGENT => workflow_agent_summary(input),
+        "spawn_agent" => input.get("task_name").and_then(Value::as_str).map_or_else(|| display::tool_input_summary(name, input), str::to_string),
+        _ if CODEX_AGENT_CALLS.contains(&name) => match input {
+            Value::Object(map) => {
+                let pairs = map.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_string)));
+                one_line(&pairs.collect::<Vec<_>>().join(" · "), 200)
+            }
+            _ => display::tool_input_summary(name, input),
+        },
         _ => display::tool_input_summary(name, input),
     }
 }
@@ -187,7 +211,7 @@ pub fn answers(result: &str, questions: &[&str]) -> Answers {
 
 /// A question call's answers, read against its input's questions; `None` for any other call or one with no result.
 pub fn call_answers(c: &super::Call) -> Option<Answers> {
-    let result = c.result.as_ref().filter(|_| op(&c.name) == Some(Op::Ask))?;
+    let result = c.result.as_ref().filter(|_| c.op() == Some(Op::Ask))?;
     let questions: Vec<&str> =
         c.input.get("questions").and_then(Value::as_array).into_iter().flatten().map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default()).collect();
     Some(answers(&result.text, &questions))
@@ -279,8 +303,27 @@ mod tests {
         assert_eq!(op("Workflow").map(Op::as_str), Some("workflow"));
         assert_eq!([op("swarm"), op("swarm_wait"), op("manage_subagents")], [Some(Op::Swarm); 3]);
         assert_eq!([op("SendMessage"), op("send_message"), op("post_message"), op("read_board")], [Some(Op::Message); 4]);
+        assert_eq!([op("exec_command"), op("view_image"), op("spawn_agent"), op("web__run"), op("wait_agent")], [
+            Some(Op::Shell),
+            Some(Op::Read),
+            Some(Op::Agent),
+            None,
+            None
+        ]);
         assert_eq!(op("Grep"), None);
         assert!(Op::ALL.iter().all(|o| Op::parse(o.as_str()) == Some(*o)));
+    }
+
+    #[test]
+    fn codex_apply_patch_writes_the_file_it_adds_and_edits_any_other() {
+        let patch = |kind: &str| super::super::Call {
+            k: 1,
+            id: "c".into(),
+            name: "apply_patch".into(),
+            input: serde_json::json!({ "path": "/a", "kind": kind, "unified_diff": "" }),
+            result: None,
+        };
+        assert_eq!([patch("add").op(), patch("update").op(), patch("delete").op()], [Some(Op::Write), Some(Op::Edit), Some(Op::Edit)]);
     }
 
     #[test]

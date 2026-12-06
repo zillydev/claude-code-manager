@@ -26,8 +26,8 @@ impl Kin {
         let Some(parent) = parent else { return Kin { parent: None, family: Family::of(doc), of: None } };
         match doc.origin.kind {
             DocKind::SwarmBoard => Kin { parent: Some(parent), ..Kin::default() },
-            // A Claude Code agent's children sit in its session's dir, beside it; an Antigravity child has its own.
-            _ if doc.provider == Provider::Claude => {
+            // A Claude Code or Codex agent's children are in its session's family, beside it; an Antigravity child has its own.
+            _ if matches!(doc.provider, Provider::Claude | Provider::Codex) => {
                 let of = parent.children.iter().find(|c| is(c, doc)).map(|c| c.id.clone());
                 Kin { family: parent.clone(), parent: Some(parent), of }
             }

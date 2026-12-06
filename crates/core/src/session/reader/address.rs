@@ -1,6 +1,6 @@
 //! What a `<s>` argument names: a top-level session, or a child of one, by scoped address (`<parent>/<child>`), by
-//! file path, or by an id or prefix unique across sessions and Claude Code's subagent and workflow files. A child
-//! opens under its scoped address however it was named.
+//! file path, or by an id or prefix unique across sessions, Claude Code's subagent and workflow files and Codex's
+//! agents' rollouts. A child opens under its scoped address however it was named.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -10,6 +10,7 @@ use super::family::{Child, Family};
 use super::{board, workflow, Doc, DocKind};
 use crate::store::agy::swarm::{self, Swarm};
 use crate::store::agy::SessionFiles;
+use crate::store::codex;
 use crate::store::paths::{self, Roots};
 use crate::store::{self, Provider};
 
@@ -69,7 +70,7 @@ fn scoped(roots: &Roots, parent: &str, rest: &str) -> Result<Opened> {
 /// A session file's family.
 fn family_of(path: &Path) -> Family {
     let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
-    let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let id = paths::session_id(&path).unwrap_or_default();
     Family::at(&path, Provider::from_path(&path), &id)
 }
 
@@ -109,7 +110,7 @@ fn open_path(path: &Path, given: &str) -> Result<Opened> {
         return Ok(session(board::open(path)?, given));
     }
     let db = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
-    match agy_child(&db)? {
+    match agy_child(&db)?.or(codex_child(path)?) {
         Some(child) => Ok(child),
         None => Ok(session(read(path)?, given)),
     }
@@ -146,6 +147,33 @@ fn agy_child(db: &Path) -> Result<Option<Opened>> {
     let id = files.id.to_string();
     let Some(child) = family.children.iter().find(|c| c.id.eq_ignore_ascii_case(&id) && !c.inherited).cloned() else { return Ok(None) };
     child_doc(family, child).map(Some)
+}
+
+/// The rollout at `path` as the child of the Codex session at the top of its spawn chain; `None` for a session's.
+fn codex_child(path: &Path) -> Result<Option<Opened>> {
+    let (Some(root), Some(id)) = (codex::root_of(path), codex::rollout_id(path)) else { return Ok(None) };
+    let index = codex::index(&root);
+    let id = id.to_string();
+    let Some(top) = index.get(&id).filter(|r| r.parent.is_some()).and_then(|_| index.session_of(&id)) else { return Ok(None) };
+    let family = Family::at(&top.path, Provider::Codex, &top.id);
+    let Some(child) = family.children.iter().find(|c| c.id == id).cloned() else { return Ok(None) };
+    child_doc(family, child).map(Some)
+}
+
+/// The Codex agent whose id starts with `prefix`, as its session's child; `None` when no agent's does.
+fn codex_agent(roots: &Roots, prefix: &str) -> Result<Option<Opened>> {
+    let Some(root) = &roots.codex else { return Ok(None) };
+    let wanted = prefix.to_ascii_lowercase();
+    let index = codex::index(root);
+    let agents: Vec<&codex::Rollout> = index.rollouts.iter().filter(|r| r.parent.is_some() && r.id.starts_with(&wanted)).collect();
+    match agents.as_slice() {
+        [] => Ok(None),
+        [one] => codex_child(&one.path),
+        many => {
+            let ids: Vec<&str> = many.iter().map(|r| r.id.as_str()).collect();
+            bail!("'{prefix}' matches {} Codex agents: {}", many.len(), ids.join(", "))
+        }
+    }
 }
 
 /// A Claude Code agent or workflow run file whose id starts with the selector.
@@ -200,6 +228,13 @@ fn top_level(roots: &Roots, s: &str) -> Result<Opened> {
     let (path, name) = match paths::resolve_session(roots, s) {
         Ok(found) => found,
         Err(e) => {
+            // A prefix several sessions share is ambiguous, not missing: it names no child either.
+            if s.len() < 4 || !paths::session_matches(roots, s).is_empty() {
+                return Err(e);
+            }
+            if let Some(agent) = codex_agent(roots, s)? {
+                return Ok(agent);
+            }
             let Some(path) = orphan(roots, s) else { return Err(e) };
             let family = family_of(&path);
             let counts = super::about::count_line(&family.counts());
@@ -235,6 +270,7 @@ pub fn open_tree(roots: &Roots, s: &str) -> Result<Opened> {
         abandoned: 0,
         turns: Vec::new(),
         origin: Default::default(),
+        forked_from: None,
     };
     Ok(session(doc, &name))
 }

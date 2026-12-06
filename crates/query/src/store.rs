@@ -1,22 +1,27 @@
-//! The SQLite file that holds every session's rows, Claude Code's and the Antigravity CLI's, and the sync that keeps
-//! it current: a session is re-read when the signature of the files it was read from is not the one stored.
+//! The SQLite file that holds every session's rows, Claude Code's, the Antigravity CLI's and the Codex CLI's, and the
+//! sync that keeps it current: a session is re-read when the signature of the files it was read from is not the one
+//! stored.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::json;
 
-use claude_code_manager_core::session::reader::family::Family;
-use claude_code_manager_core::store::agy::{self, transcript};
-use claude_code_manager_core::store::paths::{self, Roots};
+use claude_code_manager_core::store::agy::transcript;
+use claude_code_manager_core::store::codex;
+use claude_code_manager_core::store::paths::Roots;
 use claude_code_manager_core::store::{open_session, Provider};
 
 use crate::children;
 use crate::rows::{self, SessionRows, Source};
+
+mod files;
+
+use files::{canonical, stat_all, File, Fnv};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
@@ -76,32 +81,23 @@ create index s_board_at on s_board(session, seq);
 const CHILD_TABLES: &[&str] =
     &["s_turns", "s_calls", "s_replies", "s_questions", "s_events", "s_children", "s_workflows", "s_swarms", "s_board"];
 
-/// FNV-1a: the same in every build, unlike std's hasher.
-#[derive(Clone, Copy)]
-struct Fnv(u64);
-
-impl Fnv {
-    fn new() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-
-    fn eat(mut self, bytes: &[u8]) -> Fnv {
-        for b in bytes.iter().chain(&[0xff]) {
-            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        self
-    }
-}
-
-fn canonical(root: &Path) -> String {
-    root.canonicalize().unwrap_or_else(|_| root.to_path_buf()).to_string_lossy().into_owned()
-}
-
-/// The store for the sessions under `roots`: one file per pair of roots, named by a hash of their paths.
+/// The store for the sessions under `roots`: one file per set of roots, named by a hash of their paths.
 pub fn db_path(roots: &Roots, cache_dir: &Path) -> PathBuf {
-    let root = |r: &Option<PathBuf>| r.as_deref().map(canonical).unwrap_or_default();
-    let h = Fnv::new().eat(root(&roots.claude).as_bytes()).eat(root(&roots.agy).as_bytes());
+    let h = two_roots(roots).eat(root_key(&roots.codex).as_bytes());
     cache_dir.join(format!("sessions-{:016x}.db", h.0))
+}
+
+fn root_key(r: &Option<PathBuf>) -> String {
+    r.as_deref().map(canonical).unwrap_or_default()
+}
+
+fn two_roots(roots: &Roots) -> Fnv {
+    Fnv::new().eat(root_key(&roots.claude).as_bytes()).eat(root_key(&roots.agy).as_bytes())
+}
+
+/// Where the store kept the sessions of a Claude Code and an Antigravity root before Codex had one.
+pub fn two_root_path(roots: &Roots, cache_dir: &Path) -> PathBuf {
+    cache_dir.join(format!("sessions-{:016x}.db", two_roots(roots).0))
 }
 
 /// Where the first version of the store kept a Claude root's sessions: named by that root alone.
@@ -111,94 +107,6 @@ fn v1_path(claude: &Path, cache_dir: &Path) -> PathBuf {
         h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
     }
     cache_dir.join(format!("sessions-{h:016x}.db"))
-}
-
-fn ns(t: std::io::Result<SystemTime>) -> i64 {
-    t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64)
-}
-
-/// What a session is read from, as `stat` describes it.
-#[derive(Debug, Clone)]
-struct File {
-    provider: Provider,
-    /// The transcript, or the Antigravity session's database.
-    path: PathBuf,
-    /// A Claude Code session's project directory; empty for an Antigravity one.
-    dir: String,
-    id: String,
-    sig: i64,
-    birth_ns: i64,
-}
-
-/// A file's size and modification time, or that it is absent.
-fn stat_sig(h: Fnv, path: &Path) -> Fnv {
-    match std::fs::metadata(path) {
-        Ok(meta) => h.eat(&meta.len().to_le_bytes()).eat(&ns(meta.modified()).to_le_bytes()),
-        Err(_) => h.eat(b"absent"),
-    }
-}
-
-/// `h` with every file the children of the session at `path` are read from folded in.
-fn children_sig(provider: Provider, path: &Path, h: Fnv) -> Fnv {
-    Family::sources(path, provider).iter().fold(h, |h, p| stat_sig(h, p))
-}
-
-fn claude_files(root: &Path, out: &mut Vec<File>) {
-    let Ok(projects) = std::fs::read_dir(paths::projects_dir(root)) else { return };
-    for dir in projects.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-        let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| uuid::Uuid::parse_str(s).is_ok());
-            let (Some(id), true) = (stem, path.extension().is_some_and(|x| x == "jsonl")) else { continue };
-            let Ok(meta) = entry.metadata() else { continue };
-            out.push(File {
-                provider: Provider::Claude,
-                id: id.to_string(),
-                dir: dir_name.clone(),
-                sig: children_sig(Provider::Claude, &path, stat_sig(Fnv::new(), &path)).0 as i64,
-                birth_ns: ns(meta.created().or_else(|_| meta.modified())),
-                path,
-            });
-        }
-    }
-}
-
-/// `agy` writes through the WAL, so its database alone stays old while a session runs; a title can change
-/// in `conversation_summaries.db` alone, and a fork's with its ancestor's.
-fn agy_files(root: &Path, out: &mut Vec<File>) -> Result<()> {
-    let (sessions, _) = agy::cli_sessions(root)?;
-    let titles = agy::summaries(root).unwrap_or_default();
-    for f in sessions {
-        let mut h = Fnv::new();
-        for path in [f.db.clone(), f.wal(), f.transcript(), f.annotation()] {
-            h = stat_sig(h, &path);
-        }
-        h = children_sig(Provider::Agy, &f.db, h);
-        h = h.eat(agy::conversation_name_on_disk(root, &titles.rows, f.id).unwrap_or_default().as_bytes());
-        let meta = std::fs::metadata(&f.db).ok();
-        out.push(File {
-            provider: Provider::Agy,
-            id: f.id.to_string(),
-            dir: String::new(),
-            sig: h.0 as i64,
-            birth_ns: meta.map_or(0, |m| ns(m.created().or_else(|_| m.modified()))),
-            path: f.db,
-        });
-    }
-    Ok(())
-}
-
-fn stat_all(roots: &Roots) -> Result<Vec<File>> {
-    let mut out = Vec::new();
-    if let Some(root) = &roots.claude {
-        claude_files(root, &mut out);
-    }
-    if let Some(root) = &roots.agy {
-        agy_files(root, &mut out)?;
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
 }
 
 /// What one sync did.
@@ -241,6 +149,7 @@ fn load(file: &File, build: &Build) -> Result<SessionRows, String> {
     let work = || match file.provider {
         Provider::Claude => open_session(file.path.clone(), String::new()).map(|s| build(Source::Claude { session: &s, dir: &file.dir })),
         Provider::Agy => transcript::read(&file.path).map(|r| build(Source::Agy(Box::new(r)))),
+        Provider::Codex => codex::read(&file.path).map(|r| build(Source::Codex(Box::new(r)))),
     };
     match std::panic::catch_unwind(work) {
         Ok(Ok(rows)) => Ok(rows),
@@ -275,6 +184,10 @@ impl Store {
         let _guard = Self::guard(&path)?;
         if let Some(claude) = &roots.claude {
             Self::drop_v1(&v1_path(claude, cache_dir), &path)?;
+        }
+        let replaced = two_root_path(roots, cache_dir);
+        if replaced != path && replaced.exists() {
+            Self::delete(&replaced)?;
         }
         let empty = |c: &Connection| c.query_row("select count(*) from sqlite_master", [], |r| r.get::<_, i64>(0)).map(|n| n == 0);
         let conn = Self::connect(&path)?;
@@ -431,7 +344,7 @@ impl Store {
             bytes += std::fs::metadata(PathBuf::from(name)).map_or(0, |m| m.len());
         }
         let sessions: i64 = self.conn.query_row("select count(*) from s_sessions", [], |r| r.get(0))?;
-        let mut q = self.conn.prepare("select provider, count(*) from s_sessions group by provider order by provider = 'agy'")?;
+        let mut q = self.conn.prepare(&format!("select provider, count(*) from s_sessions group by provider order by {}", crate::scope::PROVIDER_ORDER))?;
         let providers = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut q = self.conn.prepare("select path, error from s_sessions where error is not null order by path")?;
         let errors = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;

@@ -94,6 +94,7 @@ fn real_root(provider: Provider) -> Option<PathBuf> {
     match provider {
         Provider::Claude => paths::claude_root_from(None, real_home()),
         Provider::Agy => paths::agy_root_from(None, real_home()),
+        Provider::Codex => paths::codex_root_from(None, real_home()),
     }
 }
 
@@ -119,6 +120,7 @@ pub fn refuse_in_agent_for(provider: Provider, target: &Path, what: &str) -> Res
     let var = match provider {
         Provider::Claude => "CLAUDE_CONFIG_DIR",
         Provider::Agy => "CCM_AGY_ROOT",
+        Provider::Codex => "CODEX_HOME",
     };
     sandboxed(env_dir(var), real_root(provider).as_deref(), target).map_err(|why| format!("The agent copy of the app can't {what}: {why}"))
 }

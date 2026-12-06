@@ -192,7 +192,7 @@ impl Root {
     }
 
     pub fn roots(&self) -> Roots {
-        Roots { claude: Some(self.dir.clone()), agy: Some(self.agy()) }
+        Roots { claude: Some(self.dir.clone()), agy: Some(self.agy()), codex: None }
     }
 
     pub fn open(&self, scope: Scope) -> Sessions {

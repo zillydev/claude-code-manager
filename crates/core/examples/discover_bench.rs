@@ -38,8 +38,8 @@ fn main() -> anyhow::Result<()> {
     let env = Roots::from_env();
     let roots = match mode.as_str() {
         "all" => env,
-        "claude" => Roots { claude: env.claude, agy: None },
-        "agy" => Roots { claude: None, agy: env.agy },
+        "claude" => Roots { claude: env.claude, ..Roots::default() },
+        "agy" => Roots { agy: env.agy, ..Roots::default() },
         other => anyhow::bail!("unknown mode {other:?}: expected all, claude or agy"),
     };
     let cache = DiscoverCache::from_dir(cache_dir.map(Into::into));

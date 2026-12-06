@@ -53,6 +53,7 @@ pub fn open(board: &Path) -> Result<Doc> {
         abandoned: 0,
         turns,
         origin: Origin { kind: DocKind::SwarmBoard, meta, ..Origin::default() },
+        forked_from: None,
     })
 }
 

@@ -1,6 +1,6 @@
 # Asking across sessions
 
-`ccm sessions` queries an auto-synced store of all Claude Code and Antigravity CLI (`agy`) sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` (before `sessions`) override roots and omit the other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT`) is set.
+`ccm sessions` queries an auto-synced store of all Claude Code, Antigravity CLI (`agy`) and Codex CLI sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` / `--codex-root` (before `sessions`) override roots and omit every other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT` / `CODEX_HOME`) is set.
 
 ## Scope
 
@@ -8,7 +8,7 @@ Every query shares these flags:
 
 - `--project <text>`: cwd contains `<text>` (case-insensitive; repo name matches worktrees).
 - `--since <when>` / `--until <when>`: age (`7d`, `36h`) or local date/datetime (`2026-11-23`, `2026-11-23T14:30`; bare `--until` is end-of-day).
-- `--provider claude|agy`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
+- `--provider claude|agy|codex`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
 
 Start with `ccm sessions list --project <text> --since 30d` (`--sort recent|size|failed|prompts`). Every header reports scope totals, a `children: N agents, M workflow runs` line (agents = subagents, teammates, workflow agents and swarm workers) and load failures — mention caveats that affect the answer. For load failures, run `ccm sessions cache --errors` or `ccm sessions cache --rebuild`.
 
@@ -33,7 +33,7 @@ Paste any `at` column or prompt header (`<sid> <turn>[.<k>]`) after `ccm session
 
 ## Rules and caveats
 
-- **Cross-CLI:** filter on `op` (`shell`, `read`, `edit`, `write`, `ask`, `agent`, `workflow`, `swarm`, `message`), not `tool` (`Bash` vs `run_command`). On Agy, `cache_write`/`version` are NULL (children too); `versions`/`abandoned`/`workflows` are `[]`/`0`/`0`, and its children are `subagent`/`swarm_worker` rows (`teammate`, `workflow_agent` and `workflows` rows are Claude Code only; `swarms`/`board` are Agy only); `events.type` is `turn_duration` or `compaction` (NULL `trigger`); `skill` is inferred from reading `…/skills/<name>/SKILL.md` until the next prompt (editing a skill counts too).
+- **Cross-CLI:** filter on `op` (`shell`, `read`, `edit`, `write`, `ask`, `agent`, `workflow`, `swarm`, `message`), not `tool` (`Bash` vs `run_command`). On Agy, `cache_write`/`version` are NULL (children too); `versions`/`abandoned`/`workflows` are `[]`/`0`/`0`, and its children are `subagent`/`swarm_worker` rows (`teammate`, `workflow_agent` and `workflows` rows are Claude Code only; `swarms`/`board` are Agy only); `events.type` is `turn_duration` or `compaction` (NULL `trigger`); `skill` is inferred from reading `…/skills/<name>/SKILL.md` until the next prompt (editing a skill counts too). On Codex, `skill`/`source` are NULL, `copied`/`compactions`/`abandoned`/`workflows`/`swarms` are 0, `cache_write` is a measured 0, `events.type` is `turn_duration` only, its only children are `subagent` rows, `questions`/`workflows`/`swarms`/`board` hold nothing, and shell reads stay `shell` (`files` lists only `apply_patch` and `view_image` paths).
 - **Counts over intuition:** rank by printed counts. Failure `signature` normalizes numbers/paths on the last meaningful line — `show` one example before naming a cause. Piped failures (`cmd | tail`) can exit 0: check `report silent` or search `result_head regexp '…'` without `is_error`.
 - **Budgets & cursors:** default 6K tokens (`-o <file>` writes all; `sql`/`report` text caps cells at `--width 120`, while `--json`/`--csv` write uncut rows to stdout and the scope header to stderr). `--after <cursor>` on `list`/`find`/`prompts` requires identical scope, sort, and filters.
 

@@ -246,7 +246,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let counts = Shared::new(store::DiscoverCache::in_memory()).tool_counts(&Roots { claude: Some(root.clone()), agy: None }).unwrap();
+        let counts = Shared::new(store::DiscoverCache::in_memory()).tool_counts(&Roots { claude: Some(root.clone()), ..Roots::default() }).unwrap();
         assert_eq!(counts, vec![store::ToolCount { name: "Grep".into(), count: 1 }]);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -265,7 +265,7 @@ mod tests {
             id
         };
         let first = write(1);
-        let roots = Roots { claude: Some(root.clone()), agy: None };
+        let roots = Roots { claude: Some(root.clone()), ..Roots::default() };
         let shared = Shared::new(store::DiscoverCache::in_memory());
         let mut second = String::new();
         let listed = shared

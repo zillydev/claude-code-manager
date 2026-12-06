@@ -7,7 +7,7 @@ use super::paging::emit_lines;
 use super::view::Opts;
 use super::tool::WORKFLOW_AGENT;
 use super::workflow::is_preview;
-use super::{input_text, one_line, op, Doc, Kind, Op, Part, Slice};
+use super::{input_text, one_line, Doc, Kind, Op, Part, Slice};
 
 /// Which parts of the conversation a search looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +149,7 @@ pub fn hits(doc: &Doc, slices: &[Slice], q: &Query) -> Vec<Hit> {
                     }
                 }
                 Part::Call(c) => {
-                    if tool.as_deref().is_some_and(|t| !c.name.to_lowercase().contains(t)) || q.op.is_some_and(|o| op(&c.name) != Some(o)) {
+                    if tool.as_deref().is_some_and(|t| !c.name.to_lowercase().contains(t)) || q.op.is_some_and(|o| c.op() != Some(o)) {
                         continue;
                     }
                     let hit = |field, text, count| Hit { turn: turn.n, call: Some(c.k), at: format!("{}.{}", turn.addr(), c.k), field, text, count };

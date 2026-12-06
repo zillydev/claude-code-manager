@@ -1,0 +1,557 @@
+//! One rollout as the reader's `Doc`, with what `ccm sessions` stores beyond it.
+//!
+//! A typed prompt (`UserMessage` item) is a `user` turn. What its Codex turn does after it, up to the next prompt, is
+//! one `assistant` turn named by Codex's `turn_id`: message text, reasoning summaries as notes, and a call per completed
+//! item (`CommandExecution`, `FileChange` path, `ImageView`, web search) or per raw call other than `exec` and `wait`, in
+//! the order they completed. Items name their turn, so one completing after its turn was stopped still lands in it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, TimeZone, Utc};
+use serde_json::{json, Map, Value};
+
+use super::{file_path, rollout_id, root_of, titles};
+use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
+use crate::store::Provider;
+
+const TITLE_CHARS: usize = 100;
+/// The address a top-level session's own messages are sent to and from.
+const ROOT_AGENT: &str = "/root";
+/// Raw calls that are not calls of their own: `exec` runs a script whose tools complete as items, `wait` polls it.
+const SCRIPT_CALLS: &[&str] = &["exec", "wait"];
+
+/// What a rollout's `session_meta` says.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Meta {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub version: Option<String>,
+    /// The session a fork was made from. A spawned agent's fork link is its spawner, which [`AgentMeta`] names.
+    pub forked_from: Option<String>,
+    pub agent: Option<AgentMeta>,
+}
+
+/// What a spawned agent's `session_meta` says of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentMeta {
+    pub parent: String,
+    /// `/root/child`: its task name is the last segment.
+    pub path: String,
+    pub nickname: Option<String>,
+    pub role: Option<String>,
+    pub depth: Option<u64>,
+    /// Lines below this ordinal are its spawner's history, copied in.
+    pub history_start: u64,
+}
+
+impl AgentMeta {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+/// Tokens as Codex counts them: cached input is part of input, reasoning part of output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    fn of(v: &Value) -> Usage {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
+    }
+
+    fn add(&mut self, u: Usage) {
+        self.input += u.input;
+        self.cached += u.cached;
+        self.output += u.output;
+        self.cache_write += u.cache_write;
+    }
+
+    /// Input, output, cache write and cache read as the store counts them: input without its cached part.
+    pub fn columns(&self) -> [u64; 4] {
+        [self.input.saturating_sub(self.cached), self.output, self.cache_write, self.cached]
+    }
+}
+
+/// What the store needs of one `Doc` turn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnInfo {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// An assistant turn's responses, each counted once; `None` for any other turn.
+    pub usage: Option<Usage>,
+    /// It is the last turn of a Codex turn that was stopped.
+    pub interrupted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallInfo {
+    pub started: Option<DateTime<Utc>>,
+    pub completed: Option<DateTime<Utc>>,
+    pub exit_code: Option<i64>,
+}
+
+/// A Codex turn that completed: the `Doc` turn it ended on, when, and how long it ran.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    pub turn: usize,
+    pub at: Option<DateTime<Utc>>,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub doc: Doc,
+    pub meta: Meta,
+    /// One per `doc` turn.
+    pub turns: Vec<TurnInfo>,
+    /// By call id.
+    pub calls: HashMap<String, CallInfo>,
+    pub completions: Vec<Completion>,
+    /// Whether its last Codex turn completed; `None` with none.
+    pub ended: Option<bool>,
+}
+
+pub fn read(path: &Path) -> Result<Reading> {
+    let id = rollout_id(path).ok_or_else(|| anyhow!("{} is not a Codex rollout (rollout-<time>-<uuid>.jsonl)", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    let mut meta: Option<Meta> = None;
+    let mut b = Builder { own: ROOT_AGENT.to_string(), ..Builder::default() };
+    for raw in bytes.split(|c| *c == b'\n') {
+        if !wanted(raw) {
+            continue;
+        }
+        // A half-written last line waits for the next read.
+        let Ok(line) = serde_json::from_slice::<Value>(raw) else { continue };
+        let kind = line.get("type").and_then(Value::as_str).unwrap_or_default();
+        let payload = line.get("payload").unwrap_or(&Value::Null);
+        if kind == "session_meta" {
+            if meta.is_none() {
+                let m = meta_of(payload);
+                b.own = m.agent.as_ref().map_or(ROOT_AGENT, |a| a.path.as_str()).to_string();
+                meta = Some(m);
+            }
+            continue;
+        }
+        let history_start = meta.as_ref().and_then(|m| m.agent.as_ref()).map_or(0, |a| a.history_start);
+        if line.get("ordinal").and_then(Value::as_u64).is_some_and(|o| o < history_start) {
+            continue;
+        }
+        let at = line.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        b.line(kind, payload, at);
+    }
+    let mut meta = meta.unwrap_or_default();
+    if meta.id.is_empty() {
+        meta.id = id.to_string();
+    }
+    let title = root_of(path).and_then(|root| titles(&root).remove(&meta.id)).or_else(|| b.first_prompt.as_deref().map(first_line)).unwrap_or_default();
+    Ok(b.finish(meta, title, path, bytes.len() as u64))
+}
+
+/// Whether a line is one of the kinds read, judged from its head without parsing it. A head laid out some other way
+/// is parsed and judged by its fields.
+fn wanted(raw: &[u8]) -> bool {
+    let head = &raw[..raw.len().min(160)];
+    let has = |s: &str| head.windows(s.len()).any(|w| w == s.as_bytes());
+    if !has(r#""type":""#) {
+        return !raw.is_empty();
+    }
+    let kinds = [r#""type":"session_meta""#, r#""type":"turn_context""#, r#""type":"token_usage_record""#, r#""type":"event_msg""#, r#""type":"response_item""#];
+    // Instructions and encrypted reasoning are the bulk of a rollout and say nothing read here.
+    let bulk = [r#""payload":{"type":"message""#, r#""payload":{"type":"reasoning""#, r#""payload":{"type":"additional_tools""#, r#""payload":{"type":"token_count""#];
+    kinds.iter().any(|k| has(k)) && !bulk.iter().any(|k| has(k))
+}
+
+fn meta_of(p: &Value) -> Meta {
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let agent = (p.get("thread_source").and_then(Value::as_str) == Some("subagent")).then(|| {
+        let spawn = p.pointer("/source/subagent/thread_spawn");
+        AgentMeta {
+            parent: s(p.get("parent_thread_id")).or_else(|| s(spawn.and_then(|t| t.get("parent_thread_id")))).unwrap_or_default(),
+            path: s(p.get("agent_path")).or_else(|| s(spawn.and_then(|t| t.get("agent_path")))).unwrap_or_default(),
+            nickname: s(p.get("agent_nickname")),
+            role: s(p.get("agent_role")).or_else(|| s(spawn.and_then(|t| t.get("agent_role")))),
+            depth: spawn.and_then(|t| t.get("depth")).and_then(Value::as_u64),
+            history_start: p.get("subagent_history_start_ordinal").and_then(Value::as_u64).unwrap_or(0),
+        }
+    });
+    Meta {
+        id: s(p.get("id")).unwrap_or_default(),
+        cwd: s(p.get("cwd")),
+        branch: s(p.pointer("/git/branch")),
+        version: s(p.get("cli_version")),
+        forked_from: s(p.get("forked_from_id")).filter(|_| agent.is_none()),
+        agent,
+    }
+}
+
+fn first_line(prompt: &str) -> String {
+    one_line(prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default(), TITLE_CHARS)
+}
+
+/// One Codex turn as it is read.
+#[derive(Default)]
+struct CodexTurn {
+    /// The assistant turn its next content goes in; `None` until it has some since its last prompt.
+    part: Option<usize>,
+    /// Assistant turns made for it: only the first is named by its id.
+    parts: usize,
+    /// Its last `Doc` turn.
+    last: Option<usize>,
+    model: Option<String>,
+    effort: Option<String>,
+    aborted: bool,
+    completed: bool,
+}
+
+/// A raw call waiting for its output.
+struct Pending {
+    turn: String,
+    name: String,
+    input: Value,
+    at: Option<DateTime<Utc>>,
+}
+
+#[derive(Default)]
+struct Builder {
+    /// This thread's agent address, which messages to it are sent to.
+    own: String,
+    turns: Vec<Turn>,
+    info: Vec<TurnInfo>,
+    /// The Codex turn each `Doc` turn belongs to.
+    turn_of: Vec<String>,
+    codex: HashMap<String, CodexTurn>,
+    /// Codex turns in the order they started.
+    order: Vec<String>,
+    /// The Codex turn running: a raw call's line does not name its turn.
+    active: Option<String>,
+    pending: HashMap<String, Pending>,
+    calls: HashMap<String, CallInfo>,
+    /// Each spawned agent's address, with the `spawn_agent` call that started it.
+    spawned: HashMap<String, String>,
+    /// Where each raw call was placed, as (turn, part).
+    placed: HashMap<String, (usize, usize)>,
+    responses: HashSet<String>,
+    completions: Vec<(String, Option<DateTime<Utc>>, i64)>,
+    models: Vec<String>,
+    first_prompt: Option<String>,
+}
+
+impl Builder {
+    fn line(&mut self, kind: &str, p: &Value, at: Option<DateTime<Utc>>) {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+        match (kind, p.get("type").and_then(Value::as_str).unwrap_or_default()) {
+            ("turn_context", _) => {
+                let Some(t) = s("turn_id") else { return };
+                let model = s("model").filter(|m| !m.is_empty());
+                if let Some(m) = model.clone().filter(|m| !self.models.contains(m)) {
+                    self.models.push(m);
+                }
+                let ct = self.codex.entry(t).or_default();
+                ct.model = model;
+                ct.effort = s("effort").filter(|e| !e.is_empty());
+            }
+            ("token_usage_record", _) => {
+                let (Some(t), Some(r)) = (s("turn_id"), s("response_id")) else { return };
+                if self.responses.insert(r) {
+                    let i = self.assistant(&t, at);
+                    self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
+                }
+            }
+            ("event_msg", "task_started") => {
+                let Some(t) = s("turn_id") else { return };
+                self.codex.entry(t.clone()).or_default();
+                self.order.push(t.clone());
+                self.active = Some(t);
+            }
+            ("event_msg", "task_complete") => {
+                let Some(t) = s("turn_id") else { return };
+                self.codex.entry(t.clone()).or_default().completed = true;
+                self.completions.push((t, at, p.get("duration_ms").and_then(Value::as_i64).unwrap_or(0)));
+            }
+            ("event_msg", "turn_aborted") => {
+                if let Some(t) = s("turn_id") {
+                    self.codex.entry(t).or_default().aborted = true;
+                }
+            }
+            ("event_msg", "item_completed") => {
+                let (Some(t), Some(item)) = (s("turn_id"), p.get("item")) else { return };
+                self.item(&t, item, at);
+            }
+            ("response_item", "function_call" | "custom_tool_call") => self.raw_call(p, at),
+            ("response_item", "function_call_output" | "custom_tool_call_output") => self.raw_output(p, at),
+            ("response_item", "agent_message") => self.agent_message(p, at),
+            _ => {}
+        }
+    }
+
+    fn push(&mut self, turn: &str, kind: Kind, uuid: Option<String>, at: Option<DateTime<Utc>>, parts: Vec<Part>) -> usize {
+        let i = self.turns.len();
+        self.turns.push(Turn { n: i + 1, id: String::new(), uuids: uuid.into_iter().collect(), segment: 1, kind, ts: at, parts });
+        self.info.push(TurnInfo { usage: (kind == Kind::Assistant).then(Usage::default), ..TurnInfo::default() });
+        self.turn_of.push(turn.to_string());
+        self.codex.entry(turn.to_string()).or_default().last = Some(i);
+        i
+    }
+
+    /// A prompt, or a message handing this agent its task: the Codex turn's next content starts a new assistant turn.
+    fn prompt(&mut self, turn: &str, uuid: Option<String>, at: Option<DateTime<Utc>>, parts: Vec<Part>) {
+        self.push(turn, Kind::User, uuid, at, parts);
+        self.codex.entry(turn.to_string()).or_default().part = None;
+    }
+
+    /// The assistant turn `turn`'s content goes in, started here when it has none since its last prompt.
+    fn assistant(&mut self, turn: &str, at: Option<DateTime<Utc>>) -> usize {
+        let ct = self.codex.entry(turn.to_string()).or_default();
+        if let Some(i) = ct.part {
+            return i;
+        }
+        ct.parts += 1;
+        let uuid = (ct.parts == 1).then(|| turn.to_string());
+        let i = self.push(turn, Kind::Assistant, uuid, at, Vec::new());
+        self.codex.entry(turn.to_string()).or_default().part = Some(i);
+        i
+    }
+
+    fn add(&mut self, turn: &str, at: Option<DateTime<Utc>>, part: Part) -> (usize, usize) {
+        let i = self.assistant(turn, at);
+        self.turns[i].parts.push(part);
+        (i, self.turns[i].parts.len() - 1)
+    }
+
+    /// Place `call` last in `turn`'s assistant turn, numbered after the calls already there.
+    fn call(&mut self, turn: &str, at: Option<DateTime<Utc>>, mut call: Call, info: CallInfo) -> (usize, usize) {
+        let i = self.assistant(turn, at);
+        call.k = self.turns[i].call_count() + 1;
+        self.calls.insert(call.id.clone(), info);
+        self.add(turn, at, Part::Call(call))
+    }
+
+    fn item(&mut self, turn: &str, item: &Value, at: Option<DateTime<Utc>>) {
+        let s = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let id = s("id");
+        let failed = s("status") == "failed";
+        let done = item.get("completed_at_ms").and_then(Value::as_i64).and_then(|ms| Utc.timestamp_millis_opt(ms).single()).or(at);
+        let started = item.get("started_at_ms").and_then(Value::as_i64).and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+        let call = |id: String, name: &str, input: Value, text: String, images: usize| Call {
+            k: 0,
+            id,
+            name: name.to_string(),
+            input,
+            result: Some(CallResult { text, is_error: failed, images }),
+        };
+        match s("type").as_str() {
+            "UserMessage" => {
+                let parts = user_parts(item.get("content"));
+                let text: Vec<&str> = parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect();
+                self.first_prompt.get_or_insert_with(|| text.join("\n"));
+                self.prompt(turn, Some(id).filter(|i| !i.is_empty()), at, parts);
+            }
+            "AgentMessage" => {
+                let text = texts(item.get("content"), "Text");
+                if !text.trim().is_empty() {
+                    self.add(turn, at, Part::Text(text));
+                }
+            }
+            "Reasoning" => {
+                let summary: Vec<&str> = item.get("summary_text").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+                if !summary.is_empty() {
+                    self.add(turn, at, Part::Note(summary.join("\n")));
+                }
+            }
+            "CommandExecution" => {
+                let argv: Vec<&str> = item.get("command").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+                let cmd = match argv.as_slice() {
+                    [_, flag, script] if flag.starts_with('-') => script.to_string(),
+                    _ => argv.join(" "),
+                };
+                let input = json!({ "cmd": cmd, "cwd": file_path(&s("cwd")) });
+                let took = item.get("duration").map(|d| {
+                    let n = |k: &str| d.get(k).and_then(Value::as_i64).unwrap_or(0);
+                    chrono::Duration::milliseconds(n("secs") * 1000 + n("nanos") / 1_000_000)
+                });
+                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: item.get("exit_code").and_then(Value::as_i64) };
+                self.call(turn, at, call(id, "exec_command", input, s("aggregated_output"), 0), info);
+            }
+            "FileChange" => {
+                let out: Vec<String> = [s("stdout"), s("stderr")].into_iter().filter(|t| !t.trim().is_empty()).collect();
+                let changes = item.get("changes").and_then(Value::as_object).cloned().unwrap_or_default();
+                for (k, (path, change)) in changes.iter().enumerate() {
+                    let field = |f: &str| change.get(f).and_then(Value::as_str).unwrap_or_default();
+                    let diff = [field("unified_diff"), field("content")].into_iter().find(|d| !d.is_empty()).unwrap_or_default();
+                    let input = json!({ "path": path, "kind": field("type"), "unified_diff": diff });
+                    let info = CallInfo { started, completed: done, exit_code: None };
+                    self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.join("\n"), 0), info);
+                }
+            }
+            "ImageView" => {
+                let info = CallInfo { started, completed: done, exit_code: None };
+                self.call(turn, at, call(id, "view_image", json!({ "path": file_path(&s("path")) }), String::new(), 1), info);
+            }
+            "Extension" if s("kind") == "web.search" => {
+                let input = json!({ "action": item.get("action").cloned().unwrap_or(Value::Null), "query": s("query") });
+                let info = CallInfo { started, completed: done, exit_code: None };
+                self.call(turn, at, call(id, "web__run", input, search_results(item.get("results")), 0), info);
+            }
+            // `SubAgentActivity` and `CollabAgentToolCall` link or repeat a raw call.
+            _ => {}
+        }
+    }
+
+    fn raw_call(&mut self, p: &Value, at: Option<DateTime<Utc>>) {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = s("name");
+        let (Some(turn), false) = (self.active.clone(), SCRIPT_CALLS.contains(&name.as_str())) else { return };
+        let input = match (p.get("arguments").and_then(Value::as_str), p.get("input")) {
+            (Some(args), _) => serde_json::from_str::<Value>(args).unwrap_or_else(|_| json!({ "arguments": args })),
+            (None, Some(Value::String(text))) => json!({ "input": text }),
+            (None, Some(v)) => v.clone(),
+            (None, None) => Value::Null,
+        };
+        // The task text is encrypted; the call says which agent it started.
+        let input = match (name.as_str(), &input) {
+            ("spawn_agent", Value::Object(m)) => Value::Object(m.iter().filter(|(k, _)| k.as_str() != "message").map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>()),
+            _ => input,
+        };
+        self.pending.insert(s("call_id"), Pending { turn, name, input, at });
+    }
+
+    fn raw_output(&mut self, p: &Value, at: Option<DateTime<Utc>>) {
+        let Some(call_id) = p.get("call_id").and_then(Value::as_str) else { return };
+        let Some(c) = self.pending.remove(call_id) else { return };
+        let text = match p.get("output") {
+            Some(Value::String(t)) => t.clone(),
+            Some(v @ Value::Array(_)) => texts(Some(v), "input_text"),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        };
+        if c.name == "spawn_agent" {
+            let task = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("task_name")?.as_str().map(str::to_string));
+            if let Some(task) = task {
+                self.spawned.insert(task, call_id.to_string());
+            }
+        }
+        let info = CallInfo { started: c.at, completed: at, exit_code: None };
+        let call = Call { k: 0, id: call_id.to_string(), name: c.name, input: c.input, result: Some(CallResult { text, is_error: false, images: 0 }) };
+        let at_part = self.call(&c.turn, at, call, info);
+        self.placed.insert(call_id.to_string(), at_part);
+    }
+
+    /// A message between agents: a task or message to this one is a prompt; a spawned agent's final answer is the
+    /// result of the call that spawned it.
+    fn agent_message(&mut self, p: &Value, at: Option<DateTime<Utc>>) {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (author, recipient) = (s("author"), s("recipient"));
+        if recipient != self.own {
+            return;
+        }
+        let header = texts(p.get("content"), "input_text");
+        let field = |name: &str| header.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).unwrap_or_default().to_string();
+        let payload = header.split_once("Payload:\n").map(|(_, rest)| rest.trim().to_string()).unwrap_or_default();
+        let encrypted = p.get("content").and_then(Value::as_array).into_iter().flatten().any(|c| c.get("type").and_then(Value::as_str) == Some("encrypted_content"));
+        let kind = field("Message Type:");
+        if kind == "FINAL_ANSWER" {
+            let place = self.spawned.get(&author).and_then(|call| self.placed.get(call)).copied();
+            if let Some((i, j)) = place {
+                if let Part::Call(Call { result: Some(r), .. }) = &mut self.turns[i].parts[j] {
+                    r.text = payload;
+                }
+            }
+            return;
+        }
+        let Some(turn) = self.active.clone() else { return };
+        let what = if kind == "NEW_TASK" { "task" } else { "message" };
+        let text = match (encrypted, payload.is_empty()) {
+            (false, false) => payload,
+            _ => format!("[{what} from {author} · text encrypted on disk]"),
+        };
+        let uuid = s("id").strip_prefix("amsg_").map(str::to_string);
+        self.prompt(&turn, uuid, at, vec![Part::Text(text)]);
+    }
+
+    fn finish(mut self, meta: Meta, title: String, path: &Path, file_bytes: u64) -> Reading {
+        // Calls still waiting for output are listed last in their turn, unanswered.
+        let mut waiting: Vec<(String, Pending)> = self.pending.drain().collect();
+        waiting.sort_by_key(|(_, c)| c.at);
+        for (id, c) in waiting {
+            let i = self.assistant(&c.turn, c.at);
+            let k = self.turns[i].call_count() + 1;
+            self.calls.insert(id.clone(), CallInfo { started: c.at, ..CallInfo::default() });
+            self.turns[i].parts.push(Part::Call(Call { k, id, name: c.name, input: c.input, result: None }));
+        }
+        for (i, t) in self.turn_of.iter().enumerate() {
+            let Some(ct) = self.codex.get(t) else { continue };
+            if self.turns[i].kind == Kind::Assistant {
+                self.info[i].model = ct.model.clone();
+                self.info[i].effort = ct.effort.clone();
+            }
+        }
+        for ct in self.codex.values().filter(|ct| ct.aborted) {
+            if let Some(last) = ct.last {
+                self.info[last].interrupted = true;
+            }
+        }
+        let completions = self
+            .completions
+            .iter()
+            .filter_map(|(t, at, ms)| Some(Completion { turn: self.codex.get(t)?.last?, at: *at, duration_ms: *ms }))
+            .collect();
+        let ended = self.order.last().and_then(|t| self.codex.get(t)).map(|ct| ct.completed);
+        assign_ids(&mut self.turns);
+        let doc = Doc {
+            session_id: meta.id.clone(),
+            provider: Provider::Codex,
+            title,
+            path: path.to_path_buf(),
+            cwd: meta.cwd.clone(),
+            git_branch: meta.branch.clone(),
+            models: self.models,
+            file_bytes,
+            segments: 1,
+            abandoned: 0,
+            turns: self.turns,
+            origin: Origin::default(),
+            forked_from: meta.forked_from.clone(),
+        };
+        Reading { doc, meta, turns: self.info, calls: self.calls, completions, ended }
+    }
+}
+
+/// The `type: kind` parts' text, joined.
+fn texts(content: Option<&Value>, kind: &str) -> String {
+    let parts = content.and_then(Value::as_array).into_iter().flatten();
+    let text: Vec<&str> = parts.filter(|c| c.get("type").and_then(Value::as_str) == Some(kind)).filter_map(|c| c.get("text")?.as_str()).collect();
+    text.join("")
+}
+
+/// A prompt's text, then a part per image it attached.
+fn user_parts(content: Option<&Value>) -> Vec<Part> {
+    let all = content.and_then(Value::as_array).into_iter().flatten();
+    let mut text: Vec<&str> = Vec::new();
+    let mut images = 0usize;
+    for c in all {
+        match c.get("type").and_then(Value::as_str) {
+            Some("text") => text.extend(c.get("text").and_then(Value::as_str)),
+            Some("local_image" | "image") => images += 1,
+            _ => {}
+        }
+    }
+    std::iter::once(Part::Text(text.join("\n"))).chain(std::iter::repeat_n(Part::Image, images)).collect()
+}
+
+/// A web search's results, one block each: title, address, snippet.
+fn search_results(results: Option<&Value>) -> String {
+    let each = results.and_then(Value::as_array).into_iter().flatten().map(|r| {
+        let f = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        [f("title"), f("url"), f("snippet")].into_iter().flatten().collect::<Vec<_>>().join("\n")
+    });
+    each.filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n\n")
+}

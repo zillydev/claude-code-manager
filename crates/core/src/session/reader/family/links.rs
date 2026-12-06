@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::{Child, Family};
 use crate::session::reader::tool::WORKFLOW_AGENT;
-use crate::session::reader::{op, Doc, DocKind, Op};
+use crate::session::reader::{Doc, DocKind, Op};
 use crate::store::Provider;
 
 /// Each child's spawning call, by child id: (index into [`Doc::turns`], the call's `k`, 0 for a turn). A child is
@@ -35,7 +35,7 @@ pub fn links(doc: &Doc, family: &Family) -> HashMap<String, (usize, usize)> {
     for (i, turn) in doc.turns.iter().enumerate() {
         for c in turn.calls() {
             let text = c.result.as_ref().map_or("", |r| r.text.as_str());
-            let spawns = match op(&c.name) {
+            let spawns = match c.op() {
                 // A workflow document's agent calls are its own agents, whose results quote any text.
                 Some(Op::Agent | Op::Workflow) => c.name != WORKFLOW_AGENT,
                 // Other swarm calls (`swarm_wait`, a roster listing) name workers they did not start.

@@ -171,6 +171,8 @@ pub struct Doc {
     pub abandoned: usize,
     pub turns: Vec<Turn>,
     pub origin: Origin,
+    /// The session this one was forked from, when its file holds none of that session's turns (a Codex fork's).
+    pub forked_from: Option<String>,
 }
 
 impl Doc {
@@ -179,6 +181,7 @@ impl Doc {
         let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
         match Provider::from_path(&path) {
             Provider::Agy => Ok(Doc::from_reading(crate::store::agy::transcript::read(&path)?).0),
+            Provider::Codex => Ok(crate::store::codex::read(&path)?.doc),
             Provider::Claude => match crate::store::agent_id(&path).map(str::to_string) {
                 Some(agent) => Ok(Doc::from_agent(&crate::store::open_agent(path)?, agent)),
                 None => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
@@ -319,6 +322,7 @@ impl Doc {
             abandoned: meta.abandoned,
             turns,
             origin: Origin::default(),
+            forked_from: None,
         }
     }
 
@@ -509,7 +513,7 @@ fn clean(s: &str) -> String {
 }
 
 /// Give each turn the shortest prefix of its head uuid (from 8 digits) that no other turn's uuids share.
-fn assign_ids(turns: &mut [Turn]) {
+pub(crate) fn assign_ids(turns: &mut [Turn]) {
     let mut by8: HashMap<String, HashSet<usize>> = HashMap::new();
     for (i, t) in turns.iter().enumerate() {
         for u in &t.uuids {

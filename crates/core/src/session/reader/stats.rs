@@ -1,6 +1,6 @@
 //! A child conversation's size and outcome without rendering it, as `tree` and `ccm sessions`' `children` view both
 //! report it: one pass over a Claude Code agent's lines that deserializes only types, usage, models and result flags,
-//! or an Antigravity child's counts from its own reader.
+//! or an Antigravity or Codex child's counts from its own reader.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -113,7 +113,8 @@ impl Totals {
     }
 }
 
-/// The stats of the conversation at `path`: a Claude Code agent's `.jsonl` or an Antigravity child's `.db`.
+/// The stats of the conversation at `path`: a Claude Code agent's `.jsonl`, an Antigravity child's `.db` or a Codex
+/// agent's rollout.
 pub fn of(path: &Path) -> Result<Stats> {
     match Provider::from_path(path) {
         Provider::Claude => claude(path),
@@ -121,7 +122,31 @@ pub fn of(path: &Path) -> Result<Stats> {
             let (doc, loaded, _) = Doc::from_reading(transcript::read(path)?);
             Ok(agy(&doc, &loaded))
         }
+        Provider::Codex => Ok(codex(&crate::store::codex::read(path)?)),
     }
+}
+
+/// A Codex agent's counts and the tokens its responses report.
+pub fn codex(r: &crate::store::codex::Reading) -> Stats {
+    let doc = &r.doc;
+    let mut tokens = [0u64; 4];
+    for usage in r.turns.iter().filter_map(|t| t.usage) {
+        for (sum, n) in tokens.iter_mut().zip(usage.columns()) {
+            *sum += n;
+        }
+    }
+    let mut s = Stats {
+        turns: turns(doc.turns.iter().map(|t| t.kind)),
+        calls: doc.model_calls().count(),
+        failed: doc.model_calls().filter(|c| c.result.as_ref().is_some_and(|r| r.is_error)).count(),
+        models: doc.models.clone(),
+        tokens: tokens.map(Some),
+        ended: r.ended,
+        ..Stats::default()
+    };
+    let stamps = || doc.turns.iter().filter_map(|t| t.ts);
+    s.span(stamps().min(), stamps().max());
+    s
 }
 
 impl Child {

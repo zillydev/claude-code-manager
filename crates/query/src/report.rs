@@ -200,7 +200,7 @@ Conventions
 - at is what `ccm session show` takes: `ccm session show 59a0dc6a 654b9adc.1`.
 - ts is UTC ISO-8601 and compares as text: ts >= ago('14d').
 - *_tok are tokens the API reported, *_chars are characters; tok(chars) estimates tokens.
-- provider: claude or agy (Antigravity CLI). tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent workflow swarm message.
+- provider: claude, agy or codex. tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent workflow swarm message.
 - Flags are 0 or 1; NULL means not recorded (no result: NULL is_error). is_error is a pipeline's last exit status: `x | tail` hides x's failure (see the `silent` report).
 - input, programs, options, versions, meta and data are JSON: json_extract(input, '$.file_path').
 - Text is capped: input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300; `show` has the rest.

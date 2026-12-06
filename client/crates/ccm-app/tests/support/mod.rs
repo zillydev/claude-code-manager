@@ -137,7 +137,7 @@ fn lay_store(store: Store, dir: &Path) -> Ids {
 pub fn read_back<const N: usize>(name: &str, store: Store, fixtures: [&str; N]) -> [(String, Transcript); N] {
     let dir = claim(name);
     let ids = lay_store(store, &dir);
-    let roots = ccm_core::store::Roots { claude: Some(dir.join("claude")), agy: None };
+    let roots = ccm_core::store::Roots { claude: Some(dir.join("claude")), agy: None, codex: None };
     let store = ccm_core::store::Store::new(roots, DiscoverCache::in_memory());
     let rows = store.discover().unwrap_or_else(|e| panic!("{name}: discovering the fixtures: {e}")).rows;
     fixtures.map(|fixture| {

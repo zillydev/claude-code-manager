@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::paging::emit_lines;
 use super::view::Opts;
-use super::{call_path, call_summary, op, Doc, Op, Part, Slice};
+use super::{call_path, call_summary, Doc, Op, Part, Slice};
 
 fn relative<'a>(doc: &Doc, path: &'a str) -> &'a str {
     doc.cwd
@@ -57,7 +57,7 @@ pub(super) fn file_rows(doc: &Doc, slices: &[Slice]) -> Vec<Row> {
         for part in &turn.parts[s.lo..s.hi] {
             let Part::Call(c) = part else { continue };
             // Classified first: a tool that only names a file has not touched it.
-            let Some(kind) = op(&c.name).filter(|o| matches!(o, Op::Read | Op::Edit | Op::Write)) else { continue };
+            let Some(kind) = c.op().filter(|o| matches!(o, Op::Read | Op::Edit | Op::Write)) else { continue };
             let Some(path) = call_path(&c.input) else { continue };
             let touch = by_path.entry(path.to_string()).or_insert_with(|| {
                 order.push(path.to_string());
@@ -105,7 +105,7 @@ pub(super) fn command_rows(doc: &Doc, slices: &[Slice], failed_only: bool) -> Ve
         let turn = &doc.turns[s.turn];
         for part in &turn.parts[s.lo..s.hi] {
             let Part::Call(c) = part else { continue };
-            if op(&c.name) != Some(Op::Shell) {
+            if c.op() != Some(Op::Shell) {
                 continue;
             }
             let failed = c.result.as_ref().is_some_and(|r| r.is_error);

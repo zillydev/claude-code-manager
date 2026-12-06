@@ -1,0 +1,301 @@
+//! The six sanitized fixtures under `testdata/codex/`, each a Codex root cut from real or captured rollouts.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::testkit::{fixture, Root};
+use super::*;
+use crate::session::reader::about::Kin;
+use crate::session::reader::{address, tree};
+use crate::session::reader::family::Family;
+use crate::session::reader::{DocKind, Kind, Op, Part};
+use crate::store::paths::{self, Roots};
+use crate::store::Provider;
+
+const SPAWN_PARENT: &str = "01a24d63-5351-7683-ad12-4da816810fc5";
+const SPAWN_CHILD: &str = "01a24d63-694b-70e1-bf18-58f3b284b54e";
+const RESUMED: &str = "01a24d62-881b-7c73-9b4a-04823550e761";
+
+fn root(name: &str) -> PathBuf {
+    fixture(name)
+}
+
+/// The fixture's rollout whose id starts with `prefix`.
+fn rollout(fixture: &str, prefix: &str) -> PathBuf {
+    index(&root(fixture)).rollouts.into_iter().find(|r| r.id.starts_with(prefix)).unwrap_or_else(|| panic!("no {prefix} in {fixture}")).path
+}
+
+fn roots(fixture: &str) -> Roots {
+    Roots { codex: Some(root(fixture)), ..Roots::default() }
+}
+
+/// The last `thread_token_usage` in the rollout: Codex's own running total for the thread.
+fn thread_total(path: &Path) -> Usage {
+    let text = std::fs::read_to_string(path).unwrap();
+    let last = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "token_usage_record").unwrap();
+    let t = &last["payload"]["thread_token_usage"];
+    let n = |k: &str| t[k].as_u64().unwrap();
+    Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
+}
+
+fn summed(r: &Reading) -> Usage {
+    let mut sum = Usage::default();
+    for u in r.turns.iter().filter_map(|t| t.usage) {
+        sum.input += u.input;
+        sum.cached += u.cached;
+        sum.output += u.output;
+        sum.cache_write += u.cache_write;
+    }
+    sum
+}
+
+fn calls(r: &Reading) -> Vec<(String, bool)> {
+    r.doc.model_calls().map(|c| (c.name.clone(), c.result.as_ref().is_some_and(|r| r.is_error))).collect()
+}
+
+#[test]
+fn every_usage_is_counted_once_so_the_sum_is_codex_s_own_thread_total() {
+    for fixture in ["commands", "mixed", "resume", "spawn", "interrupt"] {
+        for r in index(&root(fixture)).rollouts {
+            let read = read(&r.path).unwrap();
+            assert_eq!(summed(&read), thread_total(&r.path), "{fixture}: {}", r.id);
+        }
+    }
+}
+
+#[test]
+fn a_fork_counts_its_own_responses_while_its_thread_total_starts_from_its_parent_s() {
+    let fork = read(&rollout("fork", "01a24d62-e411")).unwrap();
+    let parent = read(&rollout("fork", "01a24d62-881b")).unwrap();
+    let total = thread_total(&fork.doc.path);
+    assert_eq!(summed(&fork).input + summed(&parent).input, total.input);
+    assert_eq!(summed(&fork).output + summed(&parent).output, total.output);
+    assert_eq!(fork.meta.forked_from.as_deref(), Some(RESUMED));
+    let kinds: Vec<Kind> = fork.doc.turns.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [Kind::User, Kind::Assistant], "none of the parent's turns are copied in");
+    assert_eq!(fork.doc.forked_from.as_deref(), Some(RESUMED));
+}
+
+#[test]
+fn one_exec_s_commands_are_its_calls_and_the_script_and_its_wait_are_not() {
+    let r = read(&rollout("commands", "01a24c05")).unwrap();
+    assert_eq!(r.doc.provider, Provider::Codex);
+    assert_eq!(r.doc.title, "Review fake-code removal", "the name in session_index.jsonl");
+    assert_eq!(r.doc.turns.iter().map(|t| t.kind).collect::<Vec<_>>(), [Kind::User, Kind::Assistant]);
+    assert_eq!(calls(&r), [
+        ("exec_command".to_string(), false),
+        ("exec_command".to_string(), true),
+        ("exec_command".to_string(), false),
+        ("exec_command".to_string(), false),
+    ]);
+    let reply = &r.doc.turns[1];
+    assert!(reply.uuids[0].starts_with("01a24c05-e7e5"), "an assistant turn is named by Codex's turn id");
+    let failed = reply.calls().nth(1).unwrap();
+    assert_eq!(r.calls[&failed.id].exit_code, Some(2));
+    assert!(failed.input["cmd"].as_str().unwrap().starts_with("rg -n"), "the zsh -lc string");
+    assert!(reply.parts.iter().any(|p| matches!(p, Part::Note(n) if n.contains("Rerunning chat test cases"))), "a reasoning summary is a note");
+    let last = reply.calls().last().unwrap();
+    assert!(last.input["cmd"].as_str().unwrap().starts_with("scripts/test-lock.sh"), "the command completing after its script's output");
+    assert_eq!((r.turns[1].model.as_deref(), r.turns[1].effort.as_deref()), (Some("gpt-6.2-sol"), Some("xhigh")));
+    assert_eq!(r.doc.git_branch.as_deref(), Some("main"));
+    assert_eq!(r.completions.len(), 1);
+    assert_eq!(r.ended, Some(true));
+}
+
+#[test]
+fn a_patch_an_image_view_and_a_web_search_are_calls_and_a_prompt_s_image_is_a_part() {
+    let r = read(&rollout("mixed", "01a24b03")).unwrap();
+    let names: Vec<(String, Option<Op>)> = r.doc.model_calls().map(|c| (c.name.clone(), c.op())).collect();
+    assert_eq!(names, [
+        ("exec_command".to_string(), Some(Op::Shell)),
+        ("web__run".to_string(), None),
+        ("exec_command".to_string(), Some(Op::Shell)),
+        ("view_image".to_string(), Some(Op::Read)),
+        ("apply_patch".to_string(), Some(Op::Edit)),
+    ]);
+    let search = r.doc.model_calls().nth(1).unwrap();
+    assert!(search.input["query"].as_str().is_some_and(|q| !q.is_empty()) && !search.result.as_ref().unwrap().text.is_empty());
+    let view = r.doc.model_calls().nth(3).unwrap();
+    assert!(view.input["path"].as_str().unwrap().starts_with("/Users/dev/"), "the file:// URL as a path");
+    assert_eq!(view.result.as_ref().map(|r| (r.text.as_str(), r.images)), Some(("", 1)));
+    let patch = r.doc.model_calls().nth(4).unwrap();
+    assert_eq!(patch.input["kind"], "update");
+    assert!(patch.result.as_ref().unwrap().text.starts_with("Success. Updated the following files"));
+    assert!(r.doc.turns[0].parts.iter().any(|p| matches!(p, Part::Image)), "the prompt attached an image");
+    assert_eq!(r.turns[1].effort, None, "the first turn recorded no effort");
+    assert_eq!(r.turns[3].effort.as_deref(), Some("xhigh"));
+    assert_eq!(r.doc.git_branch, None, "no Git metadata");
+    assert!(r.doc.title.starts_with("[Image #1]"), "no index entry: the first prompt's first line: {}", r.doc.title);
+}
+
+#[test]
+fn a_resume_appends_a_turn_under_the_one_header_and_an_exec_session_is_titled_by_its_prompt() {
+    let r = read(&rollout("resume", "01a24d62")).unwrap();
+    assert_eq!(r.doc.turns.iter().map(|t| t.kind).collect::<Vec<_>>(), [Kind::User, Kind::Assistant, Kind::User, Kind::Assistant]);
+    assert_eq!(r.doc.title, "Run the shell command `echo alpha` once, then reply with exactly: base done");
+    assert_eq!(r.doc.turns[3].prose(), "resume done");
+    assert_eq!(r.completions.len(), 2);
+}
+
+#[test]
+fn a_stopped_turn_is_interrupted_its_killed_command_failed_with_minus_one_and_it_has_no_duration() {
+    let r = read(&rollout("interrupt", "01a24d64")).unwrap();
+    assert_eq!(r.turns.iter().map(|t| t.interrupted).collect::<Vec<_>>(), [false, true]);
+    let killed = r.doc.model_calls().next().unwrap();
+    assert!(killed.result.as_ref().unwrap().is_error);
+    assert_eq!(r.calls[&killed.id].exit_code, Some(-1));
+    assert!(r.completions.is_empty());
+    assert_eq!(r.ended, Some(false));
+}
+
+#[test]
+fn a_spawned_agent_is_a_child_named_by_its_task_and_linked_to_the_call_that_spawned_it() {
+    let parent = read(&rollout("spawn", SPAWN_PARENT)).unwrap();
+    let spawn = parent.doc.model_calls().next().unwrap();
+    assert_eq!((spawn.name.as_str(), spawn.input.clone()), ("spawn_agent", serde_json::json!({ "task_name": "child" })));
+    assert_eq!(spawn.result.as_ref().unwrap().text, "child", "the child's final answer, not the call's output");
+    let names: Vec<&str> = parent.doc.model_calls().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["spawn_agent", "wait_agent"]);
+
+    let family = Family::of(&parent.doc);
+    assert_eq!(family.children.len(), 1);
+    let child = &family.children[0];
+    assert_eq!((child.id.as_str(), child.short.as_str(), child.kind), (SPAWN_CHILD, "child", DocKind::Subagent));
+    assert_eq!(child.tool_use_id.as_deref(), Some(spawn.id.as_str()));
+    assert_eq!(family.spawn_in(child, &parent.doc).as_deref(), Some("#2.1"));
+    assert_eq!(index(&root("spawn")).sessions().map(|r| r.id.as_str()).collect::<Vec<_>>(), [SPAWN_PARENT], "the child is no session");
+}
+
+#[test]
+fn an_agent_reads_from_its_own_history_with_its_task_encrypted() {
+    let r = read(&rollout("spawn", SPAWN_CHILD)).unwrap();
+    let turns: Vec<(Kind, String)> = r.doc.turns.iter().map(|t| (t.kind, t.prose())).collect();
+    assert_eq!(turns, [
+        (Kind::User, "[task from /root · text encrypted on disk]".to_string()),
+        (Kind::Assistant, "I’ll run the command once.\nchild".to_string()),
+    ]);
+    assert_eq!(calls(&r), [("exec_command".to_string(), false)], "the copied spawn_agent call is its spawner's");
+    assert_eq!(r.meta.agent.as_ref().map(|a| (a.name(), a.parent.as_str())), Some(("child", SPAWN_PARENT)));
+    assert_eq!(r.meta.forked_from, None, "an agent's fork link is its spawner");
+    assert_eq!(r.ended, Some(true));
+}
+
+#[test]
+fn a_child_opens_by_scoped_address_by_id_prefix_or_by_path_and_a_shared_prefix_names_the_session() {
+    let roots = roots("spawn");
+    let by_addr = address::open(&roots, "01a24d63/child").unwrap();
+    assert_eq!((by_addr.name.as_str(), by_addr.doc.origin.kind), ("01a24d63/child", DocKind::Subagent));
+    assert_eq!(by_addr.doc.title, "child");
+    assert_eq!(address::open(&roots, "01a24d63-69").unwrap().name, "01a24d63/child");
+    assert_eq!(address::open(&roots, rollout("spawn", SPAWN_CHILD).to_str().unwrap()).unwrap().name, "01a24d63/child");
+    // The parent and its agent share 8 characters; only sessions are matched first.
+    let session = address::open(&roots, "01a24d63").unwrap();
+    assert_eq!((session.name.as_str(), session.doc.session_id.as_str()), ("01a24d63", SPAWN_PARENT));
+    assert_eq!(paths::resolve_session(&roots, "01a24d63").unwrap().1, "01a24d63");
+}
+
+#[test]
+fn two_agents_given_one_task_name_each_get_a_handle_of_their_own() {
+    let root = Root::of(&["spawn"]);
+    let twin = "01a24d63-6aaa-70e1-bf18-58f3b284b54e";
+    root.copy_as(SPAWN_CHILD, twin);
+    let roots = Roots { codex: Some(root.dir.clone()), ..Roots::default() };
+    let parent = address::open(&roots, "01a24d63").unwrap();
+    let family = Family::of(&parent.doc);
+    let mut shorts: Vec<&str> = family.children.iter().map(|c| c.short.as_str()).collect();
+    shorts.sort();
+    assert_eq!(shorts, ["child~01a24d63-69", "child~01a24d63-6a"]);
+    assert_eq!(address::open(&roots, "01a24d63/child~01a24d63-6a").unwrap().doc.session_id, twin);
+    let err = address::open(&roots, "01a24d63/child").unwrap_err().to_string();
+    assert!(err.contains("matches 2 children"), "{err}");
+}
+
+/// The spawn fixture with a second session whose id shares the parent's first 10 characters.
+fn crowded() -> (Root, Roots) {
+    let root = Root::of(&["spawn"]);
+    root.copy_as(SPAWN_PARENT, "01a24d63-5aaa-7683-ad12-4da816810fc5");
+    let roots = Roots { codex: Some(root.dir.clone()), ..Roots::default() };
+    (root, roots)
+}
+
+#[test]
+fn a_prefix_two_sessions_share_is_ambiguous_and_never_opens_an_agent_that_also_has_it() {
+    let (_root, roots) = crowded();
+    // The child 01a24d63-694b starts with these too; the sessions' ambiguity stands.
+    for prefix in ["01a24d63", "01a24d63-5"] {
+        let err = address::open(&roots, prefix).unwrap_err().to_string();
+        assert!(err.contains("matches 2 sessions"), "{prefix}: {err}");
+    }
+    assert_eq!(address::open(&roots, "01a24d63-69").unwrap().name, "01a24d63-53/child", "an agent's own prefix still opens it");
+}
+
+#[test]
+fn tree_names_children_under_the_session_s_unique_short_id_so_its_links_open() {
+    let (_root, roots) = crowded();
+    let opened = address::open(&roots, SPAWN_PARENT).unwrap();
+    assert_eq!(opened.name, "01a24d63-53");
+    let kin = Kin::new(&opened.doc, None);
+    let tree = tree::build(&opened.doc, &kin, &opened.name);
+    let child = &tree.subagents[0];
+    assert_eq!((child.addr.as_str(), child.spawn.as_deref()), ("01a24d63-53/child", Some("#2.1")));
+    assert_eq!(address::open(&roots, &child.addr).unwrap().doc.session_id, SPAWN_CHILD, "the printed address opens");
+}
+
+#[test]
+fn an_agent_s_agent_is_addressed_under_it_and_shares_a_task_name_without_colliding() {
+    let root = Root::of(&["spawn"]);
+    let grand = "01a24d63-7777-7000-8000-000000000002";
+    root.spawn(SPAWN_CHILD, grand, "/root/child/child");
+    let roots = Roots { codex: Some(root.dir.clone()), ..Roots::default() };
+    let parent = address::open(&roots, "01a24d63").unwrap();
+    let family = Family::of(&parent.doc);
+    let mut shorts: Vec<(&str, Option<&str>)> = family.children.iter().map(|c| (c.short.as_str(), c.parent_agent.as_deref())).collect();
+    shorts.sort();
+    assert_eq!(shorts, [("child", None), ("child/child", Some(SPAWN_CHILD))]);
+    assert_eq!(address::open(&roots, "01a24d63/child").unwrap().doc.session_id, SPAWN_CHILD, "one segment names the direct child");
+    let nested = address::open(&roots, "01a24d63/child/child").unwrap();
+    assert_eq!((nested.doc.session_id.as_str(), nested.name.as_str()), (grand, "01a24d63/child/child"));
+    let kin = Kin::new(&parent.doc, None);
+    let tree = tree::build(&parent.doc, &kin, &parent.name);
+    let under = &tree.subagents[0].children;
+    assert_eq!(under.iter().map(|a| (a.addr.as_str(), a.spawn.as_deref())).collect::<Vec<_>>(), [("01a24d63/child/child", Some("#2.2"))]);
+}
+
+#[test]
+fn an_agent_whose_head_is_cut_inside_a_character_is_still_an_agent() {
+    let root = Root::of(&["spawn"]);
+    let child = root.rollout(SPAWN_CHILD);
+    let id = "01a24d63-8888-70e1-bf18-58f3b284b54e";
+    // Laid out as Codex writes a spawned agent's first line, its instructions running past the 16 KiB head.
+    let mut first = format!(
+        r#"{{"timestamp":"2026-12-06T22:04:50.381Z","ordinal":0,"type":"session_meta","payload":{{"id":"{id}","parent_thread_id":"{SPAWN_PARENT}","thread_source":"subagent","agent_path":"/root/wide","base_instructions":""#
+    );
+    // Pad so the 16 KiB cut falls on the second byte of a two-byte character.
+    if (16 * 1024 - first.len()) % 2 == 0 {
+        first.push('a');
+    }
+    first.push_str(&"é".repeat(9_000));
+    first.push_str(r#""}}"#);
+    assert!(!first.is_char_boundary(16 * 1024), "the cut must land inside a character");
+    std::fs::write(child.with_file_name(format!("rollout-2026-12-07T03-35-01-{id}.jsonl")), first + "\n").unwrap();
+    let wide = index(&root.dir).rollouts.into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(wide.parent.as_deref(), Some(SPAWN_PARENT));
+    assert!(!index(&root.dir).sessions().any(|r| r.id == id), "an agent is no session");
+}
+
+#[test]
+fn a_rollout_names_its_id_and_root_and_a_half_written_line_is_left_for_later() {
+    let path = rollout("resume", RESUMED);
+    assert_eq!(rollout_id(&path).map(|u| u.to_string()).as_deref(), Some(RESUMED));
+    assert_eq!(root_of(&path), Some(root("resume")));
+    assert_eq!(rollout_id(Path::new("/r/rollout-x.jsonl")), None);
+    assert_eq!(root_of(Path::new("/tmp/rollout-2026-12-07T03-33-53-01a24d62-881b-7c73-9b4a-04823550e761.jsonl")), None);
+
+    let tmp = Root::of(&["resume"]);
+    let copy = tmp.rollout(RESUMED);
+    let mut text = std::fs::read_to_string(&copy).unwrap();
+    text.push_str(r#"{"timestamp":"2026-12-06T22:05:00.000Z","ordinal":99,"type":"event_msg","payload":{"type":"item_compl"#);
+    std::fs::write(&copy, text).unwrap();
+    assert_eq!(read(&copy).unwrap().doc.turns.len(), 4);
+}

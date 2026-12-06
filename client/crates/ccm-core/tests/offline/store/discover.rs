@@ -115,7 +115,7 @@ fn a_cache_in_an_explicit_dir_is_written_there_and_reused() {
     write_session(&claude, "-work-app", RICH_ID, RICH);
     let cache = DiscoverCache::in_dir(&dir.join("cache"));
     let path = cache.db_path().unwrap_or_else(|| panic!("a cache in a dir has a file"));
-    let store = Store::new(Roots { claude: Some(claude), agy: None }, cache);
+    let store = Store::new(Roots { claude: Some(claude), agy: None, codex: None }, cache);
     assert_eq!(rows(&store).len(), 1);
     assert!(path.is_file() && path.starts_with(&dir), "{}", path.display());
     assert_eq!(rows(&store).len(), 1, "a second discover reads the cached entry");

@@ -109,8 +109,18 @@ pub fn of(doc: &Doc, family: &Family) -> ChildRows {
     if family.is_empty() {
         return rows;
     }
-    let spawns: HashMap<String, String> =
-        links(doc, family).into_iter().map(|(id, (turn, k))| (id, spawn_at(doc.turns[turn].n, k))).collect();
+    let mut spawns = spawn_calls(doc, family, None);
+    // A child another agent started was started by a call in that agent's transcript, as `tree` reads it.
+    let spawners: Vec<&Child> = family
+        .children
+        .iter()
+        .filter(|c| is_conversation(c.kind) && family.children.iter().any(|k| k.parent_agent.as_deref() == Some(c.id.as_str())))
+        .collect();
+    for agent in spawners {
+        if let Ok(agent_doc) = family.open_child(agent, None) {
+            spawns.extend(spawn_calls(&agent_doc, family, Some(&agent.id)));
+        }
+    }
     // A workflow agent's call is its `p.k` in its run; its agentId can also name a subagent a call spawned.
     let call_at = |c: &Child| match c.kind {
         DocKind::WorkflowAgent => s(&c.meta, "call").map(|pk| format!("#{pk}")).unwrap_or_default(),
@@ -144,11 +154,19 @@ pub fn of(doc: &Doc, family: &Family) -> ChildRows {
     rows
 }
 
+/// `#n.k` in `spawner` of the call that started each child it started: the session's own children when `agent` is
+/// `None`, else the children whose parent agent is `agent`.
+fn spawn_calls(spawner: &Doc, family: &Family, agent: Option<&str>) -> HashMap<String, String> {
+    let started = |id: &str| agent.is_none() || family.get(id).is_some_and(|c| c.parent_agent.as_deref() == agent);
+    links(spawner, family).into_iter().filter(|(id, _)| started(id)).map(|(id, (turn, k))| (id, spawn_at(spawner.turns[turn].n, k))).collect()
+}
+
 /// Each conversation's stats, in order; `None` for one whose transcript is missing or unreadable.
 fn read_all(agents: &[&Child], provider: Provider) -> Vec<Option<Stats>> {
     let read = |c: &&Child| match provider {
         Provider::Claude => stats::claude(&c.path).ok(),
         Provider::Agy => agy(&c.path).ok(),
+        Provider::Codex => stats::of(&c.path).ok(),
     };
     let threads = (agents.len() / PER_THREAD).clamp(1, THREADS);
     if threads == 1 {

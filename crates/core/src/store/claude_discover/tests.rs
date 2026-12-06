@@ -55,7 +55,7 @@ fn write(root: &Path, session: u128, lines: &[String]) {
 
 /// Each session's `(forked_from, forked_from_message, fork_boundary, fork_label)`, by id.
 fn fork_of(root: &Path, session: u128) -> (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>) {
-    let found = discover(&Roots { claude: Some(root.to_path_buf()), agy: None }, &DiscoverCache::in_memory()).unwrap();
+    let found = discover(&Roots { claude: Some(root.to_path_buf()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
     let s: &SessionSummary = found.sessions.iter().find(|s| s.id == id(session)).unwrap();
     let parse = |u: &Option<String>| u.as_deref().map(|u| Uuid::parse_str(u).unwrap());
     (parse(&s.forked_from), parse(&s.forked_from_message), parse(&s.fork_boundary), s.fork_label.clone())

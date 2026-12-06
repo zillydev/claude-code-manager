@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 
 use claude_code_manager_core::session::reader::family::Family;
 use claude_code_manager_core::session::reader::view::{self, Detail, Opts, Zone};
-use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, op, Call, Doc, Kind, Op, Part, Turn};
+use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, Call, Doc, Kind, Op, Part, Turn};
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::store::agy::transcript::Reading;
+use claude_code_manager_core::store::codex;
 use claude_code_manager_core::store::paths;
 
 use crate::children::{self, ChildRows};
@@ -183,7 +184,7 @@ pub fn rejected(c: &Call, facts: Option<&CallFacts>) -> bool {
 }
 
 fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
-    let kind = op(&c.name);
+    let kind = c.op();
     let programs = (kind == Some(Op::Shell)).then(|| derive::programs(&input_text(&c.name, &c.input)));
     let failed = c.result.as_ref().is_some_and(|r| r.is_error);
     let rejected = rejected(c, facts);
@@ -309,6 +310,7 @@ pub enum Source<'a> {
     /// A Claude Code transcript, and the name of its project directory.
     Claude { session: &'a Session, dir: &'a str },
     Agy(Box<Reading>),
+    Codex(Box<codex::Reading>),
 }
 
 /// Every row of a session, whichever CLI wrote it.
@@ -324,6 +326,7 @@ pub fn of(source: Source<'_>) -> SessionRows {
             let facts = facts::agy(&loaded, &doc, &turn_steps);
             build(&doc, facts)
         }
+        Source::Codex(reading) => build(&reading.doc, facts::codex(&reading)),
     }
 }
 

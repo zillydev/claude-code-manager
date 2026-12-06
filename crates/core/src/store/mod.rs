@@ -1,6 +1,7 @@
 pub mod agy;
 mod claude;
 mod claude_discover;
+pub mod codex;
 pub mod discover_cache;
 pub mod lineage;
 pub(crate) mod par;
@@ -30,14 +31,20 @@ pub enum Provider {
     #[default]
     Claude,
     Agy,
+    /// Read only by `ccm`; the app's discovery leaves Codex out.
+    Codex,
 }
 
 impl Provider {
     /// Classify a session file by its path: Agy's are `<agy>/conversations/<uuid>.db` and the exports under
-    /// `<agy>/brain/<uuid>/.system_generated/logs/`. `None` for an empty path: a session with no file yet.
+    /// `<agy>/brain/<uuid>/.system_generated/logs/`, Codex's `rollout-<time>-<uuid>.jsonl`. `None` for an empty path: a
+    /// session with no file yet.
     pub fn try_from_path(path: &Path) -> Option<Self> {
         if path.as_os_str().is_empty() {
             return None;
+        }
+        if codex::rollout_id(path).is_some() {
+            return Some(Self::Codex);
         }
         let agy = path.extension().and_then(|e| e.to_str()) == Some("db") || paths::agy_db_from_transcript(path).is_some();
         Some(if agy { Self::Agy } else { Self::Claude })
@@ -51,6 +58,7 @@ impl Provider {
         match self {
             Self::Claude => "claude",
             Self::Agy => "agy",
+            Self::Codex => "codex",
         }
     }
 }
@@ -207,6 +215,7 @@ pub fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Me
     match Provider::from_path(path) {
         Provider::Claude => claude::message_previews(path, wanted),
         Provider::Agy => agy::transcript::previews(path, wanted).into_iter().map(|(id, (p, _))| (id, p)).collect(),
+        Provider::Codex => HashMap::new(),
     }
 }
 
@@ -226,6 +235,7 @@ pub fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Bra
     match Provider::from_path(path) {
         Provider::Claude => claude::branch_snippets(path, wanted),
         Provider::Agy => agy::transcript::branch_snippets(path, wanted),
+        Provider::Codex => HashMap::new(),
     }
 }
 
@@ -234,6 +244,7 @@ pub fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Bra
 pub fn open_rendered_session(path: &Path, project_label: String, branch: Option<Uuid>) -> Result<RenderedSession> {
     match Provider::from_path(path) {
         Provider::Agy => agy::transcript::open(path, project_label),
+        Provider::Codex => Err(anyhow!("{} is a Codex session: read it with `ccm session read`", path.display())),
         Provider::Claude => {
             let mut session = open_session(path.to_path_buf(), project_label)?;
             if let Some(leaf) = branch.and_then(|b| tree::branch_leaf(&session.events, b)) {
@@ -345,6 +356,7 @@ pub fn search_messages(files: &[SearchFile], f: &MessageFilters) -> (Vec<Message
             (Provider::Claude, _) => claude::search_file(sf, f, &query_lower, &mut hits),
             (Provider::Agy, Some(only)) => agy::transcript::search_turns(sf, only, f, &query_lower, &mut hits),
             (Provider::Agy, None) => agy::transcript::search_lines(sf, f, &query_lower, &mut hits),
+            (Provider::Codex, _) => true,
         };
         if !more {
             break;
@@ -512,6 +524,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Provider::Agy).unwrap(), "\"agy\"");
         assert_eq!(serde_json::from_str::<Provider>("\"claude\"").unwrap(), Provider::Claude);
         assert_eq!((Provider::Claude.as_str(), Provider::Agy.as_str()), ("claude", "agy"));
+        let rollout = format!("/r/sessions/2026/12/07/rollout-2026-12-07T03-34-44-{id}.jsonl");
+        assert_eq!(Provider::try_from_path(Path::new(&rollout)), Some(Provider::Codex));
+        assert_eq!(serde_json::to_string(&Provider::Codex).unwrap(), "\"codex\"");
     }
 
     /// A Claude root with one session that calls `Bash` once, and an Agy root with one that calls
@@ -540,7 +555,7 @@ mod tests {
             .result("c")
             .planner("the needle is here", &[]);
         s.write();
-        (root, Roots { claude: Some(claude), agy: Some(agy) }, claude_id, agy_id)
+        (root, Roots { claude: Some(claude), agy: Some(agy), codex: None }, claude_id, agy_id)
     }
 
     #[test]
@@ -563,14 +578,14 @@ mod tests {
     fn a_missing_root_holds_no_sessions_and_no_root_at_all_is_an_error() {
         let (root, roots, claude_id, agy_id) = both("missing-root");
         let nowhere = root.join("nope");
-        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()) }, &DiscoverCache::in_memory()).unwrap();
+        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()), codex: None }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(only_claude.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
         assert!(only_claude.warnings.is_empty());
-        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone() }, &DiscoverCache::in_memory()).unwrap();
+        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone(), codex: None }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(only_agy.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![agy_id]);
         // A provider left out is not looked at.
-        assert_eq!(discover(&Roots { claude: None, agy: roots.agy.clone() }, &DiscoverCache::in_memory()).unwrap().sessions.len(), 1);
-        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere) }, &DiscoverCache::in_memory()).unwrap().sessions.is_empty());
+        assert_eq!(discover(&Roots { agy: roots.agy.clone(), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap().sessions.len(), 1);
+        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere), codex: None }, &DiscoverCache::in_memory()).unwrap().sessions.is_empty());
         assert!(discover(&Roots::default(), &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
     }
@@ -582,10 +597,10 @@ mod tests {
         let broken = root.join("broken");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("conversations"), "").unwrap();
-        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()) }, &DiscoverCache::in_memory()).unwrap();
+        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()), codex: None }, &DiscoverCache::in_memory()).unwrap();
         assert_eq!(disc.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
         assert_eq!(disc.warnings.len(), 1, "{:?}", disc.warnings);
-        assert!(discover(&Roots { claude: None, agy: Some(broken) }, &DiscoverCache::in_memory()).is_err());
+        assert!(discover(&Roots { agy: Some(broken), ..Roots::default() }, &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
     }
 
@@ -625,7 +640,7 @@ mod tests {
         let (root, roots, claude_id, agy_id) = both("sig-both");
         let base = dir_signature(&roots);
         assert_eq!(dir_signature(&roots), base);
-        assert_ne!(dir_signature(&Roots { claude: roots.claude.clone(), agy: None }), base);
+        assert_ne!(dir_signature(&Roots { claude: roots.claude.clone(), ..Roots::default() }), base);
         Fixture::new(roots.agy.as_ref().unwrap(), Uuid::new_v4(), "/work/other").write();
         assert_ne!(dir_signature(&roots), base, "a new Agy session");
 

@@ -75,7 +75,7 @@ impl Shared {
         };
         let factory = Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) });
         let hosts = Hosts::new(factory, launch(&cfg), sink, stores);
-        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()) };
+        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: None };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
             Some(open_cache) => Store::new(roots, cache).with_open_cache(open_cache),

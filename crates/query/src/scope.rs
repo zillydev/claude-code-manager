@@ -7,6 +7,8 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection};
 
+use claude_code_manager_core::store::paths::short_id;
+
 use crate::derive::head;
 use crate::out::commas;
 use crate::rows::iso;
@@ -16,7 +18,7 @@ use crate::rows::iso;
 pub struct Scope {
     /// Keep sessions whose `cwd` contains this, whatever its case.
     pub project: Option<String>,
-    /// Keep the sessions one CLI recorded: `claude` or `agy`.
+    /// Keep the sessions one CLI recorded: `claude`, `agy` or `codex`.
     pub provider: Option<String>,
     /// UTC timestamps, as the views print them. Turns, calls and events are kept by their own.
     pub since: Option<String>,
@@ -105,7 +107,10 @@ fn short_ids(ids: &[&str]) -> HashMap<String, String> {
         .collect()
 }
 
-const PROVIDERS: &[&str] = &["claude", "agy"];
+const PROVIDERS: &[&str] = &["claude", "agy", "codex"];
+
+/// How sessions are listed by provider wherever they are counted per CLI.
+pub const PROVIDER_ORDER: &str = "case provider when 'claude' then 0 when 'agy' then 1 else 2 end, provider";
 
 const VIEWS: &[&str] = &[
     "board", "swarms", "workflows", "children", "failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns",
@@ -126,7 +131,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     let sids = short_ids(&stored.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
 
     if let Some(p) = scope.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
-        bail!("--provider must be claude or agy, got '{p}'");
+        bail!("--provider must be claude, agy or codex, got '{p}'");
     }
     for prefix in &scope.sessions {
         let p = prefix.to_ascii_lowercase();
@@ -194,7 +199,8 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
             let from = match &s.stamp {
-                Some(id) => Some(by_id.get(id.as_str()).map_or_else(|| head(id, 8).to_string(), |p| sids[&p.id].clone())),
+                // A parent not stored is named as far as no stored id shares, so the name never opens another session.
+                Some(id) => Some(by_id.get(id.as_str()).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone())),
                 None => first_copy.get(&s.key).and_then(|(_, owner)| by_key.get(owner)).map(|p| sids[&p.id].clone()),
             };
             insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0)])?;
@@ -326,7 +332,8 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {board_window};
 
          create temp view commands as
-         select *, coalesce(json_extract(input, '$.command'), json_extract(input, '$.CommandLine')) as command from calls where op = 'shell';
+         select *, coalesce(json_extract(input, '$.command'), json_extract(input, '$.CommandLine'), json_extract(input, '$.cmd')) as command
+         from calls where op = 'shell';
          create temp view failures as select * from calls where is_error = 1 and rejected = 0;",
         turn_window = window("t.ts"),
         call_window = window("c.ts"),
@@ -368,7 +375,7 @@ pub fn header(conn: &Connection) -> Result<Header> {
         [],
         |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, unreadable: n(r, 4)?, ..Header::default() }),
     )?;
-    let mut q = conn.prepare("select provider, count(*) from sessions where error is null group by provider order by provider = 'agy', provider")?;
+    let mut q = conn.prepare(&format!("select provider, count(*) from sessions where error is null group by provider order by {PROVIDER_ORDER}"))?;
     h.providers = q.query_map([], |r| Ok((r.get::<_, String>(0)?, n(r, 1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if h.providers.len() < 2 {
         h.providers.clear();

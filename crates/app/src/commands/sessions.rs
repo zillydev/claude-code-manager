@@ -70,6 +70,7 @@ pub async fn delete_session(file_path: String) -> Result<(), String> {
                     eprintln!("[delete_session] {} deleted, but an Antigravity CLI index kept it: {warning}", path.display());
                 }
             }
+            Provider::Codex => return Err("the app does not delete Codex sessions".to_string()),
         }
         Ok(())
     })
@@ -101,6 +102,7 @@ pub async fn fork_session(
                 clone_prefix(&root, &lines, cut, &opts).map_err(|e| e.to_string())
             }
             Provider::Agy => store::agy::fork::fork(&path, cut).map_err(|e| format!("{e:#}")),
+            Provider::Codex => Err("the app does not fork Codex sessions".to_string()),
         }
     })
     .await
@@ -225,6 +227,7 @@ pub fn new_session(cwd: String, provider: Option<Provider>) -> Result<NewSession
             let file_path = paths::session_file_path(&root, &cwd, id).to_string_lossy().to_string();
             Ok(NewSessionResult { session_id: id.to_string(), file_path, provider: Provider::Claude })
         }
+        Provider::Codex => Err("the app does not start Codex sessions".to_string()),
     }
 }
 

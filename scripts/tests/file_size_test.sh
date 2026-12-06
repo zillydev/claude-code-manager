@@ -19,7 +19,7 @@ fail() { printf 'FAIL %s: %s\n' "${T-?}" "$*" >&2; exit 1; }
 # shrinks and dropped once it is ≤600, so a grandfathered file can never regrow.
 GRANDFATHERED='1192 crates/core/src/session/render.rs
 1123 crates/app/src/chat/host.rs
-678 crates/core/src/session/reader/view.rs
+676 crates/core/src/session/reader/view.rs
 767 crates/app/src/chat/protocol.rs
 658 crates/core/src/store/agy/mod.rs'
 

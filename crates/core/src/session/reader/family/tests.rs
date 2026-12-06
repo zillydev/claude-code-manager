@@ -352,6 +352,7 @@ fn doc_of(path: PathBuf, provider: Provider, turns: Vec<Vec<Part>>) -> Doc {
         abandoned: 0,
         turns,
         origin: Default::default(),
+        forked_from: None,
     }
 }
 

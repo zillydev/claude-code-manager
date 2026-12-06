@@ -84,7 +84,8 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
 
 pub(super) fn provider(p: store::Provider) -> Provider {
     match p {
-        store::Provider::Claude => Provider::Claude,
+        // `store::discover` never lists a Codex session: only `ccm` reads them.
+        store::Provider::Claude | store::Provider::Codex => Provider::Claude,
         store::Provider::Agy => Provider::Agy,
     }
 }

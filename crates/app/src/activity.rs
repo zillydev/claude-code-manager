@@ -106,6 +106,7 @@ fn pending_path(h: &Hosted, roots: &Roots) -> Option<std::path::PathBuf> {
     match h.provider {
         Provider::Claude => Some(paths::session_file_path(roots.claude.as_ref()?, &h.cwd, id)),
         Provider::Agy => Some(paths::agy_conversations_dir(roots.agy.as_ref()?).join(format!("{id}.db"))),
+        Provider::Codex => None,
     }
 }
 
@@ -153,7 +154,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     fn roots() -> Roots {
-        Roots { claude: Some("/root".into()), agy: None }
+        Roots { claude: Some("/root".into()), ..Roots::default() }
     }
 
     const NOW: i64 = 1_000_000;
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn a_pending_session_needs_a_claude_root_to_name_its_file() {
         let mut activity = Vec::new();
-        let agy_only = Roots { claude: None, agy: Some("/agy".into()) };
+        let agy_only = Roots { agy: Some("/agy".into()), ..Roots::default() };
         stamp_hosted(&mut activity, &[hosted(ID)], &BTreeMap::new(), Vec::new, &agy_only);
         assert!(activity.is_empty());
     }
@@ -329,7 +330,7 @@ mod tests {
         let mut h = hosted(ID);
         h.provider = Provider::Agy;
         let mut activity = Vec::new();
-        let both = Roots { claude: Some("/root".into()), agy: Some("/agy".into()) };
+        let both = Roots { claude: Some("/root".into()), agy: Some("/agy".into()), codex: None };
         stamp_hosted(&mut activity, &[h], &BTreeMap::new(), Vec::new, &both);
         assert_eq!(activity[0].pending.as_ref().unwrap().file_path, format!("/agy/conversations/{ID}.db"));
     }

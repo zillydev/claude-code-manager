@@ -124,6 +124,7 @@ pub fn open(record: &Path) -> Result<Doc> {
         abandoned: 0,
         turns,
         origin: Origin { kind: DocKind::Workflow, meta, sections: sections(&run), ..Origin::default() },
+        forked_from: None,
     })
 }
 

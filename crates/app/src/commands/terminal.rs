@@ -140,12 +140,13 @@ pub async fn terminal_open(
     let plan = tauri::async_runtime::spawn_blocking(move || match provider {
         Provider::Claude => plan_claude(&sid, &fp, new_cwd),
         Provider::Agy => plan_agy(&sid, &fp, new_cwd),
+        Provider::Codex => Err("the app does not open Codex sessions".to_string()),
     })
     .await
     .map_err(|e| e.to_string())??;
     let home = match provider {
         Provider::Agy => crate::agy_terminal::spawn_home()?,
-        Provider::Claude => None,
+        Provider::Claude | Provider::Codex => None,
     };
     let agy_root = crate::agy_terminal::write_root(home.as_deref());
 
@@ -174,6 +175,7 @@ pub async fn terminal_open(
             let conversation = (!plan.fresh).then_some(session_id.as_str());
             crate::agy_terminal::launch(conversation, log_file.clone(), home.as_deref())
         }
+        Provider::Codex => Err("the app does not open Codex sessions".to_string()),
     };
     let launch = launch.inspect_err(|_| {
         if let Some(l) = &log_file {

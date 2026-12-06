@@ -73,7 +73,7 @@ fn two_sessions(at: &Path) -> (PathBuf, Vec<PathBuf>) {
 }
 
 fn run(root: &Path, cache: &DiscoverCache) -> Discovery {
-    discover(&Roots { claude: Some(root.to_path_buf()), agy: None }, cache).unwrap()
+    discover(&Roots { claude: Some(root.to_path_buf()), ..Roots::default() }, cache).unwrap()
 }
 
 /// What discovery returns, as the bench hashes it.
@@ -422,6 +422,7 @@ fn the_parser_fingerprint_covers_what_the_parse_imports() {
         ("src/store/mod.rs", "Provider and Found: names, not parsing"),
         ("src/store/discover_cache/mod.rs", "the cache's own types; their stored form is codec.rs"),
         ("src/store/par.rs", "runs the parse, in order, without changing it"),
+        ("src/store/codex/mod.rs", "paths.rs resolves Codex ids with it; no Claude Code line is parsed there"),
     ];
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let build = fs::read_to_string(crate_dir.join("build.rs")).unwrap();

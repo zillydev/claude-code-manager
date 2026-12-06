@@ -189,7 +189,7 @@ fn both_clis_answer_one_query() {
     let only = root.open(Scope { sessions: vec!["aaaaaaaa-1".into()], ..Scope::default() });
     assert_eq!(q(&only, "select provider from sessions"), "provider\nagy\n");
     let err = Sessions::open(&root.roots(), &root.cache(), Scope { provider: Some("gemini".into()), ..Scope::default() }).err().unwrap();
-    assert!(err.to_string().contains("--provider must be claude or agy"), "{err}");
+    assert!(err.to_string().contains("--provider must be claude, agy or codex"), "{err}");
 }
 
 /// Which turns of a session hold only steps another conversation first wrote.

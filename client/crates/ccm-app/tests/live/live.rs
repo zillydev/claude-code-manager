@@ -173,7 +173,7 @@ fn ai_title(file: &Path) -> Option<String> {
 
 /// Session `id` as discovery lists it and the store renders it, read from the sandbox alone.
 fn opened(sandbox: &Sandbox, id: &str) -> Transcript {
-    let roots = Roots { claude: Some(sandbox.claude.clone()), agy: Some(sandbox.agy_store()) };
+    let roots = Roots { claude: Some(sandbox.claude.clone()), agy: Some(sandbox.agy_store()), codex: None };
     let store = Store::new(roots, DiscoverCache::in_memory());
     let rows = store.discover().unwrap_or_else(|e| panic!("discovering the sandbox: {e}")).rows;
     let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("discovery lists no {id} in the sandbox"));

@@ -20,7 +20,7 @@ impl Tmp {
     }
 
     pub fn roots(&self) -> Roots {
-        Roots { claude: Some(self.0.join("claude")), agy: Some(self.0.join("agy")) }
+        Roots { claude: Some(self.0.join("claude")), agy: Some(self.0.join("agy")), codex: None }
     }
 }
 
