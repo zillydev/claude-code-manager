@@ -20,8 +20,8 @@ pub use shared::Elements;
 
 const BIN: &str = env!("CARGO_BIN_EXE_ccm-app");
 
-/// Set only by `client/scripts/window-sampler.sh`, which watches every run for windows.
-pub const SAMPLED_ENV: &str = "CCM_WINDOW_SAMPLED";
+/// Set only by `client/scripts/app-tests.sh`, once its structure gates and the tooling test passed.
+pub const APP_TESTS_ENV: &str = "CCM_APP_TESTS";
 
 pub struct Run {
     pub png: Vec<u8>,
@@ -68,11 +68,11 @@ pub fn script(name: &str) -> PathBuf {
 }
 
 /// The one way a test runs the binary: `set` adds its arguments and environment, and the run holds
-/// one of the target's slots. It is refused before anything spawns unless the window sampler is watching.
+/// one of the target's slots. It is refused before anything spawns unless `app-tests.sh` vouched for the build.
 pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
     assert!(
-        std::env::var(SAMPLED_ENV).is_ok_and(|v| v == "1"),
-        "run client/scripts/app-tests.sh: binary tests run only under the window sampler after the tooling checks"
+        std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
+        "run client/scripts/app-tests.sh: binary tests run only after its structure gates and tooling test"
     );
     let home = dir.join("home");
     std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
@@ -152,8 +152,7 @@ pub fn render_all(jobs: &[Job]) -> Vec<Run> {
     })
 }
 
-/// How many binary processes run at once across the target: twice the cores, as `app-tests.sh` holds
-/// the sampler to.
+/// How many binary processes run at once across the target: twice the cores.
 fn slots() -> usize {
     std::thread::available_parallelism().map_or(8, |n| n.get()) * 2
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # client/scripts/live-tests.sh --budget S [TEST NAME FILTER...] (`make test-client-l4`): ccm-app's L4 walks
-# (crates/ccm-app/tests/l4, every one #[ignore]d; default filter live::) through app-tests.sh, so under the window
-# sampler, against the installed claude and agy on the agents' lanes (scripts/real-claude.sh, scripts/real-agy.sh). It
+# (crates/ccm-app/tests/l4, every one #[ignore]d; default filter live::) through app-tests.sh,
+# against the installed claude and agy on the agents' lanes (scripts/real-claude.sh, scripts/real-agy.sh). It
 # refuses (exit 2) a lane that is signed out, naming the one-time login only the user runs, or held by another running
 # process; claims both lanes for its own pid, which `ccm-app --live-lanes` checks it descends from, and releases them on
 # any exit; and fails when the l4 target passed no test or the largest cargo `finished in` is at least S seconds. It

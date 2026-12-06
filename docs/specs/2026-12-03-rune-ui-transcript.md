@@ -73,7 +73,7 @@ The scroll holds the reading column (centred at the column token, or the pane's 
   - **`cards`** (new) holds a Claude session and an Agy session with every turn kind and tool card: images, narration, file changes, answered questions, all peer kinds, error results and several models and efforts.
   - **`torture-formatting`** gains deeply nested quotes and lists, wide GFM tables, a huge diff, long unbroken URLs, RTL prompts and a 2,000-turn session.
   - **`long-session`** gains bookmarks and forks for the lane.
-- L3 in process (`cargo test -p ccm-ui`, under the sampler):
+- L3 in process (`cargo test -p ccm-ui`):
   - lifecycle and delta folding;
   - every card in pictures;
   - modes and ⌘⇧D;

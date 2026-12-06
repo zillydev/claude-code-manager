@@ -1,7 +1,7 @@
 //! L2 offline: the backends and drivers against temp folders, scripted CLI stdio and short-lived shell children, with no
 //! network, no real CLI and no sleeps. One test binary, so `cargo test -p ccm-core` links once.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod agy;
 mod backend;

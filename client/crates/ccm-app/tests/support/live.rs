@@ -14,7 +14,7 @@ use ccm_core::timing::{HOST_END, poll_until};
 use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
-use super::{BIN, Elements, SAMPLED_ENV, Slot, claim, parse_tree, script};
+use super::{APP_TESTS_ENV, BIN, Elements, Slot, claim, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
 pub const RUN: &str = "@RUN@";
@@ -78,8 +78,8 @@ pub struct LiveRun {
 /// when the process fails or an action does.
 pub fn spawn_live(job: &LiveJob) -> LiveRun {
     assert!(
-        std::env::var(SAMPLED_ENV).is_ok_and(|v| v == "1"),
-        "run client/scripts/app-tests.sh: binary tests run only under the window sampler after the tooling checks"
+        std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
+        "run client/scripts/app-tests.sh: binary tests run only after its structure gates and tooling test"
     );
     let dir = claim(&format!("live-{}", job.name));
     let (walk, tree, root) = (dir.join(job.script), dir.join("tree.json"), dir.join("dirs"));

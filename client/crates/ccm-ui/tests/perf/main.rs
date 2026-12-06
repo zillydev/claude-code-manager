@@ -3,7 +3,7 @@
 //! and the footprint a second window and window churn add. Every test is `#[ignore = "perf: make perf-client"]`: run
 //! them one at a time (`-- --ignored --test-threads=1`) under the heavy-test lock, since load on the machine moves p90.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 // The L3 suite's runtime helpers: this binary opens sessions through the same input paths.
 #[allow(dead_code, unused_imports)]

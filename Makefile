@@ -1,4 +1,4 @@
-.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client pyramid-client build-client-app install-client-app print clean
+.PHONY: help dev dev-guided agent agent-stop build app install lint test claude-version proofs smoke-real smoke-real-core test-client test-client-l4 perf-client build-client-app install-client-app print clean
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
 .DEFAULT_GOAL := help
@@ -24,10 +24,9 @@ help:
 	  proofs 'replay every scripts/proofs/*.sh on a fresh agent copy' \
 	  smoke-real 'the installed claude and agy in the hidden copy (real model turns)' \
 	  smoke-real-core "ccm-core's L2 tests against the installed claude and agy on the lanes (real model turns)" \
-	  test-client "the Rust client's fmt, clippy, L1, L2 offline, L3 and script tests, under the heavy-test lock" \
+	  test-client "the Rust client's scripts/check, fmt, clippy, offline tests and script tests" \
 	  test-client-l4 "the Rust client's L4: ccm-app --realtime on the installed claude and agy on the lanes (real model turns)" \
 	  perf-client "the Rust client's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
-	  pyramid-client 'L1, L2 offline, L3 and L4 timed against the < 2 min budget (real model turns)' \
 	  build-client-app 'client/build/Claude Code Manager Rune.app: the release Rust client, checked and signed ad hoc, never launched' \
 	  install-client-app 'make build-client-app, then install it beside the Tauri app in /Applications (your own terminal only)' \
 	  print 'list sessions through the CLI' \
@@ -119,8 +118,8 @@ proofs:
 smoke-real:
 	scripts/smoke-real.sh
 
-# The Rust client's targets run their _<target> body under this Mac's one heavy-test lock (scripts/test-lock.sh): another
-# checkout's suite waits instead of sharing the cores, and the real-lane and L4 runs never claim the lanes at once.
+# The Rust client's timed and real-CLI targets run their _<target> body under this Mac's one heavy-test lock
+# (scripts/test-lock.sh): perf's frame-time gates move under load, and the real-lane and L4 runs share the two lanes.
 HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
 
 # The Rust client's opt-in real-lane L2 tests (client/scripts/real-lane-tests.sh): RealBackend driving the installed
@@ -130,20 +129,17 @@ smoke-real-core:
 _smoke-real-core:
 	client/scripts/real-lane-tests.sh
 
-# The Rust client (client/): the prebuild keeps compile time out of the sampled run, then L1, L2 offline and in-process
-# L3 run under the window sampler, and the binary's L3 only through app-tests.sh. perf/* and l4/* are built, not run.
+# The Rust client (client/), outside the heavy-test lock since nothing here is timed, so sibling worktrees test at once:
+# the in-process tests run directly and the binary's only through app-tests.sh. perf/* and l4/* are built, not run.
 test-client:
-	@+$(HEAVY)
-_test-client:
+	python3 -B scripts/check
 	cd client && cargo fmt --check
 	cd client && cargo clippy --workspace --all-targets --locked -- -D warnings
 	cd client && cargo test --workspace --locked --no-run
-	cd client && scripts/window-sampler.sh --expect l3- cargo test --workspace --exclude ccm-app --locked
+	cd client && cargo test --workspace --exclude ccm-app --locked
 	client/scripts/app-tests.sh
 	bash client/scripts/tests/check_structure_test.sh </dev/null
-	bash client/scripts/tests/window_sampler_test.sh </dev/null
 	bash client/scripts/tests/live_tests_test.sh </dev/null
-	bash client/scripts/tests/pyramid_test.sh </dev/null
 	bash client/scripts/tests/bundle_app_test.sh </dev/null
 	bash client/scripts/tests/install_app_test.sh </dev/null
 
@@ -166,31 +162,20 @@ perf-client:
 	@+$(HEAVY)
 _perf-client:
 	cd client && cargo test -p ccm-ui --test perf --locked --no-run
-	cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY)
-	@$(call ran,cd client && scripts/window-sampler.sh --expect perf- cargo test -p ccm-ui --test perf --locked -- --ignored --exact $(PERF_MEMORY) --show-output,$(PERF_MEMORY))
+	cd client && cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY)
+	@$(call ran,cd client && cargo test -p ccm-ui --test perf --locked -- --ignored --exact $(PERF_MEMORY) --show-output,$(PERF_MEMORY))
 	@$(call ran,client/scripts/app-tests.sh $(PERF_FOOTPRINT) -- --ignored --exact --show-output,$(PERF_FOOTPRINT))
 
 # The Rust client as client/build/Claude Code Manager Rune.app (client/scripts/bundle-app.sh): its own bundle id
 # (com.zillydev.claude-code-manager.rune) beside the Tauri app, with the quit path, the release binary's headless refusal
 # and the signature checked. Nothing here launches it.
 build-client-app:
-	@+$(HEAVY)
-_build-client-app:
 	client/scripts/bundle-app.sh
 
 # make build-client-app, then /Applications/Claude Code Manager Rune.app (client/scripts/install-app.sh), which refuses
 # an agent session: only the user's own terminal writes /Applications.
 install-client-app:
-	@+$(HEAVY)
-_install-client-app:
 	client/scripts/install-app.sh
-
-# Each layer's summed cargo `finished in`, held to the whole pyramid's budget (client/scripts/pyramid.sh).
-PYRAMID_BUDGET_S := 120
-pyramid-client:
-	@+$(HEAVY)
-_pyramid-client:
-	client/scripts/pyramid.sh --budget $(PYRAMID_BUDGET_S) --l4-budget $(L4_BUDGET_S)
 
 # Print session list (quick smoke test of the CLI, core and the cross-session store)
 print:

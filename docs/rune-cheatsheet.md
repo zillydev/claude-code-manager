@@ -239,7 +239,7 @@ How each piece behaves without a window:
 | `Tx::close_window`, `Tx::quit` | Recorded in `rt.shell_request` (verified) | Ignored (`app.rs:1263-1267`) |
 | `Tx::open_url` | Recorded, read with `rt.take_url_requests()` (`runtime/api.rs:782`; verified) | Prints `rune: open_url … (headless: not opened)` (`tooling/headless.rs:582-585`) |
 
-**Verified** for `ccm-app` (2026-12-03, `client/scripts/app-tests.sh` under `window-sampler.sh`, 0 windows): `{"close_request":true}` reaches `on_close_request` (a window owning a busy host defers it and draws the close guard's dialog, which Escape and its "Close anyway" dismiss; an idle window shows none) and, on an allowed close only, `on_close` (the Open tab's `windows-summary` drops to "No window open"), `{"quit_request":true}` runs `on_quit` exactly once on an allowed quit and never on a deferred one, and `{"open_url":"ccm://session/<id>"}` reaches `on_open_url`, whose `Command::OpenUrl` the core's router answers by selecting that session in the listening window (a foreign link shows a refusal). `--window`/`--list-windows` are read from source.
+**Verified** for `ccm-app` (2026-12-03, `client/scripts/app-tests.sh`, 0 windows): `{"close_request":true}` reaches `on_close_request` (a window owning a busy host defers it and draws the close guard's dialog, which Escape and its "Close anyway" dismiss; an idle window shows none) and, on an allowed close only, `on_close` (the Open tab's `windows-summary` drops to "No window open"), `{"quit_request":true}` runs `on_quit` exactly once on an allowed quit and never on a deferred one, and `{"open_url":"ccm://session/<id>"}` reaches `on_open_url`, whose `Command::OpenUrl` the core's router answers by selecting that session in the listening window (a foreign link shows a refusal). `--window`/`--list-windows` are read from source.
 
 **Not verified headless** (Phase 4's real-window check): no headless run opens a second window or a native one, so nothing here shows Rune focusing a window (`WindowHandle::focus`), reporting a real `window_number()`, handing the first window's handle over in `on_ready`, or running the hooks of an `open_window` window (its close guard blocking a busy secondary window included). `ccm-ui` builds every window, the first and each `open_window` one, through one constructor that registers every hook, and `ccm-ui/src/tests.rs` fails on a second `App::new`; the tests named for focus check only that the request was recorded.
 
@@ -667,7 +667,7 @@ pub fn native(id: &str) -> El {
 
 Core tokens live at `rune::tok` (`rune-core/src/tok.rs`): `tok::theme(dark) -> Theme` (`:171`; fields `bg card card_border text text_secondary separator control_track control_off indicator knob hover press shadow shadow_soft edge knob_shadow`), `tok::accent(i, dark)` (`:215`), `tok::space::{S1=4,S2=8,S3=12,S6=24}`, `tok::radius::{SM=6,MD=8,LG=12}`, `tok::type_::{BODY,LABEL,SECTION,TITLE,MONO_CAPTION}`, `tok::motion::{SNAP, SETTLE, GLIDE, POP, SNAPPY, DEFAULT, ..}` (`rune-motion/src/tokens.rs:12-41`). Colours: `rune::{oklch, oklcha, hex}`, `Color::{WHITE, BLACK, TRANSPARENT}.alpha(a)`. rune-kit components read a `Kit` (`Kit::neutral(dark)`, `rune-kit/src/tokens/neutral.rs:17`).
 
-Read `cx.system_dark()` in the view so `--theme light|dark` and `Env::new(dark, scale)` both switch it. `ccm-ui/src/tokens` is the only place colour and float literals live (`checks.toml` `rust-ui-color-literal`, `rust-ui-float-literal`); even `0.0` and `1.0` get names:
+Read `cx.system_dark()` in the view so `--theme light|dark` and `Env::new(dark, scale)` both switch it. `ccm-ui/src/tokens` is the only place colour literals live (`checks.toml` `rust-ui-color-literal`); a spacing or size two views share gets a token there, and a one-off stays where it is used:
 
 ```rust
 pub mod size {
@@ -777,7 +777,7 @@ pub fn picture(src: &str, width: f32, scale: f32) -> Result<ClipboardImage, Stri
 
   It runs on a worker thread (runtime and device are its own); hand the image back and `tx.copy_rich(ClipboardContent::default().with_image(img))`. Keep the height under `max_texture_dimension_2d` (16384 here) by lowering the scale. A `DiffView` binds to the state holding its `DiffState`, so the snapshot's state holds its own states over the same patch.
 
-### Headless CLI (the `ccm-app` binary). Only through `client/scripts/window-sampler.sh`, normally via `client/scripts/app-tests.sh`.
+### Headless CLI (the `ccm-app` binary). Only through `client/scripts/app-tests.sh`.
 
 Headless means `--snap`, `--tree`, `--html`, `--video`, `--strip`, `--list-scenes`, `--list-windows`, or `--script/--trace/--frames/--out` without `--native` (`tooling/args.rs:309-325`). `--realtime` alone is **not** headless and opens a window; `ccm-app` exits 2 when its raw argv asks for a test run that Rune does not see as headless.
 

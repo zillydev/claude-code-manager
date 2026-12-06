@@ -4,7 +4,7 @@
 //! claims both lanes, scrubs the environment and runs them with `--ignored --test-threads=1`, and every rig refuses to
 //! start unless `ccm_core::real::lanes::claimed` agrees.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod handshake;
 mod probe;

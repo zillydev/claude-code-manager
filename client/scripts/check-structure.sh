@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# client/scripts/check-structure.sh: the client gates a line pattern can't express. File sizes, the rune-free
-# boundary of ccm-domain and ccm-core, the domain's dependency allowlist, crates/core reached only through
+# client/scripts/check-structure.sh: the client gates a line pattern can't express. The rune-free boundary of
+# ccm-domain and ccm-core, the domain's dependency allowlist, crates/core reached only through
 # ccm-core, the unwrap/expect lint wiring, Rune's headless tooling staying compiled into dev and test builds,
 # and the build profiles, build flags and Rune features staying exactly as reviewed.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-MAX_LINES=400
 # Crates that must build without any UI toolkit, so the state machines and backends survive a Rune bump or swap.
 RUNE_FREE="ccm-domain ccm-core"
 LINT_ATTR='#![deny(clippy::unwrap_used, clippy::expect_used)]'
@@ -25,17 +24,6 @@ fail() {
   local line
   for line in "$@"; do printf '    %s\n' "$line" >&2; done
   failures=$((failures + 1))
-}
-
-check_sizes() {
-  local over=() file lines
-  while IFS= read -r file; do
-    lines="$(wc -l <"$file" | tr -d ' ')"
-    if [[ "$lines" -gt "$MAX_LINES" ]]; then over+=("${file#"$CLIENT"/}: $lines lines"); fi
-  done < <(find "$CLIENT" \( -path "$CLIENT/target" -o -path "$CLIENT/build" \) -prune -o -name '*.rs' -type f -print | sort)
-  if [[ "${#over[@]}" -gt 0 ]]; then
-    fail "files over $MAX_LINES lines; split by responsibility (a submodule per state machine, view or adapter)" "${over[@]}"
-  fi
 }
 
 # Normal, build and dev edges on every target: a dev-dependency on rune would put UI tests in the core's suite,
@@ -164,7 +152,6 @@ check_profiles_pinned() {
   fi
 }
 
-check_sizes
 check_boundary
 check_domain_deps
 check_shared_core

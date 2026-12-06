@@ -1,0 +1,4 @@
+# sccache (wired as the user's rustc-wrapper) keys a crate by its absolute paths, and a build script's OUT_DIR lies
+# under each checkout's own target/; stripping the checkout root lets every worktree share one cache entry per crate.
+[env]
+SCCACHE_BASEDIRS = { value = "..", relative = true }

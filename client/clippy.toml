@@ -1,0 +1,5 @@
+# Test code may unwrap and expect; production src/ may not (the workspace lints and each crate root's deny). These
+# reach #[test] functions and #[cfg(test)] modules; a tests/ target's helpers are neither, so each tests/*/main.rs
+# allows both lints itself.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

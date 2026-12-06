@@ -65,7 +65,6 @@ canned() {
     echo "     Running tests/l4/main.rs (target/debug/deps/l4-33266d130431af63)"
     echo "running $((l4 + failed)) tests"
     echo "test result: $verdict. $l4 passed; $failed failed; 0 ignored; 0 measured; 1 filtered out$finished"
-    echo "window-sampler: samples=10 windows=0 launchservices=0 front-changed=no"
   } >"$TMP/log"
 }
 

@@ -190,7 +190,7 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     }
     let next = AtomicUsize::new(0);
     let seen = Mutex::new(Coverage::new());
-    // Half the cores, so the window sampler's probe still gets the CPU it needs to watch every 100 ms.
+    // Half the cores, so sibling worktrees' suites running at the same time still get CPU.
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).max(1);
     let cases: std::collections::BTreeSet<&str> = runs.iter().map(|(case, ..)| case.name).collect();
     eprintln!("{} cases, {} renders on {workers} workers", cases.len(), runs.len());

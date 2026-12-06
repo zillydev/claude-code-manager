@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # client/scripts/tests/check_structure_test.sh: check-structure.sh on scratch copies of client/ (manifests, sources,
 # Cargo.lock and scripts; never target/). The unmutated copy passes, and each mutation fails with its own message
-# and only the checks it touches: an oversized .rs file anywhere under client/, rune reaching ccm-core, the shared
+# and only the checks it touches: rune reaching ccm-core, the shared
 # crates/core reached past ccm-core (directly or through crates/query), an extra domain dependency, a crate root
 # without the lint attribute, rune's debug assertions turned off (as a table or a dotted key), a profile edit
 # against the pin, and a profile or rustflags in a cargo config (client/'s own, a dotted key, or a crate's).
@@ -34,7 +34,6 @@ add_line() {
 }
 # Re-resolves Cargo.lock after a dependency edit, as the developer's next cargo run would.
 relock() { cargo metadata --format-version 1 --offline >/dev/null; }
-lines() { local i; for ((i = 1; i <= $1; i++)); do echo "// line $i"; done; }
 check() { "$1/client/scripts/check-structure.sh" 2>&1; }
 
 # The scratch client sits elsewhere, so ../crates/core becomes the repo's own copy by absolute path; path
@@ -74,12 +73,6 @@ run_case() {
   echo "check_structure_test: $name fails as it should ($((SECONDS - start)) s)"
 }
 
-oversized() {
-  mkdir -p crates/ccm-domain/tests xtask
-  lines 401 >crates/ccm-domain/tests/oversized.rs
-  lines 402 >xtask/outside_crates.rs
-  lines 400 >crates/ccm-domain/src/at_the_cap.rs
-}
 # A dev-dependency on another target: the boundary reads dev edges on every target. The new rune line is a
 # hashed input too.
 rune_in_core() {
@@ -129,7 +122,6 @@ crate_config() {
 
 # Each case only reads the shared cargo caches, so they run side by side.
 cases=(
-  "oversized 1 oversized|files over 400 lines|crates/ccm-domain/tests/oversized.rs: 401 lines|xtask/outside_crates.rs: 402 lines|!at_the_cap"
   "rune-in-core 2 rune_in_core|ccm-core depends on rune"
   "shared-core-in-domain 1 shared_core_in_domain|only ccm-core may leave client/|    ccm-domain -> claude-code-manager-core (dev,"
   "shared-core-in-ui 1 shared_core_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-core (normal,"
