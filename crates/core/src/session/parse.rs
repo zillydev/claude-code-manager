@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use anyhow::Result;
@@ -22,8 +22,12 @@ pub struct ParseOutcome {
 /// `bytes_read` covers exactly what was parsed, measured while reading: lines appended during the parse are
 /// included once, and a half-written last line is left for [`parse_tail`] rather than skipped or read twice.
 pub fn parse_file(path: &Path) -> Result<ParseOutcome> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let mut events = Vec::new();
+    let mut file = File::open(path)?;
+    // Sized once: a long session's events run to tens of MB, and each block a doubling Vec outgrows stays in macOS's
+    // large-allocation cache, which grew the app's footprint by ~15 MiB per open of a 2,000-turn transcript.
+    let mut events = Vec::with_capacity(count_lines(&mut file)?);
+    file.rewind()?;
+    let mut reader = BufReader::new(file);
     let mut parse_errors = 0;
     let mut bytes_read = 0u64;
     let mut buf = Vec::new();
@@ -54,10 +58,23 @@ pub fn parse_file(path: &Path) -> Result<ParseOutcome> {
     })
 }
 
+/// The lines in `file` from where it stands, a last one with no newline included.
+fn count_lines(file: &mut File) -> Result<usize> {
+    let mut buf = [0u8; 64 * 1024];
+    let (mut lines, mut last) = (0, b'\n');
+    loop {
+        let n = file.read(&mut buf)?;
+        let Some(&end) = buf[..n].last() else { break };
+        lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
+        last = end;
+    }
+    Ok(lines + usize::from(last != b'\n'))
+}
+
 /// Parse new lines appended to a jsonl file since `from_offset`. Returns the
 /// new events, parse error count, and the new offset to record.
 pub fn parse_tail(path: &Path, from_offset: u64) -> Result<ParseOutcome> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::SeekFrom;
 
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
@@ -198,6 +215,7 @@ mod tests {
         let out = parse_file(&p.0).unwrap();
         assert_eq!(out.events.len(), 2);
         assert_eq!(out.parse_errors, 1);
+        assert_eq!(out.events.capacity(), 3, "events are sized to the file's lines up front, never grown by doubling");
     }
 
     #[test]

@@ -15,8 +15,9 @@ const QUERIES: usize = 20;
 const STEPS: usize = 60;
 const GLOBAL_P90_MS: f64 = 50.0;
 const SEARCH_P90_MS: f64 = 50.0;
-/// Twice the best p90 measured in the dev profile at load 3–5 (13.92 ms): a step rebuilds the 2,000 turns' rows.
-const STEP_P90_MS: f64 = 28.0;
+/// Twice the best p90 measured in the dev profile at load 11 (4.49 ms): a step builds only the rows of the match it
+/// leaves and the one it lands on.
+const STEP_P90_MS: f64 = 10.0;
 /// Frames a query may take to answer before the test gives up on it: the typing pause is 30 of them at 1/120 s.
 const MAX_FRAMES: usize = 120;
 /// Two queries with different first matches (each copy's prompt ends `Step <n>.`), so each search is told from the
@@ -138,7 +139,7 @@ fn global_find_answers_under_50ms_p90() {
 
 #[test]
 #[ignore = "perf: make perf-client"]
-fn in_session_find_searches_under_50ms_and_steps_under_28ms_p90() {
+fn in_session_find_searches_under_50ms_and_steps_under_10ms_p90() {
     let (search, step) = (best_of("in-session search", SEARCH_P90_MS, searches), best_of("in-session ⌘G", STEP_P90_MS, steps));
     assert!(search.at(90) < SEARCH_P90_MS, "in-session search: p90 {:.2} ms", search.at(90));
     assert!(step.at(90) < STEP_P90_MS, "in-session ⌘G: p90 {:.2} ms", step.at(90));

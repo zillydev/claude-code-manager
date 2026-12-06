@@ -15,7 +15,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use super::State;
 use super::sidebar::Tab;
-use super::transcript::{FoldKey, FoundLine, Part, Query, SCROLL, open_diffs};
+use super::transcript::{FoldKey, FoundLine, Part, Query, SCROLL, Search, open_diffs};
 use crate::tokens::size;
 use crate::tokens::transcript::{delay, diff_h, middle, scroll_box};
 use crate::transcript::cards::Field as CardField;
@@ -193,26 +193,20 @@ impl State {
         if self.find_bar.typed.is_some() && self.search_now(false) {
             return true;
         }
-        if self.transcript.search_mut().step(forward) {
-            self.find_moved();
-        }
+        self.move_find(|s| s.step(forward));
         true
     }
 
     /// Match number `n` (1-based, clamped), from the match-number field.
     pub fn find_go(&mut self, n: usize) {
-        if self.transcript.search_mut().go(n.saturating_sub(1)) {
-            self.find_moved();
-        }
+        self.move_find(|s| s.go(n.saturating_sub(1)));
     }
 
     /// The active match is the first one in the row at `row` (a ruler mark's press).
     pub fn find_row(&mut self, row: usize) {
         let Some(turn) = self.transcript.row(row).map(|r| r.turn) else { return };
         let Some(at) = self.transcript.search().hits().iter().position(|h| h.turn == turn) else { return };
-        if self.transcript.search_mut().go(at) {
-            self.find_moved();
-        }
+        self.move_find(|s| s.go(at));
     }
 
     pub fn find_toggle(&mut self, t: Toggle) {
@@ -317,9 +311,10 @@ impl State {
         true
     }
 
-    fn find_moved(&mut self) {
-        self.rebuild_rows();
-        self.find_moved_quietly();
+    fn move_find(&mut self, step: impl FnOnce(&mut Search) -> bool) {
+        if self.transcript.move_find(self.mode, step) {
+            self.find_moved_quietly();
+        }
     }
 
     fn find_moved_quietly(&mut self) {

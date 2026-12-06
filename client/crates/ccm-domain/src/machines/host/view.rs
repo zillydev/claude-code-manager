@@ -45,28 +45,50 @@ impl PromptItem<'_> {
     }
 }
 
-/// What the transcript holds, for retiring live items.
-struct Held<'t> {
-    /// Every uuid the turns cover: their lines, a queued prompt's sender uuid and a merged send's earlier prompts.
-    shown: HashSet<&'t str>,
-    /// Lines per API message id: a message's first n blocks are in the file.
-    lines: HashMap<&'t str, u32>,
+/// What the transcript holds of the live items, for retiring them.
+struct Held {
+    /// The live items' uuids the turns cover: their lines, a queued prompt's sender uuid and a merged send's earlier
+    /// prompts.
+    shown: HashSet<String>,
+    /// Lines per live API message id: a message's first n blocks are in the file.
+    lines: HashMap<String, u32>,
 }
 
-impl<'t> Held<'t> {
-    fn of(turns: &'t [Turn]) -> Held<'t> {
+impl Held {
+    /// Looks up only `live`'s own uuids and message ids in `turns`, by binary search over those few: a stream's every
+    /// frame scans a long session's turns rather than hashing each of their uuids into a set.
+    fn of(turns: &[Turn], live: &LiveTurn) -> Held {
+        let mut asked: Vec<&str> = live.blocks.iter().filter_map(|b| b.uuid.as_deref()).collect();
+        for p in &live.prompts {
+            asked.push(p.prompt.0.as_str());
+            asked.extend(p.settled_as.as_deref());
+        }
+        asked.extend(live.outputs.iter().filter_map(|o| o.uuid.as_deref()));
+        asked.sort_unstable();
+        asked.dedup();
+        let mut lines: Vec<(&str, u32)> = live.blocks.iter().map(|b| (b.message_id.as_str(), 0)).collect();
+        lines.sort_unstable();
+        lines.dedup();
         let mut shown = HashSet::new();
-        let mut lines = HashMap::new();
-        for turn in turns {
-            shown.insert(turn.uuid.as_str());
-            shown.extend(turn.uuids.iter().map(String::as_str));
-            shown.extend(turn.sent_as.as_deref());
-            shown.extend(turn.merged_uuids.iter().map(String::as_str));
+        let mut see = |u: &str| {
+            if asked.binary_search(&u).is_ok() {
+                shown.insert(u.to_owned());
+            }
+        };
+        let scan = if asked.is_empty() && lines.is_empty() { &[][..] } else { turns };
+        for turn in scan {
+            see(&turn.uuid);
+            turn.uuids.iter().chain(&turn.merged_uuids).for_each(|u| see(u));
+            if let Some(u) = &turn.sent_as {
+                see(u);
+            }
             for id in &turn.message_ids {
-                *lines.entry(id.as_str()).or_insert(0) += 1;
+                if let Ok(at) = lines.binary_search_by(|(m, _)| (*m).cmp(id.as_str())) {
+                    lines[at].1 += 1;
+                }
             }
         }
-        Held { shown, lines }
+        Held { shown, lines: lines.into_iter().map(|(id, n)| (id.to_owned(), n)).collect() }
     }
 
     fn holds_block(&self, b: &LiveBlock) -> bool {
@@ -85,7 +107,7 @@ impl<'t> Held<'t> {
 impl LiveTurn {
     /// The conversation to draw: `turns` (the settled transcript), then the live items it does not hold yet.
     pub fn view<'a>(&'a self, turns: &'a [Turn]) -> Vec<ViewItem<'a>> {
-        let held = Held::of(turns);
+        let held = Held::of(turns, self);
         let cut = self.cut(&held);
         let mut rest: Vec<(u64, Live<'a>)> = self.blocks.iter().filter(|b| b.order > cut).map(|b| (b.order, Live::Block(b))).collect();
         rest.extend(self.prompts.iter().filter_map(|p| p.taken.filter(|at| *at > cut).map(|at| (at, Live::Prompt(p)))));
@@ -115,7 +137,7 @@ impl LiveTurn {
     /// Drops every live item `turns` holds, so the fold stays small; `view` is the same before and after. Returns
     /// whether anything was dropped.
     pub fn hand_over(&mut self, turns: &[Turn]) -> bool {
-        let held = Held::of(turns);
+        let held = Held::of(turns, self);
         let cut = self.cut(&held);
         let (blocks, prompts, outputs) = (self.blocks.len(), self.prompts.len(), self.outputs.len());
         self.blocks.retain(|b| b.order > cut);
@@ -126,7 +148,7 @@ impl LiveTurn {
     }
 
     /// The order of the newest live item the transcript holds (0 when none): it and everything before it retire.
-    fn cut(&self, held: &Held<'_>) -> u64 {
+    fn cut(&self, held: &Held) -> u64 {
         let blocks = self.blocks.iter().filter(|b| held.holds_block(b)).map(|b| b.order);
         let prompts = self.prompts.iter().filter(|p| held.holds_prompt(p)).filter_map(|p| p.taken);
         let outputs = self.outputs.iter().filter(|o| held.holds_output(o)).map(|o| o.order);

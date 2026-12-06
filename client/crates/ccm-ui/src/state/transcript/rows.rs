@@ -214,9 +214,28 @@ pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, i
 }
 
 fn row(key: String, id: &str, turn: usize, kind: RowKind, gap: Gap, rev: u64) -> Row {
+    let rev = memo(rev, gap, &kind);
+    Row { key, id: id.to_owned(), turn, kind, gap, rev, tables: false }
+}
+
+/// A row's memo version: its turn's content revision and everything it draws.
+fn memo(rev: u64, gap: Gap, kind: &RowKind) -> u64 {
     let mut h = DefaultHasher::new();
-    (rev, gap, &kind).hash(&mut h);
-    Row { key, id: id.to_owned(), turn, kind, gap, rev: h.finish(), tables: false }
+    (rev, gap, kind).hash(&mut h);
+    h.finish()
+}
+
+/// Turn row `row` (of `turn` at content revision `rev`) again after find's active match moved onto or off it: only its
+/// matches and the parts find holds open change. True when what it draws did.
+pub fn refind(row: &mut Row, turn: &Turn, rev: u64, found: Vec<Found>, folds: &Folds, mode: &Mode, parts: Option<&TurnParts>) -> bool {
+    let RowKind::Turn(tr) = &mut row.kind else { return false };
+    let (open, lifted) = chosen(&row.id, &turn_slots(mode, turn, parts, &tr.blocks), folds);
+    if (&tr.found, &tr.open, &tr.lifted) == (&found, &open, &lifted) {
+        return false;
+    }
+    (tr.found, tr.open, tr.lifted) = (found, open, lifted);
+    row.rev = memo(rev, row.gap, &row.kind);
+    true
 }
 
 /// A fork's chip says its label; a copy's says `<title> (copy)`; one the list lacks says its id's start.
@@ -285,16 +304,25 @@ fn drawn(mode: &Mode, parts: Option<&TurnParts>, b: usize, block: &Block) -> boo
 fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, input: &RowInput<'_>) -> TurnRow {
     let mode = input.mode;
     let parts = input.parts.get(at);
-    let mut cards = Vec::new();
-    let mut slots: BTreeMap<Slot, bool> = BTreeMap::new();
-    let mut blocks = Vec::new();
+    let blocks = match &turn.kind {
+        TurnKind::Assistant { blocks: all, .. } => drawn_blocks(mode, parts, all),
+        _ => Vec::new(),
+    };
+    let cards = blocks.iter().filter_map(|&b| Some((b, parts?.card(b)?.clone()))).collect();
+    let (open, lifted) = chosen(id, &turn_slots(mode, turn, parts, &blocks), folds);
+    let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
+    let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
+    let shots = input.shots.get(&at).cloned().unwrap_or_default();
+    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: false }
+}
+
+/// `turn`'s foldable parts and whether the mode opens each (`blocks` the reply's drawn blocks, `parts` its cards).
+fn turn_slots(mode: &Mode, turn: &Turn, parts: Option<&TurnParts>, blocks: &[usize]) -> BTreeMap<Slot, bool> {
+    let mut slots = BTreeMap::new();
     match &turn.kind {
         TurnKind::Assistant { blocks: all, .. } => {
-            blocks = drawn_blocks(mode, parts, all);
             for (b, block) in blocks.iter().filter_map(|&b| Some((b, all.get(b)?))) {
-                let card = parts.and_then(|p| p.card(b));
-                cards.extend(card.map(|c| (b, c.clone())));
-                block_slots(mode, b, block, card, &mut slots);
+                block_slots(mode, b, block, parts.and_then(|p| p.card(b)), &mut slots);
             }
         }
         TurnKind::TaskNotification { .. } => {
@@ -311,11 +339,7 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
         }
         TurnKind::User { .. } | TurnKind::System { .. } | TurnKind::ApiError { .. } | TurnKind::Interrupted => {}
     }
-    let (open, lifted) = chosen(id, &slots, folds);
-    let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
-    let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
-    let shots = input.shots.get(&at).cloned().unwrap_or_default();
-    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: false }
+    slots
 }
 
 /// Block `b`'s foldable parts and whether the mode opens each (`card` its card, when read).

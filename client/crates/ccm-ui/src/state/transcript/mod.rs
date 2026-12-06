@@ -174,10 +174,6 @@ impl TranscriptView {
         &self.search
     }
 
-    pub(crate) fn search_mut(&mut self) -> &mut Search {
-        &mut self.search
-    }
-
     pub fn flashing(&self) -> Option<&str> {
         self.flash.as_ref().map(|m| m.what.as_str())
     }
@@ -287,6 +283,32 @@ impl TranscriptView {
                 *slot = TurnRev::next(&mut self.next_rev, turn);
             }
         }
+        true
+    }
+
+    /// Moves find's active match by `step`: only the rows of the turn it leaves and the one it lands on draw differently,
+    /// so only they are built again. True when it moved.
+    pub(crate) fn move_find(&mut self, mode: &Mode, step: impl FnOnce(&mut Search) -> bool) -> bool {
+        let was = self.search.active_hit().map(|h| h.turn);
+        if !step(&mut self.search) {
+            return false;
+        }
+        let now = self.search.active_hit().map(|h| h.turn);
+        let keys = &self.keys;
+        self.folds.reveal(self.search.reveal(|at| keys.get(at).cloned()));
+        let Some(t) = &self.transcript else { return true };
+        let mut changed = false;
+        for row in self.rows.iter_mut().filter(|r| [was, now].contains(&Some(r.turn))) {
+            let (Some(turn), Some(rev)) = (t.turns.get(row.turn), self.revs.get(row.turn)) else { continue };
+            let found = self.search.found(row.turn);
+            changed |= rows::refind(row, turn, rev.n, found, &self.folds, mode, self.parts.get(row.turn));
+        }
+        if changed {
+            self.version += 1;
+        }
+        self.place_ruler();
+        self.keep_diffs();
+        self.diffs.select(self.found_line());
         true
     }
 

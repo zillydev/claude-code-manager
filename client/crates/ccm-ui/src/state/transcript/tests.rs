@@ -3,6 +3,7 @@
 //! the folds and the marks, each keeping its key across deltas.
 
 use ccm_domain::backend::transcript::{Block, ToolResult, Transcript, TranscriptDelta, Turn, TurnKind, TurnStats};
+use ccm_domain::find::matcher::{FindOpts, Matcher};
 use ccm_domain::marks::RefKind;
 use ccm_domain::{Provider, SessionId, appearance};
 
@@ -50,10 +51,14 @@ fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
 }
 
 fn rebuild(tv: &mut TranscriptView, mode: &str, bookmarks: &[String]) {
+    rebuild_finding(tv, mode, bookmarks, None);
+}
+
+fn rebuild_finding(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>) {
     let chip = |s: &SessionId, _: RefKind| Some(format!("fork {}", &s.as_str()[..4]));
     let clock = |at: Option<i64>| at.map_or_else(|| "--:--".to_owned(), |ms| ms.to_string());
     let pictures = std::collections::BTreeMap::new();
-    let (cwd, find) = (None, None);
+    let cwd = None;
     let sources = Sources {
         mode: appearance::by_id(mode),
         derived: &[],
@@ -346,4 +351,33 @@ fn hidden_tool_calls_keep_a_question_only_where_its_card_reads_the_answer() {
     rebuild(&mut tv, "default", &[]);
     let RowKind::Turn(tr) = &tv.rows()[1].kind else { panic!("a turn") };
     assert_eq!(tr.blocks, [0, 1, 2], "shown tool calls draw it as a card");
+}
+
+#[test]
+fn a_find_step_rebuilds_only_the_rows_it_leaves_and_lands_on_as_a_full_rebuild_would() {
+    let thought = |t: &str| Block::Thinking { text: t.into(), summarized: true };
+    let mut tv = opened(vec![
+        user("u1", "needle one"),
+        reply("a1", vec![thought("a needle in thought"), text("plain")]),
+        user("u2", "nothing here"),
+        reply("a2", vec![text("needle and needle")]),
+    ]);
+    let matcher = Matcher::compile("needle", FindOpts::default()).unwrap_or_else(|e| panic!("{e}"));
+    let query = super::Query { matcher: &matcher, tools: false, rev: 1, start: None };
+    rebuild_finding(&mut tv, "default", &[], Some(query));
+    let mode = appearance::by_id("default");
+    let thinking = FoldKey::new(&tv.row(1).unwrap_or_else(|| panic!("no reply row")).id, Some(0), Part::Thinking);
+    for step in 0..2 * tv.search().hits().len() {
+        let untouched: Vec<u64> = tv.rows().iter().map(|r| r.rev).collect();
+        let was = tv.search().active_hit().map(|h| h.turn);
+        assert!(tv.move_find(mode, |s| s.step(step % 3 != 2)));
+        let stepped = tv.rows().to_vec();
+        let now = tv.search().active_hit().map(|h| h.turn);
+        for (row, rev) in stepped.iter().zip(&untouched).filter(|(r, _)| ![was, now].contains(&Some(r.turn))) {
+            assert_eq!(row.rev, *rev, "step {step}: {} is not the match's row, so it keeps its memo", row.key);
+        }
+        assert_eq!(tv.folds().is_revealed(&thinking), now == Some(1), "step {step}: find opens the thought only while on it");
+        rebuild_finding(&mut tv, "default", &[], Some(query));
+        assert_eq!(tv.rows(), &stepped[..], "step {step}: the patched rows are the rows a full rebuild draws");
+    }
 }
