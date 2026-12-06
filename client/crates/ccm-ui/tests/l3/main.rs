@@ -1,5 +1,5 @@
-//! L3 in process: the whole app (`ccm_ui::app`) on `FakeBackend` scenarios under `headless_runtime`,
-//! one test target so cargo runs every case in one parallel harness.
+//! L3 in process: the whole app (`ccm_ui::app`) on `FakeBackend` scenarios and on `RealBackend` over the store
+//! fixtures (`TestApp`) under `headless_runtime`, one test target so cargo runs every case in one parallel harness.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,6 +18,7 @@ mod motion;
 mod open_tab;
 mod pictures;
 mod project_selector;
+mod real_fixtures;
 mod render;
 mod resize;
 mod routing;
@@ -30,6 +31,8 @@ mod settings;
 mod settings_live;
 mod shell;
 mod support;
+#[path = "../support/mod.rs"]
+mod test_app;
 mod theme;
 mod titlebar;
 mod transcript;

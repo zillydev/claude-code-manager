@@ -8,7 +8,7 @@ use ccm_domain::backend::SessionActivity;
 use ccm_domain::{Event, SessionId, SessionRow};
 
 use crate::persist::Outside;
-use crate::util::{lock, now_ms};
+use crate::util::lock;
 
 use super::shared::Shared;
 
@@ -53,7 +53,7 @@ impl Shared {
         }
         let activity = self.hosts.activity();
         let outside = self.outside(&mut lock(&self.status));
-        let rows = overlaid(&listing.rows, &activity, &outside, now_ms());
+        let rows = overlaid(&listing.rows, &activity, &outside, self.now_ms());
         let mut events = Vec::new();
         if answer || listing.sent_rows.as_ref() != Some(&rows) {
             events.push(Event::Sessions(rows.clone()));

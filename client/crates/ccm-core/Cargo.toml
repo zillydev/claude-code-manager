@@ -15,6 +15,12 @@ uuid.workspace = true
 libc.workspace = true
 rusqlite.workspace = true
 
+# Plays a recorded CLI trace for tests (`tests/fixtures/*-wire/`); the app never runs it.
+[[bin]]
+name = "ccm-replay"
+path = "src/bin/ccm-replay.rs"
+test = false
+
 [dev-dependencies]
 # testkit builds Antigravity CLI roots (real SQLite + protobuf) for the store tests.
 claude-code-manager-core = { workspace = true, features = ["testkit"] }

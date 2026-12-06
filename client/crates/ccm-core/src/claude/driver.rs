@@ -18,9 +18,10 @@ use super::probe::probe;
 use super::translator::Translator;
 use super::{ENV, title, wire};
 use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
+use crate::hosts::{Clock, wall_clock};
 use crate::process::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
 use crate::timing;
-use crate::util::{lock, now_ms, thread};
+use crate::util::{lock, thread};
 
 /// One `claude -p` host for one session; dropping it ends the CLI's group as `close` does.
 pub struct ClaudeDriver {
@@ -39,11 +40,18 @@ struct Shared {
     /// Set once `Exit` is out (or the start failed): no event may follow it.
     reported: Arc<Mutex<bool>>,
     tail: Arc<Mutex<VecDeque<String>>>,
+    /// What the translator stamps events with (a retry's deadline, the activity's step).
+    clock: Clock,
 }
 
 impl ClaudeDriver {
     /// Spawns `spec`'s CLI and writes the init burst; every later event, `Exit` last, goes to `sink`.
     pub fn start(spec: DriverSpec, sink: Sink) -> Result<ClaudeDriver, DriverError> {
+        ClaudeDriver::start_on(spec, sink, wall_clock())
+    }
+
+    /// `start`, its events stamped by `clock` (the backend's, so a retry's deadline and the UI's clock agree).
+    pub fn start_on(spec: DriverSpec, sink: Sink, clock: Clock) -> Result<ClaudeDriver, DriverError> {
         let session = spec.session.as_str();
         if session.starts_with('-') {
             return Err(DriverError::Spawn(format!("session id {session:?} would read as a flag")));
@@ -65,6 +73,7 @@ impl ClaudeDriver {
             closed: Arc::new(AtomicBool::new(false)),
             reported: Arc::new(Mutex::new(false)),
             tail: Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL))),
+            clock,
         };
         let (out_done, out_ended) = mpsc::channel::<()>();
         let (err_done, err_ended) = mpsc::channel::<()>();
@@ -197,7 +206,7 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<String>) {
 fn read_lines(stdout: impl Read, shared: &Shared, replies: &Sender<String>, _done: Sender<()>) {
     each_line(stdout, |line| {
         let mut translator = lock(&shared.translator);
-        let fed = translator.feed(line, now_ms());
+        let fed = translator.feed(line, (shared.clock)());
         for reply in fed.replies {
             replies.send(reply).ok();
         }

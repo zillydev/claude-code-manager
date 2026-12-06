@@ -158,3 +158,26 @@ fn a_listed_untitled_session_resumes_in_its_own_folder_and_is_titled_by_its_firs
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
 }
+
+/// The drivers stamp their events with the backend's clock: a retry's deadline is measured from the pinned time the
+/// activity row's countdown reads, never from the wall clock.
+#[test]
+fn a_retrys_deadline_is_on_the_backends_clock() {
+    const PINNED: i64 = 4_000_000_000_000;
+    let mut rig = Rig::with(|dirs, config| {
+        let trace = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude-wire/api-retry.jsonl");
+        let wrapper = dirs.config.join("claude");
+        let script = format!("#!/bin/sh\nexec '{}' '{trace}' \"$@\"\n", env!("CARGO_BIN_EXE_ccm-replay"));
+        std::fs::write(&wrapper, script).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+        config.claude_binary = Some(wrapper);
+        config.clock = std::sync::Arc::new(|| PINNED);
+    });
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "anything");
+    let at = |e: &ChatEvent| if let ChatEvent::Activity { activity } = e { activity.retry_at_ms } else { None };
+    let retry = rig.chat_until(&s, "the retry", |e| at(e).is_some());
+    let deadline = at(&retry.event).unwrap_or_default();
+    assert!((PINNED..=PINNED + 60_000).contains(&deadline), "593 ms after the pinned clock, not the wall's: {deadline}");
+}

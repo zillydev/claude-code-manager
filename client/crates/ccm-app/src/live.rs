@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::real::lanes as lane_guard;
-use ccm_core::real::{LoginPath, RealConfig, os_offset_at};
+use ccm_core::real::{LoginPath, RealConfig, os_offset_at, wall_clock};
 use ccm_core::{Backend, Event, RealBackend};
 use rune::dirs::AppDirs;
 
@@ -59,6 +59,8 @@ pub fn live_lanes() -> Result<Arc<dyn Backend>, String> {
         opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
         dev_build: true,
         local_offset: os_offset_at(),
+        clock: wall_clock(),
+        poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
     };
     let real = Arc::new(RealBackend::new(config)?);
     let groups = Arc::clone(&real);

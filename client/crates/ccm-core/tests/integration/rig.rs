@@ -105,6 +105,8 @@ impl Rig {
             opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
             dev_build: false,
             local_offset: Arc::new(|_| 0),
+            clock: ccm_core::real::wall_clock(),
+            poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
         };
         let backend = RealBackend::new(cfg).unwrap_or_else(|e| panic!("backend: {e}"));
         let (tx, wakes) = mpsc::channel();

@@ -12,7 +12,8 @@ use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::HostPhase;
 use ccm_domain::{Event, Provider, SessionId};
 
-use crate::util::{lock, now_ms, wait};
+use crate::hosts::Clock;
+use crate::util::{lock, wait};
 
 /// What the poller wakes for.
 pub(super) enum Wake {
@@ -25,6 +26,7 @@ pub(super) struct HostWatch {
     seen: Mutex<Seen>,
     changed: Condvar,
     poller: Mutex<Sender<Wake>>,
+    clock: Clock,
 }
 
 #[derive(Default)]
@@ -36,8 +38,8 @@ struct Seen {
 }
 
 impl HostWatch {
-    pub(super) fn new(poller: Sender<Wake>) -> HostWatch {
-        HostWatch { seen: Mutex::default(), changed: Condvar::new(), poller: Mutex::new(poller) }
+    pub(super) fn new(poller: Sender<Wake>, clock: Clock) -> HostWatch {
+        HostWatch { seen: Mutex::default(), changed: Condvar::new(), poller: Mutex::new(poller), clock }
     }
 
     fn lock(&self) -> MutexGuard<'_, Seen> {
@@ -60,7 +62,7 @@ impl HostWatch {
                         .filter(|a| live(&seen.activity, &a.session) && !live(activity, &a.session))
                         .map(|a| a.session.clone())
                         .collect();
-                    let now = now_ms();
+                    let now = (self.clock)();
                     seen.exited.extend(stopped.into_iter().map(|s| (s, now)));
                     seen.activity.clone_from(activity);
                     changed = true;

@@ -1,8 +1,9 @@
 //! `AgyDriver`: the translator against scripted and recorded ACP lines, and the driver against `scripts/fake-agy-acp`
-//! under a temp HOME. Nothing waits on a clock: every wait is for the event itself, bounded by a deadline a passing
-//! run never reaches.
+//! and `ccm-replay` under a temp HOME. Nothing waits on a clock: every wait is for the event itself, bounded by a
+//! deadline a passing run never reaches.
 
 mod asks;
+mod ccm_replay;
 mod driver;
 mod probe;
 mod replay;

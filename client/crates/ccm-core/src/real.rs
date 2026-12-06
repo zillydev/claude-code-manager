@@ -27,6 +27,7 @@ use std::time::Instant;
 
 use ccm_domain::{CloseDecision, SessionId};
 
+pub use crate::hosts::wall_clock;
 pub use config::{AGY_HOME_REFUSAL, EnvRoots, RealConfig, agy_store};
 pub use delete::BUSY;
 pub use programs::{FALLBACK_DIRS, Found, LoginPath, find_program, is_runnable, scrubbed};
@@ -58,10 +59,11 @@ impl RealBackend {
         let paths =
             DataPaths { config_dir: config.config_dir.path().to_path_buf(), status_file: config.config_dir.status_json(config.dev_build) };
         let (wake, wakes) = mpsc::channel();
+        let interval = config.poll_interval;
         let shared = Arc::new(Shared::new(config, wake));
         let (jobs, queue) = mpsc::channel();
         let worker = spawn("ccm-worker", &shared, move |shared, done| worker::run(shared, &queue, done))?;
-        let poller = spawn("ccm-poller", &shared, move |shared, done| poller::run(shared, &wakes, done));
+        let poller = spawn("ccm-poller", &shared, move |shared, done| poller::run(shared, &wakes, interval, done));
         let poller = match poller {
             Ok(poller) => poller,
             Err(err) => {
@@ -124,7 +126,7 @@ impl Backend for RealBackend {
     }
 
     fn now_ms(&self) -> i64 {
-        crate::util::now_ms()
+        self.shared.now_ms()
     }
 
     fn utc_offset_min(&self, at_ms: i64) -> i32 {

@@ -81,6 +81,16 @@ impl Host {
         Host { driver, events, seen: Vec::new(), session, config, _dir: dir }
     }
 
+    /// Whether any event heard so far, or queued now, is one `pred` accepts.
+    pub(super) fn seen_any(&mut self, pred: impl Fn(&ChatEvent) -> bool) -> bool {
+        self.seen.extend(self.events.try_iter());
+        self.seen.iter().any(pred)
+    }
+
+    pub(super) fn session(&self) -> &SessionId {
+        &self.session
+    }
+
     /// The session's lines in `CLAUDE_CONFIG_DIR/projects/*/<id>.jsonl`, none before the CLI writes it.
     pub(super) fn session_lines(&self) -> Vec<serde_json::Value> {
         let projects = std::fs::read_dir(self.config.join("projects")).into_iter().flatten().filter_map(Result::ok);

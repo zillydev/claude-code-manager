@@ -1,6 +1,7 @@
 //! `ClaudeDriver`: the translator replaying sessions Claude Code 2.1.332 recorded (`tests/fixtures/claude-wire/`), the
-//! wire builders against the lines those sessions wrote, and the driver over `scripts/fake-claude`.
+//! wire builders against the lines those sessions wrote, and the driver over `scripts/fake-claude` and `ccm-replay`.
 
+mod ccm_replay;
 mod driver;
 mod edges;
 mod probe;

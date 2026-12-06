@@ -1,0 +1,16 @@
+# Store-side session fixtures, one behavior each. Claude's come from real `claude -p` runs on Haiku in a sandbox (a
+# fresh CLAUDE_CONFIG_DIR and HOME, signed in by CLAUDE_CODE_OAUTH_TOKEN), scrubbed by root scripts/sanitize, with
+# every cwd /work. agy's .db comes from a real `agy -p` run on the agents' agy lane (scripts/real-agy.sh claim), its
+# cwd and account name rewritten at equal length (protobuf framing) through SQL, then VACUUMed.
+# A .db's line names the conversation id its file is laid out under (conversations/<id>.db).
+#
+# file	cli	captured	what the run did
+rich.jsonl	hand-built	-	a reply with thinking, a tool call, a draft, an attachment, a compaction and a ! command
+claude-reasoning.jsonl	claude 2.1.337	2026-12-06	stream-json, set_max_thinking_tokens summarized, effortLevel high: two prompts, a summarized thinking block on disk
+claude-edit-diff.jsonl	claude 2.1.337	2026-12-06	Read calc.py, then Edit twice (rename add to sum_two), structuredPatch in toolUseResult
+claude-tool-cards.jsonl	claude 2.1.337	2026-12-06	ToolSearch, Bash (wc, ls), Bash failing (ls no-such-file), Read, Write; thinking between calls
+claude-subagent-badges.jsonl	claude 2.1.337	2026-12-06	an Agent call (general-purpose); its transcript and meta.json under claude-subagent-badges/subagents/
+claude-unhosted-bg.jsonl	claude 2.1.337	2026-12-06	a Bash call (python sleeping 150 s), the CLI SIGKILLed while it ran: an unresolved tool_use
+lineage-family/	claude 2.1.337	2026-12-06	root; fork-a and fork-b (--resume root --fork-session); fork-a-a (a fork of fork-a); each fork's derived-from line
+torture-formatting.jsonl	claude 2.1.337	2026-12-06	Bash seq 1 3000 and an ANSI printf, then an RTL prompt and a reply of wide tables, deep quotes and lists, RTL, ZWJ emoji, a 400-char token, a long URL and a 60-line code block
+agy-tool-cards.db	agy 1.5.25	2026-12-06	conversation 2903806e-5f25-4001-9663-ebed7c3a2db0: list, read, a shell command, search, a write and an edit, then a reply

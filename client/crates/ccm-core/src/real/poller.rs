@@ -1,19 +1,19 @@
 //! The poller: probes which sessions were written lately and what outside processes holding Agy sessions do,
 //! re-discovers when the roots' signature moves, sends the list with each session's state laid over it (its host's,
 //! else core's verdict on the probe), follows a new session's view once its file is listed, and publishes the status
-//! file when Settings ask for it. It wakes every `timing::DISCOVERY_POLL` and at once when a host's state changes or a
-//! window shows another session; it never sleeps.
+//! file when Settings ask for it. It wakes every `RealConfig::poll_interval` and at once when a host's state changes
+//! or a window shows another session; it never sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use ccm_domain::{Provider, SessionId, SessionRow};
 
 use crate::persist::{Holder, HostedSession, Outside, Probed, StatusInputs, StatusPublisher};
 use crate::store::External;
-use crate::timing;
-use crate::util::{lock, now_ms};
+use crate::util::lock;
 
 use super::shared::Shared;
 use super::watch::Wake;
@@ -46,11 +46,15 @@ impl Status {
     }
 }
 
-/// Runs until `Wake::Stop`, then says so on `done`.
-pub(super) fn run(shared: &Arc<Shared>, wakes: &Receiver<Wake>, done: &Sender<()>) {
+/// Runs until `Wake::Stop`, then says so on `done`; with no `interval` it passes only when woken.
+pub(super) fn run(shared: &Arc<Shared>, wakes: &Receiver<Wake>, interval: Option<Duration>, done: &Sender<()>) {
     loop {
         shared.tick();
-        match wakes.recv_timeout(timing::DISCOVERY_POLL) {
+        let woke = match interval {
+            Some(interval) => wakes.recv_timeout(interval),
+            None => wakes.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match woke {
             Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Wake::Poke) | Err(RecvTimeoutError::Timeout) => {}
         }
@@ -78,7 +82,7 @@ impl Shared {
     /// holds.
     fn probe(&self) {
         let found = self.store.activity();
-        let now = now_ms();
+        let now = self.now_ms();
         let mut status = lock(&self.status);
         let before = std::mem::take(&mut status.parked_since);
         let mut parked = BTreeMap::new();
@@ -110,7 +114,7 @@ impl Shared {
 
     /// The sessions in `sessions` were looked at until now.
     pub(super) fn viewed(&self, sessions: &[SessionId]) {
-        let now = now_ms();
+        let now = self.now_ms();
         let mut status = lock(&self.status);
         for session in sessions {
             status.last_viewed.insert(session.clone(), now);
@@ -125,7 +129,7 @@ impl Shared {
             let windows = lock(&self.windows);
             (windows.numbers.clone(), windows.shows.values().cloned().collect::<Vec<_>>())
         };
-        let now = now_ms();
+        let now = self.now_ms();
         let mut status = lock(&self.status);
         if status.done {
             return;

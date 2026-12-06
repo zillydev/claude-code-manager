@@ -615,6 +615,7 @@ dependencies = [
  "base64",
  "ccm-core",
  "ccm-domain",
+ "libc",
  "pulldown-cmark",
  "rune",
  "rune-kit",

@@ -60,7 +60,7 @@ impl Shared {
                 Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("meta", error.to_string()),
             },
-            Command::Composer(composer) => match self.composer.apply(composer, crate::util::now_ms()) {
+            Command::Composer(composer) => match self.composer.apply(composer, self.now_ms()) {
                 Ok(stored) => self.push([Event::Composer { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("composer", error.to_string()),
             },

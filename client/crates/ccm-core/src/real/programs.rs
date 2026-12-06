@@ -184,6 +184,8 @@ impl Programs {
 /// that provider's driver.
 pub(super) struct RealFactory {
     pub(super) programs: Arc<Programs>,
+    /// The backend's clock, which every driver stamps its events with.
+    pub(super) clock: crate::hosts::Clock,
 }
 
 impl RealFactory {
@@ -200,8 +202,8 @@ impl DriverFactory for RealFactory {
     fn start(&self, provider: Provider, mut spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
         self.resolve(provider, &mut spec)?;
         match provider {
-            Provider::Claude => claude::ClaudeDriverFactory.start(provider, spec, sink),
-            Provider::Agy => agy::AgyDriverFactory.start(provider, spec, sink),
+            Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
+            Provider::Agy => Ok(Box::new(agy::AgyDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
         }
     }
 

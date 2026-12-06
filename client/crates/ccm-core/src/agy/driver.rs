@@ -17,9 +17,10 @@ use super::probe::probe;
 use super::translate::{Output, Translator};
 use super::{ACP_ARGS, ENV_REMOVE};
 use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
+use crate::hosts::{Clock, wall_clock};
 use crate::process::{ChildGroup, each_line, keep_tail};
 use crate::timing;
-use crate::util::{lock, now_ms, thread};
+use crate::util::{lock, thread};
 
 /// Starts `AgyDriver`s; refuses any other provider.
 #[derive(Clone, Copy, Debug, Default)]
@@ -48,6 +49,8 @@ struct Shared {
     lines: Option<mpsc::Sender<String>>,
     closed: bool,
     exited: bool,
+    /// What the translator stamps events with.
+    clock: Clock,
 }
 
 impl Shared {
@@ -75,6 +78,11 @@ impl AgyDriver {
     /// Spawns `program program_args… acp --disable-telemetry` in `spec.cwd` with `spec.env`, and starts the handshake;
     /// prompts sent before the session opens are written once it has.
     pub fn start(spec: DriverSpec, sink: Sink) -> Result<AgyDriver, DriverError> {
+        AgyDriver::start_on(spec, sink, wall_clock())
+    }
+
+    /// `start`, its events stamped by `clock` (the backend's).
+    pub fn start_on(spec: DriverSpec, sink: Sink, clock: Clock) -> Result<AgyDriver, DriverError> {
         let command = command(&spec, &ACP_ARGS);
         let (exit_tx, exit_rx) = mpsc::channel::<ExitStatus>();
         let running = Arc::new(AtomicBool::new(true));
@@ -92,7 +100,8 @@ impl AgyDriver {
         let (line_tx, line_rx) = mpsc::channel();
         let mut translator = Translator::new(spec);
         let first = translator.start();
-        let shared = Arc::new(Mutex::new(Shared { translator, events: event_tx, lines: Some(line_tx), closed: false, exited: false }));
+        let shared =
+            Arc::new(Mutex::new(Shared { translator, events: event_tx, lines: Some(line_tx), closed: false, exited: false, clock }));
         lock(&shared).dispatch(first);
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -160,7 +169,8 @@ fn read(stdout: impl Read, shared: &Mutex<Shared>, group: &Weak<Mutex<ChildGroup
         if state.exited {
             return;
         }
-        let out = state.translator.on_line(line, now_ms());
+        let now = (state.clock)();
+        let out = state.translator.on_line(line, now);
         let fail_start = out.fail_start;
         state.dispatch(out);
         drop(state);
@@ -206,7 +216,8 @@ impl ChatDriver for AgyDriver {
         if state.exited || state.lines.is_none() {
             return Err(DriverError::Gone);
         }
-        let out = state.translator.input(input, now_ms())?;
+        let now = (state.clock)();
+        let out = state.translator.input(input, now)?;
         state.dispatch(out);
         Ok(())
     }

@@ -64,3 +64,23 @@ fn loading_wakes_the_ui_from_the_worker() {
         sessions += rig.backend.drain().iter().filter(|e| matches!(e, Event::Sessions(_))).count();
     }
 }
+
+/// The test knobs: a pinned clock stamps what the backend writes, and with no poll interval a session written after the
+/// start is listed by `poll_now`, the one pass nothing else asked for.
+#[test]
+fn a_pinned_clock_stamps_writes_and_poll_now_lists_a_session_no_timer_would() {
+    const PINNED: i64 = 1_800_000_000_000;
+    let mut rig = Rig::with(|_, config| {
+        config.clock = Arc::new(|| PINNED);
+        config.poll_interval = None;
+    });
+    assert_eq!(rig.backend.now_ms(), PINNED);
+    rig.send(Command::Composer(ccm_domain::backend::composer::ComposerCommand::SetDraft { key: "s1".into(), text: "x".into() }));
+    let stamped = rig.until("the draft", |e| matches!(e, Event::Composer { .. }));
+    assert!(matches!(&stamped, Event::Composer { doc, .. } if doc.drafts.get("s1").map(|d| d.at_ms) == Some(PINNED)), "{stamped:?}");
+    rig.send(Command::LoadSessions);
+    assert!(rig.sessions_until("the empty root", |_| true).is_empty());
+    copy_tree(Path::new(FIXTURE), &rig.dirs().claude);
+    rig.backend.poll_now();
+    rig.sessions_until("the sessions written after the start", |rows| rows.len() == 2);
+}

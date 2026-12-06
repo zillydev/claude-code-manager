@@ -3,8 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::hosts::{Clock, wall_clock};
 use crate::persist::{ConfigDir, Opener, ZedOpener};
+use crate::timing;
 
 use super::programs::LoginPath;
 use super::zone::{OffsetAt, os_offset_at};
@@ -35,6 +38,10 @@ pub struct RealConfig {
     pub dev_build: bool,
     /// The UTC offset in effect at a local minute, for global find's `before:`/`after:` dates.
     pub local_offset: OffsetAt,
+    /// Epoch milliseconds for every stamp the backend makes (activity, unread, parked, exits, composer edits).
+    pub clock: Clock,
+    /// How often the poller re-discovers unprompted; `None` runs it only when woken, and a test calls `poll_now`.
+    pub poll_interval: Option<Duration>,
 }
 
 /// The roots and agy's home the environment names.
@@ -103,6 +110,8 @@ impl RealConfig {
             opener,
             dev_build: cfg!(debug_assertions),
             local_offset: os_offset_at(),
+            clock: wall_clock(),
+            poll_interval: Some(timing::DISCOVERY_POLL),
         })
     }
 }

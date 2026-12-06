@@ -17,6 +17,11 @@ use crate::util::lock;
 /// Epoch milliseconds, as the backend reads them.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The system clock in epoch milliseconds, the production `Clock`.
+pub fn wall_clock() -> Clock {
+    Arc::new(crate::util::now_ms::<i64>)
+}
+
 /// The git branch checked out in a folder, if it is in a repository.
 pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
@@ -66,7 +71,7 @@ impl HostStores {
             pending: Arc::new(prompts.clone()),
             infos: Arc::new(MemoryInfos::default()),
             branch_of: Arc::new(|_: &Path| None),
-            clock: Arc::new(crate::util::now_ms::<i64>),
+            clock: wall_clock(),
         }
     }
 }

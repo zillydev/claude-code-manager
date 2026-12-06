@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use ccm_domain::backend::settings::Config;
 
 use crate::Event;
-use crate::hosts::{Cli, EventSink, HostStores, Hosts, Launch};
+use crate::hosts::{Cli, Clock, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
 use crate::persist::{ComposerStore, ConfigStore, InfoStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
 use crate::store::{DiscoverCache, Roots, Store, branch_of};
@@ -40,6 +40,7 @@ pub(super) struct Shared {
     pub(super) windows: Mutex<Windows>,
     pub(super) status: Mutex<Status>,
     pub(super) offset_at: OffsetAt,
+    pub(super) clock: Clock,
     /// `shutdown` began: nothing new is read or published.
     pub(super) stopping: AtomicBool,
 }
@@ -48,7 +49,7 @@ impl Shared {
     /// Builds everything without touching disk or starting a process; `init` (on the worker) reads what it needs.
     pub(super) fn new(cfg: RealConfig, poller: Sender<Wake>) -> Shared {
         let outbox = Arc::new(Outbox::default());
-        let watch = Arc::new(HostWatch::new(poller));
+        let watch = Arc::new(HostWatch::new(poller, Arc::clone(&cfg.clock)));
         let sink: EventSink = {
             let (outbox, watch) = (Arc::clone(&outbox), Arc::clone(&watch));
             Arc::new(move |events: Vec<Event>| {
@@ -70,9 +71,9 @@ impl Shared {
             pending: Arc::new(pending.clone()),
             infos: Arc::new(InfoStore::new(cfg.config_dir.chat_info_json())),
             branch_of: Arc::new(branch_of),
-            clock: Arc::new(crate::util::now_ms::<i64>),
+            clock: Arc::clone(&cfg.clock),
         };
-        let factory = Arc::new(RealFactory { programs: Arc::clone(&programs) });
+        let factory = Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) });
         let hosts = Hosts::new(factory, launch(&cfg), sink, stores);
         let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
@@ -94,6 +95,7 @@ impl Shared {
             windows: Mutex::default(),
             status: Mutex::new(Status::new(StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)))),
             offset_at: cfg.local_offset,
+            clock: cfg.clock,
             stopping: AtomicBool::new(false),
         }
     }
@@ -106,7 +108,7 @@ impl Shared {
         if let Err(err) = self.meta.startup_sweep() {
             eprintln!("ccm-core: sweeping {}: {err}", self.meta.path().display());
         }
-        if let Err(err) = self.pending.recover(&self.returned, &self.composer, crate::util::now_ms()) {
+        if let Err(err) = self.pending.recover(&self.returned, &self.composer, self.now_ms()) {
             eprintln!("ccm-core: recovering {}: {err}", self.pending.path().display());
         }
         self.hosts.load_infos();
@@ -123,6 +125,10 @@ impl Shared {
 
     pub(super) fn config(&self) -> Config {
         lock(&self.config).clone()
+    }
+
+    pub(super) fn now_ms(&self) -> i64 {
+        (self.clock)()
     }
 
     pub(super) fn stopping(&self) -> bool {

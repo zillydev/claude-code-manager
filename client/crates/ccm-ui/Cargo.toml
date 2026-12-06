@@ -18,6 +18,8 @@ base64.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# TestApp removes its shared fixture layout at exit (`atexit`).
+libc.workspace = true
 
 [lints]
 workspace = true

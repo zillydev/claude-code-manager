@@ -1,0 +1,404 @@
+//! `ccm-replay`: plays one recorded CLI trace (`tests/fixtures/claude-wire/*.jsonl` or `agy-wire/*.jsonl`) as the CLI
+//! that recorded it, for the fault, race and card states a real CLI cannot be made to produce on demand. The test names
+//! the trace; nothing here reads a prompt's text.
+//!
+//!   ccm-replay TRACE [FLAG]... [CLI ARGS]...
+//!
+//! Each recorded stdin line waits for a live line with the same protocol key (Claude: `type` and a request's
+//! `subtype`; agy: the JSON-RPC method) and binds the recorded request ids, uuids and session ids to the live ones;
+//! each recorded output line is written with the live ids. A recorded request answered before any other output
+//! (`initialize`, a setting) is answered as soon as it arrives, even one the trace holds for later. When the client sends a turn input (Claude `user`,
+//! agy `session/prompt`) that a later step expects, the steps before that one are skipped: the client never sent what
+//! they wait for. A live request the trace does not expect gets an empty success, during the trace and after it,
+//! until stdin closes. An agy trace plays its first process only. The first argument that is not a flag below starts
+//! the CLI's own arguments.
+//!
+//!   --hold-before MATCH   wait before the output line containing MATCH until the FIFO named by the `--release` after
+//!   --release FIFO          it is opened for writing and closed again: the writer's open returns once the replay is
+//!                           at the hold. One FIFO per hold; closing stdin at a hold ends the replay
+//!   --append FILE         append FILE's lines (live ids in place) to the session file under $CLAUDE_CONFIG_DIR
+//!   --exit-code N         exit with N, or raise SIGNAL (KILL or TERM), at the trace's end or where `--before` or
+//!   --signal SIGNAL         `--after` says
+//!   --before MATCH, --after MATCH  where the flag before it acts: around the output line containing MATCH
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+use claude_code_manager_core::store::paths::encode_project_dir;
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wire {
+    Claude,
+    Agy,
+}
+
+impl Wire {
+    /// What pairs a recorded stdin line with a live one.
+    fn key(self, v: &Value) -> String {
+        match self {
+            Wire::Claude => format!("{}/{}/{}", v["type"], v["request"]["subtype"], v["response"]["request_id"]),
+            Wire::Agy => v.get("method").map_or_else(|| format!("response/{}", v["id"]), Value::to_string),
+        }
+    }
+
+    /// Where a request from the client keeps its id. agy numbers its own requests from 1 too, and a client's answer
+    /// echoes that id, so only a line with a method is a request.
+    fn request_at(self, v: &Value) -> Option<&'static str> {
+        match self {
+            Wire::Claude => (v["type"] == "control_request").then_some("/request_id"),
+            Wire::Agy => (v.get("method").is_some() && v.get("id").is_some()).then_some("/id"),
+        }
+    }
+
+    /// Where an answer to the client's request names that request.
+    fn answer_at(self, v: &Value) -> Option<&'static str> {
+        match self {
+            Wire::Claude => (v["type"] == "control_response").then_some("/response/request_id"),
+            Wire::Agy => v.get("method").is_none().then_some("/id"),
+        }
+    }
+
+    /// What starts a turn.
+    fn turn_input(self, v: &Value) -> bool {
+        match self {
+            Wire::Claude => v["type"] == "user",
+            Wire::Agy => v["method"] == "session/prompt",
+        }
+    }
+
+    /// Answers a live request the trace does not expect with an empty success; anything else is dropped.
+    fn acknowledge(self, v: &Value) -> Result<(), String> {
+        let Some(id) = self.request_at(v).and_then(|at| v.pointer(at)) else { return Ok(()) };
+        emit(
+            &match self {
+                Wire::Claude => json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
+                Wire::Agy => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            }
+            .to_string(),
+        )
+    }
+}
+
+/// Each recorded request whose answer comes before any other output, by index, with its answer's index.
+fn immediate(wire: Wire, steps: &[Step]) -> HashMap<usize, usize> {
+    let mut pairs = HashMap::new();
+    for (i, step) in steps.iter().enumerate().filter(|(_, s)| s.input) {
+        let Some(id) = wire.request_at(&step.v).and_then(|at| step.v.pointer(at)) else { continue };
+        for (k, out) in steps.iter().enumerate().skip(i + 1).filter(|(_, s)| !s.input) {
+            match wire.answer_at(&out.v).and_then(|at| out.v.pointer(at)) {
+                Some(answers) if answers == id => {
+                    pairs.insert(i, k);
+                    break;
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+    }
+    pairs
+}
+
+/// One recorded line: what the CLI read (`input`) or wrote, as recorded.
+struct Step {
+    input: bool,
+    raw: String,
+    v: Value,
+    key: String,
+}
+
+enum Act {
+    Append(PathBuf),
+    Exit(i32),
+    Signal(i32),
+}
+
+enum At {
+    Before(String),
+    After(String),
+    End,
+}
+
+#[derive(Default)]
+struct Plan {
+    trace: PathBuf,
+    /// Each hold's match and the FIFO that releases it.
+    holds: VecDeque<(String, Option<PathBuf>)>,
+    acts: Vec<(Act, At)>,
+    cli_args: Vec<String>,
+}
+
+/// Recorded ids to live ones: a response's id structurally, uuids and session ids as text.
+struct Live {
+    wire: Wire,
+    session: Option<String>,
+    responses: HashMap<String, Value>,
+    text: Vec<(String, String)>,
+}
+
+/// The replay waits at a hold, and stdin has closed: whichever sets its flag second ends the process.
+static HOLDING: AtomicBool = AtomicBool::new(false);
+static STDIN_CLOSED: AtomicBool = AtomicBool::new(false);
+
+fn main() {
+    if let Err(why) = run() {
+        eprintln!("ccm-replay: {why}");
+        std::process::exit(2);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut plan = parse(std::env::args().skip(1).collect())?;
+    let text = std::fs::read_to_string(&plan.trace).map_err(|e| format!("{}: {e}", plan.trace.display()))?;
+    let (wire, steps, recorded) = load(&text)?;
+    let session = session_arg(&plan.cli_args);
+    let text = recorded.zip(session.clone()).into_iter().collect();
+    let mut live = Live { wire, session, responses: HashMap::new(), text };
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+        STDIN_CLOSED.store(true, Ordering::SeqCst);
+        if HOLDING.load(Ordering::SeqCst) {
+            std::process::exit(0);
+        }
+    });
+    let immediate = immediate(wire, &steps);
+    let answered: HashSet<usize> = immediate.values().copied().collect();
+    let mut pending: VecDeque<Value> = VecDeque::new();
+    // Requests answered on arrival ahead of their place in the trace.
+    let mut consumed = HashSet::new();
+    let mut i = 0;
+    while let Some(step) = steps.get(i) {
+        if consumed.contains(&i) {
+            i += 1;
+            continue;
+        }
+        if !step.input {
+            if !answered.contains(&i) {
+                play(&mut plan, &live, &step.raw)?;
+            }
+            i += 1;
+            continue;
+        }
+        let got = match pending.iter().position(|l| wire.key(l) == step.key) {
+            Some(at) => pending.remove(at),
+            None => loop {
+                let Ok(line) = lines.recv() else { std::process::exit(0) };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let k = wire.key(&v);
+                if k == step.key {
+                    break Some(v);
+                }
+                let later = (i + 1..steps.len()).find(|&j| steps[j].input && steps[j].key == k && !consumed.contains(&j));
+                match later {
+                    // The client waits on this answer (Claude holds the first prompt for `get_settings`).
+                    Some(j) if immediate.contains_key(&j) => {
+                        live.bind(&steps[j].v, &v);
+                        play(&mut plan, &live, &steps[immediate[&j]].raw)?;
+                        consumed.insert(j);
+                    }
+                    Some(j) if wire.turn_input(&v) && !wire.turn_input(&step.v) => {
+                        i = j;
+                        break Some(v);
+                    }
+                    Some(_) => pending.push_back(v),
+                    None => wire.acknowledge(&v)?,
+                }
+            },
+        };
+        if let Some(got) = got {
+            live.bind(&steps[i].v, &got);
+        }
+        if let Some(&answer) = immediate.get(&i) {
+            play(&mut plan, &live, &steps[answer].raw)?;
+        }
+        i += 1;
+    }
+    act(&mut plan.acts, |a| matches!(a, At::End), &live)?;
+    for v in pending.into_iter().chain(lines.into_iter().filter_map(|l| serde_json::from_str::<Value>(&l).ok())) {
+        wire.acknowledge(&v)?;
+    }
+    Ok(())
+}
+
+/// Writes one recorded output line with the live ids, after the holds and acts placed before it and before the acts
+/// placed after it.
+fn play(plan: &mut Plan, live: &Live, raw: &str) -> Result<(), String> {
+    if plan.holds.front().is_some_and(|(m, _)| raw.contains(m.as_str()))
+        && let Some((_, Some(fifo))) = plan.holds.pop_front()
+    {
+        hold(&fifo)?;
+    }
+    act(&mut plan.acts, |a| matches!(a, At::Before(m) if raw.contains(m.as_str())), live)?;
+    emit(&live.rewrite(raw))?;
+    act(&mut plan.acts, |a| matches!(a, At::After(m) if raw.contains(m.as_str())), live)
+}
+
+fn parse(args: Vec<String>) -> Result<Plan, String> {
+    let mut args = args.into_iter();
+    let mut plan = Plan { trace: args.next().ok_or("usage: ccm-replay TRACE [FLAG]... [CLI ARGS]...")?.into(), ..Plan::default() };
+    let mut args = args.peekable();
+    while let Some(flag) = args.next_if(|a| FLAGS.contains(&a.as_str())) {
+        let value = args.next().ok_or(format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--hold-before" => plan.holds.push_back((value, None)),
+            "--release" => match plan.holds.back_mut() {
+                Some((_, fifo @ None)) => *fifo = Some(value.into()),
+                _ => return Err("each --release follows its own --hold-before".into()),
+            },
+            "--append" => plan.acts.push((Act::Append(value.into()), At::End)),
+            "--exit-code" => plan.acts.push((Act::Exit(value.parse().map_err(|_| format!("--exit-code {value}"))?), At::End)),
+            "--signal" => plan.acts.push((Act::Signal(signal(&value)?), At::End)),
+            place => {
+                let Some((_, at)) = plan.acts.last_mut() else {
+                    return Err(format!("{place} follows no --append, --exit-code or --signal"));
+                };
+                *at = if place == "--before" { At::Before(value) } else { At::After(value) };
+            }
+        }
+    }
+    if plan.acts.iter().any(|(a, at)| matches!((a, at), (Act::Append(_), At::End))) {
+        return Err("--append needs --before or --after".into());
+    }
+    if plan.holds.iter().any(|(_, fifo)| fifo.is_none()) {
+        return Err("each --hold-before needs its own --release".into());
+    }
+    plan.cli_args = args.collect();
+    Ok(plan)
+}
+
+const FLAGS: [&str; 7] = ["--hold-before", "--release", "--append", "--exit-code", "--signal", "--before", "--after"];
+
+fn signal(name: &str) -> Result<i32, String> {
+    match name.trim_start_matches("SIG") {
+        "KILL" => Ok(libc::SIGKILL),
+        "TERM" => Ok(libc::SIGTERM),
+        other => Err(format!("--signal {other}: KILL or TERM")),
+    }
+}
+
+/// The trace's wire, its steps in order, and the session id a Claude recording was started on.
+fn load(text: &str) -> Result<(Wire, Vec<Step>, Option<String>), String> {
+    let lines: Vec<Value> = text.lines().filter(|l| !l.trim().is_empty()).map(parsed).collect::<Result<_, _>>()?;
+    let agy = lines.first().filter(|v| v.get("msg").is_some()).map(|v| v["proc"].clone());
+    let wire = if agy.is_some() { Wire::Agy } else { Wire::Claude };
+    let step = |input: bool, raw: String| parsed(&raw).map(|v| Step { input, key: wire.key(&v), raw, v });
+    let steps: Vec<_> = match &agy {
+        Some(proc) => lines.iter().filter(|v| &v["proc"] == proc).map(|v| step(v["dir"] == "out", v["msg"].to_string())).collect(),
+        None => lines
+            .iter()
+            .filter_map(|v| match (v["stdin"].as_str(), v["stdout"].as_str()) {
+                (Some(raw), _) => Some(step(true, raw.to_owned())),
+                (_, Some(raw)) => Some(step(false, raw.to_owned())),
+                _ => None,
+            })
+            .collect(),
+    };
+    let args: Vec<String> =
+        lines.iter().filter_map(|v| v["meta"]["args"].as_array()).flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+    Ok((wire, steps.into_iter().collect::<Result<_, _>>()?, session_arg(&args)))
+}
+
+fn session_arg(args: &[String]) -> Option<String> {
+    args.iter().position(|a| a == "--session-id" || a == "--resume").and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn parsed(line: &str) -> Result<Value, String> {
+    serde_json::from_str(line).map_err(|e| format!("{e}: {line}"))
+}
+
+impl Live {
+    fn bind(&mut self, rec: &Value, live: &Value) {
+        let request = |v: &Value| self.wire.request_at(v).and_then(|at| v.pointer(at)).cloned();
+        if let (Some(r), Some(l)) = (request(rec), request(live)) {
+            self.responses.insert(r.to_string(), l.clone());
+        }
+        for k in ["/uuid", "/session_id", "/params/sessionId"] {
+            if let (Some(r), Some(l)) = (rec.pointer(k).and_then(Value::as_str), live.pointer(k).and_then(Value::as_str))
+                && r != l
+                && !self.text.iter().any(|(from, _)| from == r)
+            {
+                self.text.push((r.to_owned(), l.to_owned()));
+            }
+        }
+    }
+
+    /// A recorded line with the live ids: a response's id structurally, then every bound uuid and session id as text.
+    fn rewrite(&self, raw: &str) -> String {
+        let mut v = parsed(raw).unwrap_or(Value::Null);
+        let at = self.wire.answer_at(&v);
+        let live = at.and_then(|at| v.pointer(at)).and_then(|id| self.responses.get(&id.to_string())).cloned();
+        let mut line = match (live, at.and_then(|at| v.pointer_mut(at))) {
+            (Some(live), Some(id)) => {
+                *id = live;
+                v.to_string()
+            }
+            _ => raw.to_owned(),
+        };
+        for (from, to) in &self.text {
+            line = line.replace(from.as_str(), to);
+        }
+        line
+    }
+}
+
+fn emit(line: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| format!("stdout: {e}"))
+}
+
+/// Blocks until a writer opens `fifo` and closes it again, or until stdin closes, which ends the replay.
+fn hold(fifo: &PathBuf) -> Result<(), String> {
+    HOLDING.store(true, Ordering::SeqCst);
+    if STDIN_CLOSED.load(Ordering::SeqCst) {
+        std::process::exit(0);
+    }
+    let opened = std::fs::File::open(fifo).and_then(|mut r| r.read_to_end(&mut Vec::new()));
+    HOLDING.store(false, Ordering::SeqCst);
+    opened.map(drop).map_err(|e| format!("{}: {e}", fifo.display()))
+}
+
+/// Runs the acts `here` picks, in the order they were given.
+fn act(acts: &mut Vec<(Act, At)>, here: impl Fn(&At) -> bool, live: &Live) -> Result<(), String> {
+    let (now, later): (Vec<_>, Vec<_>) = std::mem::take(acts).into_iter().partition(|(_, at)| here(at));
+    *acts = later;
+    for (what, _) in now {
+        match what {
+            Act::Append(file) => append(&file, live)?,
+            Act::Exit(code) => {
+                eprintln!("ccm-replay: exiting {code} on purpose");
+                std::process::exit(code);
+            }
+            Act::Signal(sig) => {
+                eprintln!("ccm-replay: raising signal {sig} on purpose");
+                // SAFETY: raise only delivers a signal to this process.
+                unsafe { libc::raise(sig) };
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Appends `file`'s lines, live ids in place, to the session file the real CLI writes for this cwd.
+fn append(file: &PathBuf, live: &Live) -> Result<(), String> {
+    let (Wire::Claude, Some(session)) = (live.wire, &live.session) else {
+        return Err("--append needs a Claude trace and --session-id".into());
+    };
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").ok_or("--append needs CLAUDE_CONFIG_DIR")?;
+    let cwd = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
+    let dir = PathBuf::from(config).join("projects").join(encode_project_dir(&cwd.to_string_lossy()));
+    let lines = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let body: String = lines.lines().filter(|l| !l.trim().is_empty()).map(|l| live.rewrite(l) + "\n").collect();
+    let path = dir.join(format!("{session}.jsonl"));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
+        .and_then(|mut out| out.write_all(body.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
