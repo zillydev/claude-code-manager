@@ -4,12 +4,16 @@
 pub mod delete;
 pub mod discover;
 pub mod fork;
+pub mod line;
+pub mod payload;
 pub mod presence;
 pub mod proto;
 pub mod swarm;
 pub mod tail;
 pub mod transcript;
 pub use discover::cli_sessions;
+pub(crate) use line::{for_each_line, lenient, lenient_each};
+pub use line::{Media, StepLine, ToolCallLine};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,9 +22,9 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::Deserialize;
 use uuid::Uuid;
 
+use self::payload::error_of;
 use self::proto::Message;
 use super::paths;
 use crate::session::event::USER_BLOCKING_TOOLS;
@@ -277,11 +281,7 @@ fn step_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, DbStep)> {
     let error_details: Option<Vec<u8>> = row.get(4)?;
     let payload: Option<Vec<u8>> = row.get(5)?;
     let meta = metadata.as_deref().and_then(Message::parse);
-    let error = error_details
-        .as_deref()
-        .and_then(Message::parse)
-        .and_then(|m| m.str(2).or_else(|| m.str(3)).map(str::to_string))
-        .filter(|e| !e.is_empty());
+    let error = error_details.as_deref().and_then(error_of);
     let calls = payload
         .as_deref()
         .and_then(Message::parse)
@@ -438,106 +438,6 @@ impl LastStep {
 /// The database's newest conversation step. A checkpoint is bookkeeping, not a move.
 pub fn last_step(conn: &Connection) -> rusqlite::Result<Option<LastStep>> {
     Ok(read_last_steps(conn)?.iter().find(|s| s.kind() != StepKind::Checkpoint).map(LastStep::of_db))
-}
-
-/// A field read as its default when the export holds some other shape there: one odd field must not cost the step.
-pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
-}
-
-/// A list whose odd elements read as defaults in place, since a call is paired with its result by position.
-pub(crate) fn lenient_each<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let items: Vec<serde_json::Value> = lenient(d)?;
-    Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
-}
-
-/// Media as the paths or URIs listed, bare or inside an object.
-fn media_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    let items: Vec<serde_json::Value> = lenient(d)?;
-    let named = |item: &serde_json::Value| ["path", "uri"].iter().find_map(|k| item.get(k)?.as_str().map(str::to_string));
-    Ok(items
-        .into_iter()
-        .filter_map(|item| match item {
-            serde_json::Value::String(s) => Some(s),
-            other => named(&other),
-        })
-        .collect())
-}
-
-/// One line of `transcript_full.jsonl`: a step as `agy` exports it.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct StepLine {
-    pub step_index: u64,
-    #[serde(default, deserialize_with = "lenient")]
-    pub source: String,
-    #[serde(rename = "type", default, deserialize_with = "lenient")]
-    pub kind: String,
-    #[serde(default, deserialize_with = "lenient")]
-    pub status: String,
-    #[serde(default, deserialize_with = "lenient")]
-    pub created_at: Option<DateTime<Utc>>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub content: String,
-    #[serde(default, deserialize_with = "lenient")]
-    pub thinking: String,
-    #[serde(default, deserialize_with = "lenient")]
-    pub model: String,
-    #[serde(default, deserialize_with = "lenient")]
-    pub input_tokens: u64,
-    #[serde(default, deserialize_with = "lenient")]
-    pub cache_read_tokens: u64,
-    #[serde(default, deserialize_with = "lenient")]
-    pub output_tokens: u64,
-    #[serde(default, deserialize_with = "lenient_each")]
-    pub tool_calls: Vec<ToolCallLine>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub error: Option<String>,
-    #[serde(default, deserialize_with = "media_refs")]
-    pub media: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ToolCallLine {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub args: serde_json::Value,
-}
-
-impl StepLine {
-    pub fn step_kind(&self) -> StepKind {
-        StepKind::of_line(&self.kind)
-    }
-}
-
-/// Call `each` with every whole line of the export, in file order. A last line still being written
-/// is left for the next read. Returns the bytes consumed.
-pub(crate) fn for_each_line<'de, T: Deserialize<'de>>(
-    buf: &'de [u8],
-    mut each: impl FnMut(T),
-) -> u64 {
-    let mut consumed = 0usize;
-    for line in buf.split_inclusive(|b| *b == b'\n') {
-        let whole = line.ends_with(b"\n");
-        let text = line.trim_ascii();
-        if !text.is_empty() {
-            match serde_json::from_slice::<T>(text) {
-                Ok(v) => each(v),
-                Err(_) if !whole => break,
-                Err(_) => {}
-            }
-        }
-        consumed += line.len();
-    }
-    consumed as u64
 }
 
 /// A tool's name as the rest of the app knows it: `agy` prefixes some with their API namespace.
@@ -814,7 +714,7 @@ mod tests {
         assert_eq!((step.input_tokens, step.cache_read_tokens, step.output_tokens), (0, 0, 7));
         let calls: Vec<&str> = step.tool_calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(calls, vec!["read_file", "", "run_command"], "an odd call keeps its place: results pair by position");
-        assert_eq!(step.media, vec!["/a.png", "file:///b.png"]);
+        assert_eq!(step.media, vec![Media::File("/a.png".into()), Media::File("file:///b.png".into())]);
         // Without an index it is not a step.
         assert!(serde_json::from_str::<StepLine>(r#"{"type":"USER_INPUT"}"#).is_err());
     }

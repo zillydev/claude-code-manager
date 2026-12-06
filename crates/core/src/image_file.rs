@@ -50,10 +50,18 @@ pub fn read_image_at(path: &str, home: Option<&Path>, cap: u64) -> Result<Render
         return Err("too_large".into());
     }
     let bytes = std::fs::read(&real).map_err(|_| "not_found")?;
-    Ok(RenderedImage {
-        media_type: mt.to_string(),
-        data: base64::engine::general_purpose::STANDARD.encode(bytes),
-    })
+    image_from_bytes(mt, &bytes, cap)
+}
+
+/// An image a session keeps inline rather than in a file, under the same cap. Errors are `not_image` and `too_large`.
+pub fn image_from_bytes(media_type: &str, bytes: &[u8], cap: u64) -> Result<RenderedImage, String> {
+    if !media_type.starts_with("image/") || bytes.is_empty() {
+        return Err("not_image".into());
+    }
+    if bytes.len() as u64 > cap {
+        return Err("too_large".into());
+    }
+    Ok(RenderedImage { media_type: media_type.to_string(), data: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! knows of it. One `agy` has not summarised yet (a fresh fork, one with no steps) is listed from its own files.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,10 +13,11 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::payload::read_missing;
 use super::{
     agy_step_uuid, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
     read_meta, stat,
-    summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, SummaryRow,
+    summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, StepLine, SummaryRow,
 };
 use crate::session::summary::{truncate_title, SessionSummary};
 use crate::store::{par, paths, ActivitySample, External, Found, Provider};
@@ -103,24 +104,47 @@ struct SlimCall {
     name: String,
 }
 
+impl From<StepLine> for Slim<'_> {
+    fn from(l: StepLine) -> Self {
+        Slim {
+            step_index: l.step_index,
+            kind: Cow::Owned(l.kind),
+            status: Cow::Owned(l.status),
+            created_at: l.created_at,
+            content: Cow::Owned(l.content),
+            input_tokens: l.input_tokens,
+            cache_read_tokens: l.cache_read_tokens,
+            tool_calls: l.tool_calls.into_iter().map(|c| SlimCall { name: c.name }).collect(),
+        }
+    }
+}
+
 fn load_facts(files: &SessionFiles) -> Facts {
     let mut facts = Facts::default();
-    let db = open_db_ro(&files.db).and_then(|conn| Ok((read_meta(&conn)?, last_step(&conn)?)));
+    let export = std::fs::read(files.transcript()).ok();
+    let mut lines: Vec<Slim<'_>> = Vec::new();
+    super::for_each_line(export.as_deref().unwrap_or_default(), |line| lines.push(line));
+    // The same lines the transcript reads: the database fills in the steps the export lacks.
+    let in_export: BTreeSet<u64> = lines.iter().map(|l| l.step_index).collect();
+    let db = open_db_ro(&files.db).and_then(|conn| Ok((read_meta(&conn)?, last_step(&conn)?, read_missing(&conn, &in_export)?)));
     let mut last: Option<LastStep> = None;
     match db {
-        Ok((meta, newest)) => {
+        Ok((meta, newest, rebuilt)) => {
             facts.meta = meta;
             last = newest;
+            if !rebuilt.is_empty() {
+                lines.extend(rebuilt.into_iter().map(Slim::from));
+                lines.sort_by_key(|l| l.step_index);
+            }
         }
         Err(e) => facts.warning = Some(format!("{}: {e}", files.db.display())),
     }
 
-    let export = std::fs::read(files.transcript()).ok();
     facts.unreadable = facts.warning.is_some() && export.is_none();
     let fork_step = facts.meta.fork.map(|(_, step)| step);
     let mut any_prompt: Option<String> = None;
     let mut exported: Option<LastStep> = None;
-    super::for_each_line(export.as_deref().unwrap_or_default(), |line: Slim<'_>| {
+    let mut fold = |line: Slim<'_>| {
         let kind = StepKind::of_line(&line.kind);
         match kind {
             StepKind::UserInput => {
@@ -149,7 +173,8 @@ fn load_facts(files: &SessionFiles) -> Facts {
                 at: line.created_at,
             });
         }
-    });
+    };
+    lines.into_iter().for_each(&mut fold);
     if facts.latest_prompt.is_none() {
         facts.latest_prompt = any_prompt;
     }
@@ -403,6 +428,34 @@ mod tests {
         let s = by_id(&found, bare);
         assert_eq!((s.title.as_str(), s.project_label.as_str()), ("a session agy has not summarised yet", "other"));
         assert!(!s.awaiting_input, "a prompt hands agy the move");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_row_reads_the_steps_its_export_lacks_from_the_database() {
+        let root = temp_root("discover-no-export");
+        let id = Uuid::new_v4();
+        let mut s = Fixture::new(&root, id, "/work/app");
+        s.user("list the files").planner("", &[("run_command", json!({ "CommandLine": "ls" }))]).result("a.rs").planner("Done.", &[]);
+        let files = s.write();
+        let export = std::fs::read_to_string(files.transcript()).unwrap();
+        let lines: Vec<&str> = export.lines().collect();
+        let (first, call) = (lines[0], lines[1]);
+        let row = |export: Option<String>| {
+            match export {
+                Some(text) => std::fs::write(files.transcript(), text).unwrap(),
+                None => std::fs::remove_file(files.transcript()).unwrap(),
+            }
+            let found = discover(&root).unwrap();
+            let row = by_id(&found, id);
+            (row.title.clone(), row.total_tokens, found.tools.get("run_command").copied())
+        };
+        let want = ("list the files".to_string(), 1003 + 200, Some(1));
+        assert_eq!(row(Some(export.clone())), want, "the whole export");
+        assert_eq!(row(Some(format!("{first}\n"))), want, "an export that stops short");
+        assert_eq!(row(Some(call.to_string())), want, "a lone line with no newline is read once");
+        assert_eq!(row(Some("not json\n{\"half\n".to_string())), want, "an export with no readable line");
+        assert_eq!(row(None), want, "no export");
         std::fs::remove_dir_all(&root).ok();
     }
 

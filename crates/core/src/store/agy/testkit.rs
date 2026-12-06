@@ -1,4 +1,4 @@
-//! Builds an Agy root the way `agy` 1.5.15 lays one out, for tests: a real SQLite database with
+//! Builds an Agy root the way `agy` 1.5.15–1.5.25 lays one out, for tests: a real SQLite database with
 //! protobuf blobs per session, its JSONL export, and `conversation_summaries.db`.
 
 use std::path::{Path, PathBuf};
@@ -8,8 +8,9 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
 
-use super::proto::{encode, encode_timestamp, path_to_uri, Field, Value};
-use super::{SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, GENERIC, PLANNER_RESPONSE, SYSTEM_MESSAGE, USER_INPUT};
+use super::proto::{encode, encode_timestamp, path_to_uri, uri_to_path, Field, Value};
+use super::transcript::system_body;
+use super::{user_text, SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, GENERIC, PLANNER_RESPONSE, SYSTEM_MESSAGE, USER_INPUT};
 
 pub fn temp_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("ccm-agy-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
@@ -249,12 +250,25 @@ impl Fixture {
         let (trajectory, cascade, execution) = (self.trajectory_id.to_string(), from.to_string(), step.execution.to_string());
         let provenance = encode(&[bytes(1, trajectory.as_bytes()), varint(2, from_idx), bytes(4, cascade.as_bytes())]);
         let call = step.call.as_ref().map(encode_call);
-        let mut fields = vec![bytes(1, &created), varint(3, 2)];
+        let source = match step.step_type {
+            USER_INPUT => 4,
+            SYSTEM_MESSAGE | CHECKPOINT => 5,
+            _ => 2,
+        };
+        let tokens = |key: &str| step.line.as_ref().and_then(|l| l.get(key)).and_then(Json::as_u64);
+        let usage = tokens("input_tokens").map(|input| {
+            let (output, cache_read) = (tokens("output_tokens").unwrap_or(0), tokens("cache_read_tokens").unwrap_or(0));
+            encode(&[varint(2, input), varint(3, output), varint(5, cache_read)])
+        });
+        let mut fields = vec![bytes(1, &created), varint(3, source)];
         if let Some(call) = &call {
             fields.push(bytes(4, call));
         }
         if matches!(step.status, DONE | ERROR | CANCELED) {
             fields.push(bytes(8, &completed));
+        }
+        if let Some(usage) = &usage {
+            fields.push(bytes(9, usage));
         }
         fields.push(bytes(12, execution.as_bytes()));
         fields.push(bytes(20, &provenance));
@@ -264,17 +278,32 @@ impl Fixture {
         encode(&fields)
     }
 
+    /// The whole step, as `agy` stores it beside its exported line: each kind's text where the export copies it from.
     fn payload(&self, step: &Step, metadata: &[u8]) -> Vec<u8> {
         let text = |key: &str| step.line.as_ref().and_then(|l| l.get(key)).and_then(Json::as_str).unwrap_or_default().to_string();
+        let content = text("content");
+        // agy keeps a copy of each image a line names in the row: `{1: media type, 2: bytes}`.
+        let media = step.line.as_ref().and_then(|l| l.get("media")).and_then(Json::as_array).cloned().unwrap_or_default();
+        let images: Vec<Vec<u8>> = media
+            .iter()
+            .filter_map(Json::as_str)
+            .filter_map(|m| std::fs::read(uri_to_path(m).unwrap_or_else(|| m.to_string())).ok())
+            .map(|b| encode(&[bytes(1, b"image/png"), bytes(2, &b)]))
+            .collect();
         let body = match step.step_type {
             PLANNER_RESPONSE => {
                 let calls: Vec<Vec<u8>> = step.calls.iter().map(encode_call).collect();
                 let thinking = text("thinking");
-                let mut fields = vec![bytes(3, thinking.as_bytes())];
+                let mut fields = vec![bytes(1, content.as_bytes()), bytes(3, thinking.as_bytes())];
                 fields.extend(calls.iter().map(|c| bytes(7, c)));
                 Some((20, encode(&fields)))
             }
-            USER_INPUT => Some((19, encode(&[bytes(2, text("content").as_bytes())]))),
+            USER_INPUT => Some((19, with_images(vec![bytes(2, user_text(&content).as_bytes())], &images, 9))),
+            // A failed step's output stays empty: the export's text comes from its `error_details`.
+            GENERIC if step.error.is_some() => Some((140, Vec::new())),
+            GENERIC => Some((140, encode(&[bytes(2, &with_images(vec![bytes(1, content.as_bytes())], &images, 4))]))),
+            SYSTEM_MESSAGE => Some((114, encode(&[bytes(1, system_body(&content).as_bytes())]))),
+            CHECKPOINT => Some((30, encode(&[bytes(5, content.as_bytes())]))),
             _ => None,
         };
         let mut fields = vec![varint(1, step.step_type as u64), varint(4, step.status as u64), bytes(5, metadata)];
@@ -355,6 +384,12 @@ impl Fixture {
         }
         files
     }
+}
+
+/// `fields`, then each image as field `number`.
+fn with_images<'a>(mut fields: Vec<Field<'a>>, images: &'a [Vec<u8>], number: u32) -> Vec<u8> {
+    fields.extend(images.iter().map(|i| bytes(number, i)));
+    encode(&fields)
 }
 
 fn encode_call((id, name, args): &Call) -> Vec<u8> {

@@ -7,10 +7,11 @@ use uuid::Uuid;
 
 use super::super::{
     agy_step_uuid, conversation_name_on_disk, pick_title, split_model_effort, strip_step_timestamps, summaries, tool_name,
-    typed_prompt, user_text, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
+    typed_prompt, user_text, Media, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
 use super::system::{notices, spawned_conversation, system_body, task_failed, task_step};
 use super::{load, read_manifests, Loaded, Pairing, StepView, CANCELED_TEXT};
+use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
 use crate::session::display::tool_input_summary;
 use crate::session::render::{
     EffortUsage, ModelUsage, RenderedBlock, RenderedImage, RenderedSession, RenderedTurn, SessionStats, TokenBreakdown,
@@ -25,7 +26,11 @@ fn saved_output(files: &SessionFiles, step_index: u64) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_string())
 }
 
-fn image_at(files: &SessionFiles, media: &str) -> Option<RenderedImage> {
+fn image_at(files: &SessionFiles, media: &Media) -> Option<RenderedImage> {
+    let media = match media {
+        Media::File(file) => file,
+        Media::Inline { media_type, bytes } => return image_from_bytes(media_type, bytes, MAX_IMAGE_BYTES).ok(),
+    };
     let path = match super::super::proto::uri_to_path(media) {
         Some(p) => p,
         None if Path::new(media).is_absolute() => media.to_string(),

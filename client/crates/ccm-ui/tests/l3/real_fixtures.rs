@@ -88,6 +88,20 @@ fn a_call_its_cli_died_in_stays_unresolved() {
     assert!(matches!(tool_calls(&turns).last(), Some(("Bash", None))), "{:?}", tool_calls(&turns));
 }
 
+/// `agy -p` (1.5.25) writes no `transcript_full.jsonl`: the session opens from its database alone.
+#[test]
+fn an_agy_session_with_no_export_opens_with_its_tool_cards() {
+    let mut app = TestApp::read_only();
+    let turns = open(&mut app, "agy-tool-cards");
+    let calls = tool_calls(&turns);
+    let names: Vec<&str> = calls.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, ["run_command", "read_file", "run_command", "run_command", "write_file", "edit_file"], "{calls:?}");
+    assert!(calls.iter().all(|(_, r)| r.is_some_and(|r| !r.is_error && !r.text.is_empty())), "{calls:?}");
+    assert!(calls.iter().any(|(_, r)| r.is_some_and(|r| r.text.contains("Shopping: eggs, milk."))), "read notes.md: {calls:?}");
+    let text: String = blocks(&turns).filter_map(|b| if let Block::Text { text } = b { Some(text.as_str()) } else { None }).collect();
+    assert!(text.contains("finished"), "the closing reply: {text}");
+}
+
 #[test]
 fn the_torture_session_opens_whole() {
     let mut app = TestApp::read_only();

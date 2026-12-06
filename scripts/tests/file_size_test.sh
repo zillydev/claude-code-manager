@@ -21,7 +21,7 @@ GRANDFATHERED='1208 crates/core/src/session/render.rs
 1123 crates/app/src/chat/host.rs
 678 crates/core/src/session/reader/view.rs
 767 crates/app/src/chat/protocol.rs
-758 crates/core/src/store/agy/mod.rs'
+658 crates/core/src/store/agy/mod.rs'
 
 # Prod lines: a .rs file's lines before the #[cfg(test)] module that starts its tests, all lines of anything else. A
 # #[cfg(test)] on any other item (a helper fn, a use) counts with it. awk counts a last line with no trailing newline.

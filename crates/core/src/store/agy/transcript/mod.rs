@@ -1,5 +1,6 @@
-//! An Agy session as the transcript the app shows. The JSONL export carries each step's text; the database what it
-//! leaves out: steps Esc canceled, a backgrounded command's final status, the id pairing a result with its call.
+//! An Agy session as the transcript the app shows. The JSONL export carries each step's text, and the database
+//! rebuilds the lines of the steps it lacks (all of them for `agy -p` and ACP runs). The database also adds what lines
+//! leave out: a step's settled status, a backgrounded command's final status, the id pairing a result with its call.
 //!
 //! Reading a session off disk and pairing its calls lives here; turning its steps into turns in `render`, the
 //! `<SYSTEM_MESSAGE>` notices in `system`, spawned subagents in `subagents`, and find and previews in `search`.
@@ -9,12 +10,13 @@ mod search;
 mod subagents;
 mod system;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 
+use super::payload::read_missing;
 use super::{open_db_ro, read_meta, read_steps, stat, DbMeta, DbStep, Progress, SessionFiles, StepKind, StepLine};
 
 pub use render::{open, read, render, Reading};
@@ -44,7 +46,7 @@ pub struct Db {
 #[derive(Debug, Clone)]
 pub struct Loaded {
     pub files: SessionFiles,
-    /// The export's steps, in file order.
+    /// Every step's line, in index order: the export's, and those the database rebuilt where it had none.
     pub lines: Vec<StepLine>,
     /// `None` when the database could not be read; the export then stands alone.
     pub db: Option<Db>,
@@ -62,6 +64,12 @@ pub fn load(db_path: &Path) -> Result<Loaded> {
         super::for_each_line(buf, |l| lines.push(l));
     }
     let db = open_db_ro(&files.db).and_then(|conn| {
+        let exported: BTreeSet<u64> = lines.iter().map(|l| l.step_index).collect();
+        let rebuilt = read_missing(&conn, &exported)?;
+        if !rebuilt.is_empty() {
+            lines.extend(rebuilt);
+            lines.sort_by_key(|l| l.step_index);
+        }
         Ok(Db { meta: read_meta(&conn)?, steps: read_steps(&conn)? })
     });
     let db = match db {
@@ -109,8 +117,8 @@ impl Loaded {
             .sum()
     }
 
-    /// Every step to render, in index order: the exported ones, plus the canceled and failed
-    /// steps only the database kept.
+    /// Every step to render, in index order: those with a line, plus canceled and failed rows that have none (a
+    /// step stored in a format the rebuild does not read).
     fn steps(&self) -> Vec<StepView<'_>> {
         let mut by_idx: BTreeMap<u64, StepView<'_>> = BTreeMap::new();
         for line in &self.lines {

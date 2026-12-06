@@ -63,6 +63,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Antigravity sessions open whole even when agy's transcript export is missing or behind.** `agy -p` and agy 1.5.25's ACP runs write no export, and an export can stop short of its session, so these sessions opened empty or cut off. They now fill in every step from agy's own database, with pasted screenshots and returned images, list under their prompt with their token count, and turn up in global find.
 - **Re-written screenshots at the same path refresh in later turns.** Inline image reads no longer stay cached for the whole session, so when an agent overwrites an image at the same path and names it again in a later turn, the new turn renders the updated image instead of the earlier one.
 - **The "Scroll to top" (↑) button stays visible when scrolled all the way to the bottom** of a long transcript, with enough bottom clearance that it never covers the newest line.
 - **Copy link (and other text copy buttons) work reliably in the installed app.** Text copies now write straight to the macOS pasteboard from the backend instead of relying on WKWebView's `navigator.clipboard`, and a row's open `⋯` menu stays above the row below it during its fade-in so clicking lower items like Copy link never lands on the neighbouring row instead.
