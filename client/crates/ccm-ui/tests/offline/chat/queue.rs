@@ -2,14 +2,14 @@
 //! moves focus to the next prompt's row, and focus stays on that prompt as the withdrawn row leaves and the rows below
 //! move up, so a second Backspace withdraws the row it was meant for. The recorded `queue-withdraw` trace queues three
 //! prompts behind a long reply and answers a `cancel_async_message` for each of the first two with their `cancelled`
-//! lifecycle lines.
+//! lifecycle lines. Follow-ups sent before the CLI says its turn runs wait in the tray from the start.
 
 use ccm_domain::SessionState::Running;
 use ccm_domain::backend::chat::PromptId;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use super::{HOSTED, enter, sent};
+use super::{HOSTED, enter, on_its_way, sent};
 use crate::support::{Replay, SHIFT, Seed, focused, press, settle, type_text};
 
 fn queued(rt: &Runtime<State>) -> Vec<(PromptId, String)> {
@@ -50,4 +50,21 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
     assert_eq!(withdrawals, 2, "the second Backspace took the row it was meant for: {}", app.wire(HOSTED));
     let wire = app.wire(HOSTED);
     assert!(wire.find(first.0.as_str()).is_some() && wire.rfind(second.0.as_str()) > wire.rfind(first.0.as_str()), "first, then second");
+}
+
+/// Sent after the CLI has the first prompt and before it says the turn runs (the row reads Running, the box's run is
+/// idle), each follow-up waits in the tray as it is sent, and stays there as Claude queues it.
+#[test]
+fn follow_ups_sent_before_the_cli_says_it_runs_wait_in_the_tray() {
+    let mut app = on_its_way("claude-wire/queue-withdraw", "Count to three hundred.");
+    for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
+        type_text(&mut app.rt, text);
+        enter(&mut app.rt);
+    }
+    // The CLI is held, so this is the box's own verdict, before Claude says anything of them.
+    app.pump_until("three in the tray as they are sent", |rt| queued(rt).len() == 3);
+    app.release("running");
+    app.pump_until("three queued by Claude", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
+    let withdrawable = app.rt.state.chat().map_or(0, |c| c.withdrawable().len());
+    assert_eq!(withdrawable, 3, "Claude's queue and the tray agree");
 }

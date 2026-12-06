@@ -118,6 +118,9 @@ pub fn busy(seed: Seed, name: &str) -> TestApp {
     app
 }
 
+/// What a held turn waits before to keep its CLI from saying it runs: it has the prompt, and the box's run is still idle.
+pub const BEFORE_RUNNING: &str = "\"subtype\":\"session_state_changed\",\"state\":\"running\"";
+
 /// What a Stop sends a Claude CLI.
 pub const INTERRUPT: &str = "\"subtype\":\"interrupt\"";
 

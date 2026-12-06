@@ -141,7 +141,7 @@ impl SessionChat {
 
     /// A host's snapshot replaces what the fold knew of it; the composer's own debts (unclaimed texts, recall) stay.
     fn restore(&mut self, s: &ChatSnapshot) {
-        self.live = LiveTurn::from_snapshot(s);
+        self.live.restore(s);
         self.needs_snapshot = false;
         // The same cards keep their state (highlight, dwell, the answer in flight).
         if !self.lock.cards().map(|(c, _)| &c.id).eq(s.requests.iter().map(|c| &c.id)) {
@@ -213,9 +213,10 @@ impl SessionChat {
         matches!(self.phase, HostPhase::Starting | HostPhase::Live | HostPhase::Closing)
     }
 
-    /// A turn runs, or the host starts for a sent prompt: a new prompt waits behind it.
+    /// A turn runs or is on its way (the host starts for a sent prompt, or its CLI has one to answer next): a new prompt
+    /// waits behind it.
     pub fn busy(&self) -> bool {
-        self.run != RunState::Idle || self.starting()
+        self.run != RunState::Idle || self.starting() || self.live.turn_pending()
     }
 
     /// Work that outlived its turn runs on in the host: Claude's background tasks, Agy's detached work.

@@ -1,12 +1,12 @@
 //! Races the box wins only by its order: a Stop while the host starts keeps the draft and hands the prompt back ahead of
-//! it; ⌃↩ with text queues it and interrupts the reply so it runs; and a command the CLI does not list is refused until
-//! Send anyway. The recorded `queue-send-now` trace expects the queued prompt and
+//! it; ⌃↩ with text queues it and interrupts the reply so it runs, also before the CLI says its turn runs; and a command
+//! the CLI does not list is refused until Send anyway. The recorded `queue-send-now` trace expects the queued prompt and
 //! then the interrupt, in that order.
 
 use ccm_domain::SessionState::{Idle, Running};
 use rune::{Key, Mods};
 
-use super::{HOSTED, PROMPT, box_text, enter, on_wire, sent, show};
+use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, sent, show};
 use crate::support::{INTERRUPT, Replay, Seed, click, escape, press, settle, type_text};
 
 const QUEUE: &str = "claude-wire/queue-send-now";
@@ -41,6 +41,16 @@ fn ctrl_enter_with_text_while_a_turn_runs_queues_it_and_sends_it_now() {
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
     assert!(stopped, "⌃↩ sends it now: {}", app.wire(HOSTED));
     assert_eq!(on_wire(&mut app, HOSTED, PROMPT), 2, "the first prompt and the one sent now");
+}
+
+#[test]
+fn ctrl_enter_before_the_cli_says_its_turn_runs_still_sends_it_now() {
+    let mut app = on_its_way(QUEUE, FIRST);
+    type_text(&mut app.rt, NOW);
+    press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+    app.release("running");
+    let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
+    assert!(stopped, "⌃↩ on the turn on its way sends it now: {}", app.wire(HOSTED));
 }
 
 /// A turn on the session's own host, so it knows the commands that CLI listed; a word it does not list is refused.

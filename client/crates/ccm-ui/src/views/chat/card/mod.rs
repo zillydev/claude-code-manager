@@ -31,6 +31,8 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, t: &Theme) 
         RequestBody::Permission(perm) => permission::parts(s, card, state, perm, t),
     };
     let keys = keys_line(card, state, &s.chat.draft.text, s.chat.card_focused);
+    // Keyed by whether an answer goes through yet (the arrival dwell), so a script can wait to answer.
+    let keys_key = if state.ready(s.now_at()) { "card-keys-armed" } else { "card-keys" };
     let middle = col().key("card-rows").w_full().children(rows).on_layout_tx(laid(DockPart::Rows));
     let middle = if state.sending { middle.opacity(opacity::DISABLED_SOFT) } else { middle };
     let frame = col()
@@ -55,7 +57,7 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, t: &Theme) 
         .on_layout_tx(laid(DockPart::Frame))
         .child(head)
         .child(hard_scrolling(middle, t).w_full().shrink().min_h(size::ZERO).on_layout_tx(laid(DockPart::Scroller)))
-        .child(text(keys).key("card-keys").w_full().pt(t.space.sm).wrap_anywhere().font(t.font.t.meta).color(p.muted));
+        .child(text(keys).key(keys_key).w_full().pt(t.space.sm).wrap_anywhere().font(t.font.t.meta).color(p.muted));
     Some(match max_h {
         Some(h) => frame.max_h(h),
         None => frame,

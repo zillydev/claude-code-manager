@@ -1,5 +1,5 @@
 //! The Claude Code Manager desktop app: the fail-closed headless guard, the chosen backend and notification
-//! clicks around `ccm_ui::app`. Rune's headless flags (`--snap`, `--tree`, `--script`) render it offscreen
+//! clicks around `ccm_ui::app`. Rune's headless flags (`--snap`, `--tree`, `--script`, `--trace`) render it offscreen
 //! instead, with no window or notification.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -11,7 +11,7 @@ mod sandbox;
 
 /// Flags only a test or snapshot run passes, matched on the raw command line (also in `--flag=value` form),
 /// so a build whose Rune parses no tooling flags still knows it was asked for a headless run.
-const TEST_RUN_FLAGS: [&str; 5] = ["--snap", "--tree", "--script", "--realtime", backend::LIVE_FLAG];
+const TEST_RUN_FLAGS: [&str; 6] = ["--snap", "--tree", "--script", "--trace", "--realtime", backend::LIVE_FLAG];
 
 /// Whether `args` (without the program name) ask for a test or snapshot run.
 fn asks_for_test_run(args: impl IntoIterator<Item = String>) -> bool {
@@ -29,7 +29,7 @@ fn refusal(args: impl IntoIterator<Item = String>, headless: bool) -> Option<&'s
     )
 }
 
-/// Fail closed: Rune ignores `--snap`/`--tree`/`--script` when its tooling is compiled out (rune
+/// Fail closed: Rune ignores `--snap`/`--tree`/`--script`/`--trace` when its tooling is compiled out (rune
 /// tooling/args.rs:108-110), and the run would then open a real window and Dock icon, so it exits 2 first.
 fn refuse_unless_headless(args: impl IntoIterator<Item = String>, headless: bool) {
     if let Some(reason) = refusal(args, headless) {
@@ -96,13 +96,17 @@ mod tests {
             &["--tree", "out.json"],
             &["--script", "s.json"],
             &["--script=s.json"],
+            &["--trace", "t.jsonl"],
+            &["--trace=t.jsonl"],
             &["--realtime"],
             &["--live"],
             &["--live=1"],
         ] {
             assert!(asks_for_test_run(args(asks)), "{asks:?}");
         }
-        for plain in [&[][..], &["--snapshot-dir", "x"], &["--scripts"], &["ccm://session/x"], &["--trees"], &["--lively"]] {
+        for plain in
+            [&[][..], &["--snapshot-dir", "x"], &["--scripts"], &["ccm://session/x"], &["--trees"], &["--trace-all"], &["--lively"]]
+        {
             assert!(!asks_for_test_run(args(plain)), "{plain:?}");
         }
     }

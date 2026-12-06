@@ -17,11 +17,12 @@ mod restart;
 mod returns;
 
 use ccm_domain::SessionState;
+use ccm_domain::backend::chat::RunState;
 use ccm_domain::machines::focus::escape::TurnActivity;
 use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
-use crate::support::{Replay, Seed, TestApp, click, press, settle, type_text};
+use crate::support::{BEFORE_RUNNING, Replay, Seed, TestApp, click, press, settle, type_text};
 
 /// The session the cases host.
 pub const HOSTED: &str = "inbox/dark";
@@ -38,8 +39,7 @@ pub fn hosting(seed: Seed, trace: &str) -> TestApp {
 }
 
 /// `seed` with `HOSTED`'s host playing `play`, shown, `text` sent from its box, and frames until its host is `state` in
-/// the list and in the box: the box decides between sending and queueing by its own view of the turn, which can lag
-/// the row's.
+/// the list and in the box.
 pub fn sent(seed: Seed, play: Replay, text: &str, state: SessionState) -> TestApp {
     let mut app = seed.replay(HOSTED, play).start();
     show(&mut app, HOSTED);
@@ -52,6 +52,19 @@ pub fn sent(seed: Seed, play: Replay, text: &str, state: SessionState) -> TestAp
         _ => TurnActivity::Idle,
     };
     app.pump_until(&format!("the box to see the turn {turn:?}"), |rt| rt.state.turn() == turn);
+    app
+}
+
+/// `HOSTED`'s host playing `trace` (logged) held before its CLI says its first turn runs (hold `running`), `text` sent:
+/// the CLI has the prompt and the box's run is still idle, the turn on its way.
+pub fn on_its_way(trace: &str, text: &str) -> TestApp {
+    let mut app = Seed::new().replay(HOSTED, Replay::new(trace).hold("running", BEFORE_RUNNING).logged()).start();
+    show(&mut app, HOSTED);
+    type_text(&mut app.rt, text);
+    enter(&mut app.rt);
+    app.hold("running");
+    app.rt.frame(0.0);
+    assert_eq!(app.rt.state.chat().map(|c| c.run), Some(RunState::Idle), "the box has not heard the turn run");
     app
 }
 
@@ -69,6 +82,18 @@ pub fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
 /// The texts of the prompts queued behind the shown session's turn, oldest first.
 pub fn queued_texts(rt: &Runtime<State>) -> Vec<String> {
     rt.state.chat().map(|c| c.queued().map(|p| p.text.clone()).collect()).unwrap_or_default()
+}
+
+/// `n` prompts queued behind `HOSTED`'s turn, in the box and in its host, which writes each one it holds ahead of its
+/// CLI (`pending.json`); their texts. The box draws a row as it sends, so only then does a crash or quit released
+/// after this find every one in the host, never a send that reaches it later and starts the next host.
+pub fn queued_in_host(app: &mut TestApp, n: usize) -> Vec<String> {
+    app.pump_until(&format!("{n} queued"), |rt| queued_texts(rt).len() == n);
+    let texts = queued_texts(&app.rt);
+    let (store, id) = (ccm_core::persist::PendingStore::new(app.config.pending_json()), app.sid(HOSTED));
+    let held = || store.read().unwrap_or_default().get(&id).map(|p| p.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>());
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || held().as_ref() == Some(&texts)), "held by the host: {:?}", held());
+    texts
 }
 
 /// Shows fixture `name` and puts the caret in its box.

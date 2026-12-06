@@ -1,7 +1,6 @@
 //! What the host manager keeps outside itself: prompts handed back with no window to take them (`returned.json`),
 //! prompts written ahead before the CLI took them (`pending.json`), each provider's last `ChatInfo` (`chat-info.rune.json`),
-//! a folder's git branch and the clock. The real backend keeps them on disk; the tests in memory, where a test reads
-//! what a restart would find.
+//! a folder's git branch and the clock. The real backend keeps them on disk.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -59,16 +58,11 @@ pub struct HostStores {
 }
 
 impl HostStores {
-    /// `returned` with everything else in memory, the wall clock and no branches.
+    /// `returned`, with pending prompts dropped, provider infos in memory, the wall clock and no branches.
     pub fn returning(returned: Arc<dyn ReturnedPrompts>) -> HostStores {
-        HostStores { returned, ..HostStores::memory(&MemoryPrompts::default()) }
-    }
-
-    /// Everything in `prompts` and a fresh memory, on the wall clock.
-    pub fn memory(prompts: &MemoryPrompts) -> HostStores {
         HostStores {
-            returned: Arc::new(prompts.clone()),
-            pending: Arc::new(prompts.clone()),
+            returned,
+            pending: Arc::new(DroppedPending),
             infos: Arc::new(MemoryInfos::default()),
             branch_of: Arc::new(|_: &Path| None),
             clock: wall_clock(),
@@ -76,75 +70,15 @@ impl HostStores {
     }
 }
 
-/// Returned and pending prompts in memory, readable as a restart would find them. Clones share them.
-#[derive(Clone, Default)]
-pub struct MemoryPrompts(Arc<Mutex<Prompts>>);
+/// Pending prompts kept nowhere, for a test that never restarts from a crash.
+struct DroppedPending;
 
-#[derive(Default)]
-struct Prompts {
-    returned: BTreeMap<SessionId, Vec<String>>,
-    pending: BTreeMap<SessionId, Vec<(PromptId, String)>>,
-    /// The folder of each pending session its CLI has written no file for yet.
-    folders: BTreeMap<SessionId, String>,
-}
-
-impl MemoryPrompts {
-    /// Seeded as a restart finds the stores: `pending` (an app that crashed) is handed back after `returned`.
-    pub fn seeded(returned: BTreeMap<SessionId, Vec<String>>, pending: &BTreeMap<SessionId, Vec<(PromptId, String)>>) -> MemoryPrompts {
-        let mut returned = returned;
-        for (session, prompts) in pending {
-            returned.entry(session.clone()).or_default().extend(prompts.iter().map(|(_, text)| text.clone()));
-        }
-        returned.retain(|_, texts| !texts.is_empty());
-        MemoryPrompts(Arc::new(Mutex::new(Prompts { returned, ..Prompts::default() })))
-    }
-
-    pub fn returned(&self) -> BTreeMap<SessionId, Vec<String>> {
-        lock(&self.0).returned.clone()
-    }
-
-    pub fn pending(&self) -> BTreeMap<SessionId, Vec<(PromptId, String)>> {
-        lock(&self.0).pending.clone()
-    }
-}
-
-impl ReturnedPrompts for MemoryPrompts {
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()> {
-        let kept = &mut lock(&self.0).returned;
-        for (session, texts) in unread.into_iter().filter(|(_, t)| !t.is_empty()) {
-            kept.entry(session).or_default().extend(texts);
-        }
+impl PendingPrompts for DroppedPending {
+    fn update(&self, _: &SessionId, _: &[(PromptId, String)], _: Option<&str>, _: &[PromptId]) -> io::Result<()> {
         Ok(())
     }
 
-    fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
-        Ok(lock(&self.0).returned.remove(session).unwrap_or_default())
-    }
-}
-
-impl PendingPrompts for MemoryPrompts {
-    fn update(&self, session: &SessionId, added: &[(PromptId, String)], folder: Option<&str>, removed: &[PromptId]) -> io::Result<()> {
-        let prompts = &mut *lock(&self.0);
-        let entry = prompts.pending.entry(session.clone()).or_default();
-        entry.retain(|(id, _)| !removed.contains(id));
-        entry.extend(added.iter().cloned());
-        if entry.is_empty() {
-            prompts.pending.remove(session);
-            prompts.folders.remove(session);
-        } else if let Some(folder) = folder.filter(|_| !added.is_empty()) {
-            prompts.folders.insert(session.clone(), folder.to_owned());
-        }
-        Ok(())
-    }
-
-    fn rekey(&self, from: &SessionId, to: &SessionId) -> io::Result<()> {
-        let prompts = &mut *lock(&self.0);
-        if let Some(moved) = prompts.pending.remove(from) {
-            prompts.pending.entry(to.clone()).or_default().extend(moved);
-        }
-        if let Some(folder) = prompts.folders.remove(from) {
-            prompts.folders.insert(to.clone(), folder);
-        }
+    fn rekey(&self, _: &SessionId, _: &SessionId) -> io::Result<()> {
         Ok(())
     }
 }

@@ -7,7 +7,7 @@ use ccm_domain::SessionState::Running;
 use ccm_ui::State;
 use rune::Runtime;
 
-use super::{HOSTED, box_text, enter, queued_texts, sent};
+use super::{HOSTED, box_text, enter, queued_in_host, sent};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, frames, type_text};
 use crate::test_app::NEVER;
 
@@ -21,8 +21,7 @@ fn handed_back() -> (TestApp, Runtime<State>, Vec<String>) {
         type_text(&mut app.rt, text);
         enter(&mut app.rt);
     }
-    app.pump_until("three queued", |rt| queued_texts(rt).len() == 3);
-    let texts = queued_texts(&app.rt);
+    let texts = queued_in_host(&mut app, 3);
     let (_, mut other) = app.second_window(Some(app.sid(HOSTED)));
     app.pump_with(&mut [&mut other], "the other window's box", |_, others| others[0].find("composer").is_some());
     click(&mut other, "composer");

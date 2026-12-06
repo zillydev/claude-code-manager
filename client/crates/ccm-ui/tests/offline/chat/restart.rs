@@ -3,7 +3,7 @@
 
 use ccm_domain::SessionState::Running;
 
-use super::{HOSTED, box_text, enter, next_run, queued_texts, quit, sent, show};
+use super::{HOSTED, box_text, enter, next_run, queued_in_host, quit, sent, show};
 use crate::support::{BEFORE_RESULT, Replay, Seed, settle, type_text};
 
 /// A reply held running in `HOSTED` and three prompts queued behind it; their texts.
@@ -14,8 +14,7 @@ fn queued_three() -> (crate::support::TestApp, Vec<String>) {
         type_text(&mut app.rt, text);
         enter(&mut app.rt);
     }
-    app.pump_until("three queued", |rt| queued_texts(rt).len() == 3);
-    let texts = queued_texts(&app.rt);
+    let texts = queued_in_host(&mut app, 3);
     (app, texts)
 }
 
@@ -32,12 +31,8 @@ fn a_quit_hands_the_queued_prompts_to_the_box_of_the_next_run() {
 
 #[test]
 fn an_app_crash_leaves_unsent_prompts_pending_and_the_next_run_hands_them_back() {
+    // `queued_three` saw them written ahead of the CLI (`pending.json`).
     let (app, texts) = queued_three();
-    let (store, id) = (ccm_core::persist::PendingStore::new(app.config.pending_json()), app.sid(HOSTED));
-    let written = || -> Vec<String> {
-        store.read().unwrap_or_default().get(&id).map(|p| p.iter().map(|(_, t)| t.clone()).collect()).unwrap_or_default()
-    };
-    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || written() == texts), "written ahead of the CLI: {:?}", written());
     // No quit: the next run starts on what the app left, the prompts still pending.
     let mut next = next_run(&app, Seed::new()).start();
     show(&mut next, HOSTED);

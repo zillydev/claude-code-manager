@@ -1,5 +1,6 @@
 //! A card's answer goes out once: two Enters in one frame on a question or a permission answer it once and send no
-//! prompt; an Enter inside the card's arrival dwell answers nothing and one past it answers; the dwell starts again
+//! prompt; an Enter inside the card's arrival dwell answers nothing and one past it answers, the keys line keyed
+//! `card-keys-armed` only past it; the dwell starts again
 //! when another window shows the card or the window comes back to the front; a press on a permission row
 //! answers with its option and leaves the keys in the box; and two windows answering at once answer once. The recorded
 //! `question` and `perm-bash` traces wait at their card until the CLI is sent the answer.
@@ -44,12 +45,16 @@ fn two_enters_in_one_frame_answer_a_permission_once_and_send_no_prompt() {
 #[test]
 fn an_enter_400_ms_after_the_card_shows_answers_nothing_and_one_at_600_ms_answers() {
     let mut app = at_card(Seed::new(), "claude-wire/perm-bash");
+    // Scripts wait on `card-keys-armed` before answering, so the key must follow the lock's own `ready`.
+    let armed = |app: &TestApp| (app.rt.find("card-keys").is_some(), app.rt.find("card-keys-armed").is_some());
     app.advance_clock(400);
     app.rt.frame(0.0);
+    assert_eq!(armed(&app), (true, false), "inside the dwell the keys line is `card-keys`");
     enter(&mut app.rt);
     assert_eq!((on_wire(&mut app, HOSTED, ANSWER), on_wire(&mut app, HOSTED, PROMPT)), (0, 1), "inside the dwell");
     app.advance_clock(200);
     app.rt.frame(0.0);
+    assert_eq!(armed(&app), (false, true), "past the dwell the keys line is `card-keys-armed`");
     enter(&mut app.rt);
     app.until_host(HOSTED, ccm_domain::SessionState::Idle);
     assert_eq!((on_wire(&mut app, HOSTED, ANSWER), on_wire(&mut app, HOSTED, PROMPT)), (1, 1), "past it");

@@ -145,6 +145,39 @@ fn a_snapshot_rebuilds_the_turn_in_stream_order() {
     assert!(live.prompts()[1].mid_turn);
 }
 
+/// A snapshot answers what the host knew when it took it: a prompt sent after that is not in it, and the host's later
+/// events about it would find nothing to fold if the snapshot dropped it.
+#[test]
+fn a_snapshot_keeps_the_prompts_sent_since_it_was_taken_and_drops_the_ones_the_host_spoke_of() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("gone"), "gone".into(), true);
+    live.apply(&stage("gone", PromptStage::Queued));
+    live.restore(&ChatSnapshot { prompts: vec![(pid("a"), "a".into(), PromptStage::Started)], ..ChatSnapshot::default() });
+    let kept: Vec<(&str, bool)> = live.prompts().iter().map(|p| (p.text.as_str(), p.is_taken())).collect();
+    assert_eq!(kept, vec![("a", true), ("b", false)], "LiveTurn::restore must keep prompts the host has not spoken of");
+    live.apply(&stage("b", PromptStage::Queued));
+    assert_eq!(live.prompts()[1].stage, PromptStage::Queued, "the host's word on a kept prompt folds into it");
+}
+
+/// Between an idle send and the CLI's word that its turn runs, the next turn is already on its way: a prompt sent then
+/// waits behind it, and Claude's `queued` for it makes it a queue row even when it went out as the turn's start.
+#[test]
+fn a_prompt_sent_before_the_cli_says_it_runs_waits_behind_the_turn_on_its_way() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    assert!(live.turn_pending(), "an idle send starts a turn the CLI answers next");
+    live.sent(pid("b"), "b".into(), false);
+    live.apply(&stage("a", PromptStage::Queued));
+    live.apply(&stage("b", PromptStage::Queued));
+    let taken: Vec<(&str, bool)> = live.prompts().iter().map(|p| (p.text.as_str(), p.is_taken())).collect();
+    assert_eq!(taken, vec![("a", true), ("b", false)], "LiveTurn::prompt_stage must un-take a prompt Claude queued behind an earlier one");
+    live.apply(&stage("a", PromptStage::Started));
+    live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+    assert!(!live.turn_pending(), "the turn ended, and b waits untaken");
+}
+
 #[test]
 fn a_messages_blocks_carry_the_effort_its_start_names() {
     let mut live = LiveTurn::new();

@@ -39,6 +39,8 @@ pub struct LivePrompt {
     /// The file's uuid for it when the file never holds the prompt's own id (Agy's user step), once `PromptSettled`
     /// named it.
     pub settled_as: Option<String>,
+    /// The host has spoken of it (an event or a snapshot): until then a snapshot may predate it.
+    heard: bool,
 }
 
 impl LivePrompt {
@@ -85,12 +87,23 @@ impl LiveTurn {
             let in_stream = snapshot.stream.iter().any(|e| matches!(e, ChatEvent::Prompt { prompt: p, .. } if p == prompt));
             let taken = (!in_stream && is_in_turn(*stage)).then(|| live.next_order());
             let (prompt, text, stage) = (prompt.clone(), text.clone(), *stage);
-            live.prompts.push(LivePrompt { prompt, text, stage, mid_turn: false, taken, turn: 0, settled_as: None });
+            live.prompts.push(LivePrompt { prompt, text, stage, mid_turn: false, taken, turn: 0, settled_as: None, heard: true });
         }
         for event in &snapshot.stream {
             live.apply(event);
         }
         live
+    }
+
+    /// Rebuilds the fold from a host's snapshot (`from_snapshot`), keeping the prompts sent here that the host had not
+    /// spoken of when it took it: the host answers every send, so they follow the snapshot's own as it will report them.
+    pub fn restore(&mut self, snapshot: &ChatSnapshot) {
+        let listed = |p: &LivePrompt| snapshot.prompts.iter().any(|(id, ..)| *id == p.prompt);
+        let unheard: Vec<LivePrompt> = self.prompts.iter().filter(|p| !p.heard && !listed(p)).cloned().collect();
+        *self = LiveTurn::from_snapshot(snapshot);
+        for p in unheard {
+            self.sent(p.prompt, p.text, p.taken.is_none());
+        }
     }
 
     /// This window sent `prompt`. `behind` is the queue's verdict that a turn runs or a prompt waits ahead: otherwise
@@ -101,7 +114,16 @@ impl LiveTurn {
         }
         let taken = (!behind).then(|| self.next_order());
         let turn = self.turn;
-        self.prompts.push(LivePrompt { prompt, text, stage: PromptStage::Sending, mid_turn: false, taken, turn, settled_as: None });
+        self.prompts.push(LivePrompt {
+            prompt,
+            text,
+            stage: PromptStage::Sending,
+            mid_turn: false,
+            taken,
+            turn,
+            settled_as: None,
+            heard: false,
+        });
     }
 
     /// Folds one host event; events about other concerns (requests, activity, settings) leave it unchanged.
@@ -200,6 +222,11 @@ impl LiveTurn {
         ended_by(p, self.turn)
     }
 
+    /// A prompt is taken into a turn that has not ended: the CLI answers it next, whether or not it has said it runs.
+    pub fn turn_pending(&self) -> bool {
+        self.prompts.iter().any(|p| p.taken.is_some() && !self.ended(p))
+    }
+
     /// Whether a reply is streaming (between `StreamStart` and its end).
     pub fn is_streaming(&self) -> bool {
         self.streaming.is_some()
@@ -223,6 +250,7 @@ impl LiveTurn {
     fn prompt_stage(&mut self, prompt: &PromptId, stage: PromptStage) {
         let streaming = self.streaming.is_some();
         let Some(at) = self.prompts.iter().position(|p| p.prompt == *prompt) else { return };
+        self.prompts[at].heard = true;
         match stage {
             PromptStage::Cancelled => {
                 self.prompts.remove(at);
@@ -234,8 +262,9 @@ impl LiveTurn {
                 (p.taken, p.turn) = (Some(order), turn);
                 p.mid_turn = streaming || stage == PromptStage::Steered;
             }
-            // Put back behind the turn (a Stop requeued it): it is a queue row again.
-            PromptStage::Queued if self.prompts[at].stage == PromptStage::Started => {
+            // Put back behind the turn (a Stop requeued it), or sent as the next turn's start while an earlier prompt of
+            // that turn was already taken: it waits behind, a queue row again.
+            PromptStage::Queued if self.prompts[at].stage == PromptStage::Started || self.taken_behind(at) => {
                 let p = &mut self.prompts[at];
                 p.taken = None;
                 p.mid_turn = false;
@@ -243,6 +272,13 @@ impl LiveTurn {
             _ => {}
         }
         self.prompts[at].stage = stage;
+    }
+
+    /// Whether `prompts[at]`, never started, was taken as it was sent with an earlier prompt of the same turn taken.
+    fn taken_behind(&self, at: usize) -> bool {
+        let p = &self.prompts[at];
+        let Some(order) = p.taken.filter(|_| p.stage == PromptStage::Sending) else { return false };
+        self.prompts.iter().any(|q| q.prompt != p.prompt && q.turn == p.turn && q.taken.is_some_and(|o| o < order))
     }
 
     fn block(&mut self, message_id: &str, index: u32) -> Option<&mut LiveBlock> {

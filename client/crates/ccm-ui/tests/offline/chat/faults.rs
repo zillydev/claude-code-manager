@@ -2,7 +2,7 @@
 //! "continue"; a crash hands the prompts queued behind the turn back to the box; a rate limit's notice; and a running
 //! turn's clock moving with the backend's while the test waits.
 
-use super::{box_text, enter, queued_texts, sent};
+use super::{box_text, enter, queued_in_host, queued_texts, sent};
 use crate::support::{BEFORE_RESULT, Replay, Seed, click, elements, rect, rect_in, settle, type_text};
 use ccm_domain::SessionState::{Idle, Running};
 
@@ -38,8 +38,7 @@ fn a_cli_crash_hands_the_queued_prompts_to_the_box_and_says_so() {
         type_text(&mut app.rt, text);
         enter(&mut app.rt);
     }
-    app.pump_until("two queued", |rt| queued_texts(rt).len() == 2);
-    let texts = queued_texts(&app.rt);
+    let texts = queued_in_host(&mut app, 2);
     app.release("end");
     app.pump_until("the prompts are back", |rt| !box_text(rt).is_empty());
     settle(&mut app.rt);

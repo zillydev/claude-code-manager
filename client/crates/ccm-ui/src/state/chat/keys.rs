@@ -121,7 +121,7 @@ impl State {
     }
 
     /// The backend's clock as the request lock reads it.
-    pub(super) fn now_at(&self) -> u64 {
+    pub(crate) fn now_at(&self) -> u64 {
         self.shared.now_ms().max(0).unsigned_abs()
     }
 
