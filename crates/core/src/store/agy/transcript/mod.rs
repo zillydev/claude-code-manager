@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use super::payload::read_missing;
 use super::{open_db_ro, read_meta, read_steps, stat, DbMeta, DbStep, Progress, SessionFiles, StepKind, StepLine};
 
-pub use render::{open, read, render, Reading};
+pub use render::{open, open_with, read, render, Generating, Reading};
 pub(crate) use search::{branch_snippets, previews, search_lines, search_turns};
 pub use subagents::subagent_efforts;
 pub(crate) use subagents::{read_manifests, Manifest};

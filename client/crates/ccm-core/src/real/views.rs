@@ -9,14 +9,19 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::transcript::{Transcript, TranscriptDelta};
 use ccm_domain::{Event, SessionId};
 
+use crate::hosts::Hosts;
 use crate::outbox::Outbox;
-use crate::store::{Follower, SessionFile, Tail};
+use crate::store::{Follower, Generating, SessionFile, Tail};
 use crate::util::lock;
 
 use super::shared::Shared;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(super) struct Views {
@@ -35,6 +40,8 @@ struct Open {
 struct View {
     open: u64,
     follower: Option<Follower>,
+    /// The Agy session the follower reads, refreshed when its hosted turn ends.
+    agy: Option<SessionId>,
     /// A minted session no list showed at the open: its file is followed once one does.
     unlisted: Option<SessionId>,
 }
@@ -66,7 +73,7 @@ impl Views {
         open.opened += 1;
         let number = open.opened;
         outbox.push([event]);
-        open.views.insert(view, View { open: number, follower: None, unlisted });
+        open.views.insert(view, View { open: number, follower: None, agy: None, unlisted });
         Some(number)
     }
 
@@ -87,13 +94,23 @@ impl Views {
     }
 
     /// Hands `follower` to `view` while open `number` is still its open; else it ends here.
-    fn attach(&self, view: u64, number: u64, follower: Follower) {
+    fn attach(&self, view: u64, number: u64, follower: Follower, agy: Option<SessionId>) {
         let mut open = lock(&self.open);
         let Some(current) = open.views.get_mut(&view).filter(|v| v.open == number) else {
             drop(open);
             return drop(follower);
         };
         current.follower = Some(follower);
+        current.agy = agy;
+    }
+
+    /// `session`'s hosted Agy turn ended or stopped: every open of it reads the database again now, drawing the reply
+    /// it left out while it streamed (and a stop's marker) without waiting for a write the watcher may never report.
+    pub(super) fn refresh(&self, session: &SessionId) {
+        let open = lock(&self.open);
+        for view in open.views.values().filter(|v| v.agy.as_ref() == Some(session)) {
+            view.follower.iter().for_each(|f| f.refresh(crate::timing::AGY_END_WRITES));
+        }
     }
 
     /// Sends `delta` for open `number` of `view`; false once that open is gone, which ends its follower.
@@ -119,7 +136,7 @@ impl Shared {
             self.views.show(&self.outbox, view, fresh, Some(session.clone()));
             return;
         };
-        let opened = match self.store.open(&SessionFile::from(&row), branch) {
+        let opened = match self.store.open(&SessionFile::from(&row), branch, generating(&self.hosts, session)) {
             Ok(opened) => opened,
             Err(error) => return self.failed("open transcript", error),
         };
@@ -136,7 +153,7 @@ impl Shared {
         for (view, number, session) in self.views.unlisted() {
             let Some(row) = self.listed(&session) else { continue };
             // A file caught mid-write is tried again on the next pass.
-            let Ok(opened) = self.store.open(&SessionFile::from(&row), None) else { continue };
+            let Ok(opened) = self.store.open(&SessionFile::from(&row), None, generating(&self.hosts, &session)) else { continue };
             self.name_prompts(&session, opened.tail.as_ref());
             if self.views.listed(&self.outbox, view, number, opened.transcript.catch_up())
                 && let Some(tail) = opened.tail
@@ -149,15 +166,17 @@ impl Shared {
     /// Hands `tail`'s deltas of `session` to open `number` of `view` until that open ends.
     fn follow(&self, view: u64, number: u64, session: &SessionId, tail: Tail) {
         let (views, outbox) = (Arc::clone(&self.views), Arc::clone(&self.outbox));
-        let agy = matches!(tail, Tail::Agy(_)).then(|| (self.hosts.clone(), session.clone()));
+        let agy_session = matches!(tail, Tail::Agy(_)).then(|| session.clone());
+        let agy = agy_session.clone().map(|s| (self.hosts.clone(), s));
+        let (hosts, watched) = (self.hosts.clone(), session.clone());
         let deliver = move |delta| {
             if let Some((hosts, session)) = &agy {
                 hosts.agy_steps_written(session);
             }
             views.deliver(&outbox, view, number, delta)
         };
-        match Follower::start(tail, deliver) {
-            Ok(follower) => self.views.attach(view, number, follower),
+        match Follower::start(tail, move || generating(&hosts, &watched), deliver) {
+            Ok(follower) => self.views.attach(view, number, follower, agy_session),
             Err(error) => self.failed("follow transcript", error),
         }
     }
@@ -168,4 +187,16 @@ impl Shared {
             self.hosts.agy_steps_written(session);
         }
     }
+}
+
+/// While this app's host of `session` streams a turn, the window's live fold draws the reply agy is still writing, so
+/// its transcript leaves that planner row out until agy finishes it, when the hosts settle the live blocks on it before
+/// the delta goes. Once the turn ends or stops (`Views::refresh`) the row draws however far agy wrote it.
+fn generating(hosts: &Hosts, session: &SessionId) -> Generating {
+    if hosts.streams(session) { Generating::Leave } else { Generating::Draw }
+}
+
+/// Whether `event` ends what a host streamed: a turn's end or stop, the CLI's exit, Agy's detached work done.
+pub(super) fn ends_stream(event: &ChatEvent) -> bool {
+    matches!(event, ChatEvent::TurnEnded { .. } | ChatEvent::Exit { .. } | ChatEvent::Detached { active: false })
 }

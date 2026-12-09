@@ -1,6 +1,6 @@
 //! The title ccm asks Claude for: `claude -p` never writes an `ai-title` itself, so while a session's file holds no
-//! title, once a model turn ends ccm asks with `generate_session_title` and the session's first prompt (its file's, else
-//! this host's) until Claude names it; a titled session never asks.
+//! title, ccm asks with `generate_session_title` and the session's first prompt (its file's, else this host's) as soon
+//! as Claude starts a typed prompt, and once a model turn ends, until Claude names it; a titled session never asks.
 
 use std::path::{Path, PathBuf};
 
@@ -163,7 +163,7 @@ fn title_asks(edit: impl FnOnce(&mut DriverSpec)) -> Vec<String> {
 }
 
 #[test]
-fn a_new_session_asks_claude_for_its_title_with_its_first_prompt_once_its_turn_ends() {
+fn a_replayed_turn_asks_claude_for_its_title_once_with_its_first_prompt() {
     assert_eq!(title_asks(|_| {}), [PROMPT]);
 }
 
@@ -249,4 +249,39 @@ fn a_session_whose_cli_opts_out_of_nonessential_traffic_is_never_asked_for_a_tit
     for key in ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] {
         assert_eq!(title_asks(|spec| spec.env.push((key.into(), "1".into()))), Vec::<String>::new(), "{key} keeps Claude's title call off");
     }
+}
+
+/// Claude's `command_lifecycle` for `id` at `state`; the asks it wrote back.
+fn lifecycle(t: &mut Translator, id: &str, state: &str) -> Vec<Value> {
+    let line = json!({ "type": "command_lifecycle", "command_uuid": id, "state": state, "uuid": "l1", "session_id": "s" });
+    t.feed(&line.to_string(), 0).replies.iter().map(|l| parsed(l)).collect()
+}
+
+#[test]
+fn a_new_session_asks_for_its_title_as_soon_as_claude_starts_its_first_typed_prompt() {
+    let mut t = ready(NEW);
+    prompt(&mut t, "p0", "/context");
+    assert!(lifecycle(&mut t, "p0", "started").is_empty(), "a slash command may never reach the model");
+    assert!(end(&mut t, &["p0"], 0, false).is_empty());
+    prompt(&mut t, "p1", PROMPT);
+    assert!(lifecycle(&mut t, "p1", "queued").is_empty(), "queued is not yet started");
+    let asks = lifecycle(&mut t, "p1", "started");
+    assert_eq!(asks.iter().map(|a| a["request"].clone()).collect::<Vec<_>>(), [ask(PROMPT)], "mid-turn, not at its end");
+    assert!(end(&mut t, &["p1"], 3, false).is_empty(), "one ask at a time");
+    answered(&mut t, &asks[0], json!({ "title": "Flaky login test" }));
+    prompt(&mut t, "p2", "And now the signup test too, please");
+    assert!(lifecycle(&mut t, "p2", "started").is_empty(), "a named session never asks again");
+}
+
+#[test]
+fn a_started_prompt_too_short_to_name_is_not_asked_with_again_at_its_turns_end() {
+    let mut t = ready(NEW);
+    prompt(&mut t, "p1", "hi");
+    let first = lifecycle(&mut t, "p1", "started");
+    assert_eq!(first.iter().map(|a| a["request"].clone()).collect::<Vec<_>>(), [ask("hi")]);
+    answered(&mut t, &first[0], json!({ "title": null }));
+    assert!(end(&mut t, &["p1"], 1, false).is_empty(), "the same prompt is never asked with twice");
+    prompt(&mut t, "p2", PROMPT);
+    let second = lifecycle(&mut t, "p2", "started");
+    assert_eq!(second.iter().map(|a| a["request"].clone()).collect::<Vec<_>>(), [ask(PROMPT)]);
 }

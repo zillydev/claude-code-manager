@@ -177,7 +177,7 @@ fn opened(sandbox: &Sandbox, id: &str) -> Transcript {
     let store = Store::new(roots, DiscoverCache::in_memory());
     let rows = store.discover().unwrap_or_else(|e| panic!("discovering the sandbox: {e}")).rows;
     let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("discovery lists no {id} in the sandbox"));
-    store.open(&SessionFile::from(row), None).unwrap_or_else(|e| panic!("opening {id}: {e}")).transcript
+    store.open(&SessionFile::from(row), None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("opening {id}: {e}")).transcript
 }
 
 /// Whether a prompt holding `prompt` is followed by a reply whose text holds `reply`, case aside.

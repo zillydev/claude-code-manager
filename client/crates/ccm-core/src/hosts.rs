@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
+use ccm_domain::backend::chat::{ChatEvent, ChatInfo, RunState};
 use ccm_domain::machines::focus::{GuardScope, Router};
 use ccm_domain::machines::host::HostRegistry;
 use ccm_domain::session::{Provider, SessionId, SessionRow};
@@ -157,6 +157,12 @@ impl Hosts {
             Some(key) => state.router.guard(GuardScope::Window(&key)),
             None => state.router.guard(GuardScope::App),
         }
+    }
+
+    /// Whether `session`'s host is in a turn or Agy's detached work now, which its windows' live folds draw as it streams.
+    pub fn streams(&self, session: &SessionId) -> bool {
+        let state = self.inner.lock();
+        state.sessions.get(session).is_some_and(|s| s.driver.is_some() && (s.run != RunState::Idle || s.live.is_streaming()))
     }
 
     /// The process group of `session`'s CLI while it runs.

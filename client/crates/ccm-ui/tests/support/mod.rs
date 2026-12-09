@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use ccm_core::Command;
 use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
-use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_core::store::{DiscoverCache, OpenCache, Roots, Store as SessionStore};
 use ccm_domain::backend::chat::{ChatCommand, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
@@ -286,7 +286,7 @@ impl Seed {
             open_cache,
             claude_binary: Some(cli.join("claude")),
             home: Some(root.clone()),
-            login_path: Arc::new(LoginPath::fixed(None)),
+            login_env: Arc::new(LoginEnv::with_path(None)),
             opener: Arc::new(RecordingOpener::new()),
             dev_build: false,
             local_offset: Arc::new(|_| 0),

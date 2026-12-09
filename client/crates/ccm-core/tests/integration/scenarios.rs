@@ -85,7 +85,7 @@ pub fn create(provider: Provider) {
     );
 
     if provider == Provider::Claude {
-        // `claude -p` titles nothing itself: this is the title ccm asked for once the first turn ended (one Haiku call).
+        // `claude -p` titles nothing itself: this is the title ccm asked for once Claude started the first prompt (one Haiku call).
         let written = timing::poll_until(timing::REAL_CLI_EVENT, || rig.ai_title().is_some_and(|t| !t.trim().is_empty()));
         let title = rig.ai_title().filter(|_| written).unwrap_or_else(|| panic!("no ai-title line in {:?}", rig.session_files()));
         let listed = rig.transcript(2, "the session by Claude's title", |t| t.title == title);

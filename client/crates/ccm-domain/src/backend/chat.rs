@@ -159,6 +159,10 @@ pub struct ChatInfo {
     /// started under a client-minted id is rekeyed to this one.
     #[serde(default)]
     pub session: Option<SessionId>,
+    /// The model a session runs on when nothing picks one, as the CLI last said: Claude's `get_settings` in a run
+    /// started without `--model`, agy's `session/new` before any pick is set. Its user and project settings decide it.
+    #[serde(default)]
+    pub default_model: Option<String>,
 }
 
 impl ChatInfo {

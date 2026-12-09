@@ -26,7 +26,8 @@ pub struct Fed {
     /// In wire order, the line's `Activity` (when the row changed) last.
     pub events: Vec<ChatEvent>,
     /// Lines to write at once: the replies to Claude's requests (it waits on every one), the settings re-read that
-    /// follows a model switch's answer or a local command's output, and the ask for a title once a turn ends.
+    /// follows a model switch's answer or a local command's output, and the ask for a title once a prompt starts or a
+    /// turn ends.
     pub replies: Vec<String>,
 }
 
@@ -56,6 +57,8 @@ pub struct Translator {
     outcome: Outcome,
     activity: Tracker,
     title: Title,
+    /// The run was started with `--model`, so what its settings apply is the pick, never the CLI's default.
+    model_flag: bool,
 }
 
 impl Translator {
@@ -80,10 +83,18 @@ impl Translator {
             outcome: Outcome::default(),
             activity: Tracker::default(),
             title: Title::default(),
+            model_flag: false,
         }
     }
 
-    /// Asks Claude to title the untitled session once a model turn ends, with `first_prompt` when its file has one.
+    /// The run was started with `--model`.
+    pub fn with_model_flag(mut self) -> Translator {
+        self.model_flag = true;
+        self
+    }
+
+    /// Asks Claude to title the untitled session once it starts a typed prompt (or a model turn ends), with `first_prompt`
+    /// when its file has one.
     pub fn titles_session(mut self, first_prompt: Option<String>) -> Translator {
         self.title = Title::wanted(first_prompt);
         self
@@ -215,10 +226,8 @@ impl Translator {
             "result" => {
                 self.stream.end_turn(out);
                 self.outcome.result(&v, out);
-                if let Some(description) = self.title.turn_ended(&v) {
-                    let id = self.ask(Own::Title);
-                    fed.replies.push(wire::generate_session_title(&id, &description));
-                }
+                let description = self.title.turn_ended(&v);
+                self.ask_title(description, &mut fed.replies);
             }
             "command_lifecycle" => {
                 let stage = match str_at(&v, "state") {
@@ -230,6 +239,10 @@ impl Translator {
                 };
                 if let Some(uuid) = str_at(&v, "command_uuid") {
                     out.push(ChatEvent::Prompt { prompt: PromptId(uuid.to_string()), stage });
+                    if stage == PromptStage::Started {
+                        let description = self.title.started(uuid);
+                        self.ask_title(description, &mut fed.replies);
+                    }
                 }
             }
             "control_request" => self.control_request(&v, out, &mut fed.replies),
@@ -274,6 +287,13 @@ impl Translator {
         let id = format!("ccm-{}", self.requests_sent);
         self.own.insert(id.clone(), own);
         id
+    }
+
+    fn ask_title(&mut self, description: Option<String>, replies: &mut Vec<String>) {
+        if let Some(description) = description {
+            let id = self.ask(Own::Title);
+            replies.push(wire::generate_session_title(&id, &description));
+        }
     }
 
     fn assistant(&mut self, v: &Value, out: &mut Vec<ChatEvent>) {

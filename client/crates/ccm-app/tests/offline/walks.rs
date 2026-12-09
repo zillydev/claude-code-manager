@@ -108,6 +108,15 @@ fn tab_shortcuts_and_cmd_n_reach_the_window_with_nothing_focused() {
     assert_eq!(open.tree.label("open-head"), Some("0 open, 2 windows"), "⌘N opened a second window");
 }
 
+/// File › New Window fired as the native menu fires it with no window key (a Dock click on a Space without one), before
+/// any window took focus: the item opens a window as ⌘N does.
+#[test]
+fn the_native_new_window_item_opens_a_window_with_no_window_key() {
+    let [run] =
+        <[_; 1]>::try_from(render_all(&[walk("menu-new-window", "menu-new-window.json")])).unwrap_or_else(|_| panic!("one job, one run"));
+    assert_eq!(run.tree.label("open-head"), Some("0 open, 2 windows"), "the menu item opened a second window");
+}
+
 #[test]
 fn a_walk_finds_in_the_open_transcript_and_steps_the_mode() {
     let [run] = <[_; 1]>::try_from(render_all(&[Job::walk_tall("transcript-walk", Seed::FIXTURES, "transcript-walk.json")]))

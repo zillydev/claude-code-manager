@@ -50,11 +50,19 @@ impl Shared {
     pub(super) fn new(cfg: RealConfig, poller: Sender<Wake>) -> Shared {
         let outbox = Arc::new(Outbox::default());
         let watch = Arc::new(HostWatch::new(poller, Arc::clone(&cfg.clock)));
+        let views = Arc::new(Views::default());
         let sink: EventSink = {
-            let (outbox, watch) = (Arc::clone(&outbox), Arc::clone(&watch));
+            let (outbox, watch, views) = (Arc::clone(&outbox), Arc::clone(&watch), Arc::clone(&views));
             Arc::new(move |events: Vec<Event>| {
                 watch.observe(&events);
+                let ended: Vec<ccm_domain::SessionId> = events
+                    .iter()
+                    .filter_map(|e| if let Event::Chat(env) = e { Some(env) } else { None })
+                    .filter(|env| super::views::ends_stream(&env.event))
+                    .map(|env| env.session.clone())
+                    .collect();
                 outbox.push(events);
+                ended.iter().for_each(|session| views.refresh(session));
             })
         };
         let programs = Arc::new(Programs {
@@ -62,7 +70,7 @@ impl Shared {
             agy: Mutex::new(String::new()),
             agy_home: cfg.agy_home.clone(),
             home: cfg.home.clone(),
-            login: Arc::clone(&cfg.login_path),
+            login: Arc::clone(&cfg.login_env),
         });
         let returned = ReturnedStore::new(cfg.config_dir.returned_json());
         let pending = PendingStore::new(cfg.config_dir.pending_json());
@@ -94,7 +102,7 @@ impl Shared {
             programs,
             opener: cfg.opener,
             catalog: Catalog::default(),
-            views: Arc::new(Views::default()),
+            views,
             watch,
             windows: Mutex::default(),
             status: Mutex::new(Status::new(StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)))),
@@ -104,10 +112,10 @@ impl Shared {
         }
     }
 
-    /// The worker's first job: the login PATH (asked once, off the hosts' lock), the settings, the meta sweep, the
+    /// The worker's first job: the login environment (asked once, off the hosts' lock), the settings, the meta sweep, the
     /// prompts a crashed run left pending handed back (before any send can write more) and the cached chat info.
     pub(super) fn init(&self) {
-        self.programs.login.get();
+        self.programs.login.vars();
         self.use_settings(self.settings.load());
         if let Err(err) = self.meta.startup_sweep() {
             eprintln!("ccm-core: sweeping {}: {err}", self.meta.path().display());
@@ -178,7 +186,7 @@ mod tests {
     use crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV;
     use crate::hosts::wall_clock;
     use crate::persist::{ConfigDir, RecordingOpener};
-    use crate::real::LoginPath;
+    use crate::real::LoginEnv;
 
     fn cfg_with(home: Option<&str>, agy_home: Result<&str, &str>) -> RealConfig {
         RealConfig {
@@ -191,7 +199,7 @@ mod tests {
             open_cache: None,
             claude_binary: None,
             home: home.map(PathBuf::from),
-            login_path: Arc::new(LoginPath::fixed(None)),
+            login_env: Arc::new(LoginEnv::with_path(None)),
             opener: Arc::new(RecordingOpener::new()),
             dev_build: false,
             local_offset: Arc::new(|_| 0),

@@ -251,7 +251,17 @@ fn latest_prompt(lines: &[StepLine]) -> Option<&str> {
 
 /// Render a loaded session. `load_images` is off for callers that only read text.
 pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> RenderedSession {
-    render_steps(loaded, project_label, load_images).0
+    render_steps(loaded, project_label, load_images, Generating::Draw).0
+}
+
+/// What a render does with the planner rows agy is still writing, which grow as their reply streams.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Generating {
+    /// Drawn as far as written: a reader with no stream of its own sees the reply grow.
+    #[default]
+    Draw,
+    /// Left out until finished: a reader that draws the reply from the stream itself would otherwise draw it twice.
+    Leave,
 }
 
 /// A session as `ccm sessions` stores it: the rendered session, what it was read from, and each rendered turn's
@@ -265,11 +275,16 @@ pub struct Reading {
 /// Read and render the session at `db_path`, keeping what each turn was built from.
 pub fn read(db_path: &Path) -> Result<Reading> {
     let loaded = load(db_path)?;
-    let (rendered, turn_steps) = render_steps(&loaded, String::new(), true);
+    let (rendered, turn_steps) = render_steps(&loaded, String::new(), true, Generating::Draw);
     Ok(Reading { loaded, rendered, turn_steps })
 }
 
-fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (RenderedSession, Vec<Vec<u64>>) {
+fn render_steps(
+    loaded: &Loaded,
+    project_label: String,
+    load_images: bool,
+    generating: Generating,
+) -> (RenderedSession, Vec<Vec<u64>>) {
     let files = &loaded.files;
     let pairing = Pairing::of(loaded);
     // A subagent's role, from its manifest, else from the call that started it: a fork's copy has no manifests.
@@ -325,6 +340,9 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
             }
             (StepKind::Planner, line) => {
                 let progress = step.progress();
+                if generating == Generating::Leave && progress == Progress::Pending {
+                    continue;
+                }
                 let failure = || {
                     line.and_then(|l| l.error.clone())
                         .or_else(|| step.db.and_then(|d| d.error.clone()))
@@ -464,7 +482,12 @@ fn render_steps(loaded: &Loaded, project_label: String, load_images: bool) -> (R
 
 /// Read and render the session at `db_path`.
 pub fn open(db_path: &Path, project_label: String) -> Result<RenderedSession> {
-    Ok(render(&load(db_path)?, project_label, true))
+    open_with(db_path, project_label, Generating::Draw)
+}
+
+/// `open`, with the planner rows agy is still writing drawn or left out as `generating` says.
+pub fn open_with(db_path: &Path, project_label: String, generating: Generating) -> Result<RenderedSession> {
+    Ok(render_steps(&load(db_path)?, project_label, true, generating).0)
 }
 
 #[cfg(test)]
@@ -495,6 +518,23 @@ mod tests {
                 RenderedTurn::Compaction { .. } => "compaction",
             })
             .collect()
+    }
+
+    /// A reply agy is still writing (its planner row at 8, generating, growing with the stream, as agy 1.5.25 writes
+    /// it) draws as far as written, or is left out for a reader that draws the stream itself; a finished one draws.
+    #[test]
+    fn a_planner_row_still_generating_is_drawn_or_left_out_as_asked() {
+        let root = temp_root("generating");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("first").planner("A finished reply.", &[]).user("second").planner("Half a rep", &[]);
+        s.line(|l| l["status"] = json!("GENERATING")).step(|st| st.status = 8);
+        let db = s.write().db;
+        let drawn = open_with(&db, "app".into(), Generating::Draw).unwrap();
+        assert_eq!(shape(&drawn), ["user", "assistant", "user", "assistant"], "as far as written");
+        let left = open_with(&db, "app".into(), Generating::Leave).unwrap();
+        assert_eq!(shape(&left), ["user", "assistant", "user"], "the stream draws it until it finishes");
+        assert_eq!(shape(&open(&db, "app".into()).unwrap()), shape(&drawn), "`open` draws it");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// A call as a turn shows it: its id, its tool, and its result's text and error flag.

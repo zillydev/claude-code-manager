@@ -15,12 +15,17 @@ use ccm_domain::{Command, Provider};
 use super::Rig;
 
 impl Rig {
-    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`.
+    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`; none before the CLI
+    /// made its folder.
     pub fn session_files(&self) -> Vec<PathBuf> {
         let id = self.session();
         match self.provider {
             Provider::Claude => {
-                let projects = std::fs::read_dir(self.claude_dir.join("projects")).unwrap_or_else(|e| panic!("projects/: {e}"));
+                let projects = match std::fs::read_dir(self.claude_dir.join("projects")) {
+                    Ok(projects) => projects,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+                    Err(e) => panic!("projects/: {e}"),
+                };
                 projects.filter_map(Result::ok).map(|p| p.path().join(format!("{id}.jsonl"))).filter(|p| p.is_file()).collect()
             }
             Provider::Agy => {

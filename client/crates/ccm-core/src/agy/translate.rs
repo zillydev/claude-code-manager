@@ -63,7 +63,6 @@ pub struct Translator {
     /// Whether agy works with no prompt RPC open (a background command, a subagent).
     continuation: AgyContinuation,
     asks: Vec<OpenAsk>,
-    tokens: Option<u64>,
 }
 
 impl Translator {
@@ -82,7 +81,6 @@ impl Translator {
             stream: Stream::default(),
             continuation: AgyContinuation::new(),
             asks: Vec::new(),
-            tokens: None,
         }
     }
 
@@ -178,6 +176,10 @@ impl Translator {
         let modes = result.pointer("/modes/availableModes").and_then(Value::as_array).cloned().unwrap_or_default();
         self.info.modes = modes.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
         self.settings.model = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
+        // A resumed conversation answers with its own model; a new one with agy's default, before the pick is set.
+        if !self.spec.resume {
+            self.info.default_model.clone_from(&self.settings.model);
+        }
         self.settings.mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
         self.config_options(&mut Output::default(), result);
         out.events.push(ChatEvent::Info { info: self.info.clone() });
@@ -341,8 +343,8 @@ impl Translator {
     }
 
     fn activity(&mut self, out: &mut Output, label: Option<&str>, now_ms: i64) {
-        let activity =
-            Activity { label: label.map(str::to_string), since_ms: label.map(|_| now_ms), tokens: self.tokens, ..Activity::default() };
+        // ACP's `usage_update.used` is the whole context window, not the step's tokens, so agy's activity names none.
+        let activity = Activity { label: label.map(str::to_string), since_ms: label.map(|_| now_ms), ..Activity::default() };
         out.events.push(ChatEvent::Activity { activity });
     }
 

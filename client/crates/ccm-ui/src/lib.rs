@@ -20,7 +20,7 @@ use ccm_core::RealBackend;
 use ccm_domain::window::MAIN_LABEL;
 use ccm_domain::{SessionId, WindowKey};
 pub use rune;
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, MenuItem, Shortcut};
 pub use state::{Shared, State};
 
 pub const TITLE: &str = "Claude Code Manager";
@@ -61,6 +61,22 @@ fn window(init: impl FnOnce() -> State + 'static) -> App<State> {
         .on_quit(state::on_quit)
         .on_focus(state::on_focus)
         .on_open_url(state::open_url)
+        .menu_item(new_window_item())
+}
+
+/// The native File › New Window item's id.
+pub const NEW_WINDOW_ITEM: &str = "new-window";
+/// Its key equivalent, which `keys::on_window_key` also binds.
+pub const NEW_WINDOW_KEY: &str = "cmd+n";
+
+/// File › New Window on ⌘N. A key window's own handling sees ⌘N first (`keys_first`); with none, AppKit hands the key to
+/// the menu bar, whose items are those of the window focused last.
+fn new_window_item() -> MenuItem<State> {
+    let item = MenuItem::new("New Window", state::new_window).id(NEW_WINDOW_ITEM).menu("File").keys_first();
+    match NEW_WINDOW_KEY.parse::<Shortcut>() {
+        Ok(key) => item.key_equivalent(key),
+        Err(_) => item,
+    }
 }
 
 fn spec() -> AppSpec<State> {

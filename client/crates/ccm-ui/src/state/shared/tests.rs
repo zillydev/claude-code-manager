@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ccm_core::persist::{ConfigDir, RecordingOpener};
-use ccm_core::real::{AGY_HOME_REFUSAL, LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_core::timing::poll_until;
 
 use super::{Shared, Versions, WindowEvent};
@@ -28,7 +28,7 @@ fn real(dir: &Path) -> Arc<RealBackend> {
         open_cache: None,
         claude_binary: Some("/usr/bin/false".into()),
         home: Some(dir.to_path_buf()),
-        login_path: Arc::new(LoginPath::fixed(None)),
+        login_env: Arc::new(LoginEnv::with_path(None)),
         opener: Arc::new(RecordingOpener::new()),
         dev_build: false,
         local_offset: Arc::new(|_| 0),

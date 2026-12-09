@@ -1,7 +1,8 @@
 //! The title Claude generates for a session ccm runs. `claude -p` (entrypoint `sdk-cli`) never titles one itself, so
-//! while the session file holds no title, once a model turn ends ccm asks with `generate_session_title` and `persist`:
-//! Claude writes the `ai-title` line the session list reads, and answers with a rename or an earlier title untouched
-//! instead of making one.
+//! while the session file holds no title ccm asks with `generate_session_title` and `persist`: as soon as Claude starts
+//! a typed prompt (it answers mid-turn, in about two seconds on 2.1.337), and again once a model turn ends while still
+//! untitled. Claude writes the `ai-title` line the session list reads, and answers with a rename or an earlier title
+//! untouched instead of making one.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -86,6 +87,21 @@ impl Title {
         }
     }
 
+    /// Claude started `prompt`'s turn: the description to ask with at once, while untitled and no ask is out. Only a
+    /// typed prompt asks, as a slash command may never reach the model; it is then asked with and not again at its
+    /// turn's end.
+    pub(super) fn started(&mut self, prompt: &str) -> Option<String> {
+        if !self.wanted || self.asking {
+            return None;
+        }
+        if self.description.is_none() {
+            let text = self.prompts.get(prompt).filter(|t| UserLine::classify(Provider::Claude, t).typed().is_some())?;
+            self.description = Some(text.clone());
+            self.prompts.remove(prompt);
+        }
+        self.ask()
+    }
+
     /// A `result` line: the description to ask with, when a model turn ended while untitled and no ask is out. An
     /// interrupted or failed turn asks too, since its prompt still says what the session is; a local command never does.
     pub(super) fn turn_ended(&mut self, result: &Value) -> Option<String> {
@@ -100,6 +116,10 @@ impl Title {
         if self.asking {
             return None;
         }
+        self.ask()
+    }
+
+    fn ask(&mut self) -> Option<String> {
         let description = self.description.clone()?;
         self.asking = true;
         self.tries += 1;

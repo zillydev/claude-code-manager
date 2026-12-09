@@ -1,0 +1,6 @@
+[
+  {"t": 0.0, "menu": "new-window"},
+  {"t": 0.3, "focus": true},
+  {"t": 0.4, "type": "key", "name": "4", "cmd": true},
+  {"t": 0.7, "type": "mark", "name": "end"}
+]

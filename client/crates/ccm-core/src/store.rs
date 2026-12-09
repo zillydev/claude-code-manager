@@ -22,6 +22,7 @@ use ccm_domain::{Provider, SessionId, SessionRow};
 use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 
 pub use branch::branch_of;
+pub use claude_code_manager_core::store::agy::transcript::Generating;
 pub use claude_code_manager_core::store::paths::Roots;
 pub use claude_code_manager_core::store::{DiscoverCache, External};
 pub use discover::{Activity, Discovered};
@@ -95,11 +96,11 @@ impl Store {
     }
 
     /// Renders `file` (the rewound branch ending at message `branch`, when that names one) and the tail that follows
-    /// it; a branch view has none.
-    pub fn open(&self, file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
+    /// it; a branch view has none. `generating` is what an Agy render does with the reply agy is still writing.
+    pub fn open(&self, file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
         match &self.open_cache {
-            Some(cache) => cache.open(file, branch),
-            None => transcript::open(file, branch),
+            Some(cache) => cache.open(file, branch, generating),
+            None => transcript::open(file, branch, generating),
         }
     }
 

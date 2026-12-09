@@ -21,12 +21,12 @@ fn claude_file(path: &Path) -> SessionFile {
 
 fn opened(file: &SessionFile) -> (Vec<Turn>, Tail) {
     let store = store(None, None);
-    let opened = store.open(file, None).unwrap_or_else(|e| panic!("open: {e}"));
+    let opened = store.open(file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}"));
     (opened.transcript.turns, opened.tail.unwrap_or_else(|| panic!("the live branch has a tail")))
 }
 
 fn step(tail: &mut Tail) -> Option<TranscriptDelta> {
-    tail.step().unwrap_or_else(|e| panic!("step: {e}"))
+    tail.step(ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("step: {e}"))
 }
 
 fn call() -> serde_json::Value {
@@ -102,7 +102,8 @@ fn a_compaction_summary_in_a_later_batch_fills_the_shown_divider() {
 /// The follower's deltas, as its channel delivers them.
 fn follow(tail: Tail) -> (Follower, Receiver<TranscriptDelta>) {
     let (tx, rx) = channel();
-    let follower = Follower::start(tail, move |d| tx.send(d).is_ok()).unwrap_or_else(|e| panic!("follow: {e}"));
+    let follower =
+        Follower::start(tail, || ccm_core::store::Generating::Draw, move |d| tx.send(d).is_ok()).unwrap_or_else(|e| panic!("follow: {e}"));
     (follower, rx)
 }
 
@@ -240,4 +241,92 @@ fn a_bang_command_keeps_stdout_and_stderr_apart_whether_its_output_lands_with_it
     let [done] = d.turns.as_slice() else { panic!("{d:?}") };
     assert_eq!(printed(done), ("cat gone", Some("partial"), Some("cat: gone: No such file")));
     assert_eq!(done.uuids, [u(4), u(5)]);
+}
+
+/// agy grows its planner row as the reply streams (status 8, generating, on 1.5.25). A view whose window draws that
+/// stream itself (`Generating::Leave`, while this app hosts the session) never shows the row until agy finishes it, so
+/// the reply draws once; a view of a session run elsewhere (`Draw`) shows it as far as written.
+#[test]
+fn an_agy_reply_still_generating_waits_for_its_finish_when_the_stream_draws_it() {
+    use ccm_core::store::Generating::{Draw, Leave};
+    let (_tmp, root) = temp();
+    let mut session = Fixture::new(&root, uuid::Uuid::new_v4(), "/work/app");
+    session.user("hi").planner("Half a rep", &[]).line(|l| l["status"] = json!("GENERATING")).step(|s| s.status = 8);
+    let files = session.write();
+    let file = SessionFile { id: sid(&files.id.to_string()), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };
+    let store = store(None, None);
+    let open = |generating| store.open(&file, None, generating).unwrap_or_else(|e| panic!("open: {e}"));
+    assert_eq!(kinds(&open(Draw).transcript.turns), ["user", "assistant"], "drawn as far as written");
+    let hosted = open(Leave);
+    assert_eq!(kinds(&hosted.transcript.turns), ["user"], "the live stream draws it");
+    let mut tail = hosted.tail.unwrap_or_else(|| panic!("a tail"));
+
+    session.line(|l| l["content"] = json!("Half a reply, and more")).step(|s| s.status = 8);
+    session.write();
+    assert!(tail.step(Leave).unwrap_or_else(|e| panic!("{e}")).is_none(), "still generating: nothing to show");
+
+    session.line(|l| l["status"] = json!("DONE")).step(|s| s.status = 3);
+    session.write();
+    let d = tail.step(Leave).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("the finished reply"));
+    assert_eq!((d.from, kinds(&d.turns)), (1, vec!["assistant"]), "{d:?}");
+}
+
+fn kinds(turns: &[Turn]) -> Vec<&'static str> {
+    turns.iter().map(|t| if matches!(t.kind, TurnKind::Assistant { .. }) { "assistant" } else { "user" }).collect()
+}
+
+/// A hosted Agy turn stopped: the reply its stream drew while the tail left it out (`Leave`) is in the database, and the
+/// stream has ended (`Draw` now), but nothing writes again for the watcher to see. `Follower::refresh` reads it anyway.
+/// The stopped reply's open, refreshed: `late` when the reply becomes drawable only after the refresh's first read.
+fn refreshed(late: bool) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ccm_core::store::Generating::{Draw, Leave};
+    let (_tmp, root) = temp();
+    let mut session = Fixture::new(&root, uuid::Uuid::new_v4(), "/work/app");
+    session.user("hi").planner("Half a rep", &[]).line(|l| l["status"] = json!("GENERATING")).step(|s| s.status = 8);
+    let files = session.write();
+    let file = SessionFile { id: sid(&files.id.to_string()), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };
+    let opened = store(None, None).open(&file, None, Leave).unwrap_or_else(|e| panic!("open: {e}"));
+    assert_eq!(kinds(&opened.transcript.turns), ["user"], "streaming: the live fold draws the reply");
+    let streaming = Arc::new(AtomicBool::new(true));
+    // Each read asks how to render; the test hears every ask, so it ends the stream only after the follower's first read.
+    let (asked, asks) = channel();
+    let generating = {
+        let streaming = Arc::clone(&streaming);
+        move || {
+            asked.send(()).ok();
+            if streaming.load(Ordering::SeqCst) { Leave } else { Draw }
+        }
+    };
+    let (tx, rx) = channel();
+    let tail = opened.tail.unwrap_or_else(|| panic!("a tail"));
+    let follower = Follower::start(tail, generating, move |d| tx.send(d).is_ok()).unwrap_or_else(|e| panic!("follow: {e}"));
+    asks.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the follower never read: {e}"));
+
+    if late {
+        // What the refresh's first read sees has not changed yet (agy marks the row a moment after it answers the stop):
+        // only the read the refresh asked for later can show it.
+        follower.refresh(std::time::Duration::from_millis(200));
+        asks.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the refresh's first read never came: {e}"));
+        streaming.store(false, Ordering::SeqCst);
+    } else {
+        streaming.store(false, Ordering::SeqCst);
+        follower.refresh(std::time::Duration::ZERO);
+    }
+    let d = rx.recv_timeout(NEVER).unwrap_or_else(|e| panic!("no delta after the refresh: {e}"));
+    assert_eq!((d.from, kinds(&d.turns)), (1, vec!["assistant"]), "the stopped reply draws as far as agy wrote it: {d:?}");
+    drop(follower);
+    ends(&rx);
+}
+
+#[test]
+fn a_refresh_reads_a_stopped_agy_reply_without_a_write() {
+    refreshed(false);
+}
+
+#[test]
+fn a_refresh_reads_once_more_later_for_what_agy_writes_just_after_the_stop() {
+    refreshed(true);
 }

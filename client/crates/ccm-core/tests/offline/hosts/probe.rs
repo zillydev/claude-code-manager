@@ -155,3 +155,21 @@ fn the_probe_spec_is_scrubbed_and_runs_in_the_providers_own_folder() {
         assert_eq!((spec.resume, &spec.model, &spec.effort, &spec.mode), (false, &None, &None, &None), "no host's flags");
     }
 }
+
+#[test]
+fn a_cached_default_model_outlives_a_report_that_names_none() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory.clone());
+    h.window(MAIN);
+    let (cold, first, second) = (h.session(Provider::Claude), h.session(Provider::Claude), h.session(Provider::Claude));
+    h.send(&first, MAIN, "hi");
+    let said = ChatInfo { default_model: Some("claude-opus-5-5".into()), ..claude_info() };
+    next(&started).say(ChatEvent::Info { info: said.clone() });
+    h.until("the default", |e| *e == Event::ProviderInfo { info: said.clone() });
+    h.send(&second, MAIN, "hi");
+    let commands = ChatInfo { version: Some("2.1.337".into()), ..claude_info() };
+    next(&started).say(ChatEvent::Info { info: commands.clone() });
+    let kept = ChatInfo { default_model: said.default_model.clone(), ..commands };
+    h.until("the new version beside the default", |e| *e == Event::ProviderInfo { info: kept.clone() });
+    assert_eq!(snapshot(&mut h, &cold).info.and_then(|i| i.default_model), said.default_model, "a never-hosted session's chip names it");
+}

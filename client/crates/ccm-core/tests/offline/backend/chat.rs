@@ -86,6 +86,60 @@ fn an_agy_prompt_is_answered_under_the_id_agy_minted() {
     assert!(wait_group_gone(pgid, NEVER));
 }
 
+/// What the login shell exports in the env tests: a setting for each CLI, their credentials, the store roots, a Claude
+/// Code session's marker and the shell's own state, each valued `login` so a value inherited from the test's own
+/// environment is told apart (names no real environment holds, so none is inherited).
+const LOGIN: [&str; 9] = [
+    "CCM_TEST_LOGIN_ONLY_SETTING",
+    "AGY_CCM_TEST_SETTING",
+    "GEMINI_CCM_TEST_KEY",
+    "ANTHROPIC_CCM_TEST_KEY",
+    "CLAUDE_CCM_TEST_SETTING",
+    "CLAUDE_CONFIG_DIR",
+    "CCM_AGY_HOME",
+    "CLAUDE_CODE_SESSION_ID",
+    "SHLVL",
+];
+
+/// The login variables `provider`'s CLI was started with, through the real spawn path: its stand-in writes its
+/// environment out before it replays one prompt.
+fn login_vars_reaching(provider: Provider) -> Vec<String> {
+    let mut rig = Rig::with(|dirs, config| {
+        config.login_env =
+            std::sync::Arc::new(ccm_core::real::LoginEnv::fixed(LOGIN.iter().map(|k| ((*k).to_owned(), "login".to_owned())).collect()));
+        let dump = dirs.work.join("cli.env");
+        let stand_in = match provider {
+            Provider::Agy => dirs.bin.join("agy"),
+            Provider::Claude => config.claude_binary.clone().unwrap_or_else(|| panic!("the rig's claude")),
+        };
+        let body = std::fs::read_to_string(&stand_in).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&stand_in, body.replacen("#!/bin/sh\n", &format!("#!/bin/sh\nenv > '{}'\n", dump.display()), 1))
+            .unwrap_or_else(|e| panic!("{e}"));
+    });
+    rig.window(MAIN);
+    let s = rig.new_session(provider);
+    rig.prompt(&s, "hello");
+    // The stand-in wrote its environment before it began to answer.
+    match provider {
+        Provider::Agy => drop(rig.until("the rekey", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == s))),
+        Provider::Claude => drop(rig.chat_until(&s, "the turn's end", ended)),
+    }
+    let env = std::fs::read_to_string(rig.dirs().work.join("cli.env")).unwrap_or_else(|e| panic!("{e}"));
+    let mut got: Vec<String> = env.lines().filter_map(|l| l.strip_suffix("=login")).map(str::to_owned).collect();
+    got.sort();
+    got
+}
+
+#[test]
+fn an_agy_session_gets_its_own_login_settings_but_never_claudes_or_the_store_roots() {
+    assert_eq!(login_vars_reaching(Provider::Agy), ["AGY_CCM_TEST_SETTING", "CCM_TEST_LOGIN_ONLY_SETTING", "GEMINI_CCM_TEST_KEY"]);
+}
+
+#[test]
+fn a_claude_session_gets_its_own_login_settings_but_never_agys_or_the_store_roots() {
+    assert_eq!(login_vars_reaching(Provider::Claude), ["ANTHROPIC_CCM_TEST_KEY", "CCM_TEST_LOGIN_ONLY_SETTING", "CLAUDE_CCM_TEST_SETTING"]);
+}
+
 #[test]
 fn a_running_session_is_refused_a_delete_and_holds_its_window_open() {
     let mut rig = Rig::replaying("turn-interrupt-text");

@@ -9,9 +9,10 @@ use rune::{Key, Mods};
 use super::Case;
 use super::chat::replied;
 use crate::chat::HOSTED;
+use crate::chat::model_chip::{cached_default, unpicked};
 use crate::support::{Replay, Seed, TestApp, click, cmd, press, settle, type_text};
 
-pub const CASES: [Case; 7] = [
+pub const CASES: [Case; 8] = [
     Case { name: "chat-slash-menu", seed: hosted, setup: slash_menu, shows: &["slash-menu"], sidebar: false },
     Case { name: "chat-slash-ghost", seed: hosted, setup: slash_ghost, shows: &["slash-ghost"], sidebar: false },
     Case {
@@ -37,6 +38,13 @@ pub const CASES: [Case; 7] = [
     },
     Case { name: "chat-keys-sheet", seed: hosted, setup: keys_sheet, shows: &["keys-sheet"], sidebar: false },
     Case { name: "chat-model-cold", seed: probed, setup: model_cold, shows: &["model-menu", "model-row-0", "model-keys"], sidebar: false },
+    Case {
+        name: "chat-model-chip-default",
+        seed: cached_default,
+        setup: chip_default,
+        shows: &["model-chip", "start-title"],
+        sidebar: false,
+    },
 ];
 
 fn hosted() -> Seed {
@@ -99,6 +107,12 @@ fn model_tall_box(app: &mut TestApp, _: (f32, f32)) {
 fn keys_sheet(app: &mut TestApp, _: (f32, f32)) {
     command_session(app);
     cmd(&mut app.rt, '/');
+    settle(&mut app.rt);
+}
+
+/// A new Claude session on its start screen with nothing picked: the chip names the model its CLI runs it on.
+fn chip_default(app: &mut TestApp, _: (f32, f32)) {
+    unpicked(app);
     settle(&mut app.rt);
 }
 

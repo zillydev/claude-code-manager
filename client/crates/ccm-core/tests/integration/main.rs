@@ -12,7 +12,9 @@ mod live_sandbox;
 mod probe;
 mod rig;
 mod scenarios;
+mod stream;
 mod tail;
+mod title;
 mod turns;
 mod ultracode;
 
@@ -22,6 +24,18 @@ use ccm_domain::Provider;
 #[ignore = "real model turns: make test-client-live"]
 fn claude_creates_a_session_whose_file_reconciles_with_the_stream() {
     scenarios::create(Provider::Claude);
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn claude_titles_a_new_session_while_its_first_turn_runs() {
+    title::titled_while_the_first_turn_runs();
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn agy_draws_a_reply_once_while_it_streams() {
+    stream::agy_reply_draws_once_while_it_streams();
 }
 
 #[test]

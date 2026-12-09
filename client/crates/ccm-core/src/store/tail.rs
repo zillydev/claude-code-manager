@@ -10,7 +10,7 @@ use claude_code_manager_core::session::render::{SessionStats, TailSeam, extend_s
 use claude_code_manager_core::session::summary::Naming;
 use claude_code_manager_core::store::agy;
 
-use super::turns;
+use super::{Generating, turns};
 
 /// The tail of one open transcript. `step` reads what changed and answers the delta for it, or `None` when nothing the
 /// view shows did.
@@ -21,11 +21,12 @@ pub enum Tail {
 }
 
 impl Tail {
-    /// Reads what changed on disk since the last step; `None` when nothing the view shows did.
-    pub fn step(&mut self) -> Result<Option<TranscriptDelta>, String> {
+    /// Reads what changed on disk since the last step; `None` when nothing the view shows did. `generating` is what an
+    /// Agy tail does with the reply agy is still writing.
+    pub fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
         match self {
             Tail::Claude(t) => t.step(),
-            Tail::Agy(t) => t.step(),
+            Tail::Agy(t) => t.step(generating),
         }
     }
 
@@ -114,8 +115,8 @@ pub struct AgyTail {
 }
 
 impl AgyTail {
-    fn step(&mut self) -> Result<Option<TranscriptDelta>, String> {
-        let next = agy::transcript::open(&self.db, self.project.clone()).map_err(|e| format!("{e:#}"))?;
+    fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
+        let next = agy::transcript::open_with(&self.db, self.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
         let turns = turns::map_all(&next.turns, &Default::default());
         let heading = (next.title.clone(), next.latest_prompt.clone());
         let stats = turns::stats(&next.stats, next.event_count);

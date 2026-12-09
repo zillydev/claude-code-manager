@@ -59,6 +59,9 @@ impl ClaudeDriver {
         let command = command(&spec, wire::args(session, spec.resume, spec.model.as_deref(), spec.effort.as_deref(), spec.ultracode));
 
         let mut translator = Translator::new(&spec.session, spec.mode.clone());
+        if spec.model.as_deref().is_some_and(wire::safe_model) {
+            translator = translator.with_model_flag();
+        }
         let var = |key: &str| match spec.env.iter().rev().find(|(k, _)| k == key) {
             Some((_, v)) => Some(v.clone()),
             None if spec.env_remove.iter().any(|k| k == key) => None,

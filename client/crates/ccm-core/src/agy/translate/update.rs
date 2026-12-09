@@ -62,7 +62,6 @@ impl Translator {
             // The plan lives in the session's database; the contract has no live surface for it.
             "plan" => self.detach_if_idle(out, now_ms),
             "usage_update" => {
-                self.tokens = update.get("used").and_then(Value::as_u64).or(self.tokens);
                 if let Some(ended) = self.continuation.step(AgyWire::Usage) {
                     self.end_message(out);
                     out.events.push(ended);

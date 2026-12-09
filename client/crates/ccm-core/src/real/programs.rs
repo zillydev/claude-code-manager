@@ -1,5 +1,7 @@
-//! Which `claude` and `agy` a host runs, and the PATH it runs them with. A Dock launch inherits launchd's minimal PATH,
-//! so the login shell's PATH is asked for once (`LoginPath`); the lookup is an explicit binary, else that PATH, else
+//! Which `claude` and `agy` a host runs, and the environment it runs them with. A Dock launch inherits launchd's
+//! minimal environment, so the login shell's is asked for once (`LoginEnv`): its PATH finds the CLIs, and the variables
+//! the app's own environment lacks (a profile's `AGY_CLI_*` or `ANTHROPIC_*` settings) reach them too, each provider's
+//! only its own and never a store root the app resolved itself. The lookup is an explicit binary, else that PATH, else
 //! the usual install folders.
 
 use std::os::unix::fs::PermissionsExt;
@@ -15,45 +17,99 @@ use crate::{agy, claude};
 /// Where a CLI is looked for once the login PATH has none (`~` is the user's home).
 pub const FALLBACK_DIRS: [&str; 3] = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
-/// The login shell's PATH, asked for at most once.
-pub struct LoginPath {
-    probe: Box<dyn Fn() -> Option<String> + Send + Sync>,
-    found: OnceLock<Option<String>>,
+/// What the shell keeps about itself rather than the user's settings: never handed on from the probe.
+const SHELL_STATE: [&str; 4] = ["_", "OLDPWD", "PWD", "SHLVL"];
+
+/// Where the CLIs keep their sessions, which the app resolved for itself (`RealConfig`'s roots): a login export of
+/// another would have a Dock-launched CLI write sessions outside the folders the app watches.
+const STORE_ROOTS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME"];
+
+/// The prefixes of the other provider's settings and credentials: a login export of one CLI's key never reaches the other.
+fn foreign_prefixes(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Claude => &["AGY_", "GEMINI_", "ANTIGRAVITY_"],
+        Provider::Agy => &["ANTHROPIC_", "CLAUDE"],
+    }
 }
 
-impl LoginPath {
-    /// Asks `$SHELL -lc` (the login profile, where Homebrew's shellenv lives) on first use; the app's choice.
-    pub fn login_shell() -> LoginPath {
-        LoginPath::probing(probe_login_shell)
+/// Environment variables, name then value.
+pub type Vars = Vec<(String, String)>;
+
+/// The login shell's environment, asked for at most once.
+pub struct LoginEnv {
+    probe: Box<dyn Fn() -> Option<Vars> + Send + Sync>,
+    found: OnceLock<Vars>,
+}
+
+impl LoginEnv {
+    /// Asks `$SHELL -lc` (the login profile, where Homebrew's shellenv and the user's exports live) on first use; the
+    /// app's choice.
+    pub fn login_shell() -> LoginEnv {
+        LoginEnv::probing(probe_login_shell)
     }
 
-    /// Answers `path` and runs nothing: tests, and a caller that knows the PATH already.
-    pub fn fixed(path: Option<String>) -> LoginPath {
-        LoginPath::probing(move || path.clone())
+    /// A login environment of only `path` (none when `None`), running nothing: tests, and a caller that knows the PATH.
+    pub fn with_path(path: Option<String>) -> LoginEnv {
+        LoginEnv::fixed(path.map(|p| ("PATH".to_owned(), p)).into_iter().collect())
     }
 
-    /// Asks `probe` on first use.
-    pub fn probing(probe: impl Fn() -> Option<String> + Send + Sync + 'static) -> LoginPath {
-        LoginPath { probe: Box::new(probe), found: OnceLock::new() }
+    /// Answers `vars` and runs nothing.
+    pub fn fixed(vars: Vars) -> LoginEnv {
+        LoginEnv::probing(move || Some(vars.clone()))
+    }
+
+    /// Asks `probe` on first use; `None` is a probe that failed, which reads as an empty environment.
+    pub fn probing(probe: impl Fn() -> Option<Vars> + Send + Sync + 'static) -> LoginEnv {
+        LoginEnv { probe: Box::new(probe), found: OnceLock::new() }
+    }
+
+    /// Every variable, probed on the first call.
+    pub fn vars(&self) -> &[(String, String)] {
+        self.found.get_or_init(|| (self.probe)().unwrap_or_default())
     }
 
     /// The PATH, probed on the first call.
-    pub fn get(&self) -> Option<String> {
-        self.found.get_or_init(|| (self.probe)()).clone()
+    pub fn path(&self) -> Option<String> {
+        self.vars().iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).filter(|p| !p.is_empty())
     }
 }
 
-/// `$SHELL -lc 'printf "\001%s\001" "$PATH"'`: the sentinels skip whatever a login profile prints.
-fn probe_login_shell() -> Option<String> {
+/// `$SHELL -lc` printing `env -0` between sentinels, which skip whatever a login profile prints.
+fn probe_login_shell() -> Option<Vars> {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".to_owned());
     let out = std::process::Command::new(shell)
-        .args(["-lc", r#"printf '\001%s\001' "$PATH""#])
+        .args(["-lc", r#"printf '\001'; /usr/bin/env -0; printf '\001'"#])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.split('\u{1}').nth(1).filter(|p| !p.is_empty()).map(str::to_owned)
+    parse_env(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The variables between the probe's sentinels, `NAME=value` each ended by a NUL.
+fn parse_env(printed: &str) -> Option<Vars> {
+    let body = printed.split('\u{1}').nth(1)?;
+    let vars: Vars = body
+        .split('\0')
+        .filter_map(|entry| entry.split_once('='))
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    (!vars.is_empty()).then_some(vars)
+}
+
+/// The login variables `provider`'s CLI gets on top of the app's own environment: those `inherited` lacks, but for the
+/// PATH (which `find_program` chooses), the shell's own state, a Claude Code session's markers, the store roots the app
+/// resolved, the other provider's settings and credentials, and the names in `own`, which the launch sets itself.
+pub fn login_extras(login: &[(String, String)], provider: Provider, inherited: impl Fn(&str) -> bool, own: &[&str]) -> Vars {
+    let foreign = foreign_prefixes(provider);
+    login
+        .iter()
+        .filter(|(k, _)| k != "PATH" && !SHELL_STATE.contains(&k.as_str()) && !SESSION_MARKERS.contains(&k.as_str()))
+        .filter(|(k, _)| !STORE_ROOTS.contains(&k.as_str()) && !foreign.iter().any(|p| k.starts_with(p)))
+        .filter(|(k, _)| !own.contains(&k.as_str()) && !inherited(k))
+        .cloned()
+        .collect()
 }
 
 /// A CLI to run and the PATH to give it (`None` keeps the inherited one).
@@ -155,7 +211,7 @@ pub(super) struct Programs {
     /// agy's `HOME`, or why this copy may not start agy.
     pub(super) agy_home: Result<PathBuf, String>,
     pub(super) home: Option<PathBuf>,
-    pub(super) login: Arc<LoginPath>,
+    pub(super) login: Arc<LoginEnv>,
 }
 
 impl Programs {
@@ -165,7 +221,7 @@ impl Programs {
     }
 
     fn find(&self, provider: Provider) -> Result<Found, String> {
-        let login = self.login.get();
+        let login = self.login.path();
         match provider {
             Provider::Claude => {
                 let explicit = self.claude.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
@@ -189,10 +245,14 @@ pub(super) struct RealFactory {
 }
 
 impl RealFactory {
-    /// `spec` running the program a start would find now, on its `PATH`.
+    /// `spec` running the program a start would find now, on its `PATH`, with the login variables the app lacks first
+    /// so the launch's own `env` still wins.
     fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
         let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
         spec.program = found.program;
+        let own: Vec<&str> = spec.env.iter().map(|(k, _)| k.as_str()).chain(claude::ENV.iter().map(|(k, _)| *k)).collect();
+        let extras = login_extras(self.programs.login.vars(), provider, |k| std::env::var_os(k).is_some(), &own);
+        spec.env.splice(0..0, extras);
         spec.env.extend(found.path.map(|path| ("PATH".to_owned(), path)));
         Ok(())
     }
@@ -272,14 +332,81 @@ mod tests {
     }
 
     #[test]
-    fn a_login_path_is_probed_once() {
+    fn a_login_environment_is_probed_once() {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
-        let login = LoginPath::probing(move || {
+        let login = LoginEnv::probing(move || {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some("/p".to_owned())
+            Some(vec![("PATH".to_owned(), "/p".to_owned())])
         });
-        assert_eq!((login.get(), login.get()), (Some("/p".to_owned()), Some("/p".to_owned())));
+        assert_eq!((login.path(), login.path()), (Some("/p".to_owned()), Some("/p".to_owned())));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_probe_reads_every_variable_between_its_sentinels() {
+        let printed = "profile chatter\u{1}PATH=/a:/b\0AGY_CLI_AUTO_COMPACT_OVERRIDE=100%\0MULTI=x\ny=z\0\u{1}more";
+        let vars = parse_env(printed).unwrap_or_default();
+        let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["PATH", "AGY_CLI_AUTO_COMPACT_OVERRIDE", "MULTI"]);
+        assert_eq!(vars[2].1, "x\ny=z", "a value keeps its newlines and `=`");
+        assert_eq!(parse_env("no sentinels"), None);
+    }
+
+    #[test]
+    fn a_cli_gets_only_the_login_variables_the_app_lacks() {
+        let login: Vec<(String, String)> = [
+            ("PATH", "/login"),
+            ("AGY_CLI_AUTO_COMPACT_OVERRIDE", "100%"),
+            ("HOME", "/home/u"),
+            ("SHLVL", "2"),
+            ("CLAUDE_CODE_SESSION_ID", "s"),
+            ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "0"),
+            ("ANTHROPIC_BASE_URL", "http://proxy"),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        let got = login_extras(&login, Provider::Claude, |k| k == "HOME", &["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"]);
+        let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["ANTHROPIC_BASE_URL"]);
+        let got = login_extras(&login, Provider::Agy, |k| k == "HOME", &[]);
+        let names: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["AGY_CLI_AUTO_COMPACT_OVERRIDE"]);
+    }
+
+    fn vars(names: &[&str]) -> Vars {
+        names.iter().map(|k| ((*k).to_owned(), "login".to_owned())).collect()
+    }
+
+    fn passed(provider: Provider, login: &Vars) -> Vec<String> {
+        login_extras(login, provider, |_| false, &[]).into_iter().map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn a_login_export_never_moves_a_clis_store_away_from_the_watched_roots() {
+        let login = vars(&["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "EDITOR"]);
+        for provider in [Provider::Claude, Provider::Agy] {
+            assert_eq!(passed(provider, &login), ["EDITOR"], "{provider:?}: the app's resolved roots win");
+        }
+    }
+
+    #[test]
+    fn a_login_export_of_one_providers_settings_never_reaches_the_other() {
+        let login = vars(&[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDECODE_THEME",
+            "AGY_CLI_AUTO_COMPACT_OVERRIDE",
+            "GEMINI_API_KEY",
+            "ANTIGRAVITY_TOKEN",
+            "HTTPS_PROXY",
+        ]);
+        assert_eq!(
+            passed(Provider::Claude, &login),
+            ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDECODE_THEME", "HTTPS_PROXY"]
+        );
+        assert_eq!(passed(Provider::Agy, &login), ["AGY_CLI_AUTO_COMPACT_OVERRIDE", "GEMINI_API_KEY", "ANTIGRAVITY_TOKEN", "HTTPS_PROXY"]);
     }
 }

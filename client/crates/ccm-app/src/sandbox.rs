@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ccm_core::RealBackend;
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::real::scratch::Scratch;
-use ccm_core::real::{EnvRoots, LoginPath, RealConfig, os_offset_at, wall_clock};
+use ccm_core::real::{EnvRoots, LoginEnv, RealConfig, os_offset_at, wall_clock};
 
 /// Where a headless run keeps its settings and session meta.
 pub const CONFIG_ENV: &str = "CLAUDE_CODE_MANAGER_CONFIG_DIR";
@@ -43,7 +43,7 @@ pub fn sandboxed() -> Result<Arc<RealBackend>, String> {
         open_cache: None,
         claude_binary: None,
         home: Some(home),
-        login_path: Arc::new(LoginPath::fixed(std::env::var("PATH").ok())),
+        login_env: Arc::new(LoginEnv::with_path(std::env::var("PATH").ok())),
         opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
         dev_build: true,
         local_offset: os_offset_at(),

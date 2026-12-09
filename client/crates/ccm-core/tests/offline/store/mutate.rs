@@ -34,7 +34,8 @@ fn a_claude_fork_lands_beside_its_source_and_is_rediscovered_as_its_child() {
     let child = row(&rows, forked.session.as_str());
     assert_eq!(child.lineage.forked_from.as_ref().map(|s| s.as_str()), Some(RICH_ID));
     assert_eq!(child.lineage.forked_from_message.as_deref(), Some(u(5).as_str()));
-    let opened = store.open(&file(&rows, forked.session.as_str()), None).unwrap_or_else(|e| panic!("open: {e}"));
+    let opened =
+        store.open(&file(&rows, forked.session.as_str()), None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}"));
     assert_eq!(opened.transcript.turns.len(), 2, "the copy ends with the reply it was cut at");
 }
 

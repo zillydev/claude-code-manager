@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use ccm_core::persist::{ConfigDir, ConfigStore, Opener, RecordingOpener};
-use ccm_core::real::{LoginPath, RealBackend, RealConfig, agy_store};
+use ccm_core::real::{LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow, SessionState};
@@ -101,7 +101,7 @@ impl Rig {
             open_cache: None,
             claude_binary: Some(claude(&dirs, "turn-reply", &[])),
             home: Some(dir.clone()),
-            login_path: Arc::new(LoginPath::fixed(None)),
+            login_env: Arc::new(LoginEnv::with_path(None)),
             opener: Arc::clone(&opener) as Arc<dyn Opener>,
             dev_build: false,
             local_offset: Arc::new(|_| 0),

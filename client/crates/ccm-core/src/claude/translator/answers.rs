@@ -76,6 +76,10 @@ impl Translator {
                 {
                     self.applied = applied;
                     out.push(self.settings());
+                    // The init burst's read, before any switch, is what the CLI runs a session on unpicked.
+                    if first && !self.model_flag {
+                        self.said_default(out);
+                    }
                 }
             }
             (Own::SetMode(mode), None) => {
@@ -106,5 +110,16 @@ impl Translator {
 
     fn settings(&self) -> ChatEvent {
         ChatEvent::Settings(Applied { mode: self.mode.clone(), ..self.applied.clone() })
+    }
+}
+
+impl Translator {
+    /// Notes the applied model as the CLI's default in the info, reporting it when it changed.
+    fn said_default(&mut self, out: &mut Vec<ChatEvent>) {
+        let model = self.applied.model.clone();
+        if let Some(info) = self.info.as_mut().filter(|i| model.is_some() && i.default_model != model) {
+            info.default_model = model;
+            out.push(ChatEvent::Info { info: info.clone() });
+        }
     }
 }

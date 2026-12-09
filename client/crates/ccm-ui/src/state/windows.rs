@@ -20,7 +20,6 @@ use crate::list::lineage::child_counts;
 /// `AppSpec::setup`, once per window: it wakes on backend events and tells the router it is open (and what it shows,
 /// when it opened for a link); the first window asks for the list, settings and meta.
 pub fn setup(s: &mut State, waker: rune::Waker) {
-    s.shared.backend().add_waker(waker.clone());
     s.transcript.images.wake_with(waker.clone());
     s.shared.set_waker(&s.key, waker);
     s.shared.send(Command::WindowOpened { key: s.key.to_string(), window_number: None });

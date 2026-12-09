@@ -379,3 +379,37 @@ fn a_live_message_names_its_model_and_effort_apart() {
     });
     assert_eq!(start, Some((Some("m".into()), Some("high".into()))), "{:?}", out.events);
 }
+
+#[test]
+fn the_context_size_agy_reports_is_never_the_activity_token_count() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let update = |u: Value| line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update": u}}));
+    t.on_line(&update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}})), 0);
+    let out = t.on_line(&update(json!({"sessionUpdate": "usage_update", "used": 380_573, "size": 1_048_576})), 0);
+    let activity = out.events.iter().find_map(|e| match e {
+        ChatEvent::Activity { activity } => Some(activity),
+        _ => None,
+    });
+    let Some(activity) = activity else { panic!("a usage update mid-turn refreshes the activity: {:?}", out.events) };
+    assert_eq!(activity.label.as_deref(), Some("thinking"));
+    assert_eq!(activity.tokens, None, "`used` is the whole context window, which the composer already shows");
+}
+
+/// The default model the `Info` of a conversation opened with `models` names; `resume` resumes it.
+fn default_named(resume: bool, models: Value) -> Option<String> {
+    let dir = std::env::temp_dir();
+    let mut t = Translator::new(super::spec(&dir, resume));
+    t.start();
+    t.on_line(&line(json!({"jsonrpc": "2.0", "id": 1, "result": {}})), 0);
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": super::MINTED, "models": models}})), 0);
+    let info = out.events.iter().find_map(|e| if let ChatEvent::Info { info } = e { Some(info.clone()) } else { None });
+    info.unwrap_or_else(|| panic!("no info: {:?}", out.events)).default_model
+}
+
+#[test]
+fn a_new_conversation_names_agys_default_model_and_a_resumed_one_does_not() {
+    let models = json!({"currentModelId": "gemini-4-neon-medium", "availableModels": [{"modelId": "gemini-4-neon-medium"}]});
+    assert_eq!(default_named(false, models.clone()).as_deref(), Some("gemini-4-neon-medium"), "session/new answers before any pick");
+    assert_eq!(default_named(true, models), None, "a resumed conversation's model is its own");
+}

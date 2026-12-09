@@ -65,3 +65,21 @@ fn a_cli_that_prints_garbage_and_exits_or_never_answers_is_an_error() {
     assert!(matches!(&cat, Err(DriverError::Spawn(why)) if why.contains("no answer within")), "{cat:?}");
     assert!(started.elapsed() < NEVER, "ended at the deadline, not left running");
 }
+
+#[test]
+fn the_probe_reads_the_model_an_unpicked_session_runs_on_from_get_settings() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"ccm-probe","response":{"claude_code_version":"2.1.337"}}}"#;
+    let settings = r#"{"type":"control_response","response":{"subtype":"success","request_id":"ccm-probe-settings","response":{"applied":{"model":"claude-opus-5-5"}}}}"#;
+    // Either answer may come first; the CLI exits on stdin's end.
+    for (first, second) in [(init, settings), (settings, init)] {
+        let script = format!("printf '%s\\n%s\\n' '{first}' '{second}'; cat >/dev/null");
+        let spec = ccm_core::driver::DriverSpec {
+            program: "/bin/sh".into(),
+            program_args: vec!["-c".into(), script, "sh".into()],
+            ..sandbox_spec(dir.path())
+        };
+        let info = probe(&spec, NEVER).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((info.version.as_deref(), info.default_model.as_deref()), (Some("2.1.337"), Some("claude-opus-5-5")));
+    }
+}

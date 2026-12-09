@@ -11,6 +11,7 @@ mod faults;
 mod handover;
 mod images;
 mod keys;
+pub mod model_chip;
 mod queue;
 mod races;
 mod restart;

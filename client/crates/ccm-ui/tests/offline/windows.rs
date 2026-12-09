@@ -80,3 +80,31 @@ fn a_window_opened_for_a_session_shows_it_and_takes_its_links() {
     app.pump_with(&mut [&mut other], "the link at the window showing it", |rt, _| rt.state.shared().focus_asked() == Some(key.clone()));
     assert_eq!(app.rt.state.active_id(), None, "the first window keeps what it showed");
 }
+
+#[test]
+fn a_closed_window_is_no_longer_woken_by_the_backend() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    // A headless runtime hands `setup` a waker that does nothing, so the window's own setup runs again with one that counts.
+    other.update(|s, _| ccm_ui::state::setup(s, Arc::new(move || _ = counted.fetch_add(1, Ordering::SeqCst))));
+    // `Outbox::push` wakes in the order wakers were added, so once `marker` (added last) fires every earlier one has run.
+    let marker = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.backend.add_waker(Arc::new(move || _ = tx.send(())));
+        app.backend.send(Command::LoadSettings);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|e| panic!("no backend wake: {e}"));
+    };
+    marker();
+    assert!(wakes.load(Ordering::SeqCst) > 0, "an open window is woken by the backend");
+    other.update(ccm_ui::state::on_close);
+    drop(other);
+    let before = wakes.load(Ordering::SeqCst);
+    marker();
+    assert_eq!(wakes.load(Ordering::SeqCst), before, "the closed window's waker left with its slot");
+}

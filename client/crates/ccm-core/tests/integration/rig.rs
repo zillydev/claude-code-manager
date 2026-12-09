@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
-use ccm_core::real::{LoginPath, RealBackend, RealConfig};
+use ccm_core::real::{LoginEnv, RealBackend, RealConfig};
 use ccm_core::timing;
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId};
 use ccm_domain::backend::transcript::Transcript;
@@ -78,7 +78,7 @@ impl Rig {
             open_cache: None,
             claude_binary: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
-            login_path: Arc::new(LoginPath::fixed(path)),
+            login_env: Arc::new(LoginEnv::with_path(path)),
             opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
             dev_build: false,
             local_offset: Arc::new(|_| 0),

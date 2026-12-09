@@ -12,9 +12,9 @@ use claude_code_manager_core::session::summary::Naming;
 use claude_code_manager_core::session::tree;
 use claude_code_manager_core::store::{agy, open_session};
 
-use super::SessionFile;
 use super::tail::{AgyTail, ClaudeTail, Tail};
 use super::turns;
+use super::{Generating, SessionFile};
 
 /// A rendered session and, unless it shows a rewound branch, the tail to follow it with.
 #[derive(Debug, Clone)]
@@ -30,6 +30,7 @@ type FileStamp = (u64, Option<SystemTime>);
 struct OpenKey {
     path: PathBuf,
     branch: Option<String>,
+    generating: Generating,
     file: FileStamp,
     wal: Option<FileStamp>,
 }
@@ -46,14 +47,14 @@ impl OpenCache {
         OpenCache::default()
     }
 
-    pub(super) fn open(&self, file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
-        let Some(key) = open_key(&file.path, branch) else {
-            return open(file, branch);
+    pub(super) fn open(&self, file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
+        let Some(key) = open_key(&file.path, branch, generating) else {
+            return open(file, branch, generating);
         };
         if let Some(hit) = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
             return Ok(hit.clone());
         }
-        let opened = open(file, branch)?;
+        let opened = open(file, branch, generating)?;
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, opened.clone());
         Ok(opened)
     }
@@ -64,19 +65,19 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-fn open_key(path: &Path, branch: Option<&str>) -> Option<OpenKey> {
+fn open_key(path: &Path, branch: Option<&str>, generating: Generating) -> Option<OpenKey> {
     let file = file_stamp(path)?;
     let mut wal_os = path.as_os_str().to_os_string();
     wal_os.push("-wal");
     let wal = file_stamp(Path::new(&wal_os));
-    Some(OpenKey { path: path.to_path_buf(), branch: branch.map(str::to_owned), file, wal })
+    Some(OpenKey { path: path.to_path_buf(), branch: branch.map(str::to_owned), generating, file, wal })
 }
 
-pub(super) fn open(file: &SessionFile, branch: Option<&str>) -> Result<Opened, String> {
+pub(super) fn open(file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
     match file.provider {
         Provider::Claude => open_claude(file, branch),
         // An Agy session has one branch.
-        Provider::Agy => open_agy(file),
+        Provider::Agy => open_agy(file, generating),
     }
 }
 
@@ -115,8 +116,8 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
     Ok(Opened { transcript, tail })
 }
 
-fn open_agy(file: &SessionFile) -> Result<Opened, String> {
-    let rendered = agy::transcript::open(&file.path, file.project.clone()).map_err(|e| format!("{e:#}"))?;
+fn open_agy(file: &SessionFile, generating: Generating) -> Result<Opened, String> {
+    let rendered = agy::transcript::open_with(&file.path, file.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
     let transcript = Transcript {
         session: session_id(&rendered.id)?,
         provider: Provider::Agy,

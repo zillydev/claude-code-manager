@@ -1,5 +1,5 @@
 //! The App hooks every window registers: the close and quit guards, the window's close and focus, the quit teardown,
-//! and links the system opens the app with. Each is a plain `fn`, as Rune's hooks are.
+//! links the system opens the app with, and the File menu's New Window. Each is a plain `fn`, as Rune's hooks are.
 
 use ccm_core::Command;
 use rune::{CloseResponse, QuitResponse, Tx};
@@ -51,6 +51,12 @@ pub fn on_quit(s: &mut State, _tx: &mut Tx) {
     if !rune::is_headless() {
         rune::exit_deadline(ccm_core::timing::EXIT_AFTER_FLUSH);
     }
+}
+
+/// File › New Window (⌘N), the native menu item: it takes ⌘N when no window is key, as after a Dock click on a Space
+/// that shows none of the app's windows, where no window's `on_key` hears it.
+pub fn new_window(s: &mut State, _tx: &mut Tx) {
+    s.open_window();
 }
 
 /// `App::on_open_url`: the backend's router parses the link and answers with the window to show it in, or a refusal.

@@ -24,19 +24,19 @@ impl View {
     }
 
     fn drain(&mut self, tail: &mut Tail) {
-        if let Some(d) = tail.step().unwrap_or_else(|e| panic!("step: {e}")) {
+        if let Some(d) = tail.step(ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("step: {e}")) {
             self.apply(d);
         }
     }
 }
 
 fn open(file: &SessionFile) -> (View, Tail) {
-    let opened = store(None, None).open(file, None).unwrap_or_else(|e| panic!("open: {e}"));
+    let opened = store(None, None).open(file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}"));
     (View { t: opened.transcript }, opened.tail.unwrap_or_else(|| panic!("the live branch has a tail")))
 }
 
 fn fresh(file: &SessionFile) -> Transcript {
-    store(None, None).open(file, None).unwrap_or_else(|e| panic!("open: {e}")).transcript
+    store(None, None).open(file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}")).transcript
 }
 
 /// The rich session's live branch (its abandoned draft left out: a tail only ever extends the live one), then a slash

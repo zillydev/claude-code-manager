@@ -128,12 +128,13 @@ impl State {
         (menu_rows(models, shown.model.as_deref()), shown)
     }
 
-    /// What answers the shown session next: its host's settings, else its stored pick.
+    /// What answers the shown session next: its host's settings, else its stored pick, else the CLI's default.
     pub fn model_shown(&self) -> Shown {
         let (Some(id), Some(provider)) = (self.active.as_ref(), self.chat_provider()) else { return Shown::default() };
         let doc = self.shared.composer_doc();
         let applied = self.chat().filter(|c| c.hosted()).map(|c| &c.settings);
-        model::shown(provider, applied, doc.pick_for(&session_key(id), provider))
+        let default_model = self.chat().and_then(|c| c.info.as_ref()).and_then(|i| i.default_model.clone());
+        Shown { default_model, ..model::shown(provider, applied, doc.pick_for(&session_key(id), provider)) }
     }
 
     /// ⌥P, the chip, `/model` or `/effort`: the model menu opens on the session's row (the `/` menu closes).

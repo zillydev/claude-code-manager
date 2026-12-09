@@ -66,8 +66,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// The registry subscribes to the backend once and wakes the windows open at each push, so a closed window's
+    /// waker leaves with its slot rather than staying in the backend for the app's lifetime.
     pub fn new(backend: Arc<RealBackend>, draw: Draw) -> Arc<Shared> {
-        Arc::new(Shared {
+        Arc::new_cyclic(|me: &std::sync::Weak<Shared>| {
+            let me = me.clone();
+            backend.add_waker(Arc::new(move || {
+                if let Some(shared) = me.upgrade() {
+                    shared.wake_all(None);
+                }
+            }));
+            Shared::with(backend, draw)
+        })
+    }
+
+    fn with(backend: Arc<RealBackend>, draw: Draw) -> Shared {
+        Shared {
             backend,
             keys: Mutex::new(WindowKeys::new()),
             catalog: Mutex::new(Data::default()),
@@ -75,7 +89,7 @@ impl Shared {
             loaded: AtomicBool::new(false),
             home: std::env::home_dir().map(|h| h.display().to_string()),
             draw,
-        })
+        }
     }
 
     pub(crate) fn draw(&self) -> Draw {

@@ -257,3 +257,23 @@ fn a_rekeyed_host_stays_its_windows_and_its_session_starts_again_under_the_new_i
     h.chat_until(&agys, "the window's host closing", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
     assert!(again.closed(), "the window that owned the rekeyed session closed its host");
 }
+
+/// A transcript of a hosted session leaves agy's still-generating reply to the live fold only while a turn streams: once
+/// it ends or stops, and once the host is gone, the reply draws from the database however far agy wrote it.
+#[test]
+fn a_host_streams_from_its_turns_start_to_its_end_and_never_once_gone() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    let (s, host) = running(&mut h, &started, "1.5.25");
+    assert!(h.hosts.streams(&s), "the turn runs");
+    host.say(ended());
+    host.say(ChatEvent::Run { run: RunState::Idle });
+    assert!(!h.hosts.streams(&s), "the turn ended");
+    let next_turn = h.send(&s, MAIN, "again");
+    host.say(ChatEvent::Prompt { prompt: next_turn, stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    assert!(h.hosts.streams(&s), "the next turn runs");
+    host.crash();
+    h.until("the host's end", |e| matches!(e, Event::Chat(env) if matches!(env.event, ChatEvent::Exit { .. })));
+    assert!(!h.hosts.streams(&s), "a host gone streams nothing");
+}

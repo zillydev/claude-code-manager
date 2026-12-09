@@ -45,7 +45,11 @@ fn the_chip_names_what_answers_next() {
     let picked = shown(C, None, Some(&pick(Some("claude-opus-5-5-20261101"), Some("medium"))));
     assert_eq!(chip_text(C, &picked, false), "opus-5-5 · medium");
     assert_eq!(chip_text(C, &shown(C, None, Some(&pick(Some("sonnet"), None))), false), "sonnet");
-    assert_eq!(chip_text(C, &shown(C, None, None), false), "Default model");
+    assert_eq!(chip_text(C, &shown(C, None, None), false), "Default model", "only before the CLI ever named its default");
+    let unpicked = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) };
+    assert_eq!(chip_text(C, &unpicked, false), "opus-5-5", "nothing picked: the model the CLI runs it on");
+    let picked_over = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, Some(&pick(Some("sonnet"), None))) };
+    assert_eq!(chip_text(C, &picked_over, false), "sonnet", "a pick wins over the default");
     let agy = Shown { model: Some("gemini-3-flash".into()), mode: Some("accept-edits".into()), ..Shown::default() };
     assert_eq!(chip_text(A, &agy, false), "gemini-3-flash · Accept edits");
     let plain = Shown { mode: Some("default".into()), ..agy };
@@ -307,7 +311,7 @@ fn ultracode_shows_on_the_chip_and_is_offered_only_where_claude_offers_it() {
 #[test]
 fn u_stages_ultracode_and_a_pick_sends_it_after_the_effort_for_this_session_only() {
     let rows = menu_rows(&models(), None);
-    let applied = Shown { model: Some("opus".into()), effort: Some("medium".into()), mode: None, ultracode: Some(false) };
+    let applied = Shown { model: Some("opus".into()), effort: Some("medium".into()), ultracode: Some(false), ..Shown::default() };
     let menu = Menu::open(&rows, Some(1), Part::Model);
     let u = key(Key::Text("u".into()), Mods::default());
     let press = |e: &KeyEvent, repeat: bool, shown: &Shown| menu_key(&Press { repeat, ..Press::bare(e) }, &menu, &rows, shown);

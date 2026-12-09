@@ -10,7 +10,7 @@ use crate::persist::{ConfigDir, Opener, ZedOpener};
 use crate::store::OpenCache;
 use crate::timing;
 
-use super::programs::LoginPath;
+use super::programs::LoginEnv;
 use super::scratch::Scratch;
 use super::zone::{OffsetAt, os_offset_at};
 
@@ -35,8 +35,8 @@ pub struct RealConfig {
     pub claude_binary: Option<PathBuf>,
     /// The user's home: `~/` in a binary path and the `~/.local/bin` fallback.
     pub home: Option<PathBuf>,
-    /// The PATH a CLI runs with and is looked up on.
-    pub login_path: Arc<LoginPath>,
+    /// The login shell's environment: the PATH a CLI is looked up on and runs with, and the variables it adds.
+    pub login_env: Arc<LoginEnv>,
     pub opener: Arc<dyn Opener>,
     /// A dev build publishes `session-status.rune.dev.json`, so it never fights the installed app over one file.
     pub dev_build: bool,
@@ -102,13 +102,13 @@ impl RealConfig {
     }
 
     /// The app's backend: the roots the environment names, the config dir `ConfigDir::from_process_env` finds, ccm's
-    /// own discovery cache, CLIs looked up on the login shell's PATH, and the real Zed.
+    /// own discovery cache, CLIs looked up on and given the login shell's environment, and the real Zed.
     pub fn from_env() -> Result<RealConfig, String> {
         let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
         let home = var("HOME").map(PathBuf::from);
         let roots = EnvRoots::resolve(var, home.as_deref())?;
-        let login_path = Arc::new(LoginPath::login_shell());
-        let opener = Arc::new(LoginZed { home: home.clone(), login: Arc::clone(&login_path) });
+        let login_env = Arc::new(LoginEnv::login_shell());
+        let opener = Arc::new(LoginZed { home: home.clone(), login: Arc::clone(&login_env) });
         Ok(RealConfig {
             claude_root: roots.claude_root,
             claude_config_dir: roots.claude_config_dir,
@@ -119,7 +119,7 @@ impl RealConfig {
             open_cache: None,
             claude_binary: None,
             home,
-            login_path,
+            login_env,
             opener,
             dev_build: cfg!(debug_assertions),
             local_offset: os_offset_at(),
@@ -133,12 +133,12 @@ impl RealConfig {
 /// The real Zed, found on the login PATH asked for when a folder is first opened.
 struct LoginZed {
     home: Option<PathBuf>,
-    login: Arc<LoginPath>,
+    login: Arc<LoginEnv>,
 }
 
 impl Opener for LoginZed {
     fn open_zed(&self, dir: &Path) -> Result<(), String> {
-        ZedOpener::new(self.home.clone(), self.login.get()).open_zed(dir)
+        ZedOpener::new(self.home.clone(), self.login.path()).open_zed(dir)
     }
 }
 

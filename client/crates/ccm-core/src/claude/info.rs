@@ -30,6 +30,8 @@ pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
         account: answer.get("account").and_then(|a| str_at(a, "subscriptionType")).map(str::to_string),
         // Claude runs under the id the client chose (`--session-id`), so there is nothing to rekey.
         session: None,
+        // `get_settings` names it.
+        default_model: None,
     })
 }
 

@@ -111,7 +111,8 @@ fn result_value(r: &ToolResult) -> Value {
 fn an_open_transcript_keeps_what_cores_render_draws() {
     let (_tmp, root) = temp();
     let path = write_session(&root, "-work-app", RICH_ID, &lines().concat());
-    let t: Transcript = store(None, None).open(&file(&path), None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
+    let t: Transcript =
+        store(None, None).open(&file(&path), None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}")).transcript;
     let session = open_session(path.clone(), "app".to_owned()).unwrap_or_else(|e| panic!("core: {e:#}"));
     let want = drawn(&render_session(&session).turns);
     assert_eq!(shown(&t.turns), want);
@@ -129,11 +130,11 @@ fn results_the_tail_settles_keep_their_images_and_file_changes() {
     let (_tmp, root) = temp();
     let all = lines();
     let path = write_session(&root, "-work-app", RICH_ID, &all[..2].concat());
-    let opened = store(None, None).open(&file(&path), None).unwrap_or_else(|e| panic!("open: {e}"));
+    let opened = store(None, None).open(&file(&path), None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}"));
     let mut tail: Tail = opened.tail.unwrap_or_else(|| panic!("the live branch has a tail"));
     let mut step = |text: &str| -> TranscriptDelta {
         append(&path, text);
-        tail.step().unwrap_or_else(|e| panic!("step: {e}")).unwrap_or_else(|| panic!("a delta"))
+        tail.step(ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("step: {e}")).unwrap_or_else(|| panic!("a delta"))
     };
     let shot = step(&all[2]);
     step(&all[3]);

@@ -71,3 +71,11 @@ fn every_selectable_text_names_its_selection_colour() {
     }
     assert!(bare.is_empty(), "add `.selection_color(p.text_selection)` beside `.selectable(true)`: {bare:?}");
 }
+
+/// File › New Window's key equivalent must parse, or the item would go in without ⌘N and a Space with no key window
+/// would have no way to open one from the keyboard.
+#[test]
+fn the_new_window_item_carries_cmd_n() {
+    let key = crate::NEW_WINDOW_KEY.parse::<rune::Shortcut>();
+    assert_eq!(key.map(|k| k.to_string()).ok().as_deref(), Some("super+n"));
+}

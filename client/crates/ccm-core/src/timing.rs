@@ -45,6 +45,11 @@ pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// How long after a hosted Agy turn ends its open transcripts read the database once more: agy answers a stopped
+/// prompt before it marks the reply's row canceled (about 20 ms later on 1.5.25), and FSEvents may not report that
+/// write to the WAL.
+pub const AGY_END_WRITES: Duration = Duration::from_millis(300);
+
 /// How long a live tail lets a burst of writes settle after the first wakes it: a turn lands as several writes, and
 /// one read after them sees the whole turn.
 pub const TAIL_DEBOUNCE: Duration = Duration::from_millis(80);

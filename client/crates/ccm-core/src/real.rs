@@ -31,7 +31,7 @@ use ccm_domain::{CloseDecision, SessionId};
 pub use crate::hosts::wall_clock;
 pub use config::{AGY_HOME_REFUSAL, EnvRoots, RealConfig, agy_store};
 pub use delete::BUSY;
-pub use programs::{FALLBACK_DIRS, Found, LoginPath, find_program, is_runnable, scrubbed};
+pub use programs::{FALLBACK_DIRS, Found, LoginEnv, find_program, is_runnable, scrubbed};
 pub use zone::{OffsetAt, offset_at, os_offset_at};
 
 use crate::util::lock;
@@ -94,7 +94,8 @@ impl RealBackend {
         self.shared.tick();
     }
 
-    /// Adds a waker every later batch of events calls; each window registers its own.
+    /// Adds a waker every later batch of events calls, for as long as the backend lives: the app registers one that
+    /// wakes whichever windows are open.
     pub fn add_waker(&self, waker: Waker) {
         self.shared.outbox.add_waker(waker);
     }

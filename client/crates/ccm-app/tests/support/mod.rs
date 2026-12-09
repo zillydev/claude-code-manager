@@ -143,7 +143,9 @@ pub fn read_back<const N: usize>(name: &str, store: Store, fixtures: [&str; N]) 
     fixtures.map(|fixture| {
         let id = ids.get(fixture).cloned().unwrap_or_else(|| panic!("{name}: no fixture {fixture:?}"));
         let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("{name}: discovery lists no {fixture}"));
-        let opened = store.open(&SessionFile::from(row), None).unwrap_or_else(|e| panic!("{name}: opening {fixture}: {e}"));
+        let opened = store
+            .open(&SessionFile::from(row), None, ccm_core::store::Generating::Draw)
+            .unwrap_or_else(|e| panic!("{name}: opening {fixture}: {e}"));
         (id, opened.transcript)
     })
 }

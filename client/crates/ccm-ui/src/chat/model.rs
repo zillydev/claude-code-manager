@@ -72,6 +72,9 @@ pub struct Shown {
     pub mode: Option<String>,
     /// Claude's ultracode; `None` where it is not offered.
     pub ultracode: Option<bool>,
+    /// What the CLI runs a session on unpicked (`ChatInfo::default_model`): the chip names it when `model` is none,
+    /// while the menu still ticks its default row.
+    pub default_model: Option<String>,
 }
 
 impl Shown {
@@ -98,13 +101,14 @@ pub fn shown(provider: Provider, applied: Option<&Applied>, pick: Option<&Pick>)
         effort: effort.or_else(|| pick.and_then(|p| p.effort.clone())),
         mode: mode.or_else(|| pick.and_then(|p| p.mode.clone())),
         ultracode,
+        default_model: None,
     }
 }
 
 /// The chip: `opus-5-5 · medium`, `opus-5-5 · high · ultracode`, `gemini-3-flash · Plan first`; the model alone in a
-/// narrow pane; `Default model` when nothing is known.
+/// narrow pane; the CLI's default model when nothing picks one, and `Default model` only before the CLI ever said it.
 pub fn chip_text(provider: Provider, s: &Shown, narrow: bool) -> String {
-    let Some(model) = s.model.as_deref() else { return "Default model".into() };
+    let Some(model) = s.model.as_deref().or(s.default_model.as_deref()) else { return "Default model".into() };
     if narrow {
         return short_model(model);
     }

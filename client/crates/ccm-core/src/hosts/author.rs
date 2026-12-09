@@ -53,8 +53,10 @@ impl Step<'_> {
     /// Notes what a provider's CLI said of itself, without the session it named; a change, a host's report included,
     /// reaches every session standing in with it, so a never-hosted session follows the newest commands as a fresh
     /// snapshot would.
+    /// A report that names no default model (a resumed agy, Claude before its settings) keeps the one cached.
     pub(super) fn cache_info(&mut self, info: &ChatInfo) {
-        let info = ChatInfo { session: None, ..info.clone() };
+        let cached_default = self.st.infos.get(&info.provider).and_then(|c| c.default_model.clone());
+        let info = ChatInfo { session: None, default_model: info.default_model.clone().or(cached_default), ..info.clone() };
         if self.st.infos.get(&info.provider) != Some(&info) {
             self.st.infos.insert(info.provider, info.clone());
             self.infos_changed = true;

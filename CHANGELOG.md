@@ -64,6 +64,13 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **An Antigravity reply draws once while it streams (Rune client).** Opening or watching an Antigravity session while its reply streamed could show the reply twice, once as it streamed and once as far as `agy` had saved it. The saved copy now waits until `agy` finishes the reply, and a reply you stop shows with its stop marker at once; a session running outside the app still shows its reply as it grows.
+- **Your login shell's settings reach Claude and Antigravity (Rune client).** Started from the Dock, the app passed only your login shell's `PATH` to the CLIs, so exports like `AGY_CLI_AUTO_COMPACT_OVERRIDE` in `~/.zprofile` were ignored. Every variable your login shell sets that the app lacks now reaches them.
+- **A new Claude session is titled while its first reply runs (Rune client).** The title came only once the first reply finished; it now arrives a couple of seconds after you send.
+- **The model chip names the model a new session will use (Rune client).** Instead of "Default model", the chip shows the model the CLI said it runs an unpicked session on (`opus-5-5`, say), once any session of that CLI has started or the app asked it.
+- **The thinking line no longer shows Antigravity's whole context as its token count (Rune client).** "Thinking · 380,573 tokens" was the session's context size, already shown beside the model; Antigravity's activity line now names no token count.
+- **⌘N opens a window from a Space with none (Rune client).** After clicking the Dock icon on a Space showing no app window, ⌘N did nothing; File › New Window now takes it.
+
 - **A reply's parallel calls are no longer dropped.** When Claude Code ran a reply's calls while the reply was still streaming, it logged some of them on a side branch of the transcript, and the transcript, `ccm session` and `ccm sessions` left those calls out (a subagent showed 20 calls where it made 22, and `find` missed them) and counted their lines as "abandoned branches". They now show in the reply they belong to, in the order it made them, also as they stream in, and only messages the session really rewound away from count as abandoned ("1 message", not "1 messages").
 - **Token counts include a subagent's whole reply.** A transcript line written while a reply streams carries only part of its token usage; the session stats and `ccm sessions`' per-turn tokens counted that partial line, so an agent opened on its own could show 65 output tokens where it used 9,546. Each message now counts at the most any of its lines reports. `ccm sessions` rebuilds its store once to pick this up.
 

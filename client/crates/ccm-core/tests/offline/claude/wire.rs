@@ -360,3 +360,21 @@ fn a_stop_before_initialize_answers_cancels_the_held_prompts_unwritten() {
     let later = t.input(DriverInput::Interrupt { for_prompts: Vec::new() }).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(parsed(&later[0])["request"]["subtype"], "interrupt", "live, a Stop interrupts");
 }
+
+/// The info a run reports once its first settings answer: `flag` is whether it was started with `--model`.
+fn default_reported(flag: bool) -> Vec<Option<String>> {
+    let t = Translator::new(&session(), None);
+    let mut t = if flag { t.with_model_flag() } else { t };
+    t.start();
+    let init = t.feed(&answer("ccm-1", json!({ "claude_code_version": "2.1.337", "models": [{ "value": "default" }] })), 0);
+    let settings = t.feed(&answer("ccm-2", json!({ "applied": { "model": "claude-opus-5-5", "effort": "high" } })), 0);
+    let later = t.feed(&answer("ccm-3", json!({ "applied": { "model": "claude-haiku-5-5" } })), 0);
+    let infos = init.events.into_iter().chain(settings.events).chain(later.events);
+    infos.filter_map(|e| if let ChatEvent::Info { info } = e { Some(info.default_model) } else { None }).collect()
+}
+
+#[test]
+fn a_run_started_unpicked_reports_its_first_applied_model_as_the_clis_default() {
+    assert_eq!(default_reported(false), [None, Some("claude-opus-5-5".into())], "initialize's info, then the default once");
+    assert_eq!(default_reported(true), [None], "a run on `--model` applies the pick, which is no default");
+}

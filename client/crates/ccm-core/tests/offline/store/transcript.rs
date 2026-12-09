@@ -18,7 +18,7 @@ fn open(branch: Option<&str>) -> Opened {
     write_session(&root, "-work-app", RICH_ID, RICH);
     let store = store(Some(&root), None);
     let rows = rows(&store);
-    store.open(&file(&rows, RICH_ID), branch).unwrap_or_else(|e| panic!("open: {e}"))
+    store.open(&file(&rows, RICH_ID), branch, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}"))
 }
 
 fn kinds(turns: &[Turn]) -> Vec<&'static str> {
@@ -143,7 +143,10 @@ fn an_agy_session_maps_its_thinking_and_its_checkpoint_divider() {
     session.checkpoint("We read it.").user("next");
     session.write();
     let store = store(None, Some(&root));
-    let t = store.open(&file(&rows(&store), &cid.to_string()), None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
+    let t = store
+        .open(&file(&rows(&store), &cid.to_string()), None, ccm_core::store::Generating::Draw)
+        .unwrap_or_else(|e| panic!("open: {e}"))
+        .transcript;
     assert_eq!(t.provider, Provider::Agy);
     assert_eq!(kinds(&t.turns), ["user", "assistant", "compaction", "user"], "{:#?}", t.turns);
     let TurnKind::Assistant { blocks, .. } = &t.turns[1].kind else { panic!("{:?}", t.turns[1]) };
@@ -171,7 +174,10 @@ fn an_agy_calls_settled_header_is_the_one_its_live_raw_input_gives() {
     ];
     Fixture::new(&root, cid, "/work/app").user("go").planner("", &calls).result("ok").result("hi").write();
     let store = store(None, Some(&root));
-    let t = store.open(&file(&rows(&store), &cid.to_string()), None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
+    let t = store
+        .open(&file(&rows(&store), &cid.to_string()), None, ccm_core::store::Generating::Draw)
+        .unwrap_or_else(|e| panic!("open: {e}"))
+        .transcript;
     let settled: Vec<(String, String)> = t
         .turns
         .iter()
@@ -188,7 +194,7 @@ fn a_task_notification_reads_as_its_summary_status_and_result() {
     let note = "<task-notification>\n<status>completed</status>\n<summary>Agent did a thing</summary>\n<result>the body</result>\n</task-notification>";
     let path = write_session(&root, "-work-app", RICH_ID, &line(user(note), RICH_ID, 1, None, 0));
     let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path, project: "app".to_owned() };
-    let t = store(None, None).open(&file, None).unwrap_or_else(|e| panic!("open: {e}")).transcript;
+    let t = store(None, None).open(&file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}")).transcript;
     let [turn] = t.turns.as_slice() else { panic!("{:#?}", t.turns) };
     let want =
         TurnKind::TaskNotification { text: "the body".into(), status: Some("completed".into()), summary: Some("Agent did a thing".into()) };
@@ -218,7 +224,8 @@ fn the_stats_split_cache_writes_from_reads_and_count_each_models_efforts() {
     ];
     let path = write_session(&root, "-work-app", RICH_ID, &lines.concat());
     let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path, project: "app".to_owned() };
-    let stats = store(None, None).open(&file, None).unwrap_or_else(|e| panic!("open: {e}")).transcript.stats;
+    let stats =
+        store(None, None).open(&file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("open: {e}")).transcript.stats;
     assert_eq!((stats.cache_write_tokens, stats.cache_read_tokens), (49, 400));
     let effort = |effort: &str, lines| EffortUsage { effort: effort.into(), lines };
     let opus = ModelUsage { model: "claude-opus-5-5".into(), lines: 3, efforts: vec![effort("high", 2), effort("max", 1)] };
@@ -234,12 +241,12 @@ fn open_cache_reuses_unchanged_sessions_and_refreshes_on_change() {
     let file = SessionFile { id: sid(RICH_ID), provider: Provider::Claude, path: path.clone(), project: "app".to_owned() };
     let cache = Arc::new(OpenCache::new());
     let s = store(Some(&root), None).with_open_cache(Arc::clone(&cache));
-    let a = s.open(&file, None).unwrap_or_else(|e| panic!("first open: {e}"));
-    let b = s.open(&file, None).unwrap_or_else(|e| panic!("cached open: {e}"));
+    let a = s.open(&file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("first open: {e}"));
+    let b = s.open(&file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("cached open: {e}"));
     assert_eq!(a.transcript.turns.len(), 1);
     assert_eq!(b.transcript.turns, a.transcript.turns);
     let appended = format!("{first}{}", line(text_reply("msg_2", "Second."), RICH_ID, 2, Some(1), 2));
     std::fs::write(&path, appended).unwrap_or_else(|e| panic!("rewrite: {e}"));
-    let c = s.open(&file, None).unwrap_or_else(|e| panic!("refreshed open: {e}"));
+    let c = s.open(&file, None, ccm_core::store::Generating::Draw).unwrap_or_else(|e| panic!("refreshed open: {e}"));
     assert_eq!(c.transcript.turns.len(), 2, "a changed file invalidates the open cache");
 }
