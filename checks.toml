@@ -233,6 +233,17 @@ value. Name the color in ccm-ui's tokens palette, for both appearances, and use 
 """
 
 [[rule]]
+id = "rust-ui-pointer-cursor"
+pattern = '\bCursor::Pointer\b'
+include = ["client/crates/ccm-ui/src/**/*.rs"]
+exclude = ["client/crates/ccm-ui/src/views/mod.rs"]
+message = """
+The root view's cx.press_cursor(Cursor::Pointer) already gives every enabled on_press control the hand and keeps a
+.disabled(true) one on the arrow; an element's own .cursor(Cursor::Pointer) wins over that and shows the hand even
+while disabled. Give the control an on_press (or mark it disabled) instead of setting the cursor.
+"""
+
+[[rule]]
 id = "rust-ui-tofu-glyph"
 pattern = '"[^"]*⮌'
 include = ["client/crates/ccm-ui/src/**/*.rs"]

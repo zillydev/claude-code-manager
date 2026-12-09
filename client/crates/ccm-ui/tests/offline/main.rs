@@ -7,6 +7,7 @@
 mod bookmarks;
 mod chat;
 mod cheatsheet;
+mod cursors;
 mod editors;
 mod find;
 mod find_field;

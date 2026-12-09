@@ -18,7 +18,7 @@ mod shell;
 mod sidebar;
 pub mod transcript;
 
-use rune::{Anim, Cx, El, col, el};
+use rune::{Anim, Cursor, Cx, El, col, el};
 
 use crate::state::{State, Surface, keys};
 use crate::tokens::motion::STILL;
@@ -27,6 +27,8 @@ use crate::tokens::theme;
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_stats.view_ran();
     let t = theme(s.config(), cx.system_dark());
+    // Every enabled `on_press` control shows the hand; a `.disabled(true)` one keeps the arrow.
+    cx.press_cursor(Cursor::Pointer);
     let base = col()
         .key("root")
         .w_full()

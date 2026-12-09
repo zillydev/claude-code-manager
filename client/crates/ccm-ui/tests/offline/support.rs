@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta, TagDef};
 use ccm_ui::State;
-use rune::{Color, Key, KeyEvent, Mods, PhysicalInput, Runtime};
+use rune::{Color, Cursor, Key, KeyEvent, Mods, PhysicalInput, Runtime};
 
 pub use crate::test_app::{Ids, Replay, SCALE, Seed, TestApp, messages};
 
@@ -224,6 +224,15 @@ pub fn right_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     rt.frame(0.0);
+}
+
+/// The cursor the window shows with the pointer resting at the centre of `key` (a session row scrolled into view
+/// first).
+pub fn cursor_over(rt: &mut Runtime<State>, key: &str) -> Cursor {
+    into_view(rt, key);
+    let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to hover") };
+    rt.pointer_move(x, y);
+    rt.cursor()
 }
 
 /// A right-click at the centre of `key`, a session row scrolled into view first.

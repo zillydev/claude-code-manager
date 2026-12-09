@@ -10,10 +10,10 @@ use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::marks::{MIN_GAP_PX, merge_ticks};
 use ccm_ui::State;
 use ccm_ui::tokens::opacity;
-use rune::{Key, Mods, Runtime};
+use rune::{Cursor, Key, Mods, Runtime};
 
 use super::{long_in, opened};
-use crate::support::{NARROW, Seed, TestApp, click, cmd, elements, press, rect, settle};
+use crate::support::{NARROW, Seed, TestApp, click, cmd, cursor_over, elements, press, rect, settle};
 
 /// The open session with the turns `pick` names bookmarked through ToggleBookmark, once the lane holds them all.
 fn marked(mut app: TestApp, pick: impl Fn(&[Turn]) -> Vec<String>) -> TestApp {
@@ -182,6 +182,16 @@ fn a_tick_press_lands_on_its_message_and_flashes_it() {
     settle(rt);
     assert_eq!(rt.state.transcript_view().flashing(), Some(want.as_str()));
     assert!(elements(rt).has(&want), "its row is built and shows");
+}
+
+#[test]
+fn every_drawn_tick_shows_the_hand() {
+    let mut app = long();
+    let ticks = drawn_ticks(&app.rt);
+    assert!(ticks.len() > 1, "the lane draws its ticks: {ticks:?}");
+    for (key, _) in ticks {
+        assert_eq!(cursor_over(&mut app.rt, &key), Cursor::Pointer, "{key}: a tick jumps to its mark, so it shows the hand");
+    }
 }
 
 #[test]
