@@ -1,17 +1,18 @@
 //! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches nothing, the Open
 //! tab with no CLI and with another window's host under its caption, the project, time and provider filter menus (the project menu also
-//! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the
-//! new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, Open in Zed's failure under the
-//! filters for a folder that is gone, and a fork's origin badge under the pointer.
+//! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the tag menu
+//! with a pick pinned over a rule and archived tags under their header, the new-session ▾ and its folder list (recent folders and every
+//! project, and starting in a typed folder), a menu whose filter matches nothing, Open in Zed's failure under the filters for a folder that
+//! is gone, a row's name as its inline rename field, and a fork's origin badge under the pointer.
 
 use ccm_domain::SessionState;
 
 use super::{Case, plain};
-use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, rect_in, reveal, settle, type_text};
+use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, rect_in, reveal, right_click, settle, type_text};
 use crate::test_app::relocate;
 use rune::{Key, Mods};
 
-pub const CASES: [Case; 15] = [
+pub const CASES: [Case; 18] = [
     Case { name: "bookmarks-empty", seed: empty, setup: |app, _| cmd(&mut app.rt, '2'), shows: &["bookmarks-empty"], sidebar: true },
     Case { name: "find-legend", seed: inbox, setup: |app, _| cmd(&mut app.rt, '3'), shows: &["find-legend"], sidebar: true },
     Case { name: "find-none", seed: inbox, setup: find_none, shows: &["find-count"], sidebar: true },
@@ -26,6 +27,13 @@ pub const CASES: [Case; 15] = [
         sidebar: true,
     },
     Case { name: "menu-project-picked", seed: collide, setup: project_picked, shows: &["menu", "menu-rule-1"], sidebar: true },
+    Case {
+        name: "menu-tags-sections",
+        seed: inbox,
+        setup: tags_sections,
+        shows: &["menu", "menu-rule-1", "menu-section-4"],
+        sidebar: true,
+    },
     Case { name: "menu-time", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-time"), shows: &["menu"], sidebar: true },
     Case { name: "menu-provider", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-provider"), shows: &["menu"], sidebar: true },
     Case {
@@ -35,9 +43,11 @@ pub const CASES: [Case; 15] = [
         shows: &["menu", "menu-items"],
         sidebar: true,
     },
+    Case { name: "menu-new-projects", seed: inbox, setup: new_projects, shows: &["menu", "menu-section-0"], sidebar: true },
     Case { name: "menu-new-folder", seed: inbox, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
     Case { name: "menu-empty", seed: inbox, setup: menu_empty, shows: &["menu", "menu-empty"], sidebar: true },
     Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
+    Case { name: "row-rename", seed: inbox, setup: row_rename, shows: &["rename-field"], sidebar: true },
     Case { name: "row-origin-hover", seed: plain, setup: origin_hover, shows: &["origin"], sidebar: true },
 ];
 
@@ -75,13 +85,37 @@ fn other_windows(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
-/// The ▾'s Claude folders, with a typed folder offered first ("Start in …").
-fn new_folder(app: &mut TestApp, _: (f32, f32)) {
+/// The tag menu with archived tags shown and `feature` picked: pinned over a rule, `q3` last under Archived.
+fn tags_sections(app: &mut TestApp, _: (f32, f32)) {
+    click(&mut app.rt, "filter-tags");
+    click(&mut app.rt, "menu-archived");
+    let feature = menu_item(&app.rt, "feature");
+    click(&mut app.rt, &feature);
+}
+
+/// Rename on the open row: its name a field holding the CLI's title, selected.
+fn row_rename(app: &mut TestApp, _: (f32, f32)) {
+    let row = app.row("inbox/discovery");
+    reveal(&mut app.rt, &row);
+    click(&mut app.rt, &row);
+    right_click(&mut app.rt, &row);
+    click(&mut app.rt, "action-rename");
+    settle(&mut app.rt);
+}
+
+/// The ▾'s Claude folders with no project picked: the recent folders, then every project under its header.
+fn new_projects(app: &mut TestApp, _: (f32, f32)) {
     let rt = &mut app.rt;
     click(rt, "new-session-menu");
     let claude = menu_item(rt, "New Claude session…");
     click(rt, &claude);
     settle(rt);
+}
+
+/// The ▾'s Claude folders, with a typed folder offered first ("Start in …").
+fn new_folder(app: &mut TestApp, size: (f32, f32)) {
+    new_projects(app, size);
+    let rt = &mut app.rt;
     type_text(rt, "/tmp");
     let first = rt.state.open_menu_kind().and_then(|m| rt.state.menu_items(m).into_iter().next()).map(|i| i.label);
     assert_eq!(first.as_deref(), Some("Start in /tmp"));

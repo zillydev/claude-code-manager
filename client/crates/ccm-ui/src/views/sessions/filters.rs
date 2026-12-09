@@ -8,7 +8,7 @@ use rune::{Direction, El, Icon, Tx, col, row, text};
 
 use super::super::parts::{button, field, glyph, hairline, provider_glyph, tool};
 use crate::list::projects::{groups, pick_label};
-use crate::state::menus::{provider_filter_label, provider_name};
+use crate::state::menus::{FILTER_ROW, provider_filter_label, provider_name};
 use crate::state::{Menu, State};
 use crate::tokens::glyphs::{CHEVRON_DOWN, CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
 use crate::tokens::{Theme, Tone, radii, size};
@@ -59,7 +59,7 @@ fn controls(s: &State, t: &Theme) -> El {
     };
     let mut line =
         row()
-            .key("filter-controls")
+            .key(FILTER_ROW)
             .w_full()
             .flex_wrap()
             .gap(t.space.xs)

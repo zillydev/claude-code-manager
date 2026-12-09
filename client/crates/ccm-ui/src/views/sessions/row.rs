@@ -13,6 +13,7 @@ use ccm_domain::lineage::parent_of;
 use rune::{El, col, el, row, text};
 
 use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text};
+use super::editors::rename_field;
 use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
@@ -26,6 +27,9 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let (name, prompt) = display_name(r, s.data().meta.sessions.get(r.id.as_str()));
     let (open, picked) = (s.active_id() == Some(&r.id), s.is_picked(&r.id));
     let status = status(r, s.activity(&r.id), s.data().unread(r));
+    if s.renaming() == Some(&r.id) {
+        return renaming_row(s, r, name, status, (open, picked), t);
+    }
     let font = if status == Status::Unread { t.font.item_strong } else { t.font.item };
     let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(t.p.text)));
     let body = match prompt {
@@ -60,22 +64,47 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     }
 }
 
+/// The row while its name is edited, as Tauri's `SessionRow` draws its inline alias input: the status gutter, then
+/// the field across the row's padding in place of its lines; no press and no ⋯ while it is up.
+fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, picked): (bool, bool), t: &Theme) -> El {
+    let rail = el().w(size::ROW_RAIL).self_stretch();
+    let lines = row()
+        .grow(size::FILL)
+        .min_w(size::ZERO)
+        .py(t.space.sm)
+        .pr(t.space.md)
+        .center_y()
+        .child(row().w(t.space.lg).child(gutter(status, picked, t)))
+        .child(rename_field(s, t).grow(size::FILL).min_w(size::ZERO));
+    let content = row().w_full().child(if open { rail.fill(t.p.accent) } else { rail }).child(lines);
+    let row_el = col().key(row_key(&r.id)).label(name).role("option").checked(open || picked).w_full().child(content).child(hairline(t));
+    match (open, picked) {
+        (true, _) => row_el.fill(t.p.selection),
+        (false, true) => row_el.fill(t.p.picked),
+        (false, false) => row_el,
+    }
+}
+
 /// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project in
 /// the accent, and the time since the last turn.
 fn head(s: &State, r: &SessionRow, status: Status, picked: bool, t: &Theme) -> El {
-    let gutter = if picked {
-        row().pl(t.space.xxs).child(glyph(&CIRCLE_CHECK, size::META_ICON).color(t.p.accent).key("picked").label("picked"))
-    } else {
-        row().pl(t.space.xs + t.space.xxs).child(dot(status, size::ROW_DOT, t))
-    };
     let project = giving_way(text(r.project.clone()), &r.project, t).key("project").font(t.font.control_strong).color(t.p.accent);
     row()
         .w_full()
         .center_y()
-        .child(row().w(t.space.lg).child(gutter))
+        .child(row().w(t.space.lg).child(gutter(status, picked, t)))
         .child(row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Accent, t)).child(project))
         .child(el().grow(size::FILL).min_w(t.space.sm))
         .child(text(ago(s.shared().now_ms(), last_turn_ms(r))).key("updated").font(t.font.caption).color(t.p.muted))
+}
+
+/// The status dot in the left padding (`left-1.5`), or the check (`left-0.5`) while picked.
+fn gutter(status: Status, picked: bool, t: &Theme) -> El {
+    if picked {
+        row().pl(t.space.xxs).child(glyph(&CIRCLE_CHECK, size::META_ICON).color(t.p.accent).key("picked").label("picked"))
+    } else {
+        row().pl(t.space.xs + t.space.xxs).child(dot(status, size::ROW_DOT, t))
+    }
 }
 
 fn prompt_line(prompt: String, t: &Theme) -> El {

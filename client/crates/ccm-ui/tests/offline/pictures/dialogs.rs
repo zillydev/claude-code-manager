@@ -1,6 +1,6 @@
 //! The dialogs' picture cases over the captured sessions: the quit and host guards while hosts run and wait, the delete
-//! confirm over a pick of two Claude sessions and an Agy one and its report (the running session refused), the rename,
-//! note and tag editors, Settings at its sessions and About sections, and its pickers' menus.
+//! confirm over a pick of two Claude sessions and an Agy one and its report (the running session refused), the note and
+//! tag editors, Settings at its sessions and About sections, and its pickers' menus.
 
 use ccm_ui::State;
 use ccm_ui::state::quit_request;
@@ -9,7 +9,7 @@ use rune::{Key, Mods, Runtime};
 use super::{Case, cases};
 use crate::support::{CMD, TestApp, click, click_with, cmd, inbox, press, rect, reveal, right_click, settle, type_text};
 
-pub const CASES: [Case; 13] = [
+pub const CASES: [Case; 12] = [
     Case { name: "quit-guard", seed: cases::rich_live, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
     Case { name: "host-guard", seed: cases::rich_live, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
@@ -20,7 +20,6 @@ pub const CASES: [Case; 13] = [
         sidebar: false,
     },
     Case { name: "delete-report", seed: cases::rich_live, setup: delete_report, shows: &["delete-report"], sidebar: true },
-    Case { name: "rename-editor", seed: inbox, setup: rename, shows: &["rename-editor", "rename-field"], sidebar: false },
     Case { name: "note-editor", seed: inbox, setup: note, shows: &["note-editor", "note-field"], sidebar: false },
     Case { name: "tag-editor-empty", seed: inbox, setup: tags_empty, shows: &["tags-editor", "no-tags"], sidebar: false },
     Case {
@@ -102,10 +101,6 @@ fn edit(app: &mut TestApp, name: &str, action: &str) {
     reveal(&mut app.rt, &row);
     right_click(&mut app.rt, &row);
     click(&mut app.rt, action);
-}
-
-fn rename(app: &mut TestApp, _: (f32, f32)) {
-    edit(app, "inbox/discovery", "action-rename");
 }
 
 /// The note on two lines.

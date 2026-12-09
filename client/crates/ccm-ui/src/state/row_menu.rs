@@ -98,7 +98,7 @@ impl State {
     pub fn take_row_action(&mut self, session: SessionId, action: RowAction, tx: &mut Tx) {
         self.close_menu();
         match action {
-            RowAction::Rename => self.open_editor(session, Edit::Rename),
+            RowAction::Rename => self.start_rename(session),
             RowAction::Tags => self.open_editor(session, Edit::Tags),
             RowAction::Note => self.open_editor(session, Edit::Note),
             RowAction::CopyLink => tx.copy(DeepLink::Session(session).to_url()),

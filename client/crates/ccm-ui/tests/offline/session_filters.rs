@@ -85,6 +85,29 @@ fn the_tag_menu_filters_by_any_of_its_tags_and_offers_archived_ones_on_request()
     assert_eq!(elements(&app.rt).text_in("filter-tags", "value"), Some("Tags · 2"));
 }
 
+#[test]
+fn the_tag_menu_rules_off_its_pinned_picks_and_heads_archived_tags_with_their_own_section() {
+    let mut app = tall(inbox());
+    let rt = &mut app.rt;
+    click(rt, "filter-tags");
+    click(rt, "menu-archived");
+    let archived = labels(rt).iter().position(|l| l == "q3").expect("q3 listed once shown");
+    assert_eq!(archived, labels(rt).len() - 1, "archived tags come last");
+    assert!(elements(rt).has(&format!("menu-section-{archived}")), "under the Archived header");
+    assert_eq!(elements(rt).text_in(&format!("menu-section-{archived}"), "section-name"), Some("ARCHIVED"));
+    assert!(!elements(rt).has("menu-rule-1"), "no rule while nothing is pinned");
+    for tag in ["feature", "q3"] {
+        let item = menu_item(rt, tag);
+        click(rt, &item);
+    }
+    assert_eq!(labels(rt)[..3], ["feature".to_owned(), "q3".to_owned(), "bug".to_owned()], "picks pinned in tag order");
+    assert!(elements(rt).has("menu-rule-2"), "a rule under the pinned block");
+    assert_eq!(elements(rt).text_in("menu-item-1", "detail"), Some("archived"), "a pinned archived tag says so");
+    assert!(!labels(rt)[2..].contains(&"q3".to_owned()), "and leaves the Archived section");
+    click(rt, "menu-archived");
+    assert!(labels(rt).contains(&"q3".to_owned()), "a picked archived tag stays while archived ones are hidden");
+}
+
 /// How many rows each window keeps at the backend's clock, as the filter reads them.
 fn within(app: &TestApp, window: TimeWindow) -> usize {
     let now = app.now_ms();

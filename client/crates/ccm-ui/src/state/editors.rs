@@ -1,11 +1,10 @@
-//! The Rename, Tags… and Note… editors: one modal at a time over a session, its draft here. Every write goes through a
+//! The Tags… and Note… editors: one modal at a time over a session, its draft here. Every write goes through a
 //! `MetaCommand` applied to the shared catalog as it is sent, so every window shows it at once and a second edit before
 //! the backend answers builds on the first; `Event::Meta` then brings the stored document back.
 
 use ccm_domain::SessionId;
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::naming::UNTITLED;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use super::State;
@@ -14,8 +13,6 @@ use crate::list::tags;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// The local alias, which names the session in every row and header; empty clears it.
-    Rename,
     Tags,
     /// Free text; empty clears it.
     Note,
@@ -27,7 +24,7 @@ pub struct Editor {
     pub edit: Edit,
 }
 
-/// The open editor's field (the alias, the note, or the tag being typed), the highlighted tag suggestion, and whether
+/// The open editor's field (the note, or the tag being typed), the highlighted tag suggestion, and whether
 /// archived tags are suggested.
 #[derive(Clone, Debug, Default)]
 pub struct EditorState {
@@ -37,22 +34,14 @@ pub struct EditorState {
 }
 
 impl State {
-    /// Opens `edit` over `session`, its field focused: Rename holds the alias (else the CLI's title) selected, Note the
-    /// note with the caret at its end.
+    /// Opens `edit` over `session`, its field focused: Note holds the note with the caret at its end.
     pub fn open_editor(&mut self, session: SessionId, edit: Edit) {
         let meta = self.data.meta.sessions.get(session.as_str());
         let text = match edit {
-            Edit::Rename => {
-                let title = self.data.row(&session).map(|r| r.title.clone()).filter(|t| !t.is_empty() && t != UNTITLED);
-                meta.and_then(|m| m.alias.clone()).or(title).unwrap_or_default()
-            }
             Edit::Note => meta.and_then(|m| m.note.clone()).unwrap_or_default(),
             Edit::Tags => String::new(),
         };
         let mut draft = TextEdit::new(text);
-        if edit == Edit::Rename {
-            draft.set_selection(0, draft.text.len());
-        }
         draft.focused = true;
         self.editing = EditorState { draft, ..EditorState::default() };
         self.overlays.close_where(|s| matches!(s, Surface::Editor(_)));
@@ -70,24 +59,13 @@ impl State {
         self.overlays.close_where(|s| matches!(s, Surface::Editor(_)));
     }
 
-    /// Rename's and Note's Save: the trimmed text, or none when blank; nothing is written when it says what is stored.
+    /// Note's Save: the trimmed text, or none when blank; nothing is written when it says what is stored.
     pub fn save_editor(&mut self) {
-        let Some(Editor { session, edit }) = self.editor().cloned() else { return };
+        let Some(Editor { session, edit: Edit::Note }) = self.editor().cloned() else { return };
         self.close_editor();
         let typed = Some(self.editing.draft.text.trim().to_owned()).filter(|t| !t.is_empty());
-        let meta = self.data.meta.sessions.get(session.as_str());
-        let command = match edit {
-            Edit::Rename => {
-                let alias = meta.and_then(|m| m.alias.clone());
-                let title = self.data.row(&session).map(|r| r.title.as_str());
-                let unchanged = typed == alias || (alias.is_none() && typed.as_deref() == title);
-                (!unchanged).then_some(MetaCommand::SetAlias { session, alias: typed })
-            }
-            Edit::Note => (typed != meta.and_then(|m| m.note.clone())).then_some(MetaCommand::SetNote { session, note: typed }),
-            Edit::Tags => None,
-        };
-        if let Some(command) = command {
-            self.shared.edit_meta(command);
+        if typed != self.data.meta.sessions.get(session.as_str()).and_then(|m| m.note.clone()) {
+            self.shared.edit_meta(MetaCommand::SetNote { session, note: typed });
         }
     }
 

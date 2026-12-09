@@ -19,6 +19,7 @@ pub mod menus;
 mod moment;
 mod names;
 mod overlays;
+pub mod rename;
 pub mod row_menu;
 pub mod session_list;
 mod sessions;
@@ -51,6 +52,7 @@ pub use hosts::OpenHost;
 pub use menus::{Menu, MenuItem, MenuState, Pick};
 pub use names::{display_name, resume_command, row_tokens_label, state_status, status};
 pub use overlays::{Layer, Overlays, Surface};
+pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
 pub use settings::{FontKind, SettingsDrafts, TextSetting};
 pub use shared::{Shared, WindowEvent};
@@ -94,6 +96,8 @@ pub struct State {
     pub menu: MenuState,
     /// The open editor's field and tag suggestions.
     pub editing: EditorState,
+    /// The row whose name is being edited inline.
+    pub renaming: Renaming,
     /// The Find tab's query, results and popup.
     pub find: FindState,
     /// The Settings dialog's text fields.
@@ -160,6 +164,7 @@ impl State {
             sort: Sort::default(),
             menu: MenuState::default(),
             editing: EditorState::default(),
+            renaming: Renaming::default(),
             find: FindState::default(),
             settings_drafts: SettingsDrafts::default(),
             scroll_target: None,

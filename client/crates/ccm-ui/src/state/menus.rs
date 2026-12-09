@@ -3,7 +3,10 @@
 //! for what the window holds now; ↑/↓ move the highlight, Return picks it, typing filters the searchable ones, and
 //! Escape closes the menu through the resolver.
 
+use std::collections::BTreeSet;
+
 use ccm_domain::appearance::MODES;
+use ccm_domain::backend::meta::TagDef;
 use ccm_domain::{Provider, SessionRow};
 use rune::{Align, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
@@ -14,6 +17,9 @@ use super::settings::FontKind;
 use crate::list::paths::{abbreviate, absolute, recent_folders};
 use crate::list::projects::{self, choices, groups};
 use crate::list::{ProjectPick, TimeWindow};
+
+/// The sidebar's filter row, which its menus span.
+pub const FILTER_ROW: &str = "filter-controls";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -81,6 +87,12 @@ impl Menu {
     /// hangs leftward.
     pub fn align(self) -> Align {
         if self == Menu::Mode { Align::End } else { Align::Start }
+    }
+
+    /// The filter row's menus, which span the row under it as Tauri's `fullWidth` Dropdown does, so a long name never
+    /// carries one past the sidebar.
+    pub fn spans_row(self) -> bool {
+        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::NewProvider | Menu::NewSession(_))
     }
 
     /// The menus Tauri lists in a `MenuList`, which caps the list's height before it scrolls (`max-h-64`).
@@ -165,6 +177,13 @@ pub fn provider_name(provider: Provider) -> &'static str {
     }
 }
 
+/// The tag menu's header over the archived tags.
+const ARCHIVED: &str = "Archived";
+
+/// The new-session menu's headers over its recent folders and its projects.
+const RECENT: &str = "Recent";
+const PROJECTS: &str = "Projects";
+
 /// The most recent folders a new-session menu offers.
 const RECENT_FOLDERS: usize = 8;
 
@@ -225,7 +244,6 @@ impl State {
     /// What `menu` lists now, picked ones first.
     pub fn menu_items(&self, menu: Menu) -> Vec<MenuItem> {
         let query = self.menu.query.text.trim().to_lowercase();
-        let home = self.shared.home();
         match menu {
             Menu::Project => {
                 // While the provider filter narrows, only its projects are offered, beside the one already picked.
@@ -233,20 +251,7 @@ impl State {
                 let rows: Vec<SessionRow> = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider)).cloned().collect();
                 self.project_items(&rows, self.filters.project.as_ref(), &query, "All projects", Pick::Project)
             }
-            Menu::Tags => {
-                let on = &self.filters.tags;
-                let shown = self.data.meta.tags.iter().filter(|t| self.menu.show_archived || !t.archived || on.contains(&t.name));
-                let matching = shown.filter(|t| query.is_empty() || t.name.to_lowercase().contains(&query));
-                let (mut picked, rest): (Vec<MenuItem>, Vec<MenuItem>) = matching
-                    .map(|t| MenuItem {
-                        tag_color: Some(t.color.clone()),
-                        ..MenuItem::new(Pick::Tag(t.name.clone()), t.name.clone(), on.contains(&t.name))
-                            .detail(t.archived.then(|| "archived".to_owned()))
-                    })
-                    .partition(|i| i.checked);
-                picked.extend(rest);
-                picked
-            }
+            Menu::Tags => self.tag_items(&query),
             Menu::Time => {
                 let any = MenuItem::new(Pick::Window(None), "Any time", self.filters.window.is_none());
                 let windows = TimeWindow::ALL.map(|w| MenuItem::new(Pick::Window(Some(w)), w.label(), self.filters.window == Some(w)));
@@ -262,28 +267,75 @@ impl State {
                     .map(|p| MenuItem::new(Pick::NewProvider(p), format!("New {} session{more}", provider_name(p)), false))
                     .into()
             }
-            Menu::NewSession(_) => {
-                let typed = self.menu.query.text.trim();
-                let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
-                let mut items: Vec<MenuItem> = path
-                    .map(|p| MenuItem::new(Pick::Folder(p.clone()), format!("Start in {}", abbreviate(&p, home)), false))
-                    .into_iter()
-                    .collect();
-                let recent = recent_folders(&self.data.rows, RECENT_FOLDERS).into_iter().map(|f| (abbreviate(&f, home), f));
-                items.extend(
-                    recent
-                        .filter(|(shown, _)| query.is_empty() || shown.to_lowercase().contains(&query))
-                        .map(|(shown, f)| MenuItem::new(Pick::Folder(f), shown, false)),
-                );
-                items.push(MenuItem::new(Pick::OtherFolder, "Other folder…", false));
-                items
-            }
+            Menu::NewSession(_) => self.folder_items(&query),
             Menu::Mode => MODES
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
                 .collect(),
             settings => self.settings_menu_items(settings, &query).unwrap_or_default(),
         }
+    }
+
+    /// The tag filter's items for `query`, as Tauri's `tagItems`: the picked tags pinned (archived or not, so a picked
+    /// archived one stays reachable), a rule, the active tags, then the archived ones under their own header while shown.
+    fn tag_items(&self, query: &str) -> Vec<MenuItem> {
+        let on = &self.filters.tags;
+        let matching = self.data.meta.tags.iter().filter(|t| query.is_empty() || t.name.to_lowercase().contains(query));
+        let item = |t: &TagDef| MenuItem {
+            tag_color: Some(t.color.clone()),
+            ..MenuItem::new(Pick::Tag(t.name.clone()), t.name.clone(), on.contains(&t.name))
+        };
+        let (picked, rest): (Vec<&TagDef>, Vec<&TagDef>) = matching.partition(|t| on.contains(&t.name));
+        // No header says so up here, so a pinned archived tag says it itself.
+        let mut items: Vec<MenuItem> = picked.iter().map(|t| item(t).detail(t.archived.then(|| "archived".to_owned()))).collect();
+        let pinned = items.len();
+        items.extend(rest.iter().filter(|t| !t.archived).map(|t| item(t)));
+        if let Some(first) = items.get_mut(pinned).filter(|_| pinned > 0) {
+            first.divider = true;
+        }
+        let archived = rest.iter().filter(|t| t.archived && self.menu.show_archived);
+        items.extend(archived.map(|t| MenuItem { section: Some(ARCHIVED.to_owned()), ..item(t) }));
+        items
+    }
+
+    /// The new-session menu's items for `query`: a typed path to start in, the recent folders, and, while no project
+    /// filter points anywhere, every project as a project selector would list it, each started in its folder; then the
+    /// folder dialog.
+    fn folder_items(&self, query: &str) -> Vec<MenuItem> {
+        let home = self.shared.home();
+        let typed = self.menu.query.text.trim();
+        let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
+        let mut items: Vec<MenuItem> =
+            path.map(|p| MenuItem::new(Pick::Folder(p.clone()), format!("Start in {}", abbreviate(&p, home)), false)).into_iter().collect();
+        let projects = if self.filters.project.is_none() { self.project_folders(query) } else { Vec::new() };
+        let recent_section = (!projects.is_empty()).then(|| RECENT.to_owned());
+        let recent = recent_folders(&self.data.rows, RECENT_FOLDERS).into_iter().map(|f| (abbreviate(&f, home), f));
+        items.extend(recent.filter(|(shown, _)| query.is_empty() || shown.to_lowercase().contains(query)).map(|(shown, f)| MenuItem {
+            section: recent_section.clone(),
+            help: Some(f.clone()),
+            ..MenuItem::new(Pick::Folder(f), shown, false)
+        }));
+        items.extend(projects);
+        items.push(MenuItem::new(Pick::OtherFolder, "Other folder…", false));
+        items
+    }
+
+    /// Every project `query` keeps (by name, or by folder once it holds `/`) under the Projects header: by its name, or
+    /// by name and folder where folders share the name, the whole folder its tooltip.
+    fn project_folders(&self, query: &str) -> Vec<MenuItem> {
+        let home = self.shared.home();
+        let all = groups(&self.data.rows);
+        let split: BTreeSet<&str> = all.iter().filter(|g| g.cwds.len() > 1).map(|g| g.name.as_str()).collect();
+        let mut items = Vec::new();
+        for g in projects::matching(&all, query) {
+            for cwd in &g.cwds {
+                let label =
+                    if split.contains(g.name.as_str()) { format!("{} · {}", g.name, abbreviate(cwd, home)) } else { g.name.clone() };
+                let item = MenuItem::new(Pick::Folder(cwd.clone()), label, false);
+                items.push(MenuItem { section: Some(PROJECTS.to_owned()), help: Some(cwd.clone()), ..item });
+            }
+        }
+        items
     }
 
     /// The project selector's items for `query` over `rows`' projects: `none` (unless filtered out by typing) and every

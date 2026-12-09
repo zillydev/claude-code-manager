@@ -1,14 +1,17 @@
-//! Rename, Note… and Tags… through their real fields and buttons: each writes `session-meta.json` with exactly what was
+//! Rename's inline field, Note… and Tags… through their real fields and buttons: each writes `session-meta.json` with exactly what was
 //! typed, and what it stores shows in the row and the header of every window. The tag editor's chips keep their ×
 //! whole and clickable however long the tag.
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta, TagDef};
+use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_ui::State;
 use ccm_ui::list::tags::tags_of;
-use rune::{Key, Mods, Runtime};
+use ccm_ui::state::row_menu::more_key;
+use rune::{Key, Mods, Runtime, TextEdit};
 
 use crate::support::{
-    CMD, LONG_TAG, TALL, TestApp, click, elements, focused, frames, inbox, press, rect, rect_in, right_click, stored_meta, type_text,
+    CMD, LONG_TAG, TALL, TestApp, click, elements, escape, focused, frames, inbox, press, rect, rect_in, right_click, stored_meta,
+    type_text,
 };
 
 /// Opens fixture `name`'s editor through its actions menu.
@@ -34,23 +37,30 @@ fn stored(app: &mut TestApp, name: &str, want: impl Fn(&SessionMeta) -> bool) ->
 }
 
 #[test]
-fn rename_sets_the_alias_every_window_shows_in_the_row_and_the_header() {
+fn rename_turns_the_rows_name_into_a_field_holding_its_title_and_return_saves_the_alias_every_window_shows() {
     let mut app = inbox().size(TALL).start();
     let (_, mut other) = app.second_window(None);
     let row = app.row("inbox/discovery");
     click(&mut app.rt, &row);
     edit(&mut app, "inbox/discovery", "action-rename");
     assert_eq!(focused(&app.rt).as_deref(), Some("rename-field"));
+    assert!(!elements(&app.rt).has("editor-scrim"), "inline, no modal over the window");
+    let (field, at) = (rect(&app.rt, "rename-field"), rect(&app.rt, &row));
+    assert!(field[1] >= at[1] && field[1] + field[3] <= at[1] + at[3], "the field sits in its row: {field:?} in {at:?}");
+    let id = app.rt.state.renaming().cloned().unwrap();
+    assert!(!elements(&app.rt).has(&more_key(&id)), "no ⋯ while it is up");
     let titled = app.listed("inbox/discovery").title;
-    assert_eq!(app.rt.state.editing.draft.text, titled, "the title, selected to type over");
+    assert_eq!(app.rt.state.renaming.draft.text, titled, "the CLI's auto-generated title, selected to type over");
     type_text(&mut app.rt, "Cache misses");
     press(&mut app.rt, Key::Enter, Mods::default());
-    assert!(app.rt.state.editor().is_none(), "Return saves and closes");
+    assert!(app.rt.state.renaming().is_none() && !elements(&app.rt).has("rename-field"), "Return saves and puts the name back");
     stored(&mut app, "inbox/discovery", |m| m.alias.as_deref() == Some("Cache misses"));
     frames(&mut [&mut app.rt, &mut other]);
     assert_eq!(title(&app, &app.rt, "inbox/discovery").as_deref(), Some("Cache misses"));
     assert_eq!(elements(&app.rt).text("session-name"), Some("Cache misses"), "the header follows");
     assert_eq!(title(&app, &other, "inbox/discovery").as_deref(), Some("Cache misses"), "and so does the other window");
+    edit(&mut app, "inbox/discovery", "action-rename");
+    assert_eq!(app.rt.state.renaming.draft.text, "Cache misses", "an alias, once set, is what the field holds");
 }
 
 #[test]
@@ -58,17 +68,36 @@ fn an_emptied_rename_clears_the_alias_and_an_unchanged_one_writes_nothing() {
     let mut app = inbox().size(TALL).start();
     let before = stored_meta(&app);
     edit(&mut app, "inbox/tokens", "action-rename");
-    click(&mut app.rt, "rename-save");
+    press(&mut app.rt, Key::Enter, Mods::default());
     app.rt.frame(0.0);
     assert_eq!(stored_meta(&app), before, "the alias as stored");
     edit(&mut app, "inbox/notes", "action-rename");
-    assert_eq!(app.rt.state.editing.draft.text, "Release notes 0.9");
+    assert_eq!(app.rt.state.renaming.draft.text, "Release notes 0.9");
     press(&mut app.rt, Key::Backspace, Mods::default());
-    click(&mut app.rt, "rename-save");
+    press(&mut app.rt, Key::Enter, Mods::default());
     stored(&mut app, "inbox/notes", |m| m.alias.is_none());
     let row = app.row("inbox/notes");
     app.pump_until("the CLI's title", |rt| elements(rt).text_in(&row, "title") != Some("Release notes 0.9"));
     assert_eq!(title(&app, &app.rt, "inbox/notes"), Some(app.listed("inbox/notes").title), "back to the CLI's title");
+}
+
+#[test]
+fn escape_or_a_press_elsewhere_cancels_a_rename_and_writes_nothing() {
+    let mut app = inbox().size(TALL).start();
+    let before = stored_meta(&app);
+    let shown = title(&app, &app.rt, "inbox/discovery");
+    edit(&mut app, "inbox/discovery", "action-rename");
+    type_text(&mut app.rt, "Never kept");
+    escape(&mut app.rt);
+    assert!(app.rt.state.renaming().is_none() && !elements(&app.rt).has("rename-field"), "Escape cancels");
+    assert_eq!(title(&app, &app.rt, "inbox/discovery"), shown);
+    edit(&mut app, "inbox/discovery", "action-rename");
+    type_text(&mut app.rt, "Never kept either");
+    click(&mut app.rt, "session-filter");
+    assert!(app.rt.state.renaming().is_none(), "leaving the field cancels");
+    assert_eq!(focused(&app.rt).as_deref(), Some("session-filter"), "and the press lands where it was aimed");
+    app.rt.frame(0.0);
+    assert_eq!(stored_meta(&app), before, "nothing written");
 }
 
 #[test]
@@ -157,4 +186,17 @@ fn a_very_long_tag_truncates_its_name_and_keeps_its_remove_button_inside_and_cli
     app.rt.pointer_up(x, y);
     app.rt.frame(0.0);
     stored(&mut app, "inbox/discovery", |m| m.tags == ["bug"]);
+}
+
+#[test]
+fn a_rename_whose_row_leaves_the_list_ends_and_hands_escape_back() {
+    let mut app = inbox().size(TALL).start();
+    edit(&mut app, "inbox/discovery", "action-rename");
+    app.rt.update(|s, _| {
+        s.filters.text = TextEdit::new("zyzzyva");
+        s.filters_changed();
+    });
+    frames(&mut [&mut app.rt]);
+    assert!(app.rt.state.renaming().is_none(), "the filter took its row away");
+    assert_ne!(app.rt.state.esc_snapshot().focus, KeyFocus::EscLocal, "Escape is the window's again");
 }

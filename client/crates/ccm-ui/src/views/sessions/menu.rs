@@ -1,16 +1,18 @@
-//! A drawn menu under its trigger: a search field for the menus that filter as you type, the items (a check on picked
-//! ones, a swatch on a tag, the highlighted one filled; the mode menu stacks each description under its name; a header
-//! over each section, a rule under the pinned pick and past a section) in a list that scrolls past `max-h-64` as
-//! Tauri's `MenuList` does, and the tag menu's archived toggle. The surface is a focusable modal: a press outside
-//! closes it and its own key preview works ↑/↓/Return; presses inside keep the field focused.
+//! A drawn menu under its trigger, or spanning the filter row under it for the sidebar's menus: a search field for the
+//! menus that filter as you type, the items (a check on picked ones, a swatch on a tag, the highlighted one filled; the
+//! mode menu stacks each description under its name; a header over each section, a rule under the pinned pick and past
+//! a section) in a list that scrolls past `max-h-64` as Tauri's `MenuList` does, and the tag menu's archived toggle.
+//! The surface is a focusable modal: a press outside closes it and its own key preview works ↑/↓/Return; presses inside
+//! keep the field focused.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Side, Tx, col, el, row, text};
 
 use super::super::parts::{button, field, glyph, hairline, hard_scrolling, menu_surface};
-use crate::state::menus::{header_at, item_key, on_menu_key, rule_at};
+use crate::state::menus::{FILTER_ROW, header_at, item_key, on_menu_key, rule_at};
 use crate::state::{Menu, MenuItem, Pick, State};
 use crate::tokens::glyphs::CHECK;
+use crate::tokens::layout::points;
 use crate::tokens::{Theme, ems, radii, size};
 
 pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
@@ -27,11 +29,16 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     // Unfaded, as `MenuList` clips: a fade would veil most of a capped list's first or last row.
     let list = hard_scrolling(col().key("menu-items").w_full().shrink().min_h(size::ZERO).children(rows), t);
     let list = if menu.capped() { list.max_h(t.em(ems::MENU_LIST)) } else { list };
-    let surface =
-        col().key("menu").role("menu").label(menu.label()).anchored_fit(menu.anchor(), Side::Bottom, menu.align(), size::MENU_GAP);
+    let anchor = if menu.spans_row() { FILTER_ROW } else { menu.anchor() };
+    let surface = col().key("menu").role("menu").label(menu.label()).anchored_fit(anchor, Side::Bottom, menu.align(), size::MENU_GAP);
     // The mode menu is a fixed `w-64`, its descriptions wrapping under the names.
-    let surface =
-        if menu == Menu::Mode { surface.w(t.em(ems::MODE_MENU)) } else { surface.min_w(t.em(ems::MENU_MIN)).max_w(size::MENU_MAX_W) };
+    let surface = if menu.spans_row() {
+        surface.w(filter_row_w(s, t))
+    } else if menu == Menu::Mode {
+        surface.w(t.em(ems::MODE_MENU))
+    } else {
+        surface.min_w(t.em(ems::MENU_MIN)).max_w(size::MENU_MAX_W)
+    };
     let mut surface = menu_surface(surface, t).on_key_preview(on_menu_key);
     if let Some(placeholder) = menu.search() {
         surface = surface.child(search(s, placeholder, t));
@@ -64,11 +71,18 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     surface
 }
 
-/// A section's name over its rows, ruled off from the rows above (`mt-1 border-t px-3 pt-1.5 pb-0.5 text-[10px]`).
+/// The filter row's width: the sidebar's, less the filter bar's padding either side.
+fn filter_row_w(s: &State, t: &Theme) -> f32 {
+    points(s.sidebar.width()) - 2.0 * t.space.sm
+}
+
+/// A section's name over its rows, ruled off from the rows above (`mt-1 border-t px-3 pt-1.5 pb-0.5 text-[10px]`); the
+/// first row's needs no rule, as the search field's or the surface's edge sits right above it.
 fn section_head(at: usize, name: &str, t: &Theme) -> El {
     let name = text(name.to_uppercase()).key("section-name").truncate().font(t.font.section).color(t.p.muted);
     let head = row().w_full().px(t.space.md).pt(t.space.xs + t.space.xxs).pb(t.space.xxs).child(name);
-    col().key(format!("menu-section-{at}")).w_full().pt(t.space.xs).child(hairline(t)).child(head)
+    let section = col().key(format!("menu-section-{at}")).w_full();
+    if at == 0 { section.child(head) } else { section.pt(t.space.xs).child(hairline(t)).child(head) }
 }
 
 /// The query field over the items, ruled off from them.

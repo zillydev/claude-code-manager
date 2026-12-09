@@ -1,17 +1,19 @@
 //! "+ Claude ▾": the main part starts a session of the last-picked CLI in the filtered folder (else the newest
 //! session's); the ▾ picks the CLI, remembers it in Settings and then starts it in the filtered folder, else lists
-//! recent folders, a typed path (a leading `~` expanded) and the folder dialog; `SessionCreated` opens the new session in the window that asked, carrying the tags
-//! the list is filtered by. Each window keeps its own unsent session beside another window's, and an Agy session keeps
-//! its pane, box and tags through the rekey its first send brings. A new session's first reply landing while its window
-//! has no focus reads unread.
+//! recent folders, every project while none is picked, a typed path (a leading `~` expanded) and the folder dialog;
+//! `SessionCreated` opens the new session in the window that asked, carrying the tags the list is filtered by. Each
+//! window keeps its own unsent session beside another window's, and an Agy session keeps its pane, box and tags through
+//! the rekey its first send brings. A new session's first reply landing while its window has no focus reads unread.
 
 use std::path::PathBuf;
 
 use ccm_domain::{Provider, SessionId};
 use ccm_ui::State;
+use ccm_ui::list::ProjectPick;
 use rune::{FileDialogKind, Key, Mods, Runtime};
 
 use crate::support::{Replay, TALL, TestApp, click, elements, inbox, menu_item, press, settle, stored_meta, stored_settings, type_text};
+use crate::test_app::relocate;
 
 fn app() -> TestApp {
     inbox().size(TALL).start()
@@ -142,6 +144,44 @@ fn the_menu_lists_recent_folders_and_starts_in_a_typed_tilde_path() {
     assert_eq!(app.rt.state.open_menu_kind(), None);
     created(&mut app);
     assert_eq!(elements(&app.rt).texts_under("new-session-header"), ["demo", "New session"]);
+}
+
+/// The open menu's items under `section`, by label.
+fn in_section(rt: &Runtime<State>, section: &str) -> Vec<String> {
+    let Some(menu) = rt.state.open_menu_kind() else { panic!("no menu") };
+    rt.state.menu_items(menu).into_iter().filter(|i| i.section.as_deref() == Some(section)).map(|i| i.label).collect()
+}
+
+#[test]
+fn with_no_project_picked_the_folder_menu_offers_every_project_and_starts_in_its_folder() {
+    let mut app = app();
+    let mut projects: Vec<String> = app.rt.state.rows().iter().filter(|r| r.cwd.is_some()).map(|r| r.project.clone()).collect();
+    projects.sort_by_key(|p| p.to_lowercase());
+    projects.dedup();
+    folders_for(&mut app.rt, "Claude");
+    assert_eq!(in_section(&app.rt, "Projects"), projects, "every project by name");
+    assert_eq!(elements(&app.rt).text_in("menu-section-0", "section-name"), Some("RECENT"), "under the recent folders");
+    let at = in_section(&app.rt, "Recent").len();
+    assert_eq!(elements(&app.rt).text_in(&format!("menu-section-{at}"), "section-name"), Some("PROJECTS"));
+    let docs = app.listed("inbox/links").cwd.unwrap_or_default();
+    let item = app.rt.state.menu_items(ccm_ui::state::Menu::NewSession(Provider::Claude)).into_iter().find(|i| i.label == "docs-site");
+    assert_eq!(item.and_then(|i| i.help), Some(docs), "its folder the tooltip");
+    type_text(&mut app.rt, "docs");
+    assert_eq!(in_section(&app.rt, "Projects"), ["docs-site"], "typing narrows the projects by name");
+    let item = menu_item(&app.rt, "docs-site");
+    click(&mut app.rt, &item);
+    created(&mut app);
+    assert_eq!(elements(&app.rt).texts_under("new-session-header"), ["docs-site", "New session"]);
+}
+
+#[test]
+fn a_picked_project_that_names_no_one_folder_leaves_the_folder_menu_without_projects() {
+    let mut app = inbox().copy(|root, ids| relocate(root, &ids["inbox/store"], &root.join("srv/core"))).size(TALL).start();
+    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Name("core".into()))));
+    folders_for(&mut app.rt, "Claude");
+    assert!(in_section(&app.rt, "Projects").is_empty());
+    let Some(menu) = app.rt.state.open_menu_kind() else { panic!("no menu") };
+    assert!(app.rt.state.menu_items(menu).iter().all(|i| i.section.is_none()), "nor a header over the recent folders");
 }
 
 #[test]

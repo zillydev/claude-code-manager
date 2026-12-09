@@ -1,5 +1,6 @@
-//! Rename, Tags… and Note…: a scrim and a card naming the session, its field focused. Rename saves on Return, Note on
-//! ⌘Return (Return breaks the line); Escape, the ✕, Cancel and a press outside close without saving.
+//! Tags… and Note…: a scrim and a card naming the session, its field focused. Note saves on ⌘Return (Return breaks the
+//! line); Escape, the ✕, Cancel and a press outside close without saving. Rename's inline field, which takes the row's
+//! name's place, is here too.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Tx, auto_grow, col, el, row, text};
@@ -8,14 +9,14 @@ use super::super::parts::{self, dialog, filled_button, name_text, scrim, text_bu
 use super::tag_editor;
 use crate::state::State;
 use crate::state::editors::on_note_key;
+use crate::state::rename::on_rename_key;
 use crate::state::{Edit, Editor};
 use crate::tokens::glyphs::CLOSE;
-use crate::tokens::{NOTE_LINES, Theme, Tone, ems, size};
+use crate::tokens::{NOTE_LINES, Theme, Tone, ems, radii, size};
 
 pub(in crate::views) fn editor(s: &State, editor: &Editor, t: &Theme) -> El {
     let name = s.data().name_of(&editor.session);
     let (key, title, body) = match editor.edit {
-        Edit::Rename => ("rename-editor", "Rename", rename(s, t)),
         Edit::Tags => ("tags-editor", "Tags", tag_editor::body(s, t)),
         Edit::Note => ("note-editor", "Note", note(s, t)),
     };
@@ -45,20 +46,19 @@ fn actions(cancel_key: &str, main: El, t: &Theme) -> El {
     row().w_full().gap(t.space.sm).center_y().child(el().grow(size::FILL)).child(cancel).child(main)
 }
 
-fn hint(says: &str, t: &Theme) -> El {
-    text(says.to_owned()).key("editor-hint").wrap().w_full().font(t.font.control).color(t.p.muted)
-}
-
-fn rename(s: &State, t: &Theme) -> El {
-    let field = draft(parts::field(&s.editing.draft, t.font.control, "rename-field", "Name", "Name this session", t))
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.save_editor());
-    let save = filled_button("rename-save", "Save", Tone::Accent, t).on_press(State::save_editor);
-    col()
-        .w_full()
-        .gap(t.space.sm)
-        .child(field)
-        .child(hint("Names the session in this app only; its CLI keeps its own title. Empty clears it.", t))
-        .child(actions("rename-cancel", save, t))
+/// The row's name as a field (Tauri's inline alias input, `text-sm px-1.5 py-1` edged in the accent): Return saves,
+/// Escape or leaving it cancels.
+pub(super) fn rename_field(s: &State, t: &Theme) -> El {
+    parts::input(&s.renaming.draft, t.font.item, "rename-field", "Name", "Alias (leave empty to clear)", t)
+        .single_line()
+        .help("Names the session in this app only; its CLI keeps its own title.")
+        .radius(radii::CONTROL)
+        .fill(t.p.bg)
+        .border(size::BORDER, t.p.accent)
+        .on_edit(|s: &mut State| &mut s.renaming.draft)
+        .on_submit(|s: &mut State, _tx: &mut Tx| s.save_rename())
+        .on_input_key(on_rename_key)
+        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.rename_focus(focused))
 }
 
 fn note(s: &State, t: &Theme) -> El {

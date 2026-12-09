@@ -146,6 +146,21 @@ fn a_long_project_list_scrolls_inside_its_capped_list() {
 }
 
 #[test]
+fn the_filter_rows_menus_span_the_row_under_it_however_long_their_rows() {
+    let mut app = srv_core();
+    let rt = &mut app.rt;
+    let row = rect(rt, "filter-controls");
+    for trigger in ["filter-project", "filter-tags", "filter-time", "filter-provider", "new-session-menu"] {
+        click(rt, trigger);
+        settle(rt);
+        let menu = rect(rt, "menu");
+        assert!((menu[0] - row[0]).abs() <= 0.5 && (menu[2] - row[2]).abs() <= 0.5, "{trigger}'s menu spans {row:?}: {menu:?}");
+        assert!(menu[1] >= row[1] + row[3], "{trigger}'s menu sits under the row: {menu:?}");
+        escape(rt);
+    }
+}
+
+#[test]
 fn open_in_zed_shows_only_while_the_filter_names_one_folder() {
     let mut app = tall(inbox());
     let rt = &mut app.rt;
