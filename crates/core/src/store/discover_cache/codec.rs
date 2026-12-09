@@ -66,10 +66,11 @@ fn tools_of(mut blob: &[u8]) -> Option<HashMap<String, usize>> {
     Some(tools)
 }
 
-/// The parent's 16 bytes, `[u32 LE count]` and each message's 16 bytes, then per label run `[u32 LE from]` and a
-/// flag byte, with `[u32 LE length][label]` after a flag of 1.
+/// The parent's 16 bytes, `[u32 LE copied_through + 1]` (0 for none), `[u32 LE count]` and each message's 16 bytes,
+/// then per label run `[u32 LE from]` and a flag byte, with `[u32 LE length][label]` after a flag of 1.
 fn derived_blob(d: &DerivedFork) -> Vec<u8> {
     let mut out = d.parent.as_bytes().to_vec();
+    out.extend_from_slice(&d.copied_through.map_or(0, |i| i.saturating_add(1)).to_le_bytes());
     out.extend_from_slice(&(d.messages.len() as u32).to_le_bytes());
     for m in &d.messages {
         out.extend_from_slice(m.as_bytes());
@@ -87,6 +88,8 @@ fn derived_blob(d: &DerivedFork) -> Vec<u8> {
 
 fn derived_of(blob: &[u8]) -> Option<DerivedFork> {
     let (parent, rest) = blob.split_first_chunk::<16>()?;
+    let (copied, rest) = rest.split_first_chunk::<4>()?;
+    let copied_through = u32::from_le_bytes(*copied).checked_sub(1);
     let (count, rest) = rest.split_first_chunk::<4>()?;
     let (messages, mut rest) = rest.split_at_checked(u32::from_le_bytes(*count) as usize * 16)?;
     let messages = messages.as_chunks::<16>().0.iter().map(|m| Uuid::from_bytes(*m)).collect();
@@ -104,7 +107,7 @@ fn derived_of(blob: &[u8]) -> Option<DerivedFork> {
         labels.push((u32::from_le_bytes(*from), label));
         rest = r;
     }
-    Some(DerivedFork { parent: Uuid::from_bytes(*parent), messages, labels: labels.into() })
+    Some(DerivedFork { parent: Uuid::from_bytes(*parent), messages, labels: labels.into(), copied_through })
 }
 
 /// Each uuid's 16 bytes, which are its `u128` big-endian. Lineage needs them sorted and deduplicated, as
@@ -217,7 +220,7 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
         fork_label: row.get(15)?,
         provider: Provider::Claude,
     };
-    let forked = forked_from.is_some() || derived.is_some();
+    let forked = SessionUuids::names_parent(forked_from.is_some(), derived.as_ref());
     let uuids = SessionUuids { id, head, uuids, forked, derived };
     let stamp = Stamp { len: row.get::<_, i64>(2)? as u64, mtime };
     Ok(Some(CachedFile { stamp, summary, uuids, tools }))

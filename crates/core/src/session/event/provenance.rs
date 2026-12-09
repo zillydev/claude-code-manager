@@ -1,5 +1,5 @@
-//! Where a session came from, as its lines record it: a `forkedFrom` stamp on each copied message, or one
-//! `derived-from` line naming the sessions it was made from.
+//! Where a session came from, as its lines record it: a `forkedFrom` stamp on each copied message, one
+//! `derived-from` line naming the sessions it was made from, or the author each copied reply names.
 
 use serde::Deserialize;
 
@@ -47,6 +47,14 @@ impl Event {
         match self {
             Event::User(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
             Event::Assistant(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
+            _ => None,
+        }
+    }
+
+    /// The session that first wrote a reply a fork copied (`requestSessionId`).
+    pub fn copied_reply_author(&self) -> Option<&str> {
+        match self {
+            Event::Assistant(e) => e.request_session_id.as_deref(),
             _ => None,
         }
     }

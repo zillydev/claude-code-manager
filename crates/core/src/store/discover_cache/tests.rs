@@ -519,7 +519,7 @@ proptest! {
         head in proptest::option::of(any::<u128>()),
         uuids in proptest::collection::vec(any::<u128>(), 0..20),
         tools in proptest::collection::hash_map(".{0,8}", 0usize..1 << 40, 0..5),
-        derived in proptest::option::of((any::<u128>(), proptest::collection::vec(any::<u128>(), 0..6), proptest::collection::vec((any::<u32>(), arb_text()), 0..4))),
+        derived in proptest::option::of((any::<u128>(), proptest::collection::vec(any::<u128>(), 0..6), proptest::collection::vec((any::<u32>(), arb_text()), 0..4), proptest::option::of(0u32..u32::MAX))),
     ) {
         let id = uuid(0x1d);
         let path = PathBuf::from(format!("/r/projects/-p/{id}.jsonl"));
@@ -544,14 +544,15 @@ proptest! {
             fork_label: texts[6].clone(),
             provider: Provider::Claude,
         };
-        let forked = summary.forked_from.is_some();
-        let mut session_uuids = SessionUuids::new(id, head.map(Uuid::from_u128), uuids.into_iter().map(Uuid::from_u128), forked);
-        session_uuids.derived = derived.map(|(parent, messages, labels)| DerivedFork {
+        let derived = derived.map(|(parent, messages, labels, copied_through)| DerivedFork {
             parent: Uuid::from_u128(parent),
             messages: messages.into_iter().map(Uuid::from_u128).collect(),
             labels: labels.into(),
+            copied_through,
         });
-        session_uuids.forked |= session_uuids.derived.is_some();
+        let forked = SessionUuids::names_parent(summary.forked_from.is_some(), derived.as_ref());
+        let mut session_uuids = SessionUuids::new(id, head.map(Uuid::from_u128), uuids.into_iter().map(Uuid::from_u128), forked);
+        session_uuids.derived = derived;
         let file = CachedFile { stamp: Stamp { len, mtime }, summary, uuids: session_uuids, tools };
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(sql::SCHEMA).unwrap();

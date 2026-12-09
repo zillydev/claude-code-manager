@@ -1,0 +1,5 @@
+# Claude Code session files from real `claude -p` runs in a sandbox (a fresh CLAUDE_CONFIG_DIR and HOME), cwd /work.
+# Scrubbed like scripts/sanitize scrubs session lines: api-request-* lines dropped, attachments cut to their type.
+#
+# dir	cli	captured	what the run did
+fork-session-no-provenance/	claude 2.1.340	2026-12-10	API-key sign-in against a local API stand-in (replies "stub reply"), so no fork writes a derived-from line or forkedFrom: root (768ddd0e); fork-a and fork-b (--resume root --fork-session); fork-a-a (--resume fork-a --fork-session); then root resumed in place for one more exchange

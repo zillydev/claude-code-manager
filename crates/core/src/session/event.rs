@@ -114,6 +114,10 @@ pub struct AssistantEvent {
     pub git_branch: Option<String>,
     #[serde(default, rename = "forkedFrom")]
     pub forked_from: Option<ForkedFrom>,
+    /// The session whose request produced this reply. Claude Code writes it on each reply a `--fork-session` fork
+    /// copies, naming the session that first wrote the reply; a reply a session wrote itself carries none.
+    #[serde(default, rename = "requestSessionId")]
+    pub request_session_id: Option<String>,
     /// Claude Code writes API failures ("Prompt is too long", "API Error: 529
     /// Overloaded") as a SYNTHETIC assistant line with this set. It is not a
     /// model turn, but it does end one: nothing further happens until the user

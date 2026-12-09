@@ -214,10 +214,19 @@ fn fork_label_of(own: &[Event]) -> Option<String> {
     latest_custom_title(own).or_else(|| own.iter().find_map(typed_prompt_of)).map(truncate_title)
 }
 
-/// What the file's `derived-from` line says, with the messages and labels `DerivedFork::branch` needs to place the
-/// fork against its parent.
-pub fn derived_fork(events: &[Event]) -> Option<DerivedFork> {
-    let parent = events.iter().find_map(Event::derived_fork_parent)?.parse().ok()?;
+/// How session `id` was forked with `--fork-session`, with the messages and labels `DerivedFork::branch` needs to
+/// place it against its parent: the parent its `derived-from` line names, else the author of its last copied reply.
+pub fn derived_fork(events: &[Event], id: Uuid) -> Option<DerivedFork> {
+    // A ccm fork stamps its last copied line and copies the replies above it byte for byte, authors and all, so only
+    // a reply after the last stamp names a newer parent: one a `--fork-session` fork of the ccm fork copied.
+    let unstamped = events.iter().rposition(|e| e.forked_from_session().is_some()).map_or(0, |s| s + 1);
+    let (parent, copied_reply) = match events.iter().find_map(Event::derived_fork_parent) {
+        Some(named) => (named.parse().ok()?, None),
+        None => events[unstamped..].iter().rev().find_map(|e| {
+            let author = e.copied_reply_author()?.parse().ok().filter(|a| *a != id)?;
+            Some((author, Some(e.uuid()?)))
+        })?,
+    };
     // `fork_label_of` for the lines after each message, linear in the file: the latest rename after one is the
     // file's latest if that comes after it, and the first typed prompt is rarely past the next prompt.
     let rename = events.iter().rposition(|e| matches!(e, Event::CustomTitle(_)));
@@ -227,15 +236,19 @@ pub fn derived_fork(events: &[Event]) -> Option<DerivedFork> {
     };
     let mut messages = Vec::new();
     let mut labels: Vec<(u32, Option<String>)> = Vec::new();
+    let mut copied_through = None;
     for (i, ev) in events.iter().enumerate() {
         let (Event::User(_) | Event::Assistant(_), Some(uuid)) = (ev, ev.uuid()) else { continue };
         let here = label(i);
         if labels.last().is_none_or(|(_, l)| *l != here) {
             labels.push((messages.len() as u32, here));
         }
+        if copied_reply == Some(uuid) {
+            copied_through = Some(messages.len() as u32);
+        }
         messages.push(uuid);
     }
-    Some(DerivedFork { parent, messages: messages.into(), labels: labels.into() })
+    Some(DerivedFork { parent, messages: messages.into(), labels: labels.into(), copied_through })
 }
 
 /// The most recent `/rename` in these events.
@@ -412,7 +425,7 @@ mod tests {
                     cache_read_input_tokens: cache_read,
                 }),
             },
-            cwd: None, git_branch: None, forked_from: None,
+            cwd: None, git_branch: None, forked_from: None, request_session_id: None,
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
@@ -700,6 +713,7 @@ mod tests {
             cwd: None,
             git_branch: None,
             forked_from: None,
+            request_session_id: None,
             is_api_error: false,
             effort: None,
             per_turn_effort: None,
@@ -859,18 +873,67 @@ mod tests {
         let events = derived_fork_lines(None);
         let s = summarize_events(&events);
         assert_eq!((s.forked_from, s.forked_from_message, s.fork_boundary, s.fork_label), (None, None, None, None));
-        let d = derived_fork(&events).unwrap();
+        let d = derived_fork(&events, Uuid::nil()).unwrap();
         let u = |n: u128| Uuid::from_u128(n);
         assert_eq!(d.parent, u(0xb), "the last source is the direct parent");
         assert_eq!(&*d.messages, [u(1), u(2), u(4), u(5), u(6), u(7)], "user and assistant lines, an image-only one too");
-        assert!(derived_fork(&[stamped("other", None)]).is_none());
+        assert_eq!(d.copied_through, None, "a parent the line names needs no copied reply to vouch for it");
+        assert!(derived_fork(&[stamped("other", None)], Uuid::nil()).is_none());
+    }
+
+    fn line(l: String) -> Event {
+        serde_json::from_str(&l).unwrap_or_else(|e| panic!("{l}: {e}"))
+    }
+
+    fn prompt(n: u128) -> Event {
+        line(format!(r#"{{"type":"user","uuid":"{}","message":{{"role":"user","content":"p{n}"}}}}"#, Uuid::from_u128(n)))
+    }
+
+    /// Reply `n`, naming `author` as a `--fork-session` fork's copy of it does.
+    fn reply(n: u128, author: Option<u128>) -> Event {
+        let author = author.map_or(String::new(), |a| format!(r#""requestSessionId":"{}","#, Uuid::from_u128(a)));
+        line(format!(r#"{{"type":"assistant","uuid":"{}",{author}"message":{{"role":"assistant","content":[]}}}}"#, Uuid::from_u128(n)))
+    }
+
+    /// Reply `n` as the cut line of a ccm fork of `source`.
+    fn stamped_reply(n: u128, source: u128) -> Event {
+        let (n, source) = (Uuid::from_u128(n), Uuid::from_u128(source));
+        let ff = format!(r#""forkedFrom":{{"sessionId":"{source}","messageUuid":"{n}"}}"#);
+        line(format!(r#"{{"type":"assistant","uuid":"{n}",{ff},"message":{{"role":"assistant","content":[]}}}}"#))
+    }
+
+    #[test]
+    fn a_fork_without_a_derived_from_line_takes_its_parent_from_its_last_copied_reply() {
+        let u = |n: u128| Uuid::from_u128(n);
+        let (root, fork_a, me) = (0xa, 0xb, 0xc);
+        let fork_of_fork = [prompt(1), reply(2, Some(root)), prompt(3), reply(4, Some(fork_a)), prompt(5), reply(6, None)];
+        let d = derived_fork(&fork_of_fork, u(me)).unwrap();
+        assert_eq!((d.parent, d.copied_through), (u(fork_a), Some(3)), "the nearest ancestor that wrote a reply");
+        assert_eq!(&*d.messages, [1, 2, 3, 4, 5, 6].map(u));
+
+        let names_itself = [prompt(1), reply(2, Some(root)), prompt(3), reply(4, Some(me))];
+        assert_eq!(derived_fork(&names_itself, u(me)).map(|d| (d.parent, d.copied_through)), Some((u(root), Some(1))));
+        assert!(derived_fork(&[prompt(1), reply(2, None)], u(me)).is_none(), "a session that copied no reply");
+
+        let ccm_fork_of_fork_a = [prompt(1), reply(2, Some(root)), stamped_reply(4, fork_a), prompt(5)];
+        assert!(derived_fork(&ccm_fork_of_fork_a, u(me)).is_none(), "a ccm fork's stamp names its parent, not the replies it copied");
+    }
+
+    /// A `--fork-session` fork of a ccm fork copies the ccm fork's stamp along with the replies the ccm fork wrote.
+    #[test]
+    fn a_reply_copied_after_an_inherited_stamp_names_the_parent() {
+        let u = |n: u128| Uuid::from_u128(n);
+        let (root, ccm_fork, me) = (0xa, 0xb, 0xc);
+        let cli_fork_of_ccm_fork = [prompt(1), stamped_reply(2, root), prompt(3), reply(4, Some(ccm_fork)), prompt(5), reply(6, None)];
+        let d = derived_fork(&cli_fork_of_ccm_fork, u(me)).unwrap();
+        assert_eq!((d.parent, d.copied_through), (u(ccm_fork), Some(3)), "the ccm fork wrote reply 4, after its own stamp");
     }
 
     #[test]
     fn a_derived_forks_labels_are_those_a_cut_after_each_message_would_get() {
         for rename_at in [None, Some(0), Some(2), Some(5)] {
             let events = derived_fork_lines(rename_at);
-            let d = derived_fork(&events).unwrap();
+            let d = derived_fork(&events, Uuid::nil()).unwrap();
             for (i, m) in d.messages.iter().enumerate() {
                 let run = d.labels.iter().rposition(|(from, _)| *from as usize <= i).unwrap();
                 let at = events.iter().position(|e| e.uuid() == Some(*m)).unwrap();

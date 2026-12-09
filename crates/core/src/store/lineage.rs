@@ -2,8 +2,8 @@
 //! shared message uuids. When Claude Code forks/resumes/background-copies a
 //! session it reuses the SAME message uuids for the copied portion, so a large
 //! uuid overlap is the reliable lineage signal — Claude Code does not always
-//! write an explicit `forkedFrom`. A fork whose `derived-from` line names its
-//! parent shares its uuids the same way, which is how its branch point is found.
+//! write an explicit `forkedFrom`. A `--fork-session` fork shares its parent's
+//! uuids the same way, which is how its branch point is found.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -22,10 +22,11 @@ pub struct SessionUuids {
     /// All message uuids in the session as `Uuid::as_u128`, sorted and deduplicated: integer order is the uuids'
     /// byte order, and unoptimised builds compare integers far faster than byte arrays.
     pub uuids: Box<[u128]>,
-    /// Whether the session already has an explicit `forked_from` (skip — the
-    /// explicit fork link already covers it).
+    /// Whether the session's lines name its parent outright, a `forkedFrom` stamp or a `derived-from` line (skip — the
+    /// explicit fork link already covers it). A parent a copied reply names is not explicit until the directory
+    /// vouches for it ([`DerivedFork::links_to`]), so a fork whose named parent is gone can still be a copy.
     pub forked: bool,
-    /// What the session's `derived-from` line says, when it has one.
+    /// How the session was forked with `--fork-session`, when its lines tell.
     pub derived: Option<DerivedFork>,
 }
 
@@ -37,25 +38,41 @@ impl SessionUuids {
         SessionUuids { id, head, uuids: all.into_boxed_slice(), forked, derived: None }
     }
 
+    /// [`SessionUuids::forked`] for a session with a `forkedFrom` stamp or not, forked as `derived` says.
+    pub fn names_parent(stamped: bool, derived: Option<&DerivedFork>) -> bool {
+        stamped || derived.is_some_and(|d| d.copied_through.is_none())
+    }
+
     fn has(&self, u: Uuid) -> bool {
         self.uuids.binary_search(&u.as_u128()).is_ok()
     }
 }
 
-/// A fork whose `derived-from` line names its parent. It keeps the parent's uuids for every message it copied and
-/// marks nowhere where the copy ends, so only the parent's uuids tell where it branched.
+/// A `--fork-session` fork. It keeps the parent's uuids for every message it copied and marks nowhere where the copy
+/// ends, so only the parent's uuids tell where it branched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DerivedFork {
-    /// The line's last source: the session this one was forked from.
+    /// The session this one was forked from: its `derived-from` line's last source or, in a fork without that line
+    /// (API-key sign-in, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`), the author its last copied reply names.
     pub parent: Uuid,
     /// Its user and assistant lines, in file order: the copied ones, then its own. Each is drawn in some turn, so the
     /// fork point is always one a transcript can mark, as with a stamped fork.
     pub messages: Box<[Uuid]>,
     /// `(i, label)`: what to call the fork if it branched after `messages[i]` or a later one, up to the next entry.
     pub labels: Box<[(u32, Option<String>)]>,
+    /// For a parent named by a copied reply: that reply's index in `messages`.
+    pub copied_through: Option<u32>,
 }
 
 impl DerivedFork {
+    /// Whether this fork links to `parent`, `None` when its session is not in the directory. A `derived-from` line
+    /// names it outright. A reply's author is the nearest ancestor that wrote one, so sibling forks each name their
+    /// parent, never each other; it counts only when that session holds the reply and every message before it.
+    pub fn links_to(&self, parent: Option<&SessionUuids>) -> bool {
+        let Some(through) = self.copied_through else { return true };
+        parent.zip(self.messages.get(..=through as usize)).is_some_and(|(p, copied)| copied.iter().all(|m| p.has(*m)))
+    }
+
     /// The last message `parent` has before the first it lacks, and the fork's label there; `None` when the fork's
     /// first message is not the parent's.
     pub fn branch(&self, parent: &SessionUuids) -> Option<(Uuid, Option<&str>)> {
@@ -211,13 +228,26 @@ mod tests {
     fn a_derived_fork_branches_at_the_last_message_its_parent_has() {
         let parent = su(0xA, 1, &[1, 2, 3, 4], false);
         let labels = [(0, None), (1, Some("first own".into())), (3, Some("later".into()))];
-        let fork = |messages: &[u128]| DerivedFork { parent: u(0xA), messages: messages.iter().map(|n| u(*n)).collect(), labels: labels.clone().into() };
+        let fork = |messages: &[u128]| DerivedFork { parent: u(0xA), messages: messages.iter().map(|n| u(*n)).collect(), labels: labels.clone().into(), copied_through: None };
         assert_eq!(fork(&[1, 2, 5, 6, 7]).branch(&parent), Some((u(2), Some("first own"))));
         assert_eq!(fork(&[1, 2, 3, 4, 5]).branch(&parent), Some((u(4), Some("later"))));
         assert_eq!(fork(&[1, 2, 3, 4]).branch(&parent), Some((u(4), Some("later"))), "a fork with nothing of its own yet");
         assert_eq!(fork(&[1, 5]).branch(&parent), Some((u(1), None)));
         assert_eq!(fork(&[9, 1, 2]).branch(&parent), None, "a fork whose first message its parent never had");
         assert_eq!(fork(&[]).branch(&parent), None);
+    }
+
+    #[test]
+    fn a_parent_named_by_a_copied_reply_must_hold_every_message_up_to_it() {
+        let parent = su(0xA, 1, &[1, 2, 3, 4], false);
+        let fork = |copied_through| DerivedFork { parent: u(0xA), messages: [1, 2, 3, 7, 8].map(u).into(), labels: [].into(), copied_through };
+        assert!(fork(None).links_to(None), "a derived-from line names its parent outright, in the directory or not");
+        assert!(fork(Some(1)).links_to(Some(&parent)));
+        assert!(fork(Some(2)).links_to(Some(&parent)));
+        assert!(!fork(Some(3)).links_to(Some(&parent)), "a reply the named session never had");
+        assert!(!fork(Some(1)).links_to(None), "a named session not in the directory");
+        assert!(!fork(Some(2)).links_to(Some(&su(0xA, 1, &[1, 3], false))), "a named session lacking a message before the reply");
+        assert!(!fork(Some(9)).links_to(Some(&parent)), "an index past the messages");
     }
 
     /// The pairwise definition `copy_lineage` must agree with: every candidate ancestor is checked directly.

@@ -143,25 +143,25 @@ pub(super) fn discover(root: &Path, cache: &mut Inner) -> Result<Found> {
 }
 
 /// Pushes the directory's summaries with lineage that needs other sessions stamped: a copy's branch point in its
-/// ancestor is its own head, and a `derived-from` fork's is the last message it shares with its parent.
+/// ancestor is its own head, and a `--fork-session` fork's is the last message it shares with its parent.
 fn stamp_lineage(files: &[Arc<CachedFile>], found: &mut Found) {
     let uuids: Vec<&SessionUuids> = files.iter().map(|f| &f.uuids).collect();
     let links: HashMap<Uuid, (Uuid, usize)> = lineage::copy_lineage(&uuids);
     let by_id: HashMap<Uuid, &SessionUuids> = uuids.iter().map(|u| (u.id, *u)).collect();
     for file in files {
         let mut summary = file.summary.clone();
-        if let Some((ancestor_id, overlap)) = links.get(&summary.id) {
-            summary.copied_from = Some(ancestor_id.to_string());
-            summary.copied_overlap = Some(*overlap);
-            summary.copied_from_message = file.uuids.head.map(|h| h.to_string());
-        }
-        if let Some(d) = file.uuids.derived.as_ref().filter(|d| !inherited(d, &summary, &by_id)) {
-            let branch = by_id.get(&d.parent).and_then(|p| d.branch(p));
+        let derived = file.uuids.derived.as_ref().filter(|d| !inherited(d, &summary, &by_id));
+        if let Some((d, parent)) = derived.map(|d| (d, by_id.get(&d.parent).copied())).filter(|(d, p)| d.links_to(*p)) {
+            let branch = parent.and_then(|p| d.branch(p));
             summary.forked_from = Some(d.parent.to_string());
             // The fork kept the parent's uuid for that message, so it is the fork's boundary too.
             summary.forked_from_message = branch.map(|(at, _)| at.to_string());
             summary.fork_boundary = summary.forked_from_message.clone();
             summary.fork_label = branch.and_then(|(_, label)| label.map(str::to_owned));
+        } else if let Some((ancestor_id, overlap)) = links.get(&summary.id) {
+            summary.copied_from = Some(ancestor_id.to_string());
+            summary.copied_overlap = Some(*overlap);
+            summary.copied_from_message = file.uuids.head.map(|h| h.to_string());
         }
         found.sessions.push(summary);
     }
@@ -184,8 +184,8 @@ fn parse(miss: &Miss) -> Result<CachedFile, String> {
         .unwrap_or_else(|| miss.fallback_label.to_string());
     let summary = summarize(&events, miss.id, miss.path.clone(), project_label, miss.stamp.mtime);
     let head = events.iter().find_map(|e| e.uuid());
-    let derived = derived_fork(&events);
-    let forked = summary.forked_from.is_some() || derived.is_some();
+    let derived = derived_fork(&events, miss.id);
+    let forked = SessionUuids::names_parent(summary.forked_from.is_some(), derived.as_ref());
     let mut uuids = SessionUuids::new(miss.id, head, events.iter().filter_map(|e| e.uuid()), forked);
     uuids.derived = derived;
     // Counted here, from the parse discovery already does, so tool: autocomplete costs no extra reading.
