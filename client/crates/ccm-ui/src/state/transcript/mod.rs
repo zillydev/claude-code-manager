@@ -17,6 +17,7 @@ mod jumps;
 mod landing;
 mod lane;
 pub mod live;
+mod memory;
 mod open;
 pub mod parts;
 pub mod rows;
@@ -125,6 +126,8 @@ pub struct TranscriptView {
     tail: live::Tail,
     /// The rows were built with a turn running (`Sources::running`).
     running: bool,
+    /// Where each session was last scrolled, which outlives the view.
+    memory: memory::Memory,
 }
 
 impl TranscriptView {
@@ -236,6 +239,17 @@ impl TranscriptView {
         self.land = Some(Land::Keep { key: row.key.clone(), turn: row.turn, at: place.y - view[1] });
     }
 
+    /// Saves where the closing view is scrolled: its top row, or nothing at the bottom. A rewound branch's rows are not
+    /// the session's, and a view whose top row has not reported its layout keeps what was saved before: until then the
+    /// scroll's bottom is the last view's, as Rune reports where a landing left the view only on the next frame.
+    fn remember_scroll(&mut self) {
+        let Some(session) = self.session.clone().filter(|_| !self.branched && self.land.is_none()) else { return };
+        let (Some(place), Some(view)) = (self.place(), self.scroll.viewport()) else { return };
+        let Some(row) = self.rows.get(place.row) else { return };
+        let land = Land::Keep { key: row.key.clone(), turn: row.turn, at: place.y - view[1] };
+        self.memory.save(&session, (!self.scroll.at_bottom()).then_some(land));
+    }
+
     /// A new view of `session` (of a rewound branch when `branched`); the view it replaces, if any, to close.
     fn opening(&mut self, view: u64, session: SessionId, branched: bool) -> Option<u64> {
         let old = self.closing();
@@ -249,6 +263,8 @@ impl TranscriptView {
     /// of Rune's reports, the image cache and the counters that name content (turn revisions, the diffs' ids): a row's
     /// memo is keyed by its turn key and revision, and a keyless turn's key (`#{i}`) recurs in the next view.
     fn closing(&mut self) -> Option<u64> {
+        self.remember_scroll();
+        let memory = std::mem::take(&mut self.memory);
         let scroll = std::mem::take(&mut self.scroll);
         let mut images = std::mem::take(&mut self.images);
         images.clear();
@@ -256,7 +272,7 @@ impl TranscriptView {
         diffs.clear();
         let (version, next_rev) = (self.version + 1, self.next_rev);
         let old = self.view.take();
-        *self = TranscriptView { version, next_rev, scroll, images, diffs, ..TranscriptView::default() };
+        *self = TranscriptView { version, next_rev, scroll, images, diffs, memory, ..TranscriptView::default() };
         old
     }
 
@@ -270,7 +286,8 @@ impl TranscriptView {
         self.parts.renamed(&transcript.turns);
         self.pictures.saw(&transcript.turns);
         self.transcript = Some(transcript);
-        self.land.get_or_insert(Land::Bottom);
+        let kept = self.session.as_ref().filter(|_| !self.branched).and_then(|s| self.memory.get(s));
+        self.land.get_or_insert(kept.unwrap_or(Land::Bottom));
         true
     }
 

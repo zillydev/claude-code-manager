@@ -1,12 +1,13 @@
 //! I4: a session opens at its newest turn and follows it while the last turn grows; scrolled up, a growing tail moves
 //! nothing the reader sees. A jump lands its turn in view (a tall one from its top), and one that lands at the bottom
-//! follows it from there.
+//! follows it from there. A session switched away from and back to shows the row the reader left at the top of the view,
+//! or its newest turn when they left it at the bottom; a jump into it lands where the jump says.
 
 use ccm_domain::backend::transcript::{Block, TranscriptDelta, TurnKind};
 
 use ccm_ui::state::WindowEvent;
 
-use super::{at_bottom, drawn_rows, long, opened, viewport, wheel};
+use super::{at_bottom, drawn_rows, long, open, opened, viewport, wheel};
 use crate::support::{Seed, TestApp, elements, reply, settle};
 
 /// The last turn with `more` appended to its text, as the CLI writing on would grow it.
@@ -153,4 +154,94 @@ fn the_scroll_bar_shows_at_rest_over_a_long_session() {
     let all = app.rt.elements();
     let bar = all.iter().find(|e| !e.exiting && e.path.ends_with(&format!("{}-scroll-area/scroll-bar", super::SCROLL)));
     assert!(bar.is_some_and(|b| b.opacity > 0.0 && b.rect[3] > 0.0), "the bar draws at rest: {bar:?}");
+}
+
+/// The other session the reader switches to and back from `long`.
+const OTHER: &str = "inbox/login";
+
+/// The first row whose bottom is below the viewport's top, and how far its top sits from the viewport's.
+fn top_row(rt: &rune::Runtime<ccm_ui::State>) -> (String, f32) {
+    let [_, vy, ..] = viewport(rt);
+    let Some((key, [_, y, ..])) = drawn_rows(rt).into_iter().find(|(_, [_, y, _, h])| y + h > vy + 0.5) else { panic!("rows in view") };
+    (key, y - vy)
+}
+
+/// Shows `OTHER`, then `long` again, through the session list.
+fn away_and_back(app: &mut TestApp) {
+    open(app, OTHER);
+    open(app, "long");
+}
+
+/// `long` scrolled up mid-session, and the row at the top of its view.
+fn scrolled_long() -> (TestApp, (String, f32)) {
+    let mut app = long();
+    wheel(&mut app.rt, 3000.0);
+    assert!(!at_bottom(&app.rt), "the reader left the bottom");
+    let top = top_row(&app.rt);
+    (app, top)
+}
+
+fn assert_restored(rt: &rune::Runtime<ccm_ui::State>, (key, at): &(String, f32), what: &str) {
+    let (now, now_at) = top_row(rt);
+    assert_eq!(&now, key, "{what}: the same row tops the view");
+    assert!((now_at - at).abs() <= 1.0, "{what}: {key} sits {now_at} below the viewport's top, not {at}");
+    assert!(!at_bottom(rt), "{what}: the restored view is not pinned at the bottom");
+    assert_eq!(rt.paint_keep_mismatches(), 0, "{what}");
+}
+
+#[test]
+fn a_session_switched_back_to_shows_the_row_it_was_scrolled_to() {
+    let (mut app, top) = scrolled_long();
+    away_and_back(&mut app);
+    assert_restored(&app.rt, &top, "back once");
+    away_and_back(&mut app);
+    assert_restored(&app.rt, &top, "back again without scrolling in between");
+}
+
+/// Leaving on the very frame `long`'s rows first draw, before Rune has said the restored view is off its bottom (the
+/// mirror still holds the last view's `true`), keeps the saved row.
+#[test]
+fn switching_away_before_the_restore_reports_keeps_the_position() {
+    let (mut app, top) = scrolled_long();
+    open(&mut app, OTHER);
+    let (long_id, other) = (app.sid("long"), app.sid(OTHER));
+    app.rt.state.select(&long_id);
+    app.pump_until("long's rows", |rt| !rt.state.transcript_view().rows().is_empty());
+    let tv = app.rt.state.transcript_view();
+    assert!(tv.scroll.at_bottom() && !at_bottom(&app.rt), "the scroll's report of the restored view has not come yet");
+    app.rt.state.select(&other);
+    settle(&mut app.rt);
+    away_and_back(&mut app);
+    assert_restored(&app.rt, &top, "back after leaving mid-restore");
+}
+
+#[test]
+fn a_session_scrolled_back_to_its_bottom_opens_pinned_there() {
+    let (mut app, _) = scrolled_long();
+    away_and_back(&mut app);
+    wheel(&mut app.rt, -6000.0);
+    assert!(at_bottom(&app.rt), "the reader scrolled back to the bottom");
+    away_and_back(&mut app);
+    assert!(at_bottom(&app.rt), "a session left at its bottom opens there");
+    let last = app.rt.state.transcript_view().rows().last().map(|r| r.key.clone());
+    assert_eq!(drawn_rows(&app.rt).last().map(|(k, _)| k.clone()), last, "the newest turn shows");
+}
+
+#[test]
+fn a_bookmark_overrides_the_remembered_position() {
+    let (mut app, (kept, _)) = scrolled_long();
+    let rows = app.rt.state.transcript_view().rows();
+    let Some((key, message)) = rows.iter().filter(|r| r.key.starts_with("turn:")).nth(40).map(|r| (r.key.clone(), r.id.clone())) else {
+        panic!("rows")
+    };
+    assert_ne!(key, kept, "the bookmark is far from the remembered row");
+    open(&mut app, OTHER);
+    let long_id = app.sid("long");
+    app.rt.state.open_at(&long_id, message);
+    app.pump_until("the landing", |rt| rt.state.transcript_view().flashing().is_some());
+    settle(&mut app.rt);
+    let [_, vy, _, vh] = viewport(&app.rt);
+    let Some((_, [_, y, _, h])) = drawn_rows(&app.rt).into_iter().find(|(k, _)| *k == key) else { panic!("{key} is not drawn") };
+    assert!(y >= vy - 0.5 && y + h <= vy + vh + 0.5, "the bookmark's {key} lands in view, not the remembered {kept}");
+    assert_eq!(app.rt.paint_keep_mismatches(), 0);
 }

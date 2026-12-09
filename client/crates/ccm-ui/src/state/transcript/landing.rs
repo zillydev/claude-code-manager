@@ -37,8 +37,12 @@ impl TranscriptView {
         let message = match land {
             Land::Bottom => return Some(Landing::Bottom),
             Land::Keep { key, turn, at } => {
-                let row = self.rows.iter().find(|r| r.key == key).or_else(|| self.rows.iter().find(|r| r.turn >= turn))?;
-                return Some(Landing::Keep(row.key.clone(), at));
+                if self.rows.iter().any(|r| r.key == key) {
+                    return Some(Landing::Keep(key, at));
+                }
+                // The kept row is hidden now: the next one drawn tops the view, since `at` measured the hidden row.
+                let next = self.rows.iter().find(|r| r.turn >= turn);
+                return Some(next.map_or(Landing::Bottom, |r| Landing::Keep(r.key.clone(), 0.0)));
             }
             Land::Message(message) => message,
         };

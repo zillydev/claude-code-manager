@@ -419,3 +419,134 @@ fn a_settled_call_with_no_result_is_pending_only_in_a_running_turns_last_reply()
     rebuild_running(&mut tv, "default", &[], true);
     assert_eq!(pending(&tv), [false, false], "an earlier turn's call says it has no result");
 }
+
+/// Opens session `n` over `tv`, lands it (a fresh view at its bottom, as Rune scrolls there) and returns the landing.
+fn switch_to(tv: &mut TranscriptView, view: u64, n: u32, turns: Vec<Turn>) -> Option<Landing> {
+    tv.opening(view, sid(n), false);
+    assert!(tv.opened(view, transcript(n, turns)));
+    rebuild(tv, "default", &[]);
+    tv.take_landing()
+}
+
+/// The reader of `tv` has scrolled so row `first` shows `at` points below the viewport's top.
+fn scrolled_to(tv: &mut TranscriptView, first: usize, at: f32) {
+    tv.scroll.viewport_at([0.0, 100.0, 400.0, 300.0]);
+    tv.scroll.bottom(false);
+    tv.scroll.showing(first..first + 2);
+    let key = tv.rows()[first].key.clone();
+    tv.heights.measured(&key, [0.0, 100.0 + at, 400.0, 40.0]);
+}
+
+fn long(prefix: &str) -> Vec<Turn> {
+    (0..8).flat_map(|i| [user(&format!("{prefix}u{i}"), "go"), reply(&format!("{prefix}a{i}"), vec![text("x")])]).collect()
+}
+
+#[test]
+fn a_session_switched_back_to_lands_on_the_row_it_was_scrolled_to() {
+    let mut tv = TranscriptView::default();
+    assert!(matches!(switch_to(&mut tv, 1, 1, long("a")), Some(Landing::Bottom)));
+    scrolled_to(&mut tv, 5, 12.0);
+    assert!(matches!(switch_to(&mut tv, 2, 2, long("b")), Some(Landing::Bottom)), "a session never scrolled lands at its bottom");
+    match switch_to(&mut tv, 3, 1, long("a")) {
+        Some(Landing::Keep(key, at)) => assert_eq!((key.as_str(), at), ("turn:aa2", 12.0)),
+        _ => panic!("the session returns to the row that was on screen"),
+    }
+}
+
+#[test]
+fn a_session_left_at_the_bottom_stays_pinned_there() {
+    let mut tv = TranscriptView::default();
+    switch_to(&mut tv, 1, 1, long("a"));
+    scrolled_to(&mut tv, 5, 12.0);
+    switch_to(&mut tv, 2, 2, long("b"));
+    switch_to(&mut tv, 3, 1, long("a"));
+    scrolled_to(&mut tv, 14, 0.0);
+    tv.scroll.bottom(true);
+    switch_to(&mut tv, 4, 2, long("b"));
+    assert!(matches!(switch_to(&mut tv, 5, 1, long("a")), Some(Landing::Bottom)), "the saved row is forgotten at the bottom");
+}
+
+#[test]
+fn leaving_before_the_restored_rows_report_their_layout_keeps_the_saved_row() {
+    let mut tv = TranscriptView::default();
+    switch_to(&mut tv, 1, 1, long("a"));
+    scrolled_to(&mut tv, 5, 12.0);
+    switch_to(&mut tv, 2, 2, long("b"));
+    tv.scroll.bottom(true);
+    assert!(matches!(switch_to(&mut tv, 3, 1, long("a")), Some(Landing::Keep(..))));
+    switch_to(&mut tv, 4, 2, long("b"));
+    match switch_to(&mut tv, 5, 1, long("a")) {
+        Some(Landing::Keep(key, at)) => assert_eq!((key.as_str(), at), ("turn:aa2", 12.0)),
+        _ => panic!("the last view's bottom says nothing of the restored one"),
+    }
+}
+
+/// Session 1's turns with a system line, which Conversation hides, after its third exchange (and last when `last`).
+fn with_system(last: bool) -> Vec<Turn> {
+    let mut turns = long("a");
+    let system = turn("", TurnKind::System { text: "Context low.".into() });
+    if last {
+        turns.push(system);
+    } else {
+        turns.insert(6, system);
+    }
+    turns
+}
+
+/// Session 1 scrolled with its system line at the top, then shown again in Conversation after a switch away.
+fn back_without_the_kept_row(last: bool) -> Option<Landing> {
+    let mut tv = TranscriptView::default();
+    switch_to(&mut tv, 1, 1, with_system(last));
+    let at = tv.rows().iter().position(|r| r.key.starts_with("turn:#")).unwrap_or_else(|| panic!("the system row"));
+    scrolled_to(&mut tv, at, 12.0);
+    switch_to(&mut tv, 2, 2, long("b"));
+    tv.opening(3, sid(1), false);
+    assert!(tv.opened(3, transcript(1, with_system(last))));
+    rebuild(&mut tv, "conversation", &[]);
+    tv.take_landing()
+}
+
+#[test]
+fn a_remembered_row_the_mode_hides_lands_on_the_next_row_at_the_top() {
+    match back_without_the_kept_row(false) {
+        Some(Landing::Keep(key, at)) => assert_eq!((key.as_str(), at), ("turn:au3", 0.0), "the next drawn row, at the top"),
+        _ => panic!("the next drawn row tops the view"),
+    }
+    assert!(matches!(back_without_the_kept_row(true), Some(Landing::Bottom)), "nothing drawn after it: the bottom");
+}
+
+#[test]
+fn a_jump_overrides_the_remembered_position() {
+    let mut tv = TranscriptView::default();
+    switch_to(&mut tv, 1, 1, long("a"));
+    scrolled_to(&mut tv, 5, 12.0);
+    switch_to(&mut tv, 2, 2, long("b"));
+    tv.opening(3, sid(1), false);
+    tv.jump_to("aa3".into());
+    assert!(tv.opened(3, transcript(1, long("a"))));
+    rebuild(&mut tv, "default", &[]);
+    assert!(matches!(tv.take_landing(), Some(Landing::Row(_))), "a bookmark or find hit wins over the saved position");
+}
+
+#[test]
+fn a_rewound_branch_neither_saves_nor_restores_a_position() {
+    let mut tv = TranscriptView::default();
+    switch_to(&mut tv, 1, 1, long("a"));
+    scrolled_to(&mut tv, 5, 12.0);
+    tv.opening(2, sid(1), true);
+    assert!(tv.opened(2, transcript(1, long("a"))));
+    assert_eq!(tv.land, Some(Land::Bottom));
+}
+
+#[test]
+fn only_the_newest_positions_are_remembered() {
+    let mut m = super::memory::Memory::default();
+    let keep = |n: usize| Land::Keep { key: format!("turn:{n}"), turn: n, at: 0.0 };
+    for n in 0..=super::memory::CAP as u32 {
+        m.save(&sid(n), Some(keep(n as usize)));
+    }
+    assert_eq!(m.get(&sid(0)), None, "the oldest goes past the cap");
+    assert!(m.get(&sid(1)).is_some() && m.get(&sid(super::memory::CAP as u32)).is_some());
+    m.save(&sid(1), None);
+    assert_eq!(m.get(&sid(1)), None);
+}
