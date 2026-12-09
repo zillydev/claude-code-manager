@@ -32,6 +32,9 @@ fn a_stop_while_the_host_starts_keeps_the_draft_and_hands_the_prompt_back_ahead_
     type_text(&mut app.rt, "and then this");
     escape(&mut app.rt);
     assert_eq!(box_text(&app.rt), "and then this", "the Stop leaves the draft alone");
+    // The Stop waits in the backend's job queue while the CLI's answers reach the host directly: released first, they
+    // make it ready, it writes the prompt as a turn, and the Stop interrupts that turn instead of handing it back.
+    app.barrier(HOSTED);
     app.release("start");
     app.pump_until("the prompt back", |rt| box_text(rt).starts_with("Start the work."));
     settle(&mut app.rt);
