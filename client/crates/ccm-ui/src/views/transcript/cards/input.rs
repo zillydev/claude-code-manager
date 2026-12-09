@@ -3,7 +3,7 @@
 //! colour only), or JSON; each in a box ruled in the tool colour, as tall as the mode lets it.
 
 use rune::{El, Span, rich, text};
-use rune_kit::syntax::highlight;
+use rune_kit::syntax::Highlighter;
 
 use super::super::body::{Sized, cut, selectable, sized, tool_box};
 use super::super::ctx::RowCtx;
@@ -78,7 +78,7 @@ fn shell(lines: &[ShellLine], cx: &RowCtx) -> El {
         at += l.text.len() + 1;
     }
     if let Some(start) = script {
-        spans.extend(syntax(&cx.t).spans(&highlight(Some("bash"), &all[start..]), start));
+        spans.extend(syntax(&cx.t).spans(&Highlighter::builtin().highlight(Some("bash"), &all[start..]), start));
     }
     selectable(rich(all, spans).key("script").font(cx.t.font.t.mono_body).color(p.text).wrap_anywhere(), cx)
 }

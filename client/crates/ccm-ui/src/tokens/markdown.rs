@@ -219,8 +219,8 @@ fn base(t: &Theme) -> MarkdownStyle {
 
 /// The span one of Markdown's inline styles draws over `a..b` in a one-line run of `size` text (a collapsed ∴, a
 /// narration), as `base` draws it in a document; `None` for a style a span cannot carry (strikes go on the El).
-pub fn inline_span(style: Style, (a, b): (usize, usize), size: f32, t: &Theme) -> Option<Span> {
-    let span = Span::new(a, b);
+pub fn inline_span(style: Style, (a, b): (u32, u32), size: f32, t: &Theme) -> Option<Span> {
+    let span = Span::new(a as usize, b as usize);
     match style {
         Style::Strong => Some(span.weight(SEMIBOLD)),
         Style::Em => Some(span.italic()),

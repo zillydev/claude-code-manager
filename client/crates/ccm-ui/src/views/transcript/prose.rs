@@ -192,6 +192,6 @@ fn insight(key: &str, body: El, cx: &RowCtx) -> El {
 pub fn inline_text(inline: Inline, font: TextStyle, extra: Vec<Span>, cx: &RowCtx) -> El {
     let mut spans: Vec<Span> = inline.spans.iter().filter_map(|&(a, b, st)| inline_span(st, (a, b), font.size, &cx.t)).collect();
     spans.extend(extra);
-    let strikes: Vec<_> = inline.spans.iter().filter(|s| s.2 == Style::Strike).map(|&(a, b, _)| (a, b, None)).collect();
+    let strikes: Vec<_> = inline.spans.iter().filter(|s| s.2 == Style::Strike).map(|&(a, b, _)| (a as usize, b as usize, None)).collect();
     rich(inline.text, spans).strikes(strikes).font(font)
 }

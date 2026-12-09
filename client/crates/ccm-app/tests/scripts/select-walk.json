@@ -2,6 +2,7 @@
   {"t": 0.0, "focus": true},
   {"t": 0.1, "type": "tap", "key": "session:4427ec26-7d33-4b83-98d4-00d13c2df422", "wait_s": 20},
   {"t": 0.8, "type": "key", "name": "n", "cmd": true},
+  {"t": 0.9, "window": "main"},
   {"t": 1.0, "type": "key", "name": "4", "cmd": true},
   {"t": 2.0, "type": "mark", "name": "end"}
 ]

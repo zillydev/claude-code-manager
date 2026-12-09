@@ -23,7 +23,7 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let p = t.p;
     let resume = resume_command(r.provider, &r.id);
     let copy = small_button("details-copy-resume", if s.resume_copied() { "copied ✓" } else { "copy" }, &format!("Copy: {resume}"), t)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
+        .on_press(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
     let mut lines = vec![("session", row().gap(t.space.sm).center_y().child(id).child(copy))];

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use rune_kit::markdown::Style;
+use rune_kit::markdown::{Inline, Style};
 
 use super::inline::{first_line, paragraphs};
 use super::insight::{Segment, split};
@@ -28,19 +28,24 @@ fn inline_code_names_a_file_when_it_reads_as_a_path() {
     }
 }
 
+/// The text of each span `inline` draws in `style`.
+fn styled(inline: &Inline, style: Style) -> Vec<&str> {
+    inline.spans.iter().filter(|s| s.2 == style).map(|&(a, b, _)| &inline.text[a as usize..b as usize]).collect()
+}
+
 #[test]
 fn markdown_on_one_line_keeps_its_inline_styles() {
     let line = first_line("**Checking the cache** before `editing`\nthen more");
     let words: Vec<String> = line.text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect()).collect();
     assert_eq!(words, ["Checking", "the", "cache", "before", "editing"], "{line:?}");
-    assert!(line.spans.iter().any(|&(a, b, st)| st == Style::Strong && &line.text[a..b] == "Checking the cache"), "{line:?}");
-    assert!(line.spans.iter().any(|&(a, b, st)| st == Style::Code && line.text[a..b].contains("editing")), "{line:?}");
+    assert!(styled(&line, Style::Strong).contains(&"Checking the cache"), "{line:?}");
+    assert!(styled(&line, Style::Code).iter().any(|t| t.contains("editing")), "{line:?}");
     assert_eq!(first_line("- first item\n- second").text, "first item");
     assert_eq!(first_line("```rust\nlet x = 1;\nlet y;\n```").text, "let x = 1;");
 
     let flowing = paragraphs("Checked *both* caches.\n\nThen ran it.").unwrap_or_else(|| panic!("paragraphs only"));
     assert_eq!(flowing.text, "Checked both caches. Then ran it.");
-    assert!(flowing.spans.iter().any(|&(a, b, st)| st == Style::Em && &flowing.text[a..b] == "both"), "{flowing:?}");
+    assert!(styled(&flowing, Style::Em).contains(&"both"), "{flowing:?}");
     assert!(paragraphs("Text\n\n- a list").is_none(), "a list needs the whole renderer");
 }
 

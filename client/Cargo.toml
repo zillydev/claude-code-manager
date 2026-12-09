@@ -15,9 +15,9 @@ ccm-ui = { path = "crates/ccm-ui" }
 claude-code-manager-core = { path = "../crates/core" }
 # Rune is pre-release and not on crates.io: one audited rev, bumped only on a dedicated branch.
 # `native-file-dialog` lets Tx::open_files show the macOS open panel; headless runs answer it from the script.
-rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Decodes the images a session file carries inline (base64) for the transcript's thumbnails.
@@ -33,14 +33,15 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 # Cargo does not inherit a dependency's [patch]; these are Rune's forks at the same rev as `rune` above.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -96,11 +97,6 @@ debug-assertions = false
 overflow-checks = false
 
 [profile.dev.package.read-fonts]
-opt-level = 2
-debug-assertions = false
-overflow-checks = false
-
-[profile.dev.package.swash]
 opt-level = 2
 debug-assertions = false
 overflow-checks = false

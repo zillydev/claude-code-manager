@@ -10,7 +10,7 @@
 
 use ccm_domain::SessionRow;
 use ccm_domain::lineage::parent_of;
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text};
 use super::editors::rename_field;
@@ -51,7 +51,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         .role("option")
         .hover_group()
         .checked(open || picked)
-        .on_press_tx(move |s: &mut State, tx| s.press_row(&id, tx.mods()))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.press_row(&id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, _tx| s.open_row_menu(menu_id.clone(), MenuAnchor::Point(at)))
         .child(content)
         .child(hairline(t))

@@ -35,7 +35,7 @@ fn failure(n: &Notice, t: &Theme) -> El {
             Action::Retry => b.on_press(State::retry),
             Action::Edit => b.on_press(State::edit_failed),
             Action::Dismiss => b.on_press(State::dismiss_notice),
-            Action::OpenUrl(url) => b.on_press_tx(move |_: &mut State, tx: &mut Tx| drop(tx.open_url(&url))),
+            Action::OpenUrl(url) => b.on_press(move |_: &mut State, tx: &mut Tx| drop(tx.open_url(&url))),
         }
     });
     let detail = n.detail.as_ref().map(|d| {

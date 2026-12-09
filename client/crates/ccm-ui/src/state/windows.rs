@@ -74,8 +74,8 @@ impl State {
         self.open_window_showing(None)
     }
 
-    /// Opens another window showing `session`, returning its key. Rune starts it at the end of the turn; a headless run
-    /// opens nothing, and the handle then has no window number.
+    /// Opens another window showing `session`, returning its key. Rune starts it at the end of the turn; a headless binary
+    /// run hosts it under its key, and an in-process runtime only queues it, so the handle has no window number there.
     fn open_window_showing(&mut self, session: Option<SessionId>) -> WindowKey {
         let (key, app) = crate::another_window(&self.shared, session);
         let handle = rune::open_window(WindowSpec::from_app(key.to_string(), app));

@@ -23,7 +23,7 @@ pub(super) fn dialog_for(s: &State, g: &Guard, t: &Theme) -> El {
         .chain(g.reason.awaiting_input.iter().map(|id| (id, SessionState::AwaitingInput)))
         .map(|(id, state)| blocked_row(s, id, state, t));
     let cancel = text_button("guard-cancel", "Cancel", t).autofocus().on_press(State::cancel_guard);
-    let anyway = filled_button("guard-confirm", confirm, Tone::Danger, t).on_press_tx(State::confirm_guard);
+    let anyway = filled_button("guard-confirm", confirm, Tone::Danger, t).on_press(State::confirm_guard);
     let actions = row().w_full().gap(t.space.sm).child(el().grow(size::FILL)).child(cancel).child(anyway);
     let card = dialog("guard", "alertdialog", title, t.em(ems::DIALOG), State::cancel_guard, t)
         .child(text(title).key("guard-title").font(t.font.dialog_title).color(t.p.text))

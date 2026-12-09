@@ -3,6 +3,7 @@
   {"t": 0.1, "type": "key", "name": "3", "cmd": true},
   {"t": 0.3, "type": "key", "name": "2", "cmd": true},
   {"t": 0.5, "type": "key", "name": "n", "cmd": true},
+  {"t": 0.6, "window": "main"},
   {"t": 0.7, "type": "key", "name": "4", "cmd": true},
   {"t": 1.0, "type": "mark", "name": "end"}
 ]

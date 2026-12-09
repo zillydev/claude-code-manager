@@ -57,7 +57,7 @@ pub fn actions(s: &State, row_: &Row, cx: &RowCtx) -> Option<El> {
     });
     let key = row_.key.clone();
     let mut copy = small_button("copy-id", if copied { "copied ✓" } else { "copy id" }, &format!("Copy message id: {uuid}"), &cx.t)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.copy_message_id(&key, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| s.copy_message_id(&key, tx));
     let held = menu || busy || outcome.is_some() || copied;
     if !held {
         // Shown only by the pointer's hover, which runs no view: out of the Tab order and Rune's focus rescue, so no

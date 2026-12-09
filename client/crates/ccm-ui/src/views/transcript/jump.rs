@@ -17,10 +17,10 @@ pub fn buttons(shown: Buttons, right: f32, cx: &RowCtx) -> Option<El> {
     if !shown.up && !shown.down {
         return None;
     }
-    let up = shown.up.then(|| jump("jump-top", "Scroll to top", &ARROW_UP, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_top(tx)));
+    let up = shown.up.then(|| jump("jump-top", "Scroll to top", &ARROW_UP, cx).on_press(|s: &mut State, tx: &mut Tx| s.jump_top(tx)));
     let down = shown
         .down
-        .then(|| jump("jump-latest", "Scroll to latest", &ARROW_DOWN, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_latest(tx)));
+        .then(|| jump("jump-latest", "Scroll to latest", &ARROW_DOWN, cx).on_press(|s: &mut State, tx: &mut Tx| s.jump_latest(tx)));
     Some(col().key("transcript-jump").gap(cx.t.space.sm).pin(None, None, Some(right), Some(JUMP_BOTTOM)).children(up).children(down))
 }
 

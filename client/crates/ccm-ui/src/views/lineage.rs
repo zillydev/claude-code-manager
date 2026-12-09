@@ -6,7 +6,7 @@
 
 use ccm_domain::SessionId;
 use ccm_domain::lineage::LineageEdge;
-use rune::{El, Icon, Tx, col, row, text};
+use rune::{El, Icon, col, row, text};
 
 use super::parts::{button, dialog, glyph, mono_provider, scrim, scrolling};
 use crate::state::State;
@@ -83,7 +83,7 @@ fn edge(n: &Node<'_>, t: &Theme) -> El {
     let joined = (n.snippet.is_some()).then(|| n.node.parent.clone().zip(n.node.branch_message.clone())).flatten();
     let edge = match joined {
         Some((parent, message)) => button(row().key("branch").label("Open the parent session at this point").hover_group())
-            .on_press_tx(move |s: &mut State, _tx: &mut Tx| s.open_branch(&parent, message.clone()))
+            .on_press(move |s: &mut State| s.open_branch(&parent, message.clone()))
             .child(label.group_color(p.accent)),
         None => row().child(label),
     };

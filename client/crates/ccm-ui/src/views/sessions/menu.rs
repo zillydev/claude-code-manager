@@ -105,7 +105,7 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
         .role(role)
         .checked(item.checked)
         .hover_fill(t.p.hover)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
         .child(check(item.checked, t));
     // A row whose label is its whole folder gets the folder as a tooltip only while the label is cut.
     let echo = item.help.as_deref() == Some(item.label.as_str());

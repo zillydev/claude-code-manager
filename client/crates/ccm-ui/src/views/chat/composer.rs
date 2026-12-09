@@ -124,7 +124,7 @@ fn toolbar(s: &State, narrow: bool, t: &Theme) -> El {
         .hover_fill(p.hover)
         .hover_group()
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
         .child(glyph(&PAPERCLIP, PAPERCLIP_ICON).color(p.muted).group_color(p.text));
     let left = row().key("toolbar-left").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(chip).child(clip);
     let context =

@@ -31,7 +31,7 @@ fn item(menu: &RowMenu, action: RowAction, highlighted: bool, t: &Theme) -> El {
     let line = button(rune::row().key(action.key()).label(label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).center_y())
         .role("menuitem")
         .hover_fill(t.p.hover)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.take_row_action(session.clone(), action.clone(), tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.take_row_action(session.clone(), action.clone(), tx))
         .child(text(label).font(t.font.detail).color(color));
     if highlighted { line.fill(t.p.hover) } else { line }
 }

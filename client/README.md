@@ -16,10 +16,10 @@ The pure-Rust desktop client: Claude Code Manager's sessions under a [Rune](http
 ## Toolchain and Rune pin
 
 - `rust-toolchain.toml` pins Rust `1.99.1`, the channel Rune builds on at its pinned rev.
-- `rune`, `rune-kit` and `rune-notify` are pinned by git `rev` (`86df731b`) in `[workspace.dependencies]`, and `[patch.crates-io]` names Rune's forks at the same rev, since Cargo never inherits a dependency's patches. A crate adds features at its own dependency line.
+- `rune`, `rune-kit` and `rune-notify` are pinned by git `rev` (`9adfeafe`) in `[workspace.dependencies]`, and `[patch.crates-io]` names Rune's forks at the same rev, since Cargo never inherits a dependency's patches. A crate adds features at its own dependency line.
 - A bump gets its own branch: move the rev, copy Rune's patch block and toolchain from that rev, rerun every target, re-pin `scripts/profiles.sha256` and re-check the cheatsheet.
 - `Cargo.lock` is committed; every cargo command takes `--locked`.
-- `[profile.dev.package.*]` builds Rune at `opt-level = 2` with debug assertions, which `rune` needs to compile its headless tooling (rune `tooling/args.rs:108-110`); without it a headless run would open a window. `scripts/profiles.sha256` pins these tables and Rune's features; change them only with the user's sign-off.
+- `[profile.dev.package.*]` builds Rune at `opt-level = 2` with debug assertions, which `rune` needs to compile its headless tooling (rune `tooling/args.rs:199-201`); without it a headless run would open a window. `scripts/profiles.sha256` pins these tables and Rune's features; change them only with the user's sign-off.
 - `sccache` (the user's `rustc-wrapper`) is shared across worktrees through `.cargo/config.toml`'s `SCCACHE_BASEDIRS`: a fresh worktree's `cargo test --workspace --locked --no-run` takes about 49 s cold and 14 s warm.
 
 ## Tests

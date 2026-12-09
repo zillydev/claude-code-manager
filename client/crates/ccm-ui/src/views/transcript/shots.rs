@@ -61,6 +61,6 @@ fn chip(path: &str, alt: &str, why: Option<&str>, cx: &RowCtx) -> El {
     let copied = path.to_owned();
     let copy = button(row().key("copy-path").label("Copy path").help("Copy path").hover_group())
         .child(glyph(&COPY, COPY_PATH_ICON).color(p.dim).group_color(p.accent))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| tx.copy(copied.clone()));
+        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copied.clone()));
     chip.child(path_.selectable(true).selection_color(p.text_selection)).child(copy)
 }

@@ -66,6 +66,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Selecting transcript text no longer needs a start on a letter (Rune client).** A drag that begins in the empty space beside or between paragraphs selects from the nearest text, and a plain click there still clears the selection.
 - **Rename edits the session's name in its row, starting from its title (Rune client).** Rename turns the row's name into a field instead of opening a dialog, holding the session's alias, or with none its auto-generated title, selected to type over. Return saves; Escape or clicking elsewhere cancels.
 - **The sidebar's filter menus stay inside the sidebar (Rune client).** The project, tag, time and provider menus and the new-session menus span the filter row under it instead of hanging from their button, so a long project or folder name no longer pushes a menu over the transcript.
 - **The tag filter rules off the tags you picked and lists archived ones under their own header (Rune client).** Picked tags sit on top over a divider, and with Show archived on, archived tags gather under an **Archived** header at the end instead of mixing in with an "archived" label, as the Tauri app lists them.

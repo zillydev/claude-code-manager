@@ -81,8 +81,7 @@ pub fn bar(s: &State, t: &Theme) -> Option<El> {
             .on_press(State::find_everywhere),
         )
         .child(
-            tool("find-bar-close", "Close (Esc)", &CLOSE_THIN, false, false, t)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| _ = s.close_find(tx)),
+            tool("find-bar-close", "Close (Esc)", &CLOSE_THIN, false, false, t).on_press(|s: &mut State, tx: &mut Tx| _ = s.close_find(tx)),
         );
     Some(bar)
 }

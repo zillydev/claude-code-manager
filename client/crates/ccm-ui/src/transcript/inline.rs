@@ -12,7 +12,7 @@ pub fn paragraphs(src: &str) -> Option<Inline> {
         if !out.text.is_empty() {
             out.text.push(' ');
         }
-        let at = out.text.len();
+        let at = u32::try_from(out.text.len()).ok()?;
         out.text.push_str(&p.text);
         out.spans.extend(p.spans.iter().map(|&(a, b, st)| (a + at, b + at, st)));
     }
@@ -34,7 +34,8 @@ fn first_inline(blocks: &[Block]) -> Option<Inline> {
         Block::Quote(inner) => first_inline(inner),
         Block::Code(code) | Block::Diff(code) => {
             let line = code.lines().next().unwrap_or_default().to_owned();
-            Some(Inline { spans: vec![(0, line.len(), Style::Code)], text: line, links: vec![] })
+            let spans = u32::try_from(line.len()).map(|end| vec![(0, end, Style::Code)]).unwrap_or_default();
+            Some(Inline { spans, text: line, links: vec![] })
         }
         _ => None,
     })

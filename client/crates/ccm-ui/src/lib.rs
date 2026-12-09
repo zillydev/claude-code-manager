@@ -25,7 +25,7 @@ pub use state::{Shared, State};
 
 pub const TITLE: &str = "Claude Code Manager";
 /// The Rune revision the app is built on, as Settings → About names it; `src/tests.rs` holds it to the workspace pin.
-pub const RUNE_REV: &str = "86df731b";
+pub const RUNE_REV: &str = "9adfeafe";
 
 /// The app on `backend`: its first window, keyed `main#<nonce>`, whose `on_ready` hands its native handle to the
 /// shared registry. The binary runs it; tests call `headless_runtime` on it.

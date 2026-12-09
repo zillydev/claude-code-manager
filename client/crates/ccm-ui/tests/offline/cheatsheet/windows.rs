@@ -112,7 +112,7 @@ fn publish_number(shared: &Shared, w: &WindowHandle) {
     }
 }
 
-/// ⌘N or a deep link: the window starts at the end of this turn. Headless runs open nothing.
+/// ⌘N or a deep link: the window starts at the end of this turn; a headless binary run hosts it, an in-process one queues it.
 pub fn open_session_window(shared: &Shared, session: String) -> WindowHandle {
     open_window(window_spec(shared, Some(session)))
 }

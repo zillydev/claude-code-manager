@@ -60,7 +60,7 @@ fn a_walk_selects_a_row_and_opens_a_window_the_open_tab_counts() {
         .unwrap_or_else(|_| panic!("one job, one run"));
     let name = run.tree.text("session-name").unwrap_or_default();
     assert_eq!(name, "In one sentence, where should that preference be stored?", "the tapped row is open, named by its latest prompt");
-    // A headless run opens no window, but ⌘N's handle comes back and the Open tab (⌘4) counts it; whether Rune focuses
+    // ⌘N's window opens headless and takes the keys, so the script brings `main` back before ⌘4; whether Rune focuses
     // a window from another window's card is a real-window check.
     assert_eq!(run.tree.label("open-head"), Some("0 open, 2 windows"));
 }

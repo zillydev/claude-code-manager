@@ -64,7 +64,7 @@ pub fn fork(s: &State, t: &Theme) -> Option<El> {
         .scroll_x()
         .child(command);
     let copy = action("fork-copy", if s.resume_copied() { "copied ✓" } else { "copy" }, t)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
+        .on_press(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
     let line = row().w_full().pt(t.space.xs).gap(t.space.sm).center_y().child(code).child(copy);
     let boxed = col()
         .key("fork-banner")
