@@ -20,6 +20,7 @@ mod moment;
 mod names;
 mod overlays;
 pub mod row_menu;
+pub mod session_list;
 mod sessions;
 pub mod settings;
 mod shared;
@@ -117,6 +118,7 @@ pub struct State {
     /// `data.rows`' indices the filters admit, in list order, and a count of its changes for the virtual list.
     visible: Vec<usize>,
     list_version: u64,
+    pub list_scroll: session_list::ListScroll,
     /// The open session's transcript: its view, turns, rows, folds and scroll.
     transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
@@ -172,6 +174,7 @@ impl State {
             focus: KeyFocus::Body,
             visible: Vec::new(),
             list_version: 0,
+            list_scroll: session_list::ListScroll::default(),
             transcript: TranscriptView::default(),
             link_refused: None,
             copied: None,
@@ -292,6 +295,7 @@ impl State {
     /// What this window shows, which the backend's link router and status file follow; a refused link's notice goes.
     fn show(&mut self, session: Option<SessionId>) {
         if self.active != session {
+            self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
             self.overlays.close_surface(&Surface::Details);
             self.scroll_target = None;

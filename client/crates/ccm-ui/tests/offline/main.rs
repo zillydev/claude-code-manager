@@ -27,6 +27,7 @@ mod row_menu;
 mod session_filters;
 mod session_new;
 mod session_rows;
+mod session_scroll;
 mod session_select;
 mod settings;
 mod settings_live;

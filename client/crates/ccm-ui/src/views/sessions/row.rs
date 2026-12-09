@@ -16,14 +16,11 @@ use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_p
 use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
+use crate::state::session_list::row_key;
 use crate::state::{MenuAnchor, State, display_name, row_tokens_label, status};
 use crate::tokens::glyphs::{CIRCLE_CHECK, FORK, FORKED_FROM, MORE, NOTE, Status};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
-
-pub(super) fn row_key(r: &SessionRow) -> String {
-    format!("session:{}", r.id)
-}
 
 pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let (name, prompt) = display_name(r, s.data().meta.sessions.get(r.id.as_str()));
@@ -46,7 +43,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let rail = el().w(size::ROW_RAIL).self_stretch();
     let content = row().w_full().child(if open { rail.fill(t.p.accent) } else { rail }).child(lines);
     let (id, menu_id) = (r.id.clone(), r.id.clone());
-    let row_el = button(col().key(row_key(r)).label(name).w_full())
+    let row_el = button(col().key(row_key(&r.id)).label(name).w_full())
         .role("option")
         .hover_group()
         .checked(open || picked)
@@ -138,16 +135,34 @@ fn tags(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
 }
 
 /// Where the session was forked or copied from (`mt-1`), bordered, its name giving way so a long one never pushes past
-/// the row.
+/// the row. While the list holds the parent, a press opens it (the border and text taking the accent under the
+/// pointer); otherwise the badge is dimmed and does nothing.
 fn origin(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
     let parent = parent_of(r)?;
-    let from = name_text(format!("from {}", s.data().name_of(parent)), "from", t.font.caption).color(t.p.muted);
-    let badge = lineage(glyph(&FORKED_FROM, size::META_ICON).color(t.p.muted), from, t)
+    let listed = s.data().row(parent).is_some();
+    let how = if r.lineage.forked_from.is_some() { "Forked" } else { "Copied" };
+    // Without its own group the badge's text would follow the row's hover.
+    let lit = |el: El| if listed { el.group_color(t.p.accent) } else { el };
+    let from = lit(name_text(format!("from {}", s.data().name_of(parent)), "from", t.font.caption).color(t.p.muted));
+    let mark = lit(glyph(&FORKED_FROM, size::META_ICON).color(t.p.muted));
+    let badge = lineage(mark, from, t)
+        .key("origin")
         .px(t.space.xs + t.space.xxs)
         .py(t.space.xxs)
         .radius(radii::CONTROL)
-        .border(size::BORDER, t.p.border);
-    Some(row().key("origin-line").w_full().pt(t.space.xs).child(badge.shrink().min_w(size::ZERO)))
+        .border(size::BORDER, t.p.border)
+        .shrink()
+        .min_w(size::ZERO);
+    let badge = if listed {
+        let parent = parent.clone();
+        button(badge.label(format!("{how} from this session: open it")))
+            .hover_group()
+            .hover_border(t.p.accent)
+            .on_press(move |s: &mut State| s.select(&parent))
+    } else {
+        badge.label(format!("{how} from {parent} (not in list)")).opacity(opacity::DISABLED)
+    };
+    Some(row().key("origin-line").w_full().pt(t.space.xs).child(badge))
 }
 
 /// A lineage fact: its glyph (drawn, as fonts lack ⮌ and ⑂) before its text.

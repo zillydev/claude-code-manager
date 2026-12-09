@@ -1,5 +1,6 @@
-//! I7: the ↑/↓ buttons mount only while the transcript scrolls and the reader is away from that end: none at the
-//! bottom, ↓ alone at the top, both between; a transcript that fits has none. ↓ returns to the bottom. A hovered
+//! I7: each of the ↑/↓ buttons mounts only while the transcript scrolls and the reader is away from its end: ↑ alone at
+//! the bottom, ↓ alone at the top, both between; a transcript that fits has none. ↑ reaches the top from the bottom, ↓
+//! returns to the bottom. A hovered
 //! button's arrow turns the accent with its ring. At any width the buttons sit right of the reading column, never over
 //! its text.
 
@@ -15,7 +16,7 @@ fn shown(rt: &rune::Runtime<ccm_ui::State>) -> (bool, bool) {
 fn the_buttons_mount_by_where_the_reader_is() {
     let mut app = long();
     let rt = &mut app.rt;
-    assert_eq!(shown(rt), (false, false), "none at the bottom");
+    assert_eq!(shown(rt), (true, false), "only ↑ at the bottom");
     wheel(rt, 2000.0);
     assert_eq!(shown(rt), (true, true), "both between the ends");
     rt.update(|s, tx| s.jump_top(tx));
@@ -25,7 +26,18 @@ fn the_buttons_mount_by_where_the_reader_is() {
     click(rt, "jump-latest");
     settle(rt);
     assert!(at_bottom(rt), "↓ lands on the newest turn");
-    assert_eq!(shown(rt), (false, false));
+    assert_eq!(shown(rt), (true, false));
+}
+
+#[test]
+fn up_reaches_the_top_from_the_bottom() {
+    let mut app = long();
+    let rt = &mut app.rt;
+    assert!(at_bottom(rt));
+    click(rt, "jump-top");
+    settle(rt);
+    assert!(rt.state.transcript_view().scroll.at_top(), "↑ at the bottom lands on the first turn");
+    assert_eq!(shown(rt), (false, true));
 }
 
 #[test]
@@ -89,7 +101,7 @@ fn a_landing_mid_session_after_another_session_mounts_the_buttons() {
     assert_eq!(shown(rt), (true, true), "away from both ends: both buttons");
     click(rt, "jump-latest");
     settle(rt);
-    assert_eq!(shown(rt), (false, false), "back at the bottom: none");
+    assert_eq!(shown(rt), (true, false), "back at the bottom: only ↑");
 }
 
 #[test]

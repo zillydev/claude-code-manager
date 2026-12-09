@@ -62,7 +62,7 @@ const GROUPS: &[&[Case]] = &[
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.
-const HOVERS: [&str; 2] = ["turn-actions", "turn-actions-prompt"];
+const HOVERS: [&str; 3] = ["turn-actions", "turn-actions-prompt", "row-origin-hover"];
 /// Layout bugs the captured sessions show, each tracked by its `proj todo`: the todo and what its failures say. Each
 /// must still fail in a full run, so a fix fails here until its line goes.
 const KNOWN: [(&str, &str); 0] = [];

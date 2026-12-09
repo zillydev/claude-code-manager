@@ -143,12 +143,16 @@ impl State {
         }
     }
 
-    /// A CLI picked from the split button's ▾: remembered for its main part, then its folders offered.
+    /// A CLI picked from the split button's ▾: remembered for its main part, then started in the folder the project
+    /// filter names, else its folders offered.
     pub fn pick_new_provider(&mut self, provider: Provider) {
         if provider != self.new_provider() {
             self.save_settings(|c| c.ui.default_new_provider = provider);
         }
-        self.open_menu(Menu::NewSession(provider));
+        match self.filter_folder() {
+            Some(folder) => self.new_session(provider, &folder),
+            None => self.open_menu(Menu::NewSession(provider)),
+        }
     }
 
     /// The session this window asked for exists: it opens, carrying the tags the list is filtered by.

@@ -1,6 +1,6 @@
 //! "+ Claude ▾": the main part starts a session of the last-picked CLI in the filtered folder (else the newest
-//! session's); the ▾ picks the CLI, remembers it in Settings and then lists recent folders, a typed path (a leading `~`
-//! expanded) and the folder dialog; `SessionCreated` opens the new session in the window that asked, carrying the tags
+//! session's); the ▾ picks the CLI, remembers it in Settings and then starts it in the filtered folder, else lists
+//! recent folders, a typed path (a leading `~` expanded) and the folder dialog; `SessionCreated` opens the new session in the window that asked, carrying the tags
 //! the list is filtered by. Each window keeps its own unsent session beside another window's, and an Agy session keeps
 //! its pane, box and tags through the rekey its first send brings. A new session's first reply landing while its window
 //! has no focus reads unread.
@@ -100,6 +100,25 @@ fn the_chevron_picks_the_cli_the_main_part_starts_and_settings_remember_it() {
     assert!(facts(&app.rt).contains(&newest), "with no folder filtered, where the newest ran: {:?}", facts(&app.rt));
     assert!(!stored_meta(&app).sessions.contains_key(made.as_str()), "no tags to carry");
     assert_eq!(stored_settings(&app).ui.default_new_provider, Provider::Agy);
+}
+
+#[test]
+fn with_a_folder_filtered_the_chevron_starts_the_picked_cli_there_without_the_folder_list() {
+    let mut app = app();
+    let core = shown(&app.rt, &app.listed("inbox/discovery").cwd.unwrap_or_default());
+    let rt = &mut app.rt;
+    click(rt, "filter-project");
+    let item = menu_item(rt, "core");
+    click(rt, &item);
+    click(rt, "new-session-menu");
+    let agy = menu_item(rt, "New Agy session");
+    click(rt, &agy);
+    settle(rt);
+    assert_eq!(rt.state.open_menu_kind(), None, "the filter already names the folder: no folder list");
+    created(&mut app);
+    assert_eq!(elements(&app.rt).label_in("new-session-header", "provider"), Some("agy"));
+    assert!(facts(&app.rt).contains(&core), "in the filtered folder: {:?}", facts(&app.rt));
+    assert_eq!(app.rt.state.config().ui.default_new_provider, Provider::Agy, "and remembered for the main part");
 }
 
 #[test]

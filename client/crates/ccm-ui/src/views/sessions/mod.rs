@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use rune::{El, col, el, row, text};
 
 use super::parts::{scrolling, tool};
+use crate::state::session_list::{LIST, row_key};
 use crate::state::{Deleted, State};
 use crate::tokens::glyphs::CLOSE;
 use crate::tokens::motion::STILL_GROWTH;
@@ -25,7 +26,6 @@ use crate::tokens::{Theme, Tone, size};
 pub(super) use confirm::confirm;
 pub(super) use editors::editor;
 pub(super) use menu::menu;
-use row::row_key;
 pub(super) use row_menu::row_menu;
 
 pub(super) fn pane(s: &State, t: &Theme) -> El {
@@ -37,11 +37,14 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
         .virtual_rows(
             s.visible_len(),
             t.row_h,
-            |s: &State, at| s.visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(r))),
+            |s: &State, at| s.visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(&r.id))),
             move |s: &State, at| s.visible_row(at).map_or_else(el, |r| row::session_row(s, r, &theme)),
         )
         .virtual_rows_version(s.list_version());
-    let list = scrolling(col().key("session-rows").role("listbox").w_full().grow(size::FILL).min_h(size::ZERO).child(rows), t);
+    let rows = if s.list_scroll.at_top() { rows.no_scroll_anchor() } else { rows };
+    let offset = s.list_scroll.offset();
+    let viewport = col().key(LIST).role("listbox").w_full().grow(size::FILL).min_h(size::ZERO).child(rows);
+    let list = scrolling(viewport.on_scroll_offset(move |at| _ = offset.set(at.offset[1])), t);
     let mut pane = col().child(filters::bar(s, t)).child(chrome::sort_bar(s, t));
     if let Some(report) = s.delete_report() {
         pane = pane.child(delete_report(s, report, t));

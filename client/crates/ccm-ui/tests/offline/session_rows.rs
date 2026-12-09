@@ -1,12 +1,12 @@
 //! A session row's anatomy: its name (alias, title, latest prompt), the prompt line only when it says something new,
-//! tags (three, then "+N"), the note mark, lineage badges, the status dot and unread, the time since its last turn and
+//! tags (three, then "+N"), the note mark, lineage badges (the origin opening its parent), the status dot and unread, the time since its last turn and
 //! its context size and git branch; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
 
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::support::{LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal};
+use crate::support::{LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal, settle};
 
 #[test]
 fn rows_go_by_alias_then_title_and_show_the_prompt_only_when_it_differs() {
@@ -105,6 +105,59 @@ fn lineage_badges_name_the_parent_as_its_row_does_and_count_its_forks() {
     assert_eq!(tree.text_in(&row("fork-a"), "forks"), Some("1"));
     let fork_a = app.listed("lineage-family/fork-a").title;
     assert_eq!(tree.text_in(&row("fork-a-a"), "from").map(str::to_owned), Some(format!("from {fork_a}")), "a fork of a fork");
+}
+
+/// A press at the middle of `child` inside `scope`, past the double-click interval.
+fn press_in(rt: &mut Runtime<State>, scope: &str, child: &str) {
+    reveal(rt, scope);
+    let [x, y, w, h] = rect_in(rt, scope, child);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+/// The colour `child`'s text inside `scope` draws in.
+fn text_color_in(rt: &Runtime<State>, scope: &str, key: &str) -> Option<rune::Color> {
+    let all = rt.elements();
+    let outer = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting)?.path.clone();
+    all.into_iter().find(|e| e.path.starts_with(&format!("{outer}/")) && e.key.as_deref() == Some(key) && !e.exiting)?.text_color
+}
+
+#[test]
+fn the_origin_badge_opens_the_parent_and_lights_only_under_the_pointer() {
+    let mut app = Seed::new().size(TALL).start();
+    let (fork, root) = (app.row("lineage-family/fork-a"), app.sid("lineage-family/root"));
+    let rt = &mut app.rt;
+    let p = ccm_ui::tokens::palette(true);
+    reveal(rt, &fork);
+    assert_eq!(elements(rt).label_in(&fork, "origin"), Some("Forked from this session: open it"));
+    let [x, y, ..] = rect_in(rt, &fork, "title");
+    rt.pointer_move(x + 1.0, y + 1.0);
+    settle(rt);
+    assert_eq!(text_color_in(rt, &fork, "from"), Some(p.muted), "hovering the row leaves the badge at rest");
+    let [x, y, w, h] = rect_in(rt, &fork, "origin");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+    assert_eq!(text_color_in(rt, &fork, "from"), Some(p.accent), "the badge under the pointer takes the accent");
+    press_in(rt, &fork, "origin");
+    assert_eq!(rt.state.active_id(), Some(&root), "the press opens the parent, not the forked row");
+}
+
+#[test]
+fn an_origin_the_list_lacks_is_dimmed_and_a_press_on_it_opens_its_own_row() {
+    let seed = Seed::new().size(TALL).copy(|dir, ids| {
+        let root = crate::test_app::session_file(dir, &ids["lineage-family/root"]);
+        std::fs::remove_file(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+    });
+    let mut app = seed.start();
+    let (fork, fork_id, root) = (app.row("lineage-family/fork-b"), app.sid("lineage-family/fork-b"), app.sid("lineage-family/root"));
+    let rt = &mut app.rt;
+    reveal(rt, &fork);
+    assert_eq!(elements(rt).label_in(&fork, "origin").map(str::to_owned), Some(format!("Forked from {root} (not in list)")));
+    press_in(rt, &fork, "origin");
+    assert_eq!(rt.state.active_id(), Some(&fork_id), "nothing to open: the row's own press");
 }
 
 #[test]

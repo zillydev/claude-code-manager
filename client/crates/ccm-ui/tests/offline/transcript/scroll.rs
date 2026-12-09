@@ -108,7 +108,7 @@ fn a_landing_on_the_newest_turn_follows_it_as_it_grows() {
         assert!(at_bottom(rt), "the bottom it landed on stays in view");
     }
     let tree = elements(rt);
-    assert!(!tree.has("jump-latest") && !tree.has("jump-top"), "no buttons: the reader is at the bottom");
+    assert!(!tree.has("jump-latest") && tree.has("jump-top"), "only ↑: the reader is at the bottom");
 }
 
 /// `shapes/long-line`'s reply of 120 sentences on one line, far taller than a narrow window, among thirty short exchanges.

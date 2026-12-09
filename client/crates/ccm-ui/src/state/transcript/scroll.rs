@@ -18,8 +18,8 @@ pub enum Land {
     Keep { key: String, turn: usize, at: f32 },
 }
 
-/// The ↑/↓ buttons mounted over the scroll: ↓ while it scrolls and is away from the bottom, ↑ while it is also away
-/// from the top.
+/// The ↑/↓ buttons mounted over the scroll, each on its own: ↓ while it scrolls and is away from the bottom, ↑ while it
+/// scrolls and is away from the top (at the bottom too).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Buttons {
     pub up: bool,
@@ -91,8 +91,8 @@ impl Scroll {
     }
 
     pub fn buttons(&self) -> Buttons {
-        let down = self.scrollable() && !self.at_bottom;
-        Buttons { up: down && !self.at_top(), down }
+        let scrollable = self.scrollable();
+        Buttons { up: scrollable && !self.at_top(), down: scrollable && !self.at_bottom }
     }
 
     /// The scroll's report of whether it shows its bottom; true when the buttons changed.

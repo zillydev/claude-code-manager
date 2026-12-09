@@ -255,9 +255,13 @@ impl State {
             Menu::Provider => [None, Some(Provider::Claude), Some(Provider::Agy)]
                 .map(|p| MenuItem::new(Pick::Provider(p), provider_filter_label(p), self.filters.provider == p))
                 .into(),
-            Menu::NewProvider => [Provider::Claude, Provider::Agy]
-                .map(|p| MenuItem::new(Pick::NewProvider(p), format!("New {} session…", provider_name(p)), false))
-                .into(),
+            Menu::NewProvider => {
+                // The ellipsis promises the folder list, which a filtered folder skips.
+                let more = if self.filter_folder().is_some() { "" } else { "…" };
+                [Provider::Claude, Provider::Agy]
+                    .map(|p| MenuItem::new(Pick::NewProvider(p), format!("New {} session{more}", provider_name(p)), false))
+                    .into()
+            }
             Menu::NewSession(_) => {
                 let typed = self.menu.query.text.trim();
                 let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();

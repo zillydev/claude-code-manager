@@ -1,17 +1,17 @@
 //! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches nothing, the Open
 //! tab with no CLI and with another window's host under its caption, the project, time and provider filter menus (the project menu also
 //! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the
-//! new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, and Open in Zed's failure under the
-//! filters for a folder that is gone.
+//! new-session ▾ and its folder list starting in a typed folder, a menu whose filter matches nothing, Open in Zed's failure under the
+//! filters for a folder that is gone, and a fork's origin badge under the pointer.
 
 use ccm_domain::SessionState;
 
 use super::{Case, plain};
-use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, settle, type_text};
+use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, rect_in, reveal, settle, type_text};
 use crate::test_app::relocate;
 use rune::{Key, Mods};
 
-pub const CASES: [Case; 14] = [
+pub const CASES: [Case; 15] = [
     Case { name: "bookmarks-empty", seed: empty, setup: |app, _| cmd(&mut app.rt, '2'), shows: &["bookmarks-empty"], sidebar: true },
     Case { name: "find-legend", seed: inbox, setup: |app, _| cmd(&mut app.rt, '3'), shows: &["find-legend"], sidebar: true },
     Case { name: "find-none", seed: inbox, setup: find_none, shows: &["find-count"], sidebar: true },
@@ -38,6 +38,7 @@ pub const CASES: [Case; 14] = [
     Case { name: "menu-new-folder", seed: inbox, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
     Case { name: "menu-empty", seed: inbox, setup: menu_empty, shows: &["menu", "menu-empty"], sidebar: true },
     Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
+    Case { name: "row-origin-hover", seed: plain, setup: origin_hover, shows: &["origin"], sidebar: true },
 ];
 
 fn empty() -> Seed {
@@ -110,4 +111,13 @@ fn zed_error(app: &mut TestApp, _: (f32, f32)) {
     click(&mut app.rt, &demo);
     click(&mut app.rt, "open-in-zed");
     app.pump_until("the refusal", |rt| crate::support::elements(rt).has("zed-error"));
+}
+
+/// The pointer over fork-a's "from" badge.
+fn origin_hover(app: &mut TestApp, _: (f32, f32)) {
+    let fork = app.row("lineage-family/fork-a");
+    reveal(&mut app.rt, &fork);
+    let [x, y, w, h] = rect_in(&app.rt, &fork, "origin");
+    app.rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut app.rt);
 }

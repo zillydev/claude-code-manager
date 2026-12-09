@@ -4,7 +4,7 @@
 //! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
 //!   status dot, clipped as drawn) cross unless one holds the other, they sit in different surfaces of the overlay
 //!   stack under `app-root`, or one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
-//!   ruler over the scroll bar);
+//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines);
 //! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
 //!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
 //!   as short as `SHORT_TEXT_CHARS` is never cut (`core` read as `c…`);
@@ -223,10 +223,12 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
 const STACK: &str = "app-root";
 /// Elements that float over a pane's content on purpose, as the Tauri app's do.
 const FLOATS: [&str; 2] = ["transcript-jump", "find-ruler"];
+/// A session row's ⋯ (`more:<id>`), which a hover reveals over the row's right edge without taking width from it.
+const ROW_MORE: &str = "more:";
 
 /// Whether `n` is or sits inside a floating element.
 fn floats(n: &Node) -> bool {
-    n.path.split('/').any(|part| FLOATS.contains(&part))
+    n.path.split('/').any(|part| FLOATS.contains(&part) || part.starts_with(ROW_MORE))
 }
 
 /// rune-kit's Markdown highlight over an inline span it cannot paint inside (a code chip), drawn as an element of its

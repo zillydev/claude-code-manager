@@ -1,6 +1,6 @@
-//! The ↑/↓ buttons floating at the scroll's bottom right: ↓ (to the newest turn, following it again) while the reader
-//! is away from the bottom, and ↑ (to the very top) above it while they are away from the top too. Each is mounted only
-//! then, never drawn transparent.
+//! The ↑/↓ buttons floating at the scroll's bottom right: ↑ (to the very top) while the reader is away from the top, and
+//! ↓ (to the newest turn, following it again) under it while they are away from the bottom. Each is mounted only then,
+//! never drawn transparent.
 
 use rune::{El, Tx, col, row};
 
@@ -14,14 +14,14 @@ use crate::views::parts::{button, glyph};
 
 /// The buttons `shown`, `right` points in from the scroll's right edge; `None` when neither shows.
 pub fn buttons(shown: Buttons, right: f32, cx: &RowCtx) -> Option<El> {
-    if !shown.down {
+    if !shown.up && !shown.down {
         return None;
     }
-    let mut stack = col().key("transcript-jump").gap(cx.t.space.sm).pin(None, None, Some(right), Some(JUMP_BOTTOM));
-    if shown.up {
-        stack = stack.child(jump("jump-top", "Scroll to top", &ARROW_UP, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_top(tx)));
-    }
-    Some(stack.child(jump("jump-latest", "Scroll to latest", &ARROW_DOWN, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_latest(tx))))
+    let up = shown.up.then(|| jump("jump-top", "Scroll to top", &ARROW_UP, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_top(tx)));
+    let down = shown
+        .down
+        .then(|| jump("jump-latest", "Scroll to latest", &ARROW_DOWN, cx).on_press_tx(|s: &mut State, tx: &mut Tx| s.jump_latest(tx)));
+    Some(col().key("transcript-jump").gap(cx.t.space.sm).pin(None, None, Some(right), Some(JUMP_BOTTOM)).children(up).children(down))
 }
 
 fn jump(key: &str, label: &str, icon: &'static rune::Icon, cx: &RowCtx) -> El {
