@@ -48,6 +48,7 @@ pub fn open(board: &Path) -> Result<Doc> {
         cwd: None,
         git_branch: None,
         models: Vec::new(),
+        efforts: Vec::new(),
         file_bytes: std::fs::metadata(board).map_or(0, |m| m.len()),
         segments: 1,
         abandoned: 0,

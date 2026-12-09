@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Result};
 use notify::{Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -35,9 +36,14 @@ fn is_session_file(path: &Path, id: &str) -> bool {
     name.starts_with(&format!("{id}.db")) || name == format!("{id}.pbtxt") || name == "transcript_full.jsonl"
 }
 
+/// How often [`watch_agy_session`] looks at the WAL: a step shows this soon after agy commits it. A look is a `stat`
+/// and a 96-byte read; a change costs the tail a render of the session (about 12 ms for a 200-turn one in release).
+const WAL_POLL: Duration = Duration::from_millis(250);
+
 /// Watches an `agy` session's files through directories `agy` already made: ccm never creates one in its tree.
-/// `agy` holds its WAL open, and macOS reports a file's writes when it is closed, so the export in `logs/` is what
-/// wakes the tail during a turn; [`AgyLogs::watch`] follows the way down to `logs/` as `agy` makes it.
+/// `agy` holds its WAL open, and macOS reports a file's writes only once it is closed, so the WAL and its WAL-index
+/// header are polled while the watcher lives; the export in `logs/`, which [`AgyLogs::watch`] follows down to as `agy`
+/// makes the way, is written with the step after, and wakes it too.
 pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher, AgyLogs)> {
     let files = SessionFiles::from_db(db_path).ok_or_else(|| anyhow!("not an agy session: {}", db_path.display()))?;
     let id = files.id.to_string();
@@ -45,6 +51,8 @@ pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher,
     // root/brain, brain/<id>, .system_generated, logs: each one's arrival is a change on the way to the export.
     let way: Vec<PathBuf> = logs.ancestors().take_while(|d| d.starts_with(files.root.join("brain"))).map(Path::to_path_buf).collect();
     let tails: Vec<PathBuf> = way.iter().filter_map(|d| d.strip_prefix(&files.root).ok().map(Path::to_path_buf)).collect();
+    let wal = files.db.with_extension("db-wal");
+    let polled = tx.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<NotifyEvent>| {
         let wakes = |p: &PathBuf| is_session_file(p, &id) || tails.iter().any(|t| p.ends_with(t));
         if res.is_ok_and(|ev| is_change(&ev) && ev.paths.iter().any(wakes)) {
@@ -57,12 +65,57 @@ pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher,
         watcher.watch(annotations, RecursiveMode::NonRecursive)?;
     }
     let watcher = Arc::new(Mutex::new(watcher));
+    poll_wal(wal, polled, Arc::downgrade(&watcher))?;
     // Deepest first, then the root, whose `brain/` is the first step down.
     let mut dirs = way;
     dirs.push(files.root.clone());
     let mut logs = AgyLogs { watcher: Arc::downgrade(&watcher), dirs, watched: None };
     logs.watch();
     Ok((FileWatcher { _watcher: watcher }, logs))
+}
+
+/// The bytes of a `-shm` file that hold SQLite's WAL-index header, both copies (`mxFrame`, the change counter, the
+/// salts): a commit is readable once SQLite rewrites them (sqlite.org/walformat.html).
+const WAL_INDEX_HEADER: usize = 96;
+
+/// What [`poll_wal`] compares between looks: the WAL's size and mtime, and the WAL-index header in `-shm`, which SQLite
+/// writes through its memory map after the commit's last WAL write.
+#[derive(PartialEq)]
+struct WalStamp {
+    wal: Option<(u64, SystemTime)>,
+    index: Option<[u8; WAL_INDEX_HEADER]>,
+}
+
+impl WalStamp {
+    fn of(wal: &Path, shm: &Path) -> WalStamp {
+        let index = std::fs::File::open(shm).ok().and_then(|mut f| {
+            let mut header = [0u8; WAL_INDEX_HEADER];
+            std::io::Read::read_exact(&mut f, &mut header).ok().map(|()| header)
+        });
+        let wal = std::fs::metadata(wal).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+        WalStamp { wal, index }
+    }
+}
+
+/// Sends on `tx` each time the WAL's [`WalStamp`] moves (or a file comes or goes), until `alive`'s watcher is dropped:
+/// once when a commit's frames land and again when SQLite publishes it, should a look fall between the two.
+fn poll_wal(wal: PathBuf, tx: Sender<()>, alive: Weak<Mutex<RecommendedWatcher>>) -> Result<()> {
+    let shm = wal.with_extension("db-shm");
+    let stamp = move || WalStamp::of(&wal, &shm);
+    let mut last = stamp();
+    std::thread::Builder::new().name("ccm-agy-wal".into()).spawn(move || {
+        while alive.strong_count() > 0 {
+            std::thread::sleep(WAL_POLL);
+            let now = stamp();
+            if now != last {
+                last = now;
+                if tx.send(()).is_err() {
+                    return;
+                }
+            }
+        }
+    })?;
+    Ok(())
 }
 
 /// The way down to the session's `logs/`, deepest first, for the tail to follow as `agy` creates it.
@@ -126,5 +179,97 @@ mod tests {
         fs::write(logs_dir.join("transcript_full.jsonl"), b"{}\n").unwrap();
         rx.recv_timeout(Duration::from_secs(10)).expect("the export's write wakes the tail");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// agy keeps its WAL open for the whole session, so FSEvents reports none of its writes until agy closes it; the
+    /// tail wakes on them all the same, and once the watcher is dropped nothing is left holding its sender.
+    #[test]
+    fn writes_to_a_wal_agy_holds_open_wake_the_tail() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("cm-agy-wal-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = root.join("conversations").join(format!("{}.db", uuid::Uuid::new_v4()));
+        fs::write(&db, b"").unwrap();
+        let mut wal = fs::OpenOptions::new().create(true).append(true).open(db.with_extension("db-wal")).unwrap();
+        wal.write_all(b"header").unwrap();
+        let (tx, rx) = channel();
+        let (watcher, logs) = watch_agy_session(&db, tx).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        while rx.try_recv().is_ok() {}
+        for step in 0..3 {
+            wal.write_all(b"a step's rows").unwrap();
+            rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("step {step}'s write woke nothing"));
+            std::thread::sleep(Duration::from_millis(400));
+            while rx.try_recv().is_ok() {}
+        }
+        drop((watcher, logs));
+        let gone = loop {
+            match rx.recv_timeout(Duration::from_secs(3)) {
+                Ok(()) => continue,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(gone, std::sync::mpsc::RecvTimeoutError::Disconnected, "a sender outlived the watcher");
+        drop(wal);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An agy session's database, empty, under a fresh root; removed when dropped.
+    struct AgyDb(PathBuf);
+
+    impl AgyDb {
+        fn new(tag: &str) -> AgyDb {
+            let root = std::env::temp_dir().join(format!("cm-agy-{tag}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(root.join("conversations")).unwrap();
+            AgyDb(root.canonicalize().unwrap().join("conversations").join(format!("{}.db", uuid::Uuid::new_v4())))
+        }
+    }
+
+    impl Drop for AgyDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0.parent().and_then(Path::parent).unwrap());
+        }
+    }
+
+    fn quiet(rx: &std::sync::mpsc::Receiver<()>) {
+        std::thread::sleep(WAL_POLL * 3);
+        while rx.try_recv().is_ok() {}
+    }
+
+    /// SQLite writes a commit's frames to the WAL, then publishes it in the `-shm` WAL-index header. A look between
+    /// the two wakes the tail before the commit is readable; the header's change wakes it again once it is.
+    #[test]
+    fn a_commit_published_after_its_last_wal_write_wakes_the_tail() {
+        use std::io::{Seek, SeekFrom, Write};
+        let db = AgyDb::new("commit");
+        fs::write(&db.0, b"").unwrap();
+        let mut wal = fs::OpenOptions::new().create(true).append(true).open(db.0.with_extension("db-wal")).unwrap();
+        let mut shm = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(db.0.with_extension("db-shm")).unwrap();
+        shm.write_all(&[0u8; 32 * 1024]).unwrap();
+        let (tx, rx) = channel();
+        let (_w, _logs) = watch_agy_session(&db.0, tx).unwrap();
+        quiet(&rx);
+        wal.write_all(b"the commit's frames").unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).expect("the frames' write wakes the tail");
+        quiet(&rx);
+        shm.seek(SeekFrom::Start(16)).unwrap();
+        shm.write_all(&7u32.to_ne_bytes()).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).expect("the commit published in the WAL-index header woke nothing");
+    }
+
+    /// Each transaction a connection agy keeps open commits wakes the tail, as SQLite itself writes the files.
+    #[test]
+    fn each_sqlite_commit_through_a_connection_held_open_wakes_the_tail() {
+        let db = AgyDb::new("sqlite");
+        let conn = rusqlite::Connection::open(&db.0).unwrap();
+        conn.execute_batch("pragma journal_mode = wal; create table steps(n integer, body text);").unwrap();
+        let (tx, rx) = channel();
+        let (_w, _logs) = watch_agy_session(&db.0, tx).unwrap();
+        for n in 0..4 {
+            quiet(&rx);
+            conn.execute("insert into steps values (?1, ?2)", rusqlite::params![n, "x".repeat(5000)]).unwrap();
+            rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("commit {n} woke nothing"));
+        }
     }
 }

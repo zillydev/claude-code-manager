@@ -1,7 +1,7 @@
 //! An `agy -p` run ccm does not host, tailed as a window's view tails it (`store::watcher::watch_agy_session`). agy holds
-//! its WAL open, so the database's writes wake nothing; its export under `brain/<id>/.system_generated/logs/`, which a
-//! print-mode run writes too, does. Every step agy writes while its turn runs wakes the view before agy exits, though
-//! the wake may wait for the export's next write (about one step later).
+//! its WAL open, so FSEvents reports none of the database's writes; the watcher polls the WAL, and the export under
+//! `brain/<id>/.system_generated/logs/` (written with the step after) wakes it too. Every step agy writes while its turn
+//! runs wakes the view within `WAKE_LAG` of landing.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,8 @@ const TURN: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(100);
 /// A step this close to agy's exit is woken by the exit's close anyway.
 const EXIT_SLACK: Duration = Duration::from_secs(2);
+/// The WAL poll's period and this test's own poll, with room for a loaded machine.
+const WAKE_LAG: Duration = Duration::from_millis(1500);
 
 /// The one conversation database under `conversations`, once agy made it.
 fn database(conversations: &Path) -> Option<PathBuf> {
@@ -94,9 +96,8 @@ pub fn print_session_wakes_its_tail_mid_turn() {
     let mid_turn: Vec<_> = landed.iter().filter(|(_, seen, _)| *seen + EXIT_SLACK < exited).collect();
     assert!(!mid_turn.is_empty(), "no step landed mid-turn to check: {landed:?}");
     for (after, seen, count) in mid_turn {
-        let wake = woke.iter().find(|w| *w >= after && **w + EXIT_SLACK < exited);
-        let wake =
-            wake.unwrap_or_else(|| panic!("step {count} landed by {seen:?} and no wake came before agy exited at {exited:?}: {woke:?}"));
+        let wake = woke.iter().find(|w| *w >= after && **w <= *seen + WAKE_LAG);
+        let wake = wake.unwrap_or_else(|| panic!("step {count} landed by {seen:?} and no wake came within {WAKE_LAG:?}: {woke:?}"));
         eprintln!("live: step {count} landed by {seen:?}, woke the tail at {wake:?}");
     }
 }

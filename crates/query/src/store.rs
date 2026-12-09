@@ -29,6 +29,9 @@ pub const VERSION: i32 = 5;
 pub const ROWS_HASH: &str = "90a2d5962eb8583f";
 
 const BUSY: Duration = Duration::from_secs(10);
+const PRAGMAS: &str = "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; pragma cache_size = -65536;";
+/// How many times [`Store::open`] sets the store up before giving up on a store deleted under it each time.
+const OPEN_TRIES: usize = 3;
 
 pub const SCHEMA: &str = "
 create table s_sessions(
@@ -142,6 +145,8 @@ pub struct Store {
     pub conn: Connection,
     pub path: PathBuf,
     roots: Roots,
+    /// `<store>.lock`, held shared while the store is open so [`Store::delete`] waits for this command.
+    _lock: std::fs::File,
 }
 
 /// Read and render one session. A render that panics is an error for that session, not for the sync.
@@ -181,7 +186,6 @@ impl Store {
     pub fn open(roots: &Roots, cache_dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(cache_dir).with_context(|| format!("could not create {}", cache_dir.display()))?;
         let path = db_path(roots, cache_dir);
-        let _guard = Self::guard(&path)?;
         if let Some(claude) = &roots.claude {
             Self::drop_v1(&v1_path(claude, cache_dir), &path)?;
         }
@@ -189,39 +193,51 @@ impl Store {
         if replaced != path && replaced.exists() {
             Self::delete(&replaced)?;
         }
-        let empty = |c: &Connection| c.query_row("select count(*) from sqlite_master", [], |r| r.get::<_, i64>(0)).map(|n| n == 0);
-        let conn = Self::connect(&path)?;
-        let version: i32 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
-        let mut conn = if version != VERSION && !empty(&conn)? {
-            drop(conn);
-            Self::remove(&path)?;
-            Self::connect(&path)?
-        } else {
-            conn
-        };
-        // Only a new store takes the write lock here, so opening one another command is syncing never waits on it.
-        if empty(&conn)? {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if empty(&tx)? {
-                tx.execute_batch(&format!("{SCHEMA} pragma user_version = {VERSION};"))?;
+        let lock = Lock::open(&path)?;
+        // A delete can land between setting the store up and taking the lock shared again, so look once more.
+        for _ in 0..OPEN_TRIES {
+            lock.shared()?;
+            if let Some(conn) = Self::ready(&path)? {
+                return Ok(Store { conn, path, roots: roots.clone(), _lock: lock.0 });
             }
-            tx.commit()?;
+            // Every command that has it open holds the lock shared, so the exclusive one waits until none reads it.
+            lock.exclusive()?;
+            Self::set_up(&path)?;
         }
-        Ok(Store { conn, path, roots: roots.clone() })
+        Err(anyhow!("{} was deleted each time this command set it up; run it again", path.display()))
     }
 
-    /// Holds `<store>.lock` while the store is opened, replaced or deleted: a command that deleted the files under
-    /// another's open connection would corrupt them, and two that found it empty would both write the schema.
-    fn guard(path: &Path) -> Result<std::fs::File> {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options.open(PathBuf::from(&name)).with_context(|| format!("could not open {}", name.display()))?;
-        lock.lock().with_context(|| format!("could not lock {}", name.display()))?;
-        Ok(lock)
+    /// The store at `path` once it is this version's, with its schema: opening it changes nothing on disk.
+    fn ready(path: &Path) -> Result<Option<Connection>> {
+        if std::fs::metadata(path).map_or(true, |m| m.len() == 0) {
+            return Ok(None);
+        }
+        let conn = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
+        conn.busy_timeout(BUSY)?;
+        let version: i32 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
+        if version != VERSION || empty(&conn)? {
+            return Ok(None);
+        }
+        conn.execute_batch(PRAGMAS)?;
+        Ok(Some(conn))
+    }
+
+    /// Under the exclusive lock: replace a store another version wrote, and give a new one its WAL and schema. Switching
+    /// a new file to WAL takes SQLite's exclusive lock, which commands opening it at once would contend for.
+    fn set_up(path: &Path) -> Result<()> {
+        let mut conn = Self::connect(path)?;
+        let version: i32 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
+        if version != VERSION && !empty(&conn)? {
+            drop(conn);
+            Self::remove(path)?;
+            conn = Self::connect(path)?;
+        }
+        if empty(&conn)? {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(&format!("{SCHEMA} pragma user_version = {VERSION};"))?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// The first version's store is as large as this one and no longer read: it goes on the first open.
@@ -232,7 +248,7 @@ impl Store {
         let version = Connection::open_with_flags(old, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|c| c.query_row("pragma user_version", [], |r| r.get::<_, i32>(0)));
         if version.is_ok_and(|v| v == 1) {
-            Self::remove(old)?;
+            Self::delete(old)?;
         }
         Ok(())
     }
@@ -246,14 +262,15 @@ impl Store {
         }
         let conn = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         conn.busy_timeout(BUSY)?;
-        conn.execute_batch("pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; pragma cache_size = -65536;")?;
+        conn.execute_batch(PRAGMAS)?;
         Ok(conn)
     }
 
-    /// Remove the store's files once no other command is opening it. The transcripts are the only source of truth, so
-    /// nothing is lost.
+    /// Remove the store's files once no other command has it open: deleting them under an open connection would
+    /// corrupt it. The transcripts are the only source of truth, so nothing is lost.
     pub fn delete(path: &Path) -> Result<()> {
-        let _guard = Self::guard(path)?;
+        let lock = Lock::open(path)?;
+        lock.exclusive()?;
         Self::remove(path)
     }
 
@@ -349,6 +366,38 @@ impl Store {
         let mut q = self.conn.prepare("select path, error from s_sessions where error is not null order by path")?;
         let errors = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Info { path: self.path.clone(), bytes, sessions: sessions as usize, providers, errors })
+    }
+}
+
+fn empty(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("select count(*) from sqlite_master", [], |r| r.get::<_, i64>(0)).map(|n| n == 0)
+}
+
+/// `<store>.lock`: shared while a command has the store open, exclusive while one replaces or deletes its files.
+struct Lock(std::fs::File, PathBuf);
+
+impl Lock {
+    fn open(store: &Path) -> Result<Lock> {
+        let mut name = store.as_os_str().to_owned();
+        name.push(".lock");
+        let name = PathBuf::from(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&name).with_context(|| format!("could not open {}", name.display()))?;
+        Ok(Lock(file, name))
+    }
+
+    fn shared(&self) -> Result<()> {
+        // flock changes a held lock by dropping it first, so two commands upgrading at once cannot wait on each other.
+        self.0.unlock()?;
+        self.0.lock_shared().with_context(|| format!("could not lock {}", self.1.display()))
+    }
+
+    fn exclusive(&self) -> Result<()> {
+        self.0.unlock()?;
+        self.0.lock().with_context(|| format!("could not lock {}", self.1.display()))
     }
 }
 

@@ -23,7 +23,7 @@ Use `ccm` (fallback: `claude-code-manager`; if neither exists, tell the user to 
 
 ## Reading one session
 
-Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI, its `children` line flags delegated work, and its `next` line sizes `<s>` itself:
+Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI, its `models` line each model with the reasoning efforts it ran at (most used first; `efforts` in `--json`), its `children` line flags delegated work, and its `next` line sizes `<s>` itself:
 
 - **When `info` prints `children` and the question touches delegated work** (what was investigated, edited, run, or coordinated), do not stop at the parent transcript even if it fits: run `tree <s>` to locate children, open `<sid>/board` first for a swarm or `<sid>/wf_…` for a workflow, follow `[→ <addr>]` on spawning calls, or pass `--tree` to `find`/`files`/`commands`.
 

@@ -265,6 +265,7 @@ pub fn open_tree(roots: &Roots, s: &str) -> Result<Opened> {
         cwd: None,
         git_branch: None,
         models: Vec::new(),
+        efforts: Vec::new(),
         file_bytes: 0,
         segments: 1,
         abandoned: 0,

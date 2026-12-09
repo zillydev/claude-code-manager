@@ -246,6 +246,24 @@ struct Builder {
 }
 
 impl Builder {
+    /// Each model's efforts over the Codex turns that named both, most used first.
+    fn efforts(&self) -> Vec<(String, Vec<String>)> {
+        self.models
+            .iter()
+            .filter_map(|model| {
+                let mut counts: HashMap<&str, usize> = HashMap::new();
+                for ct in self.codex.values().filter(|ct| ct.model.as_ref() == Some(model)) {
+                    if let Some(e) = &ct.effort {
+                        *counts.entry(e).or_default() += 1;
+                    }
+                }
+                let mut efforts: Vec<(&str, usize)> = counts.into_iter().collect();
+                efforts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+                (!efforts.is_empty()).then(|| (model.clone(), efforts.into_iter().map(|(e, _)| e.to_string()).collect()))
+            })
+            .collect()
+    }
+
     fn line(&mut self, kind: &str, p: &Value, at: Option<DateTime<Utc>>) {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         match (kind, p.get("type").and_then(Value::as_str).unwrap_or_default()) {
@@ -505,6 +523,7 @@ impl Builder {
             .filter_map(|(t, at, ms)| Some(Completion { turn: self.codex.get(t)?.last?, at: *at, duration_ms: *ms }))
             .collect();
         let ended = self.order.last().and_then(|t| self.codex.get(t)).map(|ct| ct.completed);
+        let efforts = self.efforts();
         assign_ids(&mut self.turns);
         let doc = Doc {
             session_id: meta.id.clone(),
@@ -514,6 +533,7 @@ impl Builder {
             cwd: meta.cwd.clone(),
             git_branch: meta.branch.clone(),
             models: self.models,
+            efforts,
             file_bytes,
             segments: 1,
             abandoned: 0,

@@ -347,6 +347,7 @@ fn doc_of(path: PathBuf, provider: Provider, turns: Vec<Vec<Part>>) -> Doc {
         cwd: None,
         git_branch: None,
         models: Vec::new(),
+        efforts: Vec::new(),
         file_bytes: 0,
         segments: 1,
         abandoned: 0,

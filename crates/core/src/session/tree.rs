@@ -77,21 +77,32 @@ pub fn with_parallel_calls<'a>(members: &[&'a Event], path: Vec<&'a Event>, draw
     let here: HashSet<Uuid> = members.iter().filter_map(|e| e.uuid()).collect();
     let mut reach: HashSet<Uuid> = path.iter().filter_map(|e| e.uuid()).collect();
     let mut beside: HashSet<Uuid> = HashSet::new();
-    for ev in members {
-        let (Some(u), Some(parent)) = (ev.uuid(), ev.parent_uuid()) else { continue };
-        if reach.contains(&u) || !(reach.contains(&parent) || !here.contains(&parent)) {
-            continue;
-        }
-        let shown = match ev {
-            Event::Assistant(a) if a.message.id.as_deref().is_some_and(|id| messages.contains(id)) => true,
-            Event::Assistant(_) => continue,
-            Event::User(_) if ev.is_tool_results_only() => true,
-            Event::User(_) if !ev.hidden_from_transcript() => continue,
-            _ => false,
-        };
-        reach.insert(u);
-        if shown {
-            beside.insert(u);
+    // A line written ahead of its parent (a `task_reminder` naming a later call result) waits for it to be reached.
+    let mut waiting: HashMap<Uuid, Vec<&Event>> = HashMap::new();
+    let mut next: Vec<&Event> = Vec::new();
+    for first in members {
+        next.push(*first);
+        while let Some(ev) = next.pop() {
+            let (Some(u), Some(parent)) = (ev.uuid(), ev.parent_uuid()) else { continue };
+            if reach.contains(&u) {
+                continue;
+            }
+            if here.contains(&parent) && !reach.contains(&parent) {
+                waiting.entry(parent).or_default().push(ev);
+                continue;
+            }
+            let shown = match ev {
+                Event::Assistant(a) if a.message.id.as_deref().is_some_and(|id| messages.contains(id)) => true,
+                Event::Assistant(_) => continue,
+                Event::User(_) if ev.is_tool_results_only() => true,
+                Event::User(_) if !ev.hidden_from_transcript() => continue,
+                _ => false,
+            };
+            reach.insert(u);
+            if shown {
+                beside.insert(u);
+            }
+            next.extend(waiting.remove(&u).unwrap_or_default());
         }
     }
     if beside.is_empty() {

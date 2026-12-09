@@ -119,6 +119,7 @@ pub fn open(record: &Path) -> Result<Doc> {
         cwd: None,
         git_branch: None,
         models,
+        efforts: Vec::new(),
         file_bytes: std::fs::metadata(if record.is_dir() { dir.join("journal.jsonl") } else { record.to_path_buf() }).map_or(0, |m| m.len()),
         segments: 1,
         abandoned: 0,

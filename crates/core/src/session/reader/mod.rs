@@ -12,6 +12,7 @@ pub mod fanout;
 pub mod find;
 mod kind;
 pub mod marks;
+mod models;
 mod paging;
 pub mod sections;
 pub mod stats;
@@ -165,6 +166,8 @@ pub struct Doc {
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     pub models: Vec<String>,
+    /// The reasoning efforts each of `models` ran at, most used first; a model that recorded none is left out.
+    pub efforts: Vec<(String, Vec<String>)>,
     pub file_bytes: u64,
     pub segments: usize,
     /// Messages on branches the session rewound away from; they are not read.
@@ -308,6 +311,7 @@ impl Doc {
             turns.push(Turn { n: turns.len() + 1, id: String::new(), uuids, segment, kind, ts, parts });
         }
         assign_ids(&mut turns);
+        let models: Vec<_> = rendered.stats.models.into_iter().filter(|m| !m.model.starts_with('<')).collect();
 
         Doc {
             session_id: rendered.id,
@@ -316,7 +320,12 @@ impl Doc {
             path: meta.path,
             cwd: rendered.stats.cwd,
             git_branch: rendered.stats.git_branch,
-            models: rendered.stats.models.into_iter().map(|m| m.model).filter(|m| !m.starts_with('<')).collect(),
+            efforts: models
+                .iter()
+                .filter(|m| !m.efforts.is_empty())
+                .map(|m| (m.model.clone(), m.efforts.iter().map(|e| e.effort.clone()).collect()))
+                .collect(),
+            models: models.into_iter().map(|m| m.model).collect(),
             file_bytes: meta.file_bytes,
             segments: segment,
             abandoned: meta.abandoned,
@@ -578,18 +587,26 @@ pub(crate) mod testkit {
         ts: u32,
         /// The API message the next assistant lines belong to; `None` writes no message id.
         message: Option<String>,
+        /// The reasoning effort the next assistant lines ran at; `None` writes none.
+        effort: Option<String>,
         /// Every line is an agent's: `isSidechain`, as in an `agent-<id>.jsonl`.
         pub sidechain: bool,
     }
 
     impl Lines {
         pub fn new() -> Self {
-            Lines { out: Vec::new(), last: None, ts: 0, message: None, sidechain: false }
+            Lines { out: Vec::new(), last: None, ts: 0, message: None, effort: None, sidechain: false }
         }
 
         /// The next assistant lines are content blocks of API message `id`.
         pub fn message(&mut self, id: &str) -> &mut Self {
             self.message = Some(id.to_string());
+            self
+        }
+
+        /// The next assistant lines ran at reasoning effort `effort`.
+        pub fn effort(&mut self, effort: &str) -> &mut Self {
+            self.effort = Some(effort.to_string());
             self
         }
 
@@ -623,7 +640,7 @@ pub(crate) mod testkit {
                 content.push(serde_json::json!({ "type": "tool_use", "id": tid, "name": name, "input": input }));
             }
             let message = serde_json::json!({ "id": self.message, "role": "assistant", "model": "claude-test", "content": content });
-            self.push("assistant", id, serde_json::json!({ "message": message }))
+            self.push("assistant", id, serde_json::json!({ "message": message, "effort": self.effort }))
         }
 
         pub fn result(&mut self, id: &str, tid: &str, text: &str, is_error: bool) -> &mut Self {

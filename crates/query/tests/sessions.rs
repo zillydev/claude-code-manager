@@ -745,6 +745,53 @@ fn commands_opening_a_store_of_another_version_at_once_all_read_the_rebuilt_one(
     }
 }
 
+#[test]
+fn commands_opening_a_fresh_or_just_dropped_store_at_once_all_open_it() {
+    let root = corpus();
+    let path = store::db_path(&root.roots(), &root.cache());
+    for round in 0..12 {
+        if round % 2 == 1 {
+            Store::delete(&path).unwrap();
+        }
+        let opened: Vec<Result<i64, String>> = std::thread::scope(|s| {
+            let commands: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let st = Store::open(&root.roots(), &root.cache()).map_err(|e| format!("{e:#}"))?;
+                        st.conn.query_row("select count(*) from s_sessions", [], |r| r.get(0)).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            commands.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert!(opened.iter().all(Result::is_ok), "round {round}: {opened:?}");
+        if round % 2 == 1 {
+            std::fs::remove_dir_all(root.cache()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn deleting_the_store_waits_for_the_commands_that_have_it_open() {
+    let root = corpus();
+    let (first, second) = (root.all(), root.all());
+    let path = store::db_path(&root.roots(), &root.cache());
+    std::thread::scope(|s| {
+        let drop_ = s.spawn(|| Store::delete(&path).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!drop_.is_finished(), "Store::delete removed the files under two open commands");
+        assert_eq!(one(&first, "select count(*) from turns"), 22);
+        drop(first);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!drop_.is_finished(), "Store::delete removed the files under an open command");
+        assert_eq!(one(&second, "select count(*) from turns"), 22);
+        drop(second);
+        drop_.join().unwrap();
+    });
+    assert!(!path.exists());
+    assert_eq!(one(&root.all(), "select count(*) from turns"), 22);
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     New(u8),

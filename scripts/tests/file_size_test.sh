@@ -17,7 +17,7 @@ fail() { printf 'FAIL %s: %s\n' "${T-?}" "$*" >&2; exit 1; }
 
 # "<prod line count> <path from the repo root>": each ceiling is the file's exact prod length, lowered whenever it
 # shrinks and dropped once it is ≤600, so a grandfathered file can never regrow.
-GRANDFATHERED='1192 crates/core/src/session/render.rs
+GRANDFATHERED='1094 crates/core/src/session/render.rs
 1123 crates/app/src/chat/host.rs
 676 crates/core/src/session/reader/view.rs
 767 crates/app/src/chat/protocol.rs

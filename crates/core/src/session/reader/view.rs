@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::about::{self, Kin};
+use super::models;
 use super::paging::{emit, page, Piece};
 pub use super::paging::Frame;
 pub use super::paging::LineFilter;
@@ -583,9 +584,7 @@ pub fn info(doc: &Doc, kin: &Kin, o: &Opts) -> String {
         }
         out.push_str(&format!("tools    {}\n", names.join(" · ")));
     }
-    if !doc.models.is_empty() {
-        out.push_str(&format!("models   {}\n", doc.models.join(" · ")));
-    }
+    out.push_str(&models::line(doc));
     out.push_str(&about::children(kin, o));
     if doc.abandoned > 0 {
         out.push_str(&format!("not read {} message{} on abandoned branches\n", commas(doc.abandoned), if doc.abandoned == 1 { "" } else { "s" }));
@@ -658,6 +657,7 @@ pub fn info_json(doc: &Doc, kin: &Kin, o: &Opts) -> Value {
         "git_branch": doc.git_branch,
         "forked_from": doc.forked_from,
         "models": doc.models,
+        "efforts": models::efforts_json(doc),
         "first": f.span.map(|s| s.0),
         "last": f.span.map(|s| s.1),
         "turns": doc.turns.len(),
@@ -923,6 +923,40 @@ mod tests {
         assert_eq!(j["children"]["workflows"], 0);
         assert_eq!(j["turns"], 4);
         assert_eq!(j["failed_calls"], 1);
+    }
+
+    #[test]
+    fn info_names_the_efforts_each_model_ran_at_most_used_first() {
+        let mut l = Lines::new();
+        l.user("a1", "go").effort("medium").assistant("b1", "one", &[]).user("a2", "harder");
+        l.effort("xhigh").assistant("b2", "two", &[]).user("a3", "again").assistant("b3", "three", &[]);
+        let doc = l.doc();
+        let text = info(&doc, &Kin::default(), &opts(Detail::Calls));
+        assert!(text.contains("models   claude-test (xhigh, medium effort)\n"), "{text}");
+        let j = info_json(&doc, &Kin::default(), &opts(Detail::Calls));
+        assert_eq!((j["models"].clone(), j["efforts"].clone()), (json!(["claude-test"]), json!({ "claude-test": ["xhigh", "medium"] })));
+
+        let text = info(&sample(), &Kin::default(), &opts(Detail::Calls));
+        assert!(text.contains("models   claude-test\n"), "a model that recorded no effort: {text}");
+        assert_eq!(info_json(&sample(), &Kin::default(), &opts(Detail::Calls))["efforts"], json!({}));
+    }
+
+    #[test]
+    fn info_names_agy_and_codex_efforts_too() {
+        use crate::session::reader::treekit::{agy_root, Tmp};
+        let tmp = Tmp::new("efforts");
+        let mut f = crate::store::agy::testkit::Fixture::new(&agy_root(&tmp), uuid::Uuid::new_v4(), "/work");
+        f.user("go").planner("one", &[]).user("again").planner("two", &[]).user("once more").planner("three", &[]);
+        f.line(|l| l["model"] = json!("gemini-4-neon-low"));
+        let agy = Doc::open(&f.write().db).unwrap();
+        let text = info(&agy, &Kin::default(), &opts(Detail::Calls));
+        assert!(text.contains("models   gemini-4-neon (high, low effort)\n"), "{text}");
+
+        let index = crate::store::codex::index(&crate::store::codex::testkit::fixture("mixed"));
+        let codex = Doc::open(&index.rollouts.iter().find(|r| r.id.starts_with("01a24b03")).unwrap().path).unwrap();
+        let text = info(&codex, &Kin::default(), &opts(Detail::Calls));
+        assert!(text.contains("models   gpt-6.2-sol (xhigh effort)\n"), "the turn that recorded none adds none: {text}");
+        assert_eq!(info_json(&codex, &Kin::default(), &opts(Detail::Calls))["efforts"], json!({ "gpt-6.2-sol": ["xhigh"] }));
     }
 
     #[test]

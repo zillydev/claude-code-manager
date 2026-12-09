@@ -12,6 +12,9 @@ use super::Session;
 use crate::store::Provider;
 use uuid::Uuid;
 
+mod tail;
+pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedSession {
     pub project_label: String,
@@ -844,85 +847,6 @@ pub fn render_session(session: &Session) -> RenderedSession {
     }
 }
 
-/// Where the tail stands after the turns it has sent: the user and assistant turns since the last divider (`None`
-/// before any tree), whether the last one was an assistant turn, which an incoming one continues, and the API message
-/// that turn ended on, whose parallel calls an incoming batch may carry on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TailSeam {
-    pub since_compaction: Option<usize>,
-    pub last_assistant: bool,
-    pub last_message: Option<String>,
-}
-
-/// Turns for lines just appended to a shown file; a null-parent line starts a tree, and a compaction's gets a divider.
-/// An assistant turn first in the batch continues the shown one when `seam` says it was an assistant turn, as the
-/// window's `appendTurns` merges it, so it is not counted again.
-pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedTurn> {
-    let mut bounds: Vec<usize> = vec![0];
-    bounds.extend((1..appended.len()).filter(|&i| starts_tree(&appended[i])));
-    bounds.push(appended.len());
-
-    let mut turns = Vec::new();
-    let last = bounds.len() - 2;
-    for (k, w) in bounds.windows(2).enumerate() {
-        let piece = &appended[w[0]..w[1]];
-        if piece.first().is_some_and(starts_compaction) {
-            if let Some(n) = seam.since_compaction {
-                turns.push(RenderedTurn::Compaction { messages_before: n });
-            }
-            *seam = TailSeam { since_compaction: Some(0), ..TailSeam::default() };
-        }
-        let Some(leaf) = appended_leaf(piece) else { continue };
-        // Results come from the whole piece: a parallel call's result is a sibling off the path.
-        let all: Vec<&Event> = piece.iter().collect();
-        let drawn = if k == 0 { seam.last_message.as_deref() } else { None };
-        let path = super::tree::with_parallel_calls(&all, super::tree::current_path(piece, leaf), drawn);
-        let mut n = 0;
-        for t in render_turns_with_results(&path, k == last, &collect_tool_results(&all)) {
-            let continues = matches!(t, RenderedTurn::Assistant { .. })
-                && match turns.last() {
-                    Some(prev) => matches!(prev, RenderedTurn::Assistant { .. }),
-                    None => seam.last_assistant,
-                };
-            if is_message(&t) && !continues {
-                n += 1;
-            }
-            push_turn(&mut turns, t);
-        }
-        seam.since_compaction = Some(seam.since_compaction.unwrap_or(0) + n);
-    }
-    if let Some(t) = turns.last() {
-        seam.last_assistant = matches!(t, RenderedTurn::Assistant { .. });
-        seam.last_message = last_message(t);
-    }
-    turns
-}
-
-/// The `TailSeam` that [`render_appended`] starts from once `session` has rendered as `rendered`.
-pub fn tail_seam(session: &Session, rendered: &RenderedSession) -> TailSeam {
-    TailSeam {
-        since_compaction: session.events.iter().any(|e| e.uuid().is_some()).then(|| {
-            rendered
-                .turns
-                .iter()
-                .rev()
-                .take_while(|t| !matches!(t, RenderedTurn::Compaction { .. }))
-                .filter(|t| is_message(t))
-                .count()
-        }),
-        last_assistant: matches!(rendered.turns.last(), Some(RenderedTurn::Assistant { .. })),
-        last_message: rendered.turns.last().and_then(last_message),
-    }
-}
-
-/// The API message an assistant turn ends on.
-fn last_message(t: &RenderedTurn) -> Option<String> {
-    match t {
-        RenderedTurn::Assistant { message_ids, .. } => message_ids.last().cloned(),
-        _ => None,
-    }
-}
-
 /// A turn a compaction's "N messages above" counts.
 fn is_message(t: &RenderedTurn) -> bool {
     matches!(t, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. })
@@ -942,28 +866,6 @@ fn starts_compaction(e: &Event) -> bool {
             Event::User(u) => u.is_compact_summary.unwrap_or(false),
             _ => false,
         }
-}
-
-/// The tip of the path `piece` extends: its last childless line that is not a pure tool result, since parallel
-/// calls' results are siblings off the path; with only results childless, the one with the longest path here.
-fn appended_leaf(piece: &[Event]) -> Option<uuid::Uuid> {
-    let parents: std::collections::HashSet<uuid::Uuid> =
-        piece.iter().filter(|e| e.uuid().is_some()).filter_map(|e| e.parent_uuid()).collect();
-    let childless: Vec<(uuid::Uuid, &Event)> = piece
-        .iter()
-        .filter_map(|e| e.uuid().map(|u| (u, e)))
-        .filter(|(u, _)| !parents.contains(u))
-        .collect();
-    childless
-        .iter()
-        .rev()
-        .find(|(_, e)| !e.is_tool_results_only())
-        .map(|(u, _)| *u)
-        .or_else(|| {
-            // max_by_key keeps the last of equals, so a tie goes to the later result.
-            childless.iter().max_by_key(|(u, _)| super::tree::current_path(piece, *u).len()).map(|(u, _)| *u)
-        })
-        .or_else(|| super::tree::resolve_leaf(piece))
 }
 
 pub fn compute_stats(path: &[&Event]) -> SessionStats {
@@ -2413,13 +2315,13 @@ mod render_tests {
         let whole = render_session(&sess(lines.clone()));
         let mut seam = TailSeam::default();
         let mut joined = render_appended(&lines[..3], &mut seam);
-        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true, last_message: None });
+        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true, last_message: None, ..TailSeam::default() });
         for t in render_appended(&lines[3..], &mut seam) {
             push_turn(&mut joined, t);
         }
         assert_eq!(dividers(&joined), dividers(&whole.turns));
         assert_eq!(dividers(&joined), vec![2]);
-        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false, last_message: None });
+        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false, last_message: None, ..TailSeam::default() });
     }
 
     #[test]
@@ -2441,6 +2343,93 @@ mod render_tests {
         let all = ["toolu_a", "toolu_b", "toolu_c"].map(|t| (t.to_string(), true)).to_vec();
         assert_eq!(tool_calls(&render_session(&sess(lines.clone())).turns), all);
         seams_hold("calls beside the path", &lines, false);
+    }
+
+    /// Claude Code writes some context attachments before the line they hang off: an agent's `instructions` names its
+    /// `skill_listing`, written after the prompts, or comes first with more context chained off it ahead of the prompt,
+    /// and a `task_reminder` names the call result written after it. Every tail split, from an empty file or from one
+    /// rendered whole, shows what the whole file does.
+    #[test]
+    fn context_written_ahead_of_its_parent_shows_whole_at_every_tail_split() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000009{n:02x}");
+        let agent = vec![
+            uev(&id(1), None, "the user's request"),
+            attach(&id(2), Some(&id(6))),
+            uev(&id(3), Some(&id(1)), "the computed task"),
+            attach(&id(4), Some(&id(3))),
+            attach(&id(5), Some(&id(4))),
+            attach(&id(6), Some(&id(5))),
+            attach(&id(7), Some(&id(2))),
+            aev(&id(8), Some(&id(7)), "on it"),
+        ];
+        let prompt_last = vec![
+            attach(&id(1), Some(&id(6))),
+            attach(&id(2), Some(&id(1))),
+            attach(&id(3), Some(&id(2))),
+            uev(&id(4), None, "review the PR"),
+            attach(&id(5), Some(&id(4))),
+            attach(&id(6), Some(&id(5))),
+            with_message_id(atool(&id(7), Some(&id(3)), "toolu_a"), "msg_a"),
+            trev(&id(8), Some(&id(7)), "toolu_a", "diff", false),
+            with_message_id(aev(&id(9), Some(&id(8)), "looks fine"), "msg_b"),
+        ];
+        let reminder = vec![
+            uev(&id(1), None, "go"),
+            with_message_id(atool(&id(2), Some(&id(1)), "toolu_a"), "msg_a"),
+            trev(&id(3), Some(&id(2)), "toolu_a", "out a", false),
+            attach(&id(4), Some(&id(6))),
+            with_message_id(atool(&id(5), Some(&id(3)), "toolu_b"), "msg_b"),
+            trev(&id(6), Some(&id(5)), "toolu_b", "out b", false),
+            with_message_id(aev(&id(7), Some(&id(4)), "done"), "msg_c"),
+        ];
+        for (name, lines, users) in [("agent", agent, 2), ("prompt last", prompt_last, 1), ("reminder", reminder, 1)] {
+            let whole = render_session(&sess(lines.clone())).turns;
+            let count = |kind: fn(&RenderedTurn) -> bool| whole.iter().filter(|t| kind(t)).count();
+            assert_eq!(count(|t| matches!(t, RenderedTurn::User { .. })), users, "{name}: prompts");
+            assert_eq!(count(|t| matches!(t, RenderedTurn::Assistant { .. })), 1, "{name}: replies");
+            seams_hold(name, &lines, false);
+            for at in 0..=lines.len() {
+                let first = sess(lines[..at].to_vec());
+                let opened = render_session(&first);
+                let mut seam = tail_seam(&first, &opened);
+                let mut got = opened.turns;
+                for t in render_appended(&lines[at..], &mut seam) {
+                    push_turn(&mut got, t);
+                }
+                let mut results = tool_result_updates(&lines[at..]);
+                results.sort_by(|a, b| a.tool_use_id.cmp(&b.tool_use_id));
+                assert_eq!(shown(&joined(&got, &[], &results)), shown(&whole), "{name}: opened at line {at}");
+            }
+        }
+    }
+
+    /// A `task_reminder` written ahead of the parallel call result it hangs off, beside the path, with the reply's next
+    /// call hanging off the reminder: the call shows, whole and at every tail split, though its line's parent comes
+    /// before its own parent in the file.
+    #[test]
+    fn a_call_off_a_reminder_written_ahead_of_a_result_beside_the_path_shows_whole_and_at_every_tail_split() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000010{n:02x}");
+        let reminder: Event = serde_json::from_str(&format!(
+            r#"{{"type":"attachment","uuid":"{}","parentUuid":"{}","attachment":{{"type":"task_reminder"}}}}"#,
+            id(4),
+            id(5)
+        ))
+        .unwrap();
+        let reply = |ev: Event| with_message_id(ev, "msg_10");
+        let lines = vec![
+            uev(&id(1), None, "go"),
+            reply(atool(&id(2), Some(&id(1)), "toolu_a")),
+            reply(atool(&id(3), Some(&id(2)), "toolu_b")),
+            reminder,
+            trev(&id(5), Some(&id(2)), "toolu_a", "out a", false),
+            reply(atool(&id(6), Some(&id(4)), "toolu_c")),
+            trev(&id(7), Some(&id(6)), "toolu_c", "out c", false),
+            trev(&id(8), Some(&id(3)), "toolu_b", "out b", false),
+            with_message_id(aev(&id(9), Some(&id(8)), "done"), "msg_11"),
+        ];
+        let all = ["toolu_a", "toolu_b", "toolu_c"].map(|t| (t.to_string(), true)).to_vec();
+        assert_eq!(tool_calls(&render_session(&sess(lines.clone())).turns), all);
+        seams_hold("a call off a reminder written ahead", &lines, false);
     }
 
     #[test]
