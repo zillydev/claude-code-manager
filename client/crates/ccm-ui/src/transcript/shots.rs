@@ -1,5 +1,6 @@
-//! Image files a reply names (`lib/imagePaths.ts`): a Markdown image's local source, an absolute or `~/` image path in
-//! a paragraph's or list item's inline code, and the screenshots a tool returned beside the path it saved them to.
+//! Image files a reply names (`lib/imagePaths.ts`): a Markdown image's local source; an absolute or `~/` image path in a
+//! paragraph's or list item's own inline code, `file://` link or plain text; and the screenshots a tool returned beside
+//! the path it saved them to.
 
 use std::collections::HashMap;
 
@@ -52,19 +53,81 @@ pub fn code_path(code: &str) -> Option<&str> {
     (rooted && !p.contains('\n') && is_image(p)).then_some(p)
 }
 
+/// A `file://` link's href naming an absolute or `~/` image, percent-decoded and without its `#fragment`.
+pub fn link_path(href: &str) -> Option<String> {
+    let rest = href.trim().strip_prefix("file://")?;
+    let raw = rest.split_once('#').map_or(rest, |(path, _)| path);
+    code_path(&unescape(raw)).map(str::to_owned)
+}
+
+/// The bare absolute or `~/` image paths in plain text, in order (`TEXT_IMAGE_RE`): each starts the text or follows a
+/// space, `(`, `[`, `{` or a quote, and ends it or comes before a space, `,;!?)]}`, a quote or a sentence's `.`, so a
+/// URL's `//`, a relative path and a `.png.bak` name none.
+pub fn text_paths(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut from = 0;
+    while let Some(start) = text.get(from..).and_then(|rest| rest.find(['/', '~'])).map(|at| from + at) {
+        let rest = &text[start..];
+        let prefix = if rest.starts_with("~/") { Some(2) } else { (rest.starts_with('/') && !rest.starts_with("//")).then_some(1) };
+        let opens = text[..start].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c));
+        let found = prefix.filter(|_| opens).and_then(|prefix| path_end(text, start, prefix));
+        match found {
+            Some(end) => {
+                let path = &text[start..end];
+                if !out.contains(&path) {
+                    out.push(path);
+                }
+                from = end;
+            }
+            None => from = start + 1,
+        }
+    }
+    out
+}
+
+/// Where the longest image path starting at `start` (its `/` or `~/` `prefix` bytes long) ends, if one does.
+fn path_end(text: &str, start: usize, prefix: usize) -> Option<usize> {
+    let run = text[start..].find(|c: char| c.is_whitespace() || "\"'`<>()[]".contains(c)).map_or(text.len(), |n| start + n);
+    let mut ends = text[start..run].char_indices().map(|(at, c)| start + at + c.len_utf8()).rev();
+    ends.find(|&end| text.as_bytes().get(start + prefix..end).is_some_and(names_image) && closes(&text[end..]))
+}
+
+/// Whether `name` is at least one byte, a `.` and an image extension.
+fn names_image(name: &[u8]) -> bool {
+    EXTENSIONS.iter().any(|ext| {
+        let dot = name.len().checked_sub(ext.len() + 1);
+        dot.is_some_and(|dot| dot > 0 && name[dot] == b'.' && name[dot + 1..].eq_ignore_ascii_case(ext.as_bytes()))
+    })
+}
+
+/// Whether a path may end before `after`: at the text's end, a space, closing punctuation, a quote, or a `.` no word
+/// goes on from.
+fn closes(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => !chars.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'),
+        Some(c) => c.is_whitespace() || ",;!?)]}\"'".contains(c),
+    }
+}
+
 /// The images a Markdown document names, each once and in order: its Markdown images' sources as written, and the image
-/// paths in its paragraphs' and list items' own inline code.
+/// paths of its paragraphs' and list items' own prose: their inline code, `file://` links and plain text (not a link's
+/// label or an image's alt text).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Named {
     pub images: Vec<String>,
-    pub code: Vec<String>,
+    pub inline: Vec<String>,
 }
 
 impl Named {
     pub fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.code.is_empty()
+        self.images.is_empty() && self.inline.is_empty()
     }
 }
+
+/// The extensions rune-kit's Markdown parses with, so the document read is the one drawn (and quotes stay straight).
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS);
 
 pub fn named(src: &str) -> Named {
     let mut out = Named::default();
@@ -72,19 +135,39 @@ pub fn named(src: &str) -> Named {
         return out;
     }
     let mut blocks: Vec<bool> = Vec::new();
-    for event in Parser::new_ext(src, Options::all()) {
+    // Links and images open around here: their labels and alt text are not prose of their own.
+    let mut labels = 0usize;
+    // The prose's run of text so far, which the parser may hand over in pieces.
+    let mut text = String::new();
+    for event in Parser::new_ext(src, OPTIONS) {
+        let prose = blocks.last() == Some(&true) && labels == 0;
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) => push(&mut out.images, &dest_url),
-            Event::Start(tag) if is_block(&tag) => blocks.push(matches!(tag, Tag::Paragraph | Tag::Item)),
-            Event::End(end) if is_block_end(end) => drop(blocks.pop()),
-            Event::Code(code) if blocks.last() == Some(&true) => {
-                if let Some(path) = code_path(&code) {
-                    push(&mut out.code, path);
+            Event::Text(t) if prose => text.push_str(&t),
+            Event::SoftBreak | Event::HardBreak if prose => text.push('\n'),
+            event => {
+                text_paths(&text).into_iter().for_each(|p| push(&mut out.inline, p));
+                text.clear();
+                match event {
+                    Event::Start(Tag::Image { dest_url, .. }) => {
+                        push(&mut out.images, &dest_url);
+                        labels += 1;
+                    }
+                    Event::Start(Tag::Link { dest_url, .. }) => {
+                        if let Some(path) = link_path(&dest_url).filter(|_| prose) {
+                            push(&mut out.inline, &path);
+                        }
+                        labels += 1;
+                    }
+                    Event::End(TagEnd::Image | TagEnd::Link) => labels = labels.saturating_sub(1),
+                    Event::Start(tag) if is_block(&tag) => blocks.push(matches!(tag, Tag::Paragraph | Tag::Item)),
+                    Event::End(end) if is_block_end(end) => drop(blocks.pop()),
+                    Event::Code(code) if prose => code_path(&code).into_iter().for_each(|p| push(&mut out.inline, p)),
+                    _ => {}
                 }
             }
-            _ => {}
         }
     }
+    text_paths(&text).into_iter().for_each(|p| push(&mut out.inline, p));
     out
 }
 
@@ -94,13 +177,23 @@ fn push(list: &mut Vec<String>, item: &str) {
     }
 }
 
-/// The blocks inline code can sit in; only a paragraph's or a list item's own shows its thumbnails.
+/// The blocks prose can sit in; only a paragraph's or a list item's own shows its thumbnails (a code block in an item
+/// is not its prose).
 fn is_block(tag: &Tag<'_>) -> bool {
-    matches!(tag, Tag::Paragraph | Tag::Item | Tag::Heading { .. } | Tag::TableCell | Tag::BlockQuote(_) | Tag::List(_))
+    matches!(tag, Tag::Paragraph | Tag::Item | Tag::Heading { .. } | Tag::TableCell | Tag::BlockQuote(_) | Tag::List(_) | Tag::CodeBlock(_))
 }
 
 fn is_block_end(end: TagEnd) -> bool {
-    matches!(end, TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::TableCell | TagEnd::BlockQuote(_) | TagEnd::List(_))
+    matches!(
+        end,
+        TagEnd::Paragraph
+            | TagEnd::Item
+            | TagEnd::Heading(_)
+            | TagEnd::TableCell
+            | TagEnd::BlockQuote(_)
+            | TagEnd::List(_)
+            | TagEnd::CodeBlock
+    )
 }
 
 /// The screenshots tools returned, by the path each said it saved them to: a result's paths and images pair by order,

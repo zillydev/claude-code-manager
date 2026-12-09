@@ -44,10 +44,10 @@ pub const JUMP_OUTSIDE: f32 = 44.0;
 /// The shadow under a jump button (`shadow-md`'s first layer).
 pub const JUMP_SHADOW: (f32, f32) = (4.0, 6.0);
 
-/// A thumbnail's tallest (`max-h-64`), a code path's (`max-h-32`), the smallest either draws (`min-h-8 min-w-8`), and
+/// A thumbnail's tallest (`max-h-64`), an inline path's (`max-h-32`), the smallest either draws (`min-h-8 min-w-8`), and
 /// a missing image's placeholder.
 pub const THUMB_MAX_H: f32 = 224.0;
-pub const CODE_THUMB_MAX_H: f32 = 112.0;
+pub const INLINE_THUMB_MAX_H: f32 = 112.0;
 pub const IMAGE_MIN: f32 = 28.0;
 pub const IMAGE_LOADING: (f32, f32) = (112.0, 56.0);
 /// The lightbox image's share of the window each way, and its shadow (`shadow-2xl`).

@@ -1,6 +1,6 @@
 //! The image files a reply names, as its row draws them (`PathImage.tsx`): each Markdown image's picture, or that it
-//! is still being read, or why it cannot be; and thumbnails of the image paths in its prose's inline code that could be
-//! read (nothing for one that cannot). A path is read once app-wide (`catalog::Picture`) unless a tool already returned
+//! is still being read, or why it cannot be; and thumbnails of the image paths its prose names (inline code, `file://`
+//! links, plain text) that could be read (nothing for one that cannot). A path is read once app-wide (`catalog::Picture`) unless a tool already returned
 //! it as a saved screenshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,12 +29,12 @@ pub enum Shot {
     },
 }
 
-/// One document's images: each Markdown image's shot by its source as written, the inline-code paths' thumbnails, and
+/// One document's images: each Markdown image's shot by its source as written, its prose's paths' thumbnails, and
 /// the blank picture handed to Markdown for each image, whose frame then draws the shot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shots {
     pub images: Vec<(String, Shot)>,
-    pub code: Vec<Thumb>,
+    pub inline: Vec<Thumb>,
     pub blank: Option<Pic>,
 }
 
@@ -79,7 +79,7 @@ impl Pictures {
             };
             out.images.push((src.clone(), shot));
         }
-        out.code = named.code.iter().filter_map(|p| self.thumb(p, reads, images).ok().filter(|t| !t.failed)).collect();
+        out.inline = named.inline.iter().filter_map(|p| self.thumb(p, reads, images).ok().filter(|t| !t.failed)).collect();
         if !out.images.is_empty() {
             out.blank = Some(images.blank());
         }

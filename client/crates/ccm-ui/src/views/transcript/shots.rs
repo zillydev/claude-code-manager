@@ -1,6 +1,7 @@
 //! The image files a reply names (`PathImage.tsx`): a Markdown image of a local file draws its picture up to
 //! `max-h-64` with its path to copy under it, a loading box while the file is read, or why it cannot show; the image
-//! paths in a paragraph's inline code draw small thumbnails under the document, only when they read.
+//! paths its paragraphs and list items name (inline code, `file://` links, plain text) draw small thumbnails under the
+//! document, only when they read, each opening in the lightbox.
 
 use rune::{El, Tx, col, row, text};
 use rune_kit::Markdown;
@@ -10,7 +11,7 @@ use super::ctx::RowCtx;
 use crate::state::State;
 use crate::state::transcript::{Shot, Shots};
 use crate::tokens::glyphs::{COPY, IMAGE_OFF};
-use crate::tokens::transcript::{CODE_THUMB_MAX_H, COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, THUMB_MAX_H};
+use crate::tokens::transcript::{COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use crate::tokens::{radii, size};
 use crate::views::parts::{button, glyph};
 
@@ -25,9 +26,9 @@ pub fn hook(md: Markdown, shots: &Shots, cx: &RowCtx) -> Markdown {
     })
 }
 
-/// The thumbnails of the image paths in a document's inline code, under it.
-pub fn code_thumbs(shots: Option<&Shots>, cx: &RowCtx) -> Option<El> {
-    strip(&shots?.code, "code-images", CODE_THUMB_MAX_H, cx)
+/// The thumbnails of the image paths a document's prose names, under it.
+pub fn inline_thumbs(shots: Option<&Shots>, cx: &RowCtx) -> Option<El> {
+    strip(&shots?.inline, "inline-images", INLINE_THUMB_MAX_H, cx)
 }
 
 fn drawn(shot: &Shot, alt: &str, cx: &RowCtx) -> El {

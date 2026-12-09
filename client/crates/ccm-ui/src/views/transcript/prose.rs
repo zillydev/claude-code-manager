@@ -11,7 +11,7 @@ use rune_kit::{Markdown, MarkdownStyle, ScrollBar};
 use super::body::rule;
 use super::ctx::RowCtx;
 use super::marks;
-use super::shots::{code_thumbs, hook};
+use super::shots::{hook, inline_thumbs};
 use crate::state::State;
 use crate::state::transcript::{Found, Shots};
 use crate::tokens::bars;
@@ -163,7 +163,7 @@ pub fn reply_text<'a>(key: &str, src: &str, found: impl Fn(usize) -> Option<&'a 
             col().key(key).w_full().children(pieces)
         }
     };
-    match code_thumbs(shots, cx) {
+    match inline_thumbs(shots, cx) {
         Some(thumbs) => col().w_full().child(text_).child(thumbs),
         None => text_,
     }

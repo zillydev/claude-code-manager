@@ -15,7 +15,7 @@ mod find_focus;
 mod find_handoff;
 mod find_marks;
 mod find_reveal;
-mod images;
+pub mod images;
 mod jump;
 mod lane;
 mod lifecycle;

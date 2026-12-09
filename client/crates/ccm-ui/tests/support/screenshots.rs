@@ -1,6 +1,8 @@
 //! A Claude session carrying screenshots inline, as a pasted or captured one lands in the session file: a prompt with
 //! a wide strip, a short wide crop, a tall portrait, a square, an icon-sized image and a sliver of a portrait, and a
-//! tool result with another wide strip. Built at test time, since a captured screenshot is megabytes of base64.
+//! tool result with another wide strip. And one whose reply names PNG files on disk the way an agent writes them, a
+//! `file://` link in a paragraph and a bare path in a list item. Built at test time, since a captured screenshot is
+//! megabytes of base64.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -25,6 +27,16 @@ pub const NAME: &str = "screenshots";
 
 const ID: &str = "5c2ee7a1-0d1b-4c39-9a51-3e0f6b2a7d10";
 
+/// The image-links session's name among the fixtures' ids.
+pub const LINKS: &str = "image-links";
+/// Its reply's opening, to find it by.
+pub const LINKS_REPLY: &str = "Here is the settings pane";
+/// The file its reply links to (`link shot.png`, its space percent-encoded in the link) and the one it names bare.
+pub const LINK_SHOT: (u32, u32) = (640, 400);
+pub const BARE_SHOT: (u32, u32) = (300, 420);
+
+const LINKS_ID: &str = "7d3f5b20-61c4-4e8a-b0a9-2c4d6e8f1a35";
+
 /// Lays the session out under `dir` as `fixtures::lay_out` lays out a fixture; its id.
 pub fn image_session(dir: &Path) -> String {
     static RAW: OnceLock<String> = OnceLock::new();
@@ -38,23 +50,53 @@ pub fn with_screenshots(seed: Seed) -> Seed {
     seed.copy(|root, ids| _ = ids.insert(NAME.into(), image_session(root)))
 }
 
+/// `seed` on a copy of the fixtures that holds the image-links session and the two files it names.
+pub fn with_image_links(seed: Seed) -> Seed {
+    seed.copy(|root, ids| _ = ids.insert(LINKS.into(), links_session(root)))
+}
+
+fn links_session(dir: &Path) -> String {
+    let shots = dir.join("work/shots");
+    std::fs::create_dir_all(&shots).unwrap_or_else(|e| panic!("{}: {e}", shots.display()));
+    for (name, (w, h), tint) in [("link shot.png", LINK_SHOT, 1), ("bare.png", BARE_SHOT, 3)] {
+        let at = shots.join(name);
+        std::fs::write(&at, png(w, h, tint)).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    }
+    let shots = shots.display();
+    let text = format!(
+        "{LINKS_REPLY} after the fix: [link shot.png](file://{shots}/link%20shot.png#L1).\n\n- Saved the narrow one to {shots}/bare.png."
+    );
+    let assistant = json!({ "type": "assistant", "message": { "id": "msg_links", "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } });
+    let raw = [
+        line(LINKS_ID, 1, None, json!({ "type": "user", "message": { "role": "user", "content": "Show me the settings pane." } })),
+        line(LINKS_ID, 2, Some(1), assistant),
+    ]
+    .join("\n")
+        + "\n";
+    write_session(LINKS_ID, "/work", None, &raw, dir);
+    LINKS_ID.to_owned()
+}
+
+/// Line `n` of session `id`, after line `parent`.
+fn line(id: &str, n: u32, parent: Option<u32>, body: serde_json::Value) -> String {
+    let mut v = json!({
+        "uuid": uuid(n),
+        "parentUuid": parent.map(uuid),
+        "isSidechain": false,
+        "timestamp": format!("2026-12-06T10:00:0{n}.000Z"),
+        "sessionId": id,
+        "cwd": "/work",
+        "version": "2.1.337",
+        "userType": "external",
+    });
+    if let (Some(v), Some(body)) = (v.as_object_mut(), body.as_object()) {
+        v.extend(body.clone());
+    }
+    v.to_string()
+}
+
 fn raw_session() -> String {
-    let line = |n: u32, parent: Option<u32>, body: serde_json::Value| {
-        let mut v = json!({
-            "uuid": uuid(n),
-            "parentUuid": parent.map(uuid),
-            "isSidechain": false,
-            "timestamp": format!("2026-12-06T10:00:0{n}.000Z"),
-            "sessionId": ID,
-            "cwd": "/work",
-            "version": "2.1.337",
-            "userType": "external",
-        });
-        if let (Some(v), Some(body)) = (v.as_object_mut(), body.as_object()) {
-            v.extend(body.clone());
-        }
-        v.to_string()
-    };
+    let line = |n: u32, parent: Option<u32>, body: serde_json::Value| line(ID, n, parent, body);
     let mut prompt = vec![json!({ "type": "text", "text": PROMPT })];
     prompt.extend(PROMPT_SHOTS.iter().enumerate().map(|(i, &(w, h))| image(w, h, i)));
     let assistant = |content: serde_json::Value| json!({ "type": "assistant", "message": { "id": "msg_shots", "role": "assistant", "model": "claude-opus-5-5", "content": content } });
@@ -74,9 +116,15 @@ fn uuid(n: u32) -> String {
     format!("5c2ee7a1-0000-4000-8000-{n:012}")
 }
 
-/// A `w`×`h` PNG image block: a checkerboard of 40-pixel squares, so a stretched thumbnail shows as oblong cells,
-/// inside a 6-pixel frame, so a cropped one shows as a missing edge; tinted by `tint`.
+/// A `w`×`h` PNG image block of `png`'s picture.
 fn image(w: u32, h: u32, tint: usize) -> serde_json::Value {
+    let data = base64::engine::general_purpose::STANDARD.encode(png(w, h, tint));
+    json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } })
+}
+
+/// A `w`×`h` PNG: a checkerboard of 40-pixel squares, so a stretched thumbnail shows as oblong cells,
+/// inside a 6-pixel frame, so a cropped one shows as a missing edge; tinted by `tint`.
+fn png(w: u32, h: u32, tint: usize) -> Vec<u8> {
     const TINTS: [[u8; 3]; 6] = [[66, 133, 244], [52, 168, 83], [251, 188, 5], [171, 71, 188], [0, 172, 193], [255, 112, 67]];
     let [r, g, b] = TINTS[tint % TINTS.len()];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -94,6 +142,5 @@ fn image(w: u32, h: u32, tint: usize) -> serde_json::Value {
         }
     }
     let png = ClipboardImage::from_rgba(w, h, &rgba).unwrap_or_else(|| panic!("a {w}×{h} PNG"));
-    let data = base64::engine::general_purpose::STANDARD.encode(png.png());
-    json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } })
+    png.png().to_vec()
 }

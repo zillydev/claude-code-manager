@@ -76,6 +76,8 @@ fn turn_row(blocks: Vec<usize>) -> TurnRow {
         thumbs: Vec::new(),
         found: Vec::new(),
         sender: None,
+        // A live reply's image files draw once the file holds its block, moments after it completes: the tail is built
+        // without the window's file reads (`Reads`) to ask for them with.
         shots: Vec::new(),
         pending: false,
     }

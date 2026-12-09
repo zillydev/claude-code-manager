@@ -200,7 +200,81 @@ fn a_reply_names_its_local_images_and_the_image_paths_in_its_prose_code() {
 | `/s/cell.png` |\n|---|\n| x |\n\n> `/s/quoted.png`";
     let n = named(src);
     assert_eq!(n.images, ["/s/a.png"]);
-    assert_eq!(n.code, ["/s/b.png", "~/c.png", "/s/quoted.png"], "a paragraph's and an item's own code, each once");
+    assert_eq!(n.inline, ["/s/b.png", "~/c.png", "/s/quoted.png"], "a paragraph's and an item's own code, each once");
+}
+
+#[test]
+fn a_file_link_names_its_image_decoded_and_without_its_fragment() {
+    use super::shots::link_path;
+    assert_eq!(link_path("file:///tmp/shot.png").as_deref(), Some("/tmp/shot.png"));
+    assert_eq!(link_path(" file:///tmp/a%20b.PNG#L1 ").as_deref(), Some("/tmp/a b.PNG"));
+    assert_eq!(link_path("file://~/shots/c.webp").as_deref(), Some("~/shots/c.webp"));
+    for not in ["file:///repo/README.md#L10", "https://example.com/a.png", "file://relative.png", "file:////host/a.png", "/tmp/a.png"] {
+        assert_eq!(link_path(not), None, "{not}");
+    }
+}
+
+#[test]
+fn plain_text_names_bare_absolute_and_home_image_paths_between_its_boundaries() {
+    use super::shots::text_paths;
+    assert_eq!(text_paths("/Users/z/shots/sessions-dark-1280x800.png"), ["/Users/z/shots/sessions-dark-1280x800.png"]);
+    assert_eq!(
+        text_paths("Saved to /tmp/a.png. Also see (~/shots/b.PNG) and \"/tmp/c.webp\"! [/tmp/d.gif], {/tmp/e.jpg}; '/tmp/f.svg'"),
+        ["/tmp/a.png", "~/shots/b.PNG", "/tmp/c.webp", "/tmp/d.gif", "/tmp/e.jpg", "/tmp/f.svg"]
+    );
+    assert_eq!(text_paths("/tmp/a.png, /tmp/a.png? /tmp/é.png;"), ["/tmp/a.png", "/tmp/é.png"], "each once, past a word's letters");
+    assert_eq!(text_paths("https://example.com/a.png http://host/b.jpg //cdn.x.com/c.png file:///d.png"), Vec::<&str>::new());
+    assert_eq!(text_paths("screenshots/rel.png /tmp/a.png.bak /tmp/readme.md x/tmp/y.png ~a.png /.png ~/.png"), Vec::<&str>::new());
+    assert_eq!(text_paths("/tmp/a.png.\n~/b.jpeg"), ["/tmp/a.png", "~/b.jpeg"], "a sentence's full stop and a line's end close one");
+}
+
+#[test]
+fn a_reply_names_the_image_files_its_paragraphs_and_items_link_and_write_bare() {
+    use super::shots::named;
+    let src = "Saved /s/plain.png and `/s/code.png`, **`/s/strong.jpg`** \
+[a.png](file:///s/plain.png) [c](file:///s/c%20shot.png#frag) [notes](file:///s/notes.md) \
+[/s/label.png](https://example.com/d.png) ![/s/alt.png](/s/img.png) `cargo test`
+
+- see ~/item.png
+- [linked](file:///s/item-link.gif)
+  - nested /s/nested.webp
+
+# /s/heading.png
+
+```
+/s/fence.png
+```
+
+- item
+
+  ```
+  /s/item-fence.png
+  ```
+
+| /s/cell.png |
+|---|
+| x |
+
+> quoted /s/quoted.png
+
+https://example.com/web.png //cdn/x.png";
+    let n = named(src);
+    assert_eq!(n.images, ["/s/img.png"]);
+    assert_eq!(
+        n.inline,
+        [
+            "/s/plain.png",
+            "/s/code.png",
+            "/s/strong.jpg",
+            "/s/c shot.png",
+            "~/item.png",
+            "/s/item-link.gif",
+            "/s/nested.webp",
+            "/s/quoted.png"
+        ],
+        "a paragraph's and an item's own code, file links and plain text, each once: never a link's label or an image's \
+alt, a heading, a fence or a table cell"
+    );
 }
 
 #[test]
