@@ -67,6 +67,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A running Antigravity CLI session keeps its token count.** While `agy` was still writing a reply, its sidebar row and its context size could drop to `0 tok` until the reply finished; they now hold at the last reply's size, and still shrink after a compaction.
 - **Switching back to a session returns to where you were reading (Rune client).** Each window remembers how far you had scrolled in each session, so switching to another session and back shows the same message at the top of the transcript instead of jumping to the newest turn. A session you left at the bottom opens there and keeps following new replies, and opening a bookmark or a find result still goes to that message. If the remembered message is hidden by a display mode you switched to meanwhile, the transcript opens at the next message it shows.
 - **Buttons show the pointing hand (Rune client).** Hovering a button, tab, menu item, filter, session row, fold header, chip, jump button or a mark-lane fork or bookmark tick shows the hand cursor; a disabled button keeps the arrow.
 - **Selecting transcript text no longer needs a start on a letter (Rune client).** A drag that begins in the empty space beside or between paragraphs selects from the nearest text, and a plain click there still clears the selection.

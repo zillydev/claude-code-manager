@@ -231,6 +231,18 @@ impl Fixture {
         self.step(|s| s.status = row)
     }
 
+    /// Leave the newest planner step as agy 1.5.25 writes it mid-reply: generating (row status 8), with no usage yet.
+    pub fn generating(&mut self) -> &mut Self {
+        self.line(|l| {
+            l["status"] = json!("GENERATING");
+            let fields = l.as_object_mut().unwrap();
+            for usage in ["input_tokens", "cache_read_tokens", "output_tokens"] {
+                fields.remove(usage);
+            }
+        });
+        self.step(|s| s.status = 8)
+    }
+
     /// Change the newest step's exported line.
     pub fn line(&mut self, f: impl FnOnce(&mut Json)) -> &mut Self {
         f(self.steps.last_mut().unwrap().line.as_mut().expect("the newest step has a line"));

@@ -158,7 +158,11 @@ fn load_facts(files: &SessionFiles) -> Facts {
                 }
             }
             StepKind::Planner => {
-                facts.total_tokens = line.input_tokens.saturating_add(line.cache_read_tokens);
+                // A step agy is still writing has no usage yet: it reads as 0 and keeps the last size.
+                let request = line.input_tokens.saturating_add(line.cache_read_tokens);
+                if request > 0 {
+                    facts.total_tokens = request;
+                }
                 for call in &line.tool_calls {
                     *facts.tools.entry(tool_name(&call.name).to_string()).or_insert(0) += 1;
                 }
@@ -456,6 +460,36 @@ mod tests {
         assert_eq!(row(Some(call.to_string())), want, "a lone line with no newline is read once");
         assert_eq!(row(Some("not json\n{\"half\n".to_string())), want, "an export with no readable line");
         assert_eq!(row(None), want, "no export");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A planner row reports no usage until its reply finishes, whether the export has its line yet or only the
+    /// database has the row: the row keeps the last finished request's size, and a smaller one after a compaction
+    /// still replaces it.
+    #[test]
+    fn a_reply_still_generating_keeps_the_last_context_size() {
+        let root = temp_root("discover-generating");
+        let (exported, db_only, compacted) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let session = |id, still_generating: bool| {
+            let mut s = Fixture::new(&root, id, "/work/app");
+            s.user("first").planner("one", &[("run_command", json!({}))]).line(|l| l["input_tokens"] = json!(150_000));
+            s.result("ok").checkpoint("So far: one answer.").user("second").planner("Half a rep", &[]);
+            if still_generating {
+                s.generating();
+            } else {
+                s.line(|l| l["input_tokens"] = json!(15_000));
+            }
+            s
+        };
+        session(exported, true).write();
+        session(db_only, true).step(|st| st.line = None).write();
+        session(compacted, false).write();
+
+        let found = discover(&root).unwrap();
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+        assert_eq!(by_id(&found, exported).total_tokens, 150_000 + 200, "the finished reply's request, not 0");
+        assert_eq!(by_id(&found, db_only).total_tokens, 150_000 + 200, "a row the export lacks reads no usage either");
+        assert_eq!(by_id(&found, compacted).total_tokens, 15_000 + 200, "the compacted request, smaller but not 0");
         std::fs::remove_dir_all(&root).ok();
     }
 

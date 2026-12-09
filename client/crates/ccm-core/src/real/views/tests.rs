@@ -10,7 +10,6 @@ use ccm_domain::backend::transcript::TranscriptDelta;
 use ccm_domain::{Event, Provider, SessionId};
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use claude_code_manager_core::store::paths::Roots;
-use serde_json::json;
 
 use super::{Views, ends_stream};
 use crate::outbox::Outbox;
@@ -29,7 +28,7 @@ struct Followed {
 fn follow(views: &Views, outbox: &Outbox, root: &std::path::Path, view: u64, streaming: &Arc<AtomicBool>) -> Followed {
     let cid = uuid::Uuid::new_v4();
     let mut session = Fixture::new(root, cid, "/work/app");
-    session.user("hi").planner("Half a rep", &[]).line(|l| l["status"] = json!("GENERATING")).step(|s| s.status = 8);
+    session.user("hi").planner("Half a rep", &[]).generating();
     let files = session.write();
     let id = SessionId::new(cid.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let file = SessionFile { id: id.clone(), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };

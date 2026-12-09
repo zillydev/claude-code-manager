@@ -216,8 +216,12 @@ fn stats(loaded: &Loaded, cwd: Option<String>, git_branch: Option<String>) -> Se
         if kind != StepKind::Planner {
             continue;
         }
-        // A checkpoint's own request is not what the conversation holds now.
-        context_tokens = line.input_tokens.saturating_add(line.cache_read_tokens);
+        // A checkpoint's own request is not what the conversation holds now, and a step agy is still writing has
+        // no usage yet: it reads as 0 and keeps the last size.
+        let request = line.input_tokens.saturating_add(line.cache_read_tokens);
+        if request > 0 {
+            context_tokens = request;
+        }
         let (model, effort) = split_model_effort(&line.model);
         if model.is_empty() {
             continue;
@@ -493,6 +497,7 @@ pub fn open_with(db_path: &Path, project_label: String, generating: Generating) 
 #[cfg(test)]
 mod tests {
     use crate::store::agy::testkit::*;
+    use crate::store::agy::DONE;
     use super::*;
     use serde_json::json;
 
@@ -527,7 +532,7 @@ mod tests {
         let root = temp_root("generating");
         let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
         s.user("first").planner("A finished reply.", &[]).user("second").planner("Half a rep", &[]);
-        s.line(|l| l["status"] = json!("GENERATING")).step(|st| st.status = 8);
+        s.generating();
         let db = s.write().db;
         let drawn = open_with(&db, "app".into(), Generating::Draw).unwrap();
         assert_eq!(shape(&drawn), ["user", "assistant", "user", "assistant"], "as far as written");
@@ -864,6 +869,25 @@ mod tests {
         assert_eq!((r.stats.models[0].model.as_str(), r.stats.models[0].turn_count), ("gemini-4-neon", 3));
         assert_eq!(r.stats.models[0].efforts, vec![EffortUsage { effort: "high".into(), turn_count: 3 }]);
         assert_eq!((r.stats.cwd.as_deref(), r.stats.git_branch.as_deref()), (Some("/work/app"), Some("main")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A planner row reports no usage until its reply finishes, so the context size holds at the last finished
+    /// request meanwhile; once it finishes, a smaller size after a compaction replaces it.
+    #[test]
+    fn a_reply_still_generating_keeps_the_last_context_size() {
+        let root = temp_root("generating-context");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("first").planner("one", &[]).line(|l| l["input_tokens"] = json!(150_000));
+        s.checkpoint("So far: one answer.").user("second").planner("Half a rep", &[]).generating();
+        assert_eq!(rendered(&mut s).stats.context_tokens, 150_000 + 200, "the finished reply's request, not 0");
+        s.line(|l| {
+            l["status"] = json!("DONE");
+            l["input_tokens"] = json!(15_000);
+            l["cache_read_tokens"] = json!(200);
+        })
+        .step(|st| st.status = DONE);
+        assert_eq!(rendered(&mut s).stats.context_tokens, 15_000 + 200, "the compacted request, smaller but not 0");
         std::fs::remove_dir_all(&root).ok();
     }
 

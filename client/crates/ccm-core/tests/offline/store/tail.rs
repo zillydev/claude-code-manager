@@ -251,7 +251,7 @@ fn an_agy_reply_still_generating_waits_for_its_finish_when_the_stream_draws_it()
     use ccm_core::store::Generating::{Draw, Leave};
     let (_tmp, root) = temp();
     let mut session = Fixture::new(&root, uuid::Uuid::new_v4(), "/work/app");
-    session.user("hi").planner("Half a rep", &[]).line(|l| l["status"] = json!("GENERATING")).step(|s| s.status = 8);
+    session.user("hi").planner("Half a rep", &[]).generating();
     let files = session.write();
     let file = SessionFile { id: sid(&files.id.to_string()), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };
     let store = store(None, None);
@@ -285,7 +285,7 @@ fn refreshed(late: bool) {
     use ccm_core::store::Generating::{Draw, Leave};
     let (_tmp, root) = temp();
     let mut session = Fixture::new(&root, uuid::Uuid::new_v4(), "/work/app");
-    session.user("hi").planner("Half a rep", &[]).line(|l| l["status"] = json!("GENERATING")).step(|s| s.status = 8);
+    session.user("hi").planner("Half a rep", &[]).generating();
     let files = session.write();
     let file = SessionFile { id: sid(&files.id.to_string()), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };
     let opened = store(None, None).open(&file, None, Leave).unwrap_or_else(|e| panic!("open: {e}"));
