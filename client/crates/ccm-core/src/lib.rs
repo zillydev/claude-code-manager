@@ -12,6 +12,8 @@ pub mod persist;
 pub mod process;
 pub mod real;
 pub mod store;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod timing;
 mod util;
 

@@ -1,13 +1,16 @@
 //! The live walks' scripts dry-run on the store fixtures through the same realtime spawn, so a key one waits on or
 //! presses that no view draws fails here, offline, before a live walk spends a model turn on it. The fork-and-find walk
-//! forks a fixture session; the Claude new-session walk starts a session whose CLI `ccm-replay` plays, appending the
-//! session lines the real CLI would write, so the new session lists as a live one does.
+//! forks a fixture session; each new-session walk starts a session whose CLI `ccm-replay` plays, appending what the real
+//! CLI writes as its turns run (Claude's session lines, agy's conversation database rows), so the new session lists as
+//! a live one does.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ccm_core::testkit::AgyStep;
 use serde_json::{Value, json};
 
+use crate::support::agy::{Trace, Turn, answering};
 use crate::support::fixtures::{FIXTURES, iso};
 use crate::support::live::{
     Backend, CWD, FIRST, LAST, LiveJob, RUN, SESSION, find_count, hit_sessions, last_row, reply_row, shut_down_once, spawn_live,
@@ -44,12 +47,24 @@ fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fixtures() {
 
 #[test]
 fn the_live_claude_walk_lists_its_new_session_and_resolves_its_keys_on_a_replay() {
+    new_session_walk("dry-new-claude", "live-claude.json", (Who::NewClaude, new_claude));
+}
+
+#[test]
+fn the_live_agy_walk_lists_its_new_session_and_resolves_its_keys_on_a_replay() {
+    new_session_walk("dry-new-agy", "live-agy.json", (Who::NewAgy, new_agy));
+}
+
+/// `script`, a new-session walk in `~/walk`, on the fixtures with `play` for its CLI: it passes every mark, and the
+/// session it made lists and stays in the pane through its follow-up and the Stop.
+fn new_session_walk(name: &str, script: &str, play: (Who<'static>, fn(&Path) -> Replay)) {
     let tokens = [(RUN, "dry".to_owned()), (CWD, format!("~/{WALK_DIR}"))];
+    let plays = [play];
     let job = LiveJob {
-        name: "dry-new-claude",
-        script: "live-claude.json",
+        name,
+        script,
         at: "end",
-        backend: Backend::Fixtures(Seed::FIXTURES.plays(&[(Who::NewClaude, new_claude)])),
+        backend: Backend::Fixtures(Seed::FIXTURES.plays(&plays)),
         size: None,
         tokens: &tokens,
         actions: &[],
@@ -64,11 +79,17 @@ fn the_live_claude_walk_lists_its_new_session_and_resolves_its_keys_on_a_replay(
     shut_down_once(&run);
 }
 
+/// The walk's folder in the run at `dir`, made: `~/walk` under the run's HOME.
+fn walk_dir(dir: &Path) -> PathBuf {
+    let cwd = dir.join("home").join(WALK_DIR);
+    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    cwd
+}
+
 /// Any new Claude session's CLI in the run at `dir`: `three_turns`, appending before its first result the session lines
 /// the real CLI writes as its turns run, so discovery lists the session, in the walk's folder, which it makes.
 fn new_claude(dir: &Path) -> Replay {
-    let cwd = dir.join("home").join(WALK_DIR);
-    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let cwd = walk_dir(dir);
     let trace = three_turns(dir);
     let lines = dir.join("new-claude-lines.jsonl");
     std::fs::write(&lines, session_lines(&trace, &cwd)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
@@ -142,4 +163,35 @@ fn session_lines(trace: &Path, cwd: &Path) -> String {
         out.push_str(&format!("{line}\n"));
     }
     out
+}
+
+/// Every Agy session's CLI in the run at `dir`, a new one included: `acp-session`'s first turn twice (the second under
+/// a request id of its own), then the turn its client stopped with `session/cancel`; before each turn's answer the
+/// replay appends the rows agy writes as that turn runs, so discovery lists the session in the walk's folder and the
+/// host reads each turn's own steps.
+fn new_agy(dir: &Path) -> Replay {
+    let recorded = Trace::recorded("acp-session");
+    let prompts = recorded.prompts();
+    let cancel = (0..recorded.0.len()).find(|&at| recorded.sent(at, "session/cancel"));
+    let cancel = cancel.unwrap_or_else(|| panic!("acp-session cancels no turn"));
+    let stopped = prompts.iter().rev().copied().find(|&p| p < cancel).unwrap_or_else(|| panic!("acp-session cancels no prompt"));
+    let first = prompts.first().copied().unwrap_or_else(|| panic!("acp-session sends no prompt"));
+    let (first_end, stopped_end) = (recorded.answer(first), recorded.answer(stopped));
+    let own_id = recorded.0.iter().filter_map(|v| v["msg"]["id"].as_u64()).max().unwrap_or_default() + 1;
+    let again = recorded.0[first..=first_end].iter().map(|v| {
+        let mut v = v.clone();
+        if v["msg"]["id"] == recorded.0[first]["msg"]["id"] {
+            v["msg"]["id"] = own_id.into();
+        }
+        v
+    });
+    let lines = recorded.0[..=first_end].iter().cloned().chain(again).chain(recorded.0[stopped..=stopped_end].iter().cloned());
+    let trace = Trace(lines.collect());
+    let turns: Vec<Turn> = trace.prompts().into_iter().map(|at| trace.turn(at)).collect();
+    let steps: Vec<[AgyStep; 2]> = turns
+        .iter()
+        .map(|t| [AgyStep::Prompt(&t.prompt), if t.stopped { AgyStep::Stopped(&t.reply) } else { AgyStep::Reply(&t.reply) }])
+        .collect();
+    let appends: Vec<(&[AgyStep], String)> = steps.iter().zip(&turns).map(|(s, t)| (s.as_slice(), answering(t))).collect();
+    trace.play(dir, &walk_dir(dir), &appends)
 }

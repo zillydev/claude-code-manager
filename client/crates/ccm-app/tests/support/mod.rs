@@ -18,6 +18,8 @@ use ccm_domain::backend::transcript::Transcript;
 use serde_json::Value;
 
 #[allow(dead_code)]
+pub mod agy;
+#[allow(dead_code)]
 #[path = "../../../ccm-ui/tests/support/fixtures.rs"]
 pub mod fixtures;
 #[path = "../../../ccm-ui/tests/shared/gpu_slot.rs"]
@@ -76,6 +78,8 @@ pub enum Who<'a> {
     Fixture(&'a str),
     /// Any Claude session no other trace names: a session the run starts.
     NewClaude,
+    /// Every Agy session, a new one included: agy is started without its session id.
+    NewAgy,
 }
 
 impl Seed<'static> {
@@ -121,6 +125,7 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
     let who = |who: &Who| match who {
         Who::Fixture(name) => For::Session(id(name)),
         Who::NewClaude => For::AnyClaude,
+        Who::NewAgy => For::Agy,
     };
     let plays: BTreeMap<For, Replay> = seed.plays.iter().map(|(name, play)| (who(name), play(dir))).collect();
     let cli = dir.join("cli");
@@ -172,6 +177,8 @@ pub struct Run {
     pub stderr: String,
     /// The laid-out sessions' ids by fixture name.
     pub ids: Ids,
+    /// Every line a logged replay (`Replay::logged`) was sent, by the play it ran for (`agy`, `any-claude`, a session id).
+    pub wire: BTreeMap<String, Vec<Value>>,
 }
 
 /// One headless run on `seed`, a script from `tests/scripts/` read at the end or at its mark `at`, a PNG
@@ -335,7 +342,19 @@ pub fn render(job: &Job) -> Run {
     if !job.tree_only {
         keep_snap(job.name, &png);
     }
-    Run { png: if job.tree_only { Vec::new() } else { read(&png) }, tree: parse_tree(&String::from_utf8_lossy(&read(&tree))), stderr, ids }
+    let (png, tree) = (if job.tree_only { Vec::new() } else { read(&png) }, parse_tree(&String::from_utf8_lossy(&read(&tree))));
+    Run { png, tree, stderr, ids, wire: wire(&dir.join("cli")) }
+}
+
+/// The lines each logged replay under `cli` was sent, by play.
+fn wire(cli: &Path) -> BTreeMap<String, Vec<Value>> {
+    let logs = std::fs::read_dir(cli).unwrap_or_else(|e| panic!("{}: {e}", cli.display())).filter_map(Result::ok).map(|e| e.path());
+    let logs = logs.filter_map(|path| Some((path.file_name()?.to_str()?.strip_prefix("stdin-")?.strip_suffix(".log")?.to_owned(), path)));
+    logs.map(|(who, path)| {
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        (who, text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    })
+    .collect()
 }
 
 /// Under `CCM_WRITE_SNAPS=1`, a copy of run `name`'s picture in `$CARGO_TARGET_TMPDIR/snaps/`, beside ccm-ui's.

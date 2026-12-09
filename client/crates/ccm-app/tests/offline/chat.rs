@@ -1,15 +1,19 @@
 //! The chat pane through the real binary, its hosts `ccm-replay` playing recorded traces: a prompt typed and sent on an
-//! idle session, Esc stopping a streaming reply with the box's text kept, a Claude question answered from the box, and
-//! the `/` menu opening on a command word once a turn told the box the CLI's commands. Each waits (`wait_s`) for the
-//! key the host's state draws.
+//! idle session, Esc stopping a streaming reply with the box's text kept, a Claude question answered from the box, the
+//! `/` menu opening on a command word once a turn told the box the CLI's commands, and a new Agy session's form answered
+//! from the box. Each waits (`wait_s`) for the key the host's state draws.
 
 use std::path::Path;
 
-use crate::support::{Job, Replay, Run, Seed, Who, render_all};
+use ccm_core::testkit::AgyStep;
+
+use crate::support::agy::{Trace, answering};
+use crate::support::{Job, Replay, Run, Seed, Who, render, render_all};
 
 const SEND: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/notes"), reply)]);
 const STOP: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/dark"), interrupted)]);
 const ANSWER: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/dark"), question)]);
+const FORM: Seed<'static> = Seed::FIXTURES.plays(&[(Who::NewAgy, form)]);
 
 fn reply(_: &Path) -> Replay {
     Replay::new("claude-wire/turn-reply")
@@ -22,6 +26,20 @@ fn interrupted(_: &Path) -> Replay {
 
 fn question(_: &Path) -> Replay {
     Replay::new("claude-wire/question")
+}
+
+/// A new Agy session's CLI: `acp-elicitation`, whose one turn asks two questions in a form. agy writes the prompt's
+/// user step before it asks and the reply's planner step before the turn's answer, so the session lists, rekeyed, while
+/// the form waits.
+fn form(dir: &Path) -> Replay {
+    let trace = Trace::recorded("acp-elicitation");
+    let [at] = trace.prompts()[..] else { panic!("acp-elicitation sends one prompt") };
+    let turn = trace.turn(at);
+    let cwd = dir.join("home/form");
+    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let asked = [AgyStep::Prompt(&turn.prompt)];
+    let replied = [AgyStep::Reply(&turn.reply)];
+    trace.play(dir, &cwd, &[(&asked, "\"elicitation/create\"".to_owned()), (&replied, answering(&turn))]).logged()
 }
 
 fn texts(run: &Run) -> Vec<&str> {
@@ -54,4 +72,25 @@ fn chat_walks_send_stop_answer_and_open_the_slash_menu() {
     let rows: Vec<&str> = slash.tree.0.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("slash:")).collect();
     assert!(slash.tree.has("slash-menu") && !rows.is_empty(), "the menu lists the CLI's commands matching /co: {rows:?}");
     assert_eq!(slash.tree.text("composer"), Some("/co"));
+}
+
+#[test]
+fn a_new_agy_sessions_form_is_answered_from_the_box_and_the_session_stays_listed() {
+    let run = render(&Job::walk_at("chat-agy-form", FORM, "chat-agy-form.json", "end"));
+    let session = Trace::recorded("acp-elicitation").session();
+    assert!(run.tree.has(&format!("session:{session}")), "the rekeyed session lists: {:?}", run.tree.session_rows());
+    assert!(run.tree.has("session-header"), "the pane still shows it");
+    assert!(!run.tree.has("chat-card"), "the answer took the form away");
+    assert!(run.tree.has("activity-ended"), "the turn the answer let go on ended");
+    assert_eq!(run.tree.text("composer").unwrap_or_default(), "", "the box's write-in went into the form");
+    let sent = run.wire.get("agy").map(Vec::as_slice).unwrap_or_default();
+    let answer = sent.iter().find(|l| l["result"]["action"].is_string()).unwrap_or_else(|| panic!("no answer to the form: {sent:#?}"));
+    let content = &answer["result"]["content"];
+    assert_eq!(
+        (&answer["result"]["action"], &content["q1_other"], &content["q2"]),
+        (&"accept".into(), &"Green".into(), &"1".into()),
+        "{answer}"
+    );
+    let said = texts(&run);
+    assert!(said.iter().any(|t| t.contains("Your answers")), "the recorded reply: {said:?}");
 }

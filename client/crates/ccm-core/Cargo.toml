@@ -21,6 +21,10 @@ name = "ccm-replay"
 path = "src/bin/ccm-replay.rs"
 test = false
 
+# `ccm_core::testkit`: store layouts for other crates' tests (ccm-app's dry walks), from the shared store's testkit.
+[features]
+testkit = ["claude-code-manager-core/testkit"]
+
 [dev-dependencies]
 # testkit builds Antigravity CLI roots (real SQLite + protobuf) for the store tests.
 claude-code-manager-core = { workspace = true, features = ["testkit"] }
