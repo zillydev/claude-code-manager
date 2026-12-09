@@ -1,11 +1,12 @@
 //! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at both window
 //! sizes and in both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the
-//! smallest window and the narrow one), brought to its state through Rune's real input and the hosts `ccm-replay` plays,
-//! settled, checked for the keys it must show and for every layout invariant (`invariants.rs`). Every runtime runs with
-//! `support::strict`'s `set_paint_keep_strict(true)`, the in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs
-//! smoke-draw the first case offscreen on Metal; `CCM_WRITE_SNAPS=1` draws every case and writes each picture as
-//! `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under `target/tmp/snaps/` (`support::snap_path`) for the visual pass;
-//! `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose names start so.
+//! smallest window and the narrow one; `chat::NARROW_PANE` at the smallest window in large type), brought to its state
+//! through Rune's real input and the hosts `ccm-replay` plays, settled, checked for the keys it must show and for every
+//! layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
+//! in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs smoke-draw the first case offscreen on Metal;
+//! `CCM_WRITE_SNAPS=1` draws every case and writes each picture as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under
+//! `target/tmp/snaps/` (`support::snap_path`) for the visual pass; `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose
+//! names start so.
 
 mod cards;
 mod cases;
@@ -43,6 +44,8 @@ type Coverage = BTreeMap<String, cards::Seen>;
 const SIZES: [(f32, f32); 2] = [ccm_ui::tokens::WINDOW, NARROW];
 /// `chat::SHORT`'s sizes: the smallest window, which squeezes the header and the box, and the narrow one.
 const SHORT_SIZES: [(f32, f32); 2] = [ccm_ui::tokens::MIN_WINDOW, NARROW];
+/// `chat::NARROW_PANE`'s one size: the smallest window, whose main pane its large type makes narrow.
+const NARROW_PANE_SIZES: [(f32, f32); 1] = [ccm_ui::tokens::MIN_WINDOW];
 /// Every case run at `SIZES`, one line a file.
 const GROUPS: &[&[Case]] = &[
     &cases::CASES,
@@ -159,11 +162,11 @@ fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
 fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"));
     let variants = |case: &'static Case| if case.sidebar { vec![false, true] } else { vec![false] };
-    let each = |sizes: [(f32, f32); 2]| {
+    let each = |sizes: &'static [(f32, f32)]| {
         move |case: &'static Case| {
             variants(case)
                 .into_iter()
-                .flat_map(move |min| sizes.into_iter().flat_map(move |size| [true, false].map(|dark| (case, size, dark, min))))
+                .flat_map(move |min| sizes.iter().flat_map(move |&size| [true, false].map(|dark| (case, size, dark, min))))
         }
     };
     // A visual pass over a few cases: `CCM_SNAPS_ONLY=chat-,find-` keeps the cases so named, and the card coverage,
@@ -172,8 +175,9 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
     let runs: Vec<(&Case, (f32, f32), bool, bool)> = GROUPS
         .iter()
         .flat_map(|group| group.iter())
-        .flat_map(each(SIZES))
-        .chain(chat::SHORT.iter().flat_map(each(SHORT_SIZES)))
+        .flat_map(each(&SIZES))
+        .chain(chat::SHORT.iter().flat_map(each(&SHORT_SIZES)))
+        .chain(chat::NARROW_PANE.iter().flat_map(each(&NARROW_PANE_SIZES)))
         .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
         .collect();
     if let Some(names) = &only {

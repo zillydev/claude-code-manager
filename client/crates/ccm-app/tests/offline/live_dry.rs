@@ -1,15 +1,25 @@
-//! The live fork-and-find walk's script dry-runs on the store fixtures through the same realtime spawn, so a key it waits
-//! on or presses that no view draws fails here, offline, before a live walk spends a model turn on it. The new-session
-//! walks run only live (`make test-client-live`): a replayed CLI writes no session file, so the session it starts never
-//! lists.
+//! The live walks' scripts dry-run on the store fixtures through the same realtime spawn, so a key one waits on or
+//! presses that no view draws fails here, offline, before a live walk spends a model turn on it. The fork-and-find walk
+//! forks a fixture session; the Claude new-session walk starts a session whose CLI `ccm-replay` plays, appending the
+//! session lines the real CLI would write, so the new session lists as a live one does.
 
-use ccm_core::real::live_log::SHUT_DOWN;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::support::live::{Backend, FIRST, LAST, LiveJob, RUN, SESSION, find_count, hit_sessions, last_row, reply_row, spawn_live};
-use crate::support::{Seed, Store, TALL, read_back};
+use serde_json::{Value, json};
+
+use crate::support::fixtures::{FIXTURES, iso};
+use crate::support::live::{
+    Backend, CWD, FIRST, LAST, LiveJob, RUN, SESSION, find_count, hit_sessions, last_row, reply_row, shut_down_once, spawn_live,
+};
+use crate::support::{Replay, Seed, Store, TALL, Who, read_back};
 
 /// The session the fork-and-find walk forks: `claude-edit-diff`, whose replies say `sum_two`.
 const FORKED: &str = "claude-edit-diff";
+/// The new-session walk's folder under the run's HOME, as the walk types it.
+const WALK_DIR: &str = "walk";
+/// What a Claude CLI prints when its turn ends.
+const RESULT: &str = "\"type\":\"result\"";
 
 #[test]
 fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fixtures() {
@@ -29,6 +39,107 @@ fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fixtures() {
     run.reached(&["start", "shown", "opened", "forked", "searching", "found", "end"]);
     assert!(find_count(&run.tree) >= 1, "find counted its hits: {:?}", run.tree.text("find-count"));
     assert!(hit_sessions(&run.tree) >= 1, "find drew a session's header");
-    let shutdowns = run.stderr.iter().filter(|l| l.starts_with(SHUT_DOWN)).count();
-    assert_eq!(shutdowns, 1, "the walk's quit_request found nothing running and stopped the backend once: {:?}", run.stderr);
+    shut_down_once(&run);
+}
+
+#[test]
+fn the_live_claude_walk_lists_its_new_session_and_resolves_its_keys_on_a_replay() {
+    let tokens = [(RUN, "dry".to_owned()), (CWD, format!("~/{WALK_DIR}"))];
+    let job = LiveJob {
+        name: "dry-new-claude",
+        script: "live-claude.json",
+        at: "end",
+        backend: Backend::Fixtures(Seed::FIXTURES.plays(&[(Who::NewClaude, new_claude)])),
+        size: None,
+        tokens: &tokens,
+        actions: &[],
+        // A replayed turn can end within one frame, so no frame draws it running.
+        unwaited: &["activity-line"],
+    };
+    let run = spawn_live(&job);
+    run.reached(&["start", "created", "asked", "replied", "asked-again", "followed", "writing", "stopped", "idle", "end"]);
+    let session = run.session().unwrap_or_else(|| panic!("no ccm-live: session line:\n{}", run.stderr.join("\n")));
+    assert!(run.tree.has(&format!("session:{session}")), "the new session lists: {:?}", run.tree.session_rows());
+    assert!(run.tree.has("session-header"), "the pane still shows it after its follow-up and the Stop");
+    shut_down_once(&run);
+}
+
+/// Any new Claude session's CLI in the run at `dir`: `three_turns`, appending before its first result the session lines
+/// the real CLI writes as its turns run, so discovery lists the session, in the walk's folder, which it makes.
+fn new_claude(dir: &Path) -> Replay {
+    let cwd = dir.join("home").join(WALK_DIR);
+    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let trace = three_turns(dir);
+    let lines = dir.join("new-claude-lines.jsonl");
+    std::fs::write(&lines, session_lines(&trace, &cwd)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    let (trace, lines) = (trace.display().to_string(), lines.display().to_string());
+    Replay::new(&trace).flags(&["--append", &lines, "--before", RESULT])
+}
+
+/// The walk's three turns as one trace written in `dir`: `thinking`'s two answered turns, then `turn-interrupt-text`'s
+/// turn, which streams text until a Stop. That turn's lines go on from its prompt (its init answer is `thinking`'s), on
+/// `thinking`'s session id and clock, its request ids renamed apart.
+fn three_turns(dir: &Path) -> PathBuf {
+    let (first, then) = (trace_lines("thinking"), trace_lines("turn-interrupt-text"));
+    let (session, other) = (recorded_session(&first), recorded_session(&then));
+    let end = first.iter().filter_map(|v| v["t"].as_f64()).fold(0.0, f64::max);
+    let prompt = then.iter().position(|v| v["stdin"].as_str().is_some_and(|s| s.contains("\"type\":\"user\"")));
+    let prompt = prompt.unwrap_or_else(|| panic!("turn-interrupt-text sends no prompt"));
+    let tail = then[prompt..].iter().map(|v| {
+        let mut v = v.clone();
+        for side in ["stdin", "stdout"] {
+            if let Some(line) = v[side].as_str() {
+                v[side] = line.replace(&other, &session).replace("\"rec-", "\"tail-rec-").into();
+            }
+        }
+        v["t"] = (v["t"].as_f64().unwrap_or_default() + end + 1.0).into();
+        v
+    });
+    let text: String = first.iter().cloned().chain(tail).map(|v| v.to_string() + "\n").collect();
+    let path = dir.join("three-turns.jsonl");
+    std::fs::write(&path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    path
+}
+
+/// The lines of recorded trace `claude-wire/<name>.jsonl`.
+fn trace_lines(name: &str) -> Vec<Value> {
+    let path = Path::new(FIXTURES).join(format!("claude-wire/{name}.jsonl"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).collect()
+}
+
+/// The session id a trace was recorded under: its `--session-id`, the meta line's last argument.
+fn recorded_session(lines: &[Value]) -> String {
+    let args = lines.first().and_then(|v| v["meta"]["args"].as_array());
+    args.and_then(|a| a.last()).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| panic!("no recorded session id"))
+}
+
+/// The session file the real CLI writes for `trace`'s turns in `cwd`: each user and assistant line it printed, chained,
+/// under the recorded session id (`--append` puts the live one in its place).
+fn session_lines(trace: &Path, cwd: &Path) -> String {
+    let text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{}: {e}", trace.display()));
+    let printed = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["stdout"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
+        .filter(|v| v["type"] == "user" || v["type"] == "assistant");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut parent = Value::Null;
+    let mut out = String::new();
+    for v in printed {
+        let line = json!({
+            "parentUuid": parent,
+            "isSidechain": false,
+            "userType": "external",
+            "cwd": cwd.display().to_string(),
+            "sessionId": v["session_id"],
+            "version": "2.1.332",
+            "type": v["type"],
+            "message": v["message"],
+            "uuid": v["uuid"],
+            "timestamp": iso(now),
+        });
+        parent = v["uuid"].clone();
+        out.push_str(&format!("{line}\n"));
+    }
+    out
 }

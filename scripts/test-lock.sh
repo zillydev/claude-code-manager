@@ -72,7 +72,8 @@ forwarding=""
 pending=""
 signalled=""
 # A HUP, INT, QUIT or TERM before CMD is spawned releases the lock and exits 128+n; one during the spawn is held until
-# CMD's subshell reports in, and from then on each goes to CMD's whole process group, waited out before the release.
+# CMD's subshell reports in, which then exits 128+n without starting CMD; from then on each goes to CMD's whole process
+# group, waited out before the release.
 on_signal() {
 	if [ -n "$forwarding" ]; then
 		signalled=1
@@ -181,21 +182,27 @@ export CCM_HEAVY_LOCK_HELD=$$
 [ ! -t 0 ] || exec </dev/null
 spawning=1
 # bash's fresh subshell swallows a signal that lands before its `trap -`, so nothing is forwarded until it has reported
-# in on this pipe (or died); fd 9 is closed again before CMD starts.
-if ! { mkfifo "$LOCK/spawned" && exec 9<>"$LOCK/spawned" && rm "$LOCK/spawned"; }; then
-	echo "test-lock: cannot make the spawn pipe $LOCK/spawned" >&2
+# in on fd 9 (or died). It then waits on fd 8 for `go`, or for the name of a signal that came during the spawn, which it
+# exits on: one forwarded while it execs CMD can be lost (seen under fork-heavy load), so the spawn's own never is. Both
+# pipes are closed again before CMD starts.
+if ! { mkfifo "$LOCK/spawned" "$LOCK/verdict" && exec 9<>"$LOCK/spawned" 8<>"$LOCK/verdict" && rm "$LOCK/spawned" "$LOCK/verdict"; }; then
+	echo "test-lock: cannot make the spawn pipes in $LOCK" >&2
 	exit 1
 fi
 set -m
 (
 	trap - HUP INT QUIT TERM
 	echo >&9
-	exec "$@" 9>&-
+	read -r verdict <&8 || verdict=TERM
+	[ "$verdict" = go ] || exit $((128 + $(kill -l "$verdict")))
+	exec "$@" 8>&- 9>&-
 ) &
 child=$!
 set +m
 until read -r -t "$POLL_S" -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
 exec 9>&-
+echo "${pending:-go}" >&8
+exec 8>&-
 forwarding=1
 [ -z "$pending" ] || on_signal "$pending"
 while :; do

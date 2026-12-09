@@ -163,8 +163,8 @@ for sig in TERM INT HUP QUIT; do
 	rm -f "$TMP/child"
 done
 
-# A signal during the spawn, before the fork or just after it, still reaches the command: a copy of test-lock.sh signals
-# itself at each point, since the window is too short to hit from outside.
+# A signal during the spawn, before the fork or just after it, stops the command before it starts: a copy of
+# test-lock.sh signals itself at each point, since the window is too short to hit from outside.
 for at in 'spawning=1' 'child=$!'; do
 	awk -v at="$at" '{ print } $0 == at { print "kill -HUP $$"; n++ } END { exit n != 1 }' "$LOCK_SH" >"$TMP/spawn-lock.sh" \
 		|| fail "test-lock.sh has no line '$at' to signal at"

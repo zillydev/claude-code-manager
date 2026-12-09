@@ -1,6 +1,6 @@
-//! `TestApp` over the store fixtures: every captured session lists, the Claude ones open through the real input path
-//! to the turns their CLI wrote, the 2,000-turn generator builds a session the app reads whole, and a mutating app
-//! works on a copy.
+//! `TestApp` over the store fixtures: every captured session lists, each opens through the real input path to the turns
+//! its CLI wrote (the Agy one from its database alone, as `agy -p` leaves it), the 2,000-turn generator builds a session
+//! the app reads whole, and a mutating app works on a copy.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};

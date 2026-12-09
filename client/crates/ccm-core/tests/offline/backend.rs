@@ -138,6 +138,17 @@ impl Rig {
         &self.seen
     }
 
+    /// Where `rewind` takes the next `until` back to: just after every event sent so far.
+    pub fn mark(&mut self) -> usize {
+        self.drain().len()
+    }
+
+    /// Makes the next `until` look from `mark` on, for an event another thread may have sent before the one a wait since
+    /// then found (the poller's list ahead of a command's own answer).
+    pub fn rewind(&mut self, mark: usize) {
+        self.cursor = mark;
+    }
+
     /// Waits for the first event after the one the last `until` found that `done` accepts.
     pub fn until(&mut self, what: &str, done: impl Fn(&Event) -> bool) -> Event {
         let from = self.cursor;

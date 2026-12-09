@@ -3,22 +3,24 @@
 //! the `/` menu opening on a command word once a turn told the box the CLI's commands. Each waits (`wait_s`) for the
 //! key the host's state draws.
 
-use crate::support::{Job, Replay, Run, Seed, render_all};
+use std::path::Path;
 
-const SEND: Seed<'static> = Seed::FIXTURES.plays(&[("inbox/notes", reply)]);
-const STOP: Seed<'static> = Seed::FIXTURES.plays(&[("inbox/dark", interrupted)]);
-const ANSWER: Seed<'static> = Seed::FIXTURES.plays(&[("inbox/dark", question)]);
+use crate::support::{Job, Replay, Run, Seed, Who, render_all};
 
-fn reply() -> Replay {
+const SEND: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/notes"), reply)]);
+const STOP: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/dark"), interrupted)]);
+const ANSWER: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/dark"), question)]);
+
+fn reply(_: &Path) -> Replay {
     Replay::new("claude-wire/turn-reply")
 }
 
 /// A reply that streams until the CLI is sent an interrupt.
-fn interrupted() -> Replay {
+fn interrupted(_: &Path) -> Replay {
     Replay::new("claude-wire/turn-interrupt-text")
 }
 
-fn question() -> Replay {
+fn question(_: &Path) -> Replay {
     Replay::new("claude-wire/question")
 }
 

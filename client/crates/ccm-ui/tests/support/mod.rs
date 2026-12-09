@@ -313,13 +313,15 @@ impl Seed {
         app.rt.window_focus(true);
         if mounted {
             let empty = app.ids.is_empty();
+            // Every answer the mount asked for (`Shared::load_once`), so none lands in a test's first single frame.
             let loaded = |rt: &Runtime<State>| {
                 let data = rt.state.data();
-                data.settings.is_some() && data.meta_rev.is_some() && data.agy.is_some() && (empty || !data.rows.is_empty())
+                let composer = data.versions.composer > 0;
+                data.settings.is_some() && data.meta_rev.is_some() && data.agy.is_some() && composer && (empty || !data.rows.is_empty())
             };
-            app.pump_until("the session list, settings and meta", loaded);
+            app.pump_until("the session list, settings, meta and drafts", loaded);
             // The list mounts its rows past the fold over the next frames; a user's first look is at the settled view.
-            app.settle();
+            app.quiet();
         }
         app
     }

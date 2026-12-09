@@ -6,15 +6,17 @@ use super::{box_text, enter, queued_in_host, queued_texts, sent};
 use crate::support::{BEFORE_RESULT, Replay, Seed, click, elements, rect, rect_in, settle, type_text};
 use ccm_domain::SessionState::{Idle, Running};
 
-/// `turn-reply` dying with 134 (an abort) before its result: mid-turn. Not logged: behind `tee` its exit would wait on
-/// stdin.
+/// `turn-reply` dying with 134 (an abort) before its result, held there (hold `end`) so the turn stays Running until
+/// the test releases it: mid-turn. Not logged: behind `tee` its exit would wait on stdin.
 fn crashing() -> Replay {
-    Replay::new("claude-wire/turn-reply").flags(&["--exit-code", "134", "--before", BEFORE_RESULT])
+    Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).flags(&["--exit-code", "134", "--before", BEFORE_RESULT])
 }
 
 #[test]
 fn a_crash_notices_detail_sits_under_its_words_beside_retry_which_sends_continue() {
     let mut app = sent(Seed::new(), crashing(), "Go on.", Running);
+    app.hold("end");
+    app.release("end");
     app.pump_until("the crash's notice", |rt| elements(rt).has("notice-retry"));
     settle(&mut app.rt);
     let words = rect_in(&app.rt, "chat-notice", "words");
@@ -31,8 +33,7 @@ fn a_crash_notices_detail_sits_under_its_words_beside_retry_which_sends_continue
 
 #[test]
 fn a_cli_crash_hands_the_queued_prompts_to_the_box_and_says_so() {
-    let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).flags(&["--exit-code", "134", "--before", BEFORE_RESULT]);
-    let mut app = sent(Seed::new(), play, "Go on.", Running);
+    let mut app = sent(Seed::new(), crashing(), "Go on.", Running);
     app.hold("end");
     for text in ["Then the docs.", "Then the tests."] {
         type_text(&mut app.rt, text);

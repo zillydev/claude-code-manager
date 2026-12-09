@@ -26,10 +26,9 @@ fn open(rt: &mut Runtime<State>, url: &str) {
 fn a_link_selects_its_session_in_the_one_window() {
     let mut app = inbox().start();
     let tokens = app.sid("inbox/tokens");
+    open(&mut app.rt, &link(tokens.as_str()));
+    app.pump_until("the linked session open", |rt| rt.state.active_id() == Some(&tokens));
     let rt = &mut app.rt;
-    open(rt, &link(tokens.as_str()));
-    rt.frame(0.0);
-    assert_eq!(rt.state.active_id(), Some(&tokens));
     let tree = elements(rt);
     assert!(!tree.has("deep-link"), "the session opening says it all");
     assert_eq!(tree.text("session-name"), Some("Tokens"));

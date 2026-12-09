@@ -2,16 +2,18 @@
 //! the close guard's dialog and its buttons, links routed by the backend's router, and the guards that keep a headless
 //! or live run off the user's own folders.
 
+use std::path::Path;
+
 use ccm_core::real::live_log::SHUT_DOWN;
 
-use crate::support::{Job, PASSED, Replay, Seed, bare_of, claim, render_all, script, spawn};
+use crate::support::{Job, PASSED, Replay, Seed, Who, bare_of, claim, render_all, script, spawn};
 
 /// `inbox/login`'s host held mid-turn once the busy scripts send it a prompt; in the idle seed nothing plays for it, so
 /// its host never starts.
-const BUSY: Seed<'static> = IDLE.plays(&[("inbox/login", held)]);
+const BUSY: Seed<'static> = IDLE.plays(&[(Who::Fixture("inbox/login"), held)]);
 const IDLE: Seed<'static> = Seed::FIXTURES;
 
-fn held() -> Replay {
+fn held(_: &Path) -> Replay {
     Replay::new("claude-wire/turn-reply").hold("end", "\"type\":\"result\"")
 }
 

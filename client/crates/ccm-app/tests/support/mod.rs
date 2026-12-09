@@ -56,7 +56,7 @@ pub enum Store {
 }
 
 /// The fixtures a run reads, its session meta (`session-meta.json`, from the laid-out folder and ids) and the traces
-/// its CLIs play, by fixture name.
+/// its CLIs play.
 #[derive(Clone, Copy)]
 pub struct Seed<'a> {
     pub store: Store,
@@ -66,8 +66,17 @@ pub struct Seed<'a> {
 
 /// A run's session meta, from its laid-out folder and ids.
 pub type Meta = fn(&Path, &Ids) -> MetaDoc;
-/// The trace each fixture's CLI plays, by fixture name.
-pub type Plays<'a> = &'a [(&'a str, fn() -> Replay)];
+/// The trace each CLI plays, built in the run's folder (where a trace or the lines it appends can be written).
+pub type Plays<'a> = &'a [(Who<'a>, fn(&Path) -> Replay)];
+
+/// Whose CLI a trace plays.
+#[derive(Clone, Copy)]
+pub enum Who<'a> {
+    /// A laid-out fixture's session, by fixture name.
+    Fixture(&'a str),
+    /// Any Claude session no other trace names: a session the run starts.
+    NewClaude,
+}
 
 impl Seed<'static> {
     pub const FIXTURES: Seed<'static> = Seed { store: Store::Fixtures, meta: None, plays: &[] };
@@ -109,7 +118,11 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
         MetaStore::new(config.meta_json()).save(&MetaDoc::default(), meta(dir, &ids)).unwrap_or_else(|e| panic!("session-meta.json: {e}"));
     }
     let id = |name: &str| ids.get(name).cloned().unwrap_or_else(|| panic!("no fixture {name:?}"));
-    let plays: BTreeMap<For, Replay> = seed.plays.iter().map(|(name, play)| (For::Session(id(name)), play())).collect();
+    let who = |who: &Who| match who {
+        Who::Fixture(name) => For::Session(id(name)),
+        Who::NewClaude => For::AnyClaude,
+    };
+    let plays: BTreeMap<For, Replay> = seed.plays.iter().map(|(name, play)| (who(name), play(dir))).collect();
     let cli = dir.join("cli");
     replay::install(&cli, &plays);
     let path = std::env::var("PATH").unwrap_or_default();
@@ -161,13 +174,13 @@ pub struct Run {
     pub ids: Ids,
 }
 
-/// One headless run on `seed`, an optional script from `tests/scripts/` read at the end or at its mark `at`, a PNG
+/// One headless run on `seed`, a script from `tests/scripts/` read at the end or at its mark `at`, a PNG
 /// unless `tree_only`, and the window's `--size` when not the opening one. `name` names the run's folder and must be
 /// unique in the target.
 pub struct Job<'a> {
     pub name: &'a str,
     pub seed: Seed<'a>,
-    pub script: Option<&'a str>,
+    pub script: &'a str,
     pub tree_only: bool,
     pub size: Option<&'a str>,
     pub at: Option<&'a str>,
@@ -176,7 +189,7 @@ pub struct Job<'a> {
 impl<'a> Job<'a> {
     /// `script` on `seed`, its tree only.
     pub fn walk(name: &'a str, seed: Seed<'a>, script: &'a str) -> Job<'a> {
-        Job { name, seed, script: Some(script), tree_only: true, size: None, at: None }
+        Job { name, seed, script, tree_only: true, size: None, at: None }
     }
 
     /// `walk` in a window every laid-out session's row fits in, so the script's tap on one finds it drawn.
@@ -191,14 +204,23 @@ impl<'a> Job<'a> {
 
     /// `script` on `seed` at `size`, as a PNG and its tree.
     pub fn shot(name: &'a str, seed: Seed<'a>, script: &'a str, size: Option<&'a str>) -> Job<'a> {
-        Job { name, seed, script: Some(script), tree_only: false, size, at: None }
+        Job { name, seed, script, tree_only: false, size, at: None }
     }
 
-    /// The first frame of `seed` at `size` (`WxH` in points, or the opening size), as a PNG and its tree.
+    /// The first frame of `seed` at `size` (`WxH` in points, or the opening size) drawn once the store's first listing
+    /// is in, as a PNG and its tree: discovery runs on the backend's worker, so frame 0 alone can draw an empty list.
     pub fn snap(name: &'a str, seed: Seed<'a>, size: Option<&'a str>) -> Job<'a> {
-        Job { name, seed, script: None, tree_only: false, size, at: None }
+        Job { name, seed, script: LISTED, tree_only: false, size, at: Some("listed") }
     }
 }
+
+/// A script that only waits, at its mark `listed`, for the fixtures' first listing: the top row, `shapes/long-line`'s,
+/// since a keyed mark must be on screen.
+const LISTED: &str = "listed.json";
+
+/// The least `wait_s` a script's first `session:` event may give the store's first listing, which a loaded Mac can take
+/// seconds to discover.
+pub const LISTING_WAIT_S: f64 = 20.0;
 
 pub fn script(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(name)
@@ -295,9 +317,7 @@ pub fn render(job: &Job) -> Run {
     let mut ids = Ids::new();
     let out = spawn(&dir, |command| {
         ids = lay(&job.seed, &dir, command);
-        if let Some(name) = job.script {
-            command.arg("--script").arg(script(name));
-        }
+        command.arg("--script").arg(script(job.script));
         if !job.tree_only {
             command.arg("--snap").arg(&png);
         }

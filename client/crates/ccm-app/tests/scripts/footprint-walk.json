@@ -1,7 +1,7 @@
 [
   {"t": 0.0, "focus": true},
   {"t": 0.0, "type": "mark", "name": "start"},
-  {"t": 0.05, "type": "tap", "key": "session:@SESSION@", "wait_s": 15},
+  {"t": 0.05, "type": "tap", "key": "session:@SESSION@", "wait_s": 20},
   {"t": 3.0, "type": "mark", "name": "idle"},
   {"t": 4.0, "type": "wheel", "key": "transcript-scroll", "dy": 100000},
   {"t": 4.05, "type": "wheel", "key": "transcript-scroll", "dy": 100000},

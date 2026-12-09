@@ -119,6 +119,7 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
         rig.send(Command::Meta(MetaCommand::SetNote { session, note: Some("keep?".into()) }));
     }
     let stranger = sid("99999999-9999-4999-8999-999999999999");
+    let deleting = rig.mark();
     rig.send(Command::Delete { sessions: vec![sid(RICH_ID), agy.clone(), stranger.clone()] });
     let Event::Deleted { sessions, refused, .. } = rig.until("the delete", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
     assert_eq!(sessions, [sid(RICH_ID), agy.clone()]);
@@ -127,6 +128,9 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
     let meta = meta.unwrap_or_else(|| panic!("no meta"));
     assert!(meta.sessions.contains_key(RICH_ID) && !meta.sessions.contains_key(agy.as_str()), "only Agy's meta goes: {meta:?}");
     assert!(rig.dirs().claude.join(".trash/claude-code-manager").is_dir(), "Claude's went to the root's trash");
+    // The poller's pass can list the trashed files before the worker sends `Deleted`, and then the worker's own pass has
+    // nothing new to send.
+    rig.rewind(deleting);
     rig.sessions_until("an empty list", <[_]>::is_empty);
 }
 

@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta};
+use serde_json::Value;
 
-use crate::support::{Ids, Job, Seed, TALL, render, render_all, replies};
+use crate::support::{Ids, Job, LISTING_WAIT_S, Seed, TALL, render, render_all, replies, script};
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -179,5 +180,25 @@ fn the_tool_cards_session_snaps_open_at_both_window_widths() {
         let drawn = run.tree.0.iter().filter(|e| !e.exiting && e.text.is_some() && e.path.contains("/reading-column/"));
         let lowest = drawn.max_by(|a, b| a.top.total_cmp(&b.top)).and_then(|e| e.text.as_deref());
         assert!(lowest.is_some_and(|t| t.starts_with("TodoWrite: not done.")), "it opened at its last reply: {lowest:?}");
+    }
+}
+
+#[test]
+fn every_script_waits_out_the_first_listing_before_its_first_row() {
+    let dir = script("");
+    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap_or_else(|e| panic!("{}: {e}", dir.display())).path();
+        let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let events = parsed.get("events").unwrap_or(&parsed).as_array().cloned().unwrap_or_default();
+        let first = events.iter().find(|e| e["key"].as_str().is_some_and(|k| k.starts_with("session:")));
+        let Some(first) = first else { continue };
+        let waits = first["wait_s"].as_f64().unwrap_or_default();
+        assert!(
+            waits >= LISTING_WAIT_S,
+            "{}: its first session row ({}) waits {waits} s; the store lists on the backend's worker, so give it \"wait_s\": {LISTING_WAIT_S}",
+            path.display(),
+            first["key"]
+        );
     }
 }

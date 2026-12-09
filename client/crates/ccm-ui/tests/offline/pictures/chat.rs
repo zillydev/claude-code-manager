@@ -52,6 +52,47 @@ pub const SHORT: [Case; 3] = [
     Case { name: "chat-short-start", seed: plain, setup: start_typed, shows: &["composer-box"], sidebar: false },
 ];
 
+/// At the smallest window in 16 pt type, where the pane is under 30 em (`Theme::chat_narrow`): the chip's tail, the
+/// context figure and the activity row's tokens and cause drop out, while a turn runs and once it ended.
+pub const NARROW_PANE: [Case; 2] = [
+    Case {
+        name: "chat-narrow-running",
+        seed: || large(streaming()),
+        setup: narrow_streaming,
+        shows: &["dock", "activity-mark", "chat-action", "chip-text"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-narrow-ended",
+        seed: || large(Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply"))),
+        setup: narrow_ended,
+        shows: &["dock", "activity-ended", "chip-text"],
+        sidebar: false,
+    },
+];
+
+/// `seed` in 16 pt type, the size `NARROW_PANE` needs.
+fn large(seed: Seed) -> Seed {
+    seed.settings(|c| c.typography.font_size = 16)
+}
+
+/// Fails unless the main pane is narrow, so a `NARROW_PANE` case can never draw the wide layout unnoticed.
+fn assert_narrow(app: &TestApp) {
+    let [_, _, w, _] = crate::support::rect(&app.rt, "main");
+    let t = ccm_ui::tokens::theme(app.rt.state.config(), true);
+    assert!(t.chat_narrow(w), "the pane is {w} pt wide, not under 30 em: give the case a larger font or a smaller window");
+}
+
+fn narrow_streaming(app: &mut TestApp, size: (f32, f32)) {
+    claude_streaming(app, size);
+    assert_narrow(app);
+}
+
+fn narrow_ended(app: &mut TestApp, _: (f32, f32)) {
+    replied(app, Idle);
+    assert_narrow(app);
+}
+
 /// `HOSTED`'s reply held before its result: streamed, not ended.
 fn streaming() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT))

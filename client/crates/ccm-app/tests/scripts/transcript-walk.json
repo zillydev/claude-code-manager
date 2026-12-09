@@ -1,6 +1,6 @@
 [
   {"t": 0.0, "focus": true},
-  {"t": 0.1, "type": "tap", "key": "session:f00e3ed1-b98c-4998-a36d-637a9b87021e", "wait_s": 1},
+  {"t": 0.1, "type": "tap", "key": "session:f00e3ed1-b98c-4998-a36d-637a9b87021e", "wait_s": 20},
   {"t": 0.8, "type": "key", "name": "f", "cmd": true},
   {"t": 1.0, "type": "type", "text": "the"},
   {"t": 1.6, "type": "key", "name": "Enter"},

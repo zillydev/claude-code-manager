@@ -265,8 +265,9 @@ fn the_quit_waits_for_a_close_already_in_flight_until_its_deadline() {
     let began = Instant::now();
     h.hosts.shutdown();
     let waited = began.elapsed();
-    release.send(()).ok();
+    // Before the release: once released, the close may finish before an assert after it reads `closed`.
     assert!(!slow.closed(), "the close stayed blocked through the quit");
+    release.send(()).ok();
     assert!(waited >= timing::EXIT_AFTER_FLUSH, "shutdown returned after {waited:?}, before the in-flight close or its deadline");
 }
 
