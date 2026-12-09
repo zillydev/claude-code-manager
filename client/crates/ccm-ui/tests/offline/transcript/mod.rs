@@ -7,6 +7,7 @@ mod branches;
 mod capture;
 mod cards;
 mod deltas;
+mod diagrams;
 mod diffs;
 mod find;
 mod find_diffs;

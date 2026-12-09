@@ -1,14 +1,14 @@
 //! The transcript's picture cases: the 2,000-turn session at its newest turn (↑ alone over it) and scrolled up (both jump
 //! buttons), `torture-formatting` at its end and scrolled to each stress row (its RTL and emoji lines, the wide table,
 //! the nested quotes and lists, the unbroken token and long link, the code block, the RTL prompt, the empty-looking line
-//! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, and the
-//! generated screenshots session at its prompt's images and at its tool result's.
+//! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, the
+//! generated screenshots session at its prompt's images and at its tool result's, and a reply's Mermaid flowchart.
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, settle};
 use crate::test_app::screenshots::{NAME, PROMPT, with_screenshots};
 
-pub const CASES: [Case; 17] = [
+pub const CASES: [Case; 18] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -38,11 +38,13 @@ pub const CASES: [Case; 17] = [
         shows: &["result-images"],
         sidebar: false,
     },
+    Case { name: "transcript-mermaid", seed: plain, setup: |app, _| open(app, MERMAID), shows: &["transcript-scroll"], sidebar: false },
 ];
 
 pub(super) const TORTURE: &str = "torture-formatting";
 pub(super) const CLAUDE: &str = "claude-tool-cards";
 pub(super) const AGY: &str = "agy-tool-cards";
+const MERMAID: &str = "shapes/mermaid";
 
 const fn torture_at(name: &'static str, setup: fn(&mut TestApp, (f32, f32))) -> Case {
     Case { name, seed: plain, setup, shows: &["transcript-scroll"], sidebar: false }

@@ -28,16 +28,13 @@ use ccm_domain::{SessionId, SessionRow};
 use ccm_ui::State;
 use rune::{App, Env, Runtime};
 
-pub use fixtures::{Ids, long_session, messages};
+pub use fixtures::{Ids, NOW_MS, long_session, messages};
 pub use replay::{For, Replay};
 
 /// Bounds every wait: only a stuck backend or view reaches it.
 pub const NEVER: Duration = Duration::from_secs(20);
 /// How long the backend must stay quiet before `pump_until` moves the clocks on to a timer.
 const QUIET: Duration = Duration::from_millis(25);
-
-/// What the backend's clock reads at the start: 2026-12-07T00:00:00Z, after every fixture's newest line.
-pub const NOW_MS: i64 = 1_796_601_600_000;
 
 /// At most this many frames settle a started app's first view.
 const SETTLE_FRAMES: usize = 8;

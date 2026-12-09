@@ -9,6 +9,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
 
+/// What the backend's clock reads at the start: 2026-12-07T00:00:00Z, after every fixture's newest line.
+pub const NOW_MS: i64 = 1_796_601_600_000;
+
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ccm-core/tests/fixtures");
 
 /// Each laid-out session's id by its fixture's name (`claude-edit-diff`, `lineage-family/fork-a`, `agy-tool-cards`).
@@ -77,6 +80,15 @@ fn parse_session_template(name: String, file: &Path, companion: Option<PathBuf>)
     let id = head["sessionId"].as_str().unwrap_or_default().to_owned();
     let orig_cwd = head["cwd"].as_str().unwrap_or_default().to_owned();
     let newest_ms = lines.iter().filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).max();
+    if let Some(ms) = newest_ms.filter(|&ms| ms >= NOW_MS) {
+        panic!(
+            "{}: its newest line ({}) is not before the backend's clock NOW_MS ({}), so it outranks a turn a test lands \
+             now: shift the capture's timestamps into the other captures' window (as MANIFEST.txt says of shapes/mermaid)",
+            file.display(),
+            iso(ms),
+            iso(NOW_MS)
+        );
+    }
     SessionTemplate { name, id, orig_cwd, newest_ms, raw_text, companion }
 }
 

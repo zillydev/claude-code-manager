@@ -3289,6 +3289,7 @@ dependencies = [
  "rune",
  "rune-headless",
  "rune-highlights",
+ "rune-mermaid",
  "rune-motion",
  "unicode-segmentation",
 ]
@@ -3328,6 +3329,15 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rune-mermaid"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9adfeafe5925e15ac28a39106fb03c13847b9d90#9adfeafe5925e15ac28a39106fb03c13847b9d90"
+dependencies = [
+ "procwatch",
+ "rune",
 ]
 
 [[package]]

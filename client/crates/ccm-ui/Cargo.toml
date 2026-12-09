@@ -9,8 +9,8 @@ publish.workspace = true
 ccm-domain.workspace = true
 ccm-core.workspace = true
 rune.workspace = true
-# `markdown` adds rune_kit::Markdown; DiffView is in the default build.
-rune-kit = { workspace = true, features = ["markdown"] }
+# `markdown` adds rune_kit::Markdown; `mermaid` draws ```mermaid fences in it natively. DiffView is in the default build.
+rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 pulldown-cmark.workspace = true
 # Tool cards read the calls' JSON input; images arrive base64 in the session file.
 serde_json.workspace = true

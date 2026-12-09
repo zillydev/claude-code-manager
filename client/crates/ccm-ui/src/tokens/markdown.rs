@@ -200,6 +200,11 @@ fn base(t: &Theme) -> MarkdownStyle {
         .table_flush_left(false)
         .table_full_width(true)
         .table_scroll_bar(p.thumb, p.thumb_hover)
+        // A ```mermaid diagram sits on a code block's card, its labels in the reply's type so they follow its size.
+        .diagram_surface(p.bg, p.border, p.surface)
+        .diagram(p.surface, p.border, p.muted)
+        .diagram_hover(p.text, false)
+        .diagram_font(f.prose)
         // A ```diff fence is highlighted as `index.css`'s hljs colours it: coloured lines, no fill.
         .diff(Color::TRANSPARENT, Color::TRANSPARENT)
         .diff_text(p.syn.tag, p.danger)
