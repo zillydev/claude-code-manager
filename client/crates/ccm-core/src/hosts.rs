@@ -4,7 +4,7 @@
 //! It runs the domain machines and nothing else decides: the `HostRegistry` (one host per session, spawned lazily on
 //! the first `Send`, never on open; generations, numbering, phases), a `Queue` per session (what to write and when, and
 //! what goes back to the composer), a `RequestLock` per session (one answer in flight; Close refused while the user is
-//! asked) and the focus `Router` (window ownership, the close guard, links). A driver event goes: sink →
+//! asked) and the focus `Router` (each host's home window, the close guard, links). A driver event goes: sink →
 //! `HostRegistry::observe` (drops a replaced host's events, numbers them, authors phases) → the machines → driver
 //! inputs → `Event::Chat`, plus `Event::Activity` whenever a session's run state or phase changes.
 //!
@@ -171,7 +171,15 @@ impl Hosts {
         self.inner.lock().activity.clone()
     }
 
-    /// Whether `window` (or, with `None`, the app) may close: blocked while a host it owns runs or asks the user.
+    /// `activity`, each host with its home window's OS number (`session-status.json`'s `window`). Both are read under
+    /// one lock, so a closing window's hosts move straight to the number of the window that took them.
+    pub fn activity_numbered(&self) -> Vec<(ccm_domain::backend::SessionActivity, Option<i64>)> {
+        let state = self.inner.lock();
+        state.activity.iter().map(|a| (a.clone(), state.router.status_window(&a.session))).collect()
+    }
+
+    /// Whether `window` (or, with `None`, the app) may close: blocked while a host the close would end runs or asks the
+    /// user. A window ends hosts only when it is the last one open.
     pub fn guard(&self, window: Option<&str>) -> CloseDecision {
         let state = self.inner.lock();
         match window.and_then(WindowKey::parse) {

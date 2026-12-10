@@ -53,7 +53,7 @@ impl Step<'_> {
             ChatCommand::SendNow { prompt } => self.queue(session, prompt.map_or(QueueInput::SendNow, |prompt| QueueInput::Arm { prompt })),
             ChatCommand::Withdraw { prompt } => self.queue(session, QueueInput::Withdraw { prompt }),
             ChatCommand::Stop => self.queue(session, QueueInput::Stop),
-            ChatCommand::Answer { request, answer } => self.answer_card(session, request, answer),
+            ChatCommand::Answer { request, answer } => self.answer_card(session, window, request, answer),
             ChatCommand::SetModel { model } => self.set(session, "set model", DriverInput::SetModel { model }),
             ChatCommand::SetEffort { effort } => self.set(session, "set effort", DriverInput::SetEffort { effort }),
             ChatCommand::SetMode { mode } => self.set(session, "set mode", DriverInput::SetMode { mode }),
@@ -75,25 +75,26 @@ impl Step<'_> {
         }
     }
 
-    /// A prompt: the window's claim on the host decides whether it spawns one, reuses its own, or is refused.
+    /// A prompt from any open window: it spawns the session's host or hands it to the running one, and the window
+    /// becomes the host's home.
     fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
         if self.st.quitting {
             return self.refuse_send(session, prompt, text, "the app is quitting", false);
         }
-        let Some(owner) = WindowKey::parse(window).filter(|k| self.st.router.windows().any(|w| w == k)) else {
+        let Some(window) = WindowKey::parse(window).and_then(|k| self.st.router.home_for(&k).cloned()) else {
             return self.refuse_send(session, prompt, text, format!("window {window} is not open"), false);
         };
         if let Err(why) = self.session(session) {
             return self.refuse_send(session, prompt, text, why, true);
         }
-        match self.st.registry.claim(session, window) {
+        match self.st.registry.claim(session) {
             Claim::Spawn { host, starting } => {
                 if let Some(minted) = self.st.minted.get_mut(session) {
                     minted.hosted = true;
                 }
                 self.emit(Event::Chat(*starting));
                 self.st.generations.insert(host, session.clone());
-                self.router(RouterInput::HostStarted { session: session.clone(), owner });
+                self.router(RouterInput::HostStarted { session: session.clone(), window });
                 let started = self.start(session, host);
                 self.submit(session, prompt, text, images);
                 if let Err(why) = started {
@@ -112,8 +113,10 @@ impl Step<'_> {
                     self.observe(session, host, ChatEvent::Exit { exit });
                 }
             }
-            Claim::Reuse { .. } => self.submit(session, prompt, text, images),
-            Claim::Busy { owner } => self.refuse_send(session, prompt, text, format!("window {owner} hosts this session"), true),
+            Claim::Reuse { .. } => {
+                self.router(RouterInput::HostTouched { session: session.clone(), window });
+                self.submit(session, prompt, text, images);
+            }
             Claim::Wait => {
                 self.refuse_send(session, prompt, text, "the session's last host is still closing; send again in a moment", true);
             }
@@ -175,7 +178,8 @@ impl Step<'_> {
     /// An answer refused for a card the host no longer holds (the CLI withdrew it as the answer left, or no host runs)
     /// settles as failed, so the window's lock, which set its flight before the answer left, lets go of it and hands
     /// back what was typed into the card. A second answer to the card already in flight is only refused.
-    fn answer_card(&mut self, session: &SessionId, request: String, answer: RequestAnswer) {
+    /// An answer on its way to the CLI makes `window` the host's home; a refused one leaves the home where it was.
+    fn answer_card(&mut self, session: &SessionId, window: &str, request: String, answer: RequestAnswer) {
         let (effects, flying) = match self.st.sessions.get_mut(session) {
             Some(s) => {
                 let flying = s.lock.in_flight() == Some(request.as_str());
@@ -185,9 +189,14 @@ impl Step<'_> {
         };
         match effects.as_slice() {
             [LockEffect::Refuse(error)] if !flying => {
-                self.note(session, ChatEvent::RequestSettled { request, ok: false, error: Some(error.clone()) });
+                self.note(session, ChatEvent::RequestSettled { request: request.clone(), ok: false, error: Some(error.clone()) });
             }
             _ => self.lock_effects(session, effects),
+        }
+        // `flying` was another answer's flight; one the driver refused has already settled and let go.
+        let sent = !flying && self.st.sessions.get(session).is_some_and(|s| s.lock.in_flight() == Some(request.as_str()));
+        if sent && let Some(window) = WindowKey::parse(window) {
+            self.router(RouterInput::HostTouched { session: session.clone(), window });
         }
     }
 

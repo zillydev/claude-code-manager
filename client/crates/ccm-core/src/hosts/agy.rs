@@ -249,10 +249,10 @@ impl Step<'_> {
             self.st.minted.insert(to.clone(), minted);
         }
         self.st.generations.insert(host, to.clone());
-        let owner = self.st.router.host_owner(from).cloned();
+        let home = self.st.router.home_window(from).cloned();
         self.router(RouterInput::HostEnded { session: from.clone() });
-        if let Some(owner) = owner {
-            self.router(RouterInput::HostStarted { session: to.clone(), owner });
+        if let Some(window) = home {
+            self.router(RouterInput::HostStarted { session: to.clone(), window });
         }
         self.emit(Event::SessionRekeyed { from: from.clone(), to: to.clone() });
     }

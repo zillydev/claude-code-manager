@@ -1,20 +1,18 @@
-//! One host per session, app-wide: who owns it, which generation runs, where it is in its life, and the numbering of
-//! its events. The core calls it under one lock, so two windows racing on a session can never both spawn.
+//! One host per session, app-wide: which generation runs, where it is in its life, and the numbering of its events. Any
+//! window may drive it; the core calls the registry under one lock, so two windows racing on a session never both spawn.
 
 use std::collections::BTreeMap;
 
 use crate::backend::chat::{ChatEnvelope, ChatEvent, HostPhase};
 use crate::session::SessionId;
 
-/// A window's claim on a session's host, before it sends.
+/// A send's claim on a session's host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Claim {
     /// No host runs: start one as generation `host`. `starting` (`Phase::Starting`, seq 1) is its first event.
     Spawn { host: u64, starting: Box<ChatEnvelope> },
-    /// This window's host is up (or starting): hand it the input.
+    /// The host is up (or starting): hand it the input.
     Reuse { host: u64 },
-    /// Another window's host owns the session.
-    Busy { owner: String },
     /// The previous host is being torn down or has not been released: claim again after `release`.
     Wait,
 }
@@ -32,8 +30,6 @@ pub struct Closing {
 pub struct HostSlot {
     /// The generation: new and larger for every spawn, app-wide.
     pub host: u64,
-    /// The key of the window that claimed it.
-    pub owner: String,
     /// `Starting`, `Live`, `Closing` or `Exited`; a released host has no slot.
     pub phase: HostPhase,
     /// The last seq given to this host's events.
@@ -55,16 +51,15 @@ impl HostRegistry {
         HostRegistry::default()
     }
 
-    /// Decides what `window`'s send to `session` does. Only `Spawn` changes the registry.
-    pub fn claim(&mut self, session: &SessionId, window: &str) -> Claim {
+    /// Decides what a send to `session` does. Only `Spawn` changes the registry.
+    pub fn claim(&mut self, session: &SessionId) -> Claim {
         match self.slots.get(session) {
             Some(slot) if matches!(slot.phase, HostPhase::Closing | HostPhase::Exited) => Claim::Wait,
-            Some(slot) if slot.owner == window => Claim::Reuse { host: slot.host },
-            Some(slot) => Claim::Busy { owner: slot.owner.clone() },
+            Some(slot) => Claim::Reuse { host: slot.host },
             None => {
                 self.last_host += 1;
                 let host = self.last_host;
-                let slot = HostSlot { host, owner: window.to_string(), phase: HostPhase::Starting, seq: 0, heard: false };
+                let slot = HostSlot { host, phase: HostPhase::Starting, seq: 0, heard: false };
                 let slot = self.slots.entry(session.clone()).or_insert(slot);
                 let starting = stamp(session, slot, ChatEvent::Phase { phase: HostPhase::Starting });
                 Claim::Spawn { host, starting: Box::new(starting) }
@@ -121,12 +116,6 @@ impl HostRegistry {
         slot.phase = HostPhase::Closing;
         let envelope = stamp(session, slot, ChatEvent::Phase { phase: HostPhase::Closing });
         Some(Closing { session: session.clone(), host: slot.host, envelope })
-    }
-
-    /// A window closed: every host it owns starts closing.
-    pub fn close_window(&mut self, window: &str) -> Vec<Closing> {
-        let owned: Vec<SessionId> = self.slots.iter().filter(|(_, slot)| slot.owner == window).map(|(id, _)| id.clone()).collect();
-        owned.iter().filter_map(|session| self.close(session)).collect()
     }
 
     /// The app quits: every host starts closing.

@@ -114,16 +114,16 @@ fn card(s: &State, h: &OpenHost, t: &Theme) -> El {
         whose.push_str("· ");
     }
     let from = whose.len();
-    whose.push_str(match (&h.owner, h.here) {
+    whose.push_str(match (&h.home, h.here) {
         (_, true) => "this window",
         (Some(_), false) => "other window",
         (None, false) => "no window",
     });
     // Another window's name reads as a link to it, as the Tauri app underlines it.
-    let spans = if h.owner.is_some() && !h.here { vec![Span::new(from, whose.len()).underline(t.p.muted)] } else { Vec::new() };
+    let spans = if h.home.is_some() && !h.here { vec![Span::new(from, whose.len()).underline(t.p.muted)] } else { Vec::new() };
     let facts = facts.child(rich(whose, spans).key("window").font(t.font.caption).color(t.p.muted));
-    let (to_show, owner) = (host.session.clone(), h.owner.clone());
-    let says = if h.here || h.owner.is_none() { format!("Open {name} here") } else { format!("Show {name} in its window") };
+    let (to_show, home) = (host.session.clone(), h.home.clone());
+    let says = if h.here || h.home.is_none() { format!("Open {name} here") } else { format!("Show {name} in its window") };
     let card = col()
         .key(format!("host:{}", host.session))
         .label(says)
@@ -137,5 +137,5 @@ fn card(s: &State, h: &OpenHost, t: &Theme) -> El {
         .border(size::BORDER, t.p.border)
         .hover_border(t.p.accent)
         .focus_border(t.p.accent);
-    button(card).on_press(move |s: &mut State| s.switch_to(&to_show, owner.as_ref())).child(title).child(facts)
+    button(card).on_press(move |s: &mut State| s.switch_to(&to_show, home.as_ref())).child(title).child(facts)
 }

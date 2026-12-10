@@ -114,11 +114,11 @@ impl HostWatch {
     }
 }
 
-/// The open windows as the status file needs them: each one's OS window number, the session it shows, and which one
-/// has focus. Only the focused window's session is being read: one behind another app or on another Space is not.
+/// The open windows as the status file's read tracking needs them: the session each shows, and which one has focus.
+/// Only the focused window's session is being read: one behind another app or on another Space is not. Window numbers
+/// are the hosts' router's, read with each host's home window.
 #[derive(Default)]
 pub(super) struct Windows {
-    pub(super) numbers: BTreeMap<String, i64>,
     shows: BTreeMap<String, SessionId>,
     focused: Option<String>,
 }
@@ -134,9 +134,6 @@ impl Windows {
         use ccm_domain::Command;
         let before = self.read().cloned();
         match command {
-            Command::WindowOpened { key, window_number: Some(number) } => {
-                self.numbers.insert(key.clone(), *number);
-            }
             Command::WindowShows { key, session: Some(session) } => {
                 self.shows.insert(key.clone(), session.clone());
             }
@@ -144,7 +141,6 @@ impl Windows {
                 self.shows.remove(key);
             }
             Command::WindowClosed { key } => {
-                self.numbers.remove(key);
                 self.shows.remove(key);
                 self.focused.take_if(|f| f == key);
             }

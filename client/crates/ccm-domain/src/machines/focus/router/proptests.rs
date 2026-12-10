@@ -21,6 +21,8 @@ enum Op {
     Show(usize, Option<usize>),
     Close(usize),
     HostStart(usize, usize),
+    /// A send or answer to session `.0` from window `.1`.
+    HostTouch(usize, usize),
     HostRun(usize, SessionState),
     HostEnd(usize),
     Link(usize, u64),
@@ -41,6 +43,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         (w(), prop::option::of(s())).prop_map(|(w, s)| Op::Show(w, s)),
         w().prop_map(Op::Close),
         (s(), w()).prop_map(|(s, w)| Op::HostStart(s, w)),
+        (s(), w()).prop_map(|(s, w)| Op::HostTouch(s, w)),
         (s(), state()).prop_map(|(s, st)| Op::HostRun(s, st)),
         s().prop_map(Op::HostEnd),
         (s(), 0..3_000u64).prop_map(|(s, dt)| Op::Link(s, dt)),
@@ -60,7 +63,9 @@ struct Model {
     live: BTreeSet<WindowKey>,
     numbers: BTreeMap<WindowKey, i64>,
     shows: BTreeMap<WindowKey, SessionId>,
+    /// Each host's home window and run state.
     hosts: BTreeMap<SessionId, (WindowKey, SessionState)>,
+    last_focused: Option<WindowKey>,
     clock: u64,
     last_link: Option<(SessionId, u64)>,
 }
@@ -70,8 +75,15 @@ impl Model {
         (!self.issued.is_empty()).then(|| self.issued[n % self.issued.len()].clone())
     }
 
-    fn busy(&self, owner: Option<&WindowKey>) -> usize {
-        self.hosts.values().filter(|(o, run)| owner.is_none_or(|w| w == o) && run.is_busy()).count()
+    /// The busy hosts a close of `window` (or, with `None`, the quit) would end: every one, unless a window remains.
+    fn busy(&self, window: Option<&WindowKey>) -> usize {
+        let ends = window.is_none_or(|w| self.live.iter().all(|k| k == w));
+        if ends { self.hosts.values().filter(|(_, run)| run.is_busy()).count() } else { 0 }
+    }
+
+    /// Where a closed window's hosts go: the last focused, else `main`, else the oldest.
+    fn fallback(&self) -> Option<WindowKey> {
+        self.last_focused.clone().or_else(|| self.live.iter().min_by_key(|k| (!k.is_main(), k.nonce())).cloned())
     }
 }
 
@@ -88,7 +100,8 @@ fn input(m: &mut Model, op: &Op) -> Option<RouterInput> {
         Op::Focus(w) => RouterInput::Focused { window: m.key(w)? },
         Op::Show(w, s) => RouterInput::Shows { window: m.key(w)?, session: s.map(sid) },
         Op::Close(w) => RouterInput::Closed { window: m.key(w)? },
-        Op::HostStart(s, w) => RouterInput::HostStarted { session: sid(s), owner: m.key(w)? },
+        Op::HostStart(s, w) => RouterInput::HostStarted { session: sid(s), window: m.key(w)? },
+        Op::HostTouch(s, w) => RouterInput::HostTouched { session: sid(s), window: m.key(w)? },
         Op::HostRun(s, run) => RouterInput::HostRun { session: sid(s), run },
         Op::HostEnd(s) => RouterInput::HostEnded { session: sid(s) },
         Op::Link(s, dt) => {
@@ -106,14 +119,29 @@ fn apply(m: &mut Model, input: &RouterInput) -> bool {
             Some(s) => drop(m.shows.insert(window.clone(), s.clone())),
             None => drop(m.shows.remove(window)),
         },
-        RouterInput::Closed { window } => {
+        RouterInput::Focused { window } if m.live.contains(window) => m.last_focused = Some(window.clone()),
+        RouterInput::Closed { window } if m.live.contains(window) => {
             m.live.remove(window);
             m.numbers.remove(window);
             m.shows.remove(window);
-            m.hosts.retain(|_, (owner, _)| owner != window);
+            if m.last_focused.as_ref() == Some(window) {
+                m.last_focused = None;
+            }
+            match m.fallback() {
+                Some(survivor) => m.hosts.values_mut().filter(|(home, _)| home == window).for_each(|h| h.0 = survivor.clone()),
+                None => m.hosts.clear(),
+            }
         }
-        RouterInput::HostStarted { session, owner } if m.live.contains(owner) => {
-            m.hosts.insert(session.clone(), (owner.clone(), SessionState::Idle));
+        RouterInput::HostStarted { session, window } => {
+            let home = if m.live.contains(window) { Some(window.clone()) } else { m.fallback() };
+            if let Some(home) = home {
+                m.hosts.insert(session.clone(), (home, SessionState::Idle));
+            }
+        }
+        RouterInput::HostTouched { session, window } if m.live.contains(window) => {
+            if let Some(host) = m.hosts.get_mut(session) {
+                host.0 = window.clone();
+            }
         }
         RouterInput::HostRun { session, run } => {
             if let Some(host) = m.hosts.get_mut(session) {
@@ -154,14 +182,14 @@ proptest! {
             let effects = r.step(input.clone());
             let released: Vec<&RouterEffect> = effects.iter().filter(|e| matches!(e, RouterEffect::ReleaseHosts { .. })).collect();
             match &input {
-                RouterInput::Closed { window } => {
-                    let owned: Vec<SessionId> = m.hosts.iter().filter(|(_, (o, _))| o == window).map(|(s, _)| s.clone()).collect();
-                    let want = (!owned.is_empty()).then(|| RouterEffect::ReleaseHosts { window: window.clone(), sessions: owned });
-                    prop_assert_eq!(released, want.iter().collect::<Vec<_>>());
+                RouterInput::Closed { window } if m.live.len() == 1 && m.live.contains(window) => {
+                    let all: Vec<SessionId> = m.hosts.keys().cloned().collect();
+                    let want = (!all.is_empty()).then(|| RouterEffect::ReleaseHosts { window: window.clone(), sessions: all });
+                    prop_assert_eq!(released, want.iter().collect::<Vec<_>>(), "the last window's close ends every host");
                 }
-                RouterInput::HostStarted { session, owner } if !m.live.contains(owner) => {
-                    let want = RouterEffect::ReleaseHosts { window: owner.clone(), sessions: vec![session.clone()] };
-                    prop_assert_eq!(released, vec![&want], "a host for a closed window was kept");
+                RouterInput::HostStarted { session, window } if m.live.is_empty() => {
+                    let want = RouterEffect::ReleaseHosts { window: window.clone(), sessions: vec![session.clone()] };
+                    prop_assert_eq!(released, vec![&want], "a host with no window left to hold it was kept");
                 }
                 _ => prop_assert!(released.is_empty()),
             }
@@ -176,11 +204,11 @@ proptest! {
             for key in &m.issued {
                 prop_assert_eq!(r.window_number(key), m.numbers.get(key).copied(), "{} has the wrong number", key);
             }
-            for (session, (owner, _)) in &m.hosts {
-                prop_assert!(m.live.contains(owner));
-                prop_assert_eq!(r.status_window(session), m.numbers.get(owner).copied(), "status names another number");
+            for (session, (home, _)) in &m.hosts {
+                prop_assert!(m.live.contains(home), "{} is homed on a closed window", session);
+                prop_assert_eq!(r.status_window(session), m.numbers.get(home).copied(), "status names another number");
             }
-            prop_assert!(r.last_focused().is_none_or(|k| m.live.contains(k)));
+            prop_assert_eq!(r.last_focused(), m.last_focused.as_ref());
 
             let opens: Vec<(&Option<WindowKey>, &SessionId)> = effects
                 .iter()

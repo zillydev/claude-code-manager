@@ -9,14 +9,14 @@ use ccm_core::timing;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, PromptStage, RunState};
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{ANSWER_IN_FLIGHT, ANSWER_UNKNOWN};
-use ccm_domain::session::{Provider, SessionState};
+use ccm_domain::session::{Provider, SessionId, SessionState};
 use ccm_domain::{CloseDecision, Command, Event};
 
 use super::script::{Factory, Scripted, next};
 use super::{Harness, OTHER};
 use crate::{MAIN, NEVER};
 
-fn card(id: &str) -> RequestCard {
+pub(super) fn card(id: &str) -> RequestCard {
     let allow = PermissionOption { id: "allow".into(), label: "Allow".into(), kind: PermissionKind::AllowOnce, warning: None };
     let body = Permission {
         tool: "Bash".into(),
@@ -29,16 +29,15 @@ fn card(id: &str) -> RequestCard {
     RequestCard { id: id.into(), source: RequestSource::ClaudePermission, body: RequestBody::Permission(body), agent: None }
 }
 
-fn allow() -> RequestAnswer {
+pub(super) fn allow() -> RequestAnswer {
     RequestAnswer::Permit { option: "allow".into(), reason: None }
 }
 
 #[test]
-fn a_host_spawns_on_the_first_send_only_and_another_window_is_busy() {
+fn a_host_spawns_on_the_first_send_only_and_every_send_after_reaches_it() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
-    h.window(OTHER);
     let s = h.session(Provider::Claude);
     h.chat(&s, MAIN, ChatCommand::Snapshot);
     h.cmd(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
@@ -50,12 +49,9 @@ fn a_host_spawns_on_the_first_send_only_and_another_window_is_busy() {
     assert_eq!(host.prompts(), [("one".to_string(), false)]);
     assert!(h.chats(&s).contains(&ChatEvent::Phase { phase: HostPhase::Starting }));
 
-    h.send(&s, OTHER, "from elsewhere");
-    let refusals = h.refusals(&s);
-    assert!(refusals.iter().any(|(what, why)| what == "send" && why.contains(MAIN)), "{refusals:?}");
     h.send(&s, MAIN, "two");
     assert!(started.try_recv().is_err(), "one host per session app-wide");
-    assert_eq!(host.prompts().len(), 2, "the owner's send reaches its host");
+    assert_eq!(host.prompts().len(), 2, "a later send reaches the same host");
     let activity = h.hosts.activity();
     assert_eq!((activity.len(), activity[0].window.as_deref(), activity[0].phase), (1, Some(MAIN), HostPhase::Starting));
 }
@@ -177,19 +173,17 @@ fn an_answer_to_a_card_the_cli_withdrew_as_it_left_settles_as_failed() {
 }
 
 #[test]
-fn a_send_the_host_refuses_drops_its_row_and_hands_its_text_back_to_the_box() {
+fn a_refused_send_drops_its_row_and_hands_its_text_back_to_the_box() {
     let (factory, _started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
-    h.window(OTHER);
-    let s = h.session(Provider::Claude);
-    h.send(&s, MAIN, "first");
-    let refused = h.send(&s, OTHER, "refactor X");
+    let s = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let refused = h.send(&s, MAIN, "refactor X");
     let events = h.chats(&s);
     let at = events.iter().position(|e| *e == ChatEvent::Prompt { prompt: refused.clone(), stage: PromptStage::Cancelled });
     let back = ChatEvent::Returned { texts: vec!["refactor X".into()], prompts: vec![refused] };
     assert!(at.is_some_and(|at| events.get(at + 1) == Some(&back)), "the row goes, then its text comes back: {events:#?}");
-    assert!(h.refusals(&s).iter().any(|(what, why)| what == "send" && why.contains("hosts this session")));
+    assert!(h.refusals(&s).iter().any(|(what, why)| what == "send" && why.contains("is known")), "{:?}", h.refusals(&s));
 }
 
 #[test]

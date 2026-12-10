@@ -26,7 +26,8 @@ pub struct Guard {
 }
 
 impl State {
-    /// ⌘W and the close button: true when this window may close now; otherwise the dialog asks.
+    /// ⌘W and the close button: true when this window may close now (always while another stays open); otherwise the
+    /// dialog asks.
     pub fn may_close(&mut self) -> bool {
         match self.shared.backend().guard(Some(&self.key.to_string())) {
             CloseDecision::Allow => true,

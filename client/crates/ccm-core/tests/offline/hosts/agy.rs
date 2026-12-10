@@ -246,14 +246,14 @@ fn a_rekeyed_host_stays_its_windows_and_its_session_starts_again_under_the_new_i
     let agys = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}"));
     host.say(info("1.5.22", Some(&agys)));
     host.say(ChatEvent::Run { run: RunState::Running });
-    assert!(matches!(h.hosts.guard(Some(MAIN)), ccm_domain::CloseDecision::Block(_)), "MAIN still owns the running host");
+    assert!(matches!(h.hosts.guard(Some(MAIN)), ccm_domain::CloseDecision::Block(_)), "MAIN, the only window, guards the running host");
     host.crash();
     h.send(&agys, MAIN, "again");
     let again = next(&started);
     assert_eq!((again.spec.session.clone(), again.spec.cwd.clone()), (agys.clone(), h.work()), "the catalog moved too");
     h.cmd(Command::WindowClosed { key: MAIN.into() });
     h.chat_until(&agys, "the window's host closing", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
-    assert!(again.closed(), "the window that owned the rekeyed session closed its host");
+    assert!(again.closed(), "the last window's close ended the rekeyed session's host");
 }
 
 /// A transcript of a hosted session leaves agy's still-generating reply to the live fold only while a turn streams: once

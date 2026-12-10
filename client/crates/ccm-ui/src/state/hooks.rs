@@ -6,8 +6,8 @@ use rune::{CloseResponse, QuitResponse, Tx};
 
 use super::State;
 
-/// `App::on_close_request`: ⌘W, the close button and Window › Close. The window stays open while a host it owns is
-/// running or waits for an answer, and its dialog asks.
+/// `App::on_close_request`: ⌘W, the close button and Window › Close. Another open window takes over this one's hosts;
+/// the last window stays open while any host is running or waits for an answer, and its dialog asks.
 pub fn close_request(s: &mut State, _tx: &mut Tx) -> CloseResponse {
     if s.may_close() { CloseResponse::Close } else { CloseResponse::Defer }
 }
@@ -17,7 +17,8 @@ pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
     if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer }
 }
 
-/// `App::on_close`: the router releases the window's hosts, and its key and slot leave the shared registry.
+/// `App::on_close`: the router moves the window's hosts home to a window that stays (or, for the last, ends them), and
+/// its key and slot leave the shared registry.
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
     s.chat_closing();
     s.close_transcript();

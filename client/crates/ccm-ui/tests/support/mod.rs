@@ -378,7 +378,7 @@ impl TestApp {
         self.send_in(self.rt.state.key(), name, text)
     }
 
-    /// `send` from the window keyed `window`, which then owns the host.
+    /// `send` from the window keyed `window`, which becomes the host's home.
     pub fn send_in(&self, window: &ccm_domain::WindowKey, name: &str, text: &str) -> PromptId {
         let session = self.sid(name);
         let prompt = PromptId(format!("p-{}-{}", session, self.now_ms()));

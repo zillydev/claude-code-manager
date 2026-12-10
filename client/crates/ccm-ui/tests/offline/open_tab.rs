@@ -1,6 +1,6 @@
 //! The Open tab (⌘4) over hosts `ccm-replay` plays: a card for each CLI with its provider, name, project and whose
-//! window it runs in, a running dot only while it runs a turn; a card's press shows the session here or in the window
-//! that owns it, ✕ ends an idle host at once and asks first for a busy one, and Close idle never ends a host that runs a
+//! home window it runs in, a running dot only while it runs a turn; a card's press shows the session here or in its home
+//! window, ✕ ends an idle host at once and asks first for a busy one, and Close idle never ends a host that runs a
 //! turn or waits for an answer.
 
 use ccm_domain::SessionState::{AwaitingInput, Idle};
@@ -119,7 +119,7 @@ fn closing_an_idle_host_ends_it_at_once() {
 }
 
 #[test]
-fn a_card_shows_its_session_in_the_window_that_owns_its_host_and_brings_it_forward() {
+fn a_card_shows_its_session_in_its_hosts_home_window_and_brings_it_forward() {
     let seed = Seed::new().replay("inbox/dark", Replay::new(TURN)).replay("inbox/store", Replay::new(TURN));
     let mut app = seed.start();
     let (key, mut other) = app.second_window(None);
@@ -141,9 +141,9 @@ fn a_card_shows_its_session_in_the_window_that_owns_its_host_and_brings_it_forwa
     assert!(top(&ours) < top(&theirs), "this window's card comes first");
     click(main, &format!("host:{theirs}"));
     other.frame(0.0);
-    assert_eq!(other.state.active_id(), Some(&theirs), "the owning window shows it");
+    assert_eq!(other.state.active_id(), Some(&theirs), "the home window shows it");
     assert_eq!(main.state.shared().focus_asked(), Some(key), "and is asked to come forward");
     assert_eq!(main.state.active_id(), None);
     click(main, &format!("host:{ours}"));
-    assert_eq!(main.state.active_id(), Some(&ours), "a host this window owns shows here");
+    assert_eq!(main.state.active_id(), Some(&ours), "a host homed here shows here");
 }

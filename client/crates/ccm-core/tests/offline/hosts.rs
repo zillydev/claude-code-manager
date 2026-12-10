@@ -14,6 +14,7 @@ mod probe;
 mod queue;
 mod script;
 mod unborn;
+mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};

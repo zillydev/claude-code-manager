@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use ccm_core::persist::ConfigStore;
+use ccm_core::process::wait_group_gone;
 use ccm_core::real::agy_store;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent};
 use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
@@ -17,7 +18,7 @@ use serde_json::Value;
 
 use super::{Rig, claude, failed, turn_lines};
 use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
-use crate::{MAIN, ended, sid};
+use crate::{MAIN, NEVER, ended, sid};
 
 /// A second window beside `MAIN`.
 const OTHER: &str = "window#2";
@@ -240,6 +241,42 @@ fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
     rig.chat(&s, ChatCommand::Stop);
     rig.host_state(&s, SessionState::Idle);
     rig.backend.shutdown();
+}
+
+#[test]
+fn a_hosted_session_keeps_its_cli_and_badges_the_remaining_window_once_its_home_window_closes() {
+    let mut rig = Rig::with(|dirs, real| {
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut config = store.load();
+        config.integrations.publish_status = true;
+        store.save(config).unwrap_or_else(|e| panic!("settings: {e}"));
+        real.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
+    });
+    let path = rig.dirs().config.join("session-status.rune.json");
+    for (key, number) in [(OTHER, 22), (MAIN, 11)] {
+        rig.send(Command::WindowOpened { key: key.into(), window_number: Some(number) });
+        rig.send(Command::WindowListening { key: key.into() });
+    }
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "rivers");
+    rig.host_state(&s, SessionState::Running);
+    let window = |rig: &mut Rig| {
+        // The worker takes commands in order: once the settings asked after them arrive, every window command landed.
+        rig.send(Command::LoadSettings);
+        rig.until("the settings asked after the window commands", |e| matches!(e, Event::Settings(_)));
+        rig.backend.poll_now();
+        let (_, doc) = status(&path).unwrap_or_else(|| panic!("no status file"));
+        (doc["sessions"][s.as_str()]["hosted"].as_bool(), doc["sessions"][s.as_str()]["window"].as_i64())
+    };
+    assert_eq!(window(&mut rig), (Some(true), Some(11)), "the window that sent is home");
+    rig.send(Command::WindowShows { key: OTHER.into(), session: Some(s.clone()) });
+    assert_eq!(window(&mut rig), (Some(true), Some(11)), "showing it elsewhere leaves the badge on its Space");
+    let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("the CLI runs"));
+    rig.send(Command::WindowClosed { key: MAIN.into() });
+    assert_eq!(window(&mut rig), (Some(true), Some(22)), "the window that stays takes it");
+    assert_eq!(rig.backend.pgid(&s), Some(pgid), "the CLI outlives its home window");
+    rig.backend.shutdown();
+    assert!(wait_group_gone(pgid, NEVER));
 }
 
 /// 2026-11-30T11:00:00Z, which `store::line`'s timestamps count seconds from.

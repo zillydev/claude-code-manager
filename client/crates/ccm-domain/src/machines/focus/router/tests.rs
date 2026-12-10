@@ -36,14 +36,14 @@ fn show_link(window: &WindowKey, session: &SessionId) -> RouterEffect {
 }
 
 #[test]
-fn a_link_goes_to_the_window_showing_its_session_then_the_host_owner_then_the_last_focused() {
+fn a_link_goes_to_the_window_showing_its_session_then_the_host_home_then_the_last_focused() {
     let mut app = App::default();
     let main = app.ready("main");
     let (w1, w2) = (app.ready("window"), app.ready("window"));
     let (a, b, c, d) = (id("a"), id("b"), id("c"), id("d"));
     let r = &mut app.r;
     r.step(RouterInput::Shows { window: w2.clone(), session: Some(a.clone()) });
-    r.step(RouterInput::HostStarted { session: b.clone(), owner: w1.clone() });
+    r.step(RouterInput::HostStarted { session: b.clone(), window: w1.clone() });
     r.step(RouterInput::Focused { window: w2.clone() });
     assert_eq!(link(r, &a, 0), vec![show_link(&w2, &a)]);
     assert_eq!(link(r, &b, 0), vec![show_link(&w1, &b)]);
@@ -118,28 +118,85 @@ fn a_waiting_link_follows_its_session_to_a_listening_window() {
 }
 
 #[test]
-fn a_closed_window_releases_its_hosts_and_its_number() {
+fn a_send_or_answer_moves_a_hosts_home_and_showing_it_never_does() {
     let mut app = App::default();
     let (main, w) = (app.ready("main"), app.ready("window"));
     let (a, b) = (id("a"), id("b"));
     let r = &mut app.r;
-    r.step(RouterInput::Opened { window: w.clone(), window_number: Some(42) });
-    r.step(RouterInput::Opened { window: w.clone(), window_number: None });
-    r.step(RouterInput::HostStarted { session: a.clone(), owner: w.clone() });
-    r.step(RouterInput::HostStarted { session: b.clone(), owner: main.clone() });
+    r.step(RouterInput::Opened { window: main.clone(), window_number: Some(1) });
+    r.step(RouterInput::Opened { window: w.clone(), window_number: Some(2) });
+    r.step(RouterInput::HostStarted { session: a.clone(), window: main.clone() });
+    assert_eq!((r.home_window(&a), r.status_window(&a)), (Some(&main), Some(1)), "the first send's window is home");
+    r.step(RouterInput::Shows { window: w.clone(), session: Some(a.clone()) });
+    r.step(RouterInput::Focused { window: w.clone() });
+    assert_eq!(r.status_window(&a), Some(1), "peeking from another window keeps the badge on its Space");
+    r.step(RouterInput::HostTouched { session: a.clone(), window: w.clone() });
+    assert_eq!((r.home_window(&a), r.status_window(&a)), (Some(&w), Some(2)), "a send or answer from it moves home");
+    r.step(RouterInput::HostTouched { session: b.clone(), window: w.clone() });
+    assert_eq!(r.home_window(&b), None, "a touch never starts a host");
+    let gone = app.keys.open("window");
+    r.step(RouterInput::HostTouched { session: a.clone(), window: gone });
+    assert_eq!(r.home_window(&a), Some(&w), "a window the router never saw open is never home");
+}
+
+#[test]
+fn a_closed_window_rehomes_its_hosts_to_the_last_focused_else_main_and_drops_its_number() {
+    let mut app = App::default();
+    let (main, w1, w2) = (app.ready("main"), app.ready("window"), app.ready("window"));
+    let (a, b) = (id("a"), id("b"));
+    let r = &mut app.r;
+    r.step(RouterInput::Opened { window: w1.clone(), window_number: Some(42) });
+    r.step(RouterInput::Opened { window: w1.clone(), window_number: None });
+    r.step(RouterInput::Opened { window: w2.clone(), window_number: Some(7) });
+    r.step(RouterInput::HostStarted { session: a.clone(), window: w1.clone() });
+    r.step(RouterInput::HostStarted { session: b.clone(), window: main.clone() });
+    r.step(RouterInput::HostRun { session: a.clone(), run: SessionState::Running });
     assert_eq!(r.status_window(&a), Some(42), "a repeat without a number keeps the one known");
+    r.step(RouterInput::Focused { window: w2.clone() });
+    assert_eq!(r.guard(GuardScope::Window(&w1)), CloseDecision::Allow, "another window stays open to hold the host");
+    assert_eq!(r.step(RouterInput::Closed { window: w1.clone() }), vec![], "no host ends while a window remains");
+    assert_eq!((r.home_window(&a), r.status_window(&a), r.window_number(&w1)), (Some(&w2), Some(7), None));
+    assert_eq!(r.home_window(&b), Some(&main), "a host homed elsewhere stays");
+    r.step(RouterInput::Closed { window: w2.clone() });
+    assert_eq!(r.home_window(&a), Some(&main), "with nothing focused, main takes it");
+    assert_eq!(r.step(RouterInput::Opened { window: w1.clone(), window_number: Some(43) }), vec![]);
+    assert_eq!((r.window_number(&w1), r.windows().count()), (None, 1), "a late callback never reopens a closed window");
+    assert_eq!(r.step(RouterInput::Closed { window: w1.clone() }), vec![]);
+    let c = id("c");
+    r.step(RouterInput::HostStarted { session: c.clone(), window: w1.clone() });
+    assert_eq!(r.home_window(&c), Some(&main), "a host whose window went first lives in the one that remains");
+}
+
+#[test]
+fn a_closed_window_drives_its_hosts_from_the_window_that_stays_and_a_window_never_opened_drives_none() {
+    let mut app = App::default();
+    let (main, w) = (app.ready("main"), app.ready("window"));
+    let never = app.keys.open("window");
+    let r = &mut app.r;
+    assert_eq!((r.home_for(&main), r.home_for(&w), r.home_for(&never)), (Some(&main), Some(&w), None));
+    r.step(RouterInput::Closed { window: w.clone() });
+    assert_eq!(r.home_for(&w), Some(&main), "a send queued before its window's close lands in the one that stays");
+    r.step(RouterInput::Closed { window: main.clone() });
+    assert_eq!((r.home_for(&w), r.home_for(&main)), (None, None), "no window left");
+}
+
+#[test]
+fn the_last_window_closing_releases_every_host_and_a_late_start_after_it() {
+    let mut app = App::default();
+    let (main, w) = (app.ready("main"), app.ready("window"));
+    let (a, b) = (id("a"), id("b"));
+    let r = &mut app.r;
+    r.step(RouterInput::HostStarted { session: a.clone(), window: w.clone() });
+    r.step(RouterInput::HostStarted { session: b.clone(), window: main.clone() });
+    r.step(RouterInput::Closed { window: w.clone() });
     assert_eq!(
-        r.step(RouterInput::Closed { window: w.clone() }),
-        vec![RouterEffect::ReleaseHosts { window: w.clone(), sessions: vec![a.clone()] }]
+        r.step(RouterInput::Closed { window: main.clone() }),
+        vec![RouterEffect::ReleaseHosts { window: main.clone(), sessions: vec![a.clone(), b.clone()] }]
     );
-    assert_eq!((r.host_owner(&a), r.status_window(&a), r.window_number(&w)), (None, None, None));
-    assert_eq!(r.host_owner(&b), Some(&main));
-    assert_eq!(r.step(RouterInput::Opened { window: w.clone(), window_number: Some(43) }), vec![]);
-    assert_eq!((r.window_number(&w), r.windows().count()), (None, 1), "a late callback never reopens a closed window");
-    assert_eq!(r.step(RouterInput::Closed { window: w.clone() }), vec![]);
-    let late = r.step(RouterInput::HostStarted { session: a.clone(), owner: w.clone() });
-    assert_eq!(late, vec![RouterEffect::ReleaseHosts { window: w, sessions: vec![a.clone()] }], "a host whose window went is torn down");
-    assert_eq!(r.host_owner(&a), None);
+    assert_eq!((r.home_window(&a), r.home_window(&b), r.status_window(&a)), (None, None, None));
+    let late = r.step(RouterInput::HostStarted { session: a.clone(), window: main.clone() });
+    assert_eq!(late, vec![RouterEffect::ReleaseHosts { window: main, sessions: vec![a.clone()] }], "no window left to guard it");
+    assert_eq!(r.home_window(&a), None);
 }
 
 #[test]
@@ -154,26 +211,27 @@ fn a_nonce_names_one_window() {
 }
 
 #[test]
-fn cmd_w_guards_the_windows_own_hosts_and_cmd_q_every_host() {
+fn cmd_w_guards_only_the_last_window_and_cmd_q_every_host() {
     let mut app = App::default();
     let (main, w) = (app.ready("main"), app.ready("window"));
     let (a, b) = (id("a"), id("b"));
     let r = &mut app.r;
-    r.step(RouterInput::HostStarted { session: a.clone(), owner: main.clone() });
-    r.step(RouterInput::HostStarted { session: b.clone(), owner: w.clone() });
+    r.step(RouterInput::HostStarted { session: a.clone(), window: main.clone() });
+    r.step(RouterInput::HostStarted { session: b.clone(), window: w.clone() });
     assert_eq!(r.guard(GuardScope::App), CloseDecision::Allow, "idle hosts never block");
     r.step(RouterInput::HostRun { session: b.clone(), run: SessionState::AwaitingInput });
     let waiting = CloseDecision::Block(BlockReason { running: vec![], awaiting_input: vec![b.clone()] });
     assert_eq!(r.guard(GuardScope::Window(&main)), CloseDecision::Allow);
-    assert_eq!(r.guard(GuardScope::Window(&w)), waiting);
+    assert_eq!(r.guard(GuardScope::Window(&w)), CloseDecision::Allow, "its host lives on in main");
     assert_eq!(r.guard(GuardScope::App), waiting);
     r.step(RouterInput::HostRun { session: a.clone(), run: SessionState::Running });
     let both = CloseDecision::Block(BlockReason { running: vec![a.clone()], awaiting_input: vec![b.clone()] });
     assert_eq!(r.guard(GuardScope::App), both);
-    r.step(RouterInput::HostStarted { session: a.clone(), owner: w.clone() });
-    assert_eq!(r.guard(GuardScope::Window(&main)), CloseDecision::Allow, "a host started elsewhere moved");
+    r.step(RouterInput::Closed { window: w.clone() });
+    assert_eq!(r.guard(GuardScope::Window(&main)), both, "the last window ends every host, wherever it was home");
     r.step(RouterInput::HostEnded { session: b });
-    assert_eq!(r.guard(GuardScope::Window(&w)), CloseDecision::Allow);
+    r.step(RouterInput::HostRun { session: a.clone(), run: SessionState::Idle });
+    assert_eq!(r.guard(GuardScope::Window(&main)), CloseDecision::Allow);
 }
 
 #[test]

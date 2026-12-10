@@ -24,27 +24,26 @@ fn spawned(claim: Claim) -> u64 {
 }
 
 #[test]
-fn a_session_spawns_once_and_is_reused_or_busy_until_released() {
+fn a_session_spawns_once_and_is_reused_until_released() {
     let (mut hosts, s) = (HostRegistry::new(), sid("s"));
-    let host = spawned(hosts.claim(&s, "main#1"));
-    assert_eq!(hosts.claim(&s, "main#1"), Claim::Reuse { host });
-    assert_eq!(hosts.claim(&s, "window#2"), Claim::Busy { owner: "main#1".into() });
+    let host = spawned(hosts.claim(&s));
+    assert_eq!(hosts.claim(&s), Claim::Reuse { host });
     let closing = hosts.close(&s).unwrap_or_else(|| panic!("a starting host closes"));
     assert_eq!(closing.envelope.event, ChatEvent::Phase { phase: HostPhase::Closing });
-    assert_eq!(hosts.claim(&s, "main#1"), Claim::Wait, "a send waits for the release");
+    assert_eq!(hosts.claim(&s), Claim::Wait, "a send waits for the release");
     assert!(!hosts.release(&s, host), "never released before its exit is numbered");
     let [envelope] = hosts.observe(&s, host, exit()).try_into().unwrap_or_else(|v| panic!("one exit: {v:?}"));
     let ChatEvent::Exit { exit } = envelope.event else { panic!("an exit") };
     assert!(exit.closed && exit.at_start, "the client closed it before it said anything: {exit:?}");
-    assert_eq!(hosts.claim(&s, "window#2"), Claim::Wait);
+    assert_eq!(hosts.claim(&s), Claim::Wait);
     assert!(hosts.release(&s, host) && hosts.phase(&s) == HostPhase::None);
-    assert!(spawned(hosts.claim(&s, "window#2")) > host, "a new generation");
+    assert!(spawned(hosts.claim(&s)) > host, "a new generation");
 }
 
 #[test]
 fn the_first_word_promotes_to_live_and_the_registry_authors_every_phase() {
     let (mut hosts, s) = (HostRegistry::new(), sid("s"));
-    let host = spawned(hosts.claim(&s, "w#1"));
+    let host = spawned(hosts.claim(&s));
     assert!(hosts.observe(&s, host, ChatEvent::Phase { phase: HostPhase::Exited }).is_empty(), "a driver's phase is dropped");
     let out = hosts.observe(&s, host, run());
     let seen: Vec<(u64, &ChatEvent)> = out.iter().map(|e| (e.seq, &e.event)).collect();
@@ -58,15 +57,14 @@ fn the_first_word_promotes_to_live_and_the_registry_authors_every_phase() {
 }
 
 #[test]
-fn closing_a_window_closes_only_its_hosts_and_a_failed_spawn_frees_the_session() {
+fn closing_all_closes_each_host_once_and_a_failed_spawn_frees_the_session() {
     let (mut hosts, a, b, c) = (HostRegistry::new(), sid("a"), sid("b"), sid("c"));
-    let (ha, _hb) = (spawned(hosts.claim(&a, "one#1")), spawned(hosts.claim(&b, "two#2")));
-    let hc = spawned(hosts.claim(&c, "one#1"));
-    let closed: Vec<(SessionId, u64)> = hosts.close_window("one#1").into_iter().map(|c| (c.session, c.host)).collect();
-    assert_eq!(closed, vec![(a.clone(), ha), (c.clone(), hc)]);
-    assert_eq!(hosts.phase(&b), HostPhase::Starting);
-    assert!(hosts.close_window("one#1").is_empty(), "closing is idempotent");
-    assert_eq!(hosts.close_all().len(), 1);
+    let (ha, hb) = (spawned(hosts.claim(&a)), spawned(hosts.claim(&b)));
+    let hc = spawned(hosts.claim(&c));
+    assert!(hosts.close(&b).is_some());
+    let closed: Vec<(SessionId, u64)> = hosts.close_all().into_iter().map(|c| (c.session, c.host)).collect();
+    assert_eq!(closed, vec![(a.clone(), ha), (c.clone(), hc)], "{b}'s host {hb} was already closing");
+    assert!(hosts.close_all().is_empty(), "closing is idempotent");
     assert!(!hosts.spawn_failed(&a, ha + 100) && hosts.spawn_failed(&a, ha));
     assert_eq!(hosts.phase(&a), HostPhase::None);
 }
@@ -74,7 +72,7 @@ fn closing_a_window_closes_only_its_hosts_and_a_failed_spawn_frees_the_session()
 #[test]
 fn a_snapshot_covers_its_seq_and_the_floor_drops_what_it_covered() {
     let (mut hosts, s) = (HostRegistry::new(), sid("s"));
-    let host = spawned(hosts.claim(&s, "w#1"));
+    let host = spawned(hosts.claim(&s));
     let early = hosts.observe(&s, host, run());
     let snapshot = hosts
         .snapshot(&s, host, ChatEvent::Snapshot { snapshot: Box::new(ChatSnapshot::default()) })
@@ -94,11 +92,10 @@ fn a_snapshot_covers_its_seq_and_the_floor_drops_what_it_covered() {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Claim(usize, usize),
+    Claim(usize),
     Event(usize, bool),
     Exit(usize, bool),
     Close(usize),
-    CloseWindow(usize),
     CloseAll,
     Release(usize, bool),
     SpawnFailed(usize),
@@ -110,11 +107,10 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     let i = || 0..3usize;
     prop_oneof![
-        3 => (i(), i()).prop_map(|(s, w)| Op::Claim(s, w)),
+        3 => i().prop_map(Op::Claim),
         4 => (i(), any::<bool>()).prop_map(|(s, stale)| Op::Event(s, stale)),
         2 => (i(), any::<bool>()).prop_map(|(s, stale)| Op::Exit(s, stale)),
         1 => i().prop_map(Op::Close),
-        1 => i().prop_map(Op::CloseWindow),
         1 => Just(Op::CloseAll),
         2 => (i(), any::<bool>()).prop_map(|(s, stale)| Op::Release(s, stale)),
         1 => i().prop_map(Op::SpawnFailed),
@@ -167,12 +163,11 @@ impl Model {
     }
 
     fn step(&mut self, op: Op, sessions: &[SessionId]) {
-        let window = |w: usize| format!("w#{w}");
         match op {
-            Op::Claim(s, w) => {
+            Op::Claim(s) => {
                 let s = &sessions[s];
                 let before = self.hosts.phase(s);
-                if let Claim::Spawn { host, starting } = self.hosts.claim(s, &window(w)) {
+                if let Claim::Spawn { host, starting } = self.hosts.claim(s) {
                     assert!(!matches!(before, HostPhase::Closing | HostPhase::Exited), "no spawn while {before:?}");
                     assert!(host > self.last_host, "generations strictly increase");
                     self.last_host = host;
@@ -195,10 +190,6 @@ impl Model {
             Op::Close(s) => {
                 let out = self.hosts.close(&sessions[s]).map(|c| c.envelope);
                 self.numbered(out.into_iter().collect());
-            }
-            Op::CloseWindow(w) => {
-                let out = self.hosts.close_window(&window(w)).into_iter().map(|c| c.envelope).collect();
-                self.numbered(out);
             }
             Op::CloseAll => {
                 let out = self.hosts.close_all().into_iter().map(|c| c.envelope).collect();
@@ -274,7 +265,7 @@ fn notes_number_in_order_with_the_driver_and_go_out_of_band_without_a_host() {
     let (mut hosts, s) = (HostRegistry::new(), sid("s"));
     let none = hosts.note(&s, run());
     assert_eq!((none.host, none.seq), (0, 0), "no host: out of band");
-    let host = spawned(hosts.claim(&s, "w#1"));
+    let host = spawned(hosts.claim(&s));
     let refused = ChatEvent::Refused { what: "send".into(), reason: "x".into() };
     let note = hosts.note(&s, refused);
     assert_eq!((note.host, note.seq), (host, 2));
@@ -290,13 +281,13 @@ fn notes_number_in_order_with_the_driver_and_go_out_of_band_without_a_host() {
 #[test]
 fn a_rekey_moves_the_host_and_its_numbering() {
     let (mut hosts, from, to) = (HostRegistry::new(), sid("minted"), sid("agys"));
-    let host = spawned(hosts.claim(&from, "w#1"));
+    let host = spawned(hosts.claim(&from));
     assert!(!hosts.rekey(&to, &from), "nothing to move");
     assert!(hosts.rekey(&from, &to));
     assert_eq!(hosts.phase(&from), HostPhase::None);
     assert!(hosts.observe(&from, host, run()).is_empty(), "the old id hears nothing");
     let out = hosts.observe(&to, host, run());
     assert_eq!((out[0].session.clone(), out[0].seq), (to.clone(), 2));
-    spawned(hosts.claim(&from, "w#1"));
+    spawned(hosts.claim(&from));
     assert!(!hosts.rekey(&from, &to), "never onto a session that has a host");
 }

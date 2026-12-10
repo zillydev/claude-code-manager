@@ -48,7 +48,9 @@ impl Shared {
             let looked_at = lock(&self.windows).apply(&command);
             self.viewed(&looked_at);
         }
-        let Some(command) = self.hosts.handle(command) else {
+        // `RealBackend::send` gave the router a close already.
+        let routed = if matches!(command, Command::WindowClosed { .. }) { None } else { self.hosts.handle(command) };
+        let Some(command) = routed else {
             if window_change {
                 self.watch.wake(super::watch::Wake::Poke);
             }

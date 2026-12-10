@@ -11,7 +11,6 @@ use ccm_domain::machines::focus::{RouterEffect, RouterInput};
 use ccm_domain::machines::queue::{QueueEffect, QueueInput};
 use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
-use ccm_domain::window::WindowKey;
 
 use super::{Inner, State};
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec};
@@ -231,15 +230,14 @@ impl<'a> Step<'a> {
         }
     }
 
-    /// Prompts that never ran go back to the composer of the window owning the host while it is open; otherwise,
+    /// Prompts that never ran go back to the windows while the host has a home (always an open window); otherwise,
     /// and always while the app quits (its windows go with it), they are kept on disk for the session's next showing.
     /// `prompts` names each text's prompt where it is known.
     pub(super) fn give_back(&mut self, session: &SessionId, texts: Vec<String>, prompts: Vec<PromptId>) {
         if texts.is_empty() {
             return;
         }
-        let owner = self.st.registry.slot(session).map(|slot| slot.owner.clone());
-        let open = owner.as_deref().and_then(WindowKey::parse).is_some_and(|k| self.st.router.windows().any(|w| *w == k));
+        let open = self.st.router.home_window(session).is_some();
         self.hand_back(session, texts, prompts, open);
     }
 
@@ -303,7 +301,7 @@ impl<'a> Step<'a> {
         }
     }
 
-    /// Every session with a host, as the windows and the status file see it; sent when it changed.
+    /// Every session with a host and its home window, as the windows and the status file see it; sent when it changed.
     fn activity(&mut self) {
         let now: Vec<SessionActivity> = self
             .st
@@ -313,7 +311,7 @@ impl<'a> Step<'a> {
                 session: id.clone(),
                 state: self.st.sessions.get(id).map(|s| s.state()).unwrap_or_default(),
                 phase: slot.phase,
-                window: Some(slot.owner.clone()),
+                window: self.st.router.home_window(id).map(ToString::to_string),
             })
             .collect();
         for a in &now {

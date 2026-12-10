@@ -1,11 +1,11 @@
-//! The window commands and links, through the focus `Router`: which windows are open and what each shows, who owns
-//! which host (a closing window closes the hosts it owns), and which window a `claude-code-manager://` link opens in.
+//! The window commands and links, through the focus `Router`: which windows are open and what each shows, each host's
+//! home window (a closing window's hosts move to one that stays; the last window's close ends them), and which window
+//! a `claude-code-manager://` link opens in.
 
 use ccm_domain::Event;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::deep_link::DeepLink;
 use ccm_domain::machines::focus::RouterInput;
-use ccm_domain::machines::queue::QueueInput;
 use ccm_domain::session::SessionId;
 use ccm_domain::window::WindowKey;
 
@@ -42,17 +42,10 @@ impl Step<'_> {
         }
     }
 
-    /// The window is gone: every host it owns closes, and what those hosts never read is kept on disk.
+    /// The window is gone: its hosts move home to a window that stays, or, when it was the last, close.
     pub(super) fn window_closed(&mut self, key: &str) {
-        let Some(window) = WindowKey::parse(key) else { return };
-        self.router(RouterInput::Closed { window });
-        if self.st.quitting {
-            return;
-        }
-        // The router releases the hosts it saw start; the registry also knows one whose start the router refused.
-        let owned: Vec<SessionId> = self.st.registry.slots().filter(|(_, slot)| slot.owner == key).map(|(id, _)| id.clone()).collect();
-        for session in owned {
-            self.close(&session, QueueInput::Close);
+        if let Some(window) = WindowKey::parse(key) {
+            self.router(RouterInput::Closed { window });
         }
     }
 

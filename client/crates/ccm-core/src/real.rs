@@ -100,11 +100,16 @@ impl RealBackend {
         self.shared.outbox.add_waker(waker);
     }
 
-    /// Queues `command` for the worker; never blocks. Once the quit began, what writes the user's own data (a later
-    /// window's draft flush, the composer, meta and settings) is written at once on the caller's thread, the worker
-    /// being done or going; anything else is dropped.
+    /// Queues `command` for the worker and never waits on it. A `WindowClosed` reaches the hosts' router at once, on
+    /// the caller's thread, so the next window's close guard counts it gone even while the worker is busy (a long find);
+    /// the worker still applies it to the read tracking in order. Once the quit began, what writes the user's own data (a
+    /// later window's draft flush, the composer, meta and settings) is written at once on the caller's thread, the
+    /// worker being done or going; anything else is dropped.
     pub fn send(&self, command: Command) {
         if !self.shared.stopping() {
+            if let Command::WindowClosed { key } = &command {
+                self.shared.hosts.handle(Command::WindowClosed { key: key.clone() });
+            }
             self.jobs.send(Job::Command(Box::new(command))).ok();
         } else if matches!(command, Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_)) {
             self.shared.handle(command);
@@ -112,7 +117,8 @@ impl RealBackend {
     }
 
     /// Whether window `window` (a `label#nonce` key) may close, or with `None` whether the app may quit: never while a
-    /// session whose host it owns (any host, for a quit) is running or waits for the user, by the driver's run state.
+    /// host the close would end is running or waits for the user, by the driver's run state. Only the last open window's
+    /// close (or the quit) ends hosts.
     pub fn guard(&self, window: Option<&str>) -> CloseDecision {
         self.shared.hosts.guard(window)
     }

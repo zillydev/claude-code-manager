@@ -1,6 +1,6 @@
 //! The Open tab: every Claude and Agy CLI the app runs, from `Event::Activity`, this window's first, running first and
-//! then by last turn. A host's card opens its session here, or shows it in the window that owns it and brings that
-//! window forward; its ✕ ends the host, and Close idle ends only the idle ones.
+//! then by last turn. A host's card opens its session here, or shows it in its home window (the one that last sent to
+//! or answered it) and brings that window forward; its ✕ ends the host, and Close idle ends only the idle ones.
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::HostPhase;
@@ -27,18 +27,18 @@ const BADGE_MAX: usize = 99;
 /// A host as the Open tab lists it.
 pub struct OpenHost<'a> {
     pub host: &'a SessionActivity,
-    /// The owning window, parsed; `None` for a host no open window owns.
-    pub owner: Option<WindowKey>,
-    /// Whether this window owns it.
+    /// The home window, parsed; `None` until this window hears of the open window it names.
+    pub home: Option<WindowKey>,
+    /// Whether this window is its home.
     pub here: bool,
 }
 
 impl State {
-    /// The live hosts: this window's first, then the other windows' oldest window first, then any no open window owns;
+    /// The live hosts: this window's first, then the other windows' oldest window first, then any homed in no open window;
     /// within each window, the ones running a turn first, then the most recent turn first.
     pub fn open_hosts(&self) -> Vec<OpenHost<'_>> {
         let open = self.shared.open_keys();
-        let owner = |h: &SessionActivity| h.window.as_deref().and_then(WindowKey::parse).filter(|k| open.contains(k));
+        let home = |h: &SessionActivity| h.window.as_deref().and_then(WindowKey::parse).filter(|k| open.contains(k));
         let rank = |k: &Option<WindowKey>| match k {
             Some(k) if *k == self.key => 0,
             Some(k) => 1 + open.iter().position(|o| o == k).unwrap_or(open.len()),
@@ -51,11 +51,11 @@ impl State {
             .iter()
             .filter(|h| is_live(h))
             .map(|host| {
-                let owner = owner(host);
-                OpenHost { here: owner.as_ref() == Some(&self.key), owner, host }
+                let home = home(host);
+                OpenHost { here: home.as_ref() == Some(&self.key), home, host }
             })
             .collect();
-        live.sort_by_key(|o| (rank(&o.owner), o.host.state != SessionState::Running, std::cmp::Reverse(last_turn(o.host))));
+        live.sort_by_key(|o| (rank(&o.home), o.host.state != SessionState::Running, std::cmp::Reverse(last_turn(o.host))));
         live
     }
 
@@ -70,13 +70,13 @@ impl State {
         }
     }
 
-    /// Shows `session` in the window owning its host and brings that window forward; here when this window owns it or
-    /// its owner is gone.
-    pub fn switch_to(&mut self, session: &SessionId, owner: Option<&WindowKey>) {
-        match owner.filter(|k| **k != self.key && self.shared.open_keys().contains(k)) {
-            Some(owner) => {
-                self.shared.deliver(owner, WindowEvent::Show { session: session.clone() });
-                self.focus_window(owner);
+    /// Shows `session` in its host's home window and brings that window forward; here when this window is its home or
+    /// the home is gone.
+    pub fn switch_to(&mut self, session: &SessionId, home: Option<&WindowKey>) {
+        match home.filter(|k| **k != self.key && self.shared.open_keys().contains(k)) {
+            Some(home) => {
+                self.shared.deliver(home, WindowEvent::Show { session: session.clone() });
+                self.focus_window(home);
             }
             None => self.select(session),
         }

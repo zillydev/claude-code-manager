@@ -1,12 +1,13 @@
 //! The chat pane over hosts `ccm-replay` plays from recorded CLI traces, for what the UI does that a live CLI run
-//! cannot be made to show on demand or does not exercise: the card races and dwell (in one window and across two); the
-//! faults (a crash, a rate limit, a retry, the turn's clock); the races (a Stop while the host starts, Send now, a quit
+//! cannot be made to show on demand or does not exercise: the card races and dwell (in one window and across two); a prompt sent from a second
+//! window; the faults (a crash, a rate limit, a retry, the turn's clock); the races (a Stop while the host starts, Send now, a quit
 //! or a crash with prompts queued); the stop keys between turns while background work runs; drafts handed back beside
 //! a second window; the queue tray's withdraw focus; images into a prompt; and the hand-over from live rows to the
 //! session file. Sending, streaming, stopping and resuming a real CLI are `make test-client-live`'s. Each host's stdin
 //! is logged, so a case counts what the CLI was sent: its answers and its prompts.
 
 mod cards;
+mod elsewhere;
 mod faults;
 mod handover;
 mod images;

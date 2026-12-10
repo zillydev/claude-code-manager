@@ -37,7 +37,7 @@ fn an_idle_window_closes_at_once() {
 }
 
 #[test]
-fn a_window_owning_a_running_host_defers_and_its_dialog_names_the_session() {
+fn the_last_window_with_a_running_host_defers_and_its_dialog_names_the_session() {
     let mut app = running();
     let (id, title) = (app.id("inbox/login").to_owned(), app.listed("inbox/login").title);
     let rt = &mut app.rt;
@@ -77,10 +77,20 @@ fn close_anyway_closes_the_window_without_asking_again() {
 }
 
 #[test]
-fn a_window_that_owns_no_busy_host_closes_while_another_ones_runs() {
-    let main = running();
-    let (_, mut other) = main.second_window(None);
-    assert_eq!(close(&mut other), Some(CloseResponse::Close), "the running host is main#1's");
+fn a_window_closes_at_once_while_another_stays_open_and_its_running_host_lives_on_until_the_last_closes() {
+    let mut app = running();
+    let (_, mut other) = app.second_window(None);
+    let main = app.rt.state.key().to_string();
+    let opened = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.guard(Some(&main)) == CloseDecision::Allow);
+    assert!(opened, "another window open, main's ⌘W never asks: {:?}", app.backend.guard(Some(&main)));
+    assert_eq!(close(&mut app.rt), Some(CloseResponse::Close), "main closes with its host running");
+    app.rt.update(on_close);
+    let last = other.state.key().to_string();
+    let moved = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.guard(Some(&last)) != CloseDecision::Allow);
+    assert!(moved, "the last window guards the host main left running");
+    assert!(matches!(app.backend.guard(None), CloseDecision::Block(_)), "the CLI still runs");
+    assert_eq!(close(&mut other), Some(CloseResponse::Defer));
+    assert_eq!(elements(&other).text("guard-title"), Some("Close this window?"));
 }
 
 #[test]

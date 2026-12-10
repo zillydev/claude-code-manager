@@ -105,7 +105,7 @@ impl Shared {
         status.outside.probed = probed;
     }
 
-    /// The last probe with every host end recorded until now. Called after reading `hosts.activity()`: the host
+    /// The last probe with every host end recorded until now. Called after reading `hosts.activity_numbered()`: the host
     /// manager records an end before a list without that host can be read, so no unhosted session misses its end.
     pub(super) fn outside(&self, status: &mut Status) -> Outside {
         status.outside.exited = self.watch.exits();
@@ -124,14 +124,11 @@ impl Shared {
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
     fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
-        let activity = self.hosts.activity();
+        let (activity, numbers): (Vec<_>, Vec<_>) = self.hosts.activity_numbered().into_iter().unzip();
         // Asked ahead of the status lock: a hosted session no list holds yet runs on the provider `SetProvider` named.
         let providers: BTreeMap<SessionId, Provider> =
             activity.iter().filter_map(|a| Some((a.session.clone(), self.hosts.provider(&a.session)?))).collect();
-        let (numbers, read) = {
-            let windows = lock(&self.windows);
-            (windows.numbers.clone(), windows.read().cloned())
-        };
+        let read = lock(&self.windows).read().cloned();
         let now = self.now_ms();
         let mut status = lock(&self.status);
         if status.done {
@@ -148,14 +145,15 @@ impl Shared {
         }
         let hosted: Vec<HostedSession> = activity
             .iter()
-            .map(|a| {
+            .zip(numbers)
+            .map(|(a, window_number)| {
                 let row = rows.iter().find(|r| r.id == a.session);
                 HostedSession {
                     session: a.session.clone(),
                     provider: row.map(|r| r.provider).or_else(|| providers.get(&a.session).copied()).unwrap_or(Provider::Claude),
                     cwd: row.and_then(|r| r.cwd.clone()).or_else(|| self.watch.created(&a.session)),
                     state: a.state,
-                    window_number: a.window.as_ref().and_then(|w| numbers.get(w).copied()),
+                    window_number,
                     started_ms: status.started.get(&a.session).copied().unwrap_or(now),
                 }
             })

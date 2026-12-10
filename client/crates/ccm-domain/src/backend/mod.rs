@@ -32,7 +32,7 @@ pub struct SessionActivity {
     pub session: SessionId,
     pub state: crate::session::SessionState,
     pub phase: chat::HostPhase,
-    /// The window key whose view started the host, if any.
+    /// The host's home window key: the window that last sent to it or answered it, while one is open.
     pub window: Option<String>,
 }
 
@@ -62,8 +62,8 @@ pub enum Command {
         cwd: String,
         ask: u64,
     },
-    /// Talk to a session's host. Every answer arrives as `Event::Chat`. `window` is the sending window's key: its first
-    /// `Send` claims the session's host for it, and another window's sends are refused while it owns the host.
+    /// Talk to a session's host. Every answer arrives as `Event::Chat`. `window` is the sending window's key: any open
+    /// window may drive the host, and a `Send` or `Answer` makes it the host's home window.
     Chat {
         session: SessionId,
         window: String,
