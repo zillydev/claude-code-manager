@@ -5,17 +5,20 @@
 //! - `probe`: `initialize` then `model/list`, which lists the models before any session of Codex runs.
 //! - `native`: `thread/fork` and `thread/archive`, each in one short run.
 //! - `translate`: the sans-IO translator, wire lines in, `ChatEvent`s and lines to write out.
+//! - `title`: when an untitled session asks Claude for a title, which the translator sets as the thread's name.
 //! - `driver`: `CodexDriver`, the translator in the shared process shell, and the `DriverFactory`.
 
 mod driver;
 pub mod native;
 mod probe;
 pub mod rpc;
+mod title;
 pub mod translate;
 
 pub use driver::{CodexDriver, CodexDriverFactory};
 pub use native::HELD_ELSEWHERE;
 pub use probe::{Page, models_page, probe};
+pub use title::untitled;
 pub use translate::Translator;
 
 /// The arguments the driver adds after `DriverSpec::program_args`.

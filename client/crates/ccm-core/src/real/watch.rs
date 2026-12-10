@@ -9,7 +9,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use ccm_domain::backend::SessionActivity;
-use ccm_domain::backend::chat::HostPhase;
+use ccm_domain::backend::chat::{ChatEvent, HostPhase};
 use ccm_domain::{Event, SessionId};
 
 use crate::hosts::Clock;
@@ -47,10 +47,11 @@ impl HostWatch {
         lock(&self.seen)
     }
 
-    /// Notes what `events` say about hosts; a changed activity list wakes the poller and every waiter.
+    /// Notes what `events` say about hosts; a changed activity list wakes the poller and every waiter, and a session a
+    /// CLI named wakes the poller, so the list reads the name at once rather than at its next poll.
     pub(super) fn observe(&self, events: &[Event]) {
         let mut seen = self.lock();
-        let mut changed = false;
+        let (mut changed, mut named) = (false, false);
         for event in events {
             match event {
                 Event::Activity(activity) => {
@@ -71,6 +72,7 @@ impl HostWatch {
                 Event::SessionCreated { session, cwd, .. } => {
                     seen.created.insert(session.clone(), cwd.clone());
                 }
+                Event::Chat(envelope) if matches!(envelope.event, ChatEvent::Named { .. }) => named = true,
                 Event::SessionRekeyed { from, to } => {
                     if let Some(made) = seen.created.remove(from) {
                         seen.created.insert(to.clone(), made);
@@ -82,6 +84,8 @@ impl HostWatch {
         drop(seen);
         if changed {
             self.changed.notify_all();
+        }
+        if changed || named {
             self.wake(Wake::Poke);
         }
     }
@@ -151,5 +155,27 @@ impl Windows {
             _ => {}
         }
         before.into_iter().chain(self.read().cloned()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use ccm_domain::backend::chat::{ChatEnvelope, RunState};
+
+    use super::*;
+    use crate::hosts::wall_clock;
+
+    #[test]
+    fn a_session_its_cli_named_wakes_the_poller_and_another_chat_event_does_not() {
+        let (tx, rx) = mpsc::channel();
+        let watch = HostWatch::new(tx, wall_clock());
+        let session = SessionId::new("01a26000-0000-7000-8000-00000000c0de").unwrap_or_else(|e| panic!("{e}"));
+        let chat = |event| Event::Chat(ChatEnvelope { session: session.clone(), host: 1, seq: 1, event });
+        watch.observe(&[chat(ChatEvent::Run { run: RunState::Running })]);
+        assert!(rx.try_recv().is_err(), "the list has nothing new to read");
+        watch.observe(&[chat(ChatEvent::Named { name: "Snapshot wait fix".into() })]);
+        assert!(matches!(rx.try_recv(), Ok(Wake::Poke)), "the list reads session_index.jsonl at once");
     }
 }

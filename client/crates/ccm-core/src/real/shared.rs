@@ -185,6 +185,7 @@ fn launch(cfg: &RealConfig) -> Launch {
         agy_config: Config::default().sessions.agy,
         codex_home: cfg.codex_root.clone(),
         codex_config: Config::default().sessions.codex,
+        meta: Some(cfg.config_dir.meta_json()),
         confine: cfg.live.clone(),
     }
 }

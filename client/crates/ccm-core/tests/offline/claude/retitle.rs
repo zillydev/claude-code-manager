@@ -1,14 +1,18 @@
 //! `claude::regenerate_title` over stand-in CLIs answering as Claude Code 2.1.340 did: a hostless run (no session id,
 //! `--no-session-persistence`) sent `initialize` and `generate_session_title` with `persist: false`, the title it
 //! answers, and each way it can fail said as its `TitleFailure` (null answers, a refusal, a sign-in missing, a CLI that
-//! hangs, ends unanswered or is not there).
+//! hangs, ends unanswered or is not there). `title_for` names a Codex session from its prompt or its rollout, and a
+//! session the user renamed, or whose thread another Codex client named, keeps that name.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ccm_core::claude::regenerate_title;
-use ccm_core::driver::DriverSpec;
+use ccm_core::claude::{regenerate_title, title_for};
+use ccm_core::driver::{DriverSpec, TitleAsk, TitleAsker, TitleFrom, Titled};
+use ccm_core::store::SessionFile;
+use ccm_domain::Provider;
 use ccm_domain::backend::TitleFailure;
+use claude_code_manager_core::store::codex::testkit::fixture;
 use serde_json::{Value, json};
 
 use super::driver::sandbox_spec;
@@ -136,4 +140,97 @@ fn every_failure_reads_as_one_short_line() {
         .map(TitleFailure::why)
         .collect();
     assert_eq!(says, ["not enough conversation to name", "Claude Code is not installed", "Claude Code is signed out", "timed out"]);
+}
+
+/// A copy under `dir` of a rollout Codex 0.175.0 wrote (`fork` fixture's parent), cut to its first `lines` when given:
+/// its `session_meta` alone holds no conversation.
+fn rollout(dir: &Path, lines: Option<usize>) -> SessionFile {
+    let id = crate::store::codex::PARENT;
+    let source = claude_code_manager_core::store::codex::index(&fixture("fork")).get(id).map(|r| r.path.clone()).unwrap_or_default();
+    let text = std::fs::read_to_string(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+    let text: String = match lines {
+        Some(n) => text.lines().take(n).map(|l| format!("{l}\n")).collect(),
+        None => text,
+    };
+    let path = dir.join(format!("codex/sessions/2026/12/07/rollout-2026-12-07T03-33-53-{id}.jsonl"));
+    std::fs::create_dir_all(path.parent().unwrap_or(dir)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+    SessionFile { id: crate::sid(id), provider: Provider::Codex, path, project: String::new() }
+}
+
+fn codex_ask(claude: DriverSpec, meta: &Path, from: TitleFrom) -> TitleAsk {
+    TitleAsk {
+        asker: TitleAsker { claude, meta: Some(meta.to_path_buf()), codex_home: meta.parent().map(|d| d.join("codex")) },
+        sessions: vec![crate::sid("minted"), crate::sid("thread")],
+        from,
+    }
+}
+
+fn asked(dir: &Path) -> Option<Value> {
+    let read = std::fs::read_to_string(dir.join("stdin.txt")).ok()?;
+    read.lines().nth(1).and_then(|l| serde_json::from_str::<Value>(l).ok()).map(|l| l["request"]["description"].clone())
+}
+
+#[test]
+fn a_codex_session_is_titled_from_its_prompt_or_its_rollout_s_conversation() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (meta, answers) = (dir.path().join("session-meta.json"), [init(SIGNED_IN), titled(json!("Snapshot wait fix"))]);
+    let got = title_for(&codex_ask(stand_in(dir.path(), &answers), &meta, TitleFrom::Prompt(DESCRIPTION.into())));
+    assert_eq!(got, Titled::Name("Snapshot wait fix".into()));
+    assert_eq!(asked(dir.path()), Some(json!(DESCRIPTION)));
+
+    let got = title_for(&codex_ask(stand_in(dir.path(), &answers), &meta, TitleFrom::File(rollout(dir.path(), None))));
+    assert_eq!(got, Titled::Name("Snapshot wait fix".into()));
+    let description = asked(dir.path()).unwrap_or_default();
+    assert!(description.as_str().is_some_and(|d| d.starts_with("Opening request: ")), "the rollout's slice: {description}");
+}
+
+#[test]
+fn a_rollout_too_short_to_name_or_a_renamed_session_never_asks_claude() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let meta = dir.path().join("session-meta.json");
+    let claude = stand_in(dir.path(), &[init(SIGNED_IN), titled(json!("Unasked"))]);
+    let short = title_for(&codex_ask(claude.clone(), &meta, TitleFrom::File(rollout(dir.path(), Some(1)))));
+    assert_eq!(short, Titled::Failed(TitleFailure::TooShort));
+    std::fs::write(&meta, json!({"version": 1, "tags": [], "sessions": {"thread": {"alias": "My name"}}}).to_string())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(title_for(&codex_ask(claude, &meta, TitleFrom::Prompt(DESCRIPTION.into()))), Titled::Aliased);
+    assert!(!dir.path().join("args.txt").exists(), "Claude was never started");
+}
+
+#[test]
+fn a_rename_while_claude_is_asked_stands_over_its_answer() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let meta = dir.path().join("session-meta.json");
+    let renamed = json!({"version": 1, "tags": [], "sessions": {"minted": {"alias": "Mine"}}}).to_string();
+    let body = format!(
+        "IFS= read -r a; IFS= read -r b; printf '%s' '{renamed}' > '{}'; printf '%s\\n' '{}' '{}'; cat >/dev/null",
+        meta.display(),
+        init(SIGNED_IN),
+        titled(json!("Claude title"))
+    );
+    let claude = DriverSpec { program: "/bin/sh".into(), program_args: vec!["-c".into(), body, "sh".into()], ..sandbox_spec(dir.path()) };
+    assert_eq!(title_for(&codex_ask(claude, &meta, TitleFrom::Prompt(DESCRIPTION.into()))), Titled::Aliased);
+}
+
+#[test]
+fn a_name_another_codex_client_gives_the_thread_while_claude_is_asked_stands_over_its_answer() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (meta, index) = (dir.path().join("session-meta.json"), dir.path().join("codex/session_index.jsonl"));
+    std::fs::create_dir_all(dir.path().join("codex")).unwrap_or_else(|e| panic!("{e}"));
+    // Codex 0.175.0 writes the line and tells only the client that set it: this host's connection hears nothing.
+    let other = json!({"id": "thread", "thread_name": "Named in a terminal", "updated_at": "2026-12-11T00:00:00Z"});
+    let body = format!(
+        "IFS= read -r a; IFS= read -r b; printf '%s\\n' '{other}' >> '{}'; printf '%s\\n' '{}' '{}'; cat >/dev/null",
+        index.display(),
+        init(SIGNED_IN),
+        titled(json!("Claude title"))
+    );
+    let claude = DriverSpec { program: "/bin/sh".into(), program_args: vec!["-c".into(), body, "sh".into()], ..sandbox_spec(dir.path()) };
+    assert_eq!(title_for(&codex_ask(claude, &meta, TitleFrom::Prompt(DESCRIPTION.into()))), Titled::Held);
+
+    // Named before the ask, Claude is never started.
+    let unasked = stand_in(dir.path(), &[init(SIGNED_IN), titled(json!("Unasked"))]);
+    assert_eq!(title_for(&codex_ask(unasked, &meta, TitleFrom::Prompt(DESCRIPTION.into()))), Titled::Held);
+    assert!(!dir.path().join("args.txt").exists(), "Claude was never started");
 }

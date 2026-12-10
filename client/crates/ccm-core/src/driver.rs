@@ -68,11 +68,54 @@ impl DriverSpec {
     }
 }
 
-/// An untitled Claude session's ask for a title.
+/// An untitled session's ask for a title.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TitleHint {
     /// The session's first typed prompt, from its file; `None` asks with the first prompt this host sends.
     pub first_prompt: Option<String>,
+    /// For a CLI that cannot title its own sessions (Codex): who to ask instead. Claude titles its own and has none.
+    pub asker: Option<Box<TitleAsker>>,
+}
+
+/// Claude, asked for a title on another CLI's behalf, and where a name stands over any title it gives: the meta
+/// file's alias, and the name Codex keeps for the thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleAsker {
+    /// A hostless Claude's spec (`claude::regenerate_title`), its program resolved as a Claude host's is.
+    pub claude: DriverSpec,
+    pub meta: Option<PathBuf>,
+    /// `CODEX_HOME`, whose `session_index.jsonl` another Codex client may name the thread in at any time, unheard
+    /// by this host.
+    pub codex_home: Option<PathBuf>,
+}
+
+/// A title a driver's wire wants asked off its threads (`line_driver::Output::title`), answered by `Wire::titled`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleAsk {
+    pub asker: TitleAsker,
+    /// The ids an alias for the session is kept under (the one this client minted, the CLI's own).
+    pub sessions: Vec<SessionId>,
+    pub from: TitleFrom,
+}
+
+/// What a `TitleAsk` names the session by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleFrom {
+    /// A prompt typed into it, long enough to name.
+    Prompt(String),
+    /// Its own file's conversation so far (`naming::title_slice`).
+    File(crate::store::SessionFile),
+}
+
+/// What a `TitleAsk` came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Titled {
+    Name(String),
+    /// The user renamed the session meanwhile: their name stands, and nothing is asked again.
+    Aliased,
+    /// The CLI holds a name for the session already (another client set it): it stands, and nothing is asked again.
+    Held,
+    Failed(TitleFailure),
 }
 
 /// What the host manager tells a driver to write, after the machines decided it.

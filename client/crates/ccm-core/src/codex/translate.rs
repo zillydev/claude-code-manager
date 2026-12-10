@@ -6,7 +6,8 @@
 //! `turn/start` to its `turn/completed`, whose `status` says how it ended; a Stop asks `turn/interrupt` and settles on
 //! that `turn/completed`. `items` streams the turn's items and settles each by the id its rollout line carries;
 //! `turn` reads usage, failures and the turn's end; `ask` makes cards of what Codex asks and replies to them. A Stop
-//! refuses every open ask before it interrupts.
+//! refuses every open ask before it interrupts. An untitled session asks Claude for a name (`super::title`) and sets
+//! it with `thread/name/set`; `thread/name/updated` says Codex holds a name.
 //!
 //! One connection also streams the session's subagents' threads: their turns and items are theirs, never the
 //! session's, while what they ask is shown as asked by a subagent.
@@ -17,6 +18,7 @@ mod queue;
 mod turn;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{
@@ -29,7 +31,8 @@ use serde_json::{Value, json};
 
 use super::probe::models_page;
 use super::rpc::{self, Incoming, RpcError};
-use crate::driver::{DriverError, DriverInput, DriverSpec, Permissions};
+use super::title::{Source, Title};
+use crate::driver::{DriverError, DriverInput, DriverSpec, Permissions, Titled};
 pub use crate::line_driver::Output;
 use crate::line_driver::Wire;
 use crate::util::str_at;
@@ -54,6 +57,8 @@ enum Pending {
     QueueStart,
     /// A row off the queue steering the running turn, and whether this is its second try.
     Steer(Box<queue::Row>, bool),
+    /// `thread/name/set` with a title Claude made.
+    Name,
 }
 
 /// `thread/start|resume`'s permissions, as Settings → Codex chose them, and the user reviewing approvals.
@@ -78,6 +83,8 @@ pub struct Translator {
     pending: HashMap<u64, Pending>,
     /// Codex's thread id, once `thread/start|resume` answered.
     thread: Option<String>,
+    /// The thread's rollout, as `thread/start|resume` named it.
+    rollout: Option<PathBuf>,
     info: ChatInfo,
     /// The model and effort the next `turn/start` names.
     settings: Applied,
@@ -99,16 +106,19 @@ pub struct Translator {
     /// Of `DriverSpec::returned`, those not yet made sure of: all until the resumed thread's queue is listed, then
     /// those whose row is still being taken off.
     returned_left: Vec<PromptId>,
+    title: Title,
 }
 
 impl Translator {
     pub fn new(spec: DriverSpec) -> Translator {
         let returned_left = spec.returned.clone();
+        let title = Title::new(&spec);
         Translator {
             spec,
             next_id: 0,
             pending: HashMap::new(),
             thread: None,
+            rollout: None,
             info: ChatInfo { provider: Provider::Codex, ..ChatInfo::default() },
             settings: Applied::default(),
             held: Vec::new(),
@@ -121,6 +131,7 @@ impl Translator {
             changes: HashMap::new(),
             queued: queue::Queued::default(),
             returned_left,
+            title,
         }
     }
 
@@ -232,6 +243,8 @@ impl Translator {
             (Pending::QueueDelete(prompt, why), outcome) => self.queue_deleted(out, prompt, why, outcome),
             (Pending::QueueStart, _) => self.queue_started(),
             (Pending::Steer(row, retried), outcome) => self.steered(out, *row, retried, outcome),
+            (Pending::Name, Ok(_)) => {}
+            (Pending::Name, Err(err)) => eprintln!("ccm-core: Codex kept no name for its thread: {}", err.message),
         }
     }
 
@@ -244,6 +257,7 @@ impl Translator {
         self.info.session = SessionId::new(id.clone()).ok();
         self.request(out, "thread/queue/list", json!({"threadId": id}), Pending::QueueList);
         self.thread = Some(id);
+        self.rollout = result.pointer("/thread/path").and_then(Value::as_str).map(PathBuf::from);
         let model = str_at(result, "model").map(str::to_owned);
         if !self.spec.resume && self.spec.model.is_none() {
             self.info.default_model.clone_from(&model);
@@ -296,6 +310,12 @@ impl Translator {
             "turn/completed" => self.turn_completed(out, params),
             "error" => self.error(out, params, now_ms),
             "thread/tokenUsage/updated" => self.usage(out, params, now_ms),
+            "thread/name/updated" => {
+                if let Some(name) = str_at(params, "threadName").map(str::trim).filter(|n| !n.is_empty()) {
+                    self.title.named();
+                    out.events.push(ChatEvent::Named { name: name.to_owned() });
+                }
+            }
             "item/started"
             | "item/completed"
             | "item/agentMessage/delta"
@@ -388,6 +408,9 @@ impl Translator {
             params["effort"] = json!(effort);
         }
         self.request(out, "turn/start", params, Pending::TurnStart);
+        if let Some(source) = self.title.prompt(&text) {
+            self.ask_title(out, source);
+        }
         self.turn = Some(Turn::new(None, vec![(prompt.clone(), text)]));
         self.stream.reset();
         out.events.push(stage(prompt, PromptStage::Started));
@@ -491,6 +514,21 @@ impl Translator {
         out.events.push(ChatEvent::Activity { activity });
     }
 
+    /// Asks Claude for the thread's name from `source`, off the driver's threads.
+    fn ask_title(&mut self, out: &mut Output, source: Source) {
+        let Some(thread) = self.thread.as_deref() else { return };
+        out.title = self.title.ask(source, thread, self.rollout.as_deref());
+    }
+
+    /// What the title asked for came to: a name Claude made is set as the thread's own.
+    pub fn titled(&mut self, titled: Titled) -> Output {
+        let mut out = Output::default();
+        if let (Some(name), Some(thread)) = (self.title.answered(titled), self.thread.clone()) {
+            self.request(&mut out, "thread/name/set", json!({"threadId": thread, "name": name}), Pending::Name);
+        }
+        out
+    }
+
     /// The settings are `applied`; reported when they changed.
     fn set(&mut self, out: &mut Output, applied: Applied) {
         if self.settings != applied {
@@ -531,6 +569,10 @@ impl Wire for Translator {
 
     fn returned_unsettled(&self) -> Vec<PromptId> {
         self.returned_left.clone()
+    }
+
+    fn titled(&mut self, titled: Titled, _now_ms: i64) -> Output {
+        Translator::titled(self, titled)
     }
 }
 

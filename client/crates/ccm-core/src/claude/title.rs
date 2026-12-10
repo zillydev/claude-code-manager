@@ -61,7 +61,7 @@ pub fn title_hint(file: &Path) -> Option<TitleHint> {
             _ => {}
         }
     }
-    Some(TitleHint { first_prompt })
+    Some(TitleHint { first_prompt, asker: None })
 }
 
 /// A main-chain prompt the user typed, cut to `DESCRIPTION_MAX`; never a command, a tool result or CLI machinery.

@@ -4,4 +4,5 @@ mod asks;
 mod probe;
 mod queue;
 mod replay;
+mod title;
 mod translate;

@@ -1,7 +1,8 @@
 //! The process shell the JSON-RPC drivers share (`agy acp`, `codex app-server`): the CLI in a `ChildGroup`, a writer
 //! thread owning its stdin, a reader thread feeding stdout lines to the driver's sans-IO `Wire`, a stderr tail, and an
 //! emitter thread that hands events to the sink in the order the wire made them. `ChatEvent::Exit` follows the leader's
-//! exit once stdout has drained (or `timing::PIPE_DRAIN` passed), and nothing follows it.
+//! exit once stdout has drained (or `timing::PIPE_DRAIN` passed), and nothing follows it. A title the wire asks for is
+//! asked on a thread of its own and handed back to the wire while the CLI still runs.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -13,7 +14,7 @@ use std::time::Instant;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, HostExit, PromptId};
 
-use crate::driver::{ChatDriver, DriverError, DriverInput, Sink};
+use crate::driver::{ChatDriver, DriverError, DriverInput, Sink, TitleAsk, Titled};
 use crate::hosts::Clock;
 use crate::process::{ChildGroup, each_line, keep_tail};
 use crate::timing;
@@ -27,6 +28,8 @@ pub struct Output {
     pub lines: Vec<String>,
     /// The session could not be opened: the driver ends the CLI.
     pub fail_start: bool,
+    /// A title to ask Claude for, off the driver's threads; `Wire::titled` hears what it came to.
+    pub title: Option<TitleAsk>,
 }
 
 impl Output {
@@ -34,6 +37,7 @@ impl Output {
         self.events.extend(more.events);
         self.lines.extend(more.lines);
         self.fail_start |= more.fail_start;
+        self.title = more.title.or(self.title.take());
     }
 }
 
@@ -59,6 +63,11 @@ pub trait Wire: Send + 'static {
     fn returned_unsettled(&self) -> Vec<PromptId> {
         Vec::new()
     }
+    /// What the title `Output::title` asked for came to, heard only while the CLI runs and the host has not closed.
+    fn titled(&mut self, titled: Titled, now_ms: i64) -> Output {
+        drop((titled, now_ms));
+        Output::default()
+    }
 }
 
 /// What the reader, the host's calls and the exit share; events are queued under its lock so they keep their order.
@@ -70,9 +79,11 @@ struct Shared<W> {
     exited: bool,
     /// What the wire stamps events with.
     clock: Clock,
+    /// Itself, for a title's thread, which must never keep a dropped driver's state alive.
+    me: Weak<Mutex<Shared<W>>>,
 }
 
-impl<W> Shared<W> {
+impl<W: Wire> Shared<W> {
     fn dispatch(&mut self, out: Output) {
         for event in out.events {
             self.events.send(event).ok();
@@ -82,7 +93,31 @@ impl<W> Shared<W> {
                 lines.send(line).ok();
             }
         }
+        if let Some(ask) = out.title {
+            let me = self.me.clone();
+            if let Err(err) = thread("ccm-title-ask", move || answer_title(&me, &ask)) {
+                let failed = Titled::Failed(ccm_domain::backend::TitleFailure::Failed(format!("could not start a thread: {err}")));
+                let now = (self.clock)();
+                let more = self.wire.titled(failed, now);
+                self.dispatch(more);
+            }
+        }
     }
+}
+
+/// Asks `ask` and hands what it came to back to the wire, unless the host closed or the CLI ended meanwhile: a session
+/// still untitled is asked again when a host next opens it.
+fn answer_title<W: Wire>(shared: &Weak<Mutex<Shared<W>>>, ask: &TitleAsk) {
+    let titled = crate::claude::title_for(ask);
+    let Some(shared) = shared.upgrade() else { return };
+    let mut state = lock(&shared);
+    if state.closed || state.exited || state.lines.is_none() {
+        eprintln!("ccm-core: the host of {} closed before its title came ({titled:?})", ask.asker.claude.session);
+        return;
+    }
+    let now = (state.clock)();
+    let out = state.wire.titled(titled, now);
+    state.dispatch(out);
 }
 
 /// One CLI process for one session, speaking `W`.
@@ -115,7 +150,9 @@ impl<W: Wire> LineDriver<W> {
         let (event_tx, event_rx) = mpsc::channel();
         let (line_tx, line_rx) = mpsc::channel();
         let first = wire.start();
-        let shared = Arc::new(Mutex::new(Shared { wire, events: event_tx, lines: Some(line_tx), closed: false, exited: false, clock }));
+        let shared = Arc::new_cyclic(|me| {
+            Mutex::new(Shared { wire, events: event_tx, lines: Some(line_tx), closed: false, exited: false, clock, me: me.clone() })
+        });
         lock(&shared).dispatch(first);
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let heard = Arc::new(Condvar::new());
@@ -247,7 +284,7 @@ impl<W: Wire> ChatDriver for LineDriver<W> {
         let mut state = lock(&self.shared);
         state.closed = true;
         let last = state.wire.closing();
-        state.dispatch(Output { events: Vec::new(), ..last });
+        state.dispatch(Output { events: Vec::new(), title: None, ..last });
         let deadline = Instant::now() + timing::CLOSE_FLUSH;
         while !state.wire.closed_clean() && !state.exited && self.running.load(Ordering::SeqCst) {
             let left = deadline.saturating_duration_since(Instant::now());

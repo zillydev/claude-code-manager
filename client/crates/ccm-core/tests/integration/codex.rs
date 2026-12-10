@@ -2,8 +2,9 @@
 //! alone (`live_sandbox`): a model and an effort picked before the first send are what the rollout's turn runs on
 //! (`ultra` included), an approval asked with Auto-approve off is answered from its card, a prompt sent mid-turn queues
 //! and drains as a turn of its own while ⌃Enter steers the running turn with the rows queued ahead of it, and a finished
-//! reply forks into the thread Codex mints while Delete moves the parent to Codex's archive. Without a Codex sign-in
-//! (no `codex`, or none in `~/.codex`) each test says so and passes.
+//! reply forks into the thread Codex mints while Delete moves the parent to Codex's archive, and a new session is named
+//! by a hostless Claude into Codex's own `session_index.jsonl` without the user. Without a Codex sign-in (no `codex`,
+//! or none in `~/.codex`) each test says so and passes.
 
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{PermissionKind, RequestAnswer, RequestBody};
@@ -183,4 +184,26 @@ fn opened(rig: &mut Rig, view: u64, session: &SessionId) -> Vec<Turn> {
     let Event::Transcript { transcript, .. } = rig.seen[at].clone() else { panic!("not a Transcript") };
     rig.send(Command::CloseTranscript { view });
     transcript.turns
+}
+
+pub fn auto_titled() {
+    let mut rig = Rig::new("codex auto title", Provider::Codex);
+    let from = rig.mark();
+    let sent = std::time::Instant::now();
+    rig.prompt("We are migrating the billing tables from MySQL to Postgres. Reply with exactly: ok");
+    let (named_at, named) = rig.chat_wait_at(from, "Codex keeping Claude's name", |e| matches!(e, ChatEvent::Named { .. }));
+    let ChatEvent::Named { name } = named.event else { panic!("not a Named") };
+    let end = rig.turn_end(from);
+    assert!(end.ok, "the turn failed: {:#?}", rig.chats(from));
+    let codex = version(&mut rig, from);
+    let thread = rig.session();
+    let index = std::fs::read_to_string(rig.codex_home.join("session_index.jsonl")).unwrap_or_default();
+    let kept = index.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    let kept: Vec<String> =
+        kept.filter(|l| l["id"] == thread.as_str()).filter_map(|l| l["thread_name"].as_str().map(str::to_owned)).collect();
+    assert_eq!(kept, std::slice::from_ref(&name), "named once, in Codex's own index: {index}");
+    assert!(!name.trim().is_empty() && name.chars().count() <= 100, "{name:?}");
+    let during = if named_at < end.at { "while the turn ran" } else { "after the turn ended" };
+    eprintln!("live: codex {codex} thread {thread} named {name:?} {during}, {:?} after the send", rig.seen_at[named_at] - sent);
+    rig.finish();
 }

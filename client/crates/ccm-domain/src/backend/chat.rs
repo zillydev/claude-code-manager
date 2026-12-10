@@ -315,6 +315,11 @@ pub enum ChatEvent {
     Info {
         info: ChatInfo,
     },
+    /// The CLI holds `name` for the session in its own files now (Codex's `thread/name/updated`), where the list reads
+    /// it.
+    Named {
+        name: String,
+    },
     /// The settings that answer next.
     Settings(Applied),
     /// Agy work that outlived its prompt (background command, subagent) is running (`true`) or ended on `usage_update`.

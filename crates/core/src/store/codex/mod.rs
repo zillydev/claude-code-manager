@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub use index::{index, spawn_calls, titles, Index, Rollout};
-pub use meta::{AgentMeta, HistoryBase, Meta};
+pub use meta::{head_meta, AgentMeta, HistoryBase, Meta};
 pub use read::{read, read_until, CallInfo, Completion, Reading, TurnInfo, Usage};
 
 /// `<codex>/sessions`, where rollouts are filed by local date.

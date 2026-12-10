@@ -6,6 +6,7 @@
 
 mod chat;
 mod codex;
+mod codex_title;
 mod commands;
 mod composer;
 mod list;

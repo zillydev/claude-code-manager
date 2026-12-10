@@ -52,6 +52,14 @@ fn codex_runs_a_new_session_once_set_provider_names_it() {
 
 #[test]
 #[ignore = "real model turns: make test-client-live"]
+fn codex_names_a_new_session_through_claude_without_the_user() {
+    if codex::ready("codex_names_a_new_session_through_claude_without_the_user") {
+        codex::auto_titled();
+    }
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
 fn codex_runs_the_picked_model_at_ultra() {
     if codex::ready("codex_runs_the_picked_model_at_ultra") {
         codex::model_and_effort();

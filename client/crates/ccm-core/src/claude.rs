@@ -25,7 +25,7 @@ pub mod wire;
 
 pub use driver::{ClaudeDriver, ClaudeDriverFactory};
 pub use probe::probe;
-pub use retitle::regenerate_title;
+pub use retitle::{regenerate_title, title_for};
 pub use title::{title_hint, titles_opted_out};
 pub use translator::{Fed, Translator};
 

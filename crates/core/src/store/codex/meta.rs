@@ -1,6 +1,9 @@
 //! What a rollout's first line, `session_meta`, says of its thread: where it ran, which CLI wrote it, the session a
 //! fork came from and where its history in that session ends, and a spawned agent's place under its spawner.
 
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
 use serde_json::Value;
 
 /// What a rollout's `session_meta` says.
@@ -41,6 +44,15 @@ impl AgentMeta {
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
+}
+
+/// What the rollout at `path` says of its thread in its first line, read alone; `None` before Codex wrote it.
+pub fn head_meta(path: &Path) -> Option<Meta> {
+    let mut first = Vec::new();
+    BufReader::new(std::fs::File::open(path).ok()?).read_until(b'\n', &mut first).ok()?;
+    let line: Value = serde_json::from_slice(&first).ok()?;
+    let payload = line.get("payload").unwrap_or(&Value::Null);
+    (line.get("type").and_then(Value::as_str) == Some("session_meta")).then(|| meta_of(payload))
 }
 
 pub(super) fn meta_of(p: &Value) -> Meta {

@@ -132,8 +132,8 @@ impl Store {
     }
 }
 
-/// Reads what a regenerated title is asked with; `Store::title_slicer` makes one.
-#[derive(Clone)]
+/// Reads what a regenerated title is asked with; `Store::title_slicer` makes one, and the default opens files uncached.
+#[derive(Clone, Default)]
 pub struct TitleSlicer {
     open_cache: Option<Arc<OpenCache>>,
 }

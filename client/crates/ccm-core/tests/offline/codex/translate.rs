@@ -5,7 +5,7 @@
 
 use ccm_core::codex::Translator;
 use ccm_core::codex::translate::Output;
-use ccm_core::driver::{DriverInput, DriverSpec, Permissions};
+use ccm_core::driver::{DriverInput, DriverSpec, Permissions, TitleAsk};
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId, PromptStage};
 use serde_json::{Value, json};
 
@@ -14,6 +14,8 @@ use crate::sid;
 
 pub(super) const THREAD: &str = "019-thread";
 pub(super) const TURN: &str = "019-turn";
+/// The rollout `thread/start|resume` names.
+pub(super) const ROLLOUT: &str = "/sandbox/codex/sessions/2026/12/11/rollout-2026-12-11T00-00-00-019-thread.jsonl";
 
 fn models() -> Value {
     let efforts = json!([{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]);
@@ -35,23 +37,26 @@ pub(super) struct Open {
     pub(super) t: Translator,
     pub(super) written: Vec<Value>,
     pub(super) events: Vec<ChatEvent>,
+    /// Every title it asked for, in order.
+    pub(super) titles: Vec<TitleAsk>,
 }
 
 impl Open {
     pub(super) fn new(spec: DriverSpec) -> Open {
         let method = if spec.resume { "thread/resume" } else { "thread/start" };
-        let mut open = Open { t: Translator::new(spec), written: Vec::new(), events: Vec::new() };
+        let mut open = Open { t: Translator::new(spec), written: Vec::new(), events: Vec::new(), titles: Vec::new() };
         let first = open.t.start();
         open.keep(first);
         open.reply("initialize", json!({"userAgent": "ccm/0.175.0 (Mac OS 27; arm64)"}));
         open.reply("model/list", models());
-        open.reply(method, json!({"thread": {"id": THREAD}, "model": "gpt-6.2-sol", "reasoningEffort": "low"}));
+        open.reply(method, json!({"thread": {"id": THREAD, "path": ROLLOUT}, "model": "gpt-6.2-sol", "reasoningEffort": "low"}));
         open
     }
 
     pub(super) fn keep(&mut self, out: Output) {
         self.written.extend(lines(&out));
         self.events.extend(out.events);
+        self.titles.extend(out.title);
     }
 
     /// Answers the last `method` request the translator wrote.
@@ -272,7 +277,7 @@ fn a_stop_codex_refused_can_be_asked_again() {
 
 #[test]
 fn a_model_list_that_fails_on_a_later_page_reports_no_models() {
-    let mut open = Open { t: Translator::new(spec()), written: Vec::new(), events: Vec::new() };
+    let mut open = Open { t: Translator::new(spec()), written: Vec::new(), events: Vec::new(), titles: Vec::new() };
     let first = open.t.start();
     open.keep(first);
     open.reply("initialize", json!({"userAgent": "ccm/0.175.0 (Mac OS 27; arm64)"}));

@@ -1,18 +1,23 @@
 //! A fresh title for any session, Claude's, Agy's or Codex's, idle or running: a hostless `claude -p` sent
 //! `initialize` and `generate_session_title` with `persist: false`, which names the description it is given with one
 //! Haiku call whatever title a session holds, and writes nothing (KB `agents/claude-code-headless-stream-json.md`).
-//! A running session's own host never hears of it.
+//! A running session's own host never hears of it, except a Codex host: `title_for` names its untitled session, which it
+//! then sets as Codex's own thread name.
 
 use std::time::Duration;
 
 use ccm_domain::backend::TitleFailure;
 use ccm_domain::naming::SLICE_MIN;
+use claude_code_manager_core::store::codex as codex_store;
 use serde_json::Value;
 
 use super::hostless::{self, Answer};
 use super::wire;
-use crate::driver::DriverSpec;
+use crate::driver::{DriverSpec, TitleAsk, TitleFrom, Titled};
+use crate::persist::aliased;
 use crate::process::{AskError, Heard};
+use crate::store::TitleSlicer;
+use crate::timing;
 use crate::util::str_at;
 
 const INIT: &str = "ccm-title-init";
@@ -46,6 +51,35 @@ pub fn regenerate_title(spec: &DriverSpec, description: &str, within: Duration) 
         Err(AskError::Start { missing: true, .. }) => Err(TitleFailure::Missing),
         Err(AskError::TimedOut(_)) => Err(TitleFailure::TimedOut),
         Err(err) => Err(TitleFailure::Failed(err.to_string())),
+    }
+}
+
+/// Answers `ask`, a title for another CLI's session: a session the user renamed, or whose thread Codex holds a name for,
+/// before or while Claude is asked, keeps that name; a file whose conversation is too short to name asks nothing. It
+/// blocks, so run it on a thread.
+pub fn title_for(ask: &TitleAsk) -> Titled {
+    let ids = || ask.sessions.iter().map(|s| s.as_str());
+    let named = || {
+        if ask.asker.meta.as_deref().is_some_and(|meta| aliased(meta, ids())) {
+            return Some(Titled::Aliased);
+        }
+        let held = ask.asker.codex_home.as_deref().map(codex_store::titles);
+        held.is_some_and(|held| ids().any(|id| held.contains_key(id))).then_some(Titled::Held)
+    };
+    if let Some(named) = named() {
+        return named;
+    }
+    let description = match &ask.from {
+        TitleFrom::Prompt(text) => text.clone(),
+        TitleFrom::File(file) => match TitleSlicer::default().slice(file, None) {
+            Ok(Some(slice)) => slice,
+            Ok(None) => return Titled::Failed(TitleFailure::TooShort),
+            Err(why) => return Titled::Failed(TitleFailure::Failed(why)),
+        },
+    };
+    match regenerate_title(&ask.asker.claude, &description, timing::TITLE_REGENERATE) {
+        Ok(title) => named().unwrap_or(Titled::Name(title)),
+        Err(failure) => Titled::Failed(failure),
     }
 }
 

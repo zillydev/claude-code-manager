@@ -162,6 +162,9 @@ impl Translator {
         out.events.extend(turn.steered.into_iter().map(|(p, _)| stage(p, PromptStage::Cancelled)));
         out.events.push(ChatEvent::Run { run: RunState::Idle });
         self.activity(out, None, 0);
+        if let Some(source) = self.title.turn_ended() {
+            self.ask_title(out, source);
+        }
         // A stop pauses Codex's queue; what waits runs next, as after any other turn.
         if interrupted && let Some(thread) = self.thread.clone() {
             self.start_queue(out, &thread);

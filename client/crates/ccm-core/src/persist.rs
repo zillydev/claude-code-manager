@@ -23,7 +23,7 @@ pub use config::ConfigStore;
 pub use file::{tmp_path, write_via};
 pub use infos::InfoStore;
 pub use merge::{merged, normalized};
-pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, edited, next_palette_color};
+pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, aliased, edited, next_palette_color};
 pub use pending::PendingStore;
 pub use returned::ReturnedStore;
 pub use status::{Holder, HostedSession, Outside, Probed, Published, STATUS_VERSION, StatusInputs, StatusPublisher, status_doc};

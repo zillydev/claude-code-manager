@@ -35,6 +35,13 @@ pub struct MetaStore {
     rev: Arc<Mutex<u64>>,
 }
 
+/// Whether the meta file at `path` gives any of `sessions` an alias (a Rename), read without its lock or a write: a
+/// missing or malformed file gives none.
+pub fn aliased<'a>(path: &Path, sessions: impl IntoIterator<Item = &'a str>) -> bool {
+    let Ok(OnDisk::Doc(doc)) = file::read_doc::<MetaDoc>(path) else { return false };
+    sessions.into_iter().any(|id| doc.sessions.get(id).and_then(|m| m.alias.as_deref()).is_some_and(|a| !a.trim().is_empty()))
+}
+
 impl MetaStore {
     /// The file at `path`; nothing is read until the first call.
     pub fn new(path: impl Into<PathBuf>) -> MetaStore {

@@ -275,6 +275,11 @@ impl RealFactory {
 impl DriverFactory for RealFactory {
     fn start(&self, provider: Provider, mut spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
         self.resolve(provider, &mut spec)?;
+        // The Claude a Codex host asks titles of is found as a Claude host is; with none, the session goes untitled.
+        let asker = spec.title.as_mut().and_then(|t| t.asker.as_deref_mut());
+        if asker.is_some_and(|asker| self.resolve(Provider::Claude, &mut asker.claude).is_err()) {
+            spec.title = None;
+        }
         match provider {
             Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
             Provider::Agy => agy::AgyDriver::host(spec, sink, Arc::clone(&self.clock)),

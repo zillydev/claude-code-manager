@@ -1,5 +1,5 @@
 //! How a host's CLI starts: the program and its environment per provider, the user's Agy and Codex settings, whether a
-//! session resumes its file or starts fresh, and what an untitled Claude session asks its title with.
+//! session resumes its file or starts fresh, and what an untitled Claude or Codex session asks its title with.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use claude_code_manager_core::store::codex as codex_store;
 
 use crate::agy::steps;
 use crate::claude::{SKIP_PERMISSIONS_ENV, title_hint};
-use crate::driver::{DriverInput, DriverSpec, Permissions, TitleHint};
+use crate::driver::{DriverInput, DriverSpec, Permissions, TitleAsker, TitleHint};
 use crate::real::scratch::Scratch;
 
 /// One CLI's command line and environment, before the driver's own arguments.
@@ -46,6 +46,8 @@ pub struct Launch {
     pub codex_home: PathBuf,
     /// Settings → Sessions → Codex.
     pub codex_config: CodexConfig,
+    /// `session-meta.json`, whose alias (a Rename) stands over a title Claude would give a Codex session.
+    pub meta: Option<PathBuf>,
     /// A live test run's scratch places: a host starts only in a working folder they accept.
     pub confine: Option<Scratch>,
 }
@@ -148,7 +150,11 @@ impl Launch {
                 Some(file) => (true, title_hint(&file)),
                 None => (false, Some(TitleHint::default())),
             },
-            Provider::Agy | Provider::Codex => (self.resumes(provider, session), None),
+            Provider::Agy => (self.resumes(provider, session), None),
+            Provider::Codex => {
+                let resume = self.resumes(provider, session);
+                (resume, self.codex_title(session, resume))
+            }
         };
         if let Some(why) = gone(provider).filter(|_| !resume && !minted) {
             return Err(why.into());
@@ -183,6 +189,18 @@ impl Launch {
             }
         }
         Ok(spec)
+    }
+
+    /// An untitled Codex session's ask for a title, which Claude makes on Codex's behalf (`codex::untitled`).
+    fn codex_title(&self, session: &SessionId, resume: bool) -> Option<TitleHint> {
+        if !crate::codex::untitled(&self.codex_home, session, resume) {
+            return None;
+        }
+        let claude = self.one_shot_spec(Provider::Claude, session).ok()?;
+        Some(TitleHint {
+            first_prompt: None,
+            asker: Some(Box::new(TitleAsker { claude, meta: self.meta.clone(), codex_home: Some(self.codex_home.clone()) })),
+        })
     }
 
     /// The spec a probe or a one-shot call of `provider`'s CLI runs with: its program and environment as a host's, none

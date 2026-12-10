@@ -78,6 +78,17 @@ fn a_fork_counts_its_own_responses_while_its_thread_total_starts_from_its_parent
 }
 
 #[test]
+fn the_head_alone_says_whether_a_rollout_is_a_fork() {
+    let head = |prefix: &str| head_meta(&rollout("fork", prefix)).unwrap_or_else(|| panic!("{prefix}: no session_meta"));
+    assert_eq!(head("01a24d62-e411").forked_from.as_deref(), Some(RESUMED));
+    assert_eq!(head("01a24d62-881b").forked_from, None);
+    let root = Root::of(&[]);
+    let unwritten = root.dir.join("rollout-2026-12-11T00-00-00-01a24d62-881b-7c73-9b4a-04823550e761.jsonl");
+    std::fs::write(&unwritten, "").unwrap();
+    assert_eq!(head_meta(&unwritten), None, "Codex has not written its first line yet");
+}
+
+#[test]
 fn one_exec_s_commands_are_its_calls_and_the_script_and_its_wait_are_not() {
     let r = read(&rollout("commands", "01a24c05")).unwrap();
     assert_eq!(r.doc.provider, Provider::Codex);

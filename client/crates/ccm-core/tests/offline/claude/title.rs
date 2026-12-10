@@ -17,7 +17,7 @@ use crate::{ended, sid};
 const PROMPT: &str = "Fix the flaky login test in auth_test.rs";
 
 /// The hint of a session whose file has no title and no prompt yet, as a new session's is.
-const NEW: Option<TitleHint> = Some(TitleHint { first_prompt: None });
+const NEW: Option<TitleHint> = Some(TitleHint { first_prompt: None, asker: None });
 
 /// A translator past the init burst, so a prompt goes straight out and the next ask is `ccm-3`; `title` as the driver
 /// passes its spec's.
@@ -126,7 +126,7 @@ fn a_prompt_too_short_to_name_leaves_the_title_to_a_later_prompt_for_three_tries
 
 #[test]
 fn a_resumed_untitled_session_asks_with_its_files_first_prompt_before_this_hosts() {
-    let mut t = ready(Some(TitleHint { first_prompt: Some(PROMPT.into()) }));
+    let mut t = ready(Some(TitleHint { first_prompt: Some(PROMPT.into()), asker: None }));
     prompt(&mut t, "p1", "it's selected");
     let first = end(&mut t, &["p1"], 1, false);
     assert_eq!(first.iter().map(|a| a["request"].clone()).collect::<Vec<_>>(), [ask(PROMPT)], "never the late prompt");
@@ -212,7 +212,7 @@ fn resume(spec: &mut DriverSpec, lines: &[Value]) {
 fn a_session_files_hint_is_its_first_typed_prompt_until_it_holds_a_title() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let hint = |lines: &[Value]| title_hint(&session_file(dir.path(), "s", lines));
-    let first = |p: &str| Some(TitleHint { first_prompt: Some(p.into()) });
+    let first = |p: &str| Some(TitleHint { first_prompt: Some(p.into()), asker: None });
     assert_eq!(hint(&untitled()), first("Rename the sidebar component in the app"));
     assert_eq!(hint(&[user("/context", &json!({})), user("[Request interrupted by user]", &json!({}))]), NEW, "nothing typed");
     assert_eq!(title_hint(&dir.path().join("gone.jsonl")), NEW, "an unreadable file still asks");
