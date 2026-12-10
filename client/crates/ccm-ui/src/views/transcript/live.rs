@@ -61,7 +61,9 @@ fn settled(
 ) -> (Vec<Block>, TurnRow) {
     let (blocks, at) = drawn(cx.mode, pieces);
     let at = at.into_iter().map(|at| base + at).collect();
-    (blocks, TurnRow { cards: cards.to_vec(), open: open.to_vec(), lifted: lifted.to_vec(), pending: true, ..turn_row(at) })
+    let streaming = pieces.iter().enumerate().filter(|(_, p)| !p.done).map(|(n, _)| base + n).collect();
+    let tr = TurnRow { cards: cards.to_vec(), open: open.to_vec(), lifted: lifted.to_vec(), pending: true, streaming, ..turn_row(at) };
+    (blocks, tr)
 }
 
 /// A row with nothing of the reader's on it yet: no time, no bookmark, no fold opened, no match.
@@ -80,5 +82,6 @@ fn turn_row(blocks: Vec<usize>) -> TurnRow {
         // without the window's file reads (`Reads`) to ask for them with.
         shots: Vec::new(),
         pending: false,
+        streaming: Vec::new(),
     }
 }

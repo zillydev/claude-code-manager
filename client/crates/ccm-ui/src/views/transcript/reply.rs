@@ -56,7 +56,7 @@ fn block_el(row_: &Row, tr: &TurnRow, at: usize, block: &Block, cx: &RowCtx, emb
     match block {
         Block::Text { text } => {
             let found = |doc| tr.found(SegId { block: Some(at), field: Field::Reply, doc });
-            reply_text("text", text, found, tr.shots(at), cx)
+            reply_text("text", text, found, tr.shots(at), tr.streams(at), cx)
         }
         Block::Thinking { text, .. } => thinking(row_, tr, at, text, cx),
         Block::Narration { text } => narration(text, tr.found(SegId::new(Some(at), Field::Narration)), cx),

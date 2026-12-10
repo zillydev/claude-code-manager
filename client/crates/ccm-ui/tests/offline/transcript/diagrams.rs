@@ -1,9 +1,11 @@
 //! A ```mermaid fence in a reply draws as its diagram, never as its source: settled from the session file, and while
-//! the reply streams, from the fence's complete lines until it closes. Either way the diagram lands in the frame that
-//! commits it (`rust-ui-motion`).
+//! the reply streams, from the fence's complete lines until it closes (an open fence with none yet holds an empty
+//! place). Either way the diagram lands in the frame that commits it (`rust-ui-motion`).
 
 use ccm_domain::SessionState::{Idle, Running};
 use ccm_ui::State;
+use ccm_ui::state::transcript::RowKind;
+use ccm_ui::state::transcript::live::LiveRow;
 use rune::Runtime;
 
 use super::opened;
@@ -17,6 +19,12 @@ const SETTLED: &str = "shapes/mermaid";
 const TRACE: &str = "claude-wire/turn-mermaid";
 /// The delta after `B -->|No| D[Start claude]`: the fence open, its nodes A to D complete and E still arriving.
 const MID_FENCE: &str = "E[Stream the reply\"";
+/// The deltas after the fence opens (its `flowchart TD` header next) and after its header (its first node next), and
+/// the one after its first edge line `A[Prompt typed] --> B{Session running?}` completes. Each ends on the quote that
+/// closes the delta's text, which the prompt the CLI echoes quoting the fence does not hold.
+const OPENED: &str = "TD\\n    \"";
+const HEADED: &str = "A[Prompt typed\"";
+const FIRST_EDGE: &str = "Yes| C[Que\"";
 /// Every node label the whole flowchart draws.
 const NODES: [&str; 6] = ["Prompt typed", "Session running?", "Queue the message", "Start claude", "Stream the reply", "Session file"];
 
@@ -50,6 +58,17 @@ fn one(rt: &Runtime<State>, what: &str) -> Vec<String> {
     let mut charts = flowcharts(rt);
     assert_eq!(charts.len(), 1, "{what}: one flowchart draws");
     charts.remove(0)
+}
+
+/// The live reply's text so far, whether it draws as a row of its own or continues the last settled one.
+fn live_text(rt: &Runtime<State>) -> String {
+    let tv = rt.state.transcript_view();
+    let rows = tv.live_rows().iter().filter_map(|r| match &r.kind {
+        RowKind::Live(LiveRow::Reply { blocks, .. }) => Some(blocks),
+        _ => None,
+    });
+    let continued = tv.rows().iter().filter_map(|r| tv.extension(&r.key)).map(|e| &e.blocks);
+    rows.chain(continued).flatten().map(|p| p.text.as_str()).collect()
 }
 
 fn draws(chart: &[String], node: &str) -> bool {
@@ -99,4 +118,35 @@ fn a_streaming_mermaid_fence_draws_its_complete_lines_then_settles_still() {
         assert!(draws(&closed, node), "closed fence: node {node:?} draws: {closed:?}");
     }
     no_source(&app.rt, "closed fence");
+}
+
+#[test]
+fn an_open_mermaid_fence_holds_an_empty_place_still_until_its_first_edge_draws() {
+    let replay = Replay::new(TRACE).hold("opened", OPENED).hold("headed", HEADED).hold("first edge", FIRST_EDGE);
+    let mut app = Seed::new().replay(HOSTED, replay).start();
+    show(&mut app, HOSTED);
+    type_text(&mut app.rt, "Draw it.");
+    enter(&mut app.rt);
+    for (hold, tail) in [("opened", "```mermaid"), ("headed", "flowchart TD\n    ")] {
+        app.hold(hold);
+        app.pump_until(&format!("the reply {hold}"), |rt| live_text(rt).ends_with(tail));
+        still(&mut app.rt, hold);
+        no_source(&app.rt, hold);
+        assert!(flowcharts(&app.rt).is_empty(), "{hold}: no diagram draws before its first edge: {:?}", flowcharts(&app.rt));
+        app.release(hold);
+    }
+
+    app.hold("first edge");
+    app.pump_until("the first edge's diagram", |rt| !flowcharts(rt).is_empty());
+    still(&mut app.rt, "the first edge's diagram");
+    let chart = one(&app.rt, "first edge");
+    for node in &NODES[..2] {
+        assert!(draws(&chart, node), "first edge: node {node:?} draws: {chart:?}");
+    }
+    for node in &NODES[2..] {
+        assert!(!draws(&chart, node), "first edge: {node:?} has not arrived: {chart:?}");
+    }
+    no_source(&app.rt, "first edge");
+    app.release("first edge");
+    app.until_host(HOSTED, Idle);
 }

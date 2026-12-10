@@ -1,17 +1,20 @@
 //! The chat dock's picture cases over hosts `ccm-replay` plays: a Claude reply streaming
-//! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, prompts queued behind
+//! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, a streaming reply's
+//! Mermaid fence open on its header (an empty place, not its source), prompts queued behind
 //! a running turn, a rate limit's and a crash's notices, a draft past
 //! the box's cap beside its scroll bar, and (`SHORT`, at the smallest and the narrow window) the header and the box on
 //! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen;
 //! and (`NARROW_PANE`) the chip and the model panel in a narrow pane. A new session's start screen is `chat_menus`'.
 
 use ccm_domain::SessionState::{AwaitingInput, Idle, Running};
+use ccm_ui::State;
+use rune::Runtime;
 
 use super::{Case, plain};
 use crate::chat::{HOSTED, enter, show, text_of};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, settle, type_text};
 
-pub const CASES: [Case; 6] = [
+pub const CASES: [Case; 7] = [
     Case {
         name: "chat-streaming-claude",
         seed: streaming,
@@ -20,6 +23,7 @@ pub const CASES: [Case; 6] = [
         sidebar: false,
     },
     Case { name: "chat-writing", seed: streaming, setup: writing, shows: &["dock", "activity-writing"], sidebar: false },
+    Case { name: "chat-mermaid-open", seed: mermaid_open, setup: fence_open, shows: &["dock", "activity-mark"], sidebar: false },
     Case { name: "chat-queued", seed: streaming, setup: queued, shows: &["queue-tray", "queued-text"], sidebar: false },
     Case { name: "chat-rate-limit", seed: rate_limited, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
     Case { name: "chat-crash", seed: crashing, setup: crash, shows: &["chat-notice", "notice-detail"], sidebar: false },
@@ -99,6 +103,11 @@ fn streaming() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT))
 }
 
+/// `HOSTED`'s Mermaid reply held with its fence open on `flowchart TD`, before its first node.
+fn mermaid_open() -> Seed {
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-mermaid").hold("fence", "A[Prompt typed\""))
+}
+
 fn rate_limited() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/errors-rate-limit"))
 }
@@ -128,6 +137,18 @@ fn claude_streaming(app: &mut TestApp, _: (f32, f32)) {
     app.hold("end");
     app.until_host(HOSTED, Running);
     app.pump_until("the live reply", |rt| rt.state.chat().is_some_and(|c| !c.live.blocks().is_empty()));
+    settle(&mut app.rt);
+}
+
+/// The Mermaid reply streamed up to its held fence.
+fn fence_open(app: &mut TestApp, _: (f32, f32)) {
+    show(app, HOSTED);
+    type_text(&mut app.rt, "Draw it.");
+    enter(&mut app.rt);
+    app.hold("fence");
+    let held =
+        |rt: &Runtime<State>| rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.ends_with("flowchart TD\n    ")));
+    app.pump_until("the open fence", held);
     settle(&mut app.rt);
 }
 

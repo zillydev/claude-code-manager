@@ -1,28 +1,28 @@
-# Rune cheatsheet (rev `9adfeafe`)
+# Rune cheatsheet (rev `ab17b4a8`)
 
-Pinned rev: `9adfeafe5925e15ac28a39106fb03c13847b9d90`, toolchain `1.99.1`, for the `client/` workspace (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`). Citations are `path:line` at that rev under `crates/rune/src/` unless they name another crate (`rune-kit/src/…`, `rune-core/src/…`, `rune-edit/src/…`) or a README. Snippets outside the repo-compiled sections compiled clean under `cargo clippy --all-targets -- -D warnings` (with `unwrap_used`/`expect_used` denied, tests included) at `86df731b` on 2026-12-03, in a scratch crate using `client/`'s pins and `[patch.crates-io]` block, and have not been recompiled at this rev. The multi-window (§3), Markdown (§7), DiffView (§8) and tokens (§13) snippets, with the tests behind their **Verified** lines, are compiled in the repo as `client/crates/ccm-ui/tests/offline/cheatsheet.rs` and its `cheatsheet/` modules (clean at this rev on 2026-12-10), so `cargo clippy --workspace --all-targets` and `cargo test -p ccm-ui` keep them honest; edit the two together. Signature listings (blocks whose lines end in a `// path:line` comment) quote Rune's own declarations and are not compiled. **Verified** marks a behaviour that passed as an in-process `cargo test` (the repo's tests at this rev on 2026-12-10, the rest at `86df731b` on 2026-12-03); **verified in Switchboard** marks one the beeper-clone client verified at `86df731b` (2026-11-28 to 2026-12-02); everything else is read from source. Bumping the rev invalidates this file: re-check every signature.
+Pinned rev: `ab17b4a8f0f8158da53b792c41d070a02db15f6f`, toolchain `1.99.1`, for the `client/` workspace (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`). Citations are `path:line` under `crates/rune/src/` unless they name another crate (`rune-kit/src/…`, `rune-core/src/…`, `rune-edit/src/…`) or a README; §7's are at this rev, the rest at `9adfeafe` and not yet re-checked. Snippets outside the repo-compiled sections compiled clean under `cargo clippy --all-targets -- -D warnings` (with `unwrap_used`/`expect_used` denied, tests included) at `86df731b` on 2026-12-03, in a scratch crate using `client/`'s pins and `[patch.crates-io]` block, and have not been recompiled at this rev. The multi-window (§3), Markdown (§7), DiffView (§8) and tokens (§13) snippets, with the tests behind their **Verified** lines, are compiled in the repo as `client/crates/ccm-ui/tests/offline/cheatsheet.rs` and its `cheatsheet/` modules (clean at this rev on 2026-12-10), so `cargo clippy --workspace --all-targets` and `cargo test -p ccm-ui` keep them honest; edit the two together. Signature listings (blocks whose lines end in a `// path:line` comment) quote Rune's own declarations and are not compiled. **Verified** marks a behaviour that passed as an in-process `cargo test` (the repo's tests at this rev on 2026-12-10, the rest at `86df731b` on 2026-12-03); **verified in Switchboard** marks one the beeper-clone client verified at `86df731b` (2026-11-28 to 2026-12-02); everything else is read from source. Bumping the rev invalidates this file: re-check every signature.
 
-Rune is pre-release: about four app-visible breaking changes a week, no semver, PRs refused. Never guess an API; grep `crates/rune/README.md` and the source (`~/.cargo/git/checkouts/rune-*/9adfeaf`). The plan this serves is `docs/specs/2026-12-03-rust-rune-plan.md`.
+Rune is pre-release: about four app-visible breaking changes a week, no semver, PRs refused. Never guess an API; grep `crates/rune/README.md` and the source (`~/.cargo/git/checkouts/rune-*/ab17b4a`). The plan this serves is `docs/specs/2026-12-03-rust-rune-plan.md`.
 
 ## 1. Dependency pinning
 
 ```toml
 # client/Cargo.toml [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
 
 # Cargo never inherits a dependency's [patch]: all 9, same URL + rev as `rune`.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9adfeafe5925e15ac28a39106fb03c13847b9d90" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
 
 # client/crates/ccm-ui/Cargo.toml: Markdown sits behind rune-kit's `markdown` feature.
 [dependencies]
@@ -363,23 +363,24 @@ Assistant turns, tool output and thinking blocks render through `rune_kit::Markd
 
 ```rust
 // rune-kit/src/markdown.rs
-pub fn new(src: impl Into<String>) -> Markdown                                       // :358
-pub fn style(self, style: MarkdownStyle) -> Self                                     // :411
-pub fn reveal(self, word_fade: f32) -> Self                                          // :416, word fade-in seconds
-pub fn streaming(self, on: bool) -> Self                                             // :441
-pub fn selectable(self, on: bool) -> Self                                            // :480
-pub fn copy_source(self, on: bool) -> Self                                           // :491
-pub fn scroll_wide(self, on: bool) -> Self                                           // :508
-pub fn wrap_anywhere(self, on: bool) -> Self                                         // :524
-pub fn block_keys<I, K>(self, keys: I) -> Self where I: IntoIterator<Item = (usize, K)>, K: Into<String>  // :402
-pub fn highlights(self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self  // :385
-pub fn code_frame(self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self      // :570
-pub fn diff_frame(self, f: impl Fn(El, &DiffFrame<'_>) -> El + 'static) -> Self      // :603
-pub fn quote_frame(self, f: impl Fn(El, &QuoteFrame<'_>) -> El + 'static) -> Self    // :638
-pub fn wrap_code(self, wrap: bool) -> Self                                           // :613
-pub fn highlight(self, f: impl Fn(Option<&str>, &str) -> Vec<syntax::Highlight> + 'static) -> Self  // :660
-pub fn build(self, k: &Kit) -> El                                                    // :694
-pub fn render(self, style: &MarkdownStyle) -> El                                     // :700
+pub fn new(src: impl Into<String>) -> Markdown                                       // :361
+pub fn style(self, style: MarkdownStyle) -> Self                                     // :414
+pub fn reveal(self, word_fade: f32) -> Self                                          // markdown/stream.rs:422, word fade-in seconds
+pub fn streaming(self, on: bool) -> Self                                             // :440
+pub fn streaming_motion(self, on: bool) -> Self                                      // markdown/stream.rs:412, default true
+pub fn selectable(self, on: bool) -> Self                                            // :479
+pub fn copy_source(self, on: bool) -> Self                                           // :490
+pub fn scroll_wide(self, on: bool) -> Self                                           // :507
+pub fn wrap_anywhere(self, on: bool) -> Self                                         // :523
+pub fn block_keys<I, K>(self, keys: I) -> Self where I: IntoIterator<Item = (usize, K)>, K: Into<String>  // :405
+pub fn highlights(self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self  // :388
+pub fn code_frame(self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self      // :569
+pub fn diff_frame(self, f: impl Fn(El, &DiffFrame<'_>) -> El + 'static) -> Self      // :602
+pub fn quote_frame(self, f: impl Fn(El, &QuoteFrame<'_>) -> El + 'static) -> Self    // :637
+pub fn wrap_code(self, wrap: bool) -> Self                                           // :612
+pub fn highlight(self, f: impl Fn(Option<&str>, &str) -> Vec<syntax::Highlight> + 'static) -> Self  // :659
+pub fn build(self, k: &Kit) -> El                                                    // :693
+pub fn render(self, style: &MarkdownStyle) -> El                                     // :699
 pub fn hard_breaks(self, on: bool) -> Self                                           // rune-kit/src/markdown/dialect.rs:100
 // rune-kit/src/markdown/links.rs
 pub fn on_link<S: 'static>(self, f: impl Fn(&mut S, &str) + 'static) -> Self         // :48
@@ -389,7 +390,7 @@ pub fn on_link_secondary<S: 'static>(self, f: impl Fn(&mut S, &str, PointerPress
 pub fn on_link_hover<S: 'static>(self, f: impl Fn(&mut S, Option<&str>, Option<[f32; 4]>, &mut Tx) + 'static) -> Self  // :151
 pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>>            // rune-kit/src/markdown/find.rs:63
 // rune-kit/src/markdown/style.rs: MarkdownStyle (Clone, Hash; private fields, builders only)
-pub fn from_kit(k: &Kit) -> MarkdownStyle  /* :182 */   pub fn neutral(dark: bool) -> MarkdownStyle  /* :312 */
+pub fn from_kit(k: &Kit) -> MarkdownStyle  /* :183 */   pub fn neutral(dark: bool) -> MarkdownStyle  /* :314 */
 // rune-kit/src/markdown/style/builders.rs
 pub fn text(self, c: Color)  /* :7 */  pub fn muted(self, c: Color)  /* :12 */  pub fn link(self, c: Color)  /* :17 */
 pub fn code_block(self, fill: Color, border: Color)  /* :43 */  pub fn body_font(self, f: TextStyle)  /* :122 */
@@ -418,6 +419,7 @@ pub fn reply(t: &Turn, dark: bool) -> El {
 ```
 
 - **Streaming has no append API:** rebuild `Markdown::new(full_text_so_far)` each view with `.streaming(true)` while the turn is live. `parse_cached` keeps the parse of every source the last two commits drew, and a growing stream parses only from the start of its last top-level block (`markdown.rs:23-26`, `markdown/cache.rs:407`). Appending only changes the last block or adds blocks after it, so earlier blocks (`b0`, `b1`, …) keep their keys and never remount (`markdown.rs:44-47`).
+- **`streaming(true)` brings motion with it** (a diagram's fade and glide, enter and layout transitions, implicit word reveal) unless paired with `streaming_motion(false)`, which keeps the structural half: an open Mermaid fence that may still draw holds an empty place instead of showing its source, open-tail parsing, column settling and chunked block memoisation (`markdown/stream.rs:398-414`). This client streams only a live reply's still-arriving text, always as `.streaming(true).streaming_motion(false)` on one line (rule `rust-ui-motion`).
 - **Verified:** with `streaming(true)`, `"Hello **wor"` draws `Hello wor` (styled, no `**`); the same text with `streaming(false)` draws `**wor` as written, so set `streaming(false)` once the turn settles. An open fence is a growing code block; a trailing `| a` line draws nothing until it is a table (`markdown/stream.rs:1-20`).
 - **Verified:** appending to a live document mounts `b0`, `b1`, `b2` in order; a link's element key is its destination, so `rt.find("https://example.com/docs")` finds it and a press calls `on_link_tx` with that URL and records nothing in `take_url_requests` (the handler replaces the default open). Without any link handler links are styled text only.
 - **Gotcha (verified):** a `code_frame`/`diff_frame`/`quote_frame` closure's root element is re-keyed with the block key: `col().key("code-0").child(card)` shows up as `t1/#0/b2`, the card inside as `t1/#0/b2/card`. Key a child (`copy-0`) and find it by key or by `t1/b2/card`.

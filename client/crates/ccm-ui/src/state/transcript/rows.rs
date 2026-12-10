@@ -58,6 +58,8 @@ pub struct TurnRow {
     pub shots: Vec<(usize, Shots)>,
     /// Its calls may still run (live blocks, or the running turn's last reply): one with no result draws none yet.
     pub pending: bool,
+    /// The live text blocks still arriving: their Markdown streams (still), holding an open diagram fence back.
+    pub streaming: Vec<usize>,
 }
 
 impl TurnRow {
@@ -76,6 +78,10 @@ impl TurnRow {
 
     pub fn is_lifted(&self, block: Option<usize>, part: Part) -> bool {
         self.lifted.contains(&(block, part))
+    }
+
+    pub fn streams(&self, block: usize) -> bool {
+        self.streaming.contains(&block)
     }
 
     pub fn shots(&self, block: usize) -> Option<&Shots> {
@@ -315,7 +321,20 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
     let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
     let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
     let shots = input.shots.get(&at).cloned().unwrap_or_default();
-    TurnRow { time, bookmarked, blocks, open, lifted, cards, thumbs, found, sender, shots, pending: input.pending == Some(at) }
+    TurnRow {
+        time,
+        bookmarked,
+        blocks,
+        open,
+        lifted,
+        cards,
+        thumbs,
+        found,
+        sender,
+        shots,
+        pending: input.pending == Some(at),
+        streaming: Vec::new(),
+    }
 }
 
 /// `turn`'s foldable parts and whether the mode opens each (`blocks` the reply's drawn blocks, `parts` its cards).

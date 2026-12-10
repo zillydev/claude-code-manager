@@ -25,22 +25,24 @@ use crate::transcript::tables::{BREAK, Kind, Laid};
 /// One Markdown document in `doc`'s look, keyed `key`, selectable as part of the transcript's one selection; `inset`
 /// is how much narrower than the reading column it lays out (indents, box padding and rules round it).
 pub fn markdown(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, streaming: false }, cx)
 }
 
 /// `markdown` with inline code always code (the Tauri app's `PlainMarkdown`): tool bodies, task reports and peer
 /// messages, whose drawn text is their source's alone.
 pub fn plain(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, streaming: false }, cx)
 }
 
 /// Whether inline code naming a file draws as a link to it, the find matches a document paints (source ranges of the
-/// document as drawn, its table cells' breaks in), and how its images of local files draw.
+/// document as drawn, its table cells' breaks in), how its images of local files draw, and whether its source is still
+/// arriving.
 #[derive(Clone, Copy)]
 struct Look<'a> {
     paths: Paths,
     found: Option<&'a Found>,
     shots: Option<&'a Shots>,
+    streaming: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +84,8 @@ fn document(src: &str, at: usize, style: &MarkdownStyle, width: Option<f32>, loo
         Some(shots) => hook(md, shots, cx),
         None => md,
     };
+    // Streaming holds an open diagram fence back instead of drawing its source; settled documents keep their memo key.
+    let md = if look.streaming { md.streaming(true).streaming_motion(false) } else { md };
     let rule = cx.t.p.border;
     md.on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
         .quote_frame(move |quote, _| quote.border_sides(QUOTE_SIDES, rule))
@@ -148,11 +152,20 @@ fn margins(kind: Kind, m: &Margins) -> [f32; 2] {
 }
 
 /// A reply's text: its Markdown with each Insight callout drawn apart, its images of local files as `shots` has them
-/// and the thumbnails of the image paths it names under it; `found` gives find's matches in piece `n`.
-pub fn reply_text<'a>(key: &str, src: &str, found: impl Fn(usize) -> Option<&'a Found>, shots: Option<&Shots>, cx: &RowCtx) -> El {
+/// and the thumbnails of the image paths it names under it; `found` gives find's matches in piece `n`, and `streaming`
+/// says the text is still arriving.
+pub fn reply_text<'a>(
+    key: &str,
+    src: &str,
+    found: impl Fn(usize) -> Option<&'a Found>,
+    shots: Option<&Shots>,
+    streaming: bool,
+    cx: &RowCtx,
+) -> El {
     let parts = split(src);
     let inset = cx.c.reply_inset();
-    let prose = |key: &str, src: &str, found| render(key, src, &cx.md.prose, inset, Look { paths: Paths::Linked, found, shots }, cx);
+    let prose =
+        |key: &str, src: &str, found| render(key, src, &cx.md.prose, inset, Look { paths: Paths::Linked, found, shots, streaming }, cx);
     let text_ = match parts.as_slice() {
         [Segment::Markdown(only)] => prose(key, only, found(0)),
         _ => {

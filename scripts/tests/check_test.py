@@ -131,6 +131,28 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_markdown_streams_only_with_its_motion_off_on_the_same_line(self) -> None:
+        self.use_repo_rule("rust-ui-motion")
+        views = "client/crates/ccm-ui/src/views"
+        offenders = {
+            f"{views}/a.rs": "let md = md.streaming(true);\n",
+            f"{views}/b.rs": "let md = md.streaming(live).streaming_motion(true);\n",
+            f"{views}/c.rs": "let md = md.streaming_motion(on);\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1)
+        for path in offenders:
+            self.assertIn(f"{path}:1", out.stdout)
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write(f"{views}/d.rs", "let md = md.streaming(true).streaming_motion(false);\n")
+        self.write(f"{views}/e.rs", "let md = md.streaming_motion(false).streaming(true);\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_cache_dir_resolves_only_through_the_sandbox_aware_helpers(self) -> None:
         self.use_repo_rule("cache-dir")
         offenders = {
