@@ -20,6 +20,7 @@ mod windows;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
+use ccm_core::agy::steps::conversation_db;
 use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::{InfoStore, PendingStore, ReturnedStore};
@@ -45,6 +46,8 @@ pub struct Harness {
     pub returned: ReturnedStore,
     pub pending: PendingStore,
     pub dir: tempfile::TempDir,
+    /// agy's store under the launch's `agy_home`.
+    agy_root: PathBuf,
 }
 
 impl Harness {
@@ -67,6 +70,7 @@ impl Harness {
         if let Some(edit) = edit {
             edit(&mut launch, dir.path());
         }
+        let agy_root = launch.agy_root();
         let (tx, events) = mpsc::channel();
         let sink = Arc::new(move |batch: Vec<Event>| drop(tx.send(batch)));
         let returned = ReturnedStore::new(dir.path().join("returned.json"));
@@ -77,7 +81,7 @@ impl Harness {
             ..HostStores::returning(Arc::new(returned.clone()))
         };
         let hosts = Hosts::new(factory, launch, sink, stores);
-        Harness { hosts, events, seen: Vec::new(), cursor: 0, returned, pending, dir }
+        Harness { hosts, events, seen: Vec::new(), cursor: 0, returned, pending, dir, agy_root }
     }
 
     pub fn work(&self) -> PathBuf {
@@ -94,9 +98,19 @@ impl Harness {
         assert_eq!(self.hosts.handle(command), None, "a hosts command");
     }
 
-    /// A session discovery listed, in the temp work folder.
+    /// `session`'s Agy conversation database.
+    pub fn agy_db(&self, session: &SessionId) -> PathBuf {
+        conversation_db(&self.agy_root, session.as_str())
+    }
+
+    /// A session discovery listed, in the temp work folder: an Agy one with the (empty) database it was listed from.
     pub fn session(&mut self, provider: Provider) -> SessionId {
         let id = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}"));
+        if provider == Provider::Agy {
+            let db = self.agy_db(&id);
+            std::fs::create_dir_all(db.parent().unwrap_or_else(|| panic!("a folder"))).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(&db, "").unwrap_or_else(|e| panic!("{e}"));
+        }
         self.hosts.learn(&[row(&id, provider, &self.work())]);
         id
     }

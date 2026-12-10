@@ -130,8 +130,8 @@ impl Launch {
     }
 
     /// The spec a host of `session` in `cwd` starts with. `minted`: the session is one this client made, which its CLI
-    /// may not have written yet; a listed Codex session whose rollout left `sessions/` starts none, since `thread/start`
-    /// would carry it on under a new id.
+    /// may not have written yet; a listed Agy or Codex session whose file went starts none, since `session/new` or
+    /// `thread/start` would carry it on under a new id.
     pub(super) fn spec(
         &self,
         provider: Provider,
@@ -145,12 +145,11 @@ impl Launch {
                 Some(file) => (true, title_hint(&file)),
                 None => (false, Some(TitleHint::default())),
             },
-            Provider::Agy => (self.resumes(provider, session), None),
-            Provider::Codex => match self.resumes(provider, session) {
-                false if !minted => return Err(crate::codex::GONE.into()),
-                resume => (resume, None),
-            },
+            Provider::Agy | Provider::Codex => (self.resumes(provider, session), None),
         };
+        if let Some(why) = gone(provider).filter(|_| !resume && !minted) {
+            return Err(why.into());
+        }
         let mut spec = DriverSpec {
             resume,
             title,
@@ -224,6 +223,15 @@ impl Launch {
             permissions: Permissions::default(),
             returned: Vec::new(),
         })
+    }
+}
+
+/// Why a listed session of `provider` whose file went takes no prompt; none for Claude, which starts it under its id.
+fn gone(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Claude => None,
+        Provider::Agy => Some(crate::agy::GONE),
+        Provider::Codex => Some(crate::codex::GONE),
     }
 }
 

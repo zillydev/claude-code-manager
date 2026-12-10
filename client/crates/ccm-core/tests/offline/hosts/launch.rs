@@ -20,7 +20,9 @@ fn each_provider_starts_with_its_own_environment_and_resumes_only_a_file_it_has(
         launch.agy_config = AgyConfig { execution_mode: "plan".into(), auto_approve: true, sandbox: true, ..AgyConfig::default() };
     });
     h.window(MAIN);
-    let (fresh, kept, agy) = (h.session(Provider::Claude), h.session(Provider::Claude), h.session(Provider::Agy));
+    let (fresh, kept, agy, gone) =
+        (h.session(Provider::Claude), h.session(Provider::Claude), h.session(Provider::Agy), h.session(Provider::Agy));
+    std::fs::remove_file(h.agy_db(&gone)).unwrap_or_else(|e| panic!("{e}"));
     let project = h.dir.path().join("claude/projects/-work");
     std::fs::create_dir_all(&project).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(project.join(format!("{kept}.jsonl")), "").unwrap_or_else(|e| panic!("{e}"));
@@ -28,11 +30,14 @@ fn each_provider_starts_with_its_own_environment_and_resumes_only_a_file_it_has(
     h.send(&fresh, MAIN, "a");
     h.send(&kept, MAIN, "b");
     h.send(&agy, MAIN, "c");
+    h.send(&gone, MAIN, "d");
     let [fresh, kept, agy] = [next(&started), next(&started), next(&started)];
+    assert!(started.try_recv().is_err(), "a listed Agy session whose database went starts no `session/new`");
+    assert_eq!(h.returned_texts(&gone), ["d"]);
     assert!(!fresh.spec.resume && kept.spec.resume, "Claude resumes iff projects/*/<id>.jsonl exists");
     let config = ("CLAUDE_CONFIG_DIR".to_string(), h.dir.path().join("claude").display().to_string());
     assert!(fresh.spec.env.contains(&config), "{:?}", fresh.spec.env);
-    assert!(!agy.spec.resume, "no conversations/<id>.db yet");
+    assert!(agy.spec.resume, "Agy resumes its conversations/<id>.db");
     let home = ("HOME".to_string(), h.dir.path().join("agy").display().to_string());
     assert!(agy.spec.env.contains(&home) && !agy.spec.env.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"), "{:?}", agy.spec.env);
     assert_eq!(agy.spec.program_args, ["--dangerously-skip-permissions", "--sandbox"]);

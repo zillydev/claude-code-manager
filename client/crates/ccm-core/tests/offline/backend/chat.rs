@@ -1,13 +1,15 @@
 //! Chat through `RealBackend` on replayed CLIs: a turn end to end on each provider and on a listed session it resumes, a
 //! new Claude session listed by the title Claude wrote for it, a resumed untitled one asking with its file's first prompt,
-//! a delete refused while a turn runs, and the quit ending every CLI's group while handing back the prompt it never read.
+//! a delete refused while a turn runs, the quit ending every CLI's group while handing back the prompt it never read, and
+//! a listed Agy session whose database went refused instead of carried on as a new conversation.
 
 use ccm_core::persist::ReturnedStore;
 use ccm_core::process::wait_group_gone;
-use ccm_core::real::BUSY;
+use ccm_core::real::{BUSY, agy_store};
 use ccm_domain::backend::chat::{ChatEvent, PromptStage};
 use ccm_domain::{CloseDecision, Command, Event, Provider, SessionState};
 
+use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
 use claude_code_manager_core::store::paths::encode_project_dir;
 
 use super::{Rig, claude, turn_lines};
@@ -84,6 +86,40 @@ fn an_agy_prompt_is_answered_under_the_id_agy_minted() {
     let pgid = rig.backend.pgid(&to).unwrap_or_else(|| panic!("a running CLI"));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
+}
+
+/// A listed Agy session whose `conversations/<id>.db` went (deleted while its window stayed open) is never carried on as
+/// a fresh `session/new` conversation: the send is refused in words, its text goes back to the box, and no `agy acp` runs.
+#[test]
+fn a_send_to_an_agy_session_whose_database_went_starts_no_new_conversation() {
+    let cid = uuid::Uuid::new_v4();
+    let db = std::cell::RefCell::new(std::path::PathBuf::new());
+    let mut rig = Rig::with(|dirs, _| {
+        let (root, work) = (agy_store(&dirs.agy_home), dirs.work.display().to_string());
+        let mut session = Fixture::new(&root, cid, &work);
+        session.user("hi there").planner("hello", &[]);
+        *db.borrow_mut() = session.write().db;
+        write_summaries(&root, &[SummaryFixture { id: cid, title: "Greeting", workspace: &work, ..Default::default() }]);
+        let agy = dirs.bin.join("agy");
+        let body = std::fs::read_to_string(&agy).unwrap_or_else(|e| panic!("{e}"));
+        let log = format!("#!/bin/sh\necho \"$1\" >> '{}'\n", dirs.work.join("agy-runs.log").display());
+        std::fs::write(&agy, body.replacen("#!/bin/sh\n", &log, 1)).unwrap_or_else(|e| panic!("{e}"));
+    });
+    rig.send(Command::LoadSessions);
+    let s = sid(&cid.to_string());
+    rig.sessions_until("the Agy row", |rows| rows.iter().any(|r| r.id == s));
+    rig.window(MAIN);
+    std::fs::remove_file(&*db.borrow()).unwrap_or_else(|e| panic!("{e}"));
+
+    rig.prompt(&s, "carry on");
+    let exit = rig.chat_until(&s, "the refused start", |e| matches!(e, ChatEvent::Exit { .. }));
+    assert!(matches!(&exit.event, ChatEvent::Exit { exit } if exit.spawn_failed && exit.stderr_tail == [ccm_core::agy::GONE]), "{exit:?}");
+    let back = rig.chat_until(&s, "the text back", |e| matches!(e, ChatEvent::Returned { .. }));
+    assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == ["carry on"]), "{back:?}");
+    rig.backend.shutdown();
+    let runs = std::fs::read_to_string(rig.dirs().work.join("agy-runs.log")).unwrap_or_default();
+    assert!(!runs.lines().any(|l| l == "acp"), "no agy host starts: {runs:?}");
+    assert!(!rig.drain().iter().any(|e| matches!(e, Event::SessionRekeyed { .. })), "no conversation takes its place");
 }
 
 /// What the login shell exports in the env tests: a setting for each CLI, their credentials, the store roots, a Claude

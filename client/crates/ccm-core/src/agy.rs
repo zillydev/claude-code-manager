@@ -27,6 +27,10 @@ pub const ACP_ARGS: [&str; 2] = ["acp", "--disable-telemetry"];
 /// The first agy that steers a running turn with a second `session/prompt` instead of queueing it.
 pub const STEER_SINCE: (u32, u32, u32) = (1, 5, 0);
 
+/// Why a listed session whose `conversations/<id>.db` went (deleted since it was listed) takes no prompt: a fresh
+/// `session/new` would carry it on under a new id, unrelated to it.
+pub const GONE: &str = "This Antigravity session was deleted; it can't be continued here.";
+
 /// Session modes `session/set_mode` must never be sent, even when advertised: agy rejects them, and they would bypass
 /// the user's permission policy.
 pub const FORBIDDEN_MODES: [&str; 2] = ["yolo", "auto_edit"];

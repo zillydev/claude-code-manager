@@ -77,6 +77,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A deleted Antigravity session is no longer carried on as a new conversation (Rune client).** Sending to an Antigravity session that was deleted (in Antigravity or by hand) while it was still listed or open now says "This Antigravity session was deleted; it can't be continued here." and puts your prompt back in the message box, instead of quietly starting an unrelated new Antigravity conversation with it. New sessions start as before.
 - **The theme follows macOS light/dark switches under Appearance → Auto (Rune client).** With the app's theme set to follow the system and macOS on Auto, a light/dark switch (at sunset, or from a menu-bar toggle) restyles the whole window instead of only its titlebar.
 - **A new session's first prompt that never started comes back to its folder, however fast you sent it (Rune client).** Sending the first prompt from a new session's start screen right as it opened could leave that prompt, once Claude failed to start, in the abandoned session's draft instead of the folder's, where the next new session there picks it up.
 - **Session Details labels line up with their values (Rune client).** In the Details popover, `session` sits level with the session id beside its `copy` button instead of above it, and every other label (`cwd`, `branch`, `model`, …) sits on the first line of its value.

@@ -113,9 +113,9 @@ fn a_fresh_session_follows_the_id_agy_minted() {
 }
 
 pub fn steps_db(h: &Harness, s: &SessionId) -> rusqlite::Connection {
-    let dir = h.dir.path().join("agy/.gemini/antigravity-cli/conversations");
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let db = rusqlite::Connection::open(dir.join(format!("{s}.db"))).unwrap_or_else(|e| panic!("{e}"));
+    let path = h.agy_db(s);
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| panic!("a folder"))).unwrap_or_else(|e| panic!("{e}"));
+    let db = rusqlite::Connection::open(path).unwrap_or_else(|e| panic!("{e}"));
     let schema = "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, error_details blob, step_payload blob)";
     db.execute(schema, []).unwrap_or_else(|e| panic!("{e}"));
     db
