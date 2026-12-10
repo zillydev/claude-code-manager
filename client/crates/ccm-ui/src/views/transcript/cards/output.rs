@@ -40,7 +40,7 @@ pub fn body(out: &Output, lines: usize, thumbs: Vec<Thumb>, s: Sizing, found: Op
                 let says = (!raw.is_empty()).then(|| {
                     selectable(mark(terminal(&cut(raw, limit), f.mono_body, tone, cx).key("result").wrap_anywhere()), cx).w_full()
                 });
-                let inner = col().w_full().children(says).children(strip(&thumbs, "result-images", THUMB_MAX_H, cx));
+                let inner = col().w_full().children(says).children(strip(&thumbs, 0, "result-images", THUMB_MAX_H, cx));
                 tool_box("output-box", inner, cx).border_sides(LEFT_RULE, rule)
             };
             sized(fit("output", lines, f.mono_body.line_height, s, cx), body, cx)

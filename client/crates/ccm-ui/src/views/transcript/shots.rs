@@ -1,7 +1,9 @@
 //! The image files a reply names (`PathImage.tsx`): a Markdown image of a local file draws its picture up to
 //! `max-h-64` with its path to copy under it, a loading box while the file is read, or why it cannot show; the image
-//! paths its paragraphs and list items name (inline code, `file://` links, plain text) draw small thumbnails under the
-//! document, only when they read, each opening in the lightbox.
+//! paths its paragraphs and list items name (inline code, `file://` links, plain text) draw small thumbnails, only when
+//! they read, under the top-level block that first names each, each opening in the lightbox.
+
+use std::cell::RefCell;
 
 use rune::{El, Tx, col, row, text};
 use rune_kit::Markdown;
@@ -9,10 +11,12 @@ use rune_kit::Markdown;
 use super::cards::images::{picture, strip};
 use super::ctx::RowCtx;
 use crate::state::State;
-use crate::state::transcript::{Shot, Shots};
+use crate::state::transcript::{Shot, Shots, Thumb};
 use crate::tokens::glyphs::{COPY, IMAGE_OFF};
 use crate::tokens::transcript::{COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use crate::tokens::{radii, size};
+use crate::transcript::shots::inline_at;
+use crate::transcript::tables::{Part, parts};
 use crate::views::parts::{button, glyph};
 
 /// `md` drawing each image `shots` holds as its shot: Markdown is handed the blank picture for each, which its frame
@@ -26,9 +30,54 @@ pub fn hook(md: Markdown, shots: &Shots, cx: &RowCtx) -> Markdown {
     })
 }
 
-/// The thumbnails of the image paths a document's prose names, under it.
-pub fn inline_thumbs(shots: Option<&Shots>, cx: &RowCtx) -> Option<El> {
-    strip(&shots?.inline, "inline-images", INLINE_THUMB_MAX_H, cx)
+/// A reply's thumbnails of the image paths its prose names, as its documents draw them in order: each once, under the
+/// first top-level block that names it.
+pub struct Placing<'a> {
+    shots: &'a Shots,
+    /// The thumbnails drawn so far, by index in `shots.inline`, in the order drawn.
+    drawn: RefCell<Vec<usize>>,
+}
+
+impl<'a> Placing<'a> {
+    /// `None` when `shots` holds no readable path, so the reply draws as one naming none.
+    pub fn new(shots: Option<&'a Shots>) -> Option<Placing<'a>> {
+        shots.filter(|s| !s.inline.is_empty()).map(|shots| Placing { shots, drawn: RefCell::default() })
+    }
+
+    /// `src` (a document as drawn) in runs of its top-level blocks, each table alone and a run ending after each block
+    /// that names a path not drawn yet, with those paths' thumbnails to draw under it.
+    pub fn place<'s>(&self, src: &'s str, cx: &RowCtx) -> Vec<(Part<'s>, Option<El>)> {
+        let mut drawn = self.drawn.borrow_mut();
+        let named: Vec<(usize, usize)> = inline_at(src)
+            .into_iter()
+            .filter_map(|(at, path)| self.shots.inline.iter().position(|(p, _)| *p == path).map(|i| (at, i)))
+            .filter(|(_, i)| !drawn.contains(i))
+            .collect();
+        let ends: Vec<usize> = named.iter().map(|&(at, _)| at).collect();
+        let runs = parts(src, &ends);
+        runs.into_iter()
+            .map(|part| {
+                let range = part.at..part.at + part.src.len();
+                let under: Vec<usize> = named.iter().filter(|(at, _)| range.contains(at)).map(|&(_, i)| i).collect();
+                (part, self.strip(&under, &mut drawn, cx))
+            })
+            .collect()
+    }
+
+    /// The thumbnails no document's block drew, under all of it: a path the reply's whole text names that none of its
+    /// pieces' blocks does once its Insight callouts are split out.
+    pub fn rest(&self, cx: &RowCtx) -> Option<El> {
+        let mut drawn = self.drawn.borrow_mut();
+        let rest: Vec<usize> = (0..self.shots.inline.len()).filter(|i| !drawn.contains(i)).collect();
+        self.strip(&rest, &mut drawn, cx)
+    }
+
+    fn strip(&self, under: &[usize], drawn: &mut Vec<usize>, cx: &RowCtx) -> Option<El> {
+        let thumbs: Vec<Thumb> = under.iter().filter_map(|&i| self.shots.inline.get(i)).map(|(_, t)| t.clone()).collect();
+        let before = drawn.len();
+        drawn.extend_from_slice(under);
+        strip(&thumbs, before, "inline-images", INLINE_THUMB_MAX_H, cx)
+    }
 }
 
 fn drawn(shot: &Shot, alt: &str, cx: &RowCtx) -> El {

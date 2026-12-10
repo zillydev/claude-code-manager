@@ -29,12 +29,12 @@ pub enum Shot {
     },
 }
 
-/// One document's images: each Markdown image's shot by its source as written, its prose's paths' thumbnails, and
+/// One document's images: each Markdown image's shot by its source as written, its prose's paths' thumbnails by path, and
 /// the blank picture handed to Markdown for each image, whose frame then draws the shot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shots {
     pub images: Vec<(String, Shot)>,
-    pub inline: Vec<Thumb>,
+    pub inline: Vec<(String, Thumb)>,
     pub blank: Option<Pic>,
 }
 
@@ -79,7 +79,8 @@ impl Pictures {
             };
             out.images.push((src.clone(), shot));
         }
-        out.inline = named.inline.iter().filter_map(|p| self.thumb(p, reads, images).ok().filter(|t| !t.failed)).collect();
+        out.inline =
+            named.inline.iter().filter_map(|p| Some((p.clone(), self.thumb(p, reads, images).ok().filter(|t| !t.failed)?))).collect();
         if !out.images.is_empty() {
             out.blank = Some(images.blank());
         }

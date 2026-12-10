@@ -1,6 +1,7 @@
 //! Tables in a Markdown document: where a long token in a cell may break, so its column narrows as Tauri's
 //! `word-break: break-word` lets it, and where each top-level block's source lies, so a table wider than the column
-//! can scroll on its own under a bar while the blocks around it keep their spacing.
+//! can scroll on its own under a bar, and a block's image thumbnails can draw under it, while the blocks around keep
+//! their spacing.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -140,9 +141,10 @@ pub struct Part<'a> {
     pub last: Kind,
 }
 
-/// `src`'s top-level blocks in runs, each table a run of its own. A link reference definition is no block: a run
-/// leaves out those between blocks, so a reference link in it shows as written.
-pub fn parts<'a>(src: &'a str) -> Vec<Part<'a>> {
+/// `src`'s top-level blocks in runs, each table a run of its own, and a run ending after each block that holds one of
+/// the byte offsets `ends`. A link reference definition is no block: a run leaves out those between blocks, so a run
+/// drawn alone carries `defs`.
+pub fn parts<'a>(src: &'a str, ends: &[usize]) -> Vec<Part<'a>> {
     let mut blocks: Vec<(Kind, Range<usize>)> = Vec::new();
     let mut depth: usize = 0;
     for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
@@ -171,13 +173,29 @@ pub fn parts<'a>(src: &'a str) -> Vec<Part<'a>> {
             out.push(Part { at: r.start, src: &src[r], table: true, first: k, last: k });
             continue;
         }
+        let cut = ends.iter().any(|at| r.contains(at));
         run = Some(match run.take() {
             Some((first, _, prior)) => (first, k, prior.start..r.end),
             None => (k, k, r),
         });
+        if cut {
+            flush(&mut run, &mut out);
+        }
     }
     flush(&mut run, &mut out);
     out
+}
+
+/// `src`'s link reference definitions as written, one a line in source order (empty without any): what a run split out
+/// of it appends so its reference links still resolve.
+pub fn defs(src: &str) -> String {
+    if !src.contains("]:") {
+        return String::new();
+    }
+    let parser = Parser::new_ext(src, options());
+    let mut spans: Vec<Range<usize>> = parser.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
+    spans.sort_by_key(|span| span.start);
+    spans.into_iter().filter_map(|span| src.get(span)).map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
 fn kind(tag: &Tag) -> Kind {
@@ -206,6 +224,8 @@ fn heading(level: HeadingLevel) -> u8 {
 pub struct Laid {
     pub src: String,
     pub runs: Vec<Run>,
+    /// Its link reference definitions (`defs`), which each run drawn alone carries.
+    pub defs: String,
 }
 
 #[derive(Debug)]
@@ -240,7 +260,7 @@ impl Tables {
         }
         self.count.set(self.count.get() + 1);
         let broken = breakable(src).into_owned();
-        let runs = parts(&broken)
+        let runs = parts(&broken, &[])
             .into_iter()
             .map(|p| Run {
                 range: p.at..p.at + p.src.len(),
@@ -249,7 +269,8 @@ impl Tables {
                 table_w: if p.table { table_w(p.src) } else { None },
             })
             .collect();
-        let laid = Rc::new(Laid { src: broken, runs });
+        let defs = defs(&broken);
+        let laid = Rc::new(Laid { src: broken, runs, defs });
         self.laid.borrow_mut().insert(src.to_owned(), Rc::clone(&laid));
         laid
     }

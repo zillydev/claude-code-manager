@@ -2,7 +2,10 @@
 //! names a file drawn as a link, and links routed through the window. Every Markdown leaves its own selection group,
 //! so one drag crosses rows (rune-kit's `selectable` makes each document a group of its own). Code wraps; a table
 //! fills its width, its cells' long paths break, and a top-level table whose narrowest columns are still wider than
-//! the column is split out to scroll sideways above a bar shown at rest, the blocks around it spaced as before.
+//! the column is split out to scroll sideways above a bar shown at rest; a reply's thumbnails of the image paths its
+//! prose names draw under the top-level block naming them; and the blocks around either are spaced as before.
+
+use std::ops::Range;
 
 use rune::{El, Span, TextStyle, Tx, col, el, rich, row, text};
 use rune_kit::markdown::{Block, Inline, Style, parse};
@@ -11,7 +14,7 @@ use rune_kit::{Markdown, MarkdownStyle, ScrollBar};
 use super::body::rule;
 use super::ctx::RowCtx;
 use super::marks;
-use super::shots::{hook, inline_thumbs};
+use super::shots::{Placing, hook};
 use crate::state::State;
 use crate::state::transcript::{Found, Shots};
 use crate::tokens::bars;
@@ -20,28 +23,29 @@ use crate::tokens::size;
 use crate::tokens::transcript::QUOTE_SIDES;
 use crate::transcript::insight::{Segment, split};
 use crate::transcript::paths::is_path;
-use crate::transcript::tables::{BREAK, Kind, Laid};
+use crate::transcript::tables::{self, BREAK, Kind, Laid, Part, defs};
 
 /// One Markdown document in `doc`'s look, keyed `key`, selectable as part of the transcript's one selection; `inset`
 /// is how much narrower than the reading column it lays out (indents, box padding and rules round it).
 pub fn markdown(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, streaming: false }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, thumbs: None, streaming: false }, cx)
 }
 
 /// `markdown` with inline code always code (the Tauri app's `PlainMarkdown`): tool bodies, task reports and peer
 /// messages, whose drawn text is their source's alone.
 pub fn plain(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, streaming: false }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, thumbs: None, streaming: false }, cx)
 }
 
 /// Whether inline code naming a file draws as a link to it, the find matches a document paints (source ranges of the
-/// document as drawn, its table cells' breaks in), how its images of local files draw, and whether its source is still
-/// arriving.
+/// document as drawn, its table cells' breaks in), how its images of local files draw, the reply's thumbnails its
+/// blocks draw under them, and whether its source is still arriving.
 #[derive(Clone, Copy)]
 struct Look<'a> {
     paths: Paths,
     found: Option<&'a Found>,
     shots: Option<&'a Shots>,
+    thumbs: Option<&'a Placing<'a>>,
     streaming: bool,
 }
 
@@ -53,19 +57,78 @@ enum Paths {
 
 fn render(key: &str, src: &str, doc: &Doc, inset: f32, look: Look<'_>, cx: &RowCtx) -> El {
     let width = cx.text_w.map(|w| (w - inset).max(size::ZERO));
-    // Only a source with a `|` can hold a table, the one thing laid out to the column's width.
-    if !src.contains('|') {
-        return document(src, 0, &doc.style, width, look, cx).key(key).w_full();
+    // Only a source with a `|` can hold a table, the one thing laid out to the column's width, and only a reply naming a
+    // readable image path draws thumbnails between its blocks.
+    let has_table = src.contains('|');
+    if !has_table && look.thumbs.is_none() {
+        return document(src, 0, "", &doc.style, width, look, cx).key(key).w_full();
     }
-    let laid = cx.tables.laid(src, cx.md.theme_rev, |table| table_w(table, cx));
-    let split = width.and_then(|w| with_wide_tables(&laid, doc, w, look, cx));
-    split.unwrap_or_else(|| document(&laid.src, 0, &doc.style, width, look, cx)).key(key).w_full()
+    let laid = has_table.then(|| cx.tables.laid(src, cx.md.theme_rev, |table| table_w(table, cx)));
+    let drawn = laid.as_deref().map_or(src, |l| l.src.as_str());
+    let runs = match look.thumbs {
+        Some(thumbs) => placed(thumbs, drawn, laid.as_deref(), cx),
+        None => laid.as_deref().map(laid_runs).unwrap_or_default(),
+    };
+    let wide = |run: &Run| run.table_w.zip(width).is_some_and(|(w, width)| w > width);
+    let split = runs.iter().any(|r| r.under.is_some() || wide(r));
+    if !split {
+        return document(drawn, 0, "", &doc.style, width, look, cx).key(key).w_full();
+    }
+    let defs = laid.as_deref().map_or_else(|| defs(drawn), |l| l.defs.clone());
+    split_runs(drawn, runs, &defs, doc, width, look, cx).key(key).w_full()
 }
 
-/// `src`, the source's bytes from `at` on, as one document.
-fn document(src: &str, at: usize, style: &MarkdownStyle, width: Option<f32>, look: Look<'_>, cx: &RowCtx) -> El {
+/// A run of a document's top-level blocks drawn as a document of its own: its bytes of the source as drawn, its first
+/// and last blocks' kinds, a table's narrowest width, and the thumbnails under it.
+struct Run {
+    range: Range<usize>,
+    first: Kind,
+    last: Kind,
+    table_w: Option<f32>,
+    under: Option<El>,
+}
+
+fn laid_runs(laid: &Laid) -> Vec<Run> {
+    let run = |r: &tables::Run| Run { range: r.range.clone(), first: r.first, last: r.last, table_w: r.table_w, under: None };
+    laid.runs.iter().map(run).collect()
+}
+
+/// `src`'s runs as `thumbs` places the reply's thumbnails under them, a table's narrowest width as `laid` read it.
+fn placed(thumbs: &Placing<'_>, src: &str, laid: Option<&Laid>, cx: &RowCtx) -> Vec<Run> {
+    let table_w = |at: usize| laid?.runs.iter().find(|r| r.range.start == at)?.table_w;
+    let run = |(part, under): (Part<'_>, Option<El>)| Run {
+        range: part.at..part.at + part.src.len(),
+        first: part.first,
+        last: part.last,
+        table_w: if part.table { table_w(part.at) } else { None },
+        under,
+    };
+    thumbs.place(src, cx).into_iter().map(run).collect()
+}
+
+/// `src` (as drawn) as `runs`, each a document carrying `defs`, spaced as one document spaces its blocks: a table
+/// narrowest wider than `width` scrolls in a viewport of its own, and under a run go its thumbnails.
+fn split_runs(src: &str, runs: Vec<Run>, defs: &str, doc: &Doc, width: Option<f32>, look: Look<'_>, cx: &RowCtx) -> El {
+    let mut above = None;
+    let runs = runs.into_iter().enumerate().map(|(n, run)| {
+        let gap = above.map_or(size::ZERO, |prev| gap(prev, run.first, &doc.margins));
+        above = Some(run.last);
+        let piece = src.get(run.range.clone()).unwrap_or_default();
+        let at = run.range.start;
+        let body = match run.table_w.filter(|&w| width.is_some_and(|width| w > width)) {
+            Some(w) => wide(piece, at, defs, doc, w, look, cx),
+            None => document(piece, at, defs, &doc.style, width, look, cx).w_full(),
+        };
+        col().key(format!("run-{n}")).w_full().pt(gap).child(body).children(run.under)
+    });
+    col().children(runs)
+}
+
+/// `src`, the source's bytes from `at` on, as one document, `defs` (its source's link reference definitions) after it.
+fn document(src: &str, at: usize, defs: &str, style: &MarkdownStyle, width: Option<f32>, look: Look<'_>, cx: &RowCtx) -> El {
     let sized = width.map(|w| style.clone().text_width(w).prose_width(w - inline_code_pad(&cx.t)));
-    let md = Markdown::new(src)
+    let md_src = if defs.is_empty() { src.to_owned() } else { format!("{src}\n\n{defs}") };
+    let md = Markdown::new(md_src)
         .selectable(true)
         .scroll_wide(true)
         .wrap_code(true)
@@ -93,26 +156,6 @@ fn document(src: &str, at: usize, style: &MarkdownStyle, width: Option<f32>, loo
         .selection_group(false)
 }
 
-/// `laid` in runs around each top-level table narrowest wider than `width`, which scrolls in a viewport of its own;
-/// `None` when no table needs to.
-fn with_wide_tables(laid: &Laid, doc: &Doc, width: f32, look: Look<'_>, cx: &RowCtx) -> Option<El> {
-    if laid.runs.iter().all(|r| r.table_w.is_none_or(|w| w <= width)) {
-        return None;
-    }
-    let mut above = None;
-    let runs = laid.runs.iter().enumerate().map(|(n, run)| {
-        let gap = above.map_or(size::ZERO, |prev| gap(prev, run.first, &doc.margins));
-        above = Some(run.last);
-        let src = laid.src.get(run.range.clone()).unwrap_or_default();
-        let body = match run.table_w.filter(|&w| w > width) {
-            Some(w) => wide(src, run.range.start, doc, w, look, cx),
-            None => document(src, run.range.start, &doc.style, Some(width), look, cx).w_full(),
-        };
-        col().key(format!("run-{n}")).w_full().pt(gap).child(body)
-    });
-    Some(col().children(runs))
-}
-
 /// The narrowest the table in `src` lays out.
 fn table_w(src: &str, cx: &RowCtx) -> Option<f32> {
     parse(src).iter().find_map(|b| match b {
@@ -122,9 +165,9 @@ fn table_w(src: &str, cx: &RowCtx) -> Option<f32> {
 }
 
 /// A table laid out `w` wide in a sideways viewport the column's width, its bar under it.
-fn wide(src: &str, at: usize, doc: &Doc, w: f32, look: Look<'_>, cx: &RowCtx) -> El {
+fn wide(src: &str, at: usize, defs: &str, doc: &Doc, w: f32, look: Look<'_>, cx: &RowCtx) -> El {
     let bar = bars::table(&cx.t);
-    let viewport = col().key("table-scroll").w_full().scroll_x().child(document(src, at, &doc.style, Some(w), look, cx).w(w));
+    let viewport = col().key("table-scroll").w_full().scroll_x().child(document(src, at, defs, &doc.style, Some(w), look, cx).w(w));
     viewport.scroll_bar_styled(bar).pb(bar.strip())
 }
 
@@ -152,8 +195,8 @@ fn margins(kind: Kind, m: &Margins) -> [f32; 2] {
 }
 
 /// A reply's text: its Markdown with each Insight callout drawn apart, its images of local files as `shots` has them
-/// and the thumbnails of the image paths it names under it; `found` gives find's matches in piece `n`, and `streaming`
-/// says the text is still arriving.
+/// and the thumbnails of the image paths it names under the block first naming each; `found` gives find's matches in
+/// piece `n`, and `streaming` says the text is still arriving.
 pub fn reply_text<'a>(
     key: &str,
     src: &str,
@@ -164,8 +207,9 @@ pub fn reply_text<'a>(
 ) -> El {
     let parts = split(src);
     let inset = cx.c.reply_inset();
-    let prose =
-        |key: &str, src: &str, found| render(key, src, &cx.md.prose, inset, Look { paths: Paths::Linked, found, shots, streaming }, cx);
+    let thumbs = Placing::new(shots);
+    let look = |found| Look { paths: Paths::Linked, found, shots, thumbs: thumbs.as_ref(), streaming };
+    let prose = |key: &str, src: &str, found| render(key, src, &cx.md.prose, inset, look(found), cx);
     let text_ = match parts.as_slice() {
         [Segment::Markdown(only)] => prose(key, only, found(0)),
         _ => {
@@ -176,8 +220,8 @@ pub fn reply_text<'a>(
             col().key(key).w_full().children(pieces)
         }
     };
-    match inline_thumbs(shots, cx) {
-        Some(thumbs) => col().w_full().child(text_).child(thumbs),
+    match thumbs.as_ref().and_then(|t| t.rest(cx)) {
+        Some(rest) => col().w_full().child(text_).child(rest),
         None => text_,
     }
 }

@@ -28,7 +28,7 @@ pub fn prompt(row_: &Row, tr: &TurnRow, text_: &str, cx: &RowCtx, embed: &dyn Em
     let found = tr.found(SegId::new(None, Field::User));
     let bubble = bubble(cx).child(paint(says(text_, f.bubble, cx).key("text").color(cx.t.p.text), found, 0, cx));
     let thumbs: Vec<_> = tr.thumbs(None).collect();
-    let side = col().key("side").w_frac(BUBBLE_MAX).items_end().child(bubble).children(strip(&thumbs, "images", THUMB_MAX_H, cx));
+    let side = col().key("side").w_frac(BUBBLE_MAX).items_end().child(bubble).children(strip(&thumbs, 0, "images", THUMB_MAX_H, cx));
     let actions = slot(embed.actions(row_, cx), Hang::Left, cx);
     col().w_full().items_end().child(head(tr, Some(actions), None, cx)).child(side)
 }

@@ -2,17 +2,23 @@
 //! the thumbnail's height cap allow, whatever the window's width. Over a generated session whose prompt carries a
 //! 2000×405 window strip, a 474×140 crop, a tall portrait, a square, an icon and a 100×1000 sliver, and whose tool
 //! result carries another wide strip, in Everything so the result shows; a press still opens the image whole in the
-//! lightbox. And a reply naming PNG files on disk by a `file://` link and by a bare path in its prose draws each file's
-//! thumbnail under it, which a press opens whole too.
+//! lightbox. And a reply whose list names PNG files on disk by a `file://` link and by a bare path draws each file's
+//! thumbnail right under that list, above the paragraph after it (which names one again, drawn once), where a press
+//! opens it whole too, find still paints each run's matches on their own words, and a reference link resolves; in a
+//! reply that also holds a wide table and an Insight callout, the table scrolls and each thumbnail keeps to its block.
 
 use ccm_ui::State;
 use ccm_ui::state::catalog::Picture;
 use ccm_ui::tokens::transcript::{IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use rune::{ElementInfo, Runtime};
 
+use super::find::{find, marks};
 use super::open;
-use crate::support::{NARROW, Seed, TestApp, press_labelled, rect, settle};
-use crate::test_app::screenshots::{BARE_SHOT, LINK_SHOT, LINKS, NAME, PROMPT_SHOTS, RESULT_SHOT, with_image_links, with_screenshots};
+use crate::support::{NARROW, Seed, TestApp, click, press_labelled, rect, settle};
+use crate::test_app::screenshots::{
+    BARE_SHOT, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC, NAME, PROMPT_SHOTS, RESULT_SHOT,
+    with_image_links, with_screenshots,
+};
 
 /// The frame's border, on each side of the picture.
 const BORDER: f32 = 1.0;
@@ -75,8 +81,33 @@ pub fn read_named(app: &mut TestApp) {
     settle(&mut app.rt);
 }
 
+/// The live text element starting `start`.
+fn text_at(rt: &Runtime<State>, start: &str) -> ElementInfo {
+    let found = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with(start)));
+    found.unwrap_or_else(|| panic!("no text starting {start:?} is drawn"))
+}
+
+/// The thumbnail strips drawn in the reply holding the text starting `start`, top to bottom.
+fn reply_strips(rt: &Runtime<State>, start: &str) -> Vec<ElementInfo> {
+    let text = text_at(rt, start);
+    let reply = text.path.split_once("/blocks/").map_or(text.path.as_str(), |(reply, _)| reply).to_owned();
+    let mut strips: Vec<ElementInfo> =
+        rt.elements().into_iter().filter(|e| !e.exiting && e.path.starts_with(&reply) && e.path.ends_with("/inline-images")).collect();
+    strips.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    strips
+}
+
+/// Wheels the transcript so the element at `path` sits near its top.
+fn scroll_to(rt: &mut Runtime<State>, path: &str) {
+    let [x, top, w, h] = rect(rt, "transcript-scroll");
+    let y = at(rt, path).rect[1];
+    rt.pointer_move(x + w / 2.0, top + h / 2.0);
+    rt.wheel(x + w / 2.0, top + h / 2.0, top + INLINE_THUMB_MAX_H - y);
+    settle(rt);
+}
+
 #[test]
-fn image_files_a_reply_names_by_file_link_and_bare_path_draw_as_thumbnails_under_it() {
+fn image_files_a_reply_lists_draw_as_thumbnails_under_the_list_above_the_next_paragraph() {
     let mut app = with_image_links(Seed::new()).start();
     open(&mut app, LINKS);
     read_named(&mut app);
@@ -84,14 +115,19 @@ fn image_files_a_reply_names_by_file_link_and_bare_path_draw_as_thumbnails_under
     let read: Vec<&String> = rt.state.data().pictures.iter().filter(|(_, p)| matches!(p, Picture::Read(_))).map(|(path, _)| path).collect();
     let names: Vec<&str> = read.iter().filter_map(|p| p.rsplit_once('/')).map(|(_, name)| name).collect();
     assert_eq!(names, ["bare.png", "link shot.png"], "the link's href decoded without its fragment, and the bare path, read");
-    let strip = at(rt, "/inline-images");
+    let strips = reply_strips(rt, LINKS_ITEM);
+    assert_eq!(strips.len(), 1, "the closing paragraph names the bare file again, which draws once: {strips:?}");
+    scroll_to(rt, &strips[0].path);
+    let strip = &reply_strips(rt, LINKS_ITEM)[0];
     let third = format!("{}/image-2", strip.path);
     assert!(!rt.elements().iter().any(|e| !e.exiting && e.path == third), "one thumbnail each for the linked file and the bare path");
-    let reply = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("Saved the narrow one")));
-    let reply = reply.unwrap_or_else(|| panic!("the list item's text is drawn"));
-    assert!(strip.rect[1] >= reply.rect[1] + reply.rect[3] - 0.5, "the thumbnails sit under the reply's prose");
+    let item = text_at(rt, LINKS_ITEM).rect;
+    let closing = text_at(rt, LINKS_CLOSING).rect;
+    let [_, y, _, h] = strip.rect;
+    assert!(y >= item[1] + item[3] - 0.5, "the thumbnails sit under the list: strip at {y}, the last item ends {}", item[1] + item[3]);
+    assert!(y + h <= closing[1] + 0.5, "the thumbnails sit above the closing paragraph: strip ends {}, it starts {}", y + h, closing[1]);
     for (i, px) in [LINK_SHOT, BARE_SHOT].into_iter().enumerate() {
-        let [_, _, pw, ph] = at(rt, &format!("/inline-images/image-{i}/#0")).rect;
+        let [_, _, pw, ph] = at(rt, &format!("{}/image-{i}/#0", strip.path)).rect;
         assert!(ph <= INLINE_THUMB_MAX_H + 0.5, "thumbnail {i} is capped at the inline height: {pw}×{ph}");
         let ratio = px.0 as f32 / px.1 as f32;
         assert!(((pw / ph) - ratio).abs() / ratio < 0.01, "thumbnail {i} keeps its file's ratio: {pw}×{ph}");
@@ -100,4 +136,45 @@ fn image_files_a_reply_names_by_file_link_and_bare_path_draw_as_thumbnails_under
     let [.., w, h] = rect(rt, "lightbox-image");
     let ratio = LINK_SHOT.0 as f32 / LINK_SHOT.1 as f32;
     assert!(w > 0.0 && ((w / h) - ratio).abs() < 0.05, "the lightbox shows the linked file whole: {w}×{h}");
+}
+
+/// A reply holding a wide table, an Insight callout naming the bare file and a closing paragraph naming the linked one:
+/// the table still scrolls on its own, and each thumbnail draws under its own block, the callout's inside it.
+#[test]
+fn thumbnails_draw_under_their_blocks_beside_a_split_out_wide_table_and_inside_an_insight_callout() {
+    let mut app = with_image_links(Seed::new()).start();
+    open(&mut app, LINKS);
+    read_named(&mut app);
+    let rt = &mut app.rt;
+    let table = text_at(rt, LINKS_MIXED).path.split_once("/blocks/").map(|(reply, _)| format!("{reply}/blocks/"));
+    let table = table.unwrap_or_default();
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting && e.path.starts_with(&table) && e.path.ends_with("/table-scroll")),
+        "the table scrolls"
+    );
+    let strips = reply_strips(rt, LINKS_MIXED);
+    assert_eq!(strips.len(), 2, "one strip in the callout, one under the closing paragraph: {strips:?}");
+    assert!(strips[0].path.contains("/insight-body/"), "the bare file's thumbnail sits in the callout: {}", strips[0].path);
+    let closing = text_at(rt, LINKS_MIXED_CLOSING).rect;
+    assert!(strips[0].rect[1] + strips[0].rect[3] <= closing[1] + 0.5, "the callout's thumbnail sits above the closing paragraph");
+    assert!(strips[1].rect[1] >= closing[1] + closing[3] - 0.5, "the linked file's thumbnail sits under the closing paragraph");
+    let labels: Vec<Option<String>> = strips.iter().map(|s| at(rt, &format!("{}/image-0", s.path)).label).collect();
+    let numbered = [Some("Image 1, click to view".to_owned()), Some("Image 2, click to view".to_owned())];
+    assert_eq!(labels, numbered, "the reply's thumbnails are numbered in the order drawn");
+}
+
+#[test]
+fn the_runs_thumbnails_split_a_reply_into_keep_find_marks_and_reference_links() {
+    let mut app = with_image_links(Seed::new()).start();
+    open(&mut app, LINKS);
+    read_named(&mut app);
+    let rt = &mut app.rt;
+    click(rt, LINKS_SPEC);
+    assert_eq!(rt.take_url_requests(), [LINKS_SPEC], "the closing run carries the reply's reference definitions");
+    find(rt, "toolbar pinned");
+    let painted = marks(rt);
+    assert!(
+        painted.iter().any(|(path, words)| path.contains("/run-1/") && words == "toolbar pinned"),
+        "the closing paragraph's run paints its match at its own bytes: {painted:?}"
+    );
 }

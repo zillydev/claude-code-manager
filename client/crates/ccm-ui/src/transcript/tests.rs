@@ -5,7 +5,7 @@ use rune_kit::markdown::{Inline, Style};
 use super::inline::{first_line, paragraphs};
 use super::insight::{Segment, split};
 use super::paths::{Target, is_path, target};
-use super::tables::{BREAK, Kind, breakable, parts};
+use super::tables::{BREAK, Kind, breakable, defs, parts};
 
 #[test]
 fn insight_blocks_split_out_and_an_unclosed_one_stays_prose() {
@@ -100,7 +100,7 @@ fn a_table_cells_long_path_takes_breaks_and_nothing_else_does() {
 #[test]
 fn a_document_splits_into_runs_around_its_top_level_tables() {
     let src = "## Head\n\nBefore.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- after\n\n> quoted\n\n| c |\n|---|\n| 3 |\n";
-    let got = parts(src);
+    let got = parts(src, &[]);
     let shape: Vec<(bool, Kind, Kind)> = got.iter().map(|p| (p.table, p.first, p.last)).collect();
     assert_eq!(
         shape,
@@ -114,7 +114,41 @@ fn a_document_splits_into_runs_around_its_top_level_tables() {
     assert_eq!(got[0].src, "## Head\n\nBefore.\n");
     assert!(got[1].src.starts_with("| a | b |") && got[1].src.contains("| 1 | 2 |"), "{:?}", got[1].src);
     assert!(got[2].src.starts_with("- after") && got[2].src.trim_end().ends_with("> quoted"), "{:?}", got[2].src);
-    assert_eq!(parts("> | in | quote |\n> |---|---|\n> | 1 | 2 |\n").len(), 1, "a table inside a quote stays in its run");
+    assert_eq!(parts("> | in | quote |\n> |---|---|\n> | 1 | 2 |\n", &[]).len(), 1, "a table inside a quote stays in its run");
+}
+
+#[test]
+fn a_document_also_splits_after_each_block_holding_a_cut_and_carries_its_reference_definitions() {
+    let src = "Intro.\n\n- see /s/a.png\n- and /s/b.png\n\nMiddle [ref][r].\n\n[r]: https://x.dev \"T\"\n\n## Head\n\nClosing.\n";
+    let item = src.find("/s/a.png").unwrap_or_default();
+    let got = parts(src, &[item]);
+    let shape: Vec<(Kind, Kind, &str)> = got.iter().map(|p| (p.first, p.last, p.src.trim_end())).collect();
+    assert_eq!(
+        shape,
+        [
+            (Kind::Para, Kind::List, "Intro.\n\n- see /s/a.png\n- and /s/b.png"),
+            (Kind::Para, Kind::Para, src[src.find("Middle").unwrap_or_default()..].trim_end())
+        ],
+        "the run ends after the list holding the cut; the definition between later blocks stays inside its run"
+    );
+    let parts_ = parts(src, &[item, src.find("Middle").unwrap_or_default()]);
+    assert_eq!(parts_.len(), 3, "a cut in the middle paragraph leaves the definition between runs");
+    assert!(!parts_.iter().any(|p| p.src.contains("[r]:")), "{parts_:?}");
+    assert_eq!(defs(src), "[r]: https://x.dev \"T\"", "what a split-out run carries so `[ref][r]` still resolves");
+    assert_eq!(defs("[b]: /b\n\ntext [a] [b]\n\n[a]: /a\n"), "[b]: /b\n[a]: /a", "in source order");
+    assert_eq!(defs("No definitions here: none."), "");
+}
+
+#[test]
+fn inline_image_paths_are_found_at_the_byte_their_block_first_names_them() {
+    use super::shots::inline_at;
+    let src = "Intro.\n\n- [wide](file:///s/a%20b.png)\n- saved to /s/c.png today\n\nAgain `/s/c.png` and `/s/d.png`.\n";
+    let got = inline_at(src);
+    let paths: Vec<&str> = got.iter().map(|(_, p)| p.as_str()).collect();
+    assert_eq!(paths, ["/s/a b.png", "/s/c.png", "/s/d.png"], "each once, where first named");
+    let list = src.find("- [wide]").unwrap_or_default()..src.find("\n\nAgain").unwrap_or_default();
+    assert!(list.contains(&got[0].0) && list.contains(&got[1].0), "the link and the plain text sit in the list: {got:?}");
+    assert!(got[2].0 > list.end, "the code sits in the closing paragraph: {got:?}");
 }
 
 #[test]

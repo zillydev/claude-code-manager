@@ -29,8 +29,18 @@ const ID: &str = "5c2ee7a1-0d1b-4c39-9a51-3e0f6b2a7d10";
 
 /// The image-links session's name among the fixtures' ids.
 pub const LINKS: &str = "image-links";
-/// Its reply's opening, to find it by.
+/// Its reply's opening paragraph, to find it by; a list linking one file and naming the other bare follows it, and a
+/// closing paragraph that names the bare one again and links by reference.
 pub const LINKS_REPLY: &str = "Here is the settings pane";
+/// The list item naming the bare file, and the closing paragraph's opening.
+pub const LINKS_ITEM: &str = "Saved the narrow one";
+pub const LINKS_CLOSING: &str = "Both keep the toolbar pinned";
+/// Where the closing paragraph's reference link goes, defined at the reply's end.
+pub const LINKS_SPEC: &str = "https://example.com/spec";
+/// A second reply's opening: a wide table, an Insight callout naming the bare file, and a closing paragraph naming the
+/// linked one in inline code, whose opening this is.
+pub const LINKS_MIXED: &str = "The measurements per column";
+pub const LINKS_MIXED_CLOSING: &str = "And the wide one again:";
 /// The file its reply links to (`link shot.png`, its space percent-encoded in the link) and the one it names bare.
 pub const LINK_SHOT: (u32, u32) = (640, 400);
 pub const BARE_SHOT: (u32, u32) = (300, 420);
@@ -64,12 +74,28 @@ fn links_session(dir: &Path) -> String {
     }
     let shots = shots.display();
     let text = format!(
-        "{LINKS_REPLY} after the fix: [link shot.png](file://{shots}/link%20shot.png#L1).\n\n- Saved the narrow one to {shots}/bare.png."
+        "{LINKS_REPLY} after the fix, wide and narrow:\n\n- The wide one: [link shot.png](file://{shots}/link%20shot.png#L1).\n\
+- {LINKS_ITEM} to {shots}/bare.png.\n\n{LINKS_CLOSING}, as [the spec][spec] asks, while the list scrolls; \
+`{shots}/bare.png` shows it at 300 points.\n\n[spec]: {LINKS_SPEC}"
     );
-    let assistant = json!({ "type": "assistant", "message": { "id": "msg_links", "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } });
+    let assistant = |id: &str, text: String| json!({ "type": "assistant", "message": { "id": id, "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } });
+    let user = |text: &str| json!({ "type": "user", "message": { "role": "user", "content": text } });
+    let cols = 14;
+    let row = |cell: &dyn Fn(usize) -> String| {
+        let cells: Vec<String> = (0..cols).map(cell).collect();
+        format!("| {cells} |", cells = cells.join(" | "))
+    };
+    let table =
+        [row(&|i| format!("Measurement {i}")), row(&|_| "---".to_owned()), row(&|i| format!("value {i} with some width"))].join("\n");
+    let mixed = format!(
+        "{LINKS_MIXED}:\n\n{table}\n\n`★ Insight ─────────────────────────────────────`\n- The narrow layout: {shots}/bare.png\n\
+`─────────────────────────────────────────────────`\n\n{LINKS_MIXED_CLOSING} `{shots}/link shot.png`."
+    );
     let raw = [
-        line(LINKS_ID, 1, None, json!({ "type": "user", "message": { "role": "user", "content": "Show me the settings pane." } })),
-        line(LINKS_ID, 2, Some(1), assistant),
+        line(LINKS_ID, 1, None, user("Show me the settings pane.")),
+        line(LINKS_ID, 2, Some(1), assistant("msg_links", text)),
+        line(LINKS_ID, 3, Some(2), user("And the measurements?")),
+        line(LINKS_ID, 4, Some(3), assistant("msg_mixed", mixed)),
     ]
     .join("\n")
         + "\n";

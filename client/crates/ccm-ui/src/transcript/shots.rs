@@ -131,44 +131,74 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TAB
 
 pub fn named(src: &str) -> Named {
     let mut out = Named::default();
+    walk(src, |name| match name {
+        Name::Image(src) => push(&mut out.images, src),
+        Name::Inline(_, path) => push(&mut out.inline, path),
+    });
+    out
+}
+
+/// The image paths `src`'s prose names (`Named::inline`), each once and in order, with the byte where it is first named.
+pub fn inline_at(src: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    walk(src, |name| {
+        if let Name::Inline(at, path) = name
+            && !out.iter().any(|(_, p)| p == path)
+        {
+            out.push((at, path.to_owned()));
+        }
+    });
+    out
+}
+
+/// A Markdown image's source as written, or an image path prose names at a byte of the source.
+enum Name<'a> {
+    Image(&'a str),
+    Inline(usize, &'a str),
+}
+
+/// Every image `src` names, in order, each time it is named.
+fn walk(src: &str, mut on: impl FnMut(Name<'_>)) {
     if !src.contains('.') {
-        return out;
+        return;
     }
     let mut blocks: Vec<bool> = Vec::new();
     // Links and images open around here: their labels and alt text are not prose of their own.
     let mut labels = 0usize;
-    // The prose's run of text so far, which the parser may hand over in pieces.
-    let mut text = String::new();
-    for event in Parser::new_ext(src, OPTIONS) {
+    // The prose's run of text so far, which the parser may hand over in pieces, and where it starts.
+    let (mut text, mut text_at) = (String::new(), 0);
+    for (event, range) in Parser::new_ext(src, OPTIONS).into_offset_iter() {
         let prose = blocks.last() == Some(&true) && labels == 0;
+        if prose && text.is_empty() && matches!(event, Event::Text(_) | Event::SoftBreak | Event::HardBreak) {
+            text_at = range.start;
+        }
         match event {
             Event::Text(t) if prose => text.push_str(&t),
             Event::SoftBreak | Event::HardBreak if prose => text.push('\n'),
             event => {
-                text_paths(&text).into_iter().for_each(|p| push(&mut out.inline, p));
+                text_paths(&text).into_iter().for_each(|p| on(Name::Inline(text_at, p)));
                 text.clear();
                 match event {
                     Event::Start(Tag::Image { dest_url, .. }) => {
-                        push(&mut out.images, &dest_url);
+                        on(Name::Image(&dest_url));
                         labels += 1;
                     }
                     Event::Start(Tag::Link { dest_url, .. }) => {
                         if let Some(path) = link_path(&dest_url).filter(|_| prose) {
-                            push(&mut out.inline, &path);
+                            on(Name::Inline(range.start, &path));
                         }
                         labels += 1;
                     }
                     Event::End(TagEnd::Image | TagEnd::Link) => labels = labels.saturating_sub(1),
                     Event::Start(tag) if is_block(&tag) => blocks.push(matches!(tag, Tag::Paragraph | Tag::Item)),
                     Event::End(end) if is_block_end(end) => drop(blocks.pop()),
-                    Event::Code(code) if prose => code_path(&code).into_iter().for_each(|p| push(&mut out.inline, p)),
+                    Event::Code(code) if prose => code_path(&code).into_iter().for_each(|p| on(Name::Inline(range.start, p))),
                     _ => {}
                 }
             }
         }
     }
-    text_paths(&text).into_iter().for_each(|p| push(&mut out.inline, p));
-    out
+    text_paths(&text).into_iter().for_each(|p| on(Name::Inline(text_at, p)));
 }
 
 fn push(list: &mut Vec<String>, item: &str) {
