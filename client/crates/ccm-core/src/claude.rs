@@ -31,3 +31,6 @@ pub use translator::{Fed, Translator};
 
 /// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.
 pub const ENV: &[(&str, &str)] = &[("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")];
+
+/// Settings → Sessions → Claude's bypass: set to `1`, bypass permissions mode skips even the prompts it would still ask.
+pub const SKIP_PERMISSIONS_ENV: &str = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";

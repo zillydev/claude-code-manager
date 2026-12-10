@@ -22,7 +22,7 @@ pub use translate::Translator;
 pub const APP_SERVER_ARGS: [&str; 2] = ["app-server", "--stdio"];
 
 /// The variables `codex` must never inherit: a Claude bypass flag would leak into the tools Codex runs.
-pub const ENV_REMOVE: [&str; 1] = ["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"];
+pub const ENV_REMOVE: [&str; 1] = [crate::claude::SKIP_PERMISSIONS_ENV];
 
 /// The variable naming the folder Codex keeps its sessions, settings and sign-in in.
 pub const HOME_ENV: &str = "CODEX_HOME";

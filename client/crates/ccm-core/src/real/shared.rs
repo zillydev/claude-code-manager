@@ -133,7 +133,9 @@ impl Shared {
         *lock(&self.programs.agy) = config.sessions.agy.binary_path.clone();
         *lock(&self.programs.codex) = config.sessions.codex.binary_path.clone();
         let (agy, codex) = (config.sessions.agy.clone(), config.sessions.codex.clone());
+        let skip_permissions = config.sessions.even_more_dangerously_skip_permissions;
         self.hosts.configure(|launch| {
+            launch.claude_skip_permissions = skip_permissions;
             launch.agy_config = agy;
             launch.codex_config = codex;
         });
@@ -177,6 +179,7 @@ fn launch(cfg: &RealConfig) -> Launch {
         codex: cli("codex"),
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
+        claude_skip_permissions: Config::default().sessions.even_more_dangerously_skip_permissions,
         // A copy refused agy never starts it, so the home stays unset.
         agy_home: cfg.agy_home.clone().unwrap_or_default(),
         agy_config: Config::default().sessions.agy,

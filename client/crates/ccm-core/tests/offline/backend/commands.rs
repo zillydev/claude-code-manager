@@ -1,16 +1,20 @@
 //! Every command that is not a chat's, answered with its events: transcripts and branches, find, meta, fork, lineage,
 //! delete, settings, Zed, windows and links, and the failures each names.
 
+use std::path::PathBuf;
+
+use ccm_core::claude::SKIP_PERMISSIONS_ENV;
 use ccm_core::persist::ConfigStore;
 use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::lineage::LineageEdge;
-use ccm_domain::{Command, Event, Provider};
+use ccm_domain::{Command, Event, Provider, SessionId};
 use claude_code_manager_core::store::agy::testkit::Fixture;
 
-use super::{Rig, failed};
+use super::{Dirs, Rig, failed};
+use crate::cli::{path, script};
 use crate::store::{RICH, RICH_ID, u, write_session};
-use crate::{MAIN, sid};
+use crate::{MAIN, ended, sid};
 
 fn rich() -> Rig {
     let mut rig = Rig::with(|dirs, _| drop(write_session(&dirs.claude, "-work-app", RICH_ID, RICH)));
@@ -177,6 +181,64 @@ fn settings_reach_every_window_and_the_next_cli_start() {
     let exit = rig.chat_until(&s, "the failed start", |e| matches!(e, ChatEvent::Exit { exit } if exit.at_start));
     let ChatEvent::Exit { exit } = exit.event else { panic!() };
     assert!(exit.stderr_tail.iter().any(|l| l.contains(&format!("{gone} is not an executable"))), "the next start used it: {exit:?}");
+}
+
+/// `bin/<name>` behind `bin/<name>-logged`, which first appends to `bin/<name>.env` what `SKIP_PERMISSIONS_ENV` was and its arguments.
+fn logged(dirs: &Dirs, name: &str) -> PathBuf {
+    let (inner, log) = (dirs.bin.join(name), dirs.bin.join(format!("{name}.env")));
+    let body = format!("echo \"${{{SKIP_PERMISSIONS_ENV}-unset}}|$*\" >> '{}'\nexec '{}' \"$@\"", log.display(), inner.display());
+    script(&dirs.bin.join(format!("{name}-logged")), &body)
+}
+
+/// What `SKIP_PERMISSIONS_ENV` was at each start of `bin/<name>` whose arguments `matches`.
+fn bypass_seen(rig: &Rig, name: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
+    let log = std::fs::read_to_string(rig.dirs().bin.join(format!("{name}.env"))).unwrap_or_default();
+    log.lines().filter_map(|l| l.split_once('|')).filter(|(_, args)| matches(args)).map(|(seen, _)| seen.to_owned()).collect()
+}
+
+fn save_bypass(rig: &mut Rig, on: bool) {
+    let mut config = ConfigStore::new(rig.dirs().config.join("config.json")).load();
+    config.sessions.even_more_dangerously_skip_permissions = on;
+    rig.send(Command::SaveSettings(config));
+    rig.until("the saved bypass", |e| matches!(e, Event::Settings(c) if c.sessions.even_more_dangerously_skip_permissions == on));
+}
+
+/// What `SKIP_PERMISSIONS_ENV` was for a new Claude session's host, through one turn.
+fn claude_host(rig: &mut Rig) -> Vec<String> {
+    let s: SessionId = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "hello");
+    rig.chat_until(&s, "the turn's end", ended);
+    bypass_seen(rig, "claude", |args| args.contains(s.as_str()))
+}
+
+#[test]
+fn the_claude_bypass_setting_reaches_claude_hosts_from_startup_and_each_save_and_never_agy() {
+    // Off adds nothing, so a host then sees what the app inherited, as a terminal launch keeps it.
+    let inherited = std::env::var(SKIP_PERMISSIONS_ENV).unwrap_or_else(|_| "unset".into());
+    let mut rig = Rig::with(|dirs, config| {
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut settings = store.load();
+        settings.sessions.even_more_dangerously_skip_permissions = true;
+        settings.sessions.agy.binary_path = path(&logged(dirs, "agy"));
+        store.save(settings).unwrap_or_else(|e| panic!("{e}"));
+        config.claude_binary = Some(logged(dirs, "claude"));
+    });
+    rig.window(MAIN);
+    assert_eq!(claude_host(&mut rig), ["1"], "on in the settings the app started with");
+    save_bypass(&mut rig, false);
+    assert_eq!(claude_host(&mut rig), [inherited.as_str()], "turned off");
+    save_bypass(&mut rig, true);
+    assert_eq!(claude_host(&mut rig), ["1"], "turned back on");
+
+    let agy = rig.new_session(Provider::Agy);
+    rig.prompt(&agy, "hello agy");
+    let Event::SessionRekeyed { to, .. } = rig.until("agy's id", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == agy))
+    else {
+        panic!()
+    };
+    rig.chat_until(&to, "agy's turn", ended);
+    let agy = bypass_seen(&rig, "agy", |_| true);
+    assert!(!agy.is_empty() && agy.iter().all(|seen| seen == "unset"), "agy never sees Claude's bypass: {agy:?}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The driver's turn lifecycle over `ccm-replay` and the process faults around it: one process per test, every wait on
 //! an event.
 
+use ccm_core::claude::SKIP_PERMISSIONS_ENV;
 use ccm_core::driver::DriverInput;
 use ccm_core::process::wait_group_gone;
 use ccm_domain::backend::chat::{ChatEvent, HostPhase, PromptId, PromptStage};
@@ -152,7 +153,7 @@ exec tail -f /dev/null"#;
 fn the_claude_bypass_flag_never_reaches_agy() {
     let home = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let env = home.path().join("env");
-    let bypass = ("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS".to_string(), "1".to_string());
+    let bypass = (SKIP_PERMISSIONS_ENV.to_string(), "1".to_string());
     let mut run = Run::launch(home, |spec| {
         spec.env.push(bypass);
         spec.program = "/bin/sh".into();
@@ -160,7 +161,7 @@ fn the_claude_bypass_flag_never_reaches_agy() {
     });
     run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let seen = std::fs::read_to_string(&env).unwrap_or_else(|e| panic!("{e}"));
-    assert!(seen.contains("HOME=") && !seen.contains("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"), "{seen}");
+    assert!(seen.contains("HOME=") && !seen.contains(SKIP_PERMISSIONS_ENV), "{seen}");
     run.close();
 }
 

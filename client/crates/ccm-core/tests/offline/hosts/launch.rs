@@ -1,6 +1,7 @@
 //! How a host starts (each provider's command line, environment and resume decision, the settings chosen before and
 //! while it runs, a live run's scratch folders), who may send, and the snapshot a window attaching mid-turn gets.
 
+use ccm_core::claude::SKIP_PERMISSIONS_ENV;
 use ccm_core::driver::DriverInput;
 use ccm_core::real::scratch::Scratch;
 use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, ModelChoice, PromptStage, RunState};
@@ -43,6 +44,29 @@ fn each_provider_starts_with_its_own_environment_and_resumes_only_a_file_it_has(
     assert_eq!(agy.spec.program_args, ["--dangerously-skip-permissions", "--sandbox"]);
     assert_eq!(agy.spec.mode.as_deref(), Some("plan"), "Settings' execution mode");
     assert!(fresh.spec.program_args.is_empty() && fresh.spec.mode.is_none());
+}
+
+#[test]
+fn claude_s_bypass_setting_reaches_only_claude_hosts_and_holds_from_the_next_start() {
+    let bypass = (SKIP_PERMISSIONS_ENV.to_owned(), "1".to_owned());
+    let (factory, started) = Factory::new();
+    let mut h = Harness::with(factory, |launch, _| launch.claude_skip_permissions = true);
+    h.window(MAIN);
+    let (claude, agy, codex) = (h.session(Provider::Claude), h.session(Provider::Agy), h.minted(Provider::Codex));
+    for (s, text) in [(&claude, "a"), (&agy, "b"), (&codex, "c")] {
+        h.send(s, MAIN, text);
+    }
+    let [claude_host, agy_host, codex_host] = [next(&started), next(&started), next(&started)];
+    assert!(claude_host.spec.env.contains(&bypass), "{:?}", claude_host.spec.env);
+    for spec in [&agy_host.spec, &codex_host.spec] {
+        assert!(!spec.env.iter().any(|(k, _)| k == SKIP_PERMISSIONS_ENV), "never another CLI's: {:?}", spec.env);
+    }
+
+    h.hosts.configure(|launch| launch.claude_skip_permissions = false);
+    claude_host.crash();
+    h.send(&claude, MAIN, "again");
+    let restarted = next(&started);
+    assert!(!restarted.spec.env.iter().any(|(k, _)| k == SKIP_PERMISSIONS_ENV), "turned off: {:?}", restarted.spec.env);
 }
 
 #[test]

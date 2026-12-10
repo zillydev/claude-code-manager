@@ -151,6 +151,7 @@ fn the_probe_spec_is_scrubbed_and_runs_in_the_providers_own_folder() {
         (launch.claude, launch.agy, launch.codex) = (cli("claude"), cli("agy"), cli("codex"));
         launch.codex_home = dir.join("codex");
         launch.claude_config_dir = Some(dir.join("claude"));
+        launch.claude_skip_permissions = true;
         (launch.agy_config.auto_approve, launch.agy_config.sandbox, launch.agy_config.execution_mode) = (true, true, "plan".into());
     });
     h.window(MAIN);
@@ -163,7 +164,7 @@ fn the_probe_spec_is_scrubbed_and_runs_in_the_providers_own_folder() {
     let [(Provider::Claude, claude), (Provider::Agy, agy), (Provider::Codex, codex)] = specs.as_slice() else { panic!("{specs:?}") };
     assert_eq!((&claude.cwd, &agy.cwd), (&dir.join("claude"), &dir.join("agy")), "never a session's folder");
     let config = ("CLAUDE_CONFIG_DIR".to_owned(), dir.join("claude").display().to_string());
-    assert_eq!(claude.env, [("A".to_owned(), "1".to_owned()), config]);
+    assert_eq!(claude.env, [("A".to_owned(), "1".to_owned()), config], "a probe runs no tools, so it takes no bypass");
     assert_eq!(agy.env, [("A".to_owned(), "1".to_owned()), ("HOME".to_owned(), dir.join("agy").display().to_string())]);
     assert_eq!(codex.cwd, dir.join("codex"), "Codex's own home");
     assert_eq!(codex.env, [("A".to_owned(), "1".to_owned()), ("CODEX_HOME".to_owned(), dir.join("codex").display().to_string())]);

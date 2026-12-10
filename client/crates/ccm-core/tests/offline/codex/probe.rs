@@ -4,12 +4,13 @@
 
 use std::time::Duration;
 
+use ccm_core::claude::SKIP_PERMISSIONS_ENV;
 use ccm_core::codex::probe;
 use ccm_core::driver::{DriverError, DriverSpec};
 use ccm_domain::Provider;
 
 use crate::NEVER;
-use crate::cli::{codex_stand_in, codex_trace, script};
+use crate::cli::{codex_stand_in, codex_trace, path, script};
 
 fn spec(dir: &std::path::Path, program: std::path::PathBuf) -> DriverSpec {
     DriverSpec {
@@ -75,4 +76,17 @@ fn a_codex_that_never_answers_or_exits_is_an_error() {
     let gone = script(&dir.path().join("gone"), "echo 'Error: not signed in' >&2; exit 1");
     let err = probe(&spec(dir.path(), gone), NEVER);
     assert!(matches!(&err, Err(DriverError::Spawn(why)) if why.contains("not signed in")), "{err:?}");
+}
+
+#[test]
+fn the_claude_bypass_flag_never_reaches_codex() {
+    let dir = dir();
+    let codex = codex_stand_in(&dir.path().join("codex-cli"), &codex_trace("model-list-0.175.0"));
+    let env = dir.path().join("env");
+    let mut spec = spec(dir.path(), "/bin/sh".into());
+    spec.program_args = vec!["-c".into(), format!("env > '{}'; exec \"$0\" \"$@\"", env.display()), path(&codex)];
+    spec.env.push((SKIP_PERMISSIONS_ENV.into(), "1".into()));
+    probe(&spec, NEVER).unwrap_or_else(|e| panic!("{e}"));
+    let seen = std::fs::read_to_string(&env).unwrap_or_else(|e| panic!("{e}"));
+    assert!(seen.contains("CODEX_HOME=") && !seen.contains(SKIP_PERMISSIONS_ENV), "{seen}");
 }

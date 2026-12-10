@@ -9,7 +9,7 @@ use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::codex as codex_store;
 
 use crate::agy::steps;
-use crate::claude::title_hint;
+use crate::claude::{SKIP_PERMISSIONS_ENV, title_hint};
 use crate::driver::{DriverInput, DriverSpec, Permissions, TitleHint};
 use crate::real::scratch::Scratch;
 
@@ -34,6 +34,9 @@ pub struct Launch {
     pub claude_root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` for the CLI, when it is not Claude's default (a sandbox).
     pub claude_config_dir: Option<PathBuf>,
+    /// Settings → Sessions → Claude's bypass: a Claude host starts with `SKIP_PERMISSIONS_ENV=1`. Off adds nothing, so
+    /// a value the app inherited stays.
+    pub claude_skip_permissions: bool,
     /// The `HOME` agy reads its store from (`<home>/.gemini/antigravity-cli`): a session resumes iff
     /// `conversations/<id>.db` exists there.
     pub agy_home: PathBuf,
@@ -159,6 +162,9 @@ impl Launch {
             ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
             ..self.base(provider, session, cwd)?
         };
+        if provider == Provider::Claude && self.claude_skip_permissions {
+            spec.env.push((SKIP_PERMISSIONS_ENV.to_owned(), "1".to_owned()));
+        }
         spec.permissions = match provider {
             Provider::Claude => Permissions::default(),
             Provider::Agy => Permissions { auto_approve: self.agy_config.auto_approve, sandbox: self.agy_config.sandbox },
