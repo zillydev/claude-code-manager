@@ -126,7 +126,7 @@ fn malformed_values_are_errors_never_panics() {
             r#"from: expects user|assistant, got "bot""#,
             r#"is: expects bookmarked, got "starred""#,
             r#"has: expects link, got "image""#,
-            r#"provider: expects claude|agy, got "gemini""#,
+            r#"provider: expects claude|agy|codex, got "gemini""#,
         ]
     );
     assert_eq!(got.text, "", "a malformed operator is not text either");
@@ -139,6 +139,7 @@ fn flags_and_providers() {
     assert_eq!(got.provider, Some(Provider::Agy));
     assert_eq!(got.text, "parser");
     assert_eq!(q("provider:claude").provider, Some(Provider::Claude));
+    assert_eq!(q("provider:Codex").provider, Some(Provider::Codex));
 }
 
 #[test]

@@ -1,17 +1,18 @@
 //! The open session's Details popover under the header's Details button (`TranscriptHeader.tsx`'s `StatsPanel`): each
-//! fact on a line under its dim label, only when it is known (its id with `copy` always; its folder cut in its middle, branch,
-//! models with their efforts, context size, lifetime tokens, and its length and event count from the transcript's
-//! stats), then the session's note in a band of its own. A press outside or Escape closes it.
+//! fact on a line under its dim label, only when it is known (its CLI, its id with `copy` always, its file and folder cut
+//! in their middle, branch, the CLI's version, the session it was forked from, models with their efforts, context size,
+//! lifetime tokens, and its length and event count from the transcript's stats), then the session's note in a band of
+//! its own. A press outside or Escape closes it.
 
 use ccm_domain::details::{compact_tokens, effort_summary, format_duration, lifetime, short_model};
 use rune::text::measure;
 use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
 
-use super::parts::{menu_surface, small_button};
+use super::parts::{menu_surface, mono_provider, small_button};
 use crate::list::paths::abbreviate;
 use crate::state::{Copied, State, keys};
 use crate::tokens::typography::MEDIUM;
-use crate::tokens::{Theme, radii, size};
+use crate::tokens::{Theme, Tone, radii, size};
 
 /// The Details button's key, which its popover anchors under.
 pub const DETAILS: &str = "header-details";
@@ -26,7 +27,15 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
         .on_press(|s: &mut State, tx: &mut Tx| s.copy_session_id(tx));
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
-    let mut lines = vec![("session", row().gap(t.space.sm).center_y().child(id).child(copy))];
+    let cli = text(r.provider.who()).key("details-provider").font(t.font.control).color(p.text);
+    let mut lines = vec![
+        ("cli", row().gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Muted, t)).child(cli)),
+        ("session", row().gap(t.space.sm).center_y().child(id).child(copy)),
+    ];
+    if !r.file_path.is_empty() {
+        let file = abbreviate(&r.file_path, s.shared().home());
+        lines.push(("file", text(file).key("details-file").truncate_middle().w_full().font(t.font.mono_control).color(p.text)));
+    }
     if let Some(cwd) = &r.cwd {
         lines.push((
             "cwd",
@@ -36,7 +45,14 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     if let Some(branch) = &r.git_branch {
         lines.push(("branch", text(branch.clone()).key("details-branch").wrap().w_full().font(t.font.mono_control).color(p.accent)));
     }
+    if let Some(parent) = &r.lineage.forked_from {
+        let says = s.data().row(parent).map_or_else(|| parent.to_string(), |_| s.data().name_of(parent));
+        lines.push(("forked from", text(says).key("details-forked-from").truncate().w_full().font(t.font.control).color(p.text)));
+    }
     let stats = s.transcript().filter(|tr| tr.session == r.id).map(|tr| &tr.stats);
+    if let Some(version) = stats.and_then(|st| st.cli_version.as_deref()) {
+        lines.push(("version", text(version.to_owned()).key("details-version").font(t.font.mono_control).color(p.text)));
+    }
     if let Some(stats) = stats {
         if !stats.models.is_empty() {
             let models = stats.models.iter().enumerate().map(|(i, m)| {

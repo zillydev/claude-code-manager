@@ -16,9 +16,10 @@ pub use open::WatcherState;
 pub use sessions::SessionActivity;
 pub(crate) use terminal::{busy_with, plan_claude, valid_id, Plan};
 
-/// Both providers' session roots; an error only when neither can be located.
+/// Claude Code's and Antigravity CLI's session roots; an error only when neither can be located. Codex sessions are
+/// the Rune client's alone.
 pub fn session_roots() -> Result<Roots, String> {
-    let roots = Roots::from_env();
+    let roots = Roots { codex: None, ..Roots::from_env() };
     if roots.is_empty() {
         return Err("could not locate ~/.claude or ~/.gemini/antigravity-cli".into());
     }

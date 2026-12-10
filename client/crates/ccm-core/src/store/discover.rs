@@ -1,4 +1,4 @@
-//! Discovery: both providers' sessions as `SessionRow`s, and the activity probe the status poller folds.
+//! Discovery: every provider's sessions as `SessionRow`s, and the activity probe the status poller folds.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,9 +84,9 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
 
 pub(super) fn provider(p: store::Provider) -> Provider {
     match p {
-        // `store::discover` never lists a Codex session: only `ccm` reads them.
-        store::Provider::Claude | store::Provider::Codex => Provider::Claude,
+        store::Provider::Claude => Provider::Claude,
         store::Provider::Agy => Provider::Agy,
+        store::Provider::Codex => Provider::Codex,
     }
 }
 

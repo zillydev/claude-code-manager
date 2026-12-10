@@ -199,7 +199,8 @@ impl Queue {
 
     fn send_now(&mut self, arm: Option<PromptId>, out: &mut Vec<QueueEffect>) {
         match self.caps.provider {
-            Provider::Claude => {
+            // Codex holds its queue on the thread too.
+            Provider::Claude | Provider::Codex => {
                 // Only a prompt waiting behind is armed: a Send now for a turn's own prompt (sent idle, or taken) would stop it.
                 let stage = |id: &PromptId| self.prompts.iter().find(|p| &p.id == id && p.behind).map(|p| p.stage);
                 match arm {
@@ -238,7 +239,7 @@ impl Queue {
         match p.stage {
             Stage::Held => true,
             // Claude queues every prompt it reads; one sent idle is its next turn, not a queue row to take back.
-            Stage::Queued => self.caps.provider == Provider::Claude && p.behind && !p.withdrawing,
+            Stage::Queued => self.caps.provider != Provider::Agy && p.behind && !p.withdrawing,
             Stage::Sending | Stage::Taken => false,
         }
     }

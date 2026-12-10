@@ -50,6 +50,9 @@ pub struct TurnStats {
     /// Most used first.
     #[serde(default)]
     pub models: Vec<ModelUsage>,
+    /// The CLI's version, where the session's file names one for the whole session (Codex's).
+    #[serde(default)]
+    pub cli_version: Option<String>,
 }
 
 /// How many reply lines one model wrote, and at which reasoning efforts.

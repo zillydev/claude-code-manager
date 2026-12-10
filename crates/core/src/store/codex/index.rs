@@ -82,18 +82,30 @@ fn walks() -> &'static Mutex<HashMap<PathBuf, Arc<Walked>>> {
     WALKS.get_or_init(Default::default)
 }
 
-/// Each rollout's spawning thread, by path: a file's first line never changes.
-fn heads() -> &'static Mutex<HashMap<PathBuf, Option<String>>> {
-    static HEADS: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+/// What a rollout's first line says of the thread that spawned it, and whether it has said it yet.
+#[derive(Debug, Clone)]
+struct Head {
+    parent: Option<String>,
+    /// Its `session_meta` was read: a first line never changes once written.
+    settled: bool,
+    /// The file's length when it was read, so an unsettled head is read again once the file grows.
+    len: u64,
+}
+
+/// Each rollout's head, by path.
+fn heads() -> &'static Mutex<HashMap<PathBuf, Head>> {
+    static HEADS: OnceLock<Mutex<HashMap<PathBuf, Head>>> = OnceLock::new();
     HEADS.get_or_init(Default::default)
 }
 
-/// The rollouts under `root`. Codex files a new rollout under today's date, so the directories on the newest path
-/// changing is what makes a walk stale.
+/// The rollouts under `root`, one per thread: reverting a thread writes it a new rollout, and the newest is the thread.
+/// Codex files a new rollout under today's date, so the directories on the newest path changing makes a walk stale, as
+/// does a walked rollout leaving an older date's folder (archived, deleted).
 pub fn index(root: &Path) -> Index {
     let dir = sessions_dir(root);
     let probe = probe(&dir);
     let cached = walks().lock().ok().and_then(|w| w.get(&dir).filter(|w| w.probe == probe).cloned());
+    let cached = cached.filter(|w| w.files.iter().all(|p| p.exists()));
     let walked = cached.unwrap_or_else(|| {
         let w = Arc::new(Walked { probe, files: rollout_files(&dir) });
         if let Ok(mut all) = walks().lock() {
@@ -102,16 +114,43 @@ pub fn index(root: &Path) -> Index {
         w
     });
     let mut heads = heads().lock().unwrap_or_else(|e| e.into_inner());
-    let rollouts = walked
-        .files
-        .iter()
-        .filter_map(|path| {
-            let id = rollout_id(path)?.to_string();
-            let parent = heads.entry(path.clone()).or_insert_with(|| spawned_by(path)).clone();
-            Some(Rollout { path: path.clone(), id, parent })
-        })
-        .collect();
+    let mut rollouts: Vec<Rollout> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for path in &walked.files {
+        let Some(id) = rollout_id(path).map(|u| u.to_string()) else { continue };
+        let parent = head(&mut heads, path);
+        let rollout = Rollout { path: path.clone(), id: id.clone(), parent };
+        match at.get(&id) {
+            Some(&i) if newer(path, &rollouts[i].path) => rollouts[i] = rollout,
+            Some(_) => {}
+            None => {
+                at.insert(id, rollouts.len());
+                rollouts.push(rollout);
+            }
+        }
+    }
     Index { rollouts }
+}
+
+/// Whether rollout `a` was written after `b`: by modification time, then by the time its name was given.
+fn newer(a: &Path, b: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    (mtime(a), a) > (mtime(b), b)
+}
+
+/// The rollout's spawning thread, read again while its first line has not said and the file has grown since.
+fn head(heads: &mut HashMap<PathBuf, Head>, path: &Path) -> Option<String> {
+    if let Some(h) = heads.get(path).filter(|h| h.settled) {
+        return h.parent.clone();
+    }
+    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+    if let Some(h) = heads.get(path).filter(|h| h.len == len) {
+        return h.parent.clone();
+    }
+    let read = read_head(path, len);
+    let parent = read.parent.clone();
+    heads.insert(path.to_path_buf(), read);
+    parent
 }
 
 /// `dir` and the newest entry at each of the three date levels below it, with their modification times.
@@ -148,19 +187,21 @@ fn rollout_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The thread that spawned the rollout's agent, read from its first line's head; `None` for a session's.
-fn spawned_by(path: &Path) -> Option<String> {
+/// The thread that spawned the rollout's agent, read from its first line's head (`None` for a session's), and whether
+/// the head says: a rollout Codex has only just made has no `session_meta` yet.
+fn read_head(path: &Path, len: u64) -> Head {
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
+    let read = std::fs::File::open(path).and_then(|file| BufReader::new(file.take(HEAD)).read_until(b'\n', &mut bytes));
     // Bytes, not a string: the cut can land inside a character of the instructions that follow.
-    BufReader::new(file.take(HEAD)).read_until(b'\n', &mut bytes).ok()?;
     let head = String::from_utf8_lossy(&bytes);
-    if !head.contains(r#""thread_source":"subagent""#) {
-        return None;
-    }
-    let key = r#""parent_thread_id":""#;
-    let at = head.find(key)? + key.len();
-    head.get(at..at + 36).map(str::to_string)
+    let whole = bytes.ends_with(b"\n") || bytes.len() as u64 >= HEAD;
+    let settled = read.is_ok() && head.contains(r#""type":"session_meta""#) && (whole || head.contains(r#""thread_source":""#));
+    let parent = head.contains(r#""thread_source":"subagent""#).then(|| {
+        let key = r#""parent_thread_id":""#;
+        let at = head.find(key)? + key.len();
+        head.get(at..at + 36).map(str::to_string)
+    });
+    Head { parent: parent.flatten(), settled, len }
 }
 
 /// Each thread's name in `session_index.jsonl`: the last one written for it.

@@ -28,7 +28,7 @@ use ccm_domain::{SessionId, SessionRow};
 use ccm_ui::State;
 use rune::{App, Env, Runtime};
 
-pub use fixtures::{Ids, NOW_MS, long_session, messages};
+pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages};
 pub use replay::{For, Replay};
 
 /// Bounds every wait: only a stuck backend or view reaches it.
@@ -153,6 +153,11 @@ impl Seed {
     /// A fresh copy of the store, as `copy` with nothing added: for a case that writes to it.
     pub fn copied(self) -> Seed {
         self.copy(as_laid_out)
+    }
+
+    /// The shared fixtures and the Codex sessions beside them (`fixtures::CODEX_SESSIONS`), on a copy of its own.
+    pub fn with_codex(self) -> Seed {
+        self.copy(lay_out_codex)
     }
 
     pub fn copy(mut self, prepare: impl FnOnce(&Path, &mut Ids) + 'static) -> Seed {
@@ -281,6 +286,7 @@ impl Seed {
             claude_root: root.join("claude"),
             claude_config_dir: Some(root.join("claude")),
             agy_root: agy_store(&root.join("agy-home")),
+            codex_root: root.join("codex"),
             agy_home,
             config_dir: config.clone(),
             cache_dir,

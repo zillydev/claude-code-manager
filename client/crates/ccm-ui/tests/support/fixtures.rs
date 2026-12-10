@@ -138,6 +138,53 @@ pub fn lay_out(dir: &Path) -> Ids {
     ids
 }
 
+/// crates/core's sanitized Codex roots, one per flow (`testdata/codex/<flow>/`).
+const CODEX_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../crates/core/testdata/codex");
+
+/// The Codex sessions a picture or test lays out beside the shared ones, by the name `Ids` gives each.
+pub const CODEX_SESSIONS: [(&str, &str, &str); 5] = [
+    ("codex-commands", "commands", "01a24c05-d534-7320-9a90-502c272b95e4"),
+    ("codex-mixed", "mixed", "01a24b03-9630-7562-9a54-1889928564ad"),
+    ("codex-parent", "fork", "01a24d62-881b-7c73-9b4a-04823550e761"),
+    ("codex-fork", "fork", "01a24d62-e411-7652-b8d5-f70025787fed"),
+    ("codex-spawn", "spawn", "01a24d63-5351-7683-ad12-4da816810fc5"),
+];
+
+/// Lays the Codex fixtures out as `<dir>/codex` (`CODEX_HOME`): each flow's rollouts under `sessions/`, dated by their
+/// newest line, and their thread names in one `session_index.jsonl`.
+pub fn lay_out_codex(dir: &Path, ids: &mut Ids) {
+    let home = dir.join("codex");
+    let mut names = String::new();
+    let flows: std::collections::BTreeSet<&str> = CODEX_SESSIONS.iter().map(|(_, flow, _)| *flow).collect();
+    for flow in flows {
+        let from = Path::new(CODEX_FIXTURES).join(flow);
+        copy_tree(&from.join("sessions"), &home.join("sessions"));
+        names.push_str(&std::fs::read_to_string(from.join("session_index.jsonl")).unwrap_or_default());
+    }
+    std::fs::write(home.join("session_index.jsonl"), names).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
+    date_rollouts(&home.join("sessions"));
+    ids.extend(CODEX_SESSIONS.iter().map(|(name, _, id)| ((*name).to_owned(), (*id).to_owned())));
+}
+
+/// Dates every rollout under `dir` by its newest line, as Codex left it.
+fn date_rollouts(dir: &Path) {
+    for path in sorted(dir) {
+        if path.is_dir() {
+            date_rollouts(&path);
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let newest =
+            text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| epoch_ms(v["timestamp"].as_str()?)).max();
+        if let Some(ms) = newest {
+            let opened = std::fs::File::options().write(true).open(&path);
+            opened
+                .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())))
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+}
+
 /// A message the transcript shows of a Claude fixture session, as a bookmark or a find hit names it: each typed prompt,
 /// and each reply by the first assistant line after its prompt (the turn's uuid) with the reply's text.
 #[derive(Clone)]

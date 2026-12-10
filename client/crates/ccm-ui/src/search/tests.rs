@@ -3,7 +3,7 @@
 use ccm_domain::find::query::LocalDateTime;
 
 use super::calendar::{CELLS, Day, Month, stamp, time, typed_time};
-use super::complete::{Popup, Sources, Span, accept, append_operator, popup, token_at};
+use super::complete::{OPERATORS, Popup, Sources, Span, accept, append_operator, popup, token_at};
 use super::pills::pills;
 
 fn sources() -> Sources {
@@ -41,6 +41,8 @@ fn a_word_suggests_the_operators_it_could_become() {
     assert_eq!(offered("flaky T"), ["tag:", "tool:"]);
     assert_eq!(offered("s"), ["session:"]);
     assert_eq!(offered("pro"), ["provider:"]);
+    let help = OPERATORS.iter().find(|(key, _)| *key == "provider").map(|(_, says)| *says);
+    assert_eq!(help, Some("claude, agy or codex"), "the legend and the suggestion name every CLI");
     assert!(offered("").is_empty() && offered("flaky ").is_empty(), "nothing between words");
     assert!(offered("zzz").is_empty());
 }
@@ -49,7 +51,8 @@ fn a_word_suggests_the_operators_it_could_become() {
 fn each_operator_suggests_its_values() {
     assert_eq!(offered("tag:"), ["tag:bug", "tag:feature"]);
     assert_eq!(offered("tag:fea"), ["tag:feature"]);
-    assert_eq!(offered("provider:"), ["provider:claude", "provider:agy"]);
+    assert_eq!(offered("provider:"), ["provider:claude", "provider:agy", "provider:codex"]);
+    assert_eq!(offered("provider:co"), ["provider:codex"]);
     assert_eq!(offered("in:doc"), ["in:\"docs site\""], "a value with a space is quoted");
     assert_eq!(offered("in:\"docs s"), ["in:\"docs site\""]);
     assert_eq!(offered("from:a"), ["from:assistant"]);

@@ -225,8 +225,23 @@ pub fn edit(name: &str, input: &Value) -> Option<DiffFile> {
         "multi_replace_file_content" => {
             multi(input.get("ReplacementChunks")?, "TargetContent", "ReplacementContent", str_of(input, "TargetFile"))
         }
+        "apply_patch" => patch(input),
         _ => None,
     }
+}
+
+/// Codex's `apply_patch`, one file of it: the hunks Codex wrote, or the whole of a file it added or deleted.
+fn patch(input: &Value) -> Option<DiffFile> {
+    let path = str_of(input, "path");
+    let body = input.get("unified_diff").and_then(Value::as_str)?;
+    if !body.starts_with("@@") {
+        return Some(match input.get("kind").and_then(Value::as_str) {
+            Some("delete") => DiffFile::new(path, body, ""),
+            _ => DiffFile::new(path, "", body),
+        });
+    }
+    let name = path.unwrap_or_default().trim_start_matches('/');
+    Some(DiffFile { path: path.map(str::to_owned), hunks: Hunks::of(format!("--- a/{name}\n+++ b/{name}\n{body}")) })
 }
 
 fn multi(list: &Value, old: &str, new: &str, path: Option<&str>) -> Option<DiffFile> {

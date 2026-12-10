@@ -112,7 +112,7 @@ pub fn replies(root: &Path, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Lays `seed` out in `dir` and points `command` at it: Claude's config dir, agy's home, the app's config dir and a
+/// Lays `seed` out in `dir` and points `command` at it: Claude's config dir, agy's home, an empty Codex home, the app's config dir and a
 /// `PATH` whose `claude` and `agy` are `ccm-replay` (a session no trace names starts nothing). Returns the ids.
 pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
     let ids = lay_store(seed.store, dir);
@@ -131,12 +131,15 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
     let cli = dir.join("cli");
     replay::install(&cli, &plays);
     let path = std::env::var("PATH").unwrap_or_default();
-    let agy_home = dir.join("agy-home");
-    std::fs::create_dir_all(&agy_home).unwrap_or_else(|e| panic!("{}: {e}", agy_home.display()));
+    let (agy_home, codex) = (dir.join("agy-home"), dir.join("codex"));
+    for folder in [&agy_home, &codex] {
+        std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
+    }
     command
         .env("PATH", format!("{}:{path}", cli.display()))
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
         .env("CCM_AGY_HOME", &agy_home)
+        .env("CODEX_HOME", &codex)
         .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", config.path());
     ids
 }
@@ -240,8 +243,10 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
         "run client/scripts/app-tests.sh: binary tests run only after its structure gates and tooling test"
     );
-    let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
+    let (home, codex) = (dir.join("home"), dir.join("codex"));
+    for folder in [&home, &codex] {
+        std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
+    }
     let mut command = bare();
     command
         // Rune's debug self-check then panics, naming the subtree, on paint a release build would have copied stale.
@@ -250,7 +255,9 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         // Anything that still reached for an app folder or ~/.claude would land here, not in the user's.
         .env("HOME", &home)
         .env("RUNE_DIRS_ROOT", dir.join("dirs"))
-        .env("CLAUDE_CONFIG_DIR", dir.join("claude"));
+        .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+        // Codex's store, read only: an empty one of the run's own, never `~/.codex`.
+        .env("CODEX_HOME", &codex);
     set(&mut command);
     let _slot = gpu_slot::take();
     command.output().unwrap_or_else(|e| panic!("{BIN}: {e}"))

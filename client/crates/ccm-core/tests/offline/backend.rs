@@ -42,6 +42,8 @@ pub struct Rig {
 pub struct Dirs {
     pub claude: PathBuf,
     pub agy_home: PathBuf,
+    /// `CODEX_HOME`: Codex's rollouts, read only.
+    pub codex_root: PathBuf,
     pub config: PathBuf,
     pub work: PathBuf,
     /// The CLI wrappers.
@@ -51,7 +53,14 @@ pub struct Dirs {
 impl Dirs {
     fn under(dir: &Path) -> Dirs {
         let at = |name: &str| dir.join(name);
-        Dirs { claude: at("claude"), agy_home: at("agy-home"), config: at("config"), work: at("work"), bin: at("bin") }
+        Dirs {
+            claude: at("claude"),
+            agy_home: at("agy-home"),
+            codex_root: at("codex"),
+            config: at("config"),
+            work: at("work"),
+            bin: at("bin"),
+        }
     }
 }
 
@@ -95,6 +104,7 @@ impl Rig {
             claude_root: dirs.claude.clone(),
             claude_config_dir: Some(dirs.claude.clone()),
             agy_root: agy_store(&dirs.agy_home),
+            codex_root: dirs.codex_root.clone(),
             agy_home: Ok(dirs.agy_home.clone()),
             config_dir: ConfigDir::new(&dirs.config),
             cache_dir: None,

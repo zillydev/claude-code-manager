@@ -82,6 +82,7 @@ impl Rig {
             claude_root: claude_dir.clone(),
             claude_config_dir: Some(claude_dir.clone()),
             agy_root: sandbox.agy_store(),
+            codex_root: sandbox.codex_root(),
             agy_home: Ok(agy_home.clone()),
             config_dir: ConfigDir::new(config.path()),
             cache_dir: None,

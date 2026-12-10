@@ -88,7 +88,7 @@ pub fn limit_name(limit: Option<&str>, provider: Provider) -> &'static str {
         (Some("seven_day_sonnet"), _) => "weekly Sonnet limit",
         (Some("overage"), _) => "extra usage",
         (_, Provider::Agy) => "Antigravity quota",
-        (_, Provider::Claude) => "usage limit",
+        (_, Provider::Claude | Provider::Codex) => "usage limit",
     }
 }
 
@@ -115,6 +115,7 @@ pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn 
         let how = match provider {
             Provider::Claude => "run claude in a terminal and type /login there",
             Provider::Agy => "run agy in a terminal and sign in there",
+            Provider::Codex => "run codex login in a terminal",
         };
         return Notice::new(Tone::Danger, format!("{w} wasn't signed in. To sign in, {how}."), Vec::new());
     }

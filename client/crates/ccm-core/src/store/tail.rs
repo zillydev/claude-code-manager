@@ -1,14 +1,17 @@
 //! What an open transcript gained on disk since the last look, as one `TranscriptDelta` that leaves the view equal to a
 //! fresh render. Claude's tail parses only the bytes appended since (from `Session.bytes_read`, so a half-written line
-//! is read once whole); Agy settles steps in place, so its tail re-renders the session and compares turn by turn.
+//! is read once whole); Agy settles steps in place and a Codex fork's history is read from its parent, so their tails
+//! re-render the session and compare turn by turn.
 
 use std::path::PathBuf;
 
 use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, Turn, TurnKind, TurnStats};
 use claude_code_manager_core::session::parse::parse_tail;
-use claude_code_manager_core::session::render::{SessionStats, TailSeam, extend_stats, render_appended, tool_result_updates};
+use claude_code_manager_core::session::render::{
+    RenderedSession, SessionStats, TailSeam, extend_stats, render_appended, tool_result_updates,
+};
 use claude_code_manager_core::session::summary::Naming;
-use claude_code_manager_core::store::agy;
+use claude_code_manager_core::store::{agy, codex};
 
 use super::{Generating, turns};
 
@@ -17,7 +20,8 @@ use super::{Generating, turns};
 #[derive(Debug, Clone)]
 pub enum Tail {
     Claude(Box<ClaudeTail>),
-    Agy(AgyTail),
+    Agy(RenderTail),
+    Codex(RenderTail),
 }
 
 impl Tail {
@@ -26,15 +30,16 @@ impl Tail {
     pub fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
         match self {
             Tail::Claude(t) => t.step(),
-            Tail::Agy(t) => t.step(generating),
+            Tail::Agy(t) => t.step(|path, project| agy::transcript::open_with(path, project, generating).map_err(|e| format!("{e:#}"))),
+            Tail::Codex(t) => t.step(|path, project| codex::transcript::open(path, project, true).map_err(|e| format!("{e:#}"))),
         }
     }
 
-    /// The file whose changes wake this tail: the `.jsonl`, or the Agy `conversations/<id>.db`.
+    /// The file whose changes wake this tail: the `.jsonl`, the Agy `conversations/<id>.db` or the Codex rollout.
     pub fn path(&self) -> &std::path::Path {
         match self {
             Tail::Claude(t) => &t.path,
-            Tail::Agy(t) => &t.db,
+            Tail::Agy(t) | Tail::Codex(t) => &t.path,
         }
     }
 }
@@ -104,19 +109,23 @@ impl ClaudeTail {
     }
 }
 
-/// Agy's tail: the turns the view shows, to compare the next render against.
+/// The tail of a session rendered whole each time (Agy's, Codex's): the turns the view shows, to compare the next
+/// render against.
 #[derive(Debug, Clone)]
-pub struct AgyTail {
-    pub(super) db: PathBuf,
+pub struct RenderTail {
+    pub(super) path: PathBuf,
     pub(super) project: String,
     pub(super) shown: Vec<Turn>,
     pub(super) heading: (String, Option<String>),
     pub(super) stats: TurnStats,
 }
 
-impl AgyTail {
-    fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
-        let next = agy::transcript::open_with(&self.db, self.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
+impl RenderTail {
+    fn step(
+        &mut self,
+        render: impl FnOnce(&std::path::Path, String) -> Result<RenderedSession, String>,
+    ) -> Result<Option<TranscriptDelta>, String> {
+        let next = render(&self.path, self.project.clone())?;
         let turns = turns::map_all(&next.turns, &Default::default());
         let heading = (next.title.clone(), next.latest_prompt.clone());
         let stats = turns::stats(&next.stats, next.event_count);

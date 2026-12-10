@@ -11,7 +11,7 @@ use super::marks::{paint, paint_part};
 use super::prose::plain;
 use super::user::outcome;
 use crate::state::State;
-use crate::state::transcript::{FoldKey, ForkChip, Part, Row, TurnRow};
+use crate::state::transcript::{FoldKey, ForkChip, OriginSays, Part, Row, TurnRow};
 use crate::tokens::glyphs::{FORK, FORKED_FROM};
 use crate::tokens::ink::{ChipTone, Ground};
 use crate::tokens::transcript::{CHIP_MAX_W, LEFT_RULE, TOP_BOTTOM_RULE};
@@ -224,11 +224,19 @@ pub fn forks(chips: &[ForkChip], cx: &RowCtx) -> El {
     marker(&FORK, format!("{} forked from here", chips.len()), marks.collect(), cx)
 }
 
-/// `── ⮌ FORKED FROM HERE · ABOVE IS COPIED FROM [parent] ──`: a chip opening a `listed` parent, else its label as text.
-pub fn origin(parent: &ccm_domain::SessionId, says_: &str, listed: bool, cx: &RowCtx) -> El {
+/// `── ⮌ FORKED FROM HERE · ABOVE IS COPIED FROM [parent] ──` (`ABOVE IS FROM` where the turns are read from the
+/// parent's file), or heading a fork whose parent's file is gone `── ⮌ FORKED FROM [parent] · EARLIER TURNS ARE NOT ON
+/// DISK ──`: a chip opening a `listed` parent, else its label as text.
+pub fn origin(parent: &ccm_domain::SessionId, says_: &str, listed: bool, says: OriginSays, cx: &RowCtx) -> El {
     let chip_ =
         if listed { marker_chip(parent, says_, cx) } else { label(says_.to_owned(), "parent", cx.t.font.mono_control).color(cx.t.p.muted) };
-    marker(&FORKED_FROM, "forked from here · above is copied from".to_owned(), vec![chip_], cx)
+    let (lead, rest) = match says {
+        OriginSays::Copied => ("forked from here · above is copied from", None),
+        OriginSays::FromParent => ("forked from here · above is from", None),
+        OriginSays::NotOnDisk => ("forked from", Some("· earlier turns are not on disk")),
+    };
+    let rest = rest.map(|r| label(r.to_uppercase(), "rest", cx.t.font.t.caption_caps).color(cx.t.p.muted));
+    marker(&FORKED_FROM, lead.to_owned(), std::iter::once(chip_).chain(rest).collect(), cx)
 }
 
 /// The marker's glyph is drawn, as the fonts lack ⑂ and ⮌.

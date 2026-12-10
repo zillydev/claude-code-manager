@@ -1,4 +1,4 @@
-//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`), the messages sent between
+//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`, Codex's `spawn_agent`), the messages sent between
 //! sessions, and workflows (`agentCall.ts`, `workflowCall.ts`): the brief as Markdown, the chips saying how the agent
 //! runs, and the one line a launch or a receipt reads as.
 
@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::json::{find_word, is_true, line_after, pick, pretty, str_of, word, word_dash};
 
 pub fn is_agent(name: &str) -> bool {
-    matches!(name, "Agent" | "Task" | "invoke_subagent")
+    matches!(name, "Agent" | "Task" | "invoke_subagent" | "spawn_agent")
 }
 
 pub fn is_send(name: &str) -> bool {
@@ -58,15 +58,18 @@ fn named<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 
 /// What a subagent call is for, in the caller's words.
 pub fn description(input: &Value) -> Option<&str> {
-    pick(input, &["description", "Description", "Role"]).or_else(|| subagents(input).next().and_then(|s| pick(s, &["Role"])))
+    pick(input, &["description", "Description", "Role", "task_name"]).or_else(|| subagents(input).next().and_then(|s| pick(s, &["Role"])))
 }
 
 /// How the agent runs: its type, model, effort, isolation, and whether it ran in the background.
 pub fn chips(input: &Value, result: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = [["subagent_type", "TypeName"], ["model", "Model"], ["effort", "Effort"], ["isolation", "Workspace"]]
-        .iter()
-        .filter_map(|keys| pick(input, keys).map(str::to_owned))
-        .collect();
+    let keys: [&[&str]; 4] = [
+        &["subagent_type", "TypeName", "agent_type"],
+        &["model", "Model"],
+        &["effort", "Effort", "reasoning_effort"],
+        &["isolation", "Workspace"],
+    ];
+    let mut out: Vec<String> = keys.iter().filter_map(|keys| pick(input, keys).map(str::to_owned)).collect();
     if is_true(input, "run_in_background") || result.and_then(launch_id).is_some() {
         out.push("background".to_owned());
     }

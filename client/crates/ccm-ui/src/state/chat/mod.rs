@@ -150,7 +150,12 @@ impl State {
         if self.transcript.branched() {
             return None;
         }
-        self.start_tab().or_else(|| self.data.provider_of(self.active.as_ref()?))
+        self.start_tab().or_else(|| self.shown_provider()).filter(|p| p.writes())
+    }
+
+    /// The CLI that wrote the shown session, whether or not this client chats with it.
+    pub fn shown_provider(&self) -> Option<Provider> {
+        self.data.provider_of(self.active.as_ref()?)
     }
 
     /// The start screen's provider tab, while the shown session waits for its first prompt.

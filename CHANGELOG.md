@@ -14,6 +14,9 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Codex CLI sessions in the app, read only (Rune client).** Sessions the Codex CLI keeps under `~/.codex` (or `$CODEX_HOME`) are listed with Codex's mark beside your Claude Code and Antigravity sessions, and the provider filter gains a **Codex** row. Opening one shows its prompts and replies with every command, patch, image view, web search, reasoning summary and spawned agent; a fork shows its parent's turns above a `forked from here` marker. Find (`provider:codex` included), bookmarks and Details work as for the other CLIs, a banner names `codex resume <id>` to carry a session on in a terminal, and a session running in a terminal updates as Codex writes it. A thread you reverted in Codex is one row, on its newest rollout. The app does not run `codex` yet: Codex sessions have no message box, offer no fork and are left out of Delete.
+- **Details names the CLI, the session's file, the CLI's version where known and the session it was forked from (Rune client).**
+
 - **Mermaid diagrams render in chat (Rune client).** A ```` ```mermaid ```` block in a reply now draws as the diagram (a flowchart, sequence diagram, state diagram and more) instead of its source, in the app's colours in light and dark, and grows as a streaming reply writes it.
 - **Start a session in any project from the new-session menu (Rune client).** With no project filter set, the folder list after **+ New** shows every project under a **Projects** header below your recent folders, filtered as you type; picking one starts the session in that project's folder. Each recent folder shows its full path on hover.
 - **`ccm session info` shows reasoning effort.** The `models` line names the efforts each model ran at, most used first (`claude-opus-5-5 (medium, high effort)`), for Claude Code, Antigravity and Codex sessions; `--json` adds them as `efforts`, keyed by model.

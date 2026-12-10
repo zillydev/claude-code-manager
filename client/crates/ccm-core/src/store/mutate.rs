@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ccm_domain::{Provider, SessionId};
+use ccm_domain::{CODEX_NO_DELETE, CODEX_READ_ONLY, Provider, SessionId};
 use claude_code_manager_core::session::clone::{CloneOpts, CommitResult, clone_prefix};
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::store::paths::Roots;
@@ -48,6 +48,7 @@ pub(super) fn fork(roots: &Roots, file: &SessionFile, at_message: &str) -> Resul
             root_of(roots.agy.as_deref(), file, "conversations")?;
             agy::fork::fork(&file.path, cut).map_err(|e| format!("{e:#}"))?
         }
+        Provider::Codex => return Err(CODEX_READ_ONLY.into()),
     };
     Ok(Forked {
         session: SessionId::new(made.new_session_id).map_err(|e| e.to_string())?,
@@ -102,6 +103,7 @@ fn delete_one(roots: &Roots, file: &SessionFile) -> Result<(Option<PathBuf>, Vec
             root_of(roots.agy.as_deref(), file, "conversations")?;
             Ok((None, agy::delete::delete(&file.path).map_err(|e| format!("{e:#}"))?))
         }
+        Provider::Codex => Err(CODEX_NO_DELETE.into()),
     }
 }
 
@@ -110,6 +112,7 @@ fn root_of<'r>(root: Option<&'r Path>, file: &SessionFile, sub: &str) -> Result<
     let name = match file.provider {
         Provider::Claude => "Claude Code",
         Provider::Agy => "Antigravity CLI",
+        Provider::Codex => "Codex CLI",
     };
     let root = root.ok_or_else(|| format!("no {name} root is configured"))?;
     if !is_under(&file.path, &root.join(sub)) {

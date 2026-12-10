@@ -26,6 +26,7 @@ fn session_store(rig: &Rig) -> BTreeSet<PathBuf> {
     match rig.provider {
         Provider::Claude => files_under(&rig.claude_dir.join("projects")),
         Provider::Agy => files_under(&agy_store(&rig.agy_home).join("conversations")),
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     }
 }
 

@@ -199,6 +199,13 @@ impl State {
         self.delete_report = None;
     }
 
+    /// The sessions a delete of `sessions` takes, and how many it leaves out: Codex's, which this client only reads.
+    pub fn deletable(&self, sessions: &[SessionId]) -> (Vec<SessionId>, usize) {
+        let (take, keep): (Vec<SessionId>, Vec<SessionId>) =
+            sessions.iter().cloned().partition(|id| self.data.row(id).is_none_or(|r| r.provider.writes()));
+        (take, keep.len())
+    }
+
     /// The providers among `sessions`, for the confirm to say where each goes.
     pub fn providers_of(&self, sessions: &[SessionId]) -> (bool, bool) {
         let provider = |id: &SessionId| self.data.row(id).map(|r| r.provider);

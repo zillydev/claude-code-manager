@@ -6,7 +6,7 @@
 # CLAUDE_CODE_OAUTH_TOKEN, and the signed-in agy home's .gemini (scripts/real-agy.sh) as CCM_LIVE_AGY_AUTH, whose auth
 # files each sandbox copies. Neither sign-in is used up by a copy (Google keeps agy's refresh token), so the tests run
 # in parallel and no run waits on another checkout's. The temp dir is this user's own (getconf DARWIN_USER_TEMP_DIR),
-# never an inherited TMPDIR, and exits 2 if it lies in ~/Library, ~/.claude, ~/.gemini or <config>/claude-code-manager.
+# never an inherited TMPDIR, and exits 2 if it lies in ~/Library, ~/.claude, ~/.gemini, ~/.codex or <config>/claude-code-manager.
 # It exits 2 naming the one-time sign-in when either is missing, and fails when a tree passed no test, the largest cargo
 # `finished in` is at least S seconds, or a process group a test ran or a process naming a test's session outlives the
 # run. Each tree runs in a process group of its own, which an INT or TERM ends and waits for before the run's folder
@@ -49,7 +49,7 @@ export CLAUDE_CODE_OAUTH_TOKEN CCM_LIVE_AGY_AUTH="$AGY_AUTH" AGY_CLI_FORCE_FILE_
 TMPDIR="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
 TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 export TMPDIR
-for own in "$HOME/Library" "$HOME/.claude" "$HOME/.gemini" "${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager"; do
+for own in "$HOME/Library" "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager"; do
   own="$( (cd "$own" 2>/dev/null && pwd -P) || printf '%s' "$own")"
   if [[ "$TMPDIR/" == "$own/"* ]]; then
     say "the temp dir $TMPDIR is under $own, the user's own"

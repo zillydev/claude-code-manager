@@ -99,6 +99,7 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
                 .arg("--live")
                 .env("CLAUDE_CONFIG_DIR", &sandbox.claude)
                 .env("CCM_AGY_HOME", &sandbox.agy_home)
+                .env("CODEX_HOME", sandbox.codex_root())
                 .env_remove("CCM_AGY_ROOT");
         }
         Backend::Fixtures(seed) => {

@@ -1,0 +1,276 @@
+//! The app's view of Codex sessions: sidebar rows, the rendered transcript with a fork's history, find, previews and
+//! the activity probe, over the fixtures under `testdata/codex/`.
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::testkit::{fixture, Root};
+use super::transcript::{fork_boundary, open};
+use super::*;
+use crate::session::render::{RenderedBlock, RenderedTurn};
+use crate::store::paths::Roots;
+use crate::store::{self, DiscoverCache, MessageFilters, Provider, SearchFile};
+
+const PARENT: &str = "01a24d62-881b-7c73-9b4a-04823550e761";
+const FORK: &str = "01a24d62-e411-7652-b8d5-f70025787fed";
+const SPAWN_CHILD: &str = "01a24d63-694b-70e1-bf18-58f3b284b54e";
+
+fn roots(dir: &Path) -> Roots {
+    Roots { codex: Some(dir.to_path_buf()), ..Roots::default() }
+}
+
+fn rollout(dir: &Path, prefix: &str) -> PathBuf {
+    index(dir).rollouts.into_iter().find(|r| r.id.starts_with(prefix)).unwrap_or_else(|| panic!("no {prefix}")).path
+}
+
+/// Each `item_completed` item id the rollout holds below ordinal `end`, of the kinds a transcript shows.
+fn shown_items(path: &Path, end: u64) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let below = lines.filter(|v| v["ordinal"].as_u64().is_some_and(|o| o < end) && v["payload"]["type"] == "item_completed");
+    let shown = |v: &Value| {
+        let item = &v["payload"]["item"];
+        let reasoning_text = item["summary_text"].as_array().is_some_and(|s| !s.is_empty());
+        match item["type"].as_str() {
+            Some("SubAgentActivity" | "CollabAgentToolCall") => None,
+            Some("Reasoning") if !reasoning_text => None,
+            _ => item["id"].as_str().map(str::to_string),
+        }
+    };
+    below.filter_map(|v| shown(&v)).collect()
+}
+
+fn uuids(turns: &[RenderedTurn]) -> Vec<String> {
+    turns.iter().flat_map(|t| t.uuids().to_vec()).collect()
+}
+
+fn calls(turns: &[RenderedTurn]) -> Vec<(String, String)> {
+    let blocks = turns.iter().flat_map(|t| match t {
+        RenderedTurn::Assistant { blocks, .. } => blocks.as_slice(),
+        _ => &[],
+    });
+    blocks.filter_map(|b| if let RenderedBlock::ToolCall { id, name, .. } = b { Some((name.clone(), id.clone())) } else { None }).collect()
+}
+
+#[test]
+fn discovery_lists_sessions_as_codex_rows_and_leaves_spawned_agents_and_archived_rollouts_out() {
+    let root = Root::of(&["commands", "spawn", "fork"]);
+    std::fs::create_dir_all(archived_dir(&root.dir)).unwrap();
+    let archived = rollout(&root.dir, "01a24c05");
+    std::fs::rename(&archived, archived_dir(&root.dir).join(archived.file_name().unwrap())).unwrap();
+
+    let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
+    let mut ids: Vec<String> = found.sessions.iter().map(|s| s.id.to_string()).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["01a24d62-881b-7c73-9b4a-04823550e761", "01a24d62-e411-7652-b8d5-f70025787fed", "01a24d63-5351-7683-ad12-4da816810fc5"]
+    );
+    assert!(found.sessions.iter().all(|s| s.provider == Provider::Codex));
+    assert!(!ids.iter().any(|id| id == SPAWN_CHILD), "a spawned agent opens from its parent's call");
+
+    let fork = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    assert_eq!(fork.forked_from.as_deref(), Some(PARENT));
+    assert_eq!((fork.cwd.as_deref(), fork.project_label.as_str()), (Some("/work"), "work"));
+    assert!(fork.awaiting_input, "its last turn completed");
+    assert!(fork.total_tokens > 0, "the last response's input is the context");
+    assert!(found.tool_counts.iter().any(|t| t.name == "spawn_agent"), "{:?}", found.tool_counts);
+}
+
+#[test]
+fn a_transcript_shows_commands_reasoning_and_every_item_id_once() {
+    let path = rollout(&fixture("commands"), "01a24c05");
+    let r = open(&path, "p".into(), false).unwrap();
+    assert_eq!(r.provider, Provider::Codex);
+    let ids = uuids(&r.turns);
+    for item in shown_items(&path, u64::MAX) {
+        assert_eq!(ids.iter().filter(|id| **id == item).count(), 1, "item {item} in {ids:?}");
+    }
+    let made = calls(&r.turns);
+    assert!(made.iter().all(|(name, _)| name == "exec_command"), "{made:?}");
+    assert!(made.iter().all(|(_, id)| id.starts_with("exec-")), "a command's block is named by its item id: {made:?}");
+    let thinking = r.turns.iter().any(|t| matches!(t, RenderedTurn::Assistant { blocks, .. } if blocks.iter().any(|b| matches!(b, RenderedBlock::ThinkingSummary { .. }))));
+    assert!(thinking, "the reasoning summary is a thinking summary");
+    let RenderedTurn::Assistant { fork_uuid, model, .. } = &r.turns[1] else { panic!("a reply") };
+    assert!(fork_uuid.starts_with("01a24c05-e7e5"), "a reply forks at its Codex turn");
+    assert_eq!(model.as_deref(), Some("gpt-6.2-sol"));
+}
+
+#[test]
+fn a_transcript_shows_patches_image_views_and_web_searches() {
+    let r = open(&rollout(&fixture("mixed"), "01a24b03"), "p".into(), false).unwrap();
+    let names: Vec<String> = calls(&r.turns).into_iter().map(|(n, _)| n).collect();
+    for want in ["exec_command", "web__run", "view_image", "apply_patch"] {
+        assert!(names.iter().any(|n| n == want), "{want} in {names:?}");
+    }
+    let patch = r.turns.iter().find_map(|t| match t {
+        RenderedTurn::Assistant { blocks, .. } => blocks.iter().find_map(|b| match b {
+            RenderedBlock::ToolCall { name, input_full, .. } if name == "apply_patch" => Some(input_full.clone()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    let patch = patch.unwrap();
+    assert!(patch["unified_diff"].as_str().unwrap().starts_with("@@ "), "{patch}");
+    assert_eq!(patch["kind"], "update");
+}
+
+#[test]
+fn a_fork_shows_its_parent_s_turns_once_above_its_own_and_counts_only_its_own() {
+    let root = Root::of(&["fork"]);
+    let path = rollout(&root.dir, "01a24d62-e411");
+    let fork = open(&path, "p".into(), false).unwrap();
+    let parent = open(&rollout(&root.dir, "01a24d62-881b"), "p".into(), false).unwrap();
+    let parent_ids = uuids(&parent.turns);
+    let all = uuids(&fork.turns);
+    assert_eq!(&all[..parent_ids.len()], parent_ids.as_slice(), "the parent's turns come first");
+    for id in &all {
+        assert_eq!(all.iter().filter(|x| *x == id).count(), 1, "{id} shown once");
+    }
+    let boundary = parent.turns.last().and_then(|t| t.uuids().first().cloned());
+    let base = read(&path).unwrap().meta.history_base.unwrap();
+    assert_eq!((base.thread.as_str(), base.end_ordinal), (PARENT, 35));
+    assert_eq!(fork_boundary(&path, &base), boundary);
+    assert!(boundary.is_some());
+    let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
+    let row = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    assert_eq!((&row.fork_boundary, &row.forked_from_message), (&boundary, &boundary), "the same turn in both transcripts");
+    assert_eq!(fork.event_count, 2, "a prompt and its reply of its own");
+    let own = read(&path).unwrap();
+    let input: u64 = own.turns.iter().filter_map(|t| t.usage).map(|u| u.input - u.cached).sum();
+    assert_eq!(fork.stats.tokens.input, input, "the parent's tokens are the parent's");
+
+    // Archived, the parent is still read; gone, the fork stands alone.
+    let parent_path = rollout(&root.dir, "01a24d62-881b");
+    std::fs::create_dir_all(archived_dir(&root.dir)).unwrap();
+    let moved = archived_dir(&root.dir).join(parent_path.file_name().unwrap());
+    std::fs::rename(&parent_path, &moved).unwrap();
+    let archived = open(&path, "p".into(), false).unwrap();
+    assert_eq!(uuids(&archived.turns), all);
+    std::fs::remove_file(&moved).unwrap();
+    let alone = open(&path, "p".into(), false).unwrap();
+    assert_eq!(fork_boundary(&path, &base), None);
+    assert_eq!(alone.turns.len(), 2);
+}
+
+#[test]
+fn a_stopped_turn_ends_in_an_interrupted_marker() {
+    let r = open(&rollout(&fixture("interrupt"), "01a24d64"), "p".into(), false).unwrap();
+    assert!(matches!(r.turns.last(), Some(RenderedTurn::Interrupted { .. })), "{:?}", r.turns.last());
+}
+
+#[test]
+fn find_and_previews_read_codex_turns() {
+    let root = Root::of(&["fork"]);
+    let path = rollout(&root.dir, "01a24d62-e411");
+    let session_id = Uuid::parse_str(FORK).unwrap();
+    let opened = open(&path, String::new(), false).unwrap();
+    let RenderedTurn::User { text, uuid, .. } = &opened.turns[opened.turns.len() - 2] else { panic!("the fork's prompt") };
+    let word = text.split_whitespace().max_by_key(|w| w.len()).unwrap().to_lowercase();
+    let sf = SearchFile { path: path.clone(), session_id, only_uuids: None };
+    let filters = MessageFilters { text: word.clone(), limit: 10, ..MessageFilters::default() };
+    let (hits, _) = store::search_messages(std::slice::from_ref(&sf), &filters);
+    assert!(hits.iter().any(|h| h.uuid.map(|u| u.to_string()).as_ref() == Some(uuid)), "{word}: {hits:?}");
+    let absent = MessageFilters { text: "zzz-not-there".into(), limit: 10, ..MessageFilters::default() };
+    assert!(store::search_messages(&[sf], &absent).0.is_empty());
+
+    let wanted: HashSet<Uuid> = [Uuid::parse_str(uuid).unwrap()].into();
+    let previews = store::message_previews(&path, &wanted);
+    assert_eq!(previews.len(), 1);
+}
+
+#[test]
+fn the_activity_probe_reads_a_fresh_rollout_and_whether_its_turn_still_runs() {
+    let root = Root::of(&["resume"]);
+    let path = rollout(&root.dir, "01a24d62-881b");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // Cut before the last `task_complete`: a turn still running.
+    let cut: Vec<&str> = text.lines().take_while(|l| !l.contains("\"ordinal\":34,")).collect();
+    std::fs::write(&path, cut.join("\n") + "\n").unwrap();
+    let probe = || store::scan_activity(&roots(&root.dir), 60);
+    let running = probe();
+    assert_eq!(running.len(), 1);
+    assert!(!running[0].awaiting_input && running[0].external.is_none());
+    std::fs::write(&path, &text).unwrap();
+    assert!(probe()[0].awaiting_input, "its turn completed");
+    let before = store::dir_signature(&roots(&root.dir));
+    std::fs::write(&path, text.clone() + &text.lines().last().unwrap().replace("\"ordinal\":34", "\"ordinal\":35") + "\n").unwrap();
+    assert_ne!(store::dir_signature(&roots(&root.dir)), before, "a grown rollout changes the signature");
+}
+
+/// Moves `path` into `dir` under `root`, made as needed, and answers its new path.
+fn move_into(root: &Path, dir: &str, path: &Path) -> PathBuf {
+    let to = root.join(dir);
+    std::fs::create_dir_all(&to).unwrap();
+    let moved = to.join(path.file_name().unwrap());
+    std::fs::rename(path, &moved).unwrap();
+    moved
+}
+
+#[test]
+fn a_reverted_thread_is_one_row_whose_file_is_its_newest_rollout() {
+    let root = Root::of(&["commands"]);
+    let old = rollout(&root.dir, "01a24c05");
+    let id = rollout_id(&old).unwrap().to_string();
+    // Codex writes a reverted thread a new rollout under the same id, named for when it was written.
+    let newer = old.with_file_name(format!("rollout-2026-12-06T23-59-00-{id}.jsonl"));
+    std::fs::write(&newer, std::fs::read_to_string(&old).unwrap()).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&newer).unwrap().set_modified(later).unwrap();
+
+    let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
+    let rows: Vec<&PathBuf> = found.sessions.iter().filter(|s| s.id.to_string() == id).map(|s| &s.file_path).collect();
+    assert_eq!(rows, [&newer], "one row, on the newest rollout");
+    assert_eq!(index(&root.dir).get(&id).map(|r| r.path.clone()), Some(newer.clone()), "what open and follow read");
+    assert_eq!(index(&root.dir).rollouts.iter().filter(|r| r.id == id).count(), 1);
+}
+
+#[test]
+fn a_parent_archived_from_an_older_day_is_found_in_the_archive_after_its_walk_was_cached() {
+    let root = Root::of(&["fork"]);
+    let parent = move_into(&root.dir, "sessions/2026/12/01", &rollout(&root.dir, "01a24d62-881b"));
+    let fork = rollout(&root.dir, "01a24d62-e411");
+    assert_eq!(super::transcript::find_rollout(&root.dir, PARENT), Some(parent.clone()), "listed, and the walk cached");
+    // Archiving leaves the newest day's folder, which the walk's probe watches, untouched.
+    let archived = move_into(&root.dir, "archived_sessions", &parent);
+    assert_eq!(super::transcript::find_rollout(&root.dir, PARENT), Some(archived));
+    assert!(index(&root.dir).get(PARENT).is_none(), "the stale walk is refreshed");
+    let base = read(&fork).unwrap().meta.history_base.unwrap();
+    assert!(fork_boundary(&fork, &base).is_some(), "the fork still reads its parent's turns");
+}
+
+#[test]
+fn an_agent_listed_before_its_header_was_written_leaves_the_list_once_it_is() {
+    let root = Root::of(&["spawn"]);
+    let child = "01a24d70-0000-7000-8000-00000000c0de";
+    let path = root.dir.join(format!("sessions/2026/12/07/rollout-2026-12-07T04-00-00-{child}.jsonl"));
+    std::fs::write(&path, "").unwrap();
+    let sessions = |root: &Path| index(root).sessions().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert!(sessions(&root.dir).contains(&child.to_string()), "nothing says it is an agent yet");
+    let meta =
+        json!({ "id": child, "thread_source": "subagent", "parent_thread_id": "01a24d63-5351-7683-ad12-4da816810fc5", "cwd": "/work" });
+    std::fs::write(&path, super::testkit::codex_line(&json!("2026-12-07T04:00:00Z"), 0, "session_meta", meta) + "\n").unwrap();
+    assert!(!sessions(&root.dir).contains(&child.to_string()), "its header landed: a child, not a row");
+    assert_eq!(index(&root.dir).get(child).and_then(|r| r.parent.clone()).as_deref(), Some("01a24d63-5351-7683-ad12-4da816810fc5"));
+}
+
+#[test]
+fn find_reads_a_fork_s_inherited_turns_and_a_bookmark_on_one() {
+    let root = Root::of(&["fork"]);
+    let fork = rollout(&root.dir, "01a24d62-e411");
+    let session_id = Uuid::parse_str(FORK).unwrap();
+    let parent = open(&rollout(&root.dir, "01a24d62-881b"), String::new(), false).unwrap();
+    let RenderedTurn::User { uuid: inherited, .. } = &parent.turns[0] else { panic!("the parent's first prompt") };
+    let inherited = Uuid::parse_str(inherited).unwrap();
+    let search = |only: Option<Vec<Uuid>>, text: &str| {
+        let sf = SearchFile { path: fork.clone(), session_id, only_uuids: only };
+        store::search_messages(&[sf], &MessageFilters { text: text.into(), limit: 10, ..MessageFilters::default() }).0
+    };
+    let hits = search(None, "base done");
+    assert!(hits.iter().any(|h| h.session_id == session_id && h.role == "user" && h.uuid == Some(inherited)), "{hits:?}");
+    let bookmarked = search(Some(vec![inherited]), "");
+    assert_eq!(bookmarked.iter().map(|h| h.uuid).collect::<Vec<_>>(), [Some(inherited)], "a bookmark on an inherited turn");
+    assert!(search(None, "zzz-in-neither-file").is_empty());
+}

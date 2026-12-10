@@ -107,12 +107,13 @@ pub enum RowKind {
     /// `⑂ N forked from here` and a chip per fork or copy.
     Forks(Vec<ForkChip>),
     /// `⮌ forked from here · above is copied from` and the parent: a chip naming it when it is listed, else its id's
-    /// start as plain text.
+    /// start as plain text. `says` words it.
     Origin {
         parent: SessionId,
         label: String,
         listed: bool,
         message: Option<String>,
+        says: OriginSays,
     },
     /// What the host streams or was sent and the file does not hold yet (`live::LiveRow`).
     Live(super::live::LiveRow),
@@ -150,6 +151,15 @@ impl TurnRev {
     }
 }
 
+/// How a fork's origin marker reads: the parent's turns above it copied into this file (Claude, Agy), read from the
+/// parent's (Codex), or, at the top, not on disk at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OriginSays {
+    Copied,
+    FromParent,
+    NotOnDisk,
+}
+
 /// What the rows read besides the turns and folds.
 pub struct RowInput<'a> {
     pub mode: &'static Mode,
@@ -169,6 +179,10 @@ pub struct RowInput<'a> {
     pub shots: &'a HashMap<usize, Vec<(usize, Shots)>>,
     /// The turn whose calls may still run: the file's last turn, while a turn runs and that turn is a reply.
     pub pending: Option<usize>,
+    /// The parent's turns above a fork are read from the parent's file (`Provider::forks_read_parent`).
+    pub from_parent: bool,
+    /// A fork whose parent's file is gone: its marker heads the transcript, with no turns above it.
+    pub orphan_of: Option<&'a SessionId>,
 }
 
 /// The kind of row above, for the next row's gap.
@@ -186,9 +200,15 @@ enum Above {
 
 /// The rows for `turns` (`keys` from `rows::row_keys`, `revs` each turn's content revision).
 pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, input: &RowInput<'_>) -> Vec<Row> {
-    let mut out = Vec::with_capacity(input.kept.len());
+    let mut out = Vec::with_capacity(input.kept.len() + 1);
     let mut above = Above::Nothing;
     let empty = TurnRows::default();
+    // Headed by the first drawn turn, which it sits above.
+    if let (Some(parent), Some(&at)) = (input.orphan_of, input.kept.first()) {
+        let id = keys.get(at).map_or("", String::as_str);
+        let kind = origin(input, parent, None, OriginSays::NotOnDisk);
+        out.push(row("origin:head".to_owned(), id, at, kind, next_gap(&mut above), 0));
+    }
     for (drawn, &at) in input.kept.iter().enumerate() {
         let (Some(turn), Some(id)) = (turns.get(at), keys.get(at)) else { continue };
         let rev = revs.get(at).copied().unwrap_or_default();
@@ -208,17 +228,17 @@ pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, i
             out.push(row(format!("forks:{id}"), id, at, RowKind::Forks(chips), next_gap(&mut above), rev.n));
         }
         if let Some(o) = &marked.origin {
-            let label = (input.chip)(&o.parent, RefKind::Forked);
-            let kind = RowKind::Origin {
-                parent: o.parent.clone(),
-                listed: label.is_some(),
-                label: label.unwrap_or_else(|| short_id(&o.parent)),
-                message: o.parent_message.clone(),
-            };
+            let says = if input.from_parent { OriginSays::FromParent } else { OriginSays::Copied };
+            let kind = origin(input, &o.parent, o.parent_message.clone(), says);
             out.push(row(format!("origin:{id}"), id, at, kind, next_gap(&mut above), rev.n));
         }
     }
     out
+}
+
+fn origin(input: &RowInput<'_>, parent: &SessionId, message: Option<String>, says: OriginSays) -> RowKind {
+    let label = (input.chip)(parent, RefKind::Forked);
+    RowKind::Origin { parent: parent.clone(), listed: label.is_some(), label: label.unwrap_or_else(|| short_id(parent)), message, says }
 }
 
 fn row(key: String, id: &str, turn: usize, kind: RowKind, gap: Gap, rev: u64) -> Row {

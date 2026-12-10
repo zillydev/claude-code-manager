@@ -83,7 +83,7 @@ impl Shared {
         };
         let factory = Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) });
         let hosts = Hosts::new(factory, launch(&cfg), sink, stores);
-        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: None };
+        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: Some(cfg.codex_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
             Some(open_cache) => Store::new(roots, cache).with_open_cache(open_cache),
@@ -193,6 +193,7 @@ mod tests {
             claude_root: PathBuf::from("/nohome/u/.claude"),
             claude_config_dir: None,
             agy_root: PathBuf::from("/nohome/u/.gemini/antigravity-cli"),
+            codex_root: PathBuf::from("/nohome/u/.codex"),
             agy_home: agy_home.map(PathBuf::from).map_err(str::to_owned),
             config_dir: ConfigDir::new("/nohome/u/.config/ccm"),
             cache_dir: None,

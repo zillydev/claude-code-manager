@@ -8,7 +8,7 @@ pub const KEYS_TITLE: &str = "Keys in a chat session";
 pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
     let w = provider.who();
     let enter = match provider {
-        Provider::Claude => format!("Send, or queue while {w} works"),
+        Provider::Claude | Provider::Codex => format!("Send, or queue while {w} works"),
         Provider::Agy => format!("Send, or steer the reply while {w} works"),
     };
     vec![

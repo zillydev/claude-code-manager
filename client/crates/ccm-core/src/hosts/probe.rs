@@ -70,9 +70,16 @@ impl Step<'_> {
         if cached || self.st.probes.contains_key(&provider) {
             return;
         }
-        self.st.probes.insert(provider, Probing::Asking);
-        let spec = self.st.launch.probe_spec(provider, session);
-        self.probing.push((provider, spec));
+        match self.st.launch.probe_spec(provider, session) {
+            Ok(spec) => {
+                self.st.probes.insert(provider, Probing::Asking);
+                self.probing.push((provider, spec));
+            }
+            // A provider this client only reads has no CLI to ask.
+            Err(_) => {
+                self.st.probes.insert(provider, Probing::Failed);
+            }
+        }
     }
 
     /// `provider`'s CLI answered a probe: its models fill the cache where no CLI reported any; listing none counts as

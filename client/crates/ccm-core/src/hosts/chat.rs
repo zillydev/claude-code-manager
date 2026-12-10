@@ -158,7 +158,7 @@ impl Step<'_> {
         if let Some(scratch) = &self.st.launch.confine {
             scratch.check("the working folder", &s.cwd)?;
         }
-        let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants);
+        let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants)?;
         let driver: Box<dyn ChatDriver> = self.inner.factory.start(s.provider, spec, sink).map_err(|e| e.to_string())?;
         s.driver = Some(Arc::from(driver));
         Ok(())

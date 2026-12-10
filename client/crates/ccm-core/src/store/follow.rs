@@ -38,9 +38,10 @@ impl Follower {
         // A write that landed while the session rendered raised no event: the first read happens at once.
         let _ = tx.send(());
         let (watch, mut logs) = match &tail {
-            Tail::Claude(t) => (watch_file(&t.path, tx).map_err(|e| format!("{e:#}"))?, None),
+            // A Codex rollout, like Claude's file, only grows.
+            Tail::Claude(_) | Tail::Codex(_) => (watch_file(tail.path(), tx).map_err(|e| format!("{e:#}"))?, None),
             Tail::Agy(t) => {
-                let (watch, logs) = watch_agy_session(&t.db, tx).map_err(|e| format!("{e:#}"))?;
+                let (watch, logs) = watch_agy_session(&t.path, tx).map_err(|e| format!("{e:#}"))?;
                 (watch, Some(logs))
             }
         };

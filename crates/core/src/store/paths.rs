@@ -76,7 +76,6 @@ pub fn session_file_path(root: &Path, cwd: &str, id: Uuid) -> PathBuf {
 pub struct Roots {
     pub claude: Option<PathBuf>,
     pub agy: Option<PathBuf>,
-    /// Read only by `ccm`; the app's discovery leaves Codex out.
     pub codex: Option<PathBuf>,
 }
 

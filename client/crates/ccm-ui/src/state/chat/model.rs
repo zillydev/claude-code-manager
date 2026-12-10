@@ -161,9 +161,10 @@ impl State {
     }
 }
 
+/// The start screen's other tab; Codex has none yet.
 fn other(provider: Provider) -> Provider {
     match provider {
         Provider::Claude => Provider::Agy,
-        Provider::Agy => Provider::Claude,
+        Provider::Agy | Provider::Codex => Provider::Claude,
     }
 }

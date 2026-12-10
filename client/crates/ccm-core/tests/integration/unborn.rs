@@ -13,6 +13,7 @@ pub fn chosen_at_send(provider: Provider) {
     let other = match provider {
         Provider::Claude => Provider::Agy,
         Provider::Agy => Provider::Claude,
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     };
     let mut rig = Rig::minted("provider at send", provider);
     let early = rig.mark();

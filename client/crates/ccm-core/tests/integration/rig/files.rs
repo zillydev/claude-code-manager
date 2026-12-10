@@ -31,6 +31,7 @@ impl Rig {
             Provider::Agy => {
                 Some(agy_store(&self.agy_home).join("conversations").join(format!("{id}.db"))).filter(|p| p.is_file()).into_iter().collect()
             }
+            Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
         }
     }
 

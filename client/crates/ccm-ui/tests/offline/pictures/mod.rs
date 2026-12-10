@@ -13,6 +13,7 @@ mod cases;
 mod chat;
 mod chat_cards;
 mod chat_menus;
+mod codex;
 mod dialogs;
 mod find;
 mod invariants;
@@ -62,6 +63,7 @@ const GROUPS: &[&[Case]] = &[
     &dialogs::CASES,
     &sidebar_states::CASES,
     &notices::CASES,
+    &codex::CASES,
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.

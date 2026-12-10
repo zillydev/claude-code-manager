@@ -3,6 +3,7 @@
 //! is neither says `No actions`); and the head's `copy id`. The menu captures its row at the press and every item
 //! reads only that.
 
+use ccm_domain::Provider;
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::marks::bookmark_toggles;
@@ -104,7 +105,8 @@ impl State {
         let Some(turn) = self.acting_turn(row) else { return Vec::new() };
         let marked = self.bookmarks().iter().any(|b| *b == turn.uuid || turn.uuids.contains(b));
         let bookmark = if marked { TurnAction::RemoveBookmark } else { TurnAction::Bookmark };
-        vec![TurnAction::Fork, bookmark, TurnAction::CopyImage]
+        let fork = self.shown_provider().is_none_or(Provider::writes).then_some(TurnAction::Fork);
+        fork.into_iter().chain([bookmark, TurnAction::CopyImage]).collect()
     }
 
     /// Whether `action` can be taken now: Copy as image waits for a running copy, a fork for its own answer.

@@ -31,14 +31,14 @@ impl DriverFactory for AgyDriverFactory {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
         match provider {
             Provider::Agy => AgyDriver::host(spec, sink, wall_clock()),
-            Provider::Claude => Err(DriverError::Unsupported("AgyDriverFactory starts agy only".into())),
+            Provider::Claude | Provider::Codex => Err(DriverError::Unsupported("AgyDriverFactory starts agy only".into())),
         }
     }
 
     fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
         match provider {
             Provider::Agy => probe_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done),
-            Provider::Claude => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
+            Provider::Claude | Provider::Codex => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
         }
     }
 }

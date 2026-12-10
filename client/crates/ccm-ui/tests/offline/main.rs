@@ -7,6 +7,7 @@
 mod bookmarks;
 mod chat;
 mod cheatsheet;
+mod codex;
 mod cursors;
 mod editors;
 mod find;

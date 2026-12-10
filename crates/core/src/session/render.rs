@@ -12,7 +12,9 @@ use super::Session;
 use crate::store::Provider;
 use uuid::Uuid;
 
+mod thinking;
 mod tail;
+use thinking::render_thinking;
 pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +54,9 @@ pub struct SessionStats {
     /// Current context-window size: the last real assistant turn's full request
     /// input (input + cache_creation + cache_read). Matches Claude Code's TUI.
     pub context_tokens: u64,
+    /// The CLI's version, where the session's file names one for the whole session (a Codex rollout's header).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
     /// The span `duration_secs` measures, kept so appended lines can widen it.
     #[serde(skip)]
     span: Option<(DateTime<Utc>, DateTime<Utc>)>,
@@ -297,31 +302,6 @@ pub enum RenderedBlock {
         input_full: serde_json::Value,
         result: Option<ToolCallResult>,
     },
-}
-
-/// Claude Code persists real thinking as an empty string, so any text is a
-/// summary; the signature's protobuf header names which kind of summary.
-fn render_thinking(thinking: &str, signature: Option<&str>) -> RenderedBlock {
-    let text = thinking.trim();
-    if text.is_empty() {
-        return RenderedBlock::Thinking { thinking: thinking.to_string() };
-    }
-    let text = text.to_string();
-    if signature_kind_is_thinking(signature) {
-        RenderedBlock::ThinkingSummary { text }
-    } else {
-        RenderedBlock::Narration { text }
-    }
-}
-
-fn signature_kind_is_thinking(signature: Option<&str>) -> bool {
-    use base64::Engine as _;
-    let Some(sig) = signature else { return false };
-    // The kind sits in the first few dozen bytes; decode a 4-aligned prefix.
-    let head = &sig[..sig.len().min(64) & !3];
-    base64::engine::general_purpose::STANDARD
-        .decode(head)
-        .is_ok_and(|bytes| bytes.windows(8).any(|w| w == b"thinking"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -899,7 +879,12 @@ impl SessionStats {
         context_tokens: u64,
     ) -> Self {
         let duration_secs = span.map(|(first, last)| (last - first).num_seconds());
-        SessionStats { cwd, git_branch, duration_secs, models, tokens, context_tokens, span, counted: UsageOnce::default() }
+        SessionStats { cwd, git_branch, duration_secs, models, tokens, context_tokens, cli_version: None, span, counted: UsageOnce::default() }
+    }
+
+    /// These stats, naming the CLI's version.
+    pub(crate) fn with_cli_version(self, cli_version: Option<String>) -> Self {
+        SessionStats { cli_version, ..self }
     }
 
     fn empty() -> Self {
@@ -910,6 +895,7 @@ impl SessionStats {
             models: Vec::new(),
             tokens: TokenBreakdown { input: 0, output: 0, cache_creation: 0, cache_read: 0 },
             context_tokens: 0,
+            cli_version: None,
             span: None,
             counted: UsageOnce::default(),
         }

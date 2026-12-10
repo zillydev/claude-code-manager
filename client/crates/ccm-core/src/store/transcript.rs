@@ -7,12 +7,13 @@ use std::time::SystemTime;
 
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::{Provider, SessionId};
+use claude_code_manager_core::session::render::RenderedSession;
 use claude_code_manager_core::session::render::{render_session, tail_seam};
 use claude_code_manager_core::session::summary::Naming;
 use claude_code_manager_core::session::tree;
-use claude_code_manager_core::store::{agy, open_session};
+use claude_code_manager_core::store::{agy, codex, open_session};
 
-use super::tail::{AgyTail, ClaudeTail, Tail};
+use super::tail::{ClaudeTail, RenderTail, Tail};
 use super::turns;
 use super::{Generating, SessionFile};
 
@@ -76,8 +77,15 @@ fn open_key(path: &Path, branch: Option<&str>, generating: Generating) -> Option
 pub(super) fn open(file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
     match file.provider {
         Provider::Claude => open_claude(file, branch),
-        // An Agy session has one branch.
-        Provider::Agy => open_agy(file, generating),
+        // An Agy or Codex session has one branch.
+        Provider::Agy => {
+            let rendered = agy::transcript::open_with(&file.path, file.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
+            whole(file, &rendered, Tail::Agy)
+        }
+        Provider::Codex => {
+            let rendered = codex::transcript::open(&file.path, file.project.clone(), true).map_err(|e| format!("{e:#}"))?;
+            whole(file, &rendered, Tail::Codex)
+        }
     }
 }
 
@@ -116,19 +124,19 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
     Ok(Opened { transcript, tail })
 }
 
-fn open_agy(file: &SessionFile, generating: Generating) -> Result<Opened, String> {
-    let rendered = agy::transcript::open_with(&file.path, file.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
+/// A session rendered whole, and the tail that renders it whole again.
+fn whole(file: &SessionFile, rendered: &RenderedSession, tail: fn(RenderTail) -> Tail) -> Result<Opened, String> {
     let transcript = Transcript {
         session: session_id(&rendered.id)?,
-        provider: Some(Provider::Agy),
+        provider: Some(file.provider),
         title: rendered.title.clone(),
         latest_prompt: rendered.latest_prompt.clone(),
         branch: None,
         stats: turns::stats(&rendered.stats, rendered.event_count),
         turns: turns::map_all(&rendered.turns, &Default::default()),
     };
-    let tail = Tail::Agy(AgyTail {
-        db: file.path.clone(),
+    let tail = tail(RenderTail {
+        path: file.path.clone(),
         project: file.project.clone(),
         shown: transcript.turns.clone(),
         heading: (transcript.title.clone(), transcript.latest_prompt.clone()),

@@ -1,7 +1,7 @@
 //! `--live`: the live suite's headless `--realtime` run of the real backend on a test's own sandbox. It is fail-closed:
 //! `live` refuses unless it is a headless realtime run and every folder the environment names (Rune's root, Claude's
-//! config dir, agy's home and store) lies in a scratch place, so a live run never opens the user's `~/.claude`,
-//! `~/.gemini` or `~/Library`. Its backend writes the `ccm-live:` lines the harness checks and cleans up after.
+//! config dir, agy's home and store, Codex's home) lies in a scratch place, so a live run never opens the user's
+//! `~/.claude`, `~/.gemini`, `~/.codex` or `~/Library`. Its backend writes the `ccm-live:` lines the harness checks and cleans up after.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ pub fn live() -> Result<Arc<RealBackend>, String> {
     let scratch = Scratch::from_env()?;
     let root = std::env::var_os(rune::dirs::ROOT_ENV).map(PathBuf::from).unwrap_or_default();
     scratch.check(rune::dirs::ROOT_ENV, &root)?;
-    let (home, claude, agy_home, agy_root) = crate::sandbox::roots(&scratch)?;
+    let crate::sandbox::Roots { home, claude, agy_home, agy_root, codex_root } = crate::sandbox::roots(&scratch)?;
     let dirs = AppDirs::new(LIVE_ID).filter(AppDirs::is_rooted).ok_or("Rune's folders are not under RUNE_DIRS_ROOT")?;
     for dir in [dirs.config(), dirs.cache()] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -37,6 +37,7 @@ pub fn live() -> Result<Arc<RealBackend>, String> {
         claude_root: claude.clone(),
         claude_config_dir: Some(claude),
         agy_root,
+        codex_root,
         agy_home: Ok(agy_home),
         config_dir: ConfigDir::new(dirs.config()),
         cache_dir: Some(dirs.cache().to_path_buf()),

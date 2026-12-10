@@ -269,6 +269,7 @@ pub(super) fn stats(s: &SessionStats, events: usize) -> TurnStats {
         cache_read_tokens: s.tokens.cache_read,
         duration_secs: s.duration_secs.and_then(|d| u64::try_from(d).ok()),
         models: s.models.iter().map(|m| ModelUsage { model: m.model.clone(), lines: m.turn_count, efforts: efforts(m) }).collect(),
+        cli_version: s.cli_version.clone(),
     }
 }
 

@@ -12,6 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
+use super::meta::{meta_of, Meta};
 use super::{file_path, rollout_id, root_of, titles};
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
 use crate::store::Provider;
@@ -21,37 +22,6 @@ const TITLE_CHARS: usize = 100;
 const ROOT_AGENT: &str = "/root";
 /// Raw calls that are not calls of their own: `exec` runs a script whose tools complete as items, `wait` polls it.
 const SCRIPT_CALLS: &[&str] = &["exec", "wait"];
-
-/// What a rollout's `session_meta` says.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Meta {
-    pub id: String,
-    pub cwd: Option<String>,
-    pub branch: Option<String>,
-    pub version: Option<String>,
-    /// The session a fork was made from. A spawned agent's fork link is its spawner, which [`AgentMeta`] names.
-    pub forked_from: Option<String>,
-    pub agent: Option<AgentMeta>,
-}
-
-/// What a spawned agent's `session_meta` says of it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AgentMeta {
-    pub parent: String,
-    /// `/root/child`: its task name is the last segment.
-    pub path: String,
-    pub nickname: Option<String>,
-    pub role: Option<String>,
-    pub depth: Option<u64>,
-    /// Lines below this ordinal are its spawner's history, copied in.
-    pub history_start: u64,
-}
-
-impl AgentMeta {
-    pub fn name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
-    }
-}
 
 /// Tokens as Codex counts them: cached input is part of input, reasoning part of output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,6 +60,10 @@ pub struct TurnInfo {
     pub usage: Option<Usage>,
     /// It is the last turn of a Codex turn that was stopped.
     pub interrupted: bool,
+    /// The Codex turn it belongs to.
+    pub codex_turn: String,
+    /// The rollout item ids it shows, in the order they completed: what a live item is matched against.
+    pub items: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -118,9 +92,20 @@ pub struct Reading {
     pub completions: Vec<Completion>,
     /// Whether its last Codex turn completed; `None` with none.
     pub ended: Option<bool>,
+    /// Its last Codex turn neither completed nor was stopped.
+    pub running: bool,
+    /// The last response's whole input: the context the next one starts from.
+    pub context: u64,
+    /// The newest line's time.
+    pub last_at: Option<DateTime<Utc>>,
 }
 
 pub fn read(path: &Path) -> Result<Reading> {
+    read_until(path, u64::MAX)
+}
+
+/// The rollout's lines below ordinal `end`: a fork's history in its parent.
+pub fn read_until(path: &Path, end: u64) -> Result<Reading> {
     let id = rollout_id(path).ok_or_else(|| anyhow!("{} is not a Codex rollout (rollout-<time>-<uuid>.jsonl)", path.display()))?;
     let bytes = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     let mut meta: Option<Meta> = None;
@@ -142,10 +127,11 @@ pub fn read(path: &Path) -> Result<Reading> {
             continue;
         }
         let history_start = meta.as_ref().and_then(|m| m.agent.as_ref()).map_or(0, |a| a.history_start);
-        if line.get("ordinal").and_then(Value::as_u64).is_some_and(|o| o < history_start) {
+        if line.get("ordinal").and_then(Value::as_u64).is_some_and(|o| o < history_start || o >= end) {
             continue;
         }
         let at = line.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        b.last_at = at.or(b.last_at);
         b.line(kind, payload, at);
     }
     let mut meta = meta.unwrap_or_default();
@@ -168,29 +154,6 @@ fn wanted(raw: &[u8]) -> bool {
     // Instructions and encrypted reasoning are the bulk of a rollout and say nothing read here.
     let bulk = [r#""payload":{"type":"message""#, r#""payload":{"type":"reasoning""#, r#""payload":{"type":"additional_tools""#, r#""payload":{"type":"token_count""#];
     kinds.iter().any(|k| has(k)) && !bulk.iter().any(|k| has(k))
-}
-
-fn meta_of(p: &Value) -> Meta {
-    let s = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    let agent = (p.get("thread_source").and_then(Value::as_str) == Some("subagent")).then(|| {
-        let spawn = p.pointer("/source/subagent/thread_spawn");
-        AgentMeta {
-            parent: s(p.get("parent_thread_id")).or_else(|| s(spawn.and_then(|t| t.get("parent_thread_id")))).unwrap_or_default(),
-            path: s(p.get("agent_path")).or_else(|| s(spawn.and_then(|t| t.get("agent_path")))).unwrap_or_default(),
-            nickname: s(p.get("agent_nickname")),
-            role: s(p.get("agent_role")).or_else(|| s(spawn.and_then(|t| t.get("agent_role")))),
-            depth: spawn.and_then(|t| t.get("depth")).and_then(Value::as_u64),
-            history_start: p.get("subagent_history_start_ordinal").and_then(Value::as_u64).unwrap_or(0),
-        }
-    });
-    Meta {
-        id: s(p.get("id")).unwrap_or_default(),
-        cwd: s(p.get("cwd")),
-        branch: s(p.pointer("/git/branch")),
-        version: s(p.get("cli_version")),
-        forked_from: s(p.get("forked_from_id")).filter(|_| agent.is_none()),
-        agent,
-    }
 }
 
 fn first_line(prompt: &str) -> String {
@@ -243,6 +206,8 @@ struct Builder {
     completions: Vec<(String, Option<DateTime<Utc>>, i64)>,
     models: Vec<String>,
     first_prompt: Option<String>,
+    context: u64,
+    last_at: Option<DateTime<Utc>>,
 }
 
 impl Builder {
@@ -280,6 +245,7 @@ impl Builder {
             ("token_usage_record", _) => {
                 let (Some(t), Some(r)) = (s("turn_id"), s("response_id")) else { return };
                 if self.responses.insert(r) {
+                    self.context = p.pointer("/usage/input_tokens").and_then(Value::as_u64).unwrap_or(self.context);
                     let i = self.assistant(&t, at);
                     self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
                 }
@@ -314,7 +280,8 @@ impl Builder {
     fn push(&mut self, turn: &str, kind: Kind, uuid: Option<String>, at: Option<DateTime<Utc>>, parts: Vec<Part>) -> usize {
         let i = self.turns.len();
         self.turns.push(Turn { n: i + 1, id: String::new(), uuids: uuid.into_iter().collect(), segment: 1, kind, ts: at, parts });
-        self.info.push(TurnInfo { usage: (kind == Kind::Assistant).then(Usage::default), ..TurnInfo::default() });
+        let usage = (kind == Kind::Assistant).then(Usage::default);
+        self.info.push(TurnInfo { usage, codex_turn: turn.to_string(), ..TurnInfo::default() });
         self.turn_of.push(turn.to_string());
         self.codex.entry(turn.to_string()).or_default().last = Some(i);
         i
@@ -345,6 +312,14 @@ impl Builder {
         (i, self.turns[i].parts.len() - 1)
     }
 
+    /// Record that turn `i` shows the rollout item `id`.
+    fn carry(&mut self, i: usize, id: &str) {
+        let items = &mut self.info[i].items;
+        if !id.is_empty() && !items.iter().any(|have| have == id) {
+            items.push(id.to_string());
+        }
+    }
+
     /// Place `call` last in `turn`'s assistant turn, numbered after the calls already there.
     fn call(&mut self, turn: &str, at: Option<DateTime<Utc>>, mut call: Call, info: CallInfo) -> (usize, usize) {
         let i = self.assistant(turn, at);
@@ -371,18 +346,21 @@ impl Builder {
                 let parts = user_parts(item.get("content"));
                 let text: Vec<&str> = parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect();
                 self.first_prompt.get_or_insert_with(|| text.join("\n"));
-                self.prompt(turn, Some(id).filter(|i| !i.is_empty()), at, parts);
+                self.prompt(turn, Some(id.clone()).filter(|i| !i.is_empty()), at, parts);
+                self.carry(self.turns.len() - 1, &id);
             }
             "AgentMessage" => {
                 let text = texts(item.get("content"), "Text");
                 if !text.trim().is_empty() {
-                    self.add(turn, at, Part::Text(text));
+                    let (i, _) = self.add(turn, at, Part::Text(text));
+                    self.carry(i, &id);
                 }
             }
             "Reasoning" => {
                 let summary: Vec<&str> = item.get("summary_text").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
                 if !summary.is_empty() {
-                    self.add(turn, at, Part::Note(summary.join("\n")));
+                    let (i, _) = self.add(turn, at, Part::Note(summary.join("\n")));
+                    self.carry(i, &id);
                 }
             }
             "CommandExecution" => {
@@ -397,7 +375,8 @@ impl Builder {
                     chrono::Duration::milliseconds(n("secs") * 1000 + n("nanos") / 1_000_000)
                 });
                 let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: item.get("exit_code").and_then(Value::as_i64) };
-                self.call(turn, at, call(id, "exec_command", input, s("aggregated_output"), 0), info);
+                let (i, _) = self.call(turn, at, call(id.clone(), "exec_command", input, s("aggregated_output"), 0), info);
+                self.carry(i, &id);
             }
             "FileChange" => {
                 let out: Vec<String> = [s("stdout"), s("stderr")].into_iter().filter(|t| !t.trim().is_empty()).collect();
@@ -407,17 +386,21 @@ impl Builder {
                     let diff = [field("unified_diff"), field("content")].into_iter().find(|d| !d.is_empty()).unwrap_or_default();
                     let input = json!({ "path": path, "kind": field("type"), "unified_diff": diff });
                     let info = CallInfo { started, completed: done, exit_code: None };
-                    self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.join("\n"), 0), info);
+                    let (i, _) = self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.join("\n"), 0), info);
+                    self.carry(i, &id);
                 }
             }
             "ImageView" => {
                 let info = CallInfo { started, completed: done, exit_code: None };
-                self.call(turn, at, call(id, "view_image", json!({ "path": file_path(&s("path")) }), String::new(), 1), info);
+                let input = json!({ "path": file_path(&s("path")) });
+                let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, String::new(), 1), info);
+                self.carry(i, &id);
             }
             "Extension" if s("kind") == "web.search" => {
                 let input = json!({ "action": item.get("action").cloned().unwrap_or(Value::Null), "query": s("query") });
                 let info = CallInfo { started, completed: done, exit_code: None };
-                self.call(turn, at, call(id, "web__run", input, search_results(item.get("results")), 0), info);
+                let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, search_results(item.get("results")), 0), info);
+                self.carry(i, &id);
             }
             // `SubAgentActivity` and `CollabAgentToolCall` link or repeat a raw call.
             _ => {}
@@ -460,6 +443,7 @@ impl Builder {
         let info = CallInfo { started: c.at, completed: at, exit_code: None };
         let call = Call { k: 0, id: call_id.to_string(), name: c.name, input: c.input, result: Some(CallResult { text, is_error: false, images: 0 }) };
         let at_part = self.call(&c.turn, at, call, info);
+        self.carry(at_part.0, call_id);
         self.placed.insert(call_id.to_string(), at_part);
     }
 
@@ -522,7 +506,9 @@ impl Builder {
             .iter()
             .filter_map(|(t, at, ms)| Some(Completion { turn: self.codex.get(t)?.last?, at: *at, duration_ms: *ms }))
             .collect();
-        let ended = self.order.last().and_then(|t| self.codex.get(t)).map(|ct| ct.completed);
+        let last = self.order.last().and_then(|t| self.codex.get(t));
+        let ended = last.map(|ct| ct.completed);
+        let running = last.is_some_and(|ct| !ct.completed && !ct.aborted);
         let efforts = self.efforts();
         assign_ids(&mut self.turns);
         let doc = Doc {
@@ -541,7 +527,8 @@ impl Builder {
             origin: Origin::default(),
             forked_from: meta.forked_from.clone(),
         };
-        Reading { doc, meta, turns: self.info, calls: self.calls, completions, ended }
+        let (context, last_at) = (self.context, self.last_at);
+        Reading { doc, meta, turns: self.info, calls: self.calls, completions, ended, running, context, last_at }
     }
 }
 

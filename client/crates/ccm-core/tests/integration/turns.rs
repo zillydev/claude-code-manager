@@ -108,6 +108,7 @@ pub fn shell_tool_call(provider: Provider) {
     let (tool, token) = match provider {
         Provider::Claude => ("Bash", "ccm-live-claude-tool"),
         Provider::Agy => ("run_command", "ccm-live-agy-tool"),
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     };
     let prompt = format!("Use your {tool} tool to run exactly this command: echo {token}. Then reply with exactly: done");
     let mut rig = Rig::new("tool call", provider);

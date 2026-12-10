@@ -2,6 +2,7 @@
 //! value from what the app knows), and the query once a suggestion is taken. `before:`/`after:` values come from the
 //! calendar instead of a list.
 
+use ccm_domain::Provider;
 use ccm_domain::find::query::KEYS;
 
 /// The most suggestions a popup lists.
@@ -17,7 +18,7 @@ pub const OPERATORS: [(&str, &str); 10] = [
     ("is", "bookmarked messages"),
     ("tool", "a tool the message called"),
     ("has", "a link"),
-    ("provider", "claude or agy"),
+    ("provider", "claude, agy or codex"),
     ("session", "a session's id or name"),
 ];
 
@@ -114,7 +115,7 @@ fn values(key: &'static str, typed: &str, sources: &Sources) -> Vec<Suggestion> 
     let candidates: Vec<(String, String, Option<String>)> = match key {
         "tag" => named(&sources.tags),
         "in" => named(&sources.projects),
-        "provider" => fixed(&["claude", "agy"]),
+        "provider" => fixed(&Provider::ALL.map(Provider::as_str)),
         "from" => fixed(&["user", "assistant"]),
         "is" => fixed(&["bookmarked"]),
         "has" => fixed(&["link"]),

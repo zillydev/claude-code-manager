@@ -36,7 +36,7 @@ fn each_operator_family_suggests_its_values_at_the_caret() {
     let cases: [(&str, &[&str]); 8] = [
         ("ta", &["tag:"]),
         ("tag:", &["bug", "feature", "docs", LONG_TAG]),
-        ("provider:", &["claude", "agy"]),
+        ("provider:", &["claude", "agy", "codex"]),
         ("in:web", &["web-app"]),
         ("from:", &["user", "assistant"]),
         ("is:", &["bookmarked"]),
@@ -66,11 +66,12 @@ fn arrows_tab_and_return_take_a_suggestion_without_running_the_query() {
     type_text(rt, "pro");
     key(rt, Key::Tab);
     assert_eq!(rt.state.find.query.text, "provider:", "Tab takes the operator, the caret on its value");
-    assert_eq!(offered(rt), ["claude", "agy"]);
-    key(rt, Key::Down);
-    key(rt, Key::Down);
+    assert_eq!(offered(rt), ["claude", "agy", "codex"]);
+    // Down past the last suggestion stays on it; Up steps back.
+    for _ in 0..3 {
+        key(rt, Key::Down);
+    }
     key(rt, Key::Up);
-    key(rt, Key::Down);
     key(rt, Key::Enter);
     assert_eq!(rt.state.find.query.text, "provider:agy ");
     assert_eq!(focused(rt).as_deref(), Some("find-field"));

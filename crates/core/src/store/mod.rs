@@ -6,6 +6,7 @@ pub mod discover_cache;
 pub mod lineage;
 pub(crate) mod par;
 pub mod paths;
+pub(crate) mod turn_find;
 pub mod watcher;
 
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,6 @@ pub enum Provider {
     #[default]
     Claude,
     Agy,
-    /// Read only by `ccm`; the app's discovery leaves Codex out.
     Codex,
 }
 
@@ -87,14 +87,15 @@ pub(crate) struct Found {
     pub tools: HashMap<String, usize>,
 }
 
-/// Discover both providers' sessions, most recently changed first, parsing only files `cache` has no entry for.
+/// Discover every provider's sessions, most recently changed first, parsing only files `cache` has no entry for.
 /// A root that does not exist holds no sessions; a root that can't be read is an error only when no other root could be.
 pub fn discover(roots: &Roots, cache: &DiscoverCache) -> Result<Discovery> {
     let found = {
         let mut inner = cache.lock();
         let claude = roots.claude.as_deref().map(|root| claude_discover::discover(root, &mut inner));
         inner.flush();
-        [claude, roots.agy.as_deref().map(agy::discover::discover)]
+        let agy = roots.agy.as_deref().map(agy::discover::discover);
+        [claude, agy, roots.codex.as_deref().map(codex::discover::discover)]
     };
     let mut sessions = Vec::new();
     let mut warnings = Vec::new();
@@ -116,7 +117,7 @@ pub fn discover(roots: &Roots, cache: &DiscoverCache) -> Result<Discovery> {
     }
     if read == 0 {
         return Err(match failures.is_empty() {
-            true => anyhow!("no session root to read: neither Claude Code's nor Antigravity CLI's could be located"),
+            true => anyhow!("no session root to read: none of Claude Code's, Antigravity CLI's or Codex CLI's could be located"),
             false => failures.swap_remove(0),
         });
     }
@@ -151,7 +152,7 @@ pub struct ActivitySample {
 }
 
 /// Cheap activity probe for the sidebar running/unread poll: the sessions that could be doing something. For
-/// Claude Code those are the files modified within `recent_secs`; Agy adds the ones a process holds open.
+/// Claude Code and Codex those are the files modified within `recent_secs`; Agy adds the ones a process holds open.
 pub fn scan_activity(roots: &Roots, recent_secs: u64) -> Vec<ActivitySample> {
     let mut out = Vec::new();
     if let Some(root) = &roots.claude {
@@ -164,6 +165,9 @@ pub fn scan_activity(roots: &Roots, recent_secs: u64) -> Vec<ActivitySample> {
     }
     if let Some(root) = &roots.agy {
         out.extend(agy::discover::scan_activity(root, recent_secs));
+    }
+    if let Some(root) = &roots.codex {
+        out.extend(codex::discover::scan_activity(root, recent_secs));
     }
     out
 }
@@ -183,7 +187,11 @@ pub fn signature_of<K: Ord + std::hash::Hash>(mut entries: Vec<(String, K)>) -> 
 /// A cheap probe that changes when any session under the roots is added, removed or modified,
 /// without parsing one.
 pub fn dir_signature(roots: &Roots) -> u64 {
-    let parts = (roots.claude.as_deref().map(claude::signature), roots.agy.as_deref().map(agy::discover::signature));
+    let parts = (
+        roots.claude.as_deref().map(claude::signature),
+        roots.agy.as_deref().map(agy::discover::signature),
+        roots.codex.as_deref().map(codex::discover::signature),
+    );
     let mut h = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut h);
     h.finish()
@@ -215,7 +223,7 @@ pub fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Me
     match Provider::from_path(path) {
         Provider::Claude => claude::message_previews(path, wanted),
         Provider::Agy => agy::transcript::previews(path, wanted).into_iter().map(|(id, (p, _))| (id, p)).collect(),
-        Provider::Codex => HashMap::new(),
+        Provider::Codex => codex::transcript::previews(path, wanted).into_iter().map(|(id, (p, _))| (id, p)).collect(),
     }
 }
 
@@ -235,16 +243,16 @@ pub fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Bra
     match Provider::from_path(path) {
         Provider::Claude => claude::branch_snippets(path, wanted),
         Provider::Agy => agy::transcript::branch_snippets(path, wanted),
-        Provider::Codex => HashMap::new(),
+        Provider::Codex => codex::transcript::branch_snippets(path, wanted),
     }
 }
 
 /// Read and render the session at `path`, whichever provider wrote it. `branch` shows the Claude
-/// branch that message is on instead of the one the file ends with; an Agy session has only one.
+/// branch that message is on instead of the one the file ends with; an Agy or Codex session has only one.
 pub fn open_rendered_session(path: &Path, project_label: String, branch: Option<Uuid>) -> Result<RenderedSession> {
     match Provider::from_path(path) {
         Provider::Agy => agy::transcript::open(path, project_label),
-        Provider::Codex => Err(anyhow!("{} is a Codex session: read it with `ccm session read`", path.display())),
+        Provider::Codex => codex::transcript::open(path, project_label, true),
         Provider::Claude => {
             let mut session = open_session(path.to_path_buf(), project_label)?;
             if let Some(leaf) = branch.and_then(|b| tree::branch_leaf(&session.events, b)) {
@@ -356,7 +364,7 @@ pub fn search_messages(files: &[SearchFile], f: &MessageFilters) -> (Vec<Message
             (Provider::Claude, _) => claude::search_file(sf, f, &query_lower, &mut hits),
             (Provider::Agy, Some(only)) => agy::transcript::search_turns(sf, only, f, &query_lower, &mut hits),
             (Provider::Agy, None) => agy::transcript::search_lines(sf, f, &query_lower, &mut hits),
-            (Provider::Codex, _) => true,
+            (Provider::Codex, _) => codex::transcript::search(sf, f, &query_lower, &mut hits),
         };
         if !more {
             break;

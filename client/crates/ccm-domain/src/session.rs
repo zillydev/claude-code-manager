@@ -55,28 +55,51 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Which CLI owns a session: Claude Code (`claude -p` over stream-json) or Antigravity CLI (`agy acp`).
+/// Why a Codex session takes no prompt here: this client reads Codex's files and never starts `codex`.
+pub const CODEX_READ_ONLY: &str = "Codex sessions are read-only here for now";
+/// Why Delete leaves a Codex session in place.
+pub const CODEX_NO_DELETE: &str = "Codex sessions cannot be deleted here yet";
+
+/// Which CLI owns a session: Claude Code (`claude -p` over stream-json), Antigravity CLI (`agy acp`) or Codex CLI, whose
+/// sessions this client only reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     #[default]
     Claude,
     Agy,
+    Codex,
 }
 
 impl Provider {
+    /// Every provider, in the order lists show them.
+    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Agy, Provider::Codex];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Agy => "agy",
+            Provider::Codex => "codex",
         }
     }
 
-    /// Who the chat's copy names: "Claude", or "Antigravity".
+    /// Whether this client starts the CLI to send, fork or delete; a Codex session is only read.
+    pub fn writes(self) -> bool {
+        self != Provider::Codex
+    }
+
+    /// Whether a fork keeps the turns before its fork point in its parent's file, read from there, rather than copying
+    /// them into its own: Codex's `history_base`.
+    pub fn forks_read_parent(self) -> bool {
+        self == Provider::Codex
+    }
+
+    /// Who the chat's copy names: "Claude", "Antigravity" or "Codex".
     pub fn who(self) -> &'static str {
         match self {
             Provider::Claude => "Claude",
             Provider::Agy => "Antigravity",
+            Provider::Codex => "Codex",
         }
     }
 }

@@ -127,7 +127,8 @@ impl SearchQuery {
             "provider" => match lower.as_str() {
                 "claude" => self.provider = Some(Provider::Claude),
                 "agy" | "antigravity" => self.provider = Some(Provider::Agy),
-                _ => self.error(&key, "claude|agy", value),
+                "codex" => self.provider = Some(Provider::Codex),
+                _ => self.error(&key, "claude|agy|codex", value),
             },
             "from" => match lower.as_str() {
                 "user" => self.role = Some(Role::User),

@@ -60,7 +60,7 @@ pub fn shown(provider: Provider, applied: Option<&Applied>, pick: Option<&Pick>)
     let Applied { model, effort, ultracode, .. } = applied.cloned().unwrap_or_default();
     let said = model.is_some() || ultracode.is_some();
     let ultracode = match provider {
-        Provider::Agy => None,
+        Provider::Agy | Provider::Codex => None,
         Provider::Claude if said => ultracode,
         Provider::Claude => Some(pick.and_then(|p| p.ultracode).unwrap_or(false)),
     };

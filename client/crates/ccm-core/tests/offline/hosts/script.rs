@@ -145,6 +145,7 @@ impl DriverFactory for Factory {
         match provider {
             Provider::Agy => Ok(Box::new(Reconciled::wrap(spec, sink, |spec, sink| Ok(self.scripted(provider, spec, sink)))?)),
             Provider::Claude => Ok(self.scripted(provider, spec, sink)),
+            Provider::Codex => Err(DriverError::Unsupported(ccm_domain::CODEX_READ_ONLY.into())),
         }
     }
 

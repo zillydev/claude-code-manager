@@ -55,6 +55,7 @@ impl Sandbox {
         // The cheapest model, as every turn here only checks what the CLI and the backend do with it, and the thinking
         // summaries the user's own settings ask for (`get_settings`' `showThinkingSummaries`).
         std::fs::write(claude.join("settings.json"), "{\"model\": \"haiku\", \"showThinkingSummaries\": true}\n").unwrap();
+        std::fs::create_dir(root.join("codex")).unwrap();
         let agy_home = root.join("agy-home");
         for file in AGY_FILES {
             let (from, to) = (auth.join(file), agy_home.join(".gemini").join(file));
@@ -70,6 +71,11 @@ impl Sandbox {
     /// agy's store under its home.
     pub fn agy_store(&self) -> PathBuf {
         ccm_core::real::agy_store(&self.agy_home)
+    }
+
+    /// Codex's home, which no test writes to: discovery reads it, and no `codex` runs.
+    pub fn codex_root(&self) -> PathBuf {
+        self.root.join("codex")
     }
 
     /// A new folder `name` for `provider`'s sessions to start in, canonical.

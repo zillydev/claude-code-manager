@@ -44,11 +44,17 @@ impl Capabilities {
         Capabilities { provider: Provider::Agy, writes_mid_turn: version.is_some_and(|v| at_least(v, (1, 5))) }
     }
 
+    /// Codex queues a mid-turn prompt on its thread (`thread/queue/add`) and starts it as the next turn.
+    pub fn codex() -> Capabilities {
+        Capabilities { provider: Provider::Codex, writes_mid_turn: true }
+    }
+
     /// The capabilities a CLI's `ChatInfo` names.
     pub fn for_provider(provider: Provider, version: Option<&str>) -> Capabilities {
         match provider {
             Provider::Claude => Capabilities::claude(),
             Provider::Agy => Capabilities::agy(version),
+            Provider::Codex => Capabilities::codex(),
         }
     }
 }

@@ -101,6 +101,7 @@ fn the_live_branch_maps_every_turn_with_its_ids() {
         cache_read_tokens: 200,
         duration_secs: Some(5),
         models: vec![opus],
+        cli_version: None,
     };
     assert_eq!(t.stats, stats);
 }

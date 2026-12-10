@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, Turn, TurnKind};
 use ccm_domain::jump::Located;
 use ccm_domain::marks::{self, ForkRef, MarkInput, Marks, RefKind};
-use ccm_domain::{LineageRefs, SessionId, appearance::Mode, rows::row_keys};
+use ccm_domain::{LineageRefs, Provider, SessionId, appearance::Mode, rows::row_keys};
 
 use crate::state::catalog::Picture;
 use crate::state::moment::Moment;
@@ -48,7 +48,7 @@ use landing::Landing;
 pub use lane::{LaneMark, LaneTick};
 pub use open::SCROLL;
 pub use parts::{CardRef, Parts};
-pub use rows::{ForkChip, Gap, Row, RowInput, RowKind, Slot, TurnRev, TurnRow};
+pub use rows::{ForkChip, Gap, OriginSays, Row, RowInput, RowKind, Slot, TurnRev, TurnRow};
 pub use ruler::Tick;
 pub use scroll::{Buttons, Land, Scroll};
 pub use shots::{Pictures, Reads, Shot, Shots};
@@ -398,6 +398,11 @@ impl TranscriptView {
             found: &found,
             shots: &shots,
             pending,
+            from_parent: t.provider.is_some_and(Provider::forks_read_parent),
+            orphan_of: sources
+                .lineage
+                .filter(|l| l.fork_boundary.is_none() && t.provider.is_some_and(Provider::forks_read_parent))
+                .and_then(|l| l.forked_from.as_ref()),
         };
         let rows = rows::build(&t.turns, &self.keys, &self.revs, &self.folds, &input);
         if rows != self.rows {

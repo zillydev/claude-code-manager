@@ -40,6 +40,7 @@ pub fn resume_command(provider: Provider, id: &SessionId) -> String {
     match provider {
         Provider::Claude => format!("claude --resume {id}"),
         Provider::Agy => format!("agy --conversation {id}"),
+        Provider::Codex => format!("codex resume {id}"),
     }
 }
 

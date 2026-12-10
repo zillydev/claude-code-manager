@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ccm_domain::Provider;
+use ccm_domain::{CODEX_READ_ONLY, Provider};
 
 use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink};
 use crate::util::lock;
@@ -22,13 +22,14 @@ const SHELL_STATE: [&str; 4] = ["_", "OLDPWD", "PWD", "SHLVL"];
 
 /// Where the CLIs keep their sessions, which the app resolved for itself (`RealConfig`'s roots): a login export of
 /// another would have a Dock-launched CLI write sessions outside the folders the app watches.
-const STORE_ROOTS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME"];
+const STORE_ROOTS: [&str; 4] = ["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "CODEX_HOME"];
 
 /// The prefixes of the other provider's settings and credentials: a login export of one CLI's key never reaches the other.
 fn foreign_prefixes(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &["AGY_", "GEMINI_", "ANTIGRAVITY_"],
         Provider::Agy => &["ANTHROPIC_", "CLAUDE"],
+        Provider::Codex => &["ANTHROPIC_", "CLAUDE", "AGY_", "GEMINI_", "ANTIGRAVITY_"],
     }
 }
 
@@ -232,6 +233,7 @@ impl Programs {
                 let explicit = lock(&self.agy).clone();
                 find_program("agy", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
             }
+            Provider::Codex => Err(CODEX_READ_ONLY.into()),
         }
     }
 }
@@ -248,7 +250,11 @@ impl RealFactory {
     /// `spec` running the program a start would find now, on its `PATH`, with the login variables the app lacks first
     /// so the launch's own `env` still wins.
     fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
-        let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
+        // A provider this client only reads has no program to find: refused, not failed.
+        let found = self
+            .programs
+            .find(provider)
+            .map_err(|why| if provider.writes() { DriverError::Spawn(why) } else { DriverError::Unsupported(why) })?;
         spec.program = found.program;
         let own: Vec<&str> = spec.env.iter().map(|(k, _)| k.as_str()).chain(claude::ENV.iter().map(|(k, _)| *k)).collect();
         let extras = login_extras(self.programs.login.vars(), provider, |k| std::env::var_os(k).is_some(), &own);
@@ -264,6 +270,7 @@ impl DriverFactory for RealFactory {
         match provider {
             Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
             Provider::Agy => agy::AgyDriver::host(spec, sink, Arc::clone(&self.clock)),
+            Provider::Codex => Err(DriverError::Unsupported(CODEX_READ_ONLY.into())),
         }
     }
 
@@ -274,6 +281,7 @@ impl DriverFactory for RealFactory {
         match provider {
             Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
             Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
+            Provider::Codex => done(Err(DriverError::Unsupported(CODEX_READ_ONLY.into()))),
         }
     }
 }

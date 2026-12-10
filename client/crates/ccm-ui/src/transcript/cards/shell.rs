@@ -1,13 +1,13 @@
-//! A shell call (Claude's `Bash`, Agy's `run_command`) as the snippet it is (`bashBody.ts`): its description and
-//! settings as `#` notes, then the script a line at a time.
+//! A shell call (Claude's `Bash`, Agy's `run_command`, Codex's `exec_command`) as the snippet it is (`bashBody.ts`): its
+//! description and settings as `#` notes, then the script a line at a time.
 
 use serde_json::Value;
 
-use super::json::{is_true, pick, positive, str_of};
+use super::json::{is_true, pick, positive};
 
-/// A shell command, as either CLI names the tool.
+/// A shell command, as each CLI names the tool.
 pub fn is_shell(name: &str) -> bool {
-    matches!(name, "Bash" | "run_command")
+    matches!(name, "Bash" | "run_command" | "exec_command")
 }
 
 /// One drawn line: a dim `# note`, or a line of the script.
@@ -19,13 +19,13 @@ pub struct ShellLine {
 
 /// The notes, then the script's lines; `None` when the call holds no command, so it reads as JSON instead.
 pub fn lines(input: &Value) -> Option<Vec<ShellLine>> {
-    let command = pick(input, &["command", "CommandLine"])?;
+    let command = pick(input, &["command", "CommandLine", "cmd"])?;
     let mut out = Vec::new();
     let mut note = |text: String| out.push(ShellLine { note: true, text: format!("# {text}") });
     if let Some(d) = pick(input, &["description", "toolSummary"]) {
         note(d.to_owned());
     }
-    if let Some(cwd) = str_of(input, "Cwd") {
+    if let Some(cwd) = pick(input, &["Cwd", "cwd"]) {
         note(format!("in {cwd}"));
     }
     if is_true(input, "run_in_background") {

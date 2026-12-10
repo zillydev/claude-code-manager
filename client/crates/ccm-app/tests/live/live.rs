@@ -67,6 +67,7 @@ fn walk(sandbox: &Sandbox, run: &str, provider: Provider, cwd: &Path) -> Walked 
     let (name, script) = match provider {
         Provider::Claude => ("live-claude", "live-claude.json"),
         Provider::Agy => ("live-agy", "live-agy.json"),
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     };
     let tokens = [(RUN, run.to_owned()), (CWD, cwd.display().to_string())];
     let job =
@@ -98,6 +99,7 @@ fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
     let name = match source.provider {
         Provider::Claude => "live-fork-find-claude",
         Provider::Agy => "live-fork-find-agy",
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     };
     let tokens = [
         (RUN, run.to_owned()),
@@ -161,6 +163,7 @@ fn stored(sandbox: &Sandbox, provider: Provider, id: &str) -> PathBuf {
             assert!(size > 0, "{} is a non-empty file", file.display());
             file
         }
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     }
 }
 

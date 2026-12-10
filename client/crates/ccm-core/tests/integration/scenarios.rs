@@ -57,6 +57,7 @@ pub fn create(provider: Provider) {
     match provider {
         Provider::Claude => handshake_held(&rig, &prompt, from, live),
         Provider::Agy => ended_on_end_turn(&mut rig, &prompt, &end),
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     }
     let info = rig.chat_wait(
         from,
@@ -74,6 +75,7 @@ pub fn create(provider: Provider) {
             let bad: Vec<_> = info.commands.iter().filter(|c| !c.builtin || c.name.starts_with('/')).collect();
             assert!(bad.is_empty(), "Agy's commands are builtin and named without the slash: {bad:#?}");
         }
+        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
     }
     let pending = rig.pending_ids();
     assert!(pending.is_empty(), "pending.json still holds the taken prompt for {pending:?}");

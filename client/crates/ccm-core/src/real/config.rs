@@ -22,6 +22,8 @@ pub struct RealConfig {
     pub claude_config_dir: Option<PathBuf>,
     /// The Antigravity CLI store discovery reads (`conversations/`, `brain/`).
     pub agy_root: PathBuf,
+    /// The Codex CLI home discovery reads (`sessions/`, `archived_sessions/`, `session_index.jsonl`); no `codex` runs.
+    pub codex_root: PathBuf,
     /// The `HOME` agy runs under (it reads and writes `<home>/.gemini/antigravity-cli`), or why this copy must not
     /// start agy.
     pub agy_home: Result<PathBuf, String>,
@@ -58,6 +60,7 @@ pub struct EnvRoots {
     pub claude_config_dir: Option<PathBuf>,
     pub agy_root: PathBuf,
     pub agy_home: Result<PathBuf, String>,
+    pub codex_root: PathBuf,
 }
 
 /// Why a copy with its own Agy store refuses to start agy without a home of its own.
@@ -68,7 +71,8 @@ impl EnvRoots {
     /// Claude's root is `$CLAUDE_CONFIG_DIR` (also handed to the CLI) else `~/.claude`. agy reads its store from
     /// `$HOME` alone, so it runs under `$CCM_AGY_HOME` when that names a home other than the user's; a copy with its
     /// own store (`$CCM_AGY_ROOT`) and no such home may not start agy, or agy would write into the user's real store.
-    /// Discovery reads `$CCM_AGY_ROOT`, else the store under agy's home. `var` answers only non-empty values.
+    /// Discovery reads `$CCM_AGY_ROOT`, else the store under agy's home. Codex's home is `$CODEX_HOME` (as `codex` reads
+    /// it) else `~/.codex`. `var` answers only non-empty values.
     pub fn resolve(var: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<EnvRoots, String> {
         let home_dir = home.ok_or("no home folder (HOME is unset) to find ~/.claude and ~/.gemini in")?;
         let claude_config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
@@ -81,7 +85,8 @@ impl EnvRoots {
             (None, None) => Ok(home_dir.to_path_buf()),
         };
         let agy_root = sandbox_root.unwrap_or_else(|| agy_store(agy_home.as_deref().unwrap_or(home_dir)));
-        Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home })
+        let codex_root = var("CODEX_HOME").map_or_else(|| home_dir.join(".codex"), PathBuf::from);
+        Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home, codex_root })
     }
 }
 
@@ -114,6 +119,7 @@ impl RealConfig {
             claude_config_dir: roots.claude_config_dir,
             agy_root: roots.agy_root,
             agy_home: roots.agy_home,
+            codex_root: roots.codex_root,
             config_dir: ConfigDir::from_process_env(),
             cache_dir: claude_code_manager_core::store::paths::default_cache_dir(),
             open_cache: None,
@@ -160,6 +166,12 @@ mod tests {
         assert_eq!(got.claude_config_dir, None);
         assert_eq!(got.agy_root, Path::new("/nohome/u/.gemini/antigravity-cli"));
         assert_eq!(got.agy_home, Ok(PathBuf::from("/nohome/u")));
+        assert_eq!(got.codex_root, Path::new("/nohome/u/.codex"));
+    }
+
+    #[test]
+    fn codex_home_moves_the_codex_store_discovery_reads() {
+        assert_eq!(roots(&[("CODEX_HOME", "/sb/codex")]).codex_root, Path::new("/sb/codex"));
     }
 
     #[test]

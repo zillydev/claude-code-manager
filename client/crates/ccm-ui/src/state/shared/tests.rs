@@ -22,6 +22,7 @@ fn real(dir: &Path) -> Arc<RealBackend> {
         claude_root: fixtures.join("claude"),
         claude_config_dir: Some(fixtures.join("claude")),
         agy_root: agy_store(&dir.join("agy-home")),
+        codex_root: dir.join("codex"),
         agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
         config_dir: ConfigDir::new(dir.join("config")),
         cache_dir: None,

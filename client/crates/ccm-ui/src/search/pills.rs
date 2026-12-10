@@ -50,6 +50,7 @@ fn full_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Agy => "Antigravity CLI",
+        Provider::Codex => "Codex CLI",
     }
 }
 

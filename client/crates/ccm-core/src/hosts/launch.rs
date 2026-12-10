@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::chat::{Applied, ModelChoice, split_unlisted};
 use ccm_domain::backend::settings::AgyConfig;
-use ccm_domain::session::{Provider, SessionId};
+use ccm_domain::session::{CODEX_READ_ONLY, Provider, SessionId};
 
 use crate::agy::steps;
 use crate::claude::title_hint;
@@ -113,22 +113,25 @@ impl Launch {
         steps::conversation_db(&self.agy_root(), session.as_str())
     }
 
-    /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`.
+    /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`. No
+    /// Codex host starts here.
     pub fn resumes(&self, provider: Provider, session: &SessionId) -> bool {
         match provider {
             Provider::Claude => claude_file(&self.claude_root, session).is_some(),
             Provider::Agy => self.agy_db(session).is_file(),
+            Provider::Codex => false,
         }
     }
 
-    /// The spec a host of `session` in `cwd` starts with.
-    pub(super) fn spec(&self, provider: Provider, session: &SessionId, cwd: &Path, wants: &Wants) -> DriverSpec {
+    /// The spec a host of `session` in `cwd` starts with; a Codex session is refused before any program is looked for.
+    pub(super) fn spec(&self, provider: Provider, session: &SessionId, cwd: &Path, wants: &Wants) -> Result<DriverSpec, String> {
         let (resume, title) = match provider {
             Provider::Claude => match claude_file(&self.claude_root, session) {
                 Some(file) => (true, title_hint(&file)),
                 None => (false, Some(TitleHint::default())),
             },
             Provider::Agy => (self.resumes(provider, session), None),
+            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
         };
         let mut spec = DriverSpec {
             resume,
@@ -137,7 +140,7 @@ impl Launch {
             effort: wants.effort.clone(),
             mode: wants.mode.clone(),
             ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
-            ..self.base(provider, session, cwd)
+            ..self.base(provider, session, cwd)?
         };
         if provider == Provider::Agy {
             if self.agy_config.auto_approve {
@@ -151,33 +154,34 @@ impl Launch {
                 spec.mode = Some(mode.to_string());
             }
         }
-        spec
+        Ok(spec)
     }
 
     /// The spec a probe of `provider`'s CLI runs with: its program and environment as a host's, none of a host's flags,
     /// in the provider's own folder (never a session's, which may be any project).
-    pub(super) fn probe_spec(&self, provider: Provider, session: &SessionId) -> DriverSpec {
+    pub(super) fn probe_spec(&self, provider: Provider, session: &SessionId) -> Result<DriverSpec, String> {
         let folder = match provider {
             Provider::Claude => &self.claude_root,
             Provider::Agy => &self.agy_home,
+            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
         };
         self.base(provider, session, folder)
     }
 
     /// `provider`'s program and environment in `cwd`: Claude on `claude_config_dir`, agy under `agy_home`.
-    fn base(&self, provider: Provider, session: &SessionId, cwd: &Path) -> DriverSpec {
-        let cli = match provider {
-            Provider::Claude => &self.claude,
-            Provider::Agy => &self.agy,
-        };
-        let mut env = cli.env.clone();
-        match provider {
+    fn base(&self, provider: Provider, session: &SessionId, cwd: &Path) -> Result<DriverSpec, String> {
+        let (cli, env) = match provider {
             Provider::Claude => {
-                env.extend(self.claude_config_dir.iter().map(|dir| ("CLAUDE_CONFIG_DIR".into(), dir.display().to_string())))
+                let dir = self.claude_config_dir.iter().map(|dir| ("CLAUDE_CONFIG_DIR".to_owned(), dir.display().to_string()));
+                (&self.claude, self.claude.env.iter().cloned().chain(dir).collect())
             }
-            Provider::Agy => env.push(("HOME".into(), self.agy_home.display().to_string())),
-        }
-        DriverSpec {
+            Provider::Agy => {
+                let home = ("HOME".to_owned(), self.agy_home.display().to_string());
+                (&self.agy, self.agy.env.iter().cloned().chain([home]).collect())
+            }
+            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
+        };
+        Ok(DriverSpec {
             session: session.clone(),
             cwd: cwd.to_path_buf(),
             resume: false,
@@ -190,7 +194,7 @@ impl Launch {
             mode: None,
             ultracode: None,
             title: None,
-        }
+        })
     }
 }
 

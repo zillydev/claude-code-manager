@@ -160,6 +160,7 @@ pub fn provider_filter_label(provider: Option<Provider>) -> &'static str {
         None => "All providers",
         Some(Provider::Claude) => "Claude Code",
         Some(Provider::Agy) => "Antigravity (agy)",
+        Some(Provider::Codex) => "Codex",
     }
 }
 
@@ -243,9 +244,10 @@ impl State {
                 let windows = TimeWindow::ALL.map(|w| MenuItem::new(Pick::Window(Some(w)), w.label(), self.filters.window == Some(w)));
                 [any].into_iter().chain(windows).collect()
             }
-            Menu::Provider => [None, Some(Provider::Claude), Some(Provider::Agy)]
+            Menu::Provider => std::iter::once(None)
+                .chain(Provider::ALL.map(Some))
                 .map(|p| MenuItem::new(Pick::Provider(p), provider_filter_label(p), self.filters.provider == p))
-                .into(),
+                .collect(),
             Menu::NewSession => self.folder_items(&query),
             Menu::Mode => MODES
                 .iter()
