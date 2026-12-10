@@ -39,7 +39,7 @@ fn form(dir: &Path) -> Replay {
     std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
     let asked = [AgyStep::Prompt(&turn.prompt)];
     let replied = [AgyStep::Reply(&turn.reply)];
-    trace.play(dir, &cwd, &[(&asked, "\"elicitation/create\"".to_owned()), (&replied, answering(&turn))]).logged()
+    trace.play(dir, &cwd, &[(&asked, "\"elicitation/create\"".to_owned()), (&replied, answering(&turn))])
 }
 
 fn texts(run: &Run) -> Vec<&str> {

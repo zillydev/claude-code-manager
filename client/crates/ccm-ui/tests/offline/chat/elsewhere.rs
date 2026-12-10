@@ -16,7 +16,7 @@ fn home(rt: &Runtime<State>, session: &SessionId) -> Option<String> {
 
 #[test]
 fn a_prompt_from_a_second_window_reaches_the_running_host_and_moves_its_home_there() {
-    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw").logged(), "Count to three hundred.", Running);
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     let (s, main) = (app.sid(HOSTED), app.rt.state.key().to_string());
     assert_eq!(home(&app.rt, &s), Some(main.clone()), "the window that sent first is home");
     let (key, mut other) = app.second_window(Some(app.sid(HOSTED)));

@@ -31,10 +31,10 @@ fn draws_live(rt: &Runtime<State>) -> bool {
     !tv.live_rows().is_empty() || tv.rows().iter().any(|r| tv.extension(&r.key).is_some())
 }
 
-/// `rewound-branch` with a turn running at its tip, held before its result (its CLI's stdin logged), shown with that
+/// `rewound-branch` with a turn running at its tip, held before its result, shown with that
 /// reply drawn live and then on its rewound branch.
 fn running_on_branch() -> TestApp {
-    let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).logged();
+    let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT);
     let mut app = bookmarked().replay(SESSION, play).start();
     app.send(SESSION, "Fix it without a retry.");
     app.hold("end");

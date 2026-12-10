@@ -69,7 +69,7 @@ fn global() -> Report<String> {
         let mut ms = timed_frame(&mut app.rt, FRAME_120);
         let deadline = start + crate::test_app::NEVER;
         while !answered(&app.rt) {
-            app.wait(deadline, &format!("{query:?}'s hits"));
+            assert!(app.wait(deadline), "no {query:?}'s hits within {:?}", crate::test_app::NEVER);
             ms += timed_frame(&mut app.rt, FRAME_120);
         }
         times.push(ms);

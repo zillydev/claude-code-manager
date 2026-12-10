@@ -127,7 +127,7 @@ pub const INTERRUPT: &str = "\"subtype\":\"interrupt\"";
 /// `seed` with fixture `name`'s turn running until a Stop: its host plays a recorded turn that streams some text and
 /// then waits for the interrupt, which it answers by ending the turn. The CLI's stdin is logged (`TestApp::wire`).
 pub fn stoppable(seed: Seed, name: &str) -> TestApp {
-    let mut app = seed.replay(name, Replay::new("claude-wire/turn-interrupt-text").logged()).start();
+    let mut app = seed.replay(name, Replay::new("claude-wire/turn-interrupt-text")).start();
     app.send(name, "Explain it slowly.");
     app.until_host(name, ccm_domain::SessionState::Running);
     app

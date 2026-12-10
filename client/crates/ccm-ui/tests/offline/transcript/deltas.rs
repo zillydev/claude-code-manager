@@ -2,15 +2,13 @@
 //! result, landing in a later delta than its call, settles the call already drawn; the same delta twice changes
 //! nothing.
 
-use std::io::Write;
-
 use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, TurnKind};
 use ccm_ui::state::WindowEvent;
 use serde_json::Value;
 
 use super::{drawn_rows, open, opened};
 use crate::support::{Seed, settle};
-use crate::test_app::session_file;
+use crate::test_app::{append, session_file};
 
 fn result_text(rt: &rune::Runtime<ccm_ui::State>, at: usize) -> Option<String> {
     let t = rt.state.transcript()?;
@@ -70,8 +68,7 @@ fn the_file_growing_adds_rows_and_grows_the_last_reply_in_place() {
     prompt["parentUuid"] = "6a3f4c1e-0000-4000-8000-000000000001".into();
     prompt["message"]["content"] = "Thanks.".into();
     prompt["promptId"] = "6a3f4c1e-0000-4000-8000-000000000003".into();
-    let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap_or_else(|e| panic!("{e}"));
-    writeln!(out, "{more}\n{prompt}").unwrap_or_else(|e| panic!("{e}"));
+    append(&file, &format!("{more}\n{prompt}\n"));
     app.poll_until("the grown file", |rt| drawn_rows(rt).len() == before.len() + 1);
     settle(&mut app.rt);
     let after: Vec<String> = drawn_rows(&app.rt).into_iter().map(|(k, _)| k).collect();

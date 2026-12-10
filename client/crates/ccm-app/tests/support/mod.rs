@@ -177,7 +177,7 @@ pub struct Run {
     pub stderr: String,
     /// The laid-out sessions' ids by fixture name.
     pub ids: Ids,
-    /// Every line a logged replay (`Replay::logged`) was sent, by the play it ran for (`agy`, `any-claude`, a session id).
+    /// Every line each replay was sent, by the play it ran for (`agy`, `any-claude`, a session id).
     pub wire: BTreeMap<String, Vec<Value>>,
 }
 
@@ -346,7 +346,7 @@ pub fn render(job: &Job) -> Run {
     Run { png, tree, stderr, ids, wire: wire(&dir.join("cli")) }
 }
 
-/// The lines each logged replay under `cli` was sent, by play.
+/// The lines each replay under `cli` was sent, by play.
 fn wire(cli: &Path) -> BTreeMap<String, Vec<Value>> {
     let logs = std::fs::read_dir(cli).unwrap_or_else(|e| panic!("{}: {e}", cli.display())).filter_map(Result::ok).map(|e| e.path());
     let logs = logs.filter_map(|path| Some((path.file_name()?.to_str()?.strip_prefix("stdin-")?.strip_suffix(".log")?.to_owned(), path)));

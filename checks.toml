@@ -5,6 +5,8 @@
 timers = ["crates/app/frontend/src/lib/time.ts"]
 tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
 rust-sleeps = ["client/crates/ccm-core/src/timing.rs"]
+# Each closes the handle before it returns.
+rust-test-held-append = ["client/crates/ccm-ui/tests/support/mod.rs", "client/crates/ccm-core/tests/offline/store.rs"]
 # Each holds crate::support::gpu_slot::take() around its draw.
 rust-test-gpu-slot = [
   "client/crates/ccm-ui/tests/offline/pictures/mod.rs",
@@ -219,6 +221,17 @@ message = """
 A test that draws on the GPU holds one of this Mac's GPU slots while it draws (let _slot = gpu_slot::take(), from
 ccm-ui/tests/shared/gpu_slot.rs): sibling worktrees' suites run at once, and without the cap macOS resets the GPU and
 kills innocent runs. Take the slot around the draw, then add the file to [allow] rust-test-gpu-slot in checks.toml.
+"""
+
+[[rule]]
+id = "rust-test-held-append"
+pattern = '\bOpenOptions::new\(\)\s*\.append\(true\)'
+include = ["client/crates/*/tests/**/*.rs"]
+message = """
+Append to a session file in a test through the helper that closes it (crate::test_app::append in ccm-ui, append in
+ccm-core's tests/offline/store.rs), as the Claude CLI does. macOS reports no write through a handle still open, so a
+live tail never wakes for one, and a test that holds it open passes only when the tail's first read happens to come
+after the write (kb macos/fsevents-open-file-writes).
 """
 
 [[rule]]

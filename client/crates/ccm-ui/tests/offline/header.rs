@@ -22,10 +22,7 @@ fn open_one(app: &mut TestApp) -> SessionRow {
         panic!("no session with a branch")
     };
     click(&mut app.rt, &format!("session:{}", r.id));
-    let id = r.id.clone();
-    app.pump_until("its transcript", |rt| {
-        rt.state.transcript_view().session() == Some(&id) && !rt.state.transcript_view().turns().is_empty()
-    });
+    app.until_shown(&r.id);
     r
 }
 

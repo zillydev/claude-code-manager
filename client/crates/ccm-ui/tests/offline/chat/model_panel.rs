@@ -18,7 +18,7 @@ const MODE: &str = "set_permission_mode";
 
 /// `seed` with `HOSTED` after a turn on its own host, the caret in its box.
 fn hosted(seed: Seed) -> TestApp {
-    let mut app = seed.replay(HOSTED, Replay::new("claude-wire/turn-reply").logged()).start();
+    let mut app = seed.replay(HOSTED, Replay::new("claude-wire/turn-reply")).start();
     show(&mut app, HOSTED);
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);

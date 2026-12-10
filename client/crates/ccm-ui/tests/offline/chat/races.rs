@@ -22,7 +22,7 @@ const NOW: &str = "Reply with exactly: sent-now";
 #[test]
 fn a_stop_while_the_host_starts_keeps_the_draft_and_hands_the_prompt_back_ahead_of_it() {
     // Held before it answers `initialize`: the host is still starting and has taken no prompt.
-    let play = Replay::new("claude-wire/turn-reply").hold("start", "\"commands\":[").logged();
+    let play = Replay::new("claude-wire/turn-reply").hold("start", "\"commands\":[");
     let mut app = Seed::new().replay(HOSTED, play).start();
     show(&mut app, HOSTED);
     type_text(&mut app.rt, "Start the work.");
@@ -111,7 +111,7 @@ fn a_draft_typed_behind_a_new_sessions_first_turn_stays_with_the_session_when_le
 
 #[test]
 fn ctrl_enter_with_text_while_a_turn_runs_queues_it_and_sends_it_now() {
-    let mut app = sent(Seed::new(), Replay::new(QUEUE).logged(), FIRST, Running);
+    let mut app = sent(Seed::new(), Replay::new(QUEUE), FIRST, Running);
     type_text(&mut app.rt, NOW);
     press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
@@ -132,7 +132,7 @@ fn ctrl_enter_before_the_cli_says_its_turn_runs_still_sends_it_now() {
 /// A turn on the session's own host, so it knows the commands that CLI listed; a word it does not list is refused.
 #[test]
 fn a_command_claude_does_not_list_goes_out_by_send_anyway() {
-    let mut app = sent(Seed::new(), Replay::new("claude-wire/turn-reply").logged(), "Go on.", Idle);
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/turn-reply"), "Go on.", Idle);
     app.pump_until("the commands its CLI listed", |rt| rt.state.chat().is_some_and(|c| c.own_info));
     type_text(&mut app.rt, "/frobnicate now");
     assert!(app.rt.state.chat.slash.is_none(), "the caret left the command word, so the menu closed");

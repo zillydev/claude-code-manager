@@ -15,7 +15,7 @@ fn ctrl_c(rt: &mut Runtime<State>) {
 
 #[test]
 fn keys_between_turns_leave_claudes_background_task_alone() {
-    let play = Replay::new("claude-wire/background").hold("task", "\"subtype\":\"task_updated\"").logged();
+    let play = Replay::new("claude-wire/background").hold("task", "\"subtype\":\"task_updated\"");
     let mut app = Seed::new().replay(HOSTED, play).start();
     show(&mut app, HOSTED);
     type_text(&mut app.rt, "Start the dev server in the background.");

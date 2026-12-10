@@ -7,7 +7,7 @@ use crate::support::{BEFORE_RESULT, Replay, Seed, click, elements, rect, rect_in
 use ccm_domain::SessionState::{Idle, Running};
 
 /// `turn-reply` dying with 134 (an abort) before its result, held there (hold `end`) so the turn stays Running until
-/// the test releases it: mid-turn. Not logged: behind `tee` its exit would wait on stdin.
+/// the test releases it: mid-turn.
 fn crashing() -> Replay {
     Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).flags(&["--exit-code", "134", "--before", BEFORE_RESULT])
 }

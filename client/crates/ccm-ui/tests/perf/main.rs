@@ -53,13 +53,10 @@ pub fn opened(name: &str, size: (f32, f32)) -> TestApp {
 /// `seed` started with fixture `name` opened from the list and its landing settled.
 pub fn opened_in(seed: Seed, name: &str) -> TestApp {
     let mut app = seed.start();
-    let id = app.id(name).to_owned();
-    let key = format!("session:{id}");
+    let key = app.row(name);
     reveal(&mut app.rt, &key);
     click(&mut app.rt, &key);
-    app.pump_until(&format!("{name}'s transcript"), |rt| {
-        rt.state.transcript_view().session().is_some_and(|s| s.as_str() == id) && !rt.state.transcript_view().turns().is_empty()
-    });
+    app.until_shown(&app.sid(name));
     settle(&mut app.rt);
     app
 }

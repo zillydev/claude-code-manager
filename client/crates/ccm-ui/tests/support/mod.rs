@@ -36,6 +36,10 @@ pub const NEVER: Duration = Duration::from_secs(20);
 /// How long the backend must stay quiet before `pump_until` moves the clocks on to a timer.
 const QUIET: Duration = Duration::from_millis(25);
 
+/// How many of each replay's last stdin lines, and how much of each, a timed-out wait on a host reports.
+const REPORT_LINES: usize = 40;
+const REPORT_WIDTH: usize = 240;
+
 /// At most this many frames settle a started app's first view.
 const SETTLE_FRAMES: usize = 8;
 
@@ -387,13 +391,44 @@ impl TestApp {
         prompt
     }
 
-    /// Frames until fixture `name`'s host is live and `state`.
+    /// Frames until fixture `name`'s host is live and `state`; failing, says how far its start got.
     pub fn until_host(&mut self, name: &str, state: ccm_domain::SessionState) {
         let id = self.sid(name);
-        let live = |rt: &Runtime<State>| {
+        let live = |rt: &Runtime<State>, _: &[&mut Runtime<State>]| {
             rt.state.activity(&id).is_some_and(|a| a.phase == ccm_domain::backend::chat::HostPhase::Live && a.state == state)
         };
-        self.pump_until(&format!("{name}'s host {state:?}"), live);
+        if !self.pump_within(&mut [], live) {
+            panic!("no {name}'s host {state:?} within {NEVER:?}\n{}", self.host_report(&id));
+        }
+    }
+
+    /// What the window holds of `id`'s host, and the last lines each replay read: a handshake (`initialize`,
+    /// `get_settings`) and prompt the CLI never read put a stalled start in the host, ones it read put it in the replay.
+    fn host_report(&self, id: &SessionId) -> String {
+        let fold = self
+            .rt
+            .state
+            .data()
+            .chat_of(id)
+            .map(|c| format!("phase {:?}, run {:?}, exit {:?}, failure {:?}", c.phase, c.run, c.exit, c.failure));
+        let mut report = format!("activity: {:?}\nfold: {}", self.rt.state.activity(id), fold.as_deref().unwrap_or("none"));
+        let cli = self.config.path().join("cli");
+        let mut logs: Vec<PathBuf> =
+            std::fs::read_dir(&cli).map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+        logs.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("stdin-")));
+        logs.sort();
+        if logs.is_empty() {
+            report.push_str(&format!("\nno replay read anything under {}", cli.display()));
+        }
+        for log in logs {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            report.push_str(&format!("\n{} ({} lines read):", log.display(), lines.len()));
+            for line in &lines[lines.len().saturating_sub(REPORT_LINES)..] {
+                report.push_str(&format!("\n  {}", line.chars().take(REPORT_WIDTH).collect::<String>()));
+            }
+        }
+        report
     }
 
     /// A newer reply lands in fixture `name`'s file while the app runs, as its CLI would write one, so the session reads
@@ -410,8 +445,7 @@ impl TestApp {
         reply["uuid"] = format!("{:08x}-0000-4000-8000-{:012x}", now & 0xffff_ffff, now & 0xffff_ffff_ffff).into();
         reply["parentUuid"] = parent.into();
         reply["timestamp"] = fixtures::iso(now).into();
-        let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        std::io::Write::write_all(&mut out, format!("{reply}\n").as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        append(&file, &format!("{reply}\n"));
         let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
         self.poll_until(&format!("{name}'s newer turn"), |rt| last(rt) == Some(now));
         self.settle();
@@ -448,8 +482,8 @@ impl TestApp {
         self.settle();
     }
 
-    /// Frames until no backend event waits and the view asks for no more: what the backend still had to say from
-    /// earlier work (an open, a load) has landed.
+    /// Frames until no backend event waits and the view asks for no more. Only wakes already queued are drained: an
+    /// answer the backend has not sent yet lands later, so wait for it by name (`until_shown`).
     pub fn quiet(&mut self) {
         for _ in 0..SETTLE_FRAMES * 4 {
             let woke = self.wakes.try_recv().is_ok();
@@ -468,7 +502,17 @@ impl TestApp {
         }
     }
 
-    /// Every line fixture `name`'s CLI was sent so far, when its `Replay` is `logged`.
+    /// Frames until session `id` shows whole: its transcript's turns, and its chat fold from the snapshot the same press
+    /// asked its host for, which the hosts thread answers apart from the transcript and may send later under load.
+    pub fn until_shown(&mut self, id: &SessionId) {
+        let shown = |rt: &Runtime<State>| {
+            let tv = rt.state.transcript_view();
+            tv.session() == Some(id) && !tv.turns().is_empty() && rt.state.data().chat_of(id).is_some()
+        };
+        self.pump_until(&format!("{id}'s transcript and chat"), shown);
+    }
+
+    /// Every line fixture `name`'s CLI was sent so far.
     pub fn wire(&self, name: &str) -> String {
         let log = self.config.path().join("cli").join(format!("stdin-{}.log", self.id(name)));
         std::fs::read_to_string(log).unwrap_or_default()
@@ -510,6 +554,13 @@ impl TestApp {
         what: &str,
         done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool,
     ) {
+        if !self.pump_within(others, done) {
+            panic!("no {what} within {NEVER:?}");
+        }
+    }
+
+    /// `pump_with`'s frames: true once `done` holds, false at `NEVER`.
+    fn pump_within(&mut self, others: &mut [&mut Runtime<State>], done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool) -> bool {
         let deadline = Instant::now() + NEVER;
         loop {
             self.rt.frame(0.0);
@@ -517,11 +568,11 @@ impl TestApp {
                 rt.frame(0.0);
             });
             if done(&self.rt, others) {
-                return;
+                return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                panic!("no {what} within {NEVER:?}");
+                return false;
             }
             // The backend goes first: time moves on only once it has been quiet a moment, so a replay still writing
             // lands before any timer fires.
@@ -533,7 +584,9 @@ impl TestApp {
             let windows = || std::iter::once(&self.rt).chain(others.iter().map(|rt| &**rt));
             let step = windows().filter_map(|rt| rt.wake_deadline().map(|due| due - rt.clock)).filter(|dt| *dt > 0.0).reduce(f64::min);
             let Some(step) = step else {
-                self.wait(deadline, what);
+                if !self.wait(deadline) {
+                    return false;
+                }
                 continue;
             };
             self.rt.frame(step);
@@ -544,11 +597,9 @@ impl TestApp {
         }
     }
 
-    /// Blocks until the backend has events for the window (a frame takes them), failing as `what` at `deadline`.
-    pub fn wait(&self, deadline: Instant, what: &str) {
-        if self.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
-            panic!("no {what} within {NEVER:?}");
-        }
+    /// Blocks until the backend has events for the window (a frame takes them); false at `deadline`.
+    pub fn wait(&self, deadline: Instant) -> bool {
+        self.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok()
     }
 
     /// Re-reads the store now (the poller has no timer here), then runs frames until `done` holds.
@@ -579,6 +630,13 @@ pub fn session_file(root: &Path, id: &str) -> PathBuf {
     let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
     let found = dirs.filter_map(Result::ok).map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
     found.unwrap_or_else(|| panic!("no file for {id} under {}", projects.display()))
+}
+
+/// Appends `text` to session file `file` and closes it, as Claude Code writes its `.jsonl`: macOS reports no write
+/// through a handle still open, so a live tail would never wake for it (kb `macos/fsevents-open-file-writes`).
+pub fn append(file: &Path, text: &str) {
+    let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    std::io::Write::write_all(&mut out, text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
 }
 
 /// Moves session `id`'s file under `root` to the folder `cwd` (made on disk), as if it had been run there: a second
@@ -659,8 +717,7 @@ fn init_shared(include_long: bool) -> SharedLayout {
     }
     let dir = tempfile::Builder::new().prefix("ccm-fixtures-").tempdir_in(parent).unwrap_or_else(|e| panic!("tempdir: {e}"));
     let root = dir.keep().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
-    let lock = std::fs::File::create(root.join(".lock")).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
-    lock.try_lock().unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+    let lock = claim(&root);
     let mut ids = fixtures::lay_out(&root);
     if include_long {
         ids.insert("long".into(), fixtures::long_session(&root, 2_000));
@@ -680,6 +737,17 @@ fn init_shared(include_long: bool) -> SharedLayout {
     }
     register_atexit();
     SharedLayout { root, ids, cache_db, open_cache: Arc::new(OpenCache::new()), _lock: lock }
+}
+
+/// `root`'s `.lock`, locked before any other process's sweep can open it: made under a name the sweep never opens and
+/// renamed into place locked. A sweep that took it between its creation and its lock would remove the layout while
+/// this process lays it out, where APFS fails the next `mkdir` with EINVAL (kb `macos/apfs-mkdir-einval-removed-dir`).
+fn claim(root: &Path) -> std::fs::File {
+    let (new, lock_path) = (root.join(".lock.new"), root.join(".lock"));
+    let lock = std::fs::File::create(&new).unwrap_or_else(|e| panic!("{}: {e}", new.display()));
+    lock.try_lock().unwrap_or_else(|e| panic!("{}: {e}", new.display()));
+    std::fs::rename(&new, &lock_path).unwrap_or_else(|e| panic!("{}: {e}", lock_path.display()));
+    lock
 }
 
 fn shared() -> &'static SharedLayout {

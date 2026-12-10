@@ -37,13 +37,10 @@ pub const FRAME: f64 = 1.0 / 60.0;
 
 /// Presses fixture `name`'s session in the list, waits for its transcript and lets it settle.
 pub fn open(app: &mut TestApp, name: &str) {
-    let id = app.id(name).to_owned();
-    let key = format!("session:{id}");
+    let key = app.row(name);
     reveal(&mut app.rt, &key);
     click(&mut app.rt, &key);
-    app.pump_until(&format!("{name}'s transcript"), |rt| {
-        rt.state.transcript_view().session().is_some_and(|s| s.as_str() == id) && !rt.state.transcript_view().turns().is_empty()
-    });
+    app.until_shown(&app.sid(name));
     settle(&mut app.rt);
 }
 

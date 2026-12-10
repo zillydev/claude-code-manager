@@ -35,9 +35,9 @@ pub const HOSTED: &str = "inbox/dark";
 pub const ANSWER: &str = "\"type\":\"control_response\"";
 pub const PROMPT: &str = "\"type\":\"user\"";
 
-/// `seed` with `HOSTED`'s host playing `trace` (logged), shown with the caret in its box.
+/// `seed` with `HOSTED`'s host playing `trace`, shown with the caret in its box.
 pub fn hosting(seed: Seed, trace: &str) -> TestApp {
-    let mut app = seed.replay(HOSTED, Replay::new(trace).logged()).start();
+    let mut app = seed.replay(HOSTED, Replay::new(trace)).start();
     show(&mut app, HOSTED);
     app
 }
@@ -59,10 +59,10 @@ pub fn sent(seed: Seed, play: Replay, text: &str, state: SessionState) -> TestAp
     app
 }
 
-/// `HOSTED`'s host playing `trace` (logged) held before its CLI says its first turn runs (hold `running`), `text` sent:
+/// `HOSTED`'s host playing `trace` held before its CLI says its first turn runs (hold `running`), `text` sent:
 /// the CLI has the prompt and the box's run is still idle, the turn on its way.
 pub fn on_its_way(trace: &str, text: &str) -> TestApp {
-    let mut app = Seed::new().replay(HOSTED, Replay::new(trace).hold("running", BEFORE_RUNNING).logged()).start();
+    let mut app = Seed::new().replay(HOSTED, Replay::new(trace).hold("running", BEFORE_RUNNING)).start();
     show(&mut app, HOSTED);
     type_text(&mut app.rt, text);
     enter(&mut app.rt);

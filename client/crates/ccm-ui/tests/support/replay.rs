@@ -1,6 +1,7 @@
 //! The CLIs a `TestApp` runs: `ccm-replay` playing a recorded trace from `ccm-core/tests/fixtures/`, chosen per session
-//! (the `--resume`/`--session-id` it is started with) or for any session, each hold released through its own FIFO.
-//! A session no trace names starts nothing (`exit 1`), as `/usr/bin/false` did.
+//! (the `--resume`/`--session-id` it is started with) or for any session, each hold released through its own FIFO and
+//! every line it reads kept in `stdin-<who>.log` beside the scripts (`TestApp::wire`). A session no trace names starts
+//! nothing (`exit 1`), as `/usr/bin/false` did.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,27 +16,19 @@ pub struct Replay {
     trace: String,
     flags: Vec<String>,
     holds: Vec<String>,
-    logged: bool,
 }
 
 impl Replay {
     /// `trace` under the fixture root, without `.jsonl` (`claude-wire/turn-reply`, `agy-wire/acp-session`), or an
     /// absolute path to a trace a test wrote.
     pub fn new(trace: &str) -> Replay {
-        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), logged: false }
+        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new() }
     }
 
     /// Waits before the output line containing `before` until the test lets hold `name` go (`TestApp::release`).
     pub fn hold(mut self, name: &str, before: &str) -> Replay {
         self.flags.extend(["--hold-before".to_owned(), before.to_owned(), "--release".to_owned(), format!("@{name}")]);
         self.holds.push(name.to_owned());
-        self
-    }
-
-    /// Keeps every line the CLI is sent in `stdin-<who>.log` beside the scripts (`TestApp::wire`). The replay runs
-    /// behind `tee` rather than as the script's own process, so a case about its exit status leaves this off.
-    pub fn logged(mut self) -> Replay {
-        self.logged = true;
         self
     }
 
@@ -90,14 +83,9 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
             };
             args.push(quote(&arg));
         }
-        let run = format!("{} {} \"$@\"", quote(&bin.display().to_string()), args.join(" "));
-        let body = if play.logged {
-            let log = quote(&dir.join(format!("stdin-{name}.log")).display().to_string());
-            format!("tee -a {log} | {run}")
-        } else {
-            format!("exec {run}")
-        };
-        executable(&scripts.join(name), &format!("#!/bin/sh\n{body}\n"));
+        args.extend(["--log".to_owned(), quote(&dir.join(format!("stdin-{name}.log")).display().to_string())]);
+        let run = format!("exec {} {} \"$@\"", quote(&bin.display().to_string()), args.join(" "));
+        executable(&scripts.join(name), &format!("#!/bin/sh\n{run}\n"));
     }
     let plays_dir = quote(&scripts.display().to_string());
     let claude = format!(

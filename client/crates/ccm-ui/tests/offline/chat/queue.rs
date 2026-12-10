@@ -26,7 +26,7 @@ fn key(rt: &mut Runtime<State>, k: Key) {
 
 #[test]
 fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves() {
-    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw").logged(), "Count to three hundred.", Running);
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
         enter(&mut app.rt);
@@ -57,7 +57,7 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
 /// Backspace withdraws it.
 #[test]
 fn keys_on_a_row_still_sending_leave_it_be() {
-    let play = Replay::new("claude-wire/queue-withdraw").hold("queued", FOLLOW_UPS_QUEUED).logged();
+    let play = Replay::new("claude-wire/queue-withdraw").hold("queued", FOLLOW_UPS_QUEUED);
     let mut app = sent(Seed::new(), play, "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
@@ -107,7 +107,7 @@ fn follow_ups_sent_before_the_cli_says_it_runs_wait_in_the_tray() {
 /// prompt comes back into the box that asked for it, not to recall, and Claude is asked once.
 #[test]
 fn a_second_windows_withdraw_never_redirects_an_edit_in_flight() {
-    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw").logged(), "Count to three hundred.", Running);
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
         enter(&mut app.rt);

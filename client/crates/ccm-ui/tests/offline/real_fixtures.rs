@@ -4,22 +4,16 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
-use ccm_ui::State;
-use rune::Runtime;
 
 use crate::support::{click, reveal};
 use crate::test_app::{TestApp, long_session};
 
 /// Opens fixture `name`'s session from the list and waits until its turns have loaded.
 fn open(app: &mut TestApp, name: &str) -> Vec<Turn> {
-    let id = app.id(name).to_owned();
-    let key = format!("session:{id}");
+    let key = app.row(name);
     reveal(&mut app.rt, &key);
     click(&mut app.rt, &key);
-    let shown = |rt: &Runtime<State>| {
-        rt.state.transcript_view().session().is_some_and(|s| s.as_str() == id) && !rt.state.transcript_view().turns().is_empty()
-    };
-    app.pump_until(&format!("{name}'s turns"), shown);
+    app.until_shown(&app.sid(name));
     app.rt.state.transcript_view().turns().to_vec()
 }
 
