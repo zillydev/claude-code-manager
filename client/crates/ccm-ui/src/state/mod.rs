@@ -43,6 +43,7 @@ use ccm_domain::{SessionId, SessionRow, WindowKey};
 use rune::ColorScheme;
 
 pub use catalog::{Data, Deleted, Failure, Preview, Versions};
+pub use details::Copied;
 pub use editors::{Edit, Editor, EditorState};
 pub use find::{FindState, ResultRow};
 pub use find_bar::{FindBar, Toggle};
@@ -127,8 +128,8 @@ pub struct State {
     transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
     link_refused: Option<String>,
-    /// The resume command went to the clipboard: for a moment, Details says so.
-    copied: Option<moment::Moment<()>>,
+    /// The session's id or resume command went to the clipboard: for a moment, its `copy` says so.
+    copied: Option<moment::Moment<Copied>>,
     /// The fork this window asked for, and what came of the last one.
     fork: fork::Forking,
     /// Copy as image: the capture running, and for a moment how the last one went.

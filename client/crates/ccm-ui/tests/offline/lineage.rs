@@ -120,10 +120,10 @@ fn details_shows_the_transcripts_figures_and_the_note_in_its_band() {
     assert_eq!(tree.text("details-lifetime"), Some(life.processed.as_str()));
     assert!(tree.has("details-duration"));
     assert_eq!(tree.text("details-note"), Some("Note: Keep the lantern fork."));
-    click(&mut app.rt, "details-copy-resume");
-    assert_eq!(elements(&app.rt).texts_under("details-copy-resume").first().copied(), Some("copied ✓"));
-    assert_eq!(board.text().map(|t| t.to_string()), Some(ccm_ui::state::resume_command(ccm_domain::Provider::Claude, &id)));
+    click(&mut app.rt, "details-copy-id");
+    assert_eq!(elements(&app.rt).texts_under("details-copy-id").first().copied(), Some("copied ✓"));
+    assert_eq!(board.text().map(|t| t.to_string()), Some(id.to_string()));
     app.rt.frame(1.3);
     settle(&mut app.rt);
-    assert_eq!(elements(&app.rt).texts_under("details-copy-resume").first().copied(), Some("copy"), "the note goes after a moment");
+    assert_eq!(elements(&app.rt).texts_under("details-copy-id").first().copied(), Some("copy"), "the note goes after a moment");
 }

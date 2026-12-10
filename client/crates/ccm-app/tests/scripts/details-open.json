@@ -1,0 +1,6 @@
+[
+  {"t": 0.0, "focus": true},
+  {"t": 0.1, "type": "tap", "key": "session:c9dc5c59-a34f-436d-a890-e2908cc6144c", "wait_s": 20},
+  {"t": 1.0, "type": "tap", "key": "header-details", "wait_s": 5},
+  {"t": 1.5, "type": "mark", "name": "end"}
+]

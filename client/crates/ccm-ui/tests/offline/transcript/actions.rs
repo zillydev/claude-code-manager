@@ -216,6 +216,12 @@ fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<State>, &str)) {
     assert!(elements(&app.rt).has("fork-banner"), "✓ New session created");
     assert!(elements(&app.rt).texts_under("fork-banner").iter().any(|t| t.contains(made.as_str())), "with its resume command");
     assert!(!elements(&other).has("fork-banner"), "the other window says nothing of it");
+    let board = rune::clipboard::memory();
+    app.rt.use_clipboard(&board);
+    click(&mut app.rt, "fork-copy");
+    let resume = app.rt.state.active().map(|r| ccm_ui::state::resume_command(r.provider, &r.id));
+    assert_eq!(board.text().map(|t| t.to_string()), resume, "the banner's copy is the resume command");
+    assert_eq!(elements(&app.rt).texts_under("fork-copy").first().copied(), Some("copied ✓"));
     click(&mut app.rt, "fork-dismiss");
     assert!(!elements(&app.rt).has("fork-banner"));
 }

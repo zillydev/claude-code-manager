@@ -390,6 +390,7 @@ pub fn parse_tree(raw: &str) -> Elements {
                 label: text(&e["label"]),
                 top: e["rect"][1].as_f64().unwrap_or_default(),
                 width: e["rect"][2].as_f64().unwrap_or_default(),
+                baseline: e["baseline"].as_f64(),
                 exiting: e["exiting"] == true,
             })
             .collect(),

@@ -35,7 +35,7 @@ pub fn state_status(state: SessionState) -> Status {
     }
 }
 
-/// The shell command that resumes `id` in its CLI, as the Details popover copies it.
+/// The shell command that resumes `id` in its CLI, as the fork banner shows and copies it.
 pub fn resume_command(provider: Provider, id: &SessionId) -> String {
     match provider {
         Provider::Claude => format!("claude --resume {id}"),

@@ -9,7 +9,7 @@ use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
 
 use super::parts::{menu_surface, small_button};
 use crate::list::paths::abbreviate;
-use crate::state::{State, keys, resume_command};
+use crate::state::{Copied, State, keys};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, radii, size};
 
@@ -21,9 +21,9 @@ pub const HEADER: &str = "session-header";
 pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let r = s.active()?;
     let p = t.p;
-    let resume = resume_command(r.provider, &r.id);
-    let copy = small_button("details-copy-resume", if s.resume_copied() { "copied ✓" } else { "copy" }, &format!("Copy: {resume}"), t)
-        .on_press(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
+    let says = if s.copied(Copied::SessionId) { "copied ✓" } else { "copy" };
+    let copy = small_button("details-copy-id", says, &format!("Copy session id: {}", r.id), t)
+        .on_press(|s: &mut State, tx: &mut Tx| s.copy_session_id(tx));
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
     let mut lines = vec![("session", row().gap(t.space.sm).center_y().child(id).child(copy))];
@@ -88,9 +88,11 @@ fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
     row().w_full().flex_wrap().gap(t.space.md).child(figure).child(text(what.to_owned()).font(t.font.control).color(t.p.muted))
 }
 
-/// One line of the popover: its dim label, right-aligned in a column `label_w` wide, then its value.
+/// One line of the popover: its dim label, right-aligned in a column `label_w` wide, on the first baseline of its value
+/// (the Tauri grid's `items-baseline`), so a mono value, a wrapped one or the id centred on its `copy` all line up.
 fn fact(label: &str, value: El, label_w: f32, t: &Theme) -> El {
     let says = text(label.to_owned()).key("label").font(t.font.control).color(t.p.muted);
-    let label = row().key("label-column").w(label_w).justify_end().child(says);
-    row().w_full().gap(t.space.md).child(label).child(col().grow(size::FILL).min_w(size::ZERO).child(value))
+    let column = row().key("label-column").w(label_w).justify_end().child(says);
+    let value = col().grow(size::FILL).min_w(size::ZERO).child(value);
+    row().key(format!("fact-{label}")).w_full().gap(t.space.md).items_baseline().child(column).child(value)
 }

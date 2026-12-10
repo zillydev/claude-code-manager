@@ -67,6 +67,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Session Details labels line up with their values (Rune client).** In the Details popover, `session` sits level with the session id beside its `copy` button instead of above it, and every other label (`cwd`, `branch`, `model`, …) sits on the first line of its value.
+- **Session Details' `copy` copies just the session id (Rune client).** The button beside the id in the Details popover puts the bare id on the clipboard instead of `claude --resume <id>`; the new-fork banner's `copy` still gives the resume command.
 - **A streaming Mermaid diagram no longer flashes its source (Rune client).** While a reply writes a ```` ```mermaid ```` block, the space holds empty until the diagram's first complete line, then the diagram draws, with nothing fading or sliding in.
 - **Image files a reply links to or names show as thumbnails (Rune client).** A reply that links to a local image (`[shot.png](file:///…/shot.png)`) or writes a bare absolute or `~/` image path in a sentence or bullet now shows the image's thumbnail right under the paragraph, bullet list or quote that names it, before the reply goes on, and once only when the reply names it again; click one to view it whole. Web addresses, relative paths and names like `a.png.bak` are left alone.
 - **A running Antigravity CLI session keeps its token count.** While `agy` was still writing a reply, its sidebar row and its context size could drop to `0 tok` until the reply finished; they now hold at the last reply's size, and still shrink after a compaction.

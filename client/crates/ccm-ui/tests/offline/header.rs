@@ -98,15 +98,17 @@ fn the_header_says_the_latest_prompt_after_the_name_when_it_says_more() {
 }
 
 #[test]
-fn copy_resume_puts_the_clis_resume_command_on_the_clipboard() {
+fn details_copy_puts_the_bare_session_id_on_the_clipboard() {
     let mut app = inbox();
     let board = rune::clipboard::memory();
     app.rt.use_clipboard(&board);
     let r = open_one(&mut app);
     click(&mut app.rt, "header-details");
-    click(&mut app.rt, "details-copy-resume");
+    let label = format!("Copy session id: {}", r.id);
+    assert_eq!(elements(&app.rt).label("details-copy-id"), Some(label.as_str()));
+    click(&mut app.rt, "details-copy-id");
     app.rt.frame(0.0);
-    assert_eq!(board.text().map(|t| t.to_string()), Some(ccm_ui::state::resume_command(r.provider, &r.id)));
+    assert_eq!(board.text().map(|t| t.to_string()), Some(r.id.to_string()), "the id alone, not `claude --resume <id>`");
 }
 
 #[test]

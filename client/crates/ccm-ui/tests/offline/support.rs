@@ -160,6 +160,7 @@ pub fn elements(rt: &Runtime<State>) -> Elements {
                 label: e.label,
                 top: f64::from(e.rect[1]),
                 width: f64::from(e.rect[2]),
+                baseline: None,
                 exiting: e.exiting,
             })
             .collect(),

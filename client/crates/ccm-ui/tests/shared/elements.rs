@@ -11,6 +11,9 @@ pub struct Element {
     /// The top edge and the width of its layout rect.
     pub top: f64,
     pub width: f64,
+    /// Its first line's alphabetic baseline in window points, which only a `--tree` dump reports.
+    #[allow(dead_code, reason = "only ccm-app's walks over a `--tree` dump read baselines")]
+    pub baseline: Option<f64>,
     /// Still animating out, so no longer part of what the view shows.
     pub exiting: bool,
 }
@@ -50,6 +53,12 @@ impl Elements {
     /// The text of the element keyed `child` under the element keyed `scope`.
     pub fn text_in(&self, scope: &str, child: &str) -> Option<&str> {
         self.under(scope).find(|e| e.key.as_deref() == Some(child))?.text.as_deref()
+    }
+
+    /// The first baseline of the element keyed `child` under the element keyed `scope`.
+    #[allow(dead_code, reason = "only ccm-app's walks over a `--tree` dump read baselines")]
+    pub fn baseline_in(&self, scope: &str, child: &str) -> Option<f64> {
+        self.under(scope).find(|e| e.key.as_deref() == Some(child))?.baseline
     }
 
     /// The label of the element keyed `child` under the element keyed `scope`.

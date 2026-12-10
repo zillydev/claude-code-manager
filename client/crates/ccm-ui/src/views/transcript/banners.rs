@@ -6,7 +6,7 @@
 use ccm_domain::jump::Located;
 use rune::{El, Tx, col, row, text};
 
-use crate::state::{State, resume_command};
+use crate::state::{Copied, State, resume_command};
 use crate::tokens::transcript::BOTTOM_RULE;
 use crate::tokens::{Theme, radii, size};
 use crate::views::parts::button;
@@ -63,7 +63,7 @@ pub fn fork(s: &State, t: &Theme) -> Option<El> {
         .fill(p.bg)
         .scroll_x()
         .child(command);
-    let copy = action("fork-copy", if s.resume_copied() { "copied ✓" } else { "copy" }, t)
+    let copy = action("fork-copy", if s.copied(Copied::Resume) { "copied ✓" } else { "copy" }, t)
         .on_press(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
     let line = row().w_full().pt(t.space.xs).gap(t.space.sm).center_y().child(code).child(copy);
     let boxed = col()
