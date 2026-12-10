@@ -6,6 +6,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod baselines;
 mod chat;
 mod guards;
 mod live_dry;

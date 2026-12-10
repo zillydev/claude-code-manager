@@ -15,7 +15,6 @@ use crate::state::transcript::{FoldKey, ForkChip, OriginSays, Part, Row, TurnRow
 use crate::tokens::glyphs::{FORK, FORKED_FROM};
 use crate::tokens::ink::{ChipTone, Ground};
 use crate::tokens::transcript::{CHIP_MAX_W, LEFT_RULE, TOP_BOTTOM_RULE};
-use crate::tokens::typography::baseline_drop;
 use crate::tokens::{Tone, opacity, radii, size};
 use crate::transcript::find::{Field, SegId};
 use crate::transcript::{peer_opens, task_report};
@@ -32,14 +31,15 @@ pub fn system(tr: &TurnRow, text_: &str, cx: &RowCtx) -> El {
     row().key("system").w_full().opacity(opacity::SYSTEM).child(line.grow(size::FILL).min_w(size::ZERO))
 }
 
-/// `time ⚠ text` in the error colour, flush left.
+/// `time ⚠ text` in the error colour, flush left, the small time on the text's first baseline.
 pub fn api_error(tr: &TurnRow, text_: &str, cx: &RowCtx) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
     row()
         .key("api-error")
         .w_full()
         .gap(cx.c.head_gap)
-        .child(label(&tr.time, "time", f.meta).color(p.muted).pt(baseline_drop(f.meta, f.bubble)))
+        .items_baseline()
+        .child(label(&tr.time, "time", f.meta).color(p.muted))
         .child(label("⚠", "warning-mark", f.bubble).color(p.danger))
         .child(says(text_.trim(), f.bubble, cx).key("text").color(p.danger).grow(size::FILL).min_w(size::ZERO))
 }

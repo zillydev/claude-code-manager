@@ -70,7 +70,7 @@ fn row_ctx(s: &State, t: &Theme) -> Rc<RowCtx> {
 }
 
 /// A row the card's keys choose and, with `press`, a press too (`OptionRow`): the highlighted one on the hover fill inside
-/// a hairline in the accent, a pressable one filled under the pointer.
+/// a hairline in the accent, a pressable one filled under the pointer; its texts share their first baseline.
 fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &Theme) -> El {
     let key_is_first = key == card_option(0);
     let r = row()
@@ -79,7 +79,7 @@ fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &T
         .label(hint.to_owned())
         .checked(active)
         .w_full()
-        .items_start()
+        .items_baseline()
         .gap(t.space.sm)
         .px(t.space.sm)
         .py(t.space.xs)
@@ -107,9 +107,9 @@ fn options(rows: impl Iterator<Item = El>, t: &Theme) -> El {
 /// A row's number (`w-4 text-right tabular-nums`), on its label's baseline; an empty cell as wide when `n` is none.
 fn number(n: Option<usize>, t: &Theme) -> El {
     let f = &t.font.t;
-    let cell = row().key("n").w(t.space.lg).justify_end().pt(crate::tokens::typography::baseline_drop(f.tabular, f.bubble));
+    let cell = row().key("n").w(t.space.lg).justify_end();
     match n {
-        Some(n) => cell.child(text(n.to_string()).font(f.tabular).color(t.p.muted)),
+        Some(n) => cell.child(text(n.to_string()).key("number").font(f.tabular).color(t.p.muted)),
         None => cell,
     }
 }

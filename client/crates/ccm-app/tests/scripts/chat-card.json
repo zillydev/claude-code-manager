@@ -1,0 +1,1 @@
+[{"t": 0.0, "focus": true}, {"t": 0.1, "type": "tap", "key": "session:4427ec26-7d33-4b83-98d4-00d13c2df422", "wait_s": 20}, {"t": 0.8, "type": "tap", "key": "composer"}, {"t": 1.0, "type": "type", "text": "Which one?"}, {"t": 2.2, "type": "key", "name": "Enter"}, {"t": 2.4, "type": "move", "key": "card-keys-armed", "wait_s": 5}, {"t": 2.6, "type": "mark", "name": "card"}]

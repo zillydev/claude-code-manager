@@ -220,20 +220,6 @@ fn transcript(size: f32, ui: Family, mono: Family) -> TranscriptFonts {
     }
 }
 
-/// The UI font's (ascent − descent) / 2 per point of size (SF Pro's hhea metrics), which places a line's baseline.
-const BASELINE_PER_POINT: f32 = 0.355;
-/// Rune's line height when a style sets none.
-const DEFAULT_LEADING: f32 = 1.25;
-
-/// How far `small`'s first baseline sits above `big`'s when both lines start at one top: the padding that puts a small
-/// label on a bigger body's baseline, as the Tauri app's `items-baseline` rows do (Rune rows align boxes, not text).
-pub fn baseline_drop(small: TextStyle, big: TextStyle) -> f32 {
-    let lh = |s: TextStyle| if s.line_height > 0.0 { s.line_height } else { s.size * DEFAULT_LEADING };
-    // A line's baseline is half its leading plus the ascent: lh / 2 + (ascent − descent) / 2 × size.
-    let baseline = |s: TextStyle| lh(s) / 2.0 + s.size * BASELINE_PER_POINT;
-    (baseline(big) - baseline(small)).max(0.0)
-}
-
 pub fn space(density: Density) -> Space {
     let [xxs, xs, sm, md, lg, xl] = SPACE.map(|s| s * density.scale());
     Space { xxs, xs, sm, md, lg, xl }

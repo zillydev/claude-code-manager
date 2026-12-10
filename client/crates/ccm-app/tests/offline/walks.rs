@@ -202,31 +202,3 @@ fn every_script_waits_out_the_first_listing_before_its_first_row() {
         );
     }
 }
-
-/// Each Details fact's value, keyed as the popover keys the text on its first line.
-const FACT_VALUES: [(&str, &str); 7] = [
-    ("session", "details-session"),
-    ("cwd", "details-cwd"),
-    ("branch", "details-branch"),
-    ("model", "model-0"),
-    ("context", "details-context"),
-    ("lifetime", "details-lifetime"),
-    ("duration", "details-duration"),
-];
-
-#[test]
-fn every_details_label_sits_on_its_values_first_baseline() {
-    let run = render(&Job::walk_tall("details-open", Seed::FIXTURES, "details-open.json"));
-    assert!(run.tree.has("details"), "the Details popover opened");
-    let shown: Vec<_> = FACT_VALUES.iter().filter(|(label, _)| run.tree.has(&format!("fact-{label}"))).collect();
-    assert!(shown.len() >= 4 && shown[0].0 == "session", "the id and the transcript's stats show: {shown:?}");
-    for (label, value) in shown {
-        let fact = format!("fact-{label}");
-        let at = |key| run.tree.baseline_in(&fact, key).unwrap_or_else(|| panic!("{fact}: no baseline for {key}"));
-        let (said, says) = (at("label"), at(value));
-        assert!(
-            (said - says).abs() < 0.5,
-            "{label:?} sits at {said}, its value at {says}: `fact` keeps the row `items_baseline`, so a taller value (the id beside its `copy`) cannot push its text off the label's line"
-        );
-    }
-}

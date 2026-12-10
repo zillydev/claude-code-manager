@@ -84,7 +84,7 @@ fn option(
         (false, true) => &SQUARE,
         (false, false) => &CIRCLE,
     };
-    let mark = glyph(icon, CARD_ICON).key("card-mark").mt(t.card_icon_drop()).color(if picked { p.accent } else { p.muted });
+    let mark = glyph(icon, CARD_ICON).key("card-mark").self_start().mt(t.card_icon_drop()).color(if picked { p.accent } else { p.muted });
     let weight = if picked { vec![Span::new(0, o.label.len()).weight(MEDIUM)] } else { Vec::new() };
     let label = rich(o.label.clone(), weight).key("label").w_full().wrap_anywhere().font(t.font.t.bubble).color(p.text);
     let about = o.description.as_ref().map(|d| text(d.clone()).key("about").w_full().wrap_anywhere().font(t.font.t.meta).color(p.muted));
@@ -96,7 +96,7 @@ fn option(
 fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
     let p = t.p;
     let n = q.options.len();
-    let mark = glyph(&PEN_LINE_THIN, CARD_ICON).key("card-mark").mt(t.card_icon_drop()).color(p.muted);
+    let mark = glyph(&PEN_LINE_THIN, CARD_ICON).key("card-mark").self_start().mt(t.card_icon_drop()).color(p.muted);
     let kept = s.typed.get(s.part).and_then(Option::as_deref);
     let (says, press) = match kept {
         Some(kept) => {
