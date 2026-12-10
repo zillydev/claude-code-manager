@@ -185,7 +185,7 @@ impl State {
         self.selection.retain(|id| !sessions.contains(id));
         self.pending_delete = Some((sessions.clone(), self.data.deleted.clone()));
         self.delete_report = None;
-        self.shared.send(Command::Delete { sessions });
+        self.shared.delete(sessions);
     }
 
     pub fn cancel_delete(&mut self) {

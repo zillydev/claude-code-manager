@@ -1,5 +1,5 @@
 //! The CLIs a `TestApp` runs: `ccm-replay` playing a recorded trace from `ccm-core/tests/fixtures/`, chosen per session
-//! (the `--resume`/`--session-id` it is started with) or for any session, each hold released through its own FIFO and
+//! (the `--resume`/`--session-id` it is started with), for a run with no session, or for any session, each hold released through its own FIFO and
 //! every line it reads kept in `stdin-<who>.log` beside the scripts (`TestApp::wire`). A session no trace names starts
 //! nothing (`exit 1`), as `/usr/bin/false` did.
 
@@ -51,6 +51,8 @@ pub enum For {
     Session(String),
     /// Any Claude session no other trace names, a new one included.
     AnyClaude,
+    /// A Claude run with no session (`--resume`/`--session-id`): a probe or a title's, ahead of `AnyClaude`.
+    Hostless,
     /// Every agy session (agy is started without its session id).
     Agy,
     /// Every Codex session (`codex app-server` is started without its thread's id).
@@ -69,6 +71,7 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
         let name = match who {
             For::Session(id) => id.clone(),
             For::AnyClaude => "any-claude".to_owned(),
+            For::Hostless => "hostless".to_owned(),
             For::Agy => "agy".to_owned(),
             For::Codex => "codex".to_owned(),
         };
@@ -94,7 +97,8 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
     let plays_dir = quote(&scripts.display().to_string());
     let claude = format!(
         "#!/bin/sh\nprev=\nfor a in \"$@\"; do\n  case \"$prev\" in --resume|--session-id) id=$a ;; esac\n  prev=$a\ndone\nd={plays_dir}\n\
-         [ -n \"${{id:-}}\" ] && [ -x \"$d/$id\" ] && exec \"$d/$id\" \"$@\"\n[ -x \"$d/any-claude\" ] && exec \"$d/any-claude\" \"$@\"\nexit 1\n"
+         [ -n \"${{id:-}}\" ] && [ -x \"$d/$id\" ] && exec \"$d/$id\" \"$@\"\n\
+         [ -z \"${{id:-}}\" ] && [ -x \"$d/hostless\" ] && exec \"$d/hostless\" \"$@\"\n[ -x \"$d/any-claude\" ] && exec \"$d/any-claude\" \"$@\"\nexit 1\n"
     );
     executable(&dir.join("claude"), &claude);
     for cli in ["agy", "codex"] {

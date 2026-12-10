@@ -210,6 +210,12 @@ pub trait DriverFactory: Send + Sync {
         drop((spec, call));
         Err(DriverError::Unsupported(format!("{} changing its own sessions", provider.as_str())))
     }
+
+    /// Whether a `regenerate_title` from `spec` would run with Claude's titling switched off
+    /// (`claude::titles_opted_out`), which an automatic ask heeds and a manual one does not.
+    fn titles_opted_out(&self, spec: DriverSpec) -> bool {
+        crate::claude::titles_opted_out(&spec)
+    }
 }
 
 /// Runs `ask` on a thread of its own and hands its answer to `done`; a thread that cannot start answers at once with

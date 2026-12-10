@@ -203,6 +203,12 @@ impl Hosts {
         }
     }
 
+    /// Whether Claude's titling is switched off in the environment `regenerate_title` would ask Claude in.
+    pub fn titles_opted_out(&self, session: &SessionId) -> bool {
+        let spec = self.inner.lock().launch.one_shot_spec(Provider::Claude, session);
+        spec.is_ok_and(|spec| self.inner.factory.titles_opted_out(spec))
+    }
+
     /// Whether `session`'s host is in a turn or Agy's detached work now, which its windows' live folds draw as it streams.
     pub fn streams(&self, session: &SessionId) -> bool {
         let state = self.inner.lock();

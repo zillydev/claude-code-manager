@@ -43,7 +43,7 @@ pub fn regenerated_by_a_hostless_claude() {
 
     let session = rig.session();
     let (asked, sent) = (rig.mark(), std::time::Instant::now());
-    rig.send(Command::RegenerateTitle { session: session.clone(), ask: 7 });
+    rig.send(Command::RegenerateTitle { session: session.clone(), ask: 7, automatic: false });
     let at = rig.wait(asked, "the regenerated title", |e| matches!(e, Event::TitleRegenerated { ask: 7, .. }));
     let Event::TitleRegenerated { title, .. } = rig.seen[at].clone() else { panic!("not a TitleRegenerated") };
     let title = title.unwrap_or_else(|why| panic!("no title: {why:?} ({})", why.why()));

@@ -26,7 +26,7 @@ pub mod wire;
 pub use driver::{ClaudeDriver, ClaudeDriverFactory};
 pub use probe::probe;
 pub use retitle::regenerate_title;
-pub use title::title_hint;
+pub use title::{title_hint, titles_opted_out};
 pub use translator::{Fed, Translator};
 
 /// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.

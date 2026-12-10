@@ -87,6 +87,8 @@ pub struct Seed {
     meta: Vec<EditMeta>,
     files: Vec<WriteFiles>,
     plays: Vec<(Play, Replay)>,
+    /// The login shell's variables the CLIs get (`LoginEnv`).
+    login: Vec<(String, String)>,
     clock: i64,
     mounted: bool,
     draw: Option<ccm_ui::state::capture::Draw>,
@@ -96,6 +98,7 @@ pub struct Seed {
 enum Play {
     Fixture(String),
     AnyClaude,
+    Hostless,
     Agy,
     Codex,
 }
@@ -111,6 +114,7 @@ impl Seed {
             meta: Vec::new(),
             files: Vec::new(),
             plays: Vec::new(),
+            login: Vec::new(),
             clock: NOW_MS,
             mounted: true,
             draw: None,
@@ -196,6 +200,18 @@ impl Seed {
         self
     }
 
+    /// `play` for every Claude run with no session: a probe, or a title asked of no host.
+    pub fn replay_hostless(mut self, play: Replay) -> Seed {
+        self.plays.push((Play::Hostless, play));
+        self
+    }
+
+    /// `key` set to `value` in the login shell's environment, which the CLIs get beside the app's own.
+    pub fn login_var(mut self, key: &str, value: &str) -> Seed {
+        self.login.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
     /// `play` for every agy host, which also gives agy a home of its own to run in.
     pub fn replay_agy(mut self, play: Replay) -> Seed {
         self.plays.push((Play::Agy, play));
@@ -227,7 +243,7 @@ impl Seed {
     }
 
     pub fn start(self) -> TestApp {
-        let Seed { size, dark, store, settings, meta, files, plays, clock, mounted, draw } = self;
+        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
         assert!(
             !(appends && matches!(store, Store::Shared | Store::SharedLong)),
@@ -262,6 +278,7 @@ impl Seed {
                 let who = match play {
                     Play::Fixture(name) => For::Session(id_of(&ids, &name).to_owned()),
                     Play::AnyClaude => For::AnyClaude,
+                    Play::Hostless => For::Hostless,
                     Play::Agy => For::Agy,
                     Play::Codex => For::Codex,
                 };
@@ -302,7 +319,7 @@ impl Seed {
             open_cache,
             claude_binary: Some(cli.join("claude")),
             home: Some(root.clone()),
-            login_env: Arc::new(LoginEnv::with_path(None)),
+            login_env: Arc::new(LoginEnv::fixed(login)),
             opener: Arc::new(RecordingOpener::new()),
             dev_build: false,
             local_offset: Arc::new(|_| 0),

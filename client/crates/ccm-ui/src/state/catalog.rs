@@ -2,7 +2,7 @@
 //! the shared lock, each part with its own version, so a window copies it (cheap `Arc` clones) only when a part it
 //! has not seen changed. Bookmark previews are asked for from here too, so windows never ask twice.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use ccm_core::persist::edited;
@@ -149,6 +149,10 @@ pub struct Data {
     pub titles: Arc<BTreeMap<SessionId, Retitle>>,
     /// Titles answered and not yet stored as aliases, which the shared state sends once the fold is done.
     named: Vec<(SessionId, String)>,
+    /// Forks this app run made, until their first model turn ends (`retitle`); never stored, so a restart never asks.
+    armed: HashSet<SessionId>,
+    /// Armed forks whose turn ended, for the shared state to ask quietly once the fold is done.
+    quiet_wanted: Vec<SessionId>,
     pub versions: Versions,
 }
 
@@ -234,12 +238,15 @@ impl Data {
                 }
             }
             Event::Forked { ask, made, .. } => {
+                if let Ok(fork) = &made {
+                    self.arm_title(fork.clone());
+                }
                 let forked = Arc::make_mut(&mut self.forked);
                 forked.insert(ask, made);
                 while forked.len() > FORKS_KEPT {
                     forked.pop_first();
                 }
-                v.outcomes += 1;
+                self.versions.outcomes += 1;
             }
             Event::SessionRekeyed { from, to } => {
                 self.rekey_chat(&from, &to);
@@ -267,9 +274,13 @@ impl Data {
                         _ => None,
                     };
                     let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
+                    let model_turn = matches!(&envelope.event, ChatEvent::TurnEnded { local: false, .. });
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
                     session.apply(envelope.event, self.now_ms);
                     v.chat += 1;
+                    if model_turn {
+                        self.model_turn_ended(&envelope.session);
+                    }
                     self.follow_ultracode(&envelope.session, ultracode);
                     if unspawned {
                         self.unsend(&envelope.session);

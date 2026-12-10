@@ -230,6 +230,20 @@ fn a_session_files_hint_is_its_first_typed_prompt_until_it_holds_a_title() {
 }
 
 #[test]
+fn a_forks_file_hints_no_title_so_its_host_never_writes_its_parents_name_into_it() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let hint = |lines: &[Value]| title_hint(&session_file(dir.path(), "f", lines));
+    // A fork ccm makes (`session::clone`) stamps `forkedFrom` on its deepest copied message, past the first prompt.
+    let stamped = json!({ "forkedFrom": { "sessionId": "parent", "messageUuid": "m1" } });
+    let made_here = [untitled(), vec![user("Then extract the tab bar", &stamped)]].concat();
+    assert_eq!(hint(&made_here), None, "a fork made here");
+    // A `--fork-session` fork names its parent in a `derived-from` line ahead of the copied messages.
+    let derived = json!({ "type": "derived-from", "sessions": [{ "type": "claude_code_session", "id": "parent", "via": "fork" }] });
+    assert_eq!(hint(&[vec![derived], untitled()].concat()), None, "a CLI fork");
+    assert_eq!(title_asks(|spec| resume(spec, &made_here)), Vec::<String>::new(), "its host asks no persist: true title");
+}
+
+#[test]
 fn a_resumed_untitled_session_asks_with_its_files_first_prompt() {
     assert_eq!(title_asks(|spec| resume(spec, &untitled())), ["Rename the sidebar component in the app"]);
 }

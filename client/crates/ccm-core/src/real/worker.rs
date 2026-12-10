@@ -77,7 +77,7 @@ impl Shared {
             },
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
-            Command::RegenerateTitle { session, ask } => self.regenerate_title(session, ask),
+            Command::RegenerateTitle { session, ask, automatic } => self.regenerate_title(session, ask, automatic),
             Command::Delete { sessions } => self.delete(sessions),
             Command::Lineage { session } => {
                 // Lists a session written a moment ago before the tree is built.
@@ -122,8 +122,9 @@ impl Shared {
     }
 
     /// Reads `session`'s slice and asks Claude on a thread of their own, so a long session never holds up the worker
-    /// (a Stop, a transcript switch) and the model is never waited on here.
-    fn regenerate_title(&self, session: SessionId, ask: u64) {
+    /// (a Stop, a transcript switch, the login shell's first probe) and the model is never waited on here. An
+    /// `automatic` ask reads nothing while Claude's titling is switched off.
+    fn regenerate_title(&self, session: SessionId, ask: u64, automatic: bool) {
         let answered = move |session: SessionId, title| Event::TitleRegenerated { session, ask, title };
         let Some(row) = self.row(&session) else {
             let why = format!("no session {session} is listed");
@@ -131,6 +132,9 @@ impl Shared {
         };
         let (slicer, hosts, outbox) = (self.store.title_slicer(), self.hosts.clone(), Arc::clone(&self.outbox));
         let started = thread("ccm-title-slice", move || {
+            if automatic && hosts.titles_opted_out(&row.id) {
+                return outbox.push([answered(row.id, Err(TitleFailure::OptedOut))]);
+            }
             let description = match slicer.slice(&SessionFile::from(&row), row.lineage.fork_boundary.as_deref()) {
                 Ok(Some(description)) => description,
                 Ok(None) => return outbox.push([answered(row.id, Err(TitleFailure::TooShort))]),

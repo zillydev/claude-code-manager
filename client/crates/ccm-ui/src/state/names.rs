@@ -18,7 +18,8 @@ pub struct TitleStatus {
 
 pub fn title_status(data: &Data, session: &SessionId) -> Option<TitleStatus> {
     Some(match data.retitle(session)? {
-        Retitle::Asking(_) => TitleStatus { says: "Regenerating title…".to_owned(), failed: false },
+        Retitle::Asking { quiet: true, .. } => return None,
+        Retitle::Asking { quiet: false, .. } => TitleStatus { says: "Regenerating title…".to_owned(), failed: false },
         Retitle::Failed(why) => TitleStatus { says: format!("Couldn't regenerate: {why}"), failed: true },
     })
 }

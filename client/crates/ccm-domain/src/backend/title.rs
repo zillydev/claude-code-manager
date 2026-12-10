@@ -16,6 +16,8 @@ pub enum TitleFailure {
     TimedOut,
     /// Anything else: Claude refused, ended without answering, or could not start.
     Failed(String),
+    /// An automatic ask while the CLI's environment switches Claude's titling off; a manual one never answers it.
+    OptedOut,
 }
 
 impl TitleFailure {
@@ -27,6 +29,7 @@ impl TitleFailure {
             TitleFailure::SignedOut => "Claude Code is signed out".to_owned(),
             TitleFailure::TimedOut => "timed out".to_owned(),
             TitleFailure::Failed(why) => crate::naming::one_line(why).chars().take(WHY_MAX).collect(),
+            TitleFailure::OptedOut => "Claude Code's titling is switched off".to_owned(),
         }
     }
 }

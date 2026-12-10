@@ -1,11 +1,14 @@
 //! `Command::RegenerateTitle` through `RealBackend`, Claude played by `ccm-replay` from Claude Code 2.1.340's recorded
 //! hostless title run (`claude-wire/regenerate-title`): each provider's session asks with its own turns, a fork's
 //! after its boundary, from a hostless run that starts no host and changes no file; too little conversation answers
-//! without a run, and an unlisted session says so.
+//! without a run, and an unlisted session says so; an automatic ask reads and asks nothing while Claude's titling is
+//! switched off in the CLI's login environment, where a manual one still asks.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use ccm_core::real::LoginEnv;
 use ccm_domain::backend::TitleFailure;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow};
 use claude_code_manager_core::store::agy::testkit::Fixture;
@@ -52,7 +55,11 @@ fn rig(prepare: impl FnOnce(&super::Dirs, &mut ccm_core::real::RealConfig)) -> R
 }
 
 fn regenerate(rig: &mut Rig, session: &SessionId, ask: u64) -> Result<String, TitleFailure> {
-    rig.send(Command::RegenerateTitle { session: session.clone(), ask });
+    ask_title(rig, session, ask, false)
+}
+
+fn ask_title(rig: &mut Rig, session: &SessionId, ask: u64, automatic: bool) -> Result<String, TitleFailure> {
+    rig.send(Command::RegenerateTitle { session: session.clone(), ask, automatic });
     match rig.until("the title", |e| matches!(e, Event::TitleRegenerated { ask: a, .. } if *a == ask)) {
         Event::TitleRegenerated { session: s, title, .. } if s == *session => title,
         other => panic!("{other:?}"),
@@ -140,7 +147,7 @@ fn a_long_sessions_slice_is_read_off_the_worker_and_its_failures_still_answer() 
     let rows = rig.sessions_until("the long session", |rows| rows.iter().any(|r| r.id.as_str() == LONG_ID));
     let file = PathBuf::from(&rows.iter().find(|r| r.id.as_str() == LONG_ID).map(|r| r.file_path.clone()).unwrap_or_default());
     let from = rig.mark();
-    rig.send(Command::RegenerateTitle { session: sid(LONG_ID), ask: 1 });
+    rig.send(Command::RegenerateTitle { session: sid(LONG_ID), ask: 1, automatic: false });
     rig.send(Command::Meta(ccm_domain::backend::MetaCommand::Load));
     rig.until("the title's answer", |e| matches!(e, Event::TitleRegenerated { ask: 1, .. }));
     let order: Vec<&str> = rig.seen[from..]
@@ -157,4 +164,29 @@ fn a_long_sessions_slice_is_read_off_the_worker_and_its_failures_still_answer() 
     std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
     let got = regenerate(&mut rig, &sid(LONG_ID), 2);
     assert!(matches!(&got, Err(TitleFailure::Failed(why)) if !why.is_empty()), "a read that fails says why: {got:?}");
+}
+
+#[test]
+fn an_automatic_ask_reads_nothing_while_claudes_titling_is_switched_off_and_a_manual_one_still_asks() {
+    for (key, value, off) in [
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", true),
+        ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "true", true),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "0", false),
+    ] {
+        let mut rig = rig(|dirs, config| {
+            write_session(&dirs.claude, "-work-app", RICH_ID, RICH);
+            config.login_env = Arc::new(LoginEnv::fixed(vec![(key.to_owned(), value.to_owned())]));
+        });
+        rig.send(Command::LoadSessions);
+        rig.sessions_until("the session", |rows| rows.iter().any(|r| r.id.as_str() == RICH_ID));
+        let log = rig.dirs().bin.join("title.jsonl");
+        let automatic = ask_title(&mut rig, &sid(RICH_ID), 1, true);
+        if off {
+            assert_eq!(automatic, Err(TitleFailure::OptedOut), "{key}={value}");
+            assert!(!log.exists(), "{key}={value}: Claude was never started");
+        } else {
+            assert_eq!(automatic, Ok(RECORDED.to_owned()), "{key}={value} leaves titling on");
+        }
+        assert_eq!(regenerate(&mut rig, &sid(RICH_ID), 2), Ok(RECORDED.to_owned()), "{key}={value}: a manual ask still asks");
+    }
 }

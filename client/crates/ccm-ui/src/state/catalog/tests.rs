@@ -298,7 +298,7 @@ fn a_regenerated_title_goes_out_as_the_alias_once_and_a_failure_stays_to_be_read
     assert_eq!(data.retitle(&s), Some(&Retitle::Failed("timed out".into())));
     assert!(!data.end_title(&sid("other"), true));
     data.asking_title(&s, 3);
-    assert_eq!(data.retitle(&s), Some(&Retitle::Asking(3)), "a retry replaces the failure");
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3, quiet: false }), "a retry replaces the failure");
     assert!(!data.end_title(&s, true), "the menu opening leaves one still out");
     retitled(&mut data, &s, 3, Err(TitleFailure::SignedOut));
     assert!(data.end_title(&s, true), "the menu opening reads the failure away");
@@ -319,7 +319,7 @@ fn an_answer_for_an_ask_a_rename_a_delete_or_a_newer_ask_ended_is_dropped() {
     data.asking_title(&s, 3);
     retitled(&mut data, &s, 2, Ok("Older"));
     assert_eq!(data.take_named(), Vec::new(), "the older ask's answer is dropped");
-    assert_eq!(data.retitle(&s), Some(&Retitle::Asking(3)), "and the newer ask stands");
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3, quiet: false }), "and the newer ask stands");
 
     data.absorb(Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() });
     assert_eq!(data.retitle(&s), None, "a delete clears it");

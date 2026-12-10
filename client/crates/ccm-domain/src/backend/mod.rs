@@ -96,10 +96,12 @@ pub enum Command {
     },
     /// Name `session` anew from its own conversation with one hostless Claude call, whichever CLI it runs on and
     /// whether or not a host runs it; answered by `Event::TitleRegenerated` under the same `ask`. Nothing is written:
-    /// the caller stores the title as the session's alias.
+    /// the caller stores the title as the session's alias. An `automatic` ask (a fork's first own turn) answers
+    /// `TitleFailure::OptedOut` without reading or asking anything when Claude's own titling is switched off.
     RegenerateTitle {
         session: SessionId,
         ask: u64,
+        automatic: bool,
     },
     /// Delete sessions (Claude's to its trash, Agy's permanently, Codex's to its archive). A session whose host is busy
     /// is refused, not closed; an idle host is closed first. Answered by `Event::Deleted`.

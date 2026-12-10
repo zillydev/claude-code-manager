@@ -142,7 +142,26 @@ impl Shared {
     pub(super) fn regenerate_title(&self, session: SessionId) {
         let ask = self.next_number();
         lock(&self.catalog).asking_title(&session, ask);
-        self.send(Command::RegenerateTitle { session, ask });
+        self.send(Command::RegenerateTitle { session, ask, automatic: false });
+        self.wake_all(None);
+    }
+
+    /// Asks quietly for the titles of the forks whose first model turn the last fold ended, each once app-wide.
+    fn title_forks(&self) {
+        let wanted = lock(&self.catalog).take_quiet();
+        for session in wanted {
+            let ask = self.next_number();
+            if lock(&self.catalog).asking_quietly(&session, ask) {
+                self.send(Command::RegenerateTitle { session, ask, automatic: true });
+            }
+        }
+    }
+
+    /// Deletes `sessions`: a title out for any of them ends at once, so an answer folded before `Event::Deleted` never
+    /// writes an alias behind the delete.
+    pub(super) fn delete(&self, sessions: Vec<SessionId>) {
+        lock(&self.catalog).forget_titles(&sessions);
+        self.send(Command::Delete { sessions });
         self.wake_all(None);
     }
 
@@ -386,9 +405,13 @@ impl Shared {
             return;
         }
         let events = self.backend.drain();
-        if events.is_empty() {
-            return;
+        if !events.is_empty() {
+            self.fold(events);
         }
+    }
+
+    /// Folds `events` into the catalog, sends what the fold leaves to send, and delivers the ones addressed to a window.
+    fn fold(&self, events: Vec<Event>) {
         let failed = |name: &str| events.iter().any(|e| matches!(e, Event::Failed { what, .. } if what == name));
         let (unsaved, unwritten) = (failed(SETTINGS_FAILURE), failed(META_FAILURE));
         let rekeyed: Vec<(SessionId, SessionId)> = events
@@ -404,6 +427,7 @@ impl Shared {
             events.into_iter().filter_map(|e| catalog.absorb(e)).collect()
         };
         self.chat_absorbed();
+        self.title_forks();
         let named = lock(&self.catalog).take_named();
         for (session, title) in named {
             self.edit_meta(MetaCommand::SetAlias { session, alias: Some(title) });

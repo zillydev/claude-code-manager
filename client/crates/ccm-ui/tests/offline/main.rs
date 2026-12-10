@@ -13,6 +13,7 @@ mod editors;
 mod find;
 mod find_field;
 mod find_popup;
+mod fork_title;
 mod gpu_slots;
 mod guards;
 mod header;

@@ -192,3 +192,39 @@ fn a_replayed_pick_sends_claudes_ultracode_off_and_never_agys() {
     let agy = super::chat::replay(&off, Provider::Agy);
     assert!(!agy.iter().any(|c| matches!(c, ChatCommand::SetUltracode { .. })), "{agy:?}");
 }
+
+#[test]
+fn a_title_answered_after_a_delete_is_sent_and_before_it_is_answered_writes_no_alias() {
+    use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent};
+    use ccm_domain::{Event, SessionId};
+
+    let dir = temp();
+    let shared = shared_on(dir.path());
+    // Unlisted ids, so the backend refuses the delete and the fixtures stay; only the window's side is under test.
+    let (manual, fork) = (SessionId::new("bbbbbbbb-0000-4000-8000-00000000000a"), SessionId::new("bbbbbbbb-0000-4000-8000-00000000000b"));
+    let (manual, fork) = (manual.unwrap_or_else(|e| panic!("{e}")), fork.unwrap_or_else(|e| panic!("{e}")));
+    shared.fold(vec![Event::Forked { from: manual.clone(), ask: 1, made: Ok(fork.clone()) }]);
+    let turn_end = ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None };
+    shared.fold(vec![Event::Chat(ChatEnvelope { session: fork.clone(), host: 0, seq: 1, event: turn_end })]);
+    let quiet = match super::lock(&shared.catalog).retitle(&fork) {
+        Some(super::super::catalog::Retitle::Asking { ask, quiet: true }) => *ask,
+        other => panic!("the fork's quiet ask is out: {other:?}"),
+    };
+    shared.regenerate_title(manual.clone());
+    let asked = match super::lock(&shared.catalog).retitle(&manual) {
+        Some(super::super::catalog::Retitle::Asking { ask, .. }) => *ask,
+        other => panic!("the manual ask is out: {other:?}"),
+    };
+
+    shared.delete(vec![manual.clone(), fork.clone()]);
+    shared.fold(vec![
+        Event::TitleRegenerated { session: manual.clone(), ask: asked, title: Ok("Late manual".into()) },
+        Event::TitleRegenerated { session: fork.clone(), ask: quiet, title: Ok("Late quiet".into()) },
+    ]);
+    let catalog = super::lock(&shared.catalog);
+    for id in [&manual, &fork] {
+        assert_eq!(catalog.meta.sessions.get(id.as_str()).and_then(|m| m.alias.clone()), None, "no SetAlias went out for {id}");
+        assert_eq!(catalog.retitle(id), None, "{id}'s ask ended with the delete's send");
+    }
+    assert!(!catalog.armed(&fork));
+}

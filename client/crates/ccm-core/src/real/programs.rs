@@ -259,11 +259,16 @@ impl RealFactory {
     fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
         let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
         spec.program = found.program;
+        self.with_login(provider, spec);
+        spec.env.extend(found.path.map(|path| ("PATH".to_owned(), path)));
+        Ok(())
+    }
+
+    /// `spec`'s environment led by the login variables `provider`'s CLI gets (`login_extras`).
+    fn with_login(&self, provider: Provider, spec: &mut DriverSpec) {
         let own: Vec<&str> = spec.env.iter().map(|(k, _)| k.as_str()).chain(claude::ENV.iter().map(|(k, _)| *k)).collect();
         let extras = login_extras(self.programs.login.vars(), provider, |k| std::env::var_os(k).is_some(), &own);
         spec.env.splice(0..0, extras);
-        spec.env.extend(found.path.map(|path| ("PATH".to_owned(), path)));
-        Ok(())
     }
 }
 
@@ -301,6 +306,11 @@ impl DriverFactory for RealFactory {
         }
         self.resolve(provider, &mut spec)?;
         codex::CodexDriverFactory.native(provider, spec, call)
+    }
+
+    fn titles_opted_out(&self, mut spec: DriverSpec) -> bool {
+        self.with_login(Provider::Claude, &mut spec);
+        claude::titles_opted_out(&spec)
     }
 }
 
