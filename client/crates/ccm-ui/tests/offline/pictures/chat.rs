@@ -1,24 +1,17 @@
-//! The chat dock's picture cases over hosts `ccm-replay` plays: a new session's start screen, a Claude reply streaming
+//! The chat dock's picture cases over hosts `ccm-replay` plays: a Claude reply streaming
 //! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, prompts queued behind
 //! a running turn, a rate limit's and a crash's notices, a draft past
 //! the box's cap beside its scroll bar, and (`SHORT`, at the smallest and the narrow window) the header and the box on
-//! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen.
+//! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen;
+//! and (`NARROW_PANE`) the chip and the model panel in a narrow pane. A new session's start screen is `chat_menus`'.
 
-use ccm_domain::Provider;
 use ccm_domain::SessionState::{AwaitingInput, Idle, Running};
 
 use super::{Case, plain};
 use crate::chat::{HOSTED, enter, show, text_of};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, settle, type_text};
 
-pub const CASES: [Case; 7] = [
-    Case {
-        name: "chat-start",
-        seed: plain,
-        setup: start,
-        shows: &["start-title", "start-branch", "start-recent", "composer-box", "activity"],
-        sidebar: false,
-    },
+pub const CASES: [Case; 6] = [
     Case {
         name: "chat-streaming-claude",
         seed: streaming,
@@ -53,8 +46,9 @@ pub const SHORT: [Case; 3] = [
 ];
 
 /// At the smallest window in 16 pt type, where the pane is under 30 em (`Theme::chat_narrow`): the chip's tail, the
-/// context figure and the activity row's tokens and cause drop out, while a turn runs and once it ended.
-pub const NARROW_PANE: [Case; 2] = [
+/// context figure and the activity row's tokens and cause drop out, while a turn runs and once it ended; and the model
+/// panel over that chip.
+pub const NARROW_PANE: [Case; 3] = [
     Case {
         name: "chat-narrow-running",
         seed: || large(streaming()),
@@ -69,6 +63,13 @@ pub const NARROW_PANE: [Case; 2] = [
         shows: &["dock", "activity-ended", "chip-text"],
         sidebar: false,
     },
+    Case {
+        name: "chat-model-narrow",
+        seed: || large(super::chat_menus::hosted()),
+        setup: super::chat_menus::model_narrow,
+        shows: &["model-menu", "model-strip", "ultracode-off", "model-default", "chip-text"],
+        sidebar: false,
+    },
 ];
 
 /// `seed` in 16 pt type, the size `NARROW_PANE` needs.
@@ -77,7 +78,7 @@ fn large(seed: Seed) -> Seed {
 }
 
 /// Fails unless the main pane is narrow, so a `NARROW_PANE` case can never draw the wide layout unnoticed.
-fn assert_narrow(app: &TestApp) {
+pub(super) fn assert_narrow(app: &TestApp) {
     let [_, _, w, _] = crate::support::rect(&app.rt, "main");
     let t = ccm_ui::tokens::theme(app.rt.state.config(), true);
     assert!(t.chat_narrow(w), "the pane is {w} pt wide, not under 30 em: give the case a larger font or a smaller window");
@@ -181,7 +182,7 @@ fn permission_typed(app: &mut TestApp, _: (f32, f32)) {
 /// A new Claude session in the web app's folder: its start screen.
 fn start(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(Provider::Claude, &cwd));
+    app.rt.update(|s, _| s.new_session(&cwd));
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
     settle(&mut app.rt);
 }

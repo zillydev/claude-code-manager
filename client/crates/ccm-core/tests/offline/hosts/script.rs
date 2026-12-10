@@ -62,7 +62,14 @@ impl Scripted {
 }
 
 pub fn exit(closed: bool) -> HostExit {
-    HostExit { code: Some(if closed { 0 } else { 1 }), stderr_tail: Vec::new(), closed, at_start: false, during_turn: false }
+    HostExit {
+        code: Some(if closed { 0 } else { 1 }),
+        stderr_tail: Vec::new(),
+        closed,
+        at_start: false,
+        during_turn: false,
+        spawn_failed: false,
+    }
 }
 
 /// A probe the factory was asked for, which the test answers.

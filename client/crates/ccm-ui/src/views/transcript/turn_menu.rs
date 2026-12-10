@@ -48,5 +48,5 @@ fn item(s: &State, menu: &TurnMenu, action: TurnAction, highlighted: bool, t: &T
     } else {
         line.opacity(opacity::DISABLED_SOFT).disabled(true)
     };
-    if highlighted { line.fill(t.p.hover) } else { line }
+    if highlighted { line.fill(t.p.highlight) } else { line }
 }

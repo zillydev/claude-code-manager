@@ -1,14 +1,16 @@
 //! The sidebar's picture cases: Bookmarks with none yet, Find's legend under an empty field and its search that matches nothing, the Open
 //! tab with no CLI and with another window's host under its caption, the project, time and provider filter menus (the project menu also
 //! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the tag menu
-//! with a pick pinned over a rule and archived tags under their header, the new-session ▾ and its folder list (recent folders and every
-//! project, and starting in a typed folder), a menu whose filter matches nothing, Open in Zed's failure under the filters for a folder that
+//! with a pick pinned over a rule and archived tags under their header, "+ New"'s folder list (recent folders and every project, its
+//! highlight on Settings' default project, and starting in a typed folder), a menu whose filter matches nothing, Open in Zed's failure under the filters for a folder that
 //! is gone, a row's name as its inline rename field, and a fork's origin badge under the pointer.
 
 use ccm_domain::SessionState;
+use ccm_ui::state::menus::item_key;
+use ccm_ui::state::{Menu, Pick};
 
 use super::{Case, plain};
-use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, rect_in, reveal, right_click, settle, type_text};
+use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press, rect, rect_in, reveal, right_click, settle, type_text};
 use crate::test_app::relocate;
 use rune::{Key, Mods};
 
@@ -36,15 +38,9 @@ pub const CASES: [Case; 18] = [
     },
     Case { name: "menu-time", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-time"), shows: &["menu"], sidebar: true },
     Case { name: "menu-provider", seed: inbox, setup: |app, _| click(&mut app.rt, "filter-provider"), shows: &["menu"], sidebar: true },
-    Case {
-        name: "menu-new-provider",
-        seed: inbox,
-        setup: |app, _| click(&mut app.rt, "new-session-menu"),
-        shows: &["menu", "menu-items"],
-        sidebar: true,
-    },
     Case { name: "menu-new-projects", seed: inbox, setup: new_projects, shows: &["menu", "menu-section-0"], sidebar: true },
-    Case { name: "menu-new-folder", seed: inbox, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
+    Case { name: "menu-new-folder", seed: docs_default, setup: new_folder, shows: &["menu", "menu-items"], sidebar: true },
+    Case { name: "menu-new-typed", seed: inbox, setup: new_typed, shows: &["menu", "menu-items"], sidebar: true },
     Case { name: "menu-empty", seed: inbox, setup: menu_empty, shows: &["menu", "menu-empty"], sidebar: true },
     Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
     Case { name: "row-rename", seed: inbox, setup: row_rename, shows: &["rename-field"], sidebar: true },
@@ -53,6 +49,11 @@ pub const CASES: [Case; 18] = [
 
 fn empty() -> Seed {
     Seed::new().empty()
+}
+
+/// `inbox` with docs-site as Settings' default project.
+fn docs_default() -> Seed {
+    inbox().settings(|c| c.ui.default_project = "name:docs-site".into())
 }
 
 /// `inbox` with core's store session moved to `<root>/srv/core`, so two folders share the name.
@@ -103,17 +104,29 @@ fn row_rename(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
-/// The ▾'s Claude folders with no project picked: the recent folders, then every project under its header.
+/// "+ New"'s folders with no project picked: the recent folders, then every project under its header.
 fn new_projects(app: &mut TestApp, _: (f32, f32)) {
-    let rt = &mut app.rt;
-    click(rt, "new-session-menu");
-    let claude = menu_item(rt, "New Claude session…");
-    click(rt, &claude);
-    settle(rt);
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
 }
 
-/// The ▾'s Claude folders, with a typed folder offered first ("Start in …").
+/// "+ New" under All projects with docs-site the default project: the folders, its highlight on docs-site's row.
 fn new_folder(app: &mut TestApp, size: (f32, f32)) {
+    let docs = app.listed("inbox/links").cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.set_project(None));
+    new_projects(app, size);
+    let rt = &app.rt;
+    let items = rt.state.menu_items(Menu::NewSession);
+    let at = rt.state.menu.cursor;
+    assert!(at > 0, "the default project, not merely the first folder");
+    assert_eq!(items.get(at).map(|i| &i.pick), Some(&Pick::Folder(docs)));
+    assert_eq!(items.get(at).map(|i| i.label.as_str()), Some("docs-site"));
+    let ([_, top, _, h], [_, menu_top, _, menu_h]) = (rect(rt, &item_key(at)), rect(rt, "menu"));
+    assert!(top >= menu_top && top + h <= menu_top + menu_h, "the highlight is scrolled into view");
+}
+
+/// "+ New"'s folders, with a typed folder offered first ("Start in …").
+fn new_typed(app: &mut TestApp, size: (f32, f32)) {
     new_projects(app, size);
     let rt = &mut app.rt;
     type_text(rt, "/tmp");

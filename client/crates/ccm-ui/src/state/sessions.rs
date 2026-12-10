@@ -4,9 +4,10 @@
 use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::{Provider, SessionId};
-use rune::Mods;
+use rune::{Mods, Tx};
 
 use super::catalog::{Deleted, Failure};
+use super::menus::{MenuItem, PROJECTS, Pick, item_key};
 use super::overlays::Surface;
 use super::{Menu, State, ZED_FAILURE};
 use crate::list::filter::range;
@@ -113,46 +114,46 @@ impl State {
         self.data.failure.as_ref().filter(|f| f.what == ZED_FAILURE)
     }
 
-    /// Where "+ Claude" or "+ Agy" starts a session: the filtered folder, else Settings' default project's, else the
-    /// newest session's, else home.
-    pub fn new_session_folder(&self) -> Option<String> {
-        let home = self.shared.home();
-        let default = || ProjectPick::parse(&self.config().ui.default_project, home)?.folder(&self.data.rows);
-        self.filter_folder().or_else(default).or_else(|| recent_folders(&self.data.rows, 1).pop()).or_else(|| home.map(str::to_owned))
+    /// "+ New": the start screen in the folder the project filter names, else the folder popover.
+    pub fn new_session_here(&mut self, tx: &mut Tx) {
+        match self.filter_folder() {
+            Some(folder) => self.new_session(&folder),
+            None => self.open_new_folders(tx),
+        }
     }
 
-    /// A new `provider` session in `cwd` (a leading `~` expanded); the `SessionCreated` answering its ask opens it here.
-    /// A folder that is not absolute once expanded (`~bob/x`, a relative path) starts nothing.
-    pub fn new_session(&mut self, provider: Provider, cwd: &str) {
+    /// The folder popover, its highlight on Settings' default project under All projects, else on the newest
+    /// session's folder (a filtered project's own, which are all it lists).
+    fn open_new_folders(&mut self, tx: &mut Tx) {
+        self.open_menu(Menu::NewSession);
+        let rows = &self.data.rows;
+        let scope = self.filters.project.as_ref();
+        let default = scope.is_none().then(|| ProjectPick::parse(&self.config().ui.default_project, self.shared.home())).flatten();
+        let folders: Vec<&str> = match &default {
+            Some(ProjectPick::Dir(dir)) => vec![dir.as_str()],
+            Some(pick) => rows.iter().filter(|r| pick.admits(r)).filter_map(|r| r.cwd.as_deref()).collect(),
+            None => Vec::new(),
+        };
+        let newest = recent_folders(rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r))), 1);
+        let items = self.menu_items(Menu::NewSession);
+        let at = |wanted: &[&str], section: Option<&str>| {
+            let hit = |i: &MenuItem| matches!(&i.pick, Pick::Folder(f) if wanted.contains(&f.as_str()));
+            items.iter().position(|i| hit(i) && (section.is_none() || i.section.as_deref() == section))
+        };
+        let newest: Vec<&str> = newest.iter().map(String::as_str).collect();
+        // The default project's own row reads by its name; a recent folder's path is cut where such paths differ.
+        let default = at(&folders, Some(PROJECTS)).or_else(|| at(&folders, None));
+        self.menu.cursor = default.or_else(|| at(&newest, None)).unwrap_or_default();
+        tx.scroll_into_view(item_key(self.menu.cursor));
+    }
+
+    /// A new session in `cwd` (a leading `~` expanded); the `SessionCreated` answering its ask opens its start screen
+    /// here. A folder that is not absolute once expanded (`~bob/x`, a relative path) starts nothing.
+    pub fn new_session(&mut self, cwd: &str) {
         let Some(cwd) = absolute(cwd, self.shared.home()) else { return };
         let ask = self.shared.next_number();
         self.pending_new = Some(ask);
-        self.shared.send(Command::NewSession { provider, cwd, ask });
-    }
-
-    /// The CLI "+ New" starts: the last one picked from its ▾.
-    pub fn new_provider(&self) -> Provider {
-        self.config().ui.default_new_provider
-    }
-
-    /// The split button's main part: a session of the last-picked CLI where the list points.
-    pub fn new_session_here(&mut self) {
-        let provider = self.new_provider();
-        if let Some(cwd) = self.new_session_folder() {
-            self.new_session(provider, &cwd);
-        }
-    }
-
-    /// A CLI picked from the split button's ▾: remembered for its main part, then started in the folder the project
-    /// filter names, else its folders offered.
-    pub fn pick_new_provider(&mut self, provider: Provider) {
-        if provider != self.new_provider() {
-            self.save_settings(|c| c.ui.default_new_provider = provider);
-        }
-        match self.filter_folder() {
-            Some(folder) => self.new_session(provider, &folder),
-            None => self.open_menu(Menu::NewSession(provider)),
-        }
+        self.shared.new_session(cwd, ask);
     }
 
     /// The session this window asked for exists: it opens, carrying the tags the list is filtered by.
@@ -164,11 +165,10 @@ impl State {
         self.select(&session);
     }
 
-    /// The open session when it is one just created and not listed yet: its CLI and folder.
-    pub fn fresh_session(&self) -> Option<(Provider, &str)> {
+    /// The open session when it is one just created and not listed yet: its folder.
+    pub fn fresh_session(&self) -> Option<&str> {
         let active = self.active.as_ref()?;
-        let made = self.data.created.get(active).filter(|_| self.data.row(active).is_none())?;
-        Some((made.provider, made.cwd.as_str()))
+        self.data.created.get(active).filter(|_| self.data.row(active).is_none()).map(|made| made.cwd.as_str())
     }
 
     /// The selection footer's Delete: asks first.

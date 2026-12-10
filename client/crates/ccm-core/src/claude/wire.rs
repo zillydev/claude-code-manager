@@ -1,14 +1,12 @@
 //! The stream-json lines ccm writes, and the argv, pure. Shapes follow `@anthropic-ai/claude-agent-sdk`'s `sdk.d.ts`
 //! at 2.1.332, as the recordings in `tests/fixtures/claude-wire/` hold them.
 
+pub use ccm_domain::backend::chat::EFFORTS;
 use ccm_domain::backend::chat::{ImageAttachment, PromptId};
 use serde_json::{Value, json};
 
 /// How long after Claude takes a prompt into a running turn a Stop still puts it back in the queue.
 pub const REQUEUE_MS: u64 = 10_000;
-
-/// The efforts `--effort` and `effortLevel` take.
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Print mode speaking stream-json both ways, which every run ccm starts uses.
 const STREAM: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
@@ -19,8 +17,9 @@ pub fn probe_args() -> Vec<String> {
 }
 
 /// The args after the program: `resume` reopens the session's file (`--resume`), else it starts (`--session-id`);
-/// a model or effort that could read as a flag is left out, and `ultracode` goes in the flag settings.
-pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&str>, ultracode: bool) -> Vec<String> {
+/// a model or effort that could read as a flag is left out, and `ultracode`, on or off, goes in the flag settings (which
+/// outrank the user's own).
+pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&str>, ultracode: Option<bool>) -> Vec<String> {
     let mut args: Vec<String> = STREAM
         .iter()
         .chain(&[
@@ -40,8 +39,8 @@ pub fn args(session: &str, resume: bool, model: Option<&str>, effort: Option<&st
     if let Some(effort) = effort.filter(|e| safe_effort(e)) {
         args.extend(["--effort".to_string(), effort.to_string()]);
     }
-    if ultracode {
-        args.extend(["--settings".to_string(), json!({ "ultracode": true }).to_string()]);
+    if let Some(on) = ultracode {
+        args.extend(["--settings".to_string(), json!({ "ultracode": on }).to_string()]);
     }
     args
 }
@@ -53,7 +52,7 @@ pub fn safe_model(model: &str) -> bool {
         && model.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '[' | ']'))
 }
 
-/// One of `EFFORTS`.
+/// One of `EFFORTS`, which `--effort` and `effortLevel` take.
 pub fn safe_effort(effort: &str) -> bool {
     EFFORTS.contains(&effort)
 }

@@ -36,7 +36,7 @@ fn a_new_session_is_told_its_folders_branch() {
     let work = rig.dirs().work;
     std::fs::create_dir_all(work.join(".git")).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(work.join(".git/HEAD"), "ref: refs/heads/feature/start\n").unwrap_or_else(|e| panic!("{e}"));
-    rig.send(Command::NewSession { provider: Provider::Claude, cwd: work.display().to_string(), ask: 1 });
+    rig.send(Command::NewSession { cwd: work.display().to_string(), ask: 1 });
     let created = rig.until("the new session", |e| matches!(e, Event::SessionCreated { .. }));
     assert!(matches!(&created, Event::SessionCreated { branch: Some(b), .. } if b == "feature/start"), "{created:?}");
 }

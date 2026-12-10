@@ -97,8 +97,7 @@ fn search(s: &State, placeholder: &str, t: &Theme) -> El {
 }
 
 fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme) -> El {
-    let role =
-        if matches!(item.pick, Pick::Folder(_) | Pick::OtherFolder | Pick::NewProvider(_)) { "menuitem" } else { "menuitemcheckbox" };
+    let role = if matches!(item.pick, Pick::Folder(_) | Pick::OtherFolder) { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);
     let mut line = button(if menu == Menu::Mode { line } else { line.center_y() })
@@ -119,7 +118,7 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     let label = if echo { label.help_when_truncated(item.label.clone()) } else { label };
     if menu == Menu::Mode {
         let detail = item.detail.clone().unwrap_or_default();
-        let detail = text(detail).key("detail").wrap().w_full().font(t.font.caption).color(t.p.muted);
+        let detail = text(detail).key("detail").wrap().w_full().font(t.font.caption).color(t.p.muted_on(highlighted));
         line = line.child(col().grow(size::FILL).min_w(size::ZERO).child(label).child(detail));
     } else {
         line = line.child(label);
@@ -127,9 +126,9 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     if let Some(detail) = item.detail.as_ref().filter(|_| menu != Menu::Mode) {
         line = line
             .child(el().grow(size::FILL))
-            .child(text(detail.clone()).key("detail").shrink().truncate().font(t.font.caption).color(t.p.muted));
+            .child(text(detail.clone()).key("detail").shrink().truncate().font(t.font.caption).color(t.p.muted_on(highlighted)));
     }
-    if highlighted { line.fill(t.p.hover) } else { line }
+    if highlighted { line.fill(t.p.highlight) } else { line }
 }
 
 /// A picked item's check, or an empty slot as wide.

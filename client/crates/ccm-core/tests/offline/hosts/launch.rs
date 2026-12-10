@@ -3,7 +3,7 @@
 
 use ccm_core::driver::DriverInput;
 use ccm_core::real::scratch::Scratch;
-use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
+use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, ModelChoice, PromptStage, RunState};
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
@@ -76,18 +76,18 @@ fn ultracode_chosen_before_or_while_a_claude_host_runs_holds_for_later_starts_an
     assert_eq!(h.chats(&s).last(), Some(&said));
     h.send(&s, MAIN, "go");
     let first = next(&started);
-    assert!(first.spec.ultracode, "on the command line");
+    assert_eq!(first.spec.ultracode, Some(true), "on the command line");
     h.chat(&s, MAIN, ChatCommand::SetUltracode { on: false });
     assert!(first.inputs().contains(&DriverInput::SetUltracode { on: false }), "the running CLI turns it off");
     first.crash();
     h.send(&s, MAIN, "again");
-    assert!(!next(&started).spec.ultracode, "the last choice");
+    assert_eq!(next(&started).spec.ultracode, Some(false), "the last choice, off over a CLI setting");
 
     let agy = h.session(Provider::Agy);
     h.chat(&agy, MAIN, ChatCommand::SetUltracode { on: true });
     assert_eq!(h.chats(&agy).last(), Some(&ChatEvent::Settings(Applied::default())), "Agy offers none");
     h.send(&agy, MAIN, "go");
-    assert!(!next(&started).spec.ultracode);
+    assert_eq!(next(&started).spec.ultracode, None);
 }
 
 #[test]
@@ -99,30 +99,30 @@ fn ultracode_the_cli_turns_off_stays_off_at_the_next_start_and_an_effort_move_cl
     h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
     h.send(&s, MAIN, "go");
     let first = next(&started);
-    assert!(first.spec.ultracode);
+    assert_eq!(first.spec.ultracode, Some(true));
     // The re-read after a typed `/effort ultracode off`: the CLI's word, never a SetUltracode through the hosts.
     first.say(ChatEvent::Settings(Applied { effort: Some("high".into()), ultracode: Some(false), ..Applied::default() }));
     h.chat(&s, MAIN, ChatCommand::Close { force: false });
     h.chat_until(&s, "the closed exit", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
     h.send(&s, MAIN, "again");
     let second = next(&started);
-    assert!(!second.spec.ultracode, "the CLI's last word, not the earlier choice");
+    assert_eq!(second.spec.ultracode, Some(false), "the CLI's last word, not the earlier choice");
 
     h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
     second.crash();
     h.send(&s, MAIN, "a level move");
     let third = next(&started);
-    assert!(!third.spec.ultracode, "a level move turns it off, as the CLI does");
+    assert_eq!(third.spec.ultracode, Some(false), "a level move turns it off, as the CLI does");
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("medium".into()) });
     h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
     third.crash();
     h.send(&s, MAIN, "kept after the move");
-    assert!(next(&started).spec.ultracode, "a toggle after the effort holds");
+    assert_eq!(next(&started).spec.ultracode, Some(true), "a toggle after the effort holds");
 }
 
 #[test]
-fn an_agy_model_picked_after_an_effort_is_what_the_next_start_asks_for() {
+fn an_agy_model_keeps_the_effort_and_a_leveled_id_is_its_base_at_that_level() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
@@ -130,19 +130,79 @@ fn an_agy_model_picked_after_an_effort_is_what_the_next_start_asks_for() {
     h.send(&s, MAIN, "go");
     let first = next(&started);
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
-    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("gemini-4-carbon-high".into()) });
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("gemini-4-carbon".into()) });
     first.crash();
     h.send(&s, MAIN, "again");
     let second = next(&started);
     let spec = (second.spec.model.as_deref(), second.spec.effort.as_deref());
-    assert_eq!(spec, (Some("gemini-4-carbon-high"), None), "agy's model id carries its effort: the pick replaces it");
+    assert_eq!(spec, (Some("gemini-4-carbon"), Some("low")), "a base model keeps the effort, as agy does");
 
-    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("gemini-4-neon-high".into()) });
     second.crash();
     h.send(&s, MAIN, "once more");
     let third = next(&started);
     let spec = (third.spec.model.as_deref(), third.spec.effort.as_deref());
-    assert_eq!(spec, (Some("gemini-4-carbon-high"), Some("low")), "an effort after the model applies over it");
+    assert_eq!(spec, (Some("gemini-4-neon"), Some("high")), "a leveled id stored before levels collapsed");
+}
+
+/// Agy's rows as its translator lists them: one leveled model, one with no levels, and a listed id ending in a level
+/// word its label does not name.
+fn agy_rows() -> ChatInfo {
+    let row = |id: &str, label: &str, efforts: &[&str]| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        description: None,
+        resolved: None,
+    };
+    let models = vec![
+        row("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
+        row("gemini-pro-orchestrator-neon", "Orchestrator", &[]),
+        row("odd-high", "Odd", &[]),
+    ];
+    ChatInfo { provider: Provider::Agy, models, ..ChatInfo::default() }
+}
+
+#[test]
+fn an_agy_model_without_levels_drops_the_effort_and_a_listed_id_is_never_split() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Agy);
+    h.send(&s, MAIN, "go");
+    let first = next(&started);
+    first.say(ChatEvent::Info { info: agy_rows() });
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("high".into()) });
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("gemini-pro-orchestrator-neon".into()) });
+    first.crash();
+    h.send(&s, MAIN, "again");
+    let second = next(&started);
+    let spec = (second.spec.model.as_deref(), second.spec.effort.as_deref());
+    assert_eq!(spec, (Some("gemini-pro-orchestrator-neon"), None), "Orchestrator takes no thought_level");
+
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("odd-high".into()) });
+    second.crash();
+    h.send(&s, MAIN, "once more");
+    let third = next(&started);
+    assert_eq!((third.spec.model.as_deref(), third.spec.effort.as_deref()), (Some("odd-high"), None), "listed as it is");
+}
+
+#[test]
+fn a_claude_model_without_levels_drops_the_effort() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.send(&s, MAIN, "go");
+    let first = next(&started);
+    let haiku = ModelChoice { id: "haiku".into(), label: "Haiku".into(), efforts: Vec::new(), description: None, resolved: None };
+    first.say(ChatEvent::Info { info: ChatInfo { models: vec![haiku], ..super::claude_info() } });
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("max".into()) });
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("haiku".into()) });
+    first.crash();
+    h.send(&s, MAIN, "again");
+    let second = next(&started);
+    assert_eq!((second.spec.model.as_deref(), second.spec.effort.as_deref()), (Some("haiku"), None), "no --effort for Haiku");
 }
 
 #[test]

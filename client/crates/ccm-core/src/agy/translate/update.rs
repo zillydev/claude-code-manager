@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
-use ccm_domain::backend::chat::{BlockKind, ChatEvent, ModelChoice, PromptStage, RunState, SlashCommand, TurnFailure};
+use ccm_domain::backend::chat::{
+    Applied, BlockKind, ChatEvent, ModelChoice, PromptStage, RunState, SlashCommand, TurnFailure, collapse_levels,
+};
 use ccm_domain::machines::host::AgyWire;
-use claude_code_manager_core::store::agy::split_model_effort;
 use serde_json::Value;
 
 use super::{Output, Translator, failure, raw_input, rpc, stage};
@@ -73,7 +74,8 @@ impl Translator {
             }
             "current_mode_update" => {
                 let mode = str_at(update, "currentModeId").or_else(|| str_at(update, "modeId")).map(str::to_string);
-                self.set(out, None, None, mode);
+                let mode = mode.or_else(|| self.settings.mode.clone());
+                self.set(out, Applied { mode, ..self.settings.clone() });
             }
             "config_option_update" => self.config_options(out, update),
             "available_commands_update" => {
@@ -129,10 +131,7 @@ impl Translator {
         let id = format!("agy-{}-{}", self.session.as_deref().unwrap_or("new"), self.stream.count);
         self.stream.message = Some(id.clone());
         let prompts = self.turn.as_ref().map(|t| t.prompts.clone()).unwrap_or_default();
-        // The step's header splits the thinking level off the model id; a model with none names the set one.
-        let (model, effort) = self.settings.model.as_deref().map(split_model_effort).unzip();
-        let effort = effort.flatten().map(str::to_owned).or_else(|| self.settings.effort.clone());
-        let model = model.map(str::to_owned);
+        let (model, effort) = (self.settings.model.clone(), self.settings.effort.clone());
         out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model, effort, prompts });
         id
     }
@@ -250,31 +249,30 @@ impl Translator {
         self.activity(out, None, 0);
     }
 
-    /// `availableModels`: agy's ids carry the thinking level (`gemini-4-neon-high`), so a choice has no efforts.
+    /// `availableModels`, one choice per model: agy lists an id per thinking level (`gemini-4-neon-high`).
     pub(super) fn models(&mut self, models: &Value) {
         let list = models.get("availableModels").and_then(Value::as_array).cloned().unwrap_or_default();
-        self.info.models = list
-            .iter()
-            .filter_map(|m| {
-                let id = str_at(m, "modelId")?.to_string();
-                let description = str_at(m, "description").map(str::to_string);
-                Some(ModelChoice { label: str_at(m, "name").unwrap_or(&id).to_string(), id, efforts: Vec::new(), description })
-            })
-            .collect();
-        self.model_ids = self.info.models.iter().map(|m| m.id.clone()).collect();
+        let listed = list.iter().filter_map(|m| {
+            let id = str_at(m, "modelId")?.to_string();
+            let description = str_at(m, "description").map(str::to_string);
+            let label = str_at(m, "name").unwrap_or(&id).to_string();
+            Some(ModelChoice { label, id, efforts: Vec::new(), description, resolved: None })
+        });
+        self.info.models = collapse_levels(listed.collect());
     }
 
-    /// `configOptions` (in `session/new`, `config_option_update` and `set_config_option` replies): the thinking level,
-    /// the mode, and the model id that the base model and thinking level name together.
+    /// `configOptions` (in `session/new`, `config_option_update` and `set_config_option` replies): the base model, its
+    /// thinking level and the mode. A model without levels lists no `thought_level`, so its effort is none.
     pub(super) fn config_options(&mut self, out: &mut Output, holder: &Value) {
-        let options = holder.get("configOptions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(options) = holder.get("configOptions").and_then(Value::as_array) else { return };
         let current =
             |id: &str| options.iter().find(|o| str_at(o, "id") == Some(id)).and_then(|o| str_at(o, "currentValue")).map(str::to_string);
-        let effort = current("thought_level");
-        let model = match (current("model"), &effort) {
-            (Some(base), Some(effort)) if self.model_ids.contains(&format!("{base}-{effort}")) => Some(format!("{base}-{effort}")),
-            (base, _) => base.filter(|b| self.model_ids.contains(b)),
+        let before = self.settings.clone();
+        let effort = match current("model") {
+            Some(_) => current("thought_level"),
+            None => current("thought_level").or(before.effort),
         };
-        self.set(out, model, effort, current("mode"));
+        let applied = Applied { model: current("model").or(before.model), effort, mode: current("mode").or(before.mode), ultracode: None };
+        self.set(out, applied);
     }
 }

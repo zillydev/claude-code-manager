@@ -12,7 +12,9 @@ fn run() -> ChatEvent {
 }
 
 fn exit() -> ChatEvent {
-    ChatEvent::Exit { exit: HostExit { code: Some(0), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: false } }
+    ChatEvent::Exit {
+        exit: HostExit { code: Some(0), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: false, spawn_failed: false },
+    }
 }
 
 fn spawned(claim: Claim) -> u64 {

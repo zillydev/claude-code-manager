@@ -64,6 +64,29 @@ fn a_session_never_hosted_answers_its_providers_last_info_even_after_a_restart()
 }
 
 #[test]
+fn a_window_that_starts_listening_hears_each_providers_cached_models() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.send(&s, MAIN, "hi");
+    next(&started).say(ChatEvent::Info { info: claude_info() });
+    h.until("the first report", |e| matches!(e, Event::ProviderInfo { .. }));
+
+    let cached = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
+    let stores = HostStores { infos: Arc::new(cached), ..HostStores::returning(Arc::new(h.returned.clone())) };
+    let (factory, _) = Factory::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let restarted =
+        Hosts::new(factory, Launch::default(), Arc::new(move |batch: Vec<Event>| batch.into_iter().for_each(|e| drop(tx.send(e)))), stores);
+    restarted.load_infos();
+    restarted.handle(Command::WindowOpened { key: MAIN.into(), window_number: Some(7) });
+    restarted.handle(Command::WindowListening { key: MAIN.into() });
+    let heard: Vec<ChatInfo> = rx.try_iter().filter_map(|e| if let Event::ProviderInfo { info } = e { Some(info) } else { None }).collect();
+    assert_eq!(heard, [claude_info()], "read back from chat-info.rune.json, before any session is shown");
+}
+
+#[test]
 fn a_crash_and_what_it_handed_back_stay_in_the_snapshot_until_the_next_turn() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
@@ -74,7 +97,14 @@ fn a_crash_and_what_it_handed_back_stay_in_the_snapshot_until_the_next_turn() {
     host.say(taken(&one));
     host.say(ChatEvent::Run { run: RunState::Running });
     h.send(&s, MAIN, "two");
-    let exit = HostExit { code: Some(134), stderr_tail: vec!["abort".into()], closed: false, at_start: false, during_turn: true };
+    let exit = HostExit {
+        code: Some(134),
+        stderr_tail: vec!["abort".into()],
+        closed: false,
+        at_start: false,
+        during_turn: true,
+        spawn_failed: false,
+    };
     host.say(ChatEvent::Exit { exit: exit.clone() });
     let after = snapshot(&mut h, &s);
     assert_eq!((after.exit, after.returned), (Some(exit), 1), "a reopened window draws the crash notice");
@@ -187,10 +217,7 @@ fn a_new_sessions_prompts_are_written_ahead_under_its_folder_until_its_cli_takes
     let mut h = Harness::new(factory);
     h.window(MAIN);
     let work = path(&h.work());
-    h.cmd(Command::NewSession { provider: Provider::Claude, cwd: work.clone(), ask: 1 });
-    let Event::SessionCreated { session: s, .. } = h.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
-        panic!("not a SessionCreated")
-    };
+    let s = h.minted(Provider::Claude);
     let one = h.send(&s, MAIN, "one");
     let folder = |h: &Harness| std::fs::read_to_string(h.pending.path()).unwrap_or_default().contains(&format!("\"folder\": \"{work}\""));
     assert!(folder(&h), "no file holds the session yet, so a crash hands the text to the folder's start screen");

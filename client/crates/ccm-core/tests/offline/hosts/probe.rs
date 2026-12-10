@@ -15,8 +15,13 @@ use super::{Harness, claude_info, snapshot};
 use crate::MAIN;
 
 fn agy_models() -> ChatInfo {
-    let model =
-        ModelChoice { id: "gemini-4-neon-high".into(), label: "Gemini 4 Neon (High)".into(), efforts: Vec::new(), description: None };
+    let model = ModelChoice {
+        id: "gemini-4-neon-high".into(),
+        label: "Gemini 4 Neon (High)".into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: None,
+    };
     ChatInfo { provider: Provider::Agy, models: vec![model], ..ChatInfo::default() }
 }
 
@@ -59,7 +64,7 @@ fn a_probe_fills_only_what_no_cli_reported() {
     h.send(&hosted, MAIN, "hi");
     next(&started).say(ChatEvent::Info { info: claude_info() });
     h.until("the host's info for the rest", |e| *e == Event::ProviderInfo { info: claude_info() });
-    let model = ModelChoice { id: "probed".into(), label: "Probed".into(), efforts: Vec::new(), description: None };
+    let model = ModelChoice { id: "probed".into(), label: "Probed".into(), efforts: Vec::new(), description: None, resolved: None };
     factory.answer(Ok(ChatInfo { models: vec![model], ..claude_info() }));
     assert_eq!(snapshot(&mut h, &cold).info, Some(claude_info()), "the CLI's own list stays");
     assert_eq!(provider_infos(&mut h).len(), 1, "the late answer changed nothing");
@@ -172,4 +177,36 @@ fn a_cached_default_model_outlives_a_report_that_names_none() {
     let kept = ChatInfo { default_model: said.default_model.clone(), ..commands };
     h.until("the new version beside the default", |e| *e == Event::ProviderInfo { info: kept.clone() });
     assert_eq!(snapshot(&mut h, &cold).info.and_then(|i| i.default_model), said.default_model, "a never-hosted session's chip names it");
+}
+
+/// An upgrade's first run: the cache a previous version saved lists Claude's aliases without the model they run, so
+/// the chip would read a bare `Opus`. It shows until Claude is asked again, once, and the answer's models replace it.
+#[test]
+fn a_cache_from_before_resolved_aliases_is_shown_then_asked_again_once() {
+    let (factory, _started) = Factory::new();
+    let mut h = Harness::new(factory.clone());
+    let alias = |resolved: Option<&str>| ModelChoice {
+        id: "opus".into(),
+        label: "Opus".into(),
+        efforts: vec!["high".into()],
+        description: None,
+        resolved: resolved.map(Into::into),
+    };
+    let old = ChatInfo { models: vec![alias(None)], default_model: Some("claude-opus-5-5".into()), ..claude_info() };
+    let store = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
+    store.save(&[(Provider::Claude, old.clone()), (Provider::Agy, agy_models())].into()).unwrap_or_else(|e| panic!("{e}"));
+    h.hosts.load_infos();
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    assert_eq!(snapshot(&mut h, &s).info, Some(old.clone()), "the old list shows meanwhile");
+    let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(asked, [Provider::Claude], "Claude is asked again; Agy's cache stands");
+
+    let new = ChatInfo { models: vec![alias(Some("claude-opus-5-5"))], ..claude_info() };
+    factory.answer(Ok(new.clone()));
+    let fresh = ChatInfo { models: new.models, ..old };
+    h.until("the resolved rows", |e| *e == Event::ProviderInfo { info: fresh.clone() });
+    snapshot(&mut h, &s);
+    assert!(factory.probes().is_empty(), "asked once");
+    assert_eq!(store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&fresh), "saved for the next start");
 }

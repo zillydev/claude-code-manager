@@ -9,6 +9,7 @@ mod draft;
 mod floor;
 mod keys;
 mod menus;
+mod model;
 pub mod reveal;
 mod send;
 
@@ -16,8 +17,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId};
-use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key};
+use ccm_domain::backend::chat::{ChatCommand, ChatInfo, ImageAttachment, PromptId};
+use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key, start_key};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::machines::queue::{Recall, return_to_box};
 use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput};
@@ -35,6 +36,7 @@ use super::moment::{self, Moment};
 use crate::chat::activity::row_line;
 use crate::chat::keys::Held;
 use crate::chat::model::Menu as ModelMenu;
+use crate::chat::slash::CommandList;
 use crate::chat::take_back;
 use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE};
 
@@ -126,12 +128,14 @@ impl ChatPane {
     }
 }
 
-/// A new session, by its id and folder, and whether a prompt went from its start screen.
+/// A new session, by its id and folder, whether a prompt went from its start screen, and the provider tab the start
+/// screen shows, which its first prompt runs on.
 #[derive(Debug)]
 struct Fresh {
     session: SessionId,
     cwd: String,
     sent: bool,
+    tab: Provider,
 }
 
 impl State {
@@ -140,12 +144,47 @@ impl State {
         self.data.chat_of(self.active.as_ref()?)
     }
 
-    /// The CLI the shown view chats with: none on a rewound branch, which no turn extends (Tauri's `chatOffered`).
+    /// The CLI the shown view chats with: a start screen's tab, else the session's; none on a rewound branch, which no
+    /// turn extends (Tauri's `chatOffered`).
     pub fn chat_provider(&self) -> Option<Provider> {
         if self.transcript.branched() {
             return None;
         }
-        self.data.provider_of(self.active.as_ref()?)
+        self.start_tab().or_else(|| self.data.provider_of(self.active.as_ref()?))
+    }
+
+    /// The start screen's provider tab, while the shown session waits for its first prompt.
+    pub fn start_tab(&self) -> Option<Provider> {
+        self.chat.fresh.as_ref().filter(|f| !f.sent).map(|f| f.tab)
+    }
+
+    /// What the shown view's CLI offers: a start screen's tab's provider's last word, else the session's fold's.
+    pub fn chat_info(&self) -> Option<&ChatInfo> {
+        match self.start_tab() {
+            Some(tab) => self.data.infos.get(&tab),
+            None => self.chat()?.info.as_ref(),
+        }
+    }
+
+    /// The shown session's `/` commands; only its own host's list is the whole of what its CLI takes.
+    pub fn chat_commands(&self) -> Option<CommandList> {
+        let own = self.start_tab().is_none() && self.chat().is_some_and(|c| c.own_info);
+        crate::chat::slash::list(self.chat_info(), own)
+    }
+
+    /// The key the shown session's model choices are stored under: a start screen's folder and tab, else the session.
+    pub(super) fn pick_key(&self) -> Option<String> {
+        match self.chat.fresh.as_ref().filter(|f| !f.sent) {
+            Some(f) => Some(start_key(&f.cwd, f.tab)),
+            None => self.active.as_ref().map(session_key),
+        }
+    }
+
+    /// The start screen shows `provider`'s tab; the draft stays as it is.
+    pub fn show_start_tab(&mut self, provider: Provider) {
+        if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
+            fresh.tab = provider;
+        }
     }
 
     /// Whether the notice the fold holds now was dismissed in this window.
@@ -182,10 +221,15 @@ impl State {
             self.chat.key = None;
             return;
         };
-        if let Some((_, cwd)) = self.fresh_session() {
+        if let Some(cwd) = self.fresh_session() {
             let cwd = cwd.to_owned();
-            self.shared.compose(ComposerCommand::MoveDraft { from: folder_key(&cwd), to: session_key(&session) });
-            self.chat.fresh = Some(Fresh { session: session.clone(), cwd, sent: false });
+            let sent = self.data.created.get(&session).is_some_and(|c| c.sent);
+            let doc = self.shared.composer_doc();
+            let tab = doc.start_provider(&cwd).unwrap_or(self.config().ui.default_new_provider);
+            if !sent {
+                self.shared.compose(ComposerCommand::MoveDraft { from: folder_key(&cwd), to: session_key(&session) });
+            }
+            self.chat.fresh = Some(Fresh { session: session.clone(), cwd, sent, tab });
         }
         let key = session_key(&session);
         let text = self.shared.composer_doc().draft(&key).to_owned();
@@ -230,6 +274,10 @@ impl State {
     pub(super) fn follow_chat(&mut self) {
         let Some(session) = self.active.clone() else { return };
         let Some(chat) = self.data.chat.get(&session).map(Arc::clone) else { return };
+        let unsent = self.data.created.get(&session).is_some_and(|c| !c.sent);
+        if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| f.sent && unsent) {
+            fresh.sent = false;
+        }
         if !chat.needs_snapshot {
             self.chat.snapshot_asked = false;
         } else if !self.chat.snapshot_asked {

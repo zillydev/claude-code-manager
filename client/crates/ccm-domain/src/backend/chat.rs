@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::request::{RequestAnswer, RequestCard};
 use crate::session::{Provider, SessionId};
 
+mod levels;
 mod snapshot;
 
+pub use levels::{EFFORTS, collapse_levels, split_level, split_unlisted};
 pub use snapshot::{Activity, ChatSnapshot, HostExit, TurnEnd, TurnFailure, TurnOutcome};
 
 /// A prompt's id: a UUID the client mints. Claude writes it as the prompt line's `uuid` in the session file, so a live
@@ -56,6 +58,11 @@ pub enum ChatCommand {
     /// Claude's ultracode (dynamic workflows on every task) on or off, for this session only; never an effort level.
     SetUltracode {
         on: bool,
+    },
+    /// The provider an unborn session (minted by `NewSession`, its CLI never sent a prompt) runs on. Taken only while
+    /// no host has run for it; after that it is refused (`ChatEvent::Refused`).
+    SetProvider {
+        provider: Provider,
     },
     /// Agy's session mode (`default`, `auto`, `plan`, …); Claude's permission mode.
     SetMode {
@@ -185,6 +192,9 @@ pub struct ModelChoice {
     /// What the CLI says the model is for (Claude's `description`), beside its name in the menu.
     #[serde(default)]
     pub description: Option<String>,
+    /// The versioned model an alias runs (Claude's `resolvedModel`: `opus` → `claude-opus-5-5`); none for Agy.
+    #[serde(default)]
+    pub resolved: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

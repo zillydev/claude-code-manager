@@ -2,8 +2,10 @@
 //! a queue row withdrew them); a snapshot rebuilds the session; a host's exit hands back what its cards kept and ends
 //! its phase and activity.
 
-use ccm_domain::backend::chat::{Activity, ChatEnvelope, ChatEvent, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState};
-use ccm_domain::backend::composer::{ComposerCommand, session_key};
+use ccm_domain::backend::chat::{
+    Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ModelChoice, PromptId, PromptStage, RunState,
+};
+use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key, start_key};
 use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, RawQuestion, claude_question};
 use ccm_domain::{Event, Provider, SessionId, WindowKey};
 
@@ -109,7 +111,7 @@ fn a_snapshot_rebuilds_the_session_and_keeps_what_the_composer_owes() {
     let mut data = Data::default();
     data.absorb(at(0, 0, returned(&["kept"], &[])));
     let prompt = (PromptId("p".into()), "Hello.".to_owned(), PromptStage::Queued);
-    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     let snapshot = ChatSnapshot {
         phase: HostPhase::Live,
         run: RunState::Running,
@@ -133,7 +135,7 @@ fn an_exit_drops_the_cards_and_a_new_host_clears_the_exit() {
     let mut data = Data::default();
     data.absorb(at(1, 1, question("q1")));
     assert!(data.chat_of(&sid("s")).is_some_and(|c| c.lock.head().is_some()));
-    let exit = HostExit { code: None, stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    let exit = HostExit { code: None, stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     data.absorb(at(1, 2, ChatEvent::Exit { exit }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert!(chat.lock.head().is_none() && chat.exit.is_some());
@@ -156,7 +158,8 @@ fn a_crash_mid_reply_ends_the_phase_and_activity_so_no_row_says_writing_under_it
         row_line(chat.activity.as_ref(), chat.phase, chat.run, Provider::Claude, 1_000)
     };
     assert!(row(&data).is_some_and(|r| r.writing), "the reply is being written");
-    let exit = HostExit { code: Some(134), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    let exit =
+        HostExit { code: Some(134), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     data.absorb(at(1, 4, ChatEvent::Exit { exit }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert_eq!((chat.phase, chat.run, chat.activity.as_ref()), (HostPhase::Exited, RunState::Idle, None));
@@ -175,6 +178,32 @@ fn a_rekey_moves_the_fold_and_the_draft_and_pick() {
     assert_eq!(data.composer.draft("t"), "typed");
     let writes = data.take_composer_writes();
     assert!(matches!(writes.last(), Some(ComposerCommand::MoveDraft { from, to }) if from == "s" && to == "t"), "{writes:?}");
+}
+
+#[test]
+fn a_rekey_moves_the_pick_onto_an_unpicked_session() {
+    let mut data = Data::default();
+    let opus = Pick { model: Some("opus".into()), ..Pick::default() };
+    data.compose(ComposerCommand::SetPick { key: session_key(&sid("s")), pick: Some(opus.clone()) });
+    data.absorb(Event::SessionRekeyed { from: sid("s"), to: sid("t") });
+    assert_eq!(data.composer.picks.get("t"), Some(&opus));
+    assert!(!data.composer.picks.contains_key("s"));
+}
+
+#[test]
+fn the_first_send_makes_the_tabs_choice_the_sessions_over_any_older_pick() {
+    let mut data = Data::default();
+    let pick = |model: &str| Some(Pick { model: Some(model.into()), ..Pick::default() });
+    let older = |data: &mut Data, s: &str| data.compose(ComposerCommand::SetPick { key: s.into(), pick: pick("gemini-4-neon-high") });
+    older(&mut data, "s");
+    data.compose(ComposerCommand::SetPick { key: start_key("/w", Provider::Claude), pick: pick("opus") });
+    data.first_send(&sid("s"), "/w", Provider::Claude);
+    assert_eq!(data.composer.picks.get("s").and_then(|p| p.model.as_deref()), Some("opus"), "what the tab showed");
+    assert!(!data.composer.picks.contains_key(&start_key("/w", Provider::Claude)), "spent");
+
+    older(&mut data, "t");
+    data.first_send(&sid("t"), "/w", Provider::Claude);
+    assert_eq!(data.composer.picks.get("t"), None, "no tab choice: the provider's default, as the tab showed");
 }
 
 /// A take-back is one ask app-wide, claimed against the fold as it is now: a second ask for the same prompt, from any
@@ -199,4 +228,51 @@ fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
     data.absorb(at(0, 5, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert_eq!(chat.withdrawable(), [pid("p1")], "taken, then put back: the user's to ask for again");
+}
+
+#[test]
+fn a_change_the_host_has_not_answered_shows_until_its_settings_or_a_refusal() {
+    let mut data = Data::default();
+    let pick = Pick { effort: Some("max".into()), ..Pick::default() };
+    let refused = ChatEvent::Refused { what: "set effort".into(), reason: "no".into() };
+    for (seq, answer) in [(2, ChatEvent::Settings(Applied::default())), (4, refused)] {
+        data.chat_mut(&sid("s")).chosen = Some(pick.clone());
+        data.absorb(at(1, seq, ChatEvent::Run { run: RunState::Running }));
+        assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), Some(pick.clone()), "kept until the host answers");
+        data.absorb(at(1, seq + 1, answer));
+        assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), None);
+    }
+}
+
+/// A quick second step (`high` then `max`), or ultracode flipped back off: the earlier change's reply lands after the
+/// later press and must not show the stale value, or the next step and ⌘↵ build on it.
+#[test]
+fn an_earlier_changes_settings_leave_a_newer_change_showing_until_its_own() {
+    let mut data = Data::default();
+    let applied = |effort: &str, ultracode: bool| Applied {
+        model: Some("claude-opus-5-5".into()),
+        effort: Some(effort.into()),
+        ultracode: Some(ultracode),
+        ..Applied::default()
+    };
+    let newer = Pick { model: Some("opus".into()), effort: Some("max".into()), ultracode: Some(false), ..Pick::default() };
+    let alias = |id: &str, resolved: &str| ModelChoice {
+        id: id.into(),
+        label: id.into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: Some(resolved.into()),
+    };
+    let models = vec![alias("opus", "claude-opus-5-5"), alias("haiku", "claude-haiku-4-5")];
+    data.chat_mut(&sid("s")).info = Some(ChatInfo { models, ..ChatInfo::default() });
+    data.chat_mut(&sid("s")).chosen = Some(newer.clone());
+    let haiku = Applied { model: Some("claude-haiku-4-5".into()), ..applied("max", false) };
+    data.absorb(at(1, 1, ChatEvent::Settings(haiku)));
+    assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), Some(newer.clone()), "Haiku answered the model before");
+    data.absorb(at(1, 2, ChatEvent::Settings(applied("high", false))));
+    assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), Some(newer.clone()), "high answered the earlier step");
+    data.absorb(at(1, 3, ChatEvent::Settings(applied("max", true))));
+    assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), Some(newer.clone()), "ultracode is still on");
+    data.absorb(at(1, 4, ChatEvent::Settings(applied("max", false))));
+    assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), None, "the newer change's own reply");
 }

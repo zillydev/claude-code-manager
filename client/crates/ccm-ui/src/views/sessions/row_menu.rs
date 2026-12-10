@@ -33,5 +33,5 @@ fn item(menu: &RowMenu, action: RowAction, highlighted: bool, t: &Theme) -> El {
         .hover_fill(t.p.hover)
         .on_press(move |s: &mut State, tx: &mut Tx| s.take_row_action(session.clone(), action.clone(), tx))
         .child(text(label).font(t.font.detail).color(color));
-    if highlighted { line.fill(t.p.hover) } else { line }
+    if highlighted { line.fill(t.p.highlight) } else { line }
 }

@@ -23,7 +23,9 @@ fn turn_ended() -> ChatEvent {
 }
 
 fn exit() -> ChatEvent {
-    ChatEvent::Exit { exit: HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true } }
+    ChatEvent::Exit {
+        exit: HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false },
+    }
 }
 
 fn write(raw: &str, behind: bool) -> QueueEffect {

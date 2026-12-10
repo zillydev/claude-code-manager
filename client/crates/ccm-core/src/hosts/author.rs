@@ -55,6 +55,7 @@ impl Step<'_> {
     /// snapshot would.
     /// A report that names no default model (a resumed agy, Claude before its settings) keeps the one cached.
     pub(super) fn cache_info(&mut self, info: &ChatInfo) {
+        self.st.reprobe.remove(&info.provider);
         let cached_default = self.st.infos.get(&info.provider).and_then(|c| c.default_model.clone());
         let info = ChatInfo { session: None, default_model: info.default_model.clone().or(cached_default), ..info.clone() };
         if self.st.infos.get(&info.provider) != Some(&info) {
@@ -104,7 +105,7 @@ impl Step<'_> {
             let added = untaken().filter(|p| !s.pended.contains(&p.id)).map(|p| (p.id.clone(), p.text.clone())).collect();
             let removed = s.pended.difference(&now).cloned().collect();
             s.pended = now;
-            let folder = self.st.minted.contains(id).then(|| s.cwd.to_string_lossy().into_owned());
+            let folder = self.st.minted.contains_key(id).then(|| s.cwd.to_string_lossy().into_owned());
             writes.push((id.clone(), added, folder, removed));
         }
         for (session, added, folder, removed) in writes {

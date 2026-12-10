@@ -35,8 +35,8 @@ pub struct DriverSpec {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
-    /// Claude's ultracode on from the start (`--settings`).
-    pub ultracode: bool,
+    /// Claude's ultracode set from the start (`--settings`), on or off; none leaves the CLI's own setting.
+    pub ultracode: Option<bool>,
     /// While Claude's session file holds no title, what to ask Claude to title it with; `None` for a titled session,
     /// an Agy one or a probe.
     pub title: Option<TitleHint>,

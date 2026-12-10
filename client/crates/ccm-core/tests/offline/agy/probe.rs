@@ -1,5 +1,6 @@
-//! `agy::probe` over what `agy models` printed on agy 1.5.23 and `agy::parse_models` over it: the ids a session can be
-//! set to, with no host flags and no conversation; a signed-out agy, garbage and a hang as errors.
+//! `agy::probe` over what `agy models` printed on agy 1.5.23 (1.5.27 prints the same) and `agy::parse_models` over it:
+//! one row per model a session can be set to, with no host flags and no conversation; a signed-out agy, garbage and a
+//! hang as errors.
 
 use std::path::Path;
 use std::time::Duration;
@@ -37,13 +38,15 @@ fn agy_models_lists_the_ids_session_new_reports() {
     let home = home();
     let probed = probe(&recorded(home.path()), NEVER).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((probed.provider, &probed.version, probed.modes.len(), probed.session.clone()), (Provider::Agy, &None, 0, None));
-    assert!(probed.models.iter().all(|m| m.efforts.is_empty()), "an id carries its thinking level");
+    let neon = probed.models.iter().find(|m| m.id == "gemini-4-neon");
+    assert_eq!(neon.map(|m| (m.label.as_str(), m.efforts.join(" "))), Some(("Gemini 4 Neon", "low medium high xhigh".into())));
+    assert_eq!(probed.models.len(), 8, "an id per thinking level collapses into its model: {:#?}", probed.models);
     let conversations = home.path().join(".gemini/antigravity-cli/conversations");
     assert!(!conversations.exists(), "asking opens no conversation");
 
     let mut run = Run::start_with(home, false);
     let ChatEvent::Info { info } = run.until("session/new's info", |e| matches!(e, ChatEvent::Info { .. })) else { panic!() };
-    assert_eq!(ids(&probed), ids(&info), "a pick from the probe is one `session/set_model` takes");
+    assert_eq!(ids(&probed), ids(&info), "a pick from the probe is a model `session/set_config_option` takes");
     run.close();
 }
 

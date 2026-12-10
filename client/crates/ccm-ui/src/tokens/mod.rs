@@ -57,9 +57,8 @@ pub mod size {
     pub const BADGE: f32 = 12.0;
     pub const BADGE_LEFT: f32 = 13.5;
     pub const BADGE_RISE: f32 = 4.0;
-    /// The time and provider filters' glyphs, and the new-session button's ▾.
+    /// The time and provider filters' glyphs.
     pub const FILTER_ICON: f32 = 14.0;
-    pub const SPLIT_CHEVRON: f32 = 11.0;
     /// A tool button's square (the sidebar toggle, a dialog's close) and its glyph.
     pub const TOOL: f32 = 24.0;
     pub const TOOL_ICON: f32 = 14.0;

@@ -6,20 +6,20 @@ use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, RunSt
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestSource};
 use serde_json::{Value, json};
 
-fn parsed(lines: &[String]) -> Vec<Value> {
+pub(super) fn parsed(lines: &[String]) -> Vec<Value> {
     lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
 }
 
-fn line(v: Value) -> String {
+pub(super) fn line(v: Value) -> String {
     v.to_string()
 }
 
-fn prompt(id: &str, text: &str) -> DriverInput {
+pub(super) fn prompt(id: &str, text: &str) -> DriverInput {
     DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind: false }
 }
 
-/// A translator through the handshake, as agy `version` answers it.
-fn opened(version: &str) -> Translator {
+/// A translator through the handshake, as agy `version` answers it: on model `m` at `high`.
+pub(super) fn opened(version: &str) -> Translator {
     let dir = std::env::temp_dir();
     let mut t = Translator::new(super::spec(&dir, false));
     t.start();
@@ -33,7 +33,7 @@ fn opened(version: &str) -> Translator {
     t
 }
 
-fn input(t: &mut Translator, input: DriverInput) -> Output {
+pub(super) fn input(t: &mut Translator, input: DriverInput) -> Output {
     t.input(input, 0).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -114,20 +114,21 @@ fn modes_are_set_only_when_advertised_and_never_yolo() {
     }
     let set = parsed(&input(&mut t, DriverInput::SetMode { mode: "plan".into() }).lines);
     assert_eq!(set[0]["method"], "session/set_mode");
-    let model = parsed(&input(&mut t, DriverInput::SetModel { model: Some("m-low".into()) }).lines);
-    assert_eq!(model[0]["params"], json!({"sessionId": "s-1", "modelId": "m-low"}));
+    let model = parsed(&input(&mut t, DriverInput::SetModel { model: Some("n".into()) }).lines);
+    assert_eq!(model[0]["params"], json!({"sessionId": "s-1", "configId": "model", "value": "n"}));
     // The replies arrive out of order; each settles its own request.
-    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {}})), 0);
+    let options = json!([{"id": "model", "currentValue": "n"}, {"id": "thought_level", "currentValue": "high"}]);
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {"configOptions": options}})), 0);
     assert!(out.events.contains(&ChatEvent::Settings(Applied {
-        model: Some("m-low".into()),
-        effort: None,
+        model: Some("n".into()),
+        effort: Some("high".into()),
         mode: Some("default".into()),
         ultracode: None
     })));
     let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {}})), 0);
     assert!(out.events.contains(&ChatEvent::Settings(Applied {
-        model: Some("m-low".into()),
-        effort: None,
+        model: Some("n".into()),
+        effort: Some("high".into()),
         mode: Some("plan".into()),
         ultracode: None
     })));
@@ -366,8 +367,8 @@ fn a_call_that_never_names_its_input_stops_at_its_status_or_the_turns_end() {
     assert!(stop < ended, "{:?}", end.events);
 }
 
-/// The live reply's head names the model and effort as the settled one does: agy's model id carries the thinking
-/// level as its suffix (`m-high`), which the step's header splits off.
+/// The live reply's head names the base model and its thinking level apart, as the step's header settles them (agy's
+/// `currentModelId` is `m-high`).
 #[test]
 fn a_live_message_names_its_model_and_effort_apart() {
     let mut t = opened("1.5.22");
@@ -409,7 +410,8 @@ fn default_named(resume: bool, models: Value) -> Option<String> {
 
 #[test]
 fn a_new_conversation_names_agys_default_model_and_a_resumed_one_does_not() {
-    let models = json!({"currentModelId": "gemini-4-neon-medium", "availableModels": [{"modelId": "gemini-4-neon-medium"}]});
-    assert_eq!(default_named(false, models.clone()).as_deref(), Some("gemini-4-neon-medium"), "session/new answers before any pick");
+    let listed = [json!({"modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"})];
+    let models = json!({"currentModelId": "gemini-4-neon-medium", "availableModels": listed});
+    assert_eq!(default_named(false, models.clone()).as_deref(), Some("gemini-4-neon"), "session/new answers before any pick");
     assert_eq!(default_named(true, models), None, "a resumed conversation's model is its own");
 }

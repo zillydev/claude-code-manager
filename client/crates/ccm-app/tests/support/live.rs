@@ -202,7 +202,7 @@ impl LiveRun {
     /// The session this run made, under the id its CLI settled on: an Agy session is renamed by its first send.
     pub fn session(&self) -> Option<String> {
         let rekeyed = self.said(LIVE_REKEYED).into_iter().rev().find_map(|w| w.get(1).map(|to| (*to).to_owned()));
-        rekeyed.or_else(|| self.said(LIVE_SESSION).into_iter().find_map(|w| w.get(1).map(|id| (*id).to_owned())))
+        rekeyed.or_else(|| self.said(LIVE_SESSION).into_iter().find_map(|w| w.first().map(|id| (*id).to_owned())))
     }
 
     /// The sessions this run's forks made.
@@ -210,11 +210,11 @@ impl LiveRun {
         self.said(LIVE_FORKED).into_iter().filter_map(|w| w.first().map(|id| (*id).to_owned())).collect()
     }
 
-    /// Every session id a `ccm-live:` line names: `session <provider> <id>`, `rekeyed <from> <to>`, `forked <id>` and
+    /// Every session id a `ccm-live:` line names: `session <id>`, `rekeyed <from> <to>`, `forked <id>` and
     /// `group <pgid> <id>`.
     fn sessions_named(&self) -> Vec<String> {
         let ids = |prefix: &str, skip: usize| self.said(prefix).into_iter().flat_map(move |w| w.into_iter().skip(skip));
-        let mut ids: Vec<String> = ids(LIVE_SESSION, 1)
+        let mut ids: Vec<String> = ids(LIVE_SESSION, 0)
             .chain(ids(LIVE_REKEYED, 0))
             .chain(ids(LIVE_FORKED, 0))
             .chain(ids(LIVE_GROUP, 1))

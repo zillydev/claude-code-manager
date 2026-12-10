@@ -62,8 +62,16 @@ pub const DOCK_MENU_ROW_H: f32 = 28.0;
 pub const DOCK_MENU_MIN_ROWS: usize = 4;
 pub const DOCK_MENU_TOP_GAP: f32 = 8.0;
 
+/// The model panel's part names (Effort, Ultracode) take this column, so their controls line up.
+const MODEL_PART_EMS: f32 = 6.0;
+/// A model panel narrower than this drops that column and the key hints, so every effort level fits on its line.
+const MODEL_PARTS_MIN_EMS: f32 = 30.0;
+
 /// A key hint after a button's label.
 pub const KEY_HINT_OPACITY: f32 = 0.6;
+/// An effort level's glyph while another level (or none) is chosen: dim beside the chosen one's accent, so a solid
+/// glyph (`● high`) never reads as set.
+pub const LEVEL_IDLE_OPACITY: f32 = 0.7;
 
 /// A mono character's advance, in ems of its size.
 const MONO_ADVANCE_EM: f32 = 0.6;
@@ -189,9 +197,18 @@ impl Theme {
         x + (w + self.dock_content_w(w)) / 2.0
     }
 
-    /// The model menu's More row starts under the models' names (`pl-8`).
+    /// The model panel's More row starts under the models' names: past the row's padding, its tick and its number.
     pub fn model_more_pad(&self) -> f32 {
-        2.0 * self.space.lg
+        3.0 * self.space.md + 2.0 * self.space.sm
+    }
+
+    pub fn model_part_w(&self) -> f32 {
+        self.em(MODEL_PART_EMS)
+    }
+
+    /// Whether a model panel `w` wide is too narrow for its part column and key hints.
+    pub fn model_compact(&self, w: f32) -> bool {
+        w < self.em(MODEL_PARTS_MIN_EMS)
     }
 
     /// A card option's glyph, centred on its label's first line (`items-baseline` with `translate-y-px`).

@@ -162,7 +162,14 @@ impl Sim {
                     self.stop();
                 }
                 self.open = None;
-                let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: self.running };
+                let exit = HostExit {
+                    code: Some(1),
+                    stderr_tail: Vec::new(),
+                    closed: false,
+                    at_start: false,
+                    during_turn: self.running,
+                    spawn_failed: false,
+                };
                 self.end(ChatEvent::Exit { exit });
                 self.queued.clear();
             }

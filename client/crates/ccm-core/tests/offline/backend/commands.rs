@@ -197,8 +197,8 @@ fn windows_route_links_and_new_sessions_are_minted() {
     rig.until("the refused link", |e| matches!(e, Event::LinkRefused { url, .. } if url == "https://example.com"));
     rig.send(Command::WindowFocused { key: MAIN.into() });
     let work = rig.dirs().work.display().to_string();
-    rig.send(Command::NewSession { provider: Provider::Agy, cwd: work.clone(), ask: 1 });
-    rig.until("the new session", |e| matches!(e, Event::SessionCreated { provider: Provider::Agy, cwd, .. } if *cwd == work));
+    rig.send(Command::NewSession { cwd: work.clone(), ask: 1 });
+    rig.until("the new session", |e| matches!(e, Event::SessionCreated { cwd, .. } if *cwd == work));
     rig.send(Command::WindowClosed { key: MAIN.into() });
 }
 

@@ -119,7 +119,7 @@ fn a_new_claude_session_opens_empty_and_follows_its_file_once_listed() {
     let Event::Transcript { transcript, .. } = rig.until("the empty render", |e| matches!(e, Event::Transcript { view: 3, .. })) else {
         panic!()
     };
-    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Provider::Claude, 0));
+    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Some(Provider::Claude), 0));
     rig.prompt(&s, "hello there");
     rig.chat_until(&s, "the turn's end", ended);
     rig.backend.poll_now();
@@ -143,7 +143,7 @@ fn a_new_agy_session_opens_under_its_minted_id_and_again_after_the_rekey() {
     let Event::Transcript { transcript, .. } = rig.until("the empty render", |e| matches!(e, Event::Transcript { view: 4, .. })) else {
         panic!()
     };
-    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Provider::Agy, 0));
+    assert_eq!((&transcript.session, transcript.provider, transcript.turns.len()), (&s, Some(Provider::Agy), 0));
     rig.prompt(&s, "hello agy");
     let Event::SessionRekeyed { to, .. } = rig.until("the rekey", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == s)) else {
         panic!()
@@ -153,7 +153,7 @@ fn a_new_agy_session_opens_under_its_minted_id_and_again_after_the_rekey() {
     let Event::Transcript { transcript, .. } = rig.until("agy's render", |e| matches!(e, Event::Transcript { view: 5, .. })) else {
         panic!()
     };
-    assert_eq!((&transcript.session, transcript.provider), (&to, Provider::Agy));
+    assert_eq!((&transcript.session, transcript.provider), (&to, Some(Provider::Agy)));
     if !rig.chats(&to).iter().any(ended) {
         rig.chat_until(&to, "the turn's end", ended);
     }

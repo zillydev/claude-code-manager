@@ -15,7 +15,6 @@ use crate::chat::keys::{
     BoxKey, FAST_LINE, PaneCtx, PaneKey, Press, QueueCtx, QueueKey, RequestKey, THINKING_LINE, composer_key, pane_key, queue_key,
     reaches_box, request_key,
 };
-use crate::chat::model::Part;
 use crate::state::State;
 use crate::state::transcript::SCROLL;
 
@@ -232,7 +231,7 @@ impl State {
                 // As the chip does: the box takes focus, so the menu's keys (a number, ↑/↓) reach the menu.
                 if !self.close_model_menu() {
                     self.chat.draft.focused = true;
-                    self.open_model_menu(Part::Model);
+                    self.open_model_menu();
                 }
                 Some(true)
             }

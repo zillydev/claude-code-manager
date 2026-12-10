@@ -9,7 +9,7 @@ use super::activity::marker;
 use super::{COMPOSER, COMPOSER_BOX, MODEL_CHIP};
 use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{CONTEXT_TOOLTIP, Glyph, context_label};
-use crate::chat::model::{chip_name, chip_tooltip};
+use crate::chat::model::{CHIP_NAME, CHIP_TOOLTIP};
 use crate::state::State;
 use crate::state::chat::{on_composer_key, on_composer_paste};
 use crate::tokens::chat::{
@@ -17,8 +17,8 @@ use crate::tokens::chat::{
 };
 use crate::tokens::glyphs::CLOSE;
 use crate::tokens::glyphs::chat::{ARROW_UP_BOLD, CORNER_DOWN_LEFT, PAPERCLIP, SQUARE_FILLED};
-use crate::tokens::{Theme, opacity, radii, size};
-use crate::views::parts::{button, glyph, hard_scrolling};
+use crate::tokens::{Theme, Tone, opacity, radii, size};
+use crate::views::parts::{button, glyph, hard_scrolling, provider_glyph};
 
 /// The paperclip's tooltip: what it opens.
 const ATTACH_TOOLTIP: &str = "Attach images (or paste or drop them in the box)";
@@ -108,9 +108,12 @@ fn attachments(s: &State, t: &Theme) -> Option<El> {
 fn toolbar(s: &State, narrow: bool, t: &Theme) -> El {
     let p = t.p;
     let provider = s.chat_provider();
-    let chip = button(row().key(MODEL_CHIP).label(provider.map_or("Model", chip_name)).help(provider.map_or("", chip_tooltip)))
+    let mark = provider.map(|provider| provider_glyph(provider, t.font.t.meta.size, Tone::Muted, t).group_color(p.text));
+    let chip = button(row().key(MODEL_CHIP).label(provider.map_or("Model", |_| CHIP_NAME)).help(provider.map_or("", |_| CHIP_TOOLTIP)))
         .shrink()
         .min_w(size::ZERO)
+        .gap(t.space.xs)
+        .center_y()
         .px(t.chip_pad())
         .py(t.space.xxs)
         .radius(radii::CONTROL)
@@ -118,6 +121,7 @@ fn toolbar(s: &State, narrow: bool, t: &Theme) -> El {
         .hover_group()
         .preserve_focus_on_press(true)
         .on_press(State::toggle_model_menu)
+        .children(mark)
         .child(text(s.chat_chip(narrow)).key("chip-text").shrink().truncate().font(t.font.t.meta).color(p.muted).group_color(p.text));
     let clip = button(row().key("attach").label("Attach images").help(ATTACH_TOOLTIP).h(size::TOOL).px(t.space.sm).center_y())
         .radius(radii::CONTROL)

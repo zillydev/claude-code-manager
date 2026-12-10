@@ -43,7 +43,7 @@ fn kinds(turns: &[Turn]) -> Vec<&'static str> {
 fn the_live_branch_maps_every_turn_with_its_ids() {
     let opened = open(None);
     let t = &opened.transcript;
-    assert_eq!((t.session.as_str(), t.provider, t.branch.as_deref()), (RICH_ID, Provider::Claude, None));
+    assert_eq!((t.session.as_str(), t.provider, t.branch.as_deref()), (RICH_ID, Some(Provider::Claude), None));
     assert_eq!(t.title, "Thanks");
     assert_eq!(kinds(&t.turns), ["user", "assistant", "user", "user", "assistant", "compaction", "bash", "user", "assistant"]);
     assert!(opened.tail.is_some(), "the live branch is followed");
@@ -147,7 +147,7 @@ fn an_agy_session_maps_its_thinking_and_its_checkpoint_divider() {
         .open(&file(&rows(&store), &cid.to_string()), None, ccm_core::store::Generating::Draw)
         .unwrap_or_else(|e| panic!("open: {e}"))
         .transcript;
-    assert_eq!(t.provider, Provider::Agy);
+    assert_eq!(t.provider, Some(Provider::Agy));
     assert_eq!(kinds(&t.turns), ["user", "assistant", "compaction", "user"], "{:#?}", t.turns);
     let TurnKind::Assistant { blocks, .. } = &t.turns[1].kind else { panic!("{:?}", t.turns[1]) };
     let summary = Block::Thinking { text: "Reading first.".into(), summarized: true };

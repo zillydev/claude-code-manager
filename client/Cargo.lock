@@ -591,6 +591,7 @@ dependencies = [
  "ccm-domain",
  "claude-code-manager-core",
  "libc",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

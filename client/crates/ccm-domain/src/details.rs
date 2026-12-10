@@ -13,6 +13,33 @@ pub fn short_model(model: &str) -> String {
     }
 }
 
+/// A model id as people name it: `claude-opus-5-5` → `Opus 5.5`, `claude-fable-5-2[1m]` → `Fable 5.2 (1M)`,
+/// `opus-5-5` → `Opus 5.5`; an id it cannot read as a family and a version (`opus`, `gemini-4-neon`) as it is.
+pub fn model_name(id: &str) -> String {
+    let (bare, tag) = match id.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+        Some((bare, tag)) => (bare, Some(tag)),
+        None => (id, None),
+    };
+    let short = short_model(bare);
+    let mut parts = short.split('-');
+    let family = parts.next().unwrap_or_default();
+    let version: Vec<&str> = parts.collect();
+    let readable = !family.is_empty()
+        && family.bytes().all(|b| b.is_ascii_alphabetic())
+        && !version.is_empty()
+        && version.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if !readable {
+        return id.to_owned();
+    }
+    let mut name = family[..1].to_ascii_uppercase() + &family[1..];
+    name.push(' ');
+    name.push_str(&version.join("."));
+    if let Some(tag) = tag.filter(|t| !t.is_empty()) {
+        name.push_str(&format!(" ({})", tag.to_ascii_uppercase()));
+    }
+    name
+}
+
 /// The efforts after a model's count: the one effort when it covers every line, else each `effort ×n` joined by ` · `;
 /// `None` when no line recorded one.
 pub fn effort_summary(m: &ModelUsage) -> Option<String> {
@@ -101,6 +128,25 @@ mod tests {
         assert_eq!(short_model("claude-sonnet-4-5"), "sonnet-4-5");
         assert_eq!(short_model("gemini-3-pro"), "gemini-3-pro");
         assert_eq!(short_model("model-2025"), "model-2025", "only an eight-digit date");
+    }
+
+    #[test]
+    fn model_names_read_family_and_version() {
+        let cases = [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-fable-5-2[1m]", "Fable 5.2 (1M)"),
+            ("opus-5-5", "Opus 5.5"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("opus", "opus"),
+            ("default", "default"),
+            ("gemini-4-neon", "gemini-4-neon"),
+            ("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022"),
+            ("", ""),
+        ];
+        for (id, name) in cases {
+            assert_eq!(model_name(id), name, "{id}");
+        }
     }
 
     #[test]

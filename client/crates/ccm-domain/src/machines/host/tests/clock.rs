@@ -67,7 +67,7 @@ fn detached_work_counts_as_background_until_it_ends_and_an_exit_resets_everythin
     assert_eq!(clock.stamp(Activity { background: 3, ..Activity::default() }).background, 3, "Claude's own count wins when higher");
     assert!(clock.event(&ChatEvent::Detached { active: false }, 1_200));
     assert_eq!(clock.stamp(Activity::default()).background, 0);
-    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: false };
+    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: false, spawn_failed: false };
     assert!(clock.event(&ChatEvent::Exit { exit }, 1_300));
     assert_eq!(clock, TurnClock::new());
 }

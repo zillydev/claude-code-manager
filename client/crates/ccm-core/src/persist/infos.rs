@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::ChatInfo;
+use ccm_domain::backend::chat::{ChatInfo, collapse_levels, split_unlisted};
 
 use super::file::{self, OnDisk};
 
@@ -29,12 +29,18 @@ impl InfoStore {
         &self.path
     }
 
+    /// The cached infos; Agy's read one row per model, as a cache written with an id per thinking level holds them.
     pub fn load(&self) -> io::Result<BTreeMap<Provider, ChatInfo>> {
         let _held = file::hold(&self.lock);
-        Ok(match file::read_doc(&self.path)? {
+        let mut infos: BTreeMap<Provider, ChatInfo> = match file::read_doc(&self.path)? {
             OnDisk::Doc(infos) => infos,
             OnDisk::Missing | OnDisk::Malformed => BTreeMap::new(),
-        })
+        };
+        if let Some(agy) = infos.get_mut(&Provider::Agy) {
+            agy.models = collapse_levels(std::mem::take(&mut agy.models));
+            agy.default_model = agy.default_model.as_deref().map(|m| split_unlisted(&agy.models, m).0.to_owned());
+        }
+        Ok(infos)
     }
 
     pub fn save(&self, infos: &BTreeMap<Provider, ChatInfo>) -> io::Result<()> {

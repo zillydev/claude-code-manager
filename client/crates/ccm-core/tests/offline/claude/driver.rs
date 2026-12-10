@@ -35,7 +35,7 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
         model: None,
         effort: None,
         mode: None,
-        ultracode: false,
+        ultracode: None,
         title: Some(TitleHint::default()),
     }
 }
@@ -332,7 +332,7 @@ fn the_factory_starts_claude_only() {
         model: None,
         effort: None,
         mode: None,
-        ultracode: false,
+        ultracode: None,
         title: None,
     };
     let sink: ccm_core::driver::Sink = Arc::new(|_: ChatEvent| {});

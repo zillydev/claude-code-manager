@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::HostPhase;
-use ccm_domain::{Event, Provider, SessionId};
+use ccm_domain::{Event, SessionId};
 
 use crate::hosts::Clock;
 use crate::util::{lock, wait};
@@ -34,7 +34,8 @@ struct Seen {
     activity: Vec<SessionActivity>,
     /// When each session's host last stopped running, epoch milliseconds.
     exited: BTreeMap<SessionId, i64>,
-    created: BTreeMap<SessionId, (Provider, String)>,
+    /// The folder `NewSession` gave each session it minted.
+    created: BTreeMap<SessionId, String>,
 }
 
 impl HostWatch {
@@ -67,8 +68,8 @@ impl HostWatch {
                     seen.activity.clone_from(activity);
                     changed = true;
                 }
-                Event::SessionCreated { session, provider, cwd, .. } => {
-                    seen.created.insert(session.clone(), (*provider, cwd.clone()));
+                Event::SessionCreated { session, cwd, .. } => {
+                    seen.created.insert(session.clone(), cwd.clone());
                 }
                 Event::SessionRekeyed { from, to } => {
                     if let Some(made) = seen.created.remove(from) {
@@ -94,8 +95,8 @@ impl HostWatch {
         self.lock().exited.clone()
     }
 
-    /// The provider and folder `NewSession` gave `session`.
-    pub(super) fn created(&self, session: &SessionId) -> Option<(Provider, String)> {
+    /// The folder `NewSession` gave `session`.
+    pub(super) fn created(&self, session: &SessionId) -> Option<String> {
         self.lock().created.get(session).cloned()
     }
 

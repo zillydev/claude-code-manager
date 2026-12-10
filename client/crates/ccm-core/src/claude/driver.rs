@@ -189,7 +189,14 @@ fn report_exit(shared: &Shared, status: ExitStatus, out_ended: &Receiver<()>, er
         (t.finish(), !t.live(), t.run() != RunState::Idle)
     };
     let stderr_tail = lock(&shared.tail).iter().cloned().collect();
-    let exit = HostExit { code: status.code(), stderr_tail, closed: shared.closed.load(Ordering::SeqCst), at_start, during_turn };
+    let exit = HostExit {
+        code: status.code(),
+        stderr_tail,
+        closed: shared.closed.load(Ordering::SeqCst),
+        at_start,
+        during_turn,
+        spawn_failed: false,
+    };
     let mut reported = lock(&shared.reported);
     if !std::mem::replace(&mut *reported, true) {
         settled.into_iter().for_each(|e| (shared.sink)(e));

@@ -1,0 +1,194 @@
+//! A new session's start screen chooses its provider: the panel's Tab shows the other provider's tab, keeping the draft
+//! and each tab's own choice (`start_key`), and a start screen opens on the tab chosen last in its folder; the first
+//! send names the tab's provider to core, then replays the tab's choice, then sends, and from then on the session shows
+//! only its own provider's models, with no tabs.
+
+use std::collections::BTreeMap;
+
+use ccm_core::persist::InfoStore;
+use ccm_domain::Provider;
+use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+use ccm_domain::backend::composer::{Pick, session_key, start_key};
+use ccm_ui::State;
+use rune::{Key, Mods, Runtime};
+
+use super::{HOSTED, box_text, enter, show};
+use crate::support::{Replay, Seed, TestApp, click, elements, press, settle, type_text};
+
+fn choice(id: &str, label: &str, resolved: Option<&str>, efforts: &[&str]) -> ModelChoice {
+    ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        description: None,
+        resolved: resolved.map(str::to_owned),
+    }
+}
+
+/// Both providers' cached models, as their CLIs last listed them: Claude's aliases, Agy's one row per model.
+pub fn both_cached() -> Seed {
+    Seed::new().files(|config, _| {
+        let levels = ["low", "medium", "high", "xhigh", "max"];
+        let claude = ChatInfo {
+            provider: Provider::Claude,
+            models: vec![
+                choice("default", "Default (recommended)", Some("claude-opus-5-5"), &levels),
+                choice("fable", "Fable", Some("claude-fable-5-2"), &levels),
+                choice("sonnet", "Sonnet", Some("claude-sonnet-5-5"), &levels),
+            ],
+            default_model: Some("claude-opus-5-5".into()),
+            ..ChatInfo::default()
+        };
+        let agy = ChatInfo {
+            provider: Provider::Agy,
+            models: vec![
+                choice("gemini-4-neon", "Gemini 4 Neon", None, &["low", "high"]),
+                choice("gemini-4-carbon", "Gemini 4 Carbon", None, &["low", "high"]),
+            ],
+            default_model: Some("gemini-4-neon".into()),
+            ..ChatInfo::default()
+        };
+        let store = InfoStore::new(config.path().join("chat-info.rune.json"));
+        store.save(&BTreeMap::from([(Provider::Claude, claude), (Provider::Agy, agy)])).unwrap_or_else(|e| panic!("{e}"));
+    })
+}
+
+/// A new session's start screen in `cwd`, the caret in its box.
+fn start_in(app: &mut TestApp, cwd: &str) {
+    app.rt.update(|s, _| s.new_session(cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    click(&mut app.rt, "composer");
+}
+
+fn option_p(rt: &mut Runtime<State>) {
+    press(rt, Key::Text("p".into()), Mods { alt: true, ..Mods::default() });
+    settle(rt);
+}
+
+fn key(rt: &mut Runtime<State>, key: Key) {
+    press(rt, key, Mods::default());
+    settle(rt);
+}
+
+/// The stored pick under `key`, as every window sees it now.
+fn pick(rt: &Runtime<State>, key: &str) -> Option<Pick> {
+    rt.state.shared().composer_doc().picks.get(key).cloned()
+}
+
+fn model(pick: Option<Pick>) -> Option<String> {
+    pick.and_then(|p| p.model)
+}
+
+fn label(rt: &Runtime<State>, row: &str) -> Option<String> {
+    elements(rt).text_in(row, "label").map(str::to_owned)
+}
+
+#[test]
+fn tab_shows_the_other_provider_keeping_the_draft_and_each_tabs_choice() {
+    let mut app = both_cached().start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    app.pump_until("both providers' models", |rt| rt.state.data().infos.len() == 2);
+    type_text(&mut app.rt, "half a thought");
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude), "no tab chosen in the folder yet: the default provider");
+    option_p(&mut app.rt);
+    assert!(elements(&app.rt).has("model-tab-claude") && elements(&app.rt).has("model-tab-agy"), "both tabs on a start screen");
+    assert_eq!(label(&app.rt, "model-row-1").as_deref(), Some("Fable 5.2"));
+    key(&mut app.rt, Key::Text("2".into()));
+    assert_eq!(model(pick(&app.rt, &start_key(&cwd, Provider::Claude))).as_deref(), Some("fable"), "the Claude tab's own");
+    assert_eq!(pick(&app.rt, &session_key(&app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session")))), None);
+
+    app.advance_clock(1_000);
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Tab);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+    assert!(app.rt.state.chat.model.is_some(), "the panel stays open on the other tab");
+    assert_eq!(label(&app.rt, "model-row-0").as_deref(), Some("Gemini 4 Neon"), "Agy's models");
+    assert_eq!(elements(&app.rt).label_in("new-session-header", "provider"), Some("agy"), "the header follows the tab");
+    assert_eq!(box_text(&app.rt), "half a thought", "the draft stays");
+    assert_eq!(app.rt.state.chat_chip(false), "Gemini 4 Neon", "the chip follows the tab, at Agy's default");
+    key(&mut app.rt, Key::Text("2".into()));
+    assert_eq!(model(pick(&app.rt, &start_key(&cwd, Provider::Agy))).as_deref(), Some("gemini-4-carbon"));
+
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Tab);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude));
+    assert_eq!(app.rt.state.model_shown().model.as_deref(), Some("fable"), "Tab back shows the earlier choice");
+    assert!(app.rt.state.chat_chip(false).starts_with("Fable 5.2"), "{}", app.rt.state.chat_chip(false));
+    key(&mut app.rt, Key::Escape);
+
+    // Left unsent, the next start screen in the folder takes the draft back and opens on the tab chosen last.
+    show(&mut app, HOSTED);
+    start_in(&mut app, &cwd);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+    assert_eq!(app.rt.state.model_shown().model.as_deref(), Some("gemini-4-carbon"));
+    assert_eq!(box_text(&app.rt), "half a thought");
+}
+
+#[test]
+fn the_first_send_runs_on_the_tab_with_its_choice_and_then_the_session_has_no_tabs() {
+    let mut app = Seed::new().replay_any(Replay::new("claude-wire/turn-reply")).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    app.pump_until("Claude's probed models", |rt| rt.state.chat_info().is_some_and(|i| !i.models.is_empty()));
+    let fresh = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Text("2".into()));
+    option_p(&mut app.rt);
+    for _ in 0..4 {
+        key(&mut app.rt, Key::Left);
+    }
+    key(&mut app.rt, Key::Escape);
+    let chosen = pick(&app.rt, &start_key(&cwd, Provider::Claude)).unwrap_or_else(|| panic!("no start pick"));
+    assert_eq!((chosen.model.as_deref(), chosen.effort.as_deref()), (Some("fable"), Some("low")));
+
+    type_text(&mut app.rt, "hi");
+    enter(&mut app.rt);
+    // Core refuses a setting or a prompt to a session with no provider, so a host on the tab's choice proves the order.
+    app.pump_until("the host on the tab's choice", |rt| rt.state.chat().is_some_and(|c| c.hosted() && c.settings.model.is_some()));
+    let applied = app.rt.state.chat().map(|c| c.settings.clone()).unwrap_or_default();
+    assert_eq!((applied.model.as_deref(), applied.effort.as_deref()), (Some("fable"), Some("low")));
+    assert_eq!(app.rt.state.data().created.get(&fresh).and_then(|c| c.provider), Some(Provider::Claude));
+    assert_eq!(pick(&app.rt, &session_key(&fresh)).map(|p| p.model), Some(chosen.model), "the tab's choice is the session's");
+    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Claude)), None, "spent, as the folder's draft is");
+
+    assert_eq!(app.rt.state.start_tab(), None);
+    click(&mut app.rt, "composer");
+    option_p(&mut app.rt);
+    assert!(app.rt.state.chat.model.is_some());
+    assert!(!elements(&app.rt).has("model-tabs"), "a session that took a prompt shows no tabs");
+    key(&mut app.rt, Key::Tab);
+    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Claude), "and Tab never moves it");
+}
+
+/// The Antigravity tab's first send finds no `agy` to run: nothing started, so the start screen comes back with the draft,
+/// the Antigravity tab and its choice, and the Claude tab sends the same session on Claude.
+#[test]
+fn a_first_send_whose_cli_cannot_run_leaves_the_tabs_to_choose_again() {
+    let seed = both_cached().replay_any(Replay::new("claude-wire/turn-reply")).replay_agy(Replay::new("agy-wire/acp-session"));
+    let mut app = seed.settings(|c| c.sessions.agy.binary_path = "/nonexistent/agy".into()).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    let fresh = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Tab);
+    key(&mut app.rt, Key::Text("2".into()));
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+    type_text(&mut app.rt, "hi");
+    enter(&mut app.rt);
+    app.pump_until("the start screen again", |rt| rt.state.start_tab().is_some());
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy), "on the tab it sent from");
+    app.pump_until("the prompt back in the box", |rt| box_text(rt) == "hi");
+    assert_eq!(app.rt.state.model_shown().model.as_deref(), Some("gemini-4-carbon"), "with that tab's choice");
+    assert_eq!(app.rt.state.data().created.get(&fresh).map(|c| c.sent), Some(false), "left now, it is forgotten");
+
+    click(&mut app.rt, "composer");
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Tab);
+    key(&mut app.rt, Key::Escape);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude));
+    enter(&mut app.rt);
+    app.pump_until("a Claude host", |rt| rt.state.chat().is_some_and(|c| c.hosted() && c.settings.model.is_some()));
+    assert_eq!(app.rt.state.data().created.get(&fresh).and_then(|c| c.provider), Some(Provider::Claude), "core took the switch");
+    assert_eq!(app.rt.state.start_tab(), None);
+}

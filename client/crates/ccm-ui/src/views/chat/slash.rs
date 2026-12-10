@@ -6,7 +6,7 @@
 use rune::{Align, Cx, El, Side, col, el, row, text};
 
 use super::COMPOSER_BOX;
-use crate::chat::slash::{self, Row, no_list_line, no_match_line, not_own_line, row_hint};
+use crate::chat::slash::{Row, no_list_line, no_match_line, not_own_line, row_hint};
 use crate::state::State;
 use crate::state::chat::reveal::{SLASH_MENU, slash_row};
 use crate::tokens::chat::{DOCK_MENU_MAX_H, GHOST_GAP};
@@ -27,16 +27,19 @@ pub(super) fn room(s: &State, cx: &Cx<State>, anchor: &str) -> Option<f32> {
     (pane_h > size::ZERO).then_some(top - size::MENU_GAP - pane_top)
 }
 
-/// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), hung from `anchor`'s left edge and never past the
-/// box's right edge.
-pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> El {
-    let w = match (cx.layout(COMPOSER_BOX), cx.layout(anchor)) {
+/// A dock menu's width when hung from `anchor`'s left edge: `menu_w`, never past the box's right edge.
+pub(super) fn surface_w(anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> f32 {
+    match (cx.layout(COMPOSER_BOX), cx.layout(anchor)) {
         (Some([bx, _, bw, _]), Some([ax, ..])) => menu_w(s, t).min(bx + bw - ax),
         _ => menu_w(s, t),
-    };
+    }
+}
+
+/// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), `surface_w` wide.
+pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> El {
     col()
         .key(key)
-        .w(w)
+        .w(surface_w(anchor, s, cx, t))
         .radius(radii::CARD)
         .clip_rounded(radii::CARD)
         .fill(t.p.raised)
@@ -54,8 +57,9 @@ pub(super) fn foot(key: &str, says: String, t: &Theme) -> El {
 /// The open `/` menu, when the caret is in a command word.
 pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let query = s.slash_query()?.to_owned();
-    let (chat, provider) = (s.chat()?, s.chat_provider()?);
-    let list = slash::list(chat.info.as_ref(), chat.own_info);
+    s.chat()?;
+    let provider = s.chat_provider()?;
+    let list = s.chat_commands();
     let max_h = room(s, cx, COMPOSER_BOX).map_or(DOCK_MENU_MAX_H, |room| t.dock_menu_h(room));
     let menu = surface(SLASH_MENU, COMPOSER_BOX, s, cx, t).max_h(max_h).role("listbox").label("Commands");
     let Some(list) = list else { return Some(menu.child(foot("slash-empty", no_list_line(provider), t))) };
@@ -73,7 +77,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
 fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
     let p = t.p;
     let (run, hover) = (r.name.clone(), r.name.clone());
-    let dim = |key: &str, says: String| text(says).key(key).font(t.font.detail).color(p.muted);
+    let dim = |key: &str, says: String| text(says).key(key).font(t.font.detail).color(p.muted_on(active));
     let name = text(format!("/{}", r.name)).key("name").max_w(t.command_name_max_w()).truncate().font(t.font.t.mono_chip).color(p.accent);
     let line = row()
         .key(slash_row(&r.name))
@@ -91,7 +95,7 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
         .children(alias.map(|a| dim("alias", format!("({a})"))))
         .child(dim("about", r.description.clone()).help_when_truncated(r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())
         .children(r.source.map(|src| dim("source", src.tag().to_owned())));
-    if active { line.fill(p.hover) } else { line }
+    if active { line.fill(p.highlight) } else { line }
 }
 
 /// The argument hint after `/name ` (`text-sm text-dim`, a gap after the caret, cut where the text ends, at the scroll

@@ -1,32 +1,63 @@
 //! The chat box's menus' picture cases on a session its own host ran (so the box knows the commands and models that CLI
-//! listed): the slash menu, a command's ghost after ⇥, the model menu from ⌥P with ultracode off and staged on, the
-//! menu over a tall draft, the keys sheet, and a new session's model menu before any send.
+//! listed): the slash menu, a command's ghost after ⇥, the model panel from ⌥P with ultracode off and turned on, its
+//! footer after ⌘↵, an Antigravity session's panel (one row per model, its levels on the Effort strip), the panel over a
+//! tall draft, the keys sheet, and a new session's model panel and its tabs before any send.
 
 use ccm_domain::Provider;
 use ccm_domain::SessionState::Idle;
+use ccm_domain::machines::focus::escape::TurnActivity;
 use rune::{Key, Mods};
 
 use super::Case;
-use super::chat::replied;
-use crate::chat::HOSTED;
+use super::chat::{assert_narrow, replied};
 use crate::chat::model_chip::{cached_default, unpicked};
-use crate::support::{Replay, Seed, TestApp, click, cmd, press, settle, type_text};
+use crate::chat::start_tabs::both_cached;
+use crate::chat::{HOSTED, enter};
+use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
-pub const CASES: [Case; 8] = [
+pub const CASES: [Case; 12] = [
+    Case {
+        name: "chat-start",
+        seed: both_cached,
+        setup: start_tabs,
+        shows: &["start-recent", "composer-box", "model-menu", "model-tab-claude", "model-tab-agy", "model-row-0", "model-default"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-start-agy-tab",
+        seed: both_cached,
+        setup: start_agy_tab,
+        shows: &["model-menu", "model-tab-claude", "model-tab-agy", "model-row-1", "model-strip", "model-default"],
+        sidebar: false,
+    },
     Case { name: "chat-slash-menu", seed: hosted, setup: slash_menu, shows: &["slash-menu"], sidebar: false },
     Case { name: "chat-slash-ghost", seed: hosted, setup: slash_ghost, shows: &["slash-ghost"], sidebar: false },
     Case {
         name: "chat-model-claude",
         seed: hosted,
         setup: model_claude,
-        shows: &["model-menu", "model-row-0", "model-strip", "ultracode-off", "model-keys"],
+        shows: &["model-menu", "model-row-0", "model-strip", "ultracode-off", "model-default"],
         sidebar: false,
     },
     Case {
         name: "chat-model-ultracode",
         seed: hosted,
         setup: model_ultracode,
-        shows: &["model-menu", "model-strip", "ultracode-on", "model-keys"],
+        shows: &["model-menu", "model-strip", "ultracode-on", "model-default"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-model-default-footer",
+        seed: hosted,
+        setup: default_footer,
+        shows: &["model-menu", "model-default", "default-text", "model-save"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-model-agy",
+        seed: agy,
+        setup: model_agy,
+        shows: &["model-menu", "model-row-0", "model-row-1", "model-strip", "model-default", "chip-text"],
         sidebar: false,
     },
     Case {
@@ -37,18 +68,29 @@ pub const CASES: [Case; 8] = [
         sidebar: false,
     },
     Case { name: "chat-keys-sheet", seed: hosted, setup: keys_sheet, shows: &["keys-sheet"], sidebar: false },
-    Case { name: "chat-model-cold", seed: probed, setup: model_cold, shows: &["model-menu", "model-row-0", "model-keys"], sidebar: false },
+    Case {
+        name: "chat-model-cold",
+        seed: probed,
+        setup: model_cold,
+        shows: &["model-menu", "model-row-0", "model-default"],
+        sidebar: false,
+    },
     Case {
         name: "chat-model-chip-default",
         seed: cached_default,
         setup: chip_default,
-        shows: &["model-chip", "start-title"],
+        shows: &["model-chip", "chip-text", "start-title"],
         sidebar: false,
     },
 ];
 
-fn hosted() -> Seed {
+pub(super) fn hosted() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply"))
+}
+
+/// New sessions on Antigravity, each host playing a recorded ACP session whose models come one per level.
+fn agy() -> Seed {
+    Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(Replay::new("agy-wire/acp-session"))
 }
 
 /// Claude's probe answered by a recorded `initialize`, for a session no host has run.
@@ -81,7 +123,7 @@ fn option_p(app: &mut TestApp) {
     press(&mut app.rt, Key::Text("p".into()), Mods { alt: true, ..Mods::default() });
 }
 
-/// ⌥P, then ↓ to the second model, whose efforts the strip shows.
+/// ⌥P, then ↓ to the second model; the strip shows the session's model's efforts.
 fn model_claude(app: &mut TestApp, _: (f32, f32)) {
     command_session(app);
     option_p(app);
@@ -89,14 +131,74 @@ fn model_claude(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
-/// The Claude menu with ultracode staged on by U.
+/// `model_claude` in a pane too narrow for the chip's tail: the chip names the model alone, and the panel drops its
+/// part names and key hints so every effort level fits.
+pub(super) fn model_narrow(app: &mut TestApp, size: (f32, f32)) {
+    model_claude(app, size);
+    assert_narrow(app);
+    let ([x, _, w, _], [px, _, pw, _]) = (rect(&app.rt, "level-max"), rect(&app.rt, "model-menu"));
+    assert!(x >= px && x + w <= px + pw, "every effort level fits inside the panel: max at {x}+{w}, the panel {px}+{pw}");
+}
+
+/// Fable at medium saved by ⌘↵, then ⌥P again: the footer names what new sessions start on.
+fn default_footer(app: &mut TestApp, _: (f32, f32)) {
+    command_session(app);
+    option_p(app);
+    press(&mut app.rt, Key::Text("2".into()), Mods::default());
+    option_p(app);
+    press(&mut app.rt, Key::Right, Mods::default());
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
+    settle(&mut app.rt);
+    option_p(app);
+    settle(&mut app.rt);
+    assert_eq!(elements(&app.rt).text("default-text"), Some("Fable 5.2 · medium"));
+}
+
+/// An Antigravity session after its first reply, ⌥P: its CLI's models one row each, the ticked one's levels below.
+fn model_agy(app: &mut TestApp, _: (f32, f32)) {
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(&cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "hi");
+    enter(&mut app.rt);
+    let replied = |rt: &rune::Runtime<ccm_ui::State>| {
+        rt.state.chat().is_some_and(|c| c.own_info && c.hosted()) && rt.state.turn() == TurnActivity::Idle
+    };
+    app.pump_until("agy's reply and its models", replied);
+    option_p(app);
+    app.pump_until("agy's rows", |rt| rt.find("model-row-1").is_some());
+    settle(&mut app.rt);
+    assert_eq!(elements(&app.rt).label_in("model-chip", "provider"), Some("agy"));
+}
+
+/// A new session's start screen with both providers' models cached, ⌥P: both tabs, on the default provider's.
+fn start_tabs(app: &mut TestApp, _: (f32, f32)) {
+    let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(&cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    app.pump_until("both providers' models", |rt| rt.state.data().infos.len() == 2);
+    click(&mut app.rt, "composer");
+    option_p(app);
+    settle(&mut app.rt);
+}
+
+/// `start_tabs`, then Tab: Antigravity's tab, its rows and the ticked model's levels.
+fn start_agy_tab(app: &mut TestApp, size: (f32, f32)) {
+    start_tabs(app, size);
+    press(&mut app.rt, Key::Tab, Mods::default());
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+}
+
+/// The Claude panel with ultracode turned on by U.
 fn model_ultracode(app: &mut TestApp, size: (f32, f32)) {
     model_claude(app, size);
     press(&mut app.rt, Key::Text("u".into()), Mods::default());
     settle(&mut app.rt);
 }
 
-/// A twelve-line draft, then the chip, whose menu hangs over it rather than over the box's top.
+/// A twelve-line draft, then the chip, whose panel hangs over it rather than over the box's top.
 fn model_tall_box(app: &mut TestApp, _: (f32, f32)) {
     command_session(app);
     type_text(&mut app.rt, &["A draft that runs on."; 12].join("\n"));
@@ -119,7 +221,7 @@ fn chip_default(app: &mut TestApp, _: (f32, f32)) {
 /// A new Claude session on its start screen, ⌥P before any send: the models its probe listed.
 fn model_cold(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(Provider::Claude, &cwd));
+    app.rt.update(|s, _| s.new_session(&cwd));
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
     click(&mut app.rt, "composer");
     option_p(app);

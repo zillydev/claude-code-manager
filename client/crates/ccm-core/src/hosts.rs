@@ -21,7 +21,7 @@ mod step;
 mod stores;
 mod windows;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -36,6 +36,7 @@ use crate::driver::{ChatDriver, DriverFactory};
 use crate::timing;
 use crate::util::{lock, wait};
 
+pub use chat::{NO_PROVIDER, PROVIDER_FIXED};
 pub use launch::{Cli, Launch};
 use session::Session;
 use step::Step;
@@ -70,6 +71,13 @@ struct Closes {
     changed: Condvar,
 }
 
+/// A session `NewSession` minted, until its CLI takes a prompt or discovery lists it.
+struct Minted {
+    cwd: String,
+    /// A host was started for it, so its provider is fixed.
+    hosted: bool,
+}
+
 /// What the lock guards.
 #[derive(Default)]
 struct State {
@@ -78,10 +86,11 @@ struct State {
     sessions: BTreeMap<SessionId, Session>,
     /// Which session each driver generation belongs to: a rekey moves the session, never the generation.
     generations: BTreeMap<u64, SessionId>,
-    /// Provider and working folder of every session discovery listed or `NewSession` minted.
+    /// Provider and working folder of every session discovery listed or `SetProvider` named: the only sessions a host
+    /// may start for.
     catalog: BTreeMap<SessionId, (Provider, Option<String>)>,
     /// Sessions `NewSession` minted whose CLI has taken no prompt yet, so it has written no file any list shows.
-    minted: std::collections::BTreeSet<SessionId>,
+    minted: BTreeMap<SessionId, Minted>,
     /// The last `Event::Activity` sent, so an unchanged list is not sent again.
     activity: Vec<ccm_domain::backend::SessionActivity>,
     /// `shutdown` ran: windows closing now never close hosts again, and links go nowhere.
@@ -92,6 +101,9 @@ struct State {
     infos: BTreeMap<Provider, ChatInfo>,
     /// The providers whose CLI is being asked what it offers, or could not say since the last Settings change.
     probes: BTreeMap<Provider, probe::Probing>,
+    /// Providers whose cache, as read at start, predates what the client now shows of it: shown until their CLI is asked
+    /// again, whose models then replace it.
+    reprobe: BTreeSet<Provider>,
 }
 
 impl Hosts {
@@ -106,7 +118,11 @@ impl Hosts {
     /// more; it blocks on disk, so never call it on a UI thread.
     pub fn load_infos(&self) {
         match self.inner.stores.infos.load() {
-            Ok(infos) => self.inner.lock().infos = infos,
+            Ok(infos) => {
+                let mut state = self.inner.lock();
+                state.reprobe = infos.values().filter(|i| probe::predates_resolved(i)).map(|i| i.provider).collect();
+                state.infos = infos;
+            }
             Err(err) => eprintln!("ccm-core: reading the cached chat info: {err}"),
         }
     }
@@ -128,11 +144,16 @@ impl Hosts {
         }
     }
 
+    /// The provider `session` runs on: discovery's, or the one `SetProvider` named.
+    pub fn provider(&self, session: &SessionId) -> Option<Provider> {
+        self.inner.lock().catalog.get(session).map(|(provider, _)| *provider)
+    }
+
     /// Handles a command that is the host manager's (`NewSession`, `Chat`, the window commands, `OpenUrl`) and hands
     /// any other back.
     pub fn handle(&self, command: Command) -> Option<Command> {
         match command {
-            Command::NewSession { provider, cwd, ask } => self.step(|s| s.new_session(provider, cwd, ask)),
+            Command::NewSession { cwd, ask } => self.step(|s| s.new_session(cwd, ask)),
             Command::Chat { session, window, command } => self.step(|s| s.chat(&session, &window, command)),
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
             Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),

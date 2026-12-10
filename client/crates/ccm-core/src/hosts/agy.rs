@@ -245,8 +245,8 @@ impl Step<'_> {
         if let Some(entry) = self.st.catalog.remove(from) {
             self.st.catalog.insert(to.clone(), entry);
         }
-        if self.st.minted.remove(from) {
-            self.st.minted.insert(to.clone());
+        if let Some(minted) = self.st.minted.remove(from) {
+            self.st.minted.insert(to.clone(), minted);
         }
         self.st.generations.insert(host, to.clone());
         let owner = self.st.router.host_owner(from).cloned();

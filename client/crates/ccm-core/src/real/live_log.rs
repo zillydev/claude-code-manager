@@ -41,7 +41,7 @@ impl LiveLog {
 /// The line a new, renamed or forked session calls for.
 fn line(event: &Event) -> Option<String> {
     match event {
-        Event::SessionCreated { session, provider, .. } => Some(format!("{SESSION} {} {session}", provider.as_str())),
+        Event::SessionCreated { session, .. } => Some(format!("{SESSION} {session}")),
         Event::SessionRekeyed { from, to } => Some(format!("{REKEYED} {from} {to}")),
         Event::Forked { made: Ok(made), .. } => Some(format!("{FORKED} {made}")),
         _ => None,
@@ -54,7 +54,6 @@ fn group_line(pgid: i32, session: &SessionId) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ccm_domain::Provider;
     use ccm_domain::backend::chat::ChatEnvelope;
 
     use super::*;
@@ -65,9 +64,8 @@ mod tests {
 
     #[test]
     fn each_followed_event_has_its_line() {
-        let created = |provider| Event::SessionCreated { session: id("s1"), provider, cwd: "/tmp/x".into(), branch: None, ask: 1 };
-        assert_eq!(line(&created(Provider::Claude)).as_deref(), Some("ccm-live: session claude s1"));
-        assert_eq!(line(&created(Provider::Agy)).as_deref(), Some("ccm-live: session agy s1"));
+        let created = Event::SessionCreated { session: id("s1"), cwd: "/tmp/x".into(), branch: None, ask: 1 };
+        assert_eq!(line(&created).as_deref(), Some("ccm-live: session s1"));
         let rekeyed = Event::SessionRekeyed { from: id("s1"), to: id("s2") };
         assert_eq!(line(&rekeyed).as_deref(), Some("ccm-live: rekeyed s1 s2"));
         let forked = |made| Event::Forked { from: id("s1"), ask: 1, made };

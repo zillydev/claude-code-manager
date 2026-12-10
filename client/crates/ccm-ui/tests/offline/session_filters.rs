@@ -216,7 +216,7 @@ fn every_control_fits_the_narrowest_sidebar() {
     let controls = [
         "open-settings",
         "sidebar-collapse",
-        "new-session-split",
+        "new-session",
         "filter-project",
         "open-in-zed",
         "filter-tags",

@@ -1,5 +1,5 @@
-//! `model.test.ts`'s chip, rows, effort steps and menu keys, and what a pick writes and sends, for Claude's efforts and
-//! Agy's modes.
+//! `model.test.ts`'s chip, rows, effort steps and panel keys, with what a live change writes and sends and what ⌘↵
+//! saves, for Claude's recorded model list and Agy's collapsed one.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Applied, ChatCommand, ChatInfo, ModelChoice};
@@ -13,18 +13,33 @@ const C: Provider = Provider::Claude;
 const A: Provider = Provider::Agy;
 
 fn model(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {
-    ModelChoice { id: id.into(), label: label.into(), efforts: efforts.iter().map(|e| e.to_string()).collect(), description: None }
+    ModelChoice { id: id.into(), label: label.into(), efforts: strs(efforts), description: None, resolved: None }
 }
 
-/// `model.test.ts`'s MODELS: the Default row, the three aliases, and two older models.
+fn claude(id: &str, resolved: &str, label: &str, about: &str, efforts: &[&str]) -> ModelChoice {
+    ModelChoice { resolved: Some(resolved.into()), description: Some(about.into()), ..model(id, label, efforts) }
+}
+
+/// Claude 2.1.340's `initialize` models (`model-settings.jsonl`), the first eight.
 fn models() -> Vec<ModelChoice> {
     vec![
-        model("default", "Default (recommended)", &EFFORTS),
-        model("opus", "Opus", &EFFORTS),
-        model("sonnet", "Sonnet", &EFFORTS),
-        model("haiku", "Haiku", &[]),
-        model("claude-opus-4-6", "Opus 4.6", &["low", "medium", "high", "max"]),
-        model("claude-haiku-4-5-20251001", "Haiku 4.5", &[]),
+        claude("default", "claude-opus-5-5", "Default (recommended)", "Opus 5.5 · Best for everyday, complex tasks", &EFFORTS),
+        claude("opus", "claude-opus-5-5", "Opus 5.5", "For complex work and everyday tasks", &EFFORTS),
+        claude("fable", "claude-fable-5-2", "Fable 5.2", "For your toughest challenges", &EFFORTS),
+        claude("sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "Most efficient for simpler tasks", &EFFORTS),
+        claude("haiku", "claude-haiku-5-5", "Haiku 5.5", "Fastest for quick answers", &EFFORTS),
+        claude("claude-fable-5-1", "claude-fable-5-1", "Fable 5.1", "Most capable for your hardest tasks", &EFFORTS),
+        claude("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", "Fastest for quick answers", &[]),
+        claude("claude-opus-4-6", "claude-opus-4-6", "Opus 4.6", "Best for everyday, complex tasks", &["low", "medium", "high", "max"]),
+    ]
+}
+
+/// agy 1.5.27's models, collapsed: one row per model, its levels as efforts.
+fn agy_models() -> Vec<ModelChoice> {
+    vec![
+        model("gemini-4-neon", "Gemini 4 Neon", &["low", "medium", "high", "xhigh"]),
+        model("gemini-4-carbon", "Gemini 4 Carbon", &["low", "medium", "high"]),
+        model("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", &[]),
     ]
 }
 
@@ -37,87 +52,114 @@ fn pick(model: Option<&str>, effort: Option<&str>) -> Pick {
 }
 
 #[test]
-fn the_chip_names_what_answers_next() {
+fn the_chip_names_the_resolved_model_never_a_bare_alias() {
+    let m = models();
     let applied = Applied { model: Some("claude-sonnet-5-5".into()), effort: Some("high".into()), ..Applied::default() };
     let s = shown(C, Some(&applied), Some(&pick(Some("opus"), Some("low"))));
-    assert_eq!(chip_text(C, &s, false), "sonnet-5-5 · high", "a running host's settings win");
-    assert_eq!(chip_text(C, &s, true), "sonnet-5-5");
-    let picked = shown(C, None, Some(&pick(Some("claude-opus-5-5-20261101"), Some("medium"))));
-    assert_eq!(chip_text(C, &picked, false), "opus-5-5 · medium");
-    assert_eq!(chip_text(C, &shown(C, None, Some(&pick(Some("sonnet"), None))), false), "sonnet");
-    assert_eq!(chip_text(C, &shown(C, None, None), false), "Default model", "only before the CLI ever named its default");
-    let unpicked = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) };
-    assert_eq!(chip_text(C, &unpicked, false), "opus-5-5", "nothing picked: the model the CLI runs it on");
-    let picked_over = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, Some(&pick(Some("sonnet"), None))) };
-    assert_eq!(chip_text(C, &picked_over, false), "sonnet", "a pick wins over the default");
-    let agy = Shown { model: Some("gemini-3-flash".into()), mode: Some("accept-edits".into()), ..Shown::default() };
-    assert_eq!(chip_text(A, &agy, false), "gemini-3-flash · Accept edits");
-    let plain = Shown { mode: Some("default".into()), ..agy };
-    assert_eq!(chip_text(A, &plain, false), "gemini-3-flash");
-    assert_eq!((chip_tooltip(C), chip_tooltip(A)), ("Model and effort (⌥P)", "Model and mode (⌥P)"));
-    assert_eq!((chip_name(C), chip_name(A)), ("Model and effort", "Model and mode"), "the chip's accessible name follows its menu");
+    assert_eq!(chip_text(&m, &s, false), "Sonnet 5.5 · high", "a running host's settings win");
+    assert_eq!(chip_text(&m, &s, true), "Sonnet 5.5");
+    let opus = shown(C, None, Some(&pick(Some("opus"), Some("medium"))));
+    assert_eq!(chip_text(&m, &opus, false), "Opus 5.5 · medium", "the alias by the model it resolves to");
+    assert_eq!(chip_text(&[], &opus, false), "Opus · medium", "before any info the alias is not guessed at");
+    let dated = shown(C, None, Some(&pick(Some("claude-opus-5-5-20261101"), None)));
+    assert_eq!(chip_text(&[], &dated, false), "Opus 5.5", "an unlisted id read as a name");
+    assert_eq!(chip_text(&m, &shown(C, None, None), false), "Opus 5.5", "nothing picked: the default row's model");
+    assert_eq!(chip_text(&[], &shown(C, None, None), false), "Default model", "only while nothing names a model");
+    let unpicked = Shown { default_model: Some("claude-fable-5-2".into()), ..shown(C, None, None) };
+    assert_eq!(chip_text(&[], &unpicked, false), "Fable 5.2", "the model the CLI runs it on");
+    let default_picked = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, Some(&pick(Some("default"), None))) };
+    assert_eq!(chip_text(&[], &default_picked, false), "Opus 5.5", "the default row is the CLI's default");
+    let old_cache = vec![model("opus", "Opus", &EFFORTS)];
+    assert_eq!(chip_text(&old_cache, &opus, false), "Opus · medium", "a list from before `resolved`: its label");
+    assert_eq!((CHIP_TOOLTIP, CHIP_NAME), ("Model and effort (⌥P)", "Model and effort"));
     assert_eq!(EFFORTS.iter().filter_map(|e| effort_glyph(e)).collect::<String>(), "○◐●◉◈");
 }
 
 #[test]
-fn modes_come_from_claudes_list_or_agys_report() {
-    let info = ChatInfo { modes: strs(&["default", "accept-edits", "plan"]), ..ChatInfo::default() };
-    assert_eq!(modes(A, Some(&info)), ["default", "accept-edits", "plan"]);
-    assert_eq!(modes(A, None), Vec::<String>::new());
-    assert_eq!(modes(C, None), ["default", "acceptEdits", "plan", "bypassPermissions"]);
-    assert_eq!(mode_label("acceptEdits"), "Accept edits");
-    assert_eq!(mode_label("accept-edits"), "Accept edits");
-    assert_eq!(mode_label("plan"), "Plan first");
-    assert_eq!(mode_label("yolo_mode"), "Yolo mode");
+fn an_agy_chip_names_its_label_and_a_leveled_id_reads_as_its_model_and_effort() {
+    let m = agy_models();
+    let applied =
+        Applied { model: Some("gemini-4-neon".into()), effort: Some("high".into()), mode: Some("plan".into()), ..Applied::default() };
+    assert_eq!(chip_text(&m, &shown(A, Some(&applied), None), false), "Gemini 4 Neon · high", "no mode on the chip");
+    let leveled = shown(A, None, Some(&pick(Some("gemini-4-carbon-medium"), None))).normalized(A, &m);
+    assert_eq!((leveled.model.as_deref(), leveled.effort.as_deref()), (Some("gemini-4-carbon"), Some("medium")));
+    assert_eq!(chip_text(&m, &leveled, false), "Gemini 4 Carbon · medium");
+    let kept = shown(A, None, Some(&pick(Some("gemini-4-carbon-medium"), Some("low")))).normalized(A, &m);
+    assert_eq!(kept.effort.as_deref(), Some("low"), "the pick's own effort wins");
+    let claude_id = shown(C, None, Some(&pick(Some("claude-x-high"), None))).normalized(C, &[]);
+    assert_eq!(claude_id.model.as_deref(), Some("claude-x-high"), "only Agy ids carry a level");
+    assert_eq!(shown(A, Some(&applied), None).ultracode, None, "Agy has no ultracode");
+}
+
+#[test]
+fn rows_join_claudes_aliases_of_one_model_and_name_it_by_its_resolved_name() {
+    let m = models();
+    let rows = menu_rows(&m, None);
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5", "Fable 5.1", "Haiku 4.5", "Opus 4.6"]);
+    assert_eq!((rows[0].value.as_str(), rows[0].ids.clone()), ("opus", strs(&["opus", "default"])), "default joins opus");
+    assert_eq!(rows[0].description.as_deref(), Some("For complex work and everyday tasks"));
+    let alone = menu_rows(&[m[0].clone(), m[2].clone()], None);
+    assert_eq!((alone[0].value.as_str(), alone[0].label.as_str()), ("default", "Opus 5.5"), "nothing else resolves to it");
+    assert_eq!(alone[0].description.as_deref(), Some("Best for everyday, complex tasks"), "its leading name dropped");
+    assert_eq!(current_row(&rows, None, None), Some(0), "nothing picked: the row default joined");
+    assert_eq!(current_row(&rows, Some("default"), None), Some(0));
+    assert_eq!(current_row(&rows, Some("claude-sonnet-5-5"), None), Some(2), "a host's resolved id");
+    assert_eq!(current_row(&rows, Some("claude-haiku-4-5"), None), Some(5), "an undated id names its dated row");
+    assert_eq!(current_row(&rows, Some("Opus 4.6"), None), Some(6), "by its label");
+    let agy = menu_rows(&agy_models(), None);
+    assert_eq!(agy.len(), 3);
+    assert_eq!(current_row(&agy, None, Some("gemini-4-carbon")), Some(1), "Agy has no default row: its default model");
+}
+
+/// A user's settings run Haiku unpicked while `default` (joined to Opus) resolves to Opus: the panel ticks what the chip
+/// names, and Opus is a change, not the ticked row.
+#[test]
+fn an_unpicked_session_ticks_the_model_the_cli_runs_and_opus_is_a_change() {
+    let rows = menu_rows(&models(), None);
+    let on = Shown { default_model: Some("claude-haiku-5-5".into()), ultracode: Some(false), ..Shown::default() };
+    let ticked = current_row(&rows, on.model.as_deref(), on.default_model.as_deref());
+    assert_eq!(ticked.map(|t| rows[t].label.as_str()), Some("Haiku 5.5"));
+    assert_eq!(chip_text(&models(), &on, true), "Haiku 5.5", "the chip names the same row");
+    let opus = live(&Change::Model(0), &rows, ticked, &on, 5).map(|l| l.commands);
+    assert_eq!(opus.as_deref().and_then(<[_]>::first), Some(&ChatCommand::SetModel { model: Some("opus".into()) }));
+    assert_eq!(saved(&rows, ticked, &on, 5).model, None, "⌘↵ keeps following the CLI's default");
+    assert_eq!(current_row(&rows, None, Some("claude-opus-5-5")), Some(0), "on Opus anyway: the row default joined");
 }
 
 #[test]
 fn rows_add_the_model_in_use_the_cli_did_not_list() {
     let m = models();
-    assert_eq!(menu_rows(&m, Some("opus")).len(), 6);
-    assert_eq!(menu_rows(&m, Some("claude-haiku-4-5")).len(), 6, "an undated id names its dated row");
     let rows = menu_rows(&m, Some("claude-sonnet-4-5"));
-    assert_eq!(rows.len(), 7);
-    assert_eq!((rows[5].label.as_str(), rows[5].custom, rows[5].efforts.len()), ("sonnet-4-5", true, 5));
+    assert_eq!(rows.len(), 8);
+    assert_eq!((rows[5].label.as_str(), rows[5].custom, rows[5].efforts.len()), ("Sonnet 4.5", true, 5));
     let custom = menu_rows(&m, Some("opusplan"));
-    assert_eq!((custom[5].value.as_str(), custom[5].efforts.len()), ("opusplan", 0));
-    let short = menu_rows(&m[..2], Some("opusplan"));
-    assert_eq!(short.last().map(|r| r.value.as_str()), Some("opusplan"), "after a short list");
-    assert_eq!(current_row(&rows, &m, Some("claude-sonnet-4-5")), Some(5));
-    assert_eq!(current_row(&rows, &m, Some("opus")), Some(1));
-    assert_eq!(current_row(&rows, &m, None), Some(0), "nothing picked: the Default row");
-    assert_eq!(current_row(&menu_rows(&m, Some("Opus 4.6")), &m, Some("Opus 4.6")), Some(4), "by its label");
+    assert_eq!((custom[5].value.as_str(), custom[5].label.as_str(), custom[5].efforts.len()), ("opusplan", "Opusplan", 0));
+    assert_eq!(menu_rows(&m[..2], Some("opusplan")).last().map(|r| r.value.as_str()), Some("opusplan"), "after a short list");
+    assert_eq!(current_row(&rows, Some("claude-sonnet-4-5"), None), Some(5));
     assert_eq!(visible_count(&menu_rows(&m, None), false), 5);
-    assert_eq!(visible_count(&menu_rows(&m, None), true), 6);
+    assert_eq!(visible_count(&menu_rows(&m, None), true), 7);
     assert_eq!(visible_count(&rows, false), 6, "the custom row among the first");
-    assert_eq!(visible_count(&menu_rows(&m[..2], None), false), 2);
 }
 
 #[test]
 fn efforts_fit_and_step_within_what_a_model_takes() {
     let all = strs(&EFFORTS);
     let opus46 = strs(&["low", "medium", "high", "max"]);
-    let e = Strip::Effort;
-    assert_eq!(fit(e, &opus46, Some("xhigh")).as_deref(), Some("high"));
-    assert_eq!(fit(e, &opus46, Some("max")).as_deref(), Some("max"));
-    assert_eq!(fit(e, &[], Some("high")), None);
-    assert_eq!(fit(e, &opus46, None), None);
-    assert_eq!(fit(e, &strs(&["high"]), Some("low")), None);
-    let step = |l: &[String], cur: Option<&str>, up: bool| step_level(e, l, cur, up);
-    assert_eq!(step(&all, Some("high"), true).as_deref(), Some("xhigh"));
-    assert_eq!(step(&all, Some("high"), false).as_deref(), Some("medium"));
-    assert_eq!(step(&all, Some("max"), true).as_deref(), Some("max"));
-    assert_eq!(step(&all, Some("low"), false).as_deref(), Some("low"));
-    assert_eq!(step(&opus46, Some("high"), true).as_deref(), Some("max"));
-    assert_eq!(step(&opus46, Some("xhigh"), true).as_deref(), Some("max"));
-    assert_eq!(step(&opus46, Some("xhigh"), false).as_deref(), Some("high"));
-    assert_eq!(step(&all, None, true).as_deref(), Some("medium"));
-    assert_eq!(step(&[], None, true), None);
-    let agy = strs(&["default", "accept-edits", "plan"]);
-    assert_eq!(step_level(Strip::Mode, &agy, None, true).as_deref(), Some("default"));
-    assert_eq!(step_level(Strip::Mode, &agy, Some("accept-edits"), true).as_deref(), Some("plan"));
-    assert_eq!(fit(Strip::Mode, &agy, Some("plan")).as_deref(), Some("plan"));
-    assert_eq!(fit(Strip::Mode, &agy, Some("yolo")), None);
+    assert_eq!(fit(&opus46, Some("xhigh")).as_deref(), Some("high"));
+    assert_eq!(fit(&opus46, Some("max")).as_deref(), Some("max"));
+    assert_eq!(fit(&[], Some("high")), None);
+    assert_eq!(fit(&opus46, None), None);
+    assert_eq!(fit(&strs(&["high"]), Some("low")), None);
+    assert_eq!(step_level(&all, Some("high"), true).as_deref(), Some("xhigh"));
+    assert_eq!(step_level(&all, Some("high"), false).as_deref(), Some("medium"));
+    assert_eq!(step_level(&all, Some("max"), true).as_deref(), Some("max"));
+    assert_eq!(step_level(&all, Some("low"), false).as_deref(), Some("low"));
+    assert_eq!(step_level(&opus46, Some("xhigh"), true).as_deref(), Some("max"));
+    assert_eq!(step_level(&opus46, Some("xhigh"), false).as_deref(), Some("high"));
+    assert_eq!(step_level(&all, None, true).as_deref(), Some("medium"));
+    assert_eq!(step_level(&strs(&["low", "high"]), None, true).as_deref(), Some("low"), "no medium: the first");
+    assert_eq!(step_level(&[], None, true), None);
 }
 
 fn key(k: Key, mods: Mods) -> KeyEvent {
@@ -133,18 +175,15 @@ fn act(menu: &Menu, rows: &[ModelRow], e: &KeyEvent, repeat: bool) -> Option<Men
 }
 
 #[test]
-fn menu_keys_pick_highlight_step_and_close() {
+fn panel_keys_pick_highlight_step_save_and_close() {
     let rows = menu_rows(&models(), None);
-    let menu = Menu::open(&rows, Some(1), Part::Model);
+    let menu = Menu::open(&rows, Some(1));
     assert_eq!((menu.active, menu.more), (Some(1), false));
-    let pick = |row, scope| Some(MenuAction::Pick { row, scope });
-    assert_eq!(act(&menu, &rows, &digit("4"), false), pick(3, Scope::Default));
-    let session = Menu { session_button: true, ..menu.clone() };
-    assert_eq!(act(&session, &rows, &digit("4"), false), pick(3, Scope::Session));
+    assert_eq!(act(&menu, &rows, &digit("4"), false), Some(MenuAction::Pick(3)));
     for n in ["0", "6"] {
         assert_eq!(act(&menu, &rows, &digit(n), false), Some(MenuAction::Swallow), "{n}");
     }
-    assert_eq!(act(&Menu { more: true, ..menu.clone() }, &rows, &digit("6"), false), pick(5, Scope::Default));
+    assert_eq!(act(&Menu { more: true, ..menu.clone() }, &rows, &digit("6"), false), Some(MenuAction::Pick(5)));
     assert_eq!(act(&menu, &rows, &digit("4"), true), Some(MenuAction::Swallow), "a held number picks nothing");
     let none = Menu { active: None, ..menu.clone() };
     assert_eq!(act(&none, &rows, &key(Key::Down, Mods::default()), false), Some(MenuAction::Highlight(0)));
@@ -152,17 +191,24 @@ fn menu_keys_pick_highlight_step_and_close() {
     let on_more = Menu { active: Some(5), ..menu.clone() };
     assert_eq!(act(&on_more, &rows, &key(Key::Down, Mods::default()), true), Some(MenuAction::Highlight(0)), "wraps, repeats act");
     assert_eq!(act(&menu, &rows, &key(Key::Left, Mods::default()), false), Some(MenuAction::Step(false)));
-    assert_eq!(act(&on_more, &rows, &key(Key::Right, Mods::default()), false), Some(MenuAction::Swallow));
+    assert_eq!(
+        act(&on_more, &rows, &key(Key::Right, Mods::default()), false),
+        Some(MenuAction::Step(true)),
+        "the session's, not the row's"
+    );
+    assert_eq!(act(&menu, &rows, &key(Key::Right, Mods::default()), true), Some(MenuAction::Swallow), "a held arrow steps once");
     assert_eq!(act(&on_more, &rows, &key(Key::Enter, Mods::default()), false), Some(MenuAction::More));
-    assert_eq!(act(&menu, &rows, &key(Key::Enter, Mods { ctrl: true, ..Mods::default() }), false), pick(1, Scope::Default));
+    assert_eq!(act(&menu, &rows, &key(Key::Enter, Mods { ctrl: true, ..Mods::default() }), false), Some(MenuAction::Pick(1)));
     assert_eq!(act(&menu, &rows, &key(Key::Enter, Mods::default()), true), Some(MenuAction::Swallow));
-    assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), false), Some(MenuAction::SessionButton(true)));
+    let command = Mods { cmd: true, logo: true, ..Mods::default() };
+    assert_eq!(act(&menu, &rows, &key(Key::Enter, command), false), Some(MenuAction::SaveDefault), "⌘↵");
+    assert_eq!(act(&menu, &rows, &key(Key::Enter, command), true), Some(MenuAction::Swallow));
+    assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), false), Some(MenuAction::Tab));
+    assert_eq!(act(&menu, &[], &key(Key::Tab, Mods::default()), false), Some(MenuAction::Tab), "a tab with no models still switches");
+    assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), true), Some(MenuAction::Swallow), "a held Tab switches once");
     let shift = Mods { shift: true, ..Mods::default() };
     assert_eq!(act(&menu, &rows, &key(Key::Down, shift), false), Some(MenuAction::Highlight(2)), "Shift rides on the arrows");
-    assert_eq!(act(&menu, &rows, &key(Key::Right, shift), false), Some(MenuAction::Step(true)));
-    assert_eq!(act(&menu, &rows, &key(Key::Tab, shift), false), Some(MenuAction::Close { handled: false }), "no button to leave");
-    assert_eq!(act(&session, &rows, &key(Key::Tab, shift), false), Some(MenuAction::SessionButton(false)));
-    assert_eq!(act(&session, &rows, &key(Key::Text(" ".into()), Mods::default()), false), pick(1, Scope::Session));
+    assert_eq!(act(&menu, &rows, &key(Key::Text(" ".into()), Mods::default()), false), Some(MenuAction::Close { handled: false }));
     let alt = Mods { alt: true, ..Mods::default() };
     let p = key(Key::Text("π".into()), alt);
     let opt_p = |repeat| menu_key(&Press { code: Some(PhysicalKeyCode::KeyP), repeat, ..Press::bare(&p) }, &menu, &rows, &Shown::default());
@@ -170,217 +216,144 @@ fn menu_keys_pick_highlight_step_and_close() {
     assert_eq!(opt_p(true), Some(MenuAction::Swallow));
     let cmd_opt_p = key(Key::Text("π".into()), Mods { cmd: true, logo: true, ..alt });
     let closed = menu_key(&Press { code: Some(PhysicalKeyCode::KeyP), ..Press::bare(&cmd_opt_p) }, &menu, &rows, &Shown::default());
-    assert_eq!(closed, Some(MenuAction::Close { handled: false }));
     assert_eq!(closed.map(|a| a.handled()), Some(false), "the key goes on to the box");
-    assert_eq!(act(&menu, &rows, &key(Key::Text("a".into()), Mods::default()), false), Some(MenuAction::Close { handled: false }));
     let bare_alt = key(Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: true }, alt);
     assert_eq!(act(&menu, &rows, &bare_alt, false), None, "a bare ⌥ keeps it open");
     assert_eq!(act(&menu, &[], &digit("1"), false), Some(MenuAction::Close { handled: false }));
+    assert!(Menu::open(&menu_rows(&models(), None), Some(6)).more, "opened on a row past the first five");
+    assert_eq!(reduce(&menu, &MenuAction::Highlight(3)).active, Some(3));
+    assert!(reduce(&menu, &MenuAction::More).more);
+    assert_eq!(reduce(&menu, &MenuAction::Step(true)), menu, "a change is the session's, not the panel's");
 }
 
 #[test]
-fn stepping_keeps_its_level_across_rows_and_more_opens_in_place() {
-    let m = models();
-    let rows = menu_rows(&m, None);
-    let row_levels = |i: usize| rows[i].efforts.clone();
-    let saved = Shown { model: Some("sonnet".into()), effort: Some("xhigh".into()), ..Shown::default() };
-    let menu = Menu::open(&rows, Some(2), Part::Model);
-    let stepped = reduce(&menu, &MenuAction::Step(false), Strip::Effort, &row_levels, &saved, 5);
-    assert_eq!(stepped.stepped.as_deref(), Some("high"));
-    let moved = reduce(&stepped, &MenuAction::Highlight(4), Strip::Effort, &row_levels, &saved, 5);
-    assert_eq!(moved.level_on(Strip::Effort, &rows[4].efforts, &saved).as_deref(), Some("high"), "held across rows");
-    let haiku = Menu { active: Some(3), ..menu.clone() };
-    assert_eq!(reduce(&haiku, &MenuAction::Step(true), Strip::Effort, &row_levels, &saved, 5), haiku, "no effort, no step");
-    let at_max = Menu { stepped: Some("max".into()), ..menu.clone() };
-    assert_eq!(reduce(&at_max, &MenuAction::Step(true), Strip::Effort, &row_levels, &saved, 5).stepped.as_deref(), Some("max"));
-    let unknown = Shown::default();
-    assert_eq!(reduce(&menu, &MenuAction::Step(true), Strip::Effort, &row_levels, &unknown, 5).stepped.as_deref(), Some("medium"));
-    let session = Menu { session_button: true, ..menu.clone() };
-    assert!(!reduce(&session, &MenuAction::Highlight(5), Strip::Effort, &row_levels, &saved, 5).session_button, "onto More");
-    assert!(reduce(&menu, &MenuAction::More, Strip::Effort, &row_levels, &saved, 5).more);
-    let far = Menu::open(&rows, Some(5), Part::Model);
-    assert!(far.more, "opened on a row past the first five");
-}
-
-#[test]
-fn a_pick_writes_the_session_sends_what_changed_and_saves_the_default() {
-    let m = models();
-    let rows = menu_rows(&m, None);
-    let applied = Shown { model: Some("opus".into()), effort: Some("medium".into()), ..Shown::default() };
-    let menu = Menu::open(&rows, Some(1), Part::Model);
-    let choose = |menu: &Menu, row: usize| {
-        choice(menu, row, &rows, &rows[row].efforts, C, Scope::Default, &applied).unwrap_or_else(|| panic!("row {row}"))
-    };
-    let same = choose(&menu, 1);
-    let next = pick_of(None, &same, C, 5);
-    assert_eq!(commands(&same, &next, &rows[1].efforts, &applied, C), [], "unchanged sends nothing");
-    let sonnet = choose(&menu, 2);
-    let next = pick_of(Some(&pick(None, Some("high"))), &sonnet, C, 5);
-    assert_eq!((next.model.as_deref(), next.effort.as_deref(), next.at_ms), (Some("sonnet"), Some("high"), 5), "keeps the pick's effort");
-    let set_model = ChatCommand::SetModel { model: Some("sonnet".into()) };
-    let set_high = ChatCommand::SetEffort { effort: Some("high".into()) };
-    assert_eq!(commands(&sonnet, &next, &rows[2].efforts, &applied, C), [set_model.clone(), set_high.clone()]);
-    assert_eq!(commands(&sonnet, &pick_of(None, &sonnet, C, 5), &rows[2].efforts, &applied, C), [set_model]);
-    let effort_only = Menu { part: Part::Effort, stepped: Some("high".into()), ..menu.clone() };
-    let own_row = choose(&effort_only, 1);
-    assert_eq!(own_row.model, None, "/effort's own row changes only the effort");
-    let next = pick_of(Some(&pick(Some("opus"), None)), &own_row, C, 5);
-    assert_eq!((next.model.as_deref(), next.effort.as_deref()), (Some("opus"), Some("high")));
-    assert_eq!(commands(&own_row, &next, &rows[1].efforts, &applied, C), [set_high]);
-    let haiku = choose(&menu, 3);
-    let next = pick_of(Some(&pick(None, Some("high"))), &haiku, C, 5);
-    assert_eq!(commands(&haiku, &next, &rows[3].efforts, &applied, C), [ChatCommand::SetModel { model: Some("haiku".into()) }]);
-    let stepped = Menu { stepped: Some("xhigh".into()), ..menu.clone() };
-    assert_eq!(choose(&stepped, 4).level.as_deref(), Some("high"), "fitted to Opus 4.6");
-    assert_eq!(default_pick(&pick(Some("opus"), Some("max"))), Some(pick(Some("opus"), None)), "max is never saved");
-    assert_eq!(default_pick(&pick(None, Some("max"))), None);
-    assert_eq!(default_pick(&pick(Some("opus"), Some("xhigh"))), Some(pick(Some("opus"), Some("xhigh"))));
-}
-
-#[test]
-fn an_agy_pick_sets_the_model_and_mode() {
-    let m = vec![model("gemini-3-pro-high", "Gemini 3 Pro (high)", &[]), model("gemini-3-flash", "Gemini 3 Flash", &[])];
-    let rows = menu_rows(&m, Some("gemini-3-flash"));
-    let modes = strs(&["default", "accept-edits", "plan"]);
-    let menu = Menu { stepped: Some("plan".into()), ..Menu::open(&rows, current_row(&rows, &m, Some("gemini-3-flash")), Part::Model) };
-    let Some(c) = choice(&menu, 0, &rows, &modes, A, Scope::Session, &Shown::default()) else { panic!("a choice") };
-    let next = pick_of(None, &c, A, 9);
-    assert_eq!((next.model.as_deref(), next.mode.as_deref(), next.effort.as_deref()), (Some("gemini-3-pro-high"), Some("plan"), None));
-    let applied = Shown { model: Some("gemini-3-flash".into()), mode: Some("default".into()), ..Shown::default() };
-    let sent = commands(&c, &next, &modes, &applied, A);
-    assert_eq!(sent, [ChatCommand::SetModel { model: Some("gemini-3-pro-high".into()) }, ChatCommand::SetMode { mode: "plan".into() }]);
-    assert_eq!(levels(A, &rows[0], &modes), modes.as_slice());
-    assert_eq!(levels(C, &rows[0], &modes), [] as [String; 0]);
-}
-
-#[test]
-fn slash_model_opens_the_menu_and_the_menus_words() {
-    assert_eq!(model_command("/model", C), Some(Part::Model));
-    assert_eq!(model_command("  /effort \n", C), Some(Part::Effort));
-    assert_eq!(model_command("/effort", A), None, "Agy has no effort");
-    for text in ["/model sonnet", "/effort low", "/fast", "/models"] {
-        assert_eq!(model_command(text, C), None, "{text}");
-    }
+fn u_toggles_ultracode_only_where_offered_in_either_case_and_by_position() {
     let rows = menu_rows(&models(), None);
-    assert_eq!(strip_line(C, None, &[]).as_deref(), Some("Effort: highlight a model to see its levels"));
-    assert_eq!(strip_line(C, Some(&rows[3]), &[]).as_deref(), Some("Haiku has no effort setting"));
-    assert_eq!(strip_line(C, Some(&rows[1]), &rows[1].efforts), None);
-    assert_eq!(level_label(Strip::Effort, "medium"), "◐ medium");
-    assert_eq!(level_label(Strip::Mode, "accept-edits"), "Accept edits");
-    assert_eq!(more_label(1), "More models (1)");
-    assert_eq!(no_models_line(A), "Antigravity hasn't reported its models yet. Send a message, then try again.");
-    assert_eq!(running_line(C), "Claude is working: a change applies from its next step.");
-    assert_eq!(
-        keys_line(C, false, false),
-        "A number or Enter saves as your default for new sessions · Tab for this session only · ← / → effort · Esc to cancel"
-    );
-    assert_eq!(
-        keys_line(C, false, true),
-        "A number or Enter saves as your default for new sessions · Tab for this session only · ← / → effort · U ultracode · Esc to cancel"
-    );
-    assert_eq!(keys_line(A, true, false), "A number or Enter switches this session only · Tab to go back · Esc to cancel");
-}
-
-#[test]
-fn the_max_note_keeps_room_only_while_a_shown_row_is_on_max() {
-    let rows = menu_rows(&models(), None);
-    let menu = Menu::open(&rows, Some(0), Part::Model);
-    let on = |effort: &str| Shown { effort: Some(effort.into()), ..Shown::default() };
-    assert!(!menu.max_shown(&rows, &on("high")), "rows that only offer max leave no room");
-    assert!(menu.max_shown(&rows, &on("max")));
-    let stepped = Menu { stepped: Some(MAX.into()), ..menu.clone() };
-    assert!(stepped.max_shown(&rows, &on("high")));
-    let haikus: Vec<ModelRow> = rows.iter().filter(|r| r.efforts.is_empty()).cloned().collect();
-    assert_eq!(haikus.len(), 2);
-    assert!(!stepped.max_shown(&haikus, &on("max")), "no row here takes max");
-}
-
-#[test]
-fn ultracode_shows_on_the_chip_and_is_offered_only_where_claude_offers_it() {
-    let applied = |ultracode| Applied { model: Some("claude-opus-5-5".into()), effort: Some("high".into()), mode: None, ultracode };
-    let on = shown(C, Some(&applied(Some(true))), None);
-    assert_eq!(chip_text(C, &on, false), "opus-5-5 · high · ultracode");
-    assert_eq!(chip_text(C, &on, true), "opus-5-5", "the model alone when narrow");
-    assert_eq!(shown(C, Some(&applied(None)), Some(&Pick { ultracode: Some(true), ..pick(None, None) })).ultracode, None, "not offered");
-    let picked = Pick { ultracode: Some(true), ..pick(Some("opus"), None) };
-    assert_eq!(chip_text(C, &shown(C, None, Some(&picked)), false), "opus · ultracode", "no host: the pick's");
-    assert_eq!(shown(C, Some(&Applied::default()), None).ultracode, Some(false), "a host yet to say: off, offered");
-    assert_eq!(shown(A, Some(&applied(Some(true))), Some(&picked)).ultracode, None, "Agy has none");
-}
-
-#[test]
-fn u_stages_ultracode_and_a_pick_sends_it_after_the_effort_for_this_session_only() {
-    let rows = menu_rows(&models(), None);
-    let applied = Shown { model: Some("opus".into()), effort: Some("medium".into()), ultracode: Some(false), ..Shown::default() };
-    let menu = Menu::open(&rows, Some(1), Part::Model);
-    let u = key(Key::Text("u".into()), Mods::default());
-    let press = |e: &KeyEvent, repeat: bool, shown: &Shown| menu_key(&Press { repeat, ..Press::bare(e) }, &menu, &rows, shown);
-    assert_eq!(press(&u, false, &applied), Some(MenuAction::Ultracode));
-    assert_eq!(press(&u, true, &applied), Some(MenuAction::Swallow), "a held U flips it once");
-    let close = Some(MenuAction::Close { handled: false });
-    assert_eq!(press(&u, false, &Shown { ultracode: None, ..applied.clone() }), close, "not offered: U is typing");
-    assert_eq!(press(&key(Key::Text("u".into()), Mods { cmd: true, ..Mods::default() }), false, &applied), close);
-    let row_levels = |i: usize| rows[i].efforts.clone();
-    let on = reduce(&menu, &MenuAction::Ultracode, Strip::Effort, &row_levels, &applied, 5);
-    assert_eq!((on.toggled, on.ultracode_on(&applied)), (Some(true), Some(true)));
-    let choose = |menu: &Menu, row: usize, shown: &Shown| {
-        choice(menu, row, &rows, &rows[row].efforts, C, Scope::Default, shown).unwrap_or_else(|| panic!("{row}"))
-    };
-    let toggled = choose(&on, 1, &applied);
-    let next = pick_of(None, &toggled, C, 5);
-    assert_eq!(next.ultracode, Some(true));
-    let set_on = ChatCommand::SetUltracode { on: true };
-    assert_eq!(commands(&toggled, &next, &rows[1].efforts, &applied, C), std::slice::from_ref(&set_on), "a toggle alone");
-    let kept = Shown { ultracode: Some(true), ..applied.clone() };
-    let stepped = choose(&Menu { stepped: Some("high".into()), ..menu.clone() }, 1, &kept);
-    let sent = commands(&stepped, &pick_of(None, &stepped, C, 5), &rows[1].efforts, &kept, C);
-    assert_eq!(sent, [ChatCommand::SetEffort { effort: Some("high".into()) }, set_on], "again after the effort, which turns it off");
-    let unchanged = choose(&on, 1, &kept);
-    assert_eq!(commands(&unchanged, &pick_of(None, &unchanged, C, 5), &rows[1].efforts, &kept, C), [], "on and on: nothing");
-    let cleared = choose(&reduce(&menu, &MenuAction::Ultracode, Strip::Effort, &row_levels, &kept, 5), 1, &kept);
-    assert_eq!(commands(&cleared, &pick_of(None, &cleared, C, 5), &rows[1].efforts, &kept, C), [ChatCommand::SetUltracode { on: false }]);
-    let offered_none = choose(&on, 1, &Shown { ultracode: None, ..applied.clone() });
-    assert_eq!(pick_of(Some(&next), &offered_none, C, 6).ultracode, Some(true), "not offered: the pick keeps its own");
-    assert_eq!(default_pick(&next), Some(Pick { ultracode: None, ..next.clone() }), "never saved as a default");
-}
-
-#[test]
-fn a_menu_left_alone_follows_ultracode_as_it_answers_and_a_pick_never_undoes_it() {
-    let rows = menu_rows(&models(), None);
-    let (off, on) = (
-        Shown { model: Some("opus".into()), ultracode: Some(false), ..Shown::default() },
-        Shown { model: Some("opus".into()), ultracode: Some(true), ..Shown::default() },
-    );
-    let menu = Menu::open(&rows, Some(1), Part::Model);
-    assert_eq!((menu.ultracode_on(&off), menu.ultracode_on(&on)), (Some(false), Some(true)), "drawn from what answers now");
-    assert_eq!(menu.ultracode_on(&Shown { ultracode: None, ..on.clone() }), None, "hidden once the CLI offers none");
-    for (opened, now) in [(&off, &on), (&on, &off)] {
-        let enter = choice(&menu, 1, &rows, &rows[1].efforts, C, Scope::Default, now).unwrap_or_else(|| panic!("a choice"));
-        assert_eq!(enter.ultracode, None, "nothing staged");
-        assert_eq!(commands(&enter, &pick_of(None, &enter, C, 5), &rows[1].efforts, now, C), [], "opened {opened:?}");
-        assert_eq!(pick_of(None, &enter, C, 5).ultracode, None, "the pick stores only a staged ultracode");
-    }
-    let staged = reduce(&menu, &MenuAction::Ultracode, Strip::Effort, &|i| rows[i].efforts.clone(), &on, 5);
-    let gone = choice(&staged, 1, &rows, &rows[1].efforts, C, Scope::Default, &Shown { ultracode: None, ..on.clone() });
-    assert_eq!(gone.map(|c| c.ultracode), Some(None), "a staged toggle the CLI stopped offering is not sent");
-}
-
-#[test]
-fn u_toggles_ultracode_in_either_case_and_by_position_on_a_layout_without_latin_letters() {
-    let rows = menu_rows(&models(), None);
-    let menu = Menu::open(&rows, Some(1), Part::Model);
+    let menu = Menu::open(&rows, Some(1));
     let offered = Shown { ultracode: Some(false), ..Shown::default() };
-    let press = |p: Press| menu_key(&p, &menu, &rows, &offered);
+    let press = |p: Press, shown: &Shown| menu_key(&p, &menu, &rows, shown);
+    let u = key(Key::Text("u".into()), Mods::default());
+    assert_eq!(press(Press::bare(&u), &offered), Some(MenuAction::Ultracode));
+    assert_eq!(press(Press { repeat: true, ..Press::bare(&u) }, &offered), Some(MenuAction::Swallow), "a held U flips it once");
+    assert_eq!(press(Press::bare(&u), &Shown::default()), Some(MenuAction::Close { handled: false }), "not offered: U is typing");
     let caps = key(Key::Text("U".into()), Mods::default());
-    assert_eq!(press(Press::bare(&caps)), Some(MenuAction::Ultracode), "Caps Lock types U with no Shift");
-    let caps_located = Press { code: Some(PhysicalKeyCode::KeyU), base: Some('u'), ..Press::bare(&caps) };
-    assert_eq!(press(caps_located), Some(MenuAction::Ultracode));
+    assert_eq!(press(Press::bare(&caps), &offered), Some(MenuAction::Ultracode), "Caps Lock types U with no Shift");
     let russian = key(Key::Text("г".into()), Mods::default());
     let on_russian = Press { code: Some(PhysicalKeyCode::KeyU), base: Some('г'), ..Press::bare(&russian) };
-    assert_eq!(press(on_russian), Some(MenuAction::Ultracode), "the U key by position");
+    assert_eq!(press(on_russian, &offered), Some(MenuAction::Ultracode), "the U key by position");
     let dvorak = key(Key::Text("g".into()), Mods::default());
     let on_dvorak = Press { code: Some(PhysicalKeyCode::KeyU), base: Some('g'), ..Press::bare(&dvorak) };
-    assert_eq!(press(on_dvorak), Some(MenuAction::Close { handled: false }), "a Latin layout's own g types");
+    assert_eq!(press(on_dvorak, &offered), Some(MenuAction::Close { handled: false }), "a Latin layout's own g types");
     let shifted = key(Key::Text("U".into()), Mods { shift: true, ..Mods::default() });
-    assert_eq!(press(Press::bare(&shifted)), Some(MenuAction::Close { handled: false }), "⇧U types");
+    assert_eq!(press(Press::bare(&shifted), &offered), Some(MenuAction::Close { handled: false }), "⇧U types");
+}
+
+fn sent(made: Option<Live>) -> Vec<ChatCommand> {
+    made.map(|l| l.commands).unwrap_or_default()
+}
+
+#[test]
+fn a_model_pick_applies_at_once_keeping_the_effort_as_the_model_takes_it() {
+    let rows = menu_rows(&models(), None);
+    let on = Shown { model: Some("claude-opus-5-5".into()), effort: Some("xhigh".into()), ultracode: Some(false), ..Shown::default() };
+    let ticked = current_row(&rows, on.model.as_deref(), None);
+    assert_eq!(ticked, Some(0));
+    assert_eq!(live(&Change::Model(0), &rows, ticked, &on, 5), None, "the session's own model: nothing");
+    let Some(opus46) = live(&Change::Model(6), &rows, ticked, &on, 5) else { panic!("a change") };
+    let set_model = ChatCommand::SetModel { model: Some("claude-opus-4-6".into()) };
+    assert_eq!(opus46.commands, [set_model.clone(), ChatCommand::SetEffort { effort: Some("high".into()) }], "xhigh fits to high");
+    assert_eq!(opus46.pick, Pick { model: Some("claude-opus-4-6".into()), effort: Some("high".into()), ultracode: Some(false), at_ms: 5 });
+    let haiku = live(&Change::Model(5), &rows, ticked, &on, 5);
+    assert_eq!(haiku.as_ref().map(|l| l.pick.effort.clone()), Some(None), "no levels, no effort");
+    assert_eq!(sent(haiku), [ChatCommand::SetModel { model: Some("claude-haiku-4-5-20251001".into()) }]);
+    let ultra = Shown { ultracode: Some(true), ..on.clone() };
+    let again = sent(live(&Change::Model(6), &rows, ticked, &ultra, 5));
+    assert_eq!(again.last(), Some(&ChatCommand::SetUltracode { on: true }), "Claude turns it off when the model moves");
+}
+
+#[test]
+fn an_effort_applies_at_once_on_the_sessions_model_and_ultracode_follows_it() {
+    let rows = menu_rows(&models(), None);
+    let on = Shown { model: Some("opus".into()), effort: Some("medium".into()), ultracode: Some(true), ..Shown::default() };
+    let ticked = Some(0);
+    let set = |e: &str| ChatCommand::SetEffort { effort: Some(e.into()) };
+    let again = ChatCommand::SetUltracode { on: true };
+    assert_eq!(sent(live(&Change::Step(true), &rows, ticked, &on, 5)), [set("high"), again.clone()]);
+    assert_eq!(sent(live(&Change::Step(false), &rows, ticked, &on, 5)), [set("low"), again.clone()]);
+    let low = Shown { effort: Some("low".into()), ..on.clone() };
+    assert_eq!(live(&Change::Step(false), &rows, ticked, &low, 5), None, "the end holds");
+    assert_eq!(sent(live(&Change::Effort("max".into()), &rows, ticked, &on, 5)), [set("max"), again]);
+    assert_eq!(live(&Change::Effort("medium".into()), &rows, ticked, &on, 5), None, "already on it");
+    let opus46 = Some(6);
+    assert_eq!(live(&Change::Effort("xhigh".into()), &rows, opus46, &on, 5), None, "a level the model lacks");
+    assert_eq!(live(&Change::Step(true), &rows, Some(5), &on, 5), None, "Haiku 4.5 has no effort");
+    let unknown = Shown { effort: None, ultracode: Some(false), ..on.clone() };
+    let Some(first) = live(&Change::Step(true), &rows, ticked, &unknown, 5) else { panic!("a step") };
+    assert_eq!((first.pick.effort.as_deref(), first.commands), (Some("medium"), vec![set("medium")]));
+    assert_eq!(first.pick.model.as_deref(), Some("opus"), "the pick keeps the model");
+}
+
+#[test]
+fn ultracode_flips_at_once_where_offered() {
+    let rows = menu_rows(&models(), None);
+    let off = Shown { model: Some("opus".into()), effort: Some("high".into()), ultracode: Some(false), ..Shown::default() };
+    let Some(on) = live(&Change::Ultracode, &rows, Some(0), &off, 5) else { panic!("a flip") };
+    assert_eq!((on.pick.ultracode, on.commands), (Some(true), vec![ChatCommand::SetUltracode { on: true }]));
+    let lit = Shown { ultracode: Some(true), ..off.clone() };
+    assert_eq!(sent(live(&Change::Ultracode, &rows, Some(0), &lit, 5)), [ChatCommand::SetUltracode { on: false }]);
+    assert_eq!(live(&Change::Ultracode, &rows, Some(0), &Shown { ultracode: None, ..off }, 5), None, "not offered");
+}
+
+#[test]
+fn an_agy_change_sets_the_model_and_its_level_and_never_a_mode() {
+    let rows = menu_rows(&agy_models(), None);
+    let neon = Shown { model: Some("gemini-4-neon".into()), effort: Some("xhigh".into()), ..Shown::default() };
+    let ticked = current_row(&rows, neon.model.as_deref(), None);
+    let carbon = sent(live(&Change::Model(1), &rows, ticked, &neon, 5));
+    let set_carbon = ChatCommand::SetModel { model: Some("gemini-4-carbon".into()) };
+    assert_eq!(carbon, [set_carbon, ChatCommand::SetEffort { effort: Some("high".into()) }]);
+    let orchestrator = sent(live(&Change::Model(2), &rows, ticked, &neon, 5));
+    assert_eq!(orchestrator, [ChatCommand::SetModel { model: Some("gemini-pro-orchestrator-neon".into()) }]);
+    assert_eq!(sent(live(&Change::Step(false), &rows, ticked, &neon, 5)), [ChatCommand::SetEffort { effort: Some("high".into()) }]);
+    for change in [Change::Model(1), Change::Step(true), Change::Effort("low".into()), Change::Ultracode] {
+        let commands = sent(live(&change, &rows, ticked, &neon, 5));
+        assert!(!commands.iter().any(|c| matches!(c, ChatCommand::SetMode { .. })), "{change:?}: {commands:?}");
+    }
+}
+
+#[test]
+fn save_as_default_keeps_the_rows_alias_and_everything_shown() {
+    let rows = menu_rows(&models(), None);
+    let on = Shown { model: Some("claude-opus-5-5".into()), effort: Some("max".into()), ultracode: Some(true), ..Shown::default() };
+    let pick = saved(&rows, current_row(&rows, on.model.as_deref(), None), &on, 9);
+    assert_eq!(pick, Pick { model: Some("opus".into()), effort: Some("max".into()), ultracode: Some(true), at_ms: 9 }, "max too");
+    let unpicked = Shown { effort: Some("high".into()), ultracode: Some(false), ..Shown::default() };
+    assert_eq!(saved(&rows, Some(0), &unpicked, 9).model, None, "the CLI's default stays the CLI's default");
+    let custom = Shown { model: Some("opusplan".into()), ..Shown::default() };
+    assert_eq!(saved(&rows, None, &custom, 9).model.as_deref(), Some("opusplan"));
+}
+
+#[test]
+fn the_footer_names_what_a_new_session_starts_on() {
+    let info = ChatInfo { models: models(), default_model: Some("claude-opus-5-5".into()), ..ChatInfo::default() };
+    let saved = Pick { ultracode: Some(true), ..pick(Some("sonnet"), Some("medium")) };
+    assert_eq!(default_text(C, Some(&saved), Some(&info)), "Sonnet 5.5 · medium · ultracode");
+    assert_eq!(default_text(C, None, Some(&info)), "Opus 5.5", "nothing saved: the CLI's default model");
+    assert_eq!(default_text(C, None, None), "Default model");
+    let agy = ChatInfo { provider: A, models: agy_models(), ..ChatInfo::default() };
+    assert_eq!(default_text(A, Some(&pick(Some("gemini-4-neon-low"), None)), Some(&agy)), "Gemini 4 Neon · low");
+}
+
+#[test]
+fn slash_model_and_effort_open_the_panel_and_its_words() {
+    for text in ["/model", "  /effort \n"] {
+        assert!(model_command(text), "{text}");
+    }
+    for text in ["/model sonnet", "/effort low", "/fast", "/models"] {
+        assert!(!model_command(text), "{text}");
+    }
+    assert_eq!(effort_glyph("medium"), Some("◐"));
+    assert_eq!(more_label(1), "More models (1)");
+    assert_eq!(no_effort_line("Haiku 4.5"), "Haiku 4.5 has no effort setting");
+    assert_eq!(no_models_line(A), "Antigravity hasn't reported its models yet. Send a message, then try again.");
 }

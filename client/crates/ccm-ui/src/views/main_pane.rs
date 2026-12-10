@@ -37,7 +37,8 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
             };
             pane.children(transcript::banners::banners(s, t)).child(below_header(transcript::transcript(s, t), s, t))
         }
-        (None, Some((provider, cwd))) => {
+        (None, Some(cwd)) => {
+            let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
             let pane = pane.child(header::fresh(provider, cwd, t)).child(hairline(t));
             match chat::start(s, t) {
                 Some(start) => pane.child(chat_body(t).child(start)),

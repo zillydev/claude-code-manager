@@ -272,6 +272,12 @@ impl Shared {
         registry.numbers
     }
 
+    /// Asks for a new session in `cwd` under `ask`; its first prompt chooses its CLI.
+    pub(super) fn new_session(&self, cwd: String, ask: u64) {
+        lock(&self.catalog).asking(ask);
+        self.send(Command::NewSession { cwd, ask });
+    }
+
     /// `by` left the new session `session`: unless a prompt went to it or another window shows it, nothing reaches it
     /// again. A sent one stays until the list holds it, since the user can open it again before then.
     pub(in crate::state) fn abandoned(&self, by: &WindowKey, session: &SessionId) {

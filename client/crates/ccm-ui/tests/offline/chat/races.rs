@@ -5,10 +5,10 @@
 //! CLI does not list is refused until Send anyway. The recorded `queue-send-now` trace expects the queued prompt and
 //! then the interrupt, in that order.
 
+use ccm_domain::SessionId;
 use ccm_domain::SessionState::{Idle, Running};
 use ccm_domain::backend::chat::RunState;
 use ccm_domain::backend::composer::{folder_key, session_key};
-use ccm_domain::{Provider, SessionId};
 use rune::{Key, Mods};
 
 use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, sent, show};
@@ -47,7 +47,7 @@ const COMMANDS: &str = "\"commands\":[";
 /// A new Claude session in `HOSTED`'s folder, on its start screen with the caret in its box: its id and folder.
 fn started(app: &mut TestApp) -> (SessionId, String) {
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(Provider::Claude, &cwd));
+    app.rt.update(|s, _| s.new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
     let fresh = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"));
     click(&mut app.rt, "composer");

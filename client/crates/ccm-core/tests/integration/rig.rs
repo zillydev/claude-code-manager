@@ -48,6 +48,8 @@ pub struct Rig {
     /// The conversation's ids, oldest first: the one `NewSession` minted, then any agy named it (`SessionRekeyed`).
     ids: Vec<SessionId>,
     sends: Vec<Sent>,
+    /// The indexes in `seen` of the refusals the test asked for, which `finish` does not complain of.
+    refusals: BTreeSet<usize>,
     /// Every process group a host of the conversation ran in.
     groups: BTreeSet<i32>,
     pub claude_dir: PathBuf,
@@ -60,9 +62,17 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// A backend over a fresh sandbox, with a window open and listening, and a new `provider` conversation in a working
-    /// folder inside it.
+    /// A backend over a fresh sandbox, with a window open and listening, and a new conversation in a working folder
+    /// inside it, put on `provider` as a window's first send puts it (`SetProvider`).
     pub fn new(name: &'static str, provider: Provider) -> Rig {
+        let rig = Rig::minted(name, provider);
+        rig.chat(ChatCommand::SetProvider { provider });
+        rig
+    }
+
+    /// `new`, with the conversation left on no provider, as `NewSession` mints it; `provider` names its working folder
+    /// and the CLI whose files and log lines the rig reads.
+    pub fn minted(name: &'static str, provider: Provider) -> Rig {
         let sandbox = Sandbox::new();
         let cwd = sandbox.workdir(provider, name);
         let (claude_dir, agy_home) = (sandbox.claude.clone(), sandbox.agy_home.clone());
@@ -99,6 +109,7 @@ impl Rig {
             seen_at: Vec::new(),
             ids: Vec::new(),
             sends: Vec::new(),
+            refusals: BTreeSet::new(),
             groups: BTreeSet::new(),
             claude_dir,
             agy_home,
@@ -110,7 +121,7 @@ impl Rig {
         };
         rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
         rig.send(Command::WindowListening { key: MAIN.into() });
-        rig.send(Command::NewSession { provider, cwd: rig.cwd.display().to_string(), ask: 1 });
+        rig.send(Command::NewSession { cwd: rig.cwd.display().to_string(), ask: 1 });
         let at = rig.wait(0, "the new session", |e| matches!(e, Event::SessionCreated { .. }));
         let Event::SessionCreated { session, .. } = &rig.seen[at] else { panic!("not a SessionCreated") };
         let session = session.clone();
@@ -245,6 +256,14 @@ impl Rig {
         *snapshot
     }
 
+    /// The conversation's first refusal of `what` at or after `from`, which the test asked for: its reason.
+    pub fn refused(&mut self, from: usize, what: &str) -> String {
+        let (at, env) = self.chat_wait_at(from, what, |e| matches!(e, ChatEvent::Refused { what: w, .. } if w == what));
+        self.refusals.insert(at);
+        let ChatEvent::Refused { reason, .. } = env.event else { panic!("not a Refused") };
+        reason
+    }
+
     /// The backend's own config dir: `pending.json`, `chat-info.rune.json` and the rest.
     pub fn config_path(&self) -> PathBuf {
         self.config.path().to_path_buf()
@@ -310,12 +329,15 @@ impl Rig {
     /// Quits the backend, then checks every group the conversation ran in is empty and no process names its ids.
     pub fn finish(mut self) {
         self.drain();
-        let complaint = |e: &&Event| match e {
+        let complaint = |(at, e): &(usize, &Event)| match e {
             Event::Failed { .. } => true,
-            Event::Chat(env) => matches!(env.event, ChatEvent::Failure { .. } | ChatEvent::Refused { .. } | ChatEvent::CloseRefused { .. }),
+            Event::Chat(env) => {
+                matches!(env.event, ChatEvent::Failure { .. } | ChatEvent::Refused { .. } | ChatEvent::CloseRefused { .. })
+                    && !self.refusals.contains(at)
+            }
             _ => false,
         };
-        let complaints: Vec<&Event> = self.seen.iter().filter(complaint).collect();
+        let complaints: Vec<&Event> = self.seen.iter().enumerate().filter(complaint).map(|(_, e)| e).collect();
         assert!(complaints.is_empty(), "{}: the backend reported failures: {complaints:#?}", self.name);
         self.backend.shutdown();
         for pgid in &self.groups {

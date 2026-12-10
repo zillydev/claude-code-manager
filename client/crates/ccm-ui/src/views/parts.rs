@@ -212,6 +212,13 @@ pub(super) fn hard_scrolling(viewport: El, t: &Theme) -> El {
     viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bar).pr(bar.strip())
 }
 
+/// `hard_scrolling` for rows whose right padding is wider than the bar: the bar draws over that padding while they
+/// overflow, and rows that fit fill to the edge with no empty gutter.
+#[track_caller]
+pub(super) fn padded_scrolling(viewport: El, t: &Theme) -> El {
+    viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bars::classic(t).inside())
+}
+
 /// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
 /// edges and the transcript's scroll bar over its rows' right, as the Tauri app's `CustomScrollbar` draws it: shown
 /// whenever the content overflows, so the reader always sees where they are.

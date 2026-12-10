@@ -7,7 +7,7 @@ use std::path::Path;
 
 use ccm_core::agy::{FORBIDDEN_MODES, Translator};
 use ccm_core::driver::DriverInput;
-use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage};
+use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, split_level};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{
     AnswerPayload, FormValue, RawAgyOption, RawAgyOptionMeta, RawAgyToolCall, RawFormChoice, RawFormField, agy_form,
@@ -89,7 +89,17 @@ pub(super) fn replay(name: &str, proc: &str, resume: bool) -> Replayed {
             });
             msg["id"] = json!(ours);
         }
-        let out = t.on_line(&msg.to_string(), 0);
+        let mut out = t.on_line(&msg.to_string(), 0);
+        // The level that follows a leveled id's model change has no recorded reply; agy answers it before the next prompt.
+        while let Some(level) = out
+            .lines
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap_or_default())
+            .find(|l| l["method"] == "session/set_config_option" && l["params"]["configId"] == "thought_level")
+        {
+            let answered = t.on_line(&json!({"jsonrpc": "2.0", "id": level["id"], "result": {}}).to_string(), 0);
+            take(&mut replayed, std::mem::replace(&mut out, answered));
+        }
         let wrote = take(&mut replayed, out);
         last_written = wrote.or(last_written);
     }
@@ -126,14 +136,23 @@ fn replies(name: &str, proc: &str, written: &[Value]) -> (Vec<Value>, Vec<Value>
 type Call = (Value, Value);
 
 /// The requests after `initialize` the recorder sent (less the modes agy refuses, which the translator never sends) and
-/// the translator's, both in order.
+/// the translator's, both in order. The recorder set a leveled id with `session/set_model`; the translator sets its
+/// base as the `model` option and then its `thought_level`, which agy 1.5.27 takes alike (proven live).
 fn requests(name: &str, proc: &str, written: &[Value]) -> (Vec<Call>, Vec<Call>) {
     let is_request = |m: &Value| m["id"].is_u64() && m["method"].as_str().is_some_and(|m| m != "initialize");
     let forbidden = |m: &Value| m["method"] == "session/set_mode" && FORBIDDEN_MODES.iter().any(|f| m["params"]["modeId"] == *f);
-    let shape = |m: &Value| (m["method"].clone(), m["params"].clone());
+    let shape = |m: &Value| -> Vec<Call> {
+        let leveled = m["params"]["modelId"].as_str().map(split_level).filter(|_| m["method"] == "session/set_model");
+        let Some((base, Some(level))) = leveled else { return vec![(m["method"].clone(), m["params"].clone())] };
+        let set = |option: &str, value: &str| {
+            let params = json!({"sessionId": m["params"]["sessionId"], "configId": option, "value": value});
+            (json!("session/set_config_option"), params)
+        };
+        vec![set("model", base), set("thought_level", level)]
+    };
     let recorded = fixture(name).into_iter().filter(|r| r["proc"] == proc && r["dir"] == "out").map(|r| r["msg"].clone());
-    let recorded = recorded.filter(|m| is_request(m) && !forbidden(m)).map(|m| shape(&m)).collect();
-    (recorded, written.iter().filter(|m| is_request(m)).map(shape).collect())
+    let recorded = recorded.filter(|m| is_request(m) && !forbidden(m)).flat_map(|m| shape(&m)).collect();
+    (recorded, written.iter().filter(|m| is_request(m)).flat_map(shape).collect())
 }
 
 fn turn_ends(events: &[ChatEvent]) -> Vec<(bool, bool, Option<String>)> {
@@ -151,7 +170,7 @@ fn a_recorded_session_replays_turn_by_turn() {
     let Some(ChatEvent::Info { info }) = run.events.iter().find(|e| matches!(e, ChatEvent::Info { .. })) else { panic!("no Info") };
     assert_eq!(info.version.as_deref(), Some("1.5.22"));
     assert_eq!(info.session.as_ref().map(|s| s.as_str()), Some("3ee1c1fb-3d5e-4153-97a1-812e39f37596"));
-    assert_eq!(info.models.len(), 20);
+    assert_eq!(info.models.len(), 8, "one row per model: {:#?}", info.models);
     assert_eq!(info.modes, ["default", "accept-edits", "auto", "plan"]);
     let ends = turn_ends(&run.events);
     assert_eq!(ends.len(), 5, "ok, echo hi, the degraded question, one steered turn, a cancel: {ends:#?}");
@@ -170,11 +189,11 @@ fn a_recorded_session_replays_turn_by_turn() {
     let (recorded, ours) = replies("acp-session.jsonl", "a", &run.written);
     assert_eq!(ours, recorded);
     let (recorded, ours) = requests("acp-session.jsonl", "a", &run.written);
-    assert_eq!((ours.len(), ours), (9, recorded), "every request the translator writes is the one real agy was sent");
+    assert_eq!((ours.len(), ours), (10, recorded), "every request the translator writes is the one real agy was sent");
     let cancel = run.written.iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
     assert_eq!(cancel["params"], json!({"sessionId": "3ee1c1fb-3d5e-4153-97a1-812e39f37596"}));
     assert!(run.events.contains(&ChatEvent::Settings(Applied {
-        model: Some("gemini-4-neon-high".into()),
+        model: Some("gemini-4-neon".into()),
         effort: Some("high".into()),
         mode: Some("default".into()),
         ultracode: None,
@@ -213,7 +232,7 @@ fn a_recorded_form_becomes_numbered_questions_and_its_answer_matches() {
     assert_eq!(
         last,
         Some(&ChatEvent::Settings(Applied {
-            model: Some("gemini-4-neon-low".into()),
+            model: Some("gemini-4-neon".into()),
             effort: Some("low".into()),
             mode: Some("default".into()),
             ultracode: None

@@ -96,7 +96,14 @@ impl Agy {
             }
             Op::Exit => {
                 self.settle();
-                let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+                let exit = HostExit {
+                    code: Some(1),
+                    stderr_tail: Vec::new(),
+                    closed: false,
+                    at_start: false,
+                    during_turn: true,
+                    spawn_failed: false,
+                };
                 self.live.apply(&ChatEvent::Exit { exit });
             }
             Op::Settle(n) => {

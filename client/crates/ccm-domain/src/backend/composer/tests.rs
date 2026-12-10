@@ -21,6 +21,10 @@ fn keys_name_a_session_a_folder_and_each_providers_default() {
     let session = SessionId::new("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10").unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(session_key(&session), "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10");
     assert_eq!(folder_key("/w/app"), "new:/w/app");
+    assert_eq!(
+        (start_key("/w/app", Provider::Claude), start_key("/w/app", Provider::Agy)),
+        ("new:/w/app#claude".into(), "new:/w/app#agy".into())
+    );
     assert_eq!((default_key(Provider::Claude), default_key(Provider::Agy)), ("default:claude".into(), "default:agy".into()));
 }
 
@@ -49,18 +53,13 @@ fn a_draft_moves_only_into_an_empty_box_as_tauri_moves_it() {
 }
 
 #[test]
-fn a_pick_moves_with_the_draft_only_onto_an_unpicked_key() {
+fn a_pick_stays_where_the_draft_moves_from() {
     let doc = ComposerDoc::default()
-        .edited(ComposerCommand::SetPick { key: "old".into(), pick: Some(pick("sonnet", 5)) }, 5)
-        .edited(set("old", "draft"), 6);
-    let moved_doc = doc.edited(moved("old", "new"), 7);
-    assert_eq!(moved_doc.picks.get("new"), Some(&pick("sonnet", 5)), "the pick keeps its own time");
-    assert!(!moved_doc.picks.contains_key("old"));
-    let taken = doc.edited(ComposerCommand::SetPick { key: "new".into(), pick: Some(pick("opus", 1)) }, 1).edited(moved("old", "new"), 7);
-    assert_eq!(taken.picks["new"].model.as_deref(), Some("opus"));
-    assert_eq!(taken.picks["old"].model.as_deref(), Some("sonnet"));
-    let removed = doc.edited(ComposerCommand::SetPick { key: "old".into(), pick: None }, 8);
-    assert!(removed.picks.is_empty());
+        .edited(ComposerCommand::SetPick { key: "new:/w".into(), pick: Some(pick("gemini-4-neon-high", 5)) }, 5)
+        .edited(set("new:/w", "draft"), 6);
+    let moved_doc = doc.edited(moved("new:/w", "s1"), 7);
+    assert_eq!(moved_doc.draft("s1"), "draft");
+    assert_eq!(moved_doc.picks.keys().collect::<Vec<_>>(), ["new:/w"], "a folder's old pick never becomes a session's");
 }
 
 #[test]
@@ -71,6 +70,21 @@ fn a_sessions_pick_wins_over_its_providers_default() {
     assert_eq!(doc.pick_for("s1", Provider::Claude).and_then(|p| p.model.as_deref()), Some("haiku"));
     assert_eq!(doc.pick_for("s2", Provider::Claude).and_then(|p| p.model.as_deref()), Some("opus"));
     assert_eq!(doc.pick_for("s2", Provider::Agy), None);
+}
+
+#[test]
+fn a_start_screen_opens_on_the_tab_whose_pick_changed_last_and_each_tab_falls_back_to_its_default() {
+    let at = |key: String, model: &str, at_ms| ComposerCommand::SetPick { key, pick: Some(pick(model, at_ms)) };
+    let doc = ComposerDoc::default().edited(at(default_key(Provider::Agy), "gemini-4-neon", 1), 1);
+    assert_eq!(doc.start_provider("/w"), None, "no tab picked yet: the caller's default");
+    let doc = doc.edited(at(start_key("/w", Provider::Agy), "gemini-4-carbon", 5), 5);
+    let doc = doc.edited(at(start_key("/w", Provider::Claude), "opus", 3), 3);
+    assert_eq!(doc.start_provider("/w"), Some(Provider::Agy), "the newer of the two");
+    assert_eq!(doc.start_provider("/elsewhere"), None, "per folder");
+    let doc = doc.edited(at(start_key("/w", Provider::Claude), "fable", 9), 9);
+    assert_eq!(doc.start_provider("/w"), Some(Provider::Claude));
+    let agy = doc.pick_for(&start_key("/elsewhere", Provider::Agy), Provider::Agy).and_then(|p| p.model.as_deref());
+    assert_eq!(agy, Some("gemini-4-neon"), "an untouched tab reads its provider's default");
 }
 
 #[test]
@@ -116,4 +130,15 @@ fn a_picks_ultracode_round_trips_and_a_pick_without_it_writes_no_key() {
     assert_eq!(serde_json::from_value::<Pick>(json).unwrap_or_else(|e| panic!("{e}")), on);
     let plain = serde_json::to_value(pick("opus", 1)).unwrap_or_else(|e| panic!("{e}"));
     assert!(plain.get("ultracode").is_none(), "{plain}");
+}
+
+#[test]
+fn a_stored_pick_that_holds_a_mode_still_loads_without_it() {
+    let doc: ComposerDoc =
+        serde_json::from_str(r#"{"picks":{"default:agy":{"model":"gemini-4-neon","effort":null,"mode":"plan","at_ms":4}}}"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+    let loaded = Pick { model: Some("gemini-4-neon".into()), at_ms: 4, ..Pick::default() };
+    assert_eq!(doc.picks.get("default:agy"), Some(&loaded));
+    let json = serde_json::to_value(&loaded).unwrap_or_else(|e| panic!("{e}"));
+    assert!(json.get("mode").is_none(), "{json}");
 }

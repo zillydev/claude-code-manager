@@ -28,6 +28,7 @@ testkit = ["claude-code-manager-core/testkit"]
 [dev-dependencies]
 # testkit builds Antigravity CLI roots (real SQLite + protobuf) for the store tests.
 claude-code-manager-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

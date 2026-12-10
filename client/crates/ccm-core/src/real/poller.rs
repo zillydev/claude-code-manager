@@ -125,6 +125,9 @@ impl Shared {
     fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
         let activity = self.hosts.activity();
+        // Asked ahead of the status lock: a hosted session no list holds yet runs on the provider `SetProvider` named.
+        let providers: BTreeMap<SessionId, Provider> =
+            activity.iter().filter_map(|a| Some((a.session.clone(), self.hosts.provider(&a.session)?))).collect();
         let (numbers, read) = {
             let windows = lock(&self.windows);
             (windows.numbers.clone(), windows.read().cloned())
@@ -147,11 +150,10 @@ impl Shared {
             .iter()
             .map(|a| {
                 let row = rows.iter().find(|r| r.id == a.session);
-                let created = self.watch.created(&a.session);
                 HostedSession {
                     session: a.session.clone(),
-                    provider: row.map(|r| r.provider).or(created.as_ref().map(|c| c.0)).unwrap_or(Provider::Claude),
-                    cwd: row.and_then(|r| r.cwd.clone()).or(created.map(|c| c.1)),
+                    provider: row.map(|r| r.provider).or_else(|| providers.get(&a.session).copied()).unwrap_or(Provider::Claude),
+                    cwd: row.and_then(|r| r.cwd.clone()).or_else(|| self.watch.created(&a.session)),
                     state: a.state,
                     window_number: a.window.as_ref().and_then(|w| numbers.get(w).copied()),
                     started_ms: status.started.get(&a.session).copied().unwrap_or(now),

@@ -48,6 +48,9 @@ pub struct HostExit {
     pub at_start: bool,
     /// A turn was running or parked when it went.
     pub during_turn: bool,
+    /// Its CLI could not be run at all (a missing binary): a new session's provider is still open to choose.
+    #[serde(default)]
+    pub spawn_failed: bool,
 }
 
 /// What the activity row shows. The driver names the step (`label`, its clock, retry, tokens, Claude's background

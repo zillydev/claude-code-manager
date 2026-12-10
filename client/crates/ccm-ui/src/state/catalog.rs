@@ -2,11 +2,11 @@
 //! the shared lock, each part with its own version, so a window copies it (cheap `Arc` clones) only when a part it
 //! has not seen changed. Bookmark previews are asked for from here too, so windows never ask twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ccm_core::persist::edited;
-use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use ccm_domain::backend::{ComposerCommand, ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
 use ccm_domain::machines::host::Floors;
@@ -33,6 +33,7 @@ pub struct Versions {
     /// Deletes, new sessions, forks and rekeys.
     pub outcomes: u64,
     pub chat: u64,
+    pub infos: u64,
     pub composer: u64,
     pub failure: u64,
     pub viewed: u64,
@@ -72,12 +73,12 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// A session `NewSession` minted: the ask it answered, its CLI, its folder and the branch checked out there, and
-/// whether a prompt went to it.
+/// A session `NewSession` minted: the ask it answered, the CLI its first send chose (the start screen's tab, named to
+/// core with `SetProvider`), its folder and the branch checked out there, and whether a prompt went to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Created {
     pub ask: u64,
-    pub provider: Provider,
+    pub provider: Option<Provider>,
     pub cwd: String,
     pub branch: Option<String>,
     pub sent: bool,
@@ -120,6 +121,10 @@ pub struct Data {
     /// Every new session no list holds yet, by id (its new one once the CLI renames it), until a list holds it, it is
     /// deleted, or the window that showed it leaves it before any prompt went to it.
     pub created: Arc<BTreeMap<SessionId, Created>>,
+    /// What each provider's CLI last said it offers (`Event::ProviderInfo`).
+    pub infos: Arc<BTreeMap<Provider, ChatInfo>>,
+    /// This app's `NewSession` asks not yet answered.
+    asked: BTreeSet<u64>,
     /// The latest forks' answers by ask: the session each made, or why it failed.
     pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
@@ -212,9 +217,12 @@ impl Data {
                 self.deleted = Some(Arc::new(Deleted { sessions, refused, warnings }));
                 self.versions.outcomes += 1;
             }
-            Event::SessionCreated { session, provider, cwd, branch, ask } => {
-                Arc::make_mut(&mut self.created).insert(session, Created { ask, provider, cwd, branch, sent: false });
-                v.outcomes += 1;
+            Event::SessionCreated { session, cwd, branch, ask } => {
+                // Every ask is this app's own (`asking`), so one it never made answers nothing here.
+                if self.asked.remove(&ask) {
+                    Arc::make_mut(&mut self.created).insert(session, Created { ask, provider: None, cwd, branch, sent: false });
+                    v.outcomes += 1;
+                }
             }
             Event::Forked { ask, made, .. } => {
                 let forked = Arc::make_mut(&mut self.forked);
@@ -248,10 +256,14 @@ impl Data {
                         ChatEvent::Settings(applied) => applied.ultracode,
                         _ => None,
                     };
+                    let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
                     session.apply(envelope.event, self.now_ms);
                     v.chat += 1;
                     self.follow_ultracode(&envelope.session, ultracode);
+                    if unspawned {
+                        self.unsend(&envelope.session);
+                    }
                 }
             }
             Event::Composer { doc, .. } => {
@@ -326,6 +338,11 @@ impl Data {
     /// A tag's stored colour, empty for a tag the registry lacks.
     pub fn tag_color(&self, tag: &str) -> &str {
         self.meta.tags.iter().find(|d| d.name == tag).map_or("", |d| d.color.as_str())
+    }
+
+    /// A window asks for a new session under `ask`.
+    pub(super) fn asking(&mut self, ask: u64) {
+        self.asked.insert(ask);
     }
 
     /// A prompt went to `session`: if it is a new one, leaving it no longer lets it go.

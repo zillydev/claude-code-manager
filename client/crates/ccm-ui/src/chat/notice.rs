@@ -5,7 +5,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostExit, TurnFailure};
 use ccm_domain::find::query::LocalDateTime;
 
-use super::new_button;
+use super::NEW_BUTTON;
 use crate::tokens::Tone;
 
 /// Retry sends this, never the failed prompt.
@@ -127,8 +127,7 @@ pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn 
     }
     if kind == "invalid_request" && f.message.trim_start().starts_with("Prompt is too long") {
         let text = format!(
-            "This is more than the model can take at once, and compacting can't make it fit. Start a new session with {}, with less pasted or attached.",
-            new_button(provider)
+            "This is more than the model can take at once, and compacting can't make it fit. Start a new session with {NEW_BUTTON}, with less pasted or attached."
         );
         return Notice::new(Tone::Danger, text, Vec::new());
     }

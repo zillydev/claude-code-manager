@@ -1,16 +1,16 @@
 //! The list's controls over a hairline: the name box with Settings and Hide sidebar beside it, then one wrapping line
-//! of the "+ Claude ▾" split button (its main part starts the last-picked CLI where the list points, its ▾ picks the
-//! CLI and then the folder), the project selector with Open in Zed while it names one folder, the tag filter, the time
+//! of "+ New" (a start screen in the filtered folder, else the folder popover first), the project selector with Open in Zed while it names one folder, the tag filter, the time
 //! and provider filters behind their glyphs, and one ✕ that clears every filter.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Icon, Tx, col, row, text};
 
 use super::super::parts::{button, field, glyph, hairline, provider_glyph, tool};
+use crate::chat::NEW_BUTTON;
 use crate::list::projects::{groups, pick_label};
-use crate::state::menus::{FILTER_ROW, provider_filter_label, provider_name};
+use crate::state::menus::{FILTER_ROW, provider_filter_label};
 use crate::state::{Menu, State};
-use crate::tokens::glyphs::{CHEVRON_DOWN, CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
+use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
 use crate::tokens::{Theme, Tone, radii, size};
 
 /// The name box's key.
@@ -64,7 +64,7 @@ fn controls(s: &State, t: &Theme) -> El {
             .flex_wrap()
             .gap(t.space.xs)
             .center_y()
-            .child(split(s, t))
+            .child(new_session(t))
             .child(project(s, t))
             .child(boxed_trigger(Menu::Tags, "Tag filter", !f.tags.is_empty(), t).child(control_text(tags, !f.tags.is_empty(), t)))
             .child(
@@ -81,25 +81,13 @@ fn controls(s: &State, t: &Theme) -> El {
     line
 }
 
-/// "+ Claude" filled in the accent, and its ▾ past a rule.
-fn split(s: &State, t: &Theme) -> El {
-    let name = provider_name(s.new_provider());
-    let start = button(row().key("new-session").label(format!("New {name} session")).px(t.space.xs).py(t.space.xs).center_y())
+/// "+ New" filled in the accent, its hover a wash over the fill.
+fn new_session(t: &Theme) -> El {
+    let press = button(row().key(Menu::NewSession.anchor()).label("New session").px(t.space.sm).py(t.space.xs).center_y())
         .hover_fill(t.p.on_accent_hover)
         .on_press(State::new_session_here)
-        .child(text(format!("+ {name}")).key("value").font(t.font.control).color(t.p.on_accent));
-    let choose = button(row().key(Menu::NewProvider.anchor()).label("Start a session with…").px(t.space.xxs).self_stretch().center_y())
-        .hover_fill(t.p.on_accent_hover)
-        .on_press(|s: &mut State| s.open_menu(Menu::NewProvider))
-        .child(glyph(&CHEVRON_DOWN, size::SPLIT_CHEVRON).color(t.p.on_accent));
-    row()
-        .key("new-session-split")
-        .clip_rounded(radii::CONTROL)
-        .radius(radii::CONTROL)
-        .fill(t.p.accent_emphasis)
-        .child(start)
-        .child(rune::el().w(size::BORDER).self_stretch().fill(t.p.on_accent_rule))
-        .child(choose)
+        .child(text(NEW_BUTTON).key("value").font(t.font.control).color(t.p.on_accent));
+    row().key("new-session-button").clip_rounded(radii::CONTROL).radius(radii::CONTROL).fill(t.p.accent_emphasis).child(press)
 }
 
 /// The project selector, and Open in Zed beside it while the filter names exactly one folder; one unit, so a wrap

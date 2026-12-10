@@ -146,6 +146,9 @@ fn initialize_and_get_settings_say_what_answers_next() {
     assert!(info.models.iter().any(|m| m.id == "default" && m.efforts.contains(&"max".to_string())), "{:?}", info.models);
     let default = info.models.iter().find(|m| m.id == "default").and_then(|m| m.description.as_deref());
     assert_eq!(default, Some("Opus 5.5 · Best for everyday, complex tasks"), "the menu's words beside its name");
+    let resolved = |id: &str| info.models.iter().find(|m| m.id == id).and_then(|m| m.resolved.as_deref());
+    assert_eq!((resolved("default"), resolved("opus")), (Some("claude-opus-5-5"), Some("claude-opus-5-5")), "an alias names its model");
+    assert_eq!(resolved("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5-20251001"));
     assert!(info.commands.len() > 20 && info.account.is_some());
     let settings: Vec<&Applied> = events
         .iter()

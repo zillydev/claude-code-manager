@@ -18,7 +18,8 @@ pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
             let supports = m.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false);
             let efforts = if supports { strings(m.get("supportedEffortLevels")) } else { Vec::new() };
             let description = str_at(m, "description").filter(|d| !d.is_empty()).map(str::to_string);
-            Some(ModelChoice { id, label, efforts, description })
+            let resolved = str_at(m, "resolvedModel").filter(|r| !r.is_empty()).map(str::to_string);
+            Some(ModelChoice { id, label, efforts, description, resolved })
         })
         .collect();
     Some(ChatInfo {

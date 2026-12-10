@@ -94,7 +94,7 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
     let shown = turns::map_all(&rendered.turns, &compact);
     let transcript = Transcript {
         session: session_id(&rendered.id)?,
-        provider: Provider::Claude,
+        provider: Some(Provider::Claude),
         title: rendered.title.clone(),
         latest_prompt: rendered.latest_prompt.clone(),
         branch: rewound.then(|| branch.map(str::to_owned)).flatten(),
@@ -120,7 +120,7 @@ fn open_agy(file: &SessionFile, generating: Generating) -> Result<Opened, String
     let rendered = agy::transcript::open_with(&file.path, file.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
     let transcript = Transcript {
         session: session_id(&rendered.id)?,
-        provider: Provider::Agy,
+        provider: Some(Provider::Agy),
         title: rendered.title.clone(),
         latest_prompt: rendered.latest_prompt.clone(),
         branch: None,

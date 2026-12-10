@@ -67,7 +67,7 @@ fn a_turns_end_rereads_its_sessions_opens_and_no_others() {
 
 #[test]
 fn a_turns_end_its_stop_an_exit_and_detached_works_end_end_a_stream() {
-    let exit = HostExit { code: Some(0), stderr_tail: Vec::new(), closed: true, at_start: false, during_turn: false };
+    let exit = HostExit { code: Some(0), stderr_tail: Vec::new(), closed: true, at_start: false, during_turn: false, spawn_failed: false };
     assert!(ends_stream(&ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None }));
     assert!(ends_stream(&ChatEvent::Exit { exit }));
     assert!(ends_stream(&ChatEvent::Detached { active: false }));

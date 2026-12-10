@@ -27,17 +27,10 @@ pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
         ("Shift+Tab with a card up", format!("Choose on {w}'s question, keeping what's in the box")),
         ("Shift+Tab with messages queued", "Go to the queued messages; Enter edits one, Backspace withdraws it".into()),
         ("/ at the start", "Open the command menu; Enter runs a command, Tab completes it".into()),
-        ("⌥P", model_row(provider).into()),
+        ("⌥P", "Choose the model and effort".into()),
         ("⌥T, ⌥O", "Thinking and fast mode, as far as chat allows".into()),
         ("Any letter", "Types into the box from the transcript".into()),
         ("⌘F", "Find in this session".into()),
         ("⌘/", "This list".into()),
     ]
-}
-
-fn model_row(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Claude => "Choose the model and effort",
-        Provider::Agy => "Choose the model and mode",
-    }
 }

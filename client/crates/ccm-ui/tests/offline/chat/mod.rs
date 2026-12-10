@@ -12,10 +12,12 @@ mod handover;
 mod images;
 mod keys;
 pub mod model_chip;
+mod model_panel;
 mod queue;
 mod races;
 mod restart;
 mod returns;
+pub mod start_tabs;
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::RunState;

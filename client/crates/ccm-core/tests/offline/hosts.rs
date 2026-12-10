@@ -13,6 +13,7 @@ mod lifecycle;
 mod probe;
 mod queue;
 mod script;
+mod unborn;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -96,6 +97,16 @@ impl Harness {
         let id = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}"));
         self.hosts.learn(&[row(&id, provider, &self.work())]);
         id
+    }
+
+    /// A session `NewSession` minted in the temp work folder and `SetProvider` put on `provider`, from `MAIN`.
+    pub fn minted(&mut self, provider: Provider) -> SessionId {
+        self.cmd(Command::NewSession { cwd: path(&self.work()), ask: 1 });
+        let Event::SessionCreated { session, .. } = self.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
+            panic!("not a SessionCreated")
+        };
+        self.chat(&session, MAIN, ChatCommand::SetProvider { provider });
+        session
     }
 
     pub fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
@@ -191,6 +202,12 @@ pub fn snapshot(h: &mut Harness, s: &SessionId) -> ChatSnapshot {
 }
 
 pub fn claude_info() -> ChatInfo {
-    let model = ModelChoice { id: "claude-opus-4-5".into(), label: "Opus 4.5".into(), efforts: vec!["high".into()], description: None };
+    let model = ModelChoice {
+        id: "claude-opus-4-5".into(),
+        label: "Opus 4.5".into(),
+        efforts: vec!["high".into()],
+        description: None,
+        resolved: None,
+    };
     ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() }
 }

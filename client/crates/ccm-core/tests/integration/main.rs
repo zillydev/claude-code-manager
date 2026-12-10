@@ -7,6 +7,7 @@
 
 mod background;
 mod handshake;
+mod levels;
 #[path = "../shared/live_sandbox.rs"]
 mod live_sandbox;
 mod probe;
@@ -17,6 +18,7 @@ mod tail;
 mod title;
 mod turns;
 mod ultracode;
+mod unborn;
 
 use ccm_domain::Provider;
 
@@ -24,6 +26,18 @@ use ccm_domain::Provider;
 #[ignore = "real model turns: make test-client-live"]
 fn claude_creates_a_session_whose_file_reconciles_with_the_stream() {
     scenarios::create(Provider::Claude);
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn claude_runs_a_new_session_once_set_provider_names_it() {
+    unborn::chosen_at_send(Provider::Claude);
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn agy_runs_a_new_session_once_set_provider_names_it() {
+    unborn::chosen_at_send(Provider::Agy);
 }
 
 #[test]
@@ -102,6 +116,12 @@ fn claude_lists_its_models_before_a_new_sessions_first_send() {
 #[ignore = "real model turns: make test-client-live"]
 fn agy_lists_its_models_before_a_new_sessions_first_send() {
     probe::cold_models(Provider::Agy);
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn agy_applies_a_collapsed_model_and_its_effort() {
+    levels::collapsed_model_and_effort();
 }
 
 #[test]

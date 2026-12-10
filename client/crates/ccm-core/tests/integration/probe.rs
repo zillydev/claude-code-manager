@@ -1,12 +1,14 @@
 //! A new session's model menu before its first send, on the installed CLIs: showing a session on a cold cache asks the
 //! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME) with no host and no session file,
-//! and the first turn's own list holds every id the probe gave, so a pick replays as the CLI expects.
+//! and the first turn's own list holds every id the probe gave, so a pick replays as the CLI expects. Claude's alias
+//! rows (`opus`, `default`) name the versioned model they resolve to, which the chip reads (`Opus 5.5`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ccm_core::real::agy_store;
-use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::backend::chat::{ChatEvent, ModelChoice};
+use ccm_domain::details::model_name;
 use ccm_domain::{Event, Provider};
 
 use crate::rig::Rig;
@@ -53,5 +55,21 @@ pub fn cold_models(provider: Provider) {
     let own: BTreeSet<&str> = info.models.iter().map(|m| m.id.as_str()).collect();
     let unknown: Vec<&str> = probed.models.iter().map(|m| m.id.as_str()).filter(|id| !own.contains(id)).collect();
     assert!(unknown.is_empty(), "the probe listed ids the host does not offer: {unknown:?}, host: {own:?}");
+    if provider == Provider::Claude {
+        aliases_resolve("probe", &probed.models);
+        aliases_resolve("host", &info.models);
+    }
     rig.finish();
+}
+
+/// Claude's `opus` and `default` rows carry `resolvedModel`, read as a versioned name: the chip never shows a bare alias.
+fn aliases_resolve(said: &str, models: &[ModelChoice]) {
+    let aliases: Vec<&ModelChoice> = models.iter().filter(|m| m.id == "opus" || m.id == "default").collect();
+    assert!(!aliases.is_empty(), "{said}: no opus or default row: {models:#?}");
+    for alias in aliases {
+        let resolved = alias.resolved.as_deref().unwrap_or_else(|| panic!("{said}: {} names no resolvedModel: {alias:#?}", alias.id));
+        let name = model_name(resolved);
+        assert!(name.chars().any(|c| c.is_ascii_digit()) && !name.eq_ignore_ascii_case(&alias.id), "{said}: {resolved} reads {name:?}");
+        eprintln!("live: claude's {said} resolves {} to {resolved} ({name})", alias.id);
+    }
 }

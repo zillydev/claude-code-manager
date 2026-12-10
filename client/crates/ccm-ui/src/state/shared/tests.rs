@@ -174,3 +174,20 @@ fn a_session_no_window_shows_lets_go_of_its_ended_turns() {
     let held = |id| catalog.chat_of(id).map(|c| c.live.prompts().len());
     assert_eq!((held(&shown), held(&background)), (Some(1), Some(0)), "the shown one hands over through its transcript");
 }
+
+/// A start screen's ultracode Off (or a ⌘↵ default saved with it off) reaches the host, so it overrides a CLI setting that
+/// turns ultracode on; Agy is never told one.
+#[test]
+fn a_replayed_pick_sends_claudes_ultracode_off_and_never_agys() {
+    use ccm_domain::Provider;
+    use ccm_domain::backend::chat::ChatCommand;
+    use ccm_domain::backend::composer::Pick;
+
+    let off = Pick { model: Some("opus".into()), effort: Some("high".into()), ultracode: Some(false), at_ms: 0 };
+    let sent = super::chat::replay(&off, Provider::Claude);
+    assert_eq!(sent.last(), Some(&ChatCommand::SetUltracode { on: false }), "{sent:?}");
+    let unset = super::chat::replay(&Pick { ultracode: None, ..off.clone() }, Provider::Claude);
+    assert!(!unset.iter().any(|c| matches!(c, ChatCommand::SetUltracode { .. })), "unchosen: the CLI's own: {unset:?}");
+    let agy = super::chat::replay(&off, Provider::Agy);
+    assert!(!agy.iter().any(|c| matches!(c, ChatCommand::SetUltracode { .. })), "{agy:?}");
+}

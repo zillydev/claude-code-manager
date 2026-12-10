@@ -94,7 +94,7 @@ fn the_client_lists_what_it_runs_itself_when_the_cli_does_not() {
     assert_eq!(l.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["compact", "model", "effort"]);
     let agy = ChatInfo { provider: Provider::Agy, commands: vec![compact], ..ChatInfo::default() };
     let Some(a) = list(Some(&agy), true) else { panic!("a list") };
-    assert_eq!(a.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["compact", "model"]);
+    assert_eq!(a.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["compact", "model", "effort"], "Agy has efforts too");
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn the_verdict_refuses_with_the_line_that_says_why() {
     let shell = Some(("Shell commands run only in the terminal: use the Terminal tab.".to_string(), false));
     assert_eq!(line("!ls", None), shell);
     assert_eq!(line(" !git status", Some(&o)), shell);
-    let clear = Some(("/clear isn't available here: use + Claude to start a new session.".to_string(), false));
+    let clear = Some(("/clear isn't available here: use + New to start a new session.".to_string(), false));
     for text in ["/clear", "/clear foo", "/reset", "/new"] {
         assert_eq!(line(text, None), clear, "{text}");
     }
@@ -312,7 +312,7 @@ fn antigravity_meets_only_its_own_refusals() {
     assert_eq!(agy("/help"), Verdict::Send, "the terminal-only names are Claude's");
     assert_eq!(agy("/fast"), Verdict::Send);
     let Verdict::Refuse(clear) = agy("/clear") else { panic!("refused") };
-    assert_eq!(clear.text, "/clear isn't available here: use + Agy to start a new session.");
+    assert_eq!(clear.text, "/clear isn't available here: use + New to start a new session.");
     let agy_list = ChatInfo { provider: Provider::Agy, ..ChatInfo::default() };
     let l = list(Some(&agy_list), true);
     let Verdict::Refuse(unlisted) = verdict("/nope", l.as_ref(), Provider::Agy) else { panic!("refused") };

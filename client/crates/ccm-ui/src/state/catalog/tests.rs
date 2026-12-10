@@ -22,6 +22,7 @@ fn meta(note: &str) -> MetaDoc {
 fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
     let mut data = Data::default();
     let s = sid("s");
+    data.asking(1);
     let preview = MessagePreview { message_uuid: "m".into(), role: None, text: "hi".into(), at_ms: None };
     let events = vec![
         Event::Sessions(Vec::new()),
@@ -34,7 +35,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::MessagePreviews { session: s.clone(), previews: vec![preview] },
         Event::Lineage { session: s.clone(), nodes: Vec::new() },
         Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
-        Event::SessionCreated { session: s.clone(), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask: 1 },
+        Event::SessionCreated { session: s.clone(), cwd: "/w".into(), branch: None, ask: 1 },
         Event::Forked { from: s.clone(), ask: 1, made: Ok(sid("f")) },
         Event::SessionRekeyed { from: s.clone(), to: sid("t") },
         Event::Failed { what: "delete".into(), error: "gone".into() },
@@ -58,7 +59,7 @@ fn window_events_come_back_for_routing() {
     let s = sid("s");
     let transcript = Transcript {
         session: s.clone(),
-        provider: Provider::Claude,
+        provider: Some(Provider::Claude),
         title: String::new(),
         latest_prompt: None,
         turns: Vec::new(),
@@ -91,11 +92,20 @@ fn the_newest_meta_rev_wins() {
 #[test]
 fn each_new_session_is_kept_by_id_through_its_rekey_until_a_list_holds_it_or_it_is_deleted() {
     let mut data = Data::default();
-    let made = |id: &str, ask| Event::SessionCreated { session: sid(id), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask };
+    let made = |id: &str, ask| Event::SessionCreated { session: sid(id), cwd: "/w".into(), branch: None, ask };
     let asks = |data: &Data| data.created.iter().map(|(id, c)| (id.as_str().to_owned(), c.ask)).collect::<Vec<_>>();
+    data.asking(1);
+    data.asking(2);
     data.absorb(made("a", 1));
     data.absorb(made("b", 2));
+    data.absorb(made("elsewhere", 3));
     assert_eq!(asks(&data), [("a".into(), 1), ("b".into(), 2)], "a second window's new session leaves the first's");
+    assert_eq!(data.provider_of(&sid("b")), None, "no CLI until its first send chooses one");
+    data.first_send(&sid("a"), "/w", Provider::Agy);
+    data.first_send(&sid("b"), "/w", Provider::Claude);
+    assert_eq!(data.provider_of(&sid("b")), Some(Provider::Claude), "each runs on the CLI its first send chose");
+    data.absorb(made("again", 1));
+    assert_eq!(data.created.len(), 2, "an ask is answered once");
     data.absorb(Event::SessionRekeyed { from: sid("a"), to: sid("agys") });
     assert_eq!(asks(&data), [("agys".into(), 1), ("b".into(), 2)], "the rekey moves it to agy's id, ask and all");
     assert_eq!(data.provider_of(&sid("agys")), Some(Provider::Agy));
@@ -109,7 +119,8 @@ fn each_new_session_is_kept_by_id_through_its_rekey_until_a_list_holds_it_or_it_
 fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() {
     let mut data = Data::default();
     for (id, ask) in [("unsent", 1), ("sent", 2)] {
-        data.absorb(Event::SessionCreated { session: sid(id), provider: Provider::Agy, cwd: "/w".into(), branch: None, ask });
+        data.asking(ask);
+        data.absorb(Event::SessionCreated { session: sid(id), cwd: "/w".into(), branch: None, ask });
     }
     data.sent_to(&sid("sent"));
     assert!(data.forget_unsent(&sid("unsent")));

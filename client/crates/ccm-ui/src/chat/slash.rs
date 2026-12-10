@@ -7,7 +7,7 @@ mod menu;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::ChatInfo;
 
-use super::new_button;
+use super::NEW_BUTTON;
 
 pub use menu::{SlashKey, slash_key};
 
@@ -52,12 +52,7 @@ const PROJECT_SUFFIX: &str = " (project)";
 const SYNCED_SUFFIX: &str = " (claude.ai sync)";
 
 /// The commands the client runs itself from the box (`/model` opens the menu ⌥P opens), listed where the CLI does not.
-fn client_commands(provider: Provider) -> &'static [(&'static str, &'static str)] {
-    match provider {
-        Provider::Claude => &[("model", "Choose the model and effort (⌥P)"), ("effort", "Choose the effort (⌥P)")],
-        Provider::Agy => &[("model", "Choose the model and mode (⌥P)")],
-    }
-}
+const CLIENT_COMMANDS: [(&str, &str); 2] = [("model", "Choose the model and effort (⌥P)"), ("effort", "Choose the effort (⌥P)")];
 
 /// `info`'s commands as rows, with the client's own added; `None` until a CLI has said what it has.
 pub fn list(info: Option<&ChatInfo>, own: bool) -> Option<CommandList> {
@@ -82,7 +77,7 @@ pub fn list(info: Option<&ChatInfo>, own: bool) -> Option<CommandList> {
         })
         .filter(|r| own || r.builtin || r.source == Some(Source::Synced))
         .collect();
-    for (name, description) in client_commands(info.provider) {
+    for (name, description) in CLIENT_COMMANDS {
         if !rows.iter().any(|r| r.name == *name || r.aliases.iter().any(|a| a == name)) {
             let row = Row {
                 name: (*name).into(),
@@ -186,7 +181,7 @@ pub enum Verdict {
 /// The refusal a command `name` (lower-case, no slash) always meets, whatever the list says.
 fn refused_name(name: &str, provider: Provider) -> Option<Refusal> {
     if matches!(name, "clear" | "reset" | "new") {
-        return Some(Refusal::line(format!("/clear isn't available here: use {} to start a new session.", new_button(provider))));
+        return Some(Refusal::line(format!("/clear isn't available here: use {NEW_BUTTON} to start a new session.")));
     }
     if provider != Provider::Claude {
         return None;

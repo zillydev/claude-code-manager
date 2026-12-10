@@ -241,7 +241,14 @@ impl Harness {
             Op::Close | Op::Quit => {
                 self.host_gone();
                 self.input(if matches!(op, Op::Close) { QueueInput::Close } else { QueueInput::Quit });
-                let closed = HostExit { code: Some(0), stderr_tail: Vec::new(), closed: true, at_start: false, during_turn: false };
+                let closed = HostExit {
+                    code: Some(0),
+                    stderr_tail: Vec::new(),
+                    closed: true,
+                    at_start: false,
+                    during_turn: false,
+                    spawn_failed: false,
+                };
                 let effects = self.q.apply(QueueInput::Event(ChatEvent::Exit { exit: closed }), 0);
                 assert_eq!(effects, Vec::new(), "the closed host's exit after Close/Quit");
             }
@@ -306,7 +313,14 @@ impl Harness {
             }
             Op::CliExit => {
                 self.host_gone();
-                let crash = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+                let crash = HostExit {
+                    code: Some(1),
+                    stderr_tail: Vec::new(),
+                    closed: false,
+                    at_start: false,
+                    during_turn: true,
+                    spawn_failed: false,
+                };
                 self.feed(ChatEvent::Exit { exit: crash });
             }
             _ => {}

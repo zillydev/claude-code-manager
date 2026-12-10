@@ -13,12 +13,5 @@ pub mod notice;
 pub mod slash;
 pub mod take_back;
 
-use ccm_domain::Provider;
-
-/// The new-session button a line sends the user to: `+ Claude` or `+ Agy`.
-pub fn new_button(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Claude => "+ Claude",
-        Provider::Agy => "+ Agy",
-    }
-}
+/// The sidebar's new-session button, which a line may send the user to.
+pub const NEW_BUTTON: &str = "+ New";

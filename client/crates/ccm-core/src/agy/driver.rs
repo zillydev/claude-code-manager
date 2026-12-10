@@ -202,6 +202,7 @@ fn exited(exit: &mpsc::Receiver<ExitStatus>, done: &mpsc::Receiver<()>, shared: 
         closed: state.closed,
         at_start: !state.translator.live(),
         during_turn: state.translator.in_turn(),
+        spawn_failed: false,
     };
     state.events.send(ChatEvent::Exit { exit }).ok();
 }

@@ -9,7 +9,7 @@ use super::{Attached, Line};
 use crate::chat::attach::{attachment, refusal_line};
 use crate::chat::model::model_command;
 use crate::chat::notice::{RETRY_PROMPT, edit_into};
-use crate::chat::slash::{Verdict, list, verdict};
+use crate::chat::slash::{Verdict, verdict};
 use crate::state::State;
 use crate::state::catalog::Picture;
 
@@ -19,22 +19,18 @@ impl State {
     pub fn submit(&mut self, anyway: bool) -> Option<ccm_domain::backend::chat::PromptId> {
         let text = self.chat.draft.text.trim().to_owned();
         let provider = self.chat_provider()?;
-        if let Some(part) = model_command(&text, provider) {
+        if model_command(&text) {
             self.set_box(String::new());
             self.store_draft();
-            self.open_model_menu(part);
+            self.open_model_menu();
             return None;
         }
         if text.is_empty() && self.chat.attachments.is_empty() {
             return None;
         }
-        if !anyway {
-            let chat = self.chat();
-            let commands = list(chat.and_then(|c| c.info.as_ref()), chat.is_some_and(|c| c.own_info));
-            if let Verdict::Refuse(refusal) = verdict(&text, commands.as_ref(), provider) {
-                self.chat.line = Some(Line { text: refusal.text, send_anyway: refusal.send_anyway });
-                return None;
-            }
+        if !anyway && let Verdict::Refuse(refusal) = verdict(&text, self.chat_commands().as_ref(), provider) {
+            self.chat.line = Some(Line { text: refusal.text, send_anyway: refusal.send_anyway });
+            return None;
         }
         let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
         self.chat.recall = None;
@@ -59,7 +55,7 @@ impl State {
         let prompt = new_prompt_id();
         if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
             fresh.sent = true;
-            self.shared.first_send(&fresh.session, &fresh.cwd);
+            self.shared.first_send(&fresh.session, &fresh.cwd, fresh.tab);
         }
         self.chat.line = None;
         self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images });

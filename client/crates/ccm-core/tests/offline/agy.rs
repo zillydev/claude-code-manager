@@ -5,6 +5,7 @@
 mod asks;
 mod ccm_replay;
 mod driver;
+mod models;
 mod probe;
 mod replay;
 mod steps;
@@ -43,7 +44,7 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
         model: None,
         effort: None,
         mode: None,
-        ultracode: false,
+        ultracode: None,
         title: None,
     }
 }

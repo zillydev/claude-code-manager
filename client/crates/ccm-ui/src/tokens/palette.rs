@@ -31,9 +31,8 @@ pub struct Palette {
     pub danger_emphasis: Color,
     /// A primary button under the pointer (`brightness-110` over `accent_emphasis`).
     pub accent_emphasis_hover: Color,
-    /// An accent fill under the pointer, and the rule between an accent split button's parts.
+    /// An accent fill under the pointer.
     pub on_accent_hover: Color,
-    pub on_accent_rule: Color,
     /// The open session's row (the accent at 16%).
     pub selection: Color,
     /// A picked row in the sessions list (the accent at 9%).
@@ -46,6 +45,10 @@ pub struct Palette {
     pub composer_selection: Color,
     /// Tauri's surface-hover: a control or row under the pointer, and the selected sidebar tab.
     pub hover: Color,
+    /// The row a menu's keys are on (the model panel, `+ New`'s folders): a step past `hover`, so the keyboard's place
+    /// reads against a popup's raised ground; `highlight_muted` keeps a dim line on it at AA contrast.
+    pub highlight: Color,
+    pub highlight_muted: Color,
     /// A scroll bar's thumb at rest and under the pointer.
     pub scroll_thumb: Color,
     pub scroll_thumb_hover: Color,
@@ -156,13 +159,18 @@ impl Palette {
     pub fn tag_ink(&self, tag: Color) -> Color {
         let fill = self.tag_fill(tag);
         let rows = [self.selection, self.picked].map(|tint| drawn_over(tint, self.surface));
-        let grounds = [self.surface, self.raised, self.bg, self.hover, rows[0], rows[1]].map(|g| drawn_over(fill, g));
+        let grounds = [self.surface, self.raised, self.bg, self.hover, self.highlight, rows[0], rows[1]].map(|g| drawn_over(fill, g));
         let [l, a, b, _] = tag.to_oklab();
         let step = if self.dark { TAG_INK_STEP } else { -TAG_INK_STEP };
         (0..=TAG_INK_STEPS)
             .map(|i| Color::from_oklab([(l + step * i as f32).clamp(0.0, 1.0), a, b, 1.0]))
             .find(|ink| grounds.iter().all(|g| contrast(*ink, *g) >= AA_TEXT + TAG_INK_MARGIN))
             .unwrap_or(self.text)
+    }
+
+    /// A dim line's ink on a row the keyboard is on (`lit`) or not.
+    pub fn muted_on(&self, lit: bool) -> Color {
+        if lit { self.highlight_muted } else { self.muted }
     }
 
     /// A tag chip's fill under its text.
@@ -223,13 +231,14 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger_emphasis: c("#da3633"),
     accent_emphasis_hover: c("#227aff"),
     on_accent_hover: c("#ffffff1a"),
-    on_accent_rule: c("#ffffff40"),
     selection: c("#58a6ff29"),
     picked: c("#58a6ff17"),
     accent_soft: c("#5a9fea"),
     text_selection: c("#388bfd66"),
     composer_selection: c("#58a6ff59"),
     hover: c("#1c2128"),
+    highlight: c("#242a33"),
+    highlight_muted: c("#8b949e"),
     scroll_thumb: c("#6e768166"),
     scroll_thumb_hover: c("#8b949e99"),
     danger: c("#f85149"),
@@ -286,13 +295,14 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger_emphasis: c("#cf222e"),
     accent_emphasis_hover: c("#0a74f0"),
     on_accent_hover: c("#ffffff1a"),
-    on_accent_rule: c("#ffffff40"),
     selection: c("#0969da29"),
     picked: c("#0969da17"),
     accent_soft: c("#0a5cc2"),
     text_selection: c("#0969da40"),
     composer_selection: c("#0969da59"),
     hover: c("#eaeef2"),
+    highlight: c("#e3e8ed"),
+    highlight_muted: c("#59636e"),
     scroll_thumb: c("#8c959f66"),
     scroll_thumb_hover: c("#6e7781aa"),
     danger: c("#cf222e"),

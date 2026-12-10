@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use ccm_core::Command;
 use ccm_domain::backend::chat::{ChatCommand, PromptId};
-use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
 use ccm_domain::backend::transcript::Turn;
 use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep, RequestLock};
-use ccm_domain::{SessionId, WindowKey};
+use ccm_domain::{Provider, SessionId, WindowKey};
 
 use super::{Shared, lock};
 use crate::state::catalog::{Data, Handed, SessionChat};
@@ -34,9 +34,15 @@ impl Shared {
         self.composing(|catalog| catalog.compose(command));
     }
 
-    /// `session`'s first prompt goes from its start screen in `cwd`: until its CLI takes one, its texts are the folder's.
-    pub(in crate::state) fn first_send(&self, session: &SessionId, cwd: &str) {
-        lock(&self.catalog).chat_mut(session).folder = Some(cwd.to_owned());
+    /// `session`'s first prompt goes from its start screen in `cwd` on `provider`'s tab (`Data::first_send`).
+    pub(in crate::state) fn first_send(&self, session: &SessionId, cwd: &str, provider: Provider) {
+        self.composing(|catalog| catalog.first_send(session, cwd, provider));
+    }
+
+    /// The panel told `session`'s running host `pick`, which shows until the host answers (`SessionChat::chosen`).
+    pub(in crate::state) fn chosen(&self, session: &SessionId, pick: Pick) {
+        lock(&self.catalog).chat_mut(session).chosen = Some(pick);
+        self.wake_all(None);
     }
 
     /// A window left `session`: a new one its CLI never took a prompt for gives its texts back to its folder.
@@ -62,7 +68,8 @@ impl Shared {
     }
 
     /// Sends `command` to `session`'s host for `window`. A `Send` is folded first, so every window draws the prompt at
-    /// once, and ahead of the run's first prompt the stored pick (the session's, else its provider's default) goes out.
+    /// once. Ahead of a new session's first prompt goes the provider its start screen's tab chose (`SetProvider`), and
+    /// ahead of the run's first prompt the stored pick (the session's, else its provider's default).
     /// An `Answer` goes through the app-wide lock, which sets the flight before it leaves (or refuses a second one).
     pub(in crate::state) fn send_chat(&self, session: &SessionId, window: &WindowKey, command: ChatCommand) {
         if let ChatCommand::Answer { request, answer } = command {
@@ -72,13 +79,15 @@ impl Shared {
         let mut out = Vec::new();
         if let ChatCommand::Send { prompt, text, .. } = &command {
             let mut catalog = lock(&self.catalog);
+            let unborn = catalog.created.get(session).filter(|c| !c.sent).and_then(|c| c.provider);
+            out.extend(unborn.map(|provider| ChatCommand::SetProvider { provider }));
             catalog.sent_to(session);
             let provider = catalog.provider_of(session);
             let doc = Arc::clone(&catalog.composer);
             let chat = catalog.chat_mut(session);
             if !chat.replayed && !chat.hosted() {
                 let pick = provider.and_then(|p| doc.pick_for(&session_key(session), p));
-                out.extend(pick.map(replay).unwrap_or_default());
+                out.extend(pick.zip(provider).map(|(pick, provider)| replay(pick, provider)).unwrap_or_default());
             }
             chat.replayed = true;
             let behind = chat.busy() || chat.queued().next().is_some();
@@ -208,8 +217,9 @@ impl Shared {
     }
 }
 
-/// The commands that set a host to `pick`, part by part.
-fn replay(pick: &ccm_domain::backend::composer::Pick) -> Vec<ChatCommand> {
+/// The commands that set a host of `provider` to `pick`, part by part: model, effort, then Claude's ultracode, an
+/// explicit off included (it overrides a CLI setting that turns it on).
+pub(super) fn replay(pick: &Pick, provider: Provider) -> Vec<ChatCommand> {
     let mut out = Vec::new();
     if let Some(model) = &pick.model {
         out.push(ChatCommand::SetModel { model: Some(model.clone()) });
@@ -217,11 +227,8 @@ fn replay(pick: &ccm_domain::backend::composer::Pick) -> Vec<ChatCommand> {
     if let Some(effort) = &pick.effort {
         out.push(ChatCommand::SetEffort { effort: Some(effort.clone()) });
     }
-    if let Some(mode) = &pick.mode {
-        out.push(ChatCommand::SetMode { mode: mode.clone() });
-    }
-    if pick.ultracode == Some(true) {
-        out.push(ChatCommand::SetUltracode { on: true });
+    if let Some(on) = pick.ultracode.filter(|_| provider == Provider::Claude) {
+        out.push(ChatCommand::SetUltracode { on });
     }
     out
 }

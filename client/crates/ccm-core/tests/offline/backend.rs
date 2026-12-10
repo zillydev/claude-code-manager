@@ -174,13 +174,15 @@ impl Rig {
         envelope
     }
 
-    /// A new session in the work folder, as `NewSession` minted it.
+    /// A new session in the work folder, as `NewSession` minted it, put on `provider` by `SetProvider`.
     pub fn new_session(&mut self, provider: Provider) -> SessionId {
-        self.send(Command::NewSession { provider, cwd: self.dirs().work.display().to_string(), ask: 1 });
-        match self.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) {
+        self.send(Command::NewSession { cwd: self.dirs().work.display().to_string(), ask: 1 });
+        let session = match self.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) {
             Event::SessionCreated { session, .. } => session,
             other => panic!("{other:?}"),
-        }
+        };
+        self.chat(&session, ChatCommand::SetProvider { provider });
+        session
     }
 
     pub fn chat(&self, session: &SessionId, command: ChatCommand) {

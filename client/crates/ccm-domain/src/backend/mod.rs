@@ -14,7 +14,7 @@ pub mod transcript;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{Provider, SessionId, SessionRow};
+use crate::session::{SessionId, SessionRow};
 
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
 pub use composer::{ComposerCommand, ComposerDoc};
@@ -56,10 +56,9 @@ pub enum Command {
         view: u64,
     },
     /// Mint a session id for a new conversation in `cwd`; answered by `Event::SessionCreated` under the same `ask`, so
-    /// only the window that asked opens it. No CLI starts until the first `ChatCommand::Send` (a host is spawned lazily,
-    /// never on open).
+    /// only the window that asked opens it. The session runs on no provider until `ChatCommand::SetProvider` names one,
+    /// and no CLI starts until the first `ChatCommand::Send` (a host is spawned lazily, never on open).
     NewSession {
-        provider: Provider,
         cwd: String,
         ask: u64,
     },
@@ -170,7 +169,6 @@ pub enum Event {
     },
     SessionCreated {
         session: SessionId,
-        provider: Provider,
         cwd: String,
         /// The git branch checked out in `cwd` (a short sha when detached), for the start screen.
         #[serde(default)]

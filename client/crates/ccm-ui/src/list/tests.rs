@@ -8,7 +8,7 @@ use ccm_domain::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 
 use super::filter::{Column, Filters, Sort, range};
 use super::lineage::child_counts;
-use super::paths::{abbreviate, absolute, expand, recent_folders};
+use super::paths::{abbreviate, absolute, expand, recent_folders, recent_matching};
 use super::projects::{ProjectChoice, ProjectGroup, ProjectPick, choices, groups, matching, offered, pick_label};
 use super::time::{DAY_MS, HOUR_MS, MINUTE_MS, TimeWindow, ago};
 use super::unread::{is_unread, seed};
@@ -150,6 +150,14 @@ fn tilde_paths_expand_and_home_abbreviates() {
     assert_eq!(abbreviate("/Users/meg/code", HOME), "/Users/meg/code");
     assert_eq!(recent_folders(&rows(), 2), ["/Users/me/code/web", "/Users/me/code/api"]);
     assert_eq!(recent_folders(&rows(), 9).len(), 3, "each folder once");
+}
+
+/// `+ New` under a project of many folders: typing finds a folder older than the newest few the menu shows.
+#[test]
+fn a_query_finds_a_folder_past_the_recent_cap() {
+    assert_eq!(recent_matching(&rows(), "", HOME, 1), ["/Users/me/code/web"]);
+    assert_eq!(recent_matching(&rows(), "srv", HOME, 1), ["/srv/web"], "third newest, beyond a cap of one");
+    assert_eq!(recent_matching(&rows(), "~/code", HOME, 9), ["/Users/me/code/web", "/Users/me/code/api"], "as shown, with ~");
 }
 
 #[test]

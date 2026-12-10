@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ccm_domain::backend::chat::Applied;
+use ccm_domain::backend::chat::{Applied, ModelChoice, split_unlisted};
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
 
@@ -47,30 +47,42 @@ pub(super) struct Wants {
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) mode: Option<String>,
-    pub(super) ultracode: bool,
+    /// Claude's ultracode as last chosen or said: an explicit off overrides a CLI setting that turns it on.
+    pub(super) ultracode: Option<bool>,
 }
 
 impl Wants {
-    /// These wants with the setting `input` names chosen. An Agy model id carries its thinking level
-    /// (`gemini-4-carbon-high`), so picking one drops an earlier effort that would apply over it at the next start.
-    pub(super) fn with(&self, provider: Provider, input: &DriverInput) -> Wants {
+    /// These wants with the setting `input` names chosen, `models` being what the provider lists. A model keeps the
+    /// effort (agy fits it), except a listed one with no levels (Orchestrator, Haiku), which takes none, and an Agy
+    /// leveled id stored before levels collapsed (`gemini-4-carbon-high`), which is its base at that level; a listed id
+    /// is never split.
+    pub(super) fn with(&self, provider: Provider, models: &[ModelChoice], input: &DriverInput) -> Wants {
         let mut next = self.clone();
         match input {
             DriverInput::SetModel { model } => {
-                next.model.clone_from(model);
-                if provider == Provider::Agy && model.is_some() {
-                    next.effort = None;
+                let (model, level) = match model.as_deref() {
+                    Some(id) if provider == Provider::Agy => {
+                        let (base, level) = split_unlisted(models, id);
+                        (Some(base), level)
+                    }
+                    id => (id, None),
+                };
+                next.model = model.map(str::to_owned);
+                match level {
+                    Some(level) => next.effort = Some(level.to_owned()),
+                    None if models.iter().any(|m| Some(m.id.as_str()) == model && m.efforts.is_empty()) => next.effort = None,
+                    None => {}
                 }
             }
             DriverInput::SetEffort { effort } => {
                 // Claude's CLI turns ultracode off when the level moves; a kept toggle follows as its own SetUltracode.
                 if provider == Provider::Claude && *effort != next.effort {
-                    next.ultracode = false;
+                    next.ultracode = Some(false);
                 }
                 next.effort.clone_from(effort);
             }
             DriverInput::SetMode { mode } => next.mode = Some(mode.clone()),
-            DriverInput::SetUltracode { on } if provider == Provider::Claude => next.ultracode = *on,
+            DriverInput::SetUltracode { on } if provider == Provider::Claude => next.ultracode = Some(*on),
             _ => {}
         }
         next
@@ -82,7 +94,7 @@ impl Wants {
             model: self.model.clone(),
             effort: self.effort.clone(),
             mode: self.mode.clone(),
-            ultracode: (provider == Provider::Claude).then_some(self.ultracode),
+            ultracode: (provider == Provider::Claude).then_some(self.ultracode.unwrap_or(false)),
         }
     }
 }
@@ -124,7 +136,7 @@ impl Launch {
             model: wants.model.clone(),
             effort: wants.effort.clone(),
             mode: wants.mode.clone(),
-            ultracode: wants.ultracode && provider == Provider::Claude,
+            ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
             ..self.base(provider, session, cwd)
         };
         if provider == Provider::Agy {
@@ -176,7 +188,7 @@ impl Launch {
             model: None,
             effort: None,
             mode: None,
-            ultracode: false,
+            ultracode: None,
             title: None,
         }
     }

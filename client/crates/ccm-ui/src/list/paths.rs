@@ -26,10 +26,18 @@ pub fn abbreviate(path: &str, home: Option<&str>) -> String {
     }
 }
 
+/// The newest `limit` distinct folders of `rows` whose path, as shown (`~` for home), holds `query` (lowercase): the
+/// query picks among every folder before the cap, so an older folder is still found by name.
+pub fn recent_matching<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, query: &str, home: Option<&str>, limit: usize) -> Vec<String> {
+    let matches =
+        |r: &&SessionRow| query.is_empty() || r.cwd.as_deref().is_some_and(|c| abbreviate(c, home).to_lowercase().contains(query));
+    recent_folders(rows.into_iter().filter(matches), limit)
+}
+
 /// The folders `rows` ran in, newest first (rows come newest first), each once, at most `limit`.
-pub fn recent_folders(rows: &[SessionRow], limit: usize) -> Vec<String> {
+pub fn recent_folders<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, limit: usize) -> Vec<String> {
     let mut folders: Vec<String> = Vec::new();
-    for cwd in rows.iter().filter_map(|r| r.cwd.as_deref()) {
+    for cwd in rows.into_iter().filter_map(|r| r.cwd.as_deref()) {
         if folders.len() == limit {
             break;
         }

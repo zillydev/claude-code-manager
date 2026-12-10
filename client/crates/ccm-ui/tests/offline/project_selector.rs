@@ -150,7 +150,7 @@ fn the_filter_rows_menus_span_the_row_under_it_however_long_their_rows() {
     let mut app = srv_core();
     let rt = &mut app.rt;
     let row = rect(rt, "filter-controls");
-    for trigger in ["filter-project", "filter-tags", "filter-time", "filter-provider", "new-session-menu"] {
+    for trigger in ["filter-project", "filter-tags", "filter-time", "filter-provider", "new-session"] {
         click(rt, trigger);
         settle(rt);
         let menu = rect(rt, "menu");

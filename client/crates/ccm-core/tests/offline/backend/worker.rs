@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ccm_core::persist::Opener;
-use ccm_domain::{Command, Event, Provider};
+use ccm_domain::{Command, Event};
 
 use super::Rig;
 use crate::NEVER;
@@ -35,7 +35,7 @@ fn a_held_worker_never_holds_up_send_and_answers_in_order_after() {
     rig.send(Command::OpenInZed { dir: work.clone() });
     asked.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the worker never reached the opener: {e}"));
 
-    rig.send(Command::NewSession { provider: Provider::Claude, cwd: work.clone(), ask: 1 });
+    rig.send(Command::NewSession { cwd: work.clone(), ask: 1 });
     rig.send(Command::LoadSettings);
     assert!(!rig.drain().iter().any(|e| matches!(e, Event::SessionCreated { .. } | Event::Settings(_))), "both wait behind the open");
 

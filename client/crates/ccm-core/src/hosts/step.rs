@@ -127,7 +127,7 @@ impl<'a> Step<'a> {
             ChatEvent::Settings(applied) => {
                 // The CLI's word on ultracode (a typed `/effort ultracode off`) is what the next start restores.
                 if let Some(on) = applied.ultracode {
-                    s.wants.ultracode = on;
+                    s.wants.ultracode = Some(on);
                 }
                 s.settings = applied.clone();
                 None

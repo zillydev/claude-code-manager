@@ -89,8 +89,6 @@ pub static FORKED_FROM: Icon = line_icon!("forked-from", r#"<path d="m9 14-5-5 5
 pub static CIRCLE_CHECK: Icon = line_icon!("circle-check", r#"<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>"#);
 /// A menu item's check and a ticked checkbox.
 pub static CHECK: Icon = line_icon!("check", r#"<path d="M20 6 9 17l-5-5"/>"#);
-/// A dropdown's ▾.
-pub static CHEVRON_DOWN: Icon = line_icon!("chevron-down", r#"<path d="m6 9 6 6 6-6"/>"#);
 /// The time filter.
 pub static CLOCK: Icon = thin_icon!("clock", r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#);
 /// The font size stepper's −.

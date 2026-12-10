@@ -1,5 +1,5 @@
 //! The composer's data that outlives a window (`<config>/composer.json`): each session's unsent draft and model pick,
-//! the start screen's draft per folder, and each provider's default pick. Writes go per key and the last writer wins,
+//! the start screen's draft per folder and its pick per folder and provider tab, and each provider's default pick. Writes go per key and the last writer wins,
 //! so two windows editing different sessions never clobber each other (Tauri kept one storage key per draft).
 
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ pub struct ComposerDoc {
     pub version: u32,
     /// By key: a session id, or `new:<cwd>` for a new session's start screen.
     pub drafts: BTreeMap<String, Draft>,
-    /// By key: a session id, `new:<cwd>`, or `default:claude` / `default:agy`.
+    /// By key: a session id, `new:<cwd>#claude` / `new:<cwd>#agy`, or `default:claude` / `default:agy`.
     pub picks: BTreeMap<String, Pick>,
 }
 
@@ -39,17 +39,16 @@ pub struct Draft {
     pub at_ms: i64,
 }
 
-/// The model, effort, mode and ultracode chosen for a session (or as a provider's default). A pick with no part still keeps its
-/// time, so a transcript's `/model` from before it is never taken over it.
+/// The model, effort and ultracode chosen for a session (or saved as a provider's default). A pick with no part still keeps
+/// its time, so a transcript's `/model` from before it is never taken over it. Unknown keys (a `mode` an older pick
+/// stored) are ignored on load.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    #[serde(default)]
-    pub mode: Option<String>,
-    /// Claude's ultracode, for this session only: a provider's default never holds it.
+    /// Claude's ultracode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<bool>,
     pub at_ms: i64,
@@ -62,8 +61,8 @@ pub enum ComposerCommand {
     Load,
     /// The box under `key` now holds `text`; an empty text removes the draft.
     SetDraft { key: String, text: String },
-    /// The draft and pick under `from` move to `to` (a rekey, a start screen's first send), each only into an empty
-    /// slot: a box that already holds text, or a session already picked, keeps its own.
+    /// The draft under `from` moves to `to` (a rekey, a start screen shown or left), only into an empty box: one that
+    /// already holds text keeps its own. Picks stay: a start screen's are its tabs' (`start_key`).
     MoveDraft { from: String, to: String },
     /// Stores `pick` under `key`; `None` removes it.
     SetPick { key: String, pick: Option<Pick> },
@@ -74,9 +73,14 @@ pub fn session_key(session: &SessionId) -> String {
     session.as_str().to_owned()
 }
 
-/// The key a new session's start screen in `cwd` keeps its draft and pick under.
+/// The key a new session's start screen in `cwd` keeps its draft under.
 pub fn folder_key(cwd: &str) -> String {
     format!("{NEW_PREFIX}{cwd}")
+}
+
+/// The key a new session's start screen in `cwd` keeps `provider`'s tab's pick under.
+pub fn start_key(cwd: &str, provider: Provider) -> String {
+    format!("{}#{}", folder_key(cwd), provider.as_str())
 }
 
 /// The key of `provider`'s default pick.
@@ -95,6 +99,12 @@ impl ComposerDoc {
         self.picks.get(key).or_else(|| self.picks.get(&default_key(provider)))
     }
 
+    /// The provider whose start pick in `cwd` changed last, which a start screen there opens on.
+    pub fn start_provider(&self, cwd: &str) -> Option<Provider> {
+        let at = |p: Provider| Some((self.picks.get(&start_key(cwd, p))?.at_ms, p));
+        [Provider::Claude, Provider::Agy].into_iter().filter_map(at).max_by_key(|(at_ms, _)| *at_ms).map(|(_, p)| p)
+    }
+
     /// What `command`, applied at `now_ms`, makes of this document; `Load` leaves it as it is.
     pub fn edited(&self, command: ComposerCommand, now_ms: i64) -> ComposerDoc {
         let mut doc = self.clone();
@@ -110,12 +120,7 @@ impl ComposerDoc {
             ComposerCommand::MoveDraft { from, to } => {
                 if !doc.draft(&from).is_empty() && doc.draft(&to).trim().is_empty() {
                     let draft = doc.drafts.remove(&from).map(|d| Draft { at_ms: now_ms, ..d });
-                    doc.drafts.extend(draft.map(|d| (to.clone(), d)));
-                }
-                if !doc.picks.contains_key(&to)
-                    && let Some(pick) = doc.picks.remove(&from)
-                {
-                    doc.picks.insert(to, pick);
+                    doc.drafts.extend(draft.map(|d| (to, d)));
                 }
             }
             ComposerCommand::SetPick { key, pick: Some(pick) } => drop(doc.picks.insert(key, pick)),

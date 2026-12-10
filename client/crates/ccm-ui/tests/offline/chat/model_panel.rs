@@ -1,0 +1,166 @@
+//! The model panel on a session its own host runs: a model, an effort and ultracode reach its CLI as they are pressed
+//! and are the session's pick at once, a second press before the CLI answers building on the first; with no host
+//! running, a change reaches core for the next start; ⌘↵ saves the session's choice and provider for new sessions,
+//! and the footer names another provider's default from its cached models; a stored pick that holds a mode never
+//! sends it.
+
+use ccm_core::persist::ConfigStore;
+use ccm_domain::Provider;
+use ccm_domain::SessionState::Idle;
+use ccm_domain::backend::composer::{Pick, default_key, session_key};
+use rune::{Key, Mods};
+
+use super::{HOSTED, enter, on_wire, show, text_of};
+use crate::support::{Replay, Seed, TestApp, elements, press, settle, type_text};
+use crate::test_app::NOW_MS;
+
+const MODE: &str = "set_permission_mode";
+
+/// `seed` with `HOSTED` after a turn on its own host, the caret in its box.
+fn hosted(seed: Seed) -> TestApp {
+    let mut app = seed.replay(HOSTED, Replay::new("claude-wire/turn-reply").logged()).start();
+    show(&mut app, HOSTED);
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.until_host(HOSTED, Idle);
+    app.pump_until("its CLI's models", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    settle(&mut app.rt);
+    app
+}
+
+fn option_p(app: &mut TestApp) {
+    press(&mut app.rt, Key::Text("p".into()), Mods { alt: true, ..Mods::default() });
+    settle(&mut app.rt);
+}
+
+fn key(app: &mut TestApp, key: Key) {
+    press(&mut app.rt, key, Mods::default());
+    settle(&mut app.rt);
+}
+
+/// `HOSTED`'s stored pick as every window sees it now.
+fn session_pick(app: &TestApp) -> Option<Pick> {
+    app.rt.state.shared().composer_doc().picks.get(&session_key(&app.sid(HOSTED))).cloned()
+}
+
+fn open(app: &TestApp) -> bool {
+    app.rt.state.chat.model.is_some()
+}
+
+#[test]
+fn a_model_an_effort_and_ultracode_reach_the_running_cli_as_they_are_pressed() {
+    let mut app = hosted(Seed::new());
+    option_p(&mut app);
+    assert_eq!(elements(&app.rt).text_in("model-row-0", "label"), Some("Opus 5.5"), "default and opus are one row, by its resolved name");
+    key(&mut app, Key::Text("2".into()));
+    assert!(!open(&app), "a model closes the panel");
+    assert_eq!(session_pick(&app).and_then(|p| p.model).as_deref(), Some("fable"), "the session's pick at once");
+    assert_eq!(on_wire(&mut app, HOSTED, "\"model\":\"fable\""), 1, "and on its CLI's wire");
+    option_p(&mut app);
+    key(&mut app, Key::Right);
+    assert!(open(&app), "an effort leaves it open");
+    assert_eq!(session_pick(&app).and_then(|p| p.effort).as_deref(), Some("medium"), "a first step lands on medium");
+    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"medium\""), 1);
+    key(&mut app, Key::Text("u".into()));
+    assert_eq!(session_pick(&app).and_then(|p| p.ultracode), Some(true));
+    assert_eq!(on_wire(&mut app, HOSTED, "\"ultracode\":true"), 1);
+    assert!(app.rt.find("ultracode-on").is_some(), "the toggle shows it at once");
+    key(&mut app, Key::Right);
+    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"high\""), 1);
+    assert_eq!(on_wire(&mut app, HOSTED, "\"ultracode\":true"), 2, "sent again after the effort, which turns it off");
+    assert_eq!(app.rt.state.chat_chip(false), "Fable 5.2 · high · ultracode");
+    assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "no mode, ever");
+}
+
+/// `HOSTED` stored with `pick` (JSON) from an earlier run.
+fn picked(pick: serde_json::Value) -> Seed {
+    Seed::new().files(move |config, ids| {
+        let doc = serde_json::json!({ "version": 1, "picks": { ids[HOSTED].clone(): pick } });
+        std::fs::write(config.composer_json(), doc.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    })
+}
+
+#[test]
+fn a_second_step_before_the_cli_answers_builds_on_the_first() {
+    let mut app = hosted(picked(serde_json::json!({ "effort": "high", "at_ms": NOW_MS })));
+    let effort = app.rt.state.chat().and_then(|c| c.settings.effort.clone());
+    assert_eq!(effort.as_deref(), Some("high"), "the host started at high");
+    option_p(&mut app);
+    key(&mut app, Key::Right);
+    key(&mut app, Key::Right);
+    assert_eq!(session_pick(&app).and_then(|p| p.effort).as_deref(), Some("max"), "high, xhigh, then max");
+    assert_eq!((on_wire(&mut app, HOSTED, "\"effortLevel\":\"xhigh\""), on_wire(&mut app, HOSTED, "\"effortLevel\":\"max\"")), (1, 1));
+    assert_eq!(app.rt.state.model_shown().effort.as_deref(), Some("max"), "the strip marks it before the CLI answers");
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
+    settle(&mut app.rt);
+    let saved = app.rt.state.shared().composer_doc().picks.get(&default_key(Provider::Claude)).and_then(|p| p.effort.clone());
+    assert_eq!(saved.as_deref(), Some("max"), "⌘↵ saves what the panel shows");
+}
+
+#[test]
+fn ultracode_turned_off_with_no_host_running_holds_for_the_next_start() {
+    let seed = picked(serde_json::json!({ "ultracode": true, "at_ms": NOW_MS }));
+    let mut app = seed.replay(HOSTED, Replay::new("claude-wire/turn-reply").flags(&["--exit-code", "0"])).start();
+    show(&mut app, HOSTED);
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.pump_until("its host gone after the turn", |rt| rt.state.chat().is_some_and(|c| !c.hosted() && c.exit.is_some()));
+    settle(&mut app.rt);
+    let wanted = |rt: &rune::Runtime<ccm_ui::State>| rt.state.chat().and_then(|c| c.settings.ultracode);
+    assert_eq!(wanted(&app.rt), Some(true), "the host started with ultracode on");
+    option_p(&mut app);
+    key(&mut app, Key::Text("u".into()));
+    assert_eq!(session_pick(&app).and_then(|p| p.ultracode), Some(false));
+    app.pump_until("core to keep it off for the next start", move |rt| wanted(rt) == Some(false));
+}
+
+#[test]
+fn save_as_default_keeps_the_sessions_choice_and_provider_for_new_sessions() {
+    let mut app = hosted(Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy));
+    option_p(&mut app);
+    key(&mut app, Key::Text("2".into()));
+    option_p(&mut app);
+    key(&mut app, Key::Right);
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
+    settle(&mut app.rt);
+    assert!(!open(&app), "⌘↵ closes the panel");
+    let saved = app.rt.state.shared().composer_doc().picks.get(&default_key(Provider::Claude)).cloned();
+    let fable = Pick {
+        model: Some("fable".into()),
+        effort: Some("medium".into()),
+        ultracode: Some(false),
+        at_ms: saved.as_ref().map_or(0, |p| p.at_ms),
+    };
+    assert_eq!(saved, Some(fable));
+    assert_eq!(app.rt.state.config().ui.default_new_provider, Provider::Claude, "the session's provider");
+    let config = app.config.clone();
+    app.pump_until("the saved provider", move |_| {
+        ConfigStore::new(config.config_json()).load().ui.default_new_provider == Provider::Claude
+    });
+    option_p(&mut app);
+    assert_eq!(text_of(&app.rt, "default-text").as_deref(), Some("Fable 5.2 · medium"), "the footer names it");
+}
+
+#[test]
+fn the_footer_names_another_providers_default_by_its_cached_models() {
+    let seed = super::start_tabs::both_cached().settings(|c| c.ui.default_new_provider = Provider::Agy).files(|config, _| {
+        let pick = serde_json::json!({ "model": "gemini-4-neon", "effort": "high", "at_ms": NOW_MS });
+        let doc = serde_json::json!({ "version": 1, "picks": { default_key(Provider::Agy): pick } });
+        std::fs::write(config.composer_json(), doc.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    });
+    let mut app = seed.start();
+    show(&mut app, HOSTED);
+    app.pump_until("Claude's cached models", |rt| rt.state.chat_info().is_some_and(|i| !i.models.is_empty()));
+    option_p(&mut app);
+    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Claude));
+    assert_eq!(text_of(&app.rt, "default-text").as_deref(), Some("Gemini 4 Neon · high"), "never the raw id");
+}
+
+#[test]
+fn a_pick_stored_with_a_mode_replays_its_model_and_effort_but_never_the_mode() {
+    let mut app = hosted(picked(serde_json::json!({ "model": "sonnet", "effort": "low", "mode": "plan", "at_ms": NOW_MS })));
+    let applied = app.rt.state.chat().map(|c| c.settings.clone()).unwrap_or_default();
+    let started = (applied.model.as_deref(), applied.effort.as_deref(), applied.mode.as_deref());
+    assert_eq!(started, (Some("sonnet"), Some("low"), None), "the host started on the pick's model and effort, no mode");
+    assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "and none went down its wire");
+}

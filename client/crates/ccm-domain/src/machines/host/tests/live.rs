@@ -116,7 +116,7 @@ fn an_exit_keeps_what_reached_the_file_and_drops_what_never_ran() {
     block(&mut live, "m1", 0, "done", Some("u1"));
     live.sent(pid("z"), "z".into(), false);
     block(&mut live, "m1", 1, "open", None);
-    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true };
+    let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     live.apply(&ChatEvent::Exit { exit });
     assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["done"]))]);
     assert_eq!(live.prompts().len(), 1, "prompts the CLI never took (queued or unread) go back to the composer");

@@ -191,6 +191,14 @@ pub fn click(rt: &mut Runtime<State>, key: &str) {
     rt.frame(past_double_click);
 }
 
+/// "+ New", then, when it offers the folders first (All projects), Enter on the highlighted one.
+pub fn new_session(rt: &mut Runtime<State>) {
+    click(rt, "new-session");
+    if rt.state.open_menu_kind().is_some() {
+        press(rt, Key::Enter, Mods::default());
+    }
+}
+
 /// Wheels the session list until the row keyed `key` lies whole inside it, as a user scrolls to a row before pressing
 /// it; a row already in view stays put. A row the list has not mounted yet is scrolled towards by its place in the list.
 pub fn reveal(rt: &mut Runtime<State>, key: &str) {

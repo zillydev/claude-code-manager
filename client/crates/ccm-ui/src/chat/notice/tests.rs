@@ -119,7 +119,7 @@ fn server_auth_account_and_size_failures() {
     let long = notice(&fail("invalid_request", Some(400), "Prompt is too long: 210000 tokens > 200000"), C);
     assert_eq!(
         long.text,
-        "This is more than the model can take at once, and compacting can't make it fit. Start a new session with + Claude, with less pasted or attached."
+        "This is more than the model can take at once, and compacting can't make it fit. Start a new session with + New, with less pasted or attached."
     );
     assert!(long.primary.is_none());
 }
@@ -166,7 +166,14 @@ fn agy_validation_links_to_its_page_and_a_refusal_offers_edit() {
 }
 
 fn exit(stderr: &[&str], at_start: bool, during: bool) -> HostExit {
-    HostExit { code: Some(1), stderr_tail: stderr.iter().map(|s| s.to_string()).collect(), closed: false, at_start, during_turn: during }
+    HostExit {
+        code: Some(1),
+        stderr_tail: stderr.iter().map(|s| s.to_string()).collect(),
+        closed: false,
+        at_start,
+        during_turn: during,
+        spawn_failed: false,
+    }
 }
 
 #[test]

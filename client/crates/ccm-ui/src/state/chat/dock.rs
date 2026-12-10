@@ -11,7 +11,6 @@ use crate::chat::activity::{RowLine, row_line, steered};
 use crate::chat::attach::EXTENSIONS;
 use crate::chat::button::{self, Button, Role, placeholder};
 use crate::chat::card::{Answering, answering};
-use crate::chat::model::chip_text;
 use crate::chat::notice::{Notice, exit_notice, turn_notice};
 use crate::list::filter::last_turn_ms;
 use crate::list::paths::abbreviate;
@@ -45,7 +44,7 @@ pub struct Start {
 impl State {
     /// An Agy from 1.5 takes a mid-turn prompt into the running turn.
     pub fn chat_steers(&self) -> bool {
-        let version = self.chat().and_then(|c| c.info.as_ref()).and_then(|i| i.version.as_deref());
+        let version = self.chat_info().and_then(|i| i.version.as_deref());
         self.chat_provider() == Some(Provider::Agy) && Capabilities::for_provider(Provider::Agy, version).writes_mid_turn
     }
 
@@ -79,12 +78,6 @@ impl State {
         let Some(provider) = self.chat_provider() else { return String::new() };
         let running = self.chat().is_some_and(|c| c.busy());
         placeholder(provider, running, self.chat_steers(), self.chat_answering().as_ref())
-    }
-
-    /// The model chip's words; `narrow` keeps only the model.
-    pub fn chat_chip(&self, narrow: bool) -> String {
-        let Some(provider) = self.chat_provider() else { return String::new() };
-        chip_text(provider, &self.model_shown(), narrow)
     }
 
     /// The tokens of context the session's last reply read (`stats.context_tokens`), none before any reply did: every
@@ -139,7 +132,7 @@ impl State {
         if !self.chat.start_screen() {
             return None;
         }
-        let (_, cwd) = self.fresh_session()?;
+        let cwd = self.fresh_session()?;
         let branch = self.active.as_ref().and_then(|id| self.data.created.get(id)?.branch.clone());
         let project = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd).to_owned();
         let now = self.shared.now_ms();

@@ -77,7 +77,7 @@ impl State {
         self.shared.chat_absorbed();
     }
 
-    /// A new session is left: unsent, its draft and pick go back under its folder's key, its text after the text
+    /// A new session is left: unsent, its draft goes back under its folder's key, its text after the text
     /// another parked there; sent, its texts go there only once its CLI turned out never to take a prompt, now or when
     /// that is known (`Shared::chat_absorbed`).
     pub(super) fn park_fresh(&mut self) {

@@ -72,7 +72,6 @@ fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
 #[test]
 fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_defaulted() {
     use super::chat::{Activity, Applied, ChatSnapshot, HostExit, PromptId, TurnEnd, TurnFailure, TurnOutcome};
-    use crate::session::Provider;
 
     let activity = Activity {
         label: Some("retrying".into()),
@@ -85,7 +84,14 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         retry_at_ms: Some(30_005),
         background: 2,
     };
-    let exit = HostExit { code: Some(134), stderr_tail: vec!["abort".into()], closed: false, at_start: false, during_turn: true };
+    let exit = HostExit {
+        code: Some(134),
+        stderr_tail: vec!["abort".into()],
+        closed: false,
+        at_start: false,
+        during_turn: true,
+        spawn_failed: false,
+    };
     let settings = Applied { model: Some("opus".into()), effort: Some("high".into()), mode: None, ultracode: Some(true) };
     let snapshot = ChatSnapshot {
         activity,
@@ -110,24 +116,49 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
     assert_eq!(older.settings, Applied::default(), "the older (model, effort, mode) triple reads with no ultracode");
     assert_eq!(older.failure.map(|f: TurnFailure| (f.texts, f.stop_reason, f.limit)), Some((Vec::new(), None, None)));
     let created: Event = serde_json::from_value(serde_json::json!({
-        "event": "session_created", "session": "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "provider": "claude", "cwd": "/w"
+        "event": "session_created", "session": "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "cwd": "/w"
     }))
     .unwrap_or_else(|e| panic!("{e}"));
-    let want = Event::SessionCreated {
-        session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
-        provider: Provider::Claude,
-        cwd: "/w".into(),
-        branch: None,
-        ask: 0,
-    };
+    let want = Event::SessionCreated { session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"), cwd: "/w".into(), branch: None, ask: 0 };
     assert_eq!(created, want);
+}
+
+#[test]
+fn a_new_session_names_no_provider_until_set_provider_does() {
+    use super::chat::ChatCommand;
+    use crate::session::Provider;
+
+    let command = Command::NewSession { cwd: "/w".into(), ask: 3 };
+    let (back, json) = round_trip(&command);
+    assert_eq!((back, &json["cmd"], json.get("provider")), (command, &serde_json::json!("new_session"), None));
+    let created = Event::SessionCreated {
+        session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
+        cwd: "/w".into(),
+        branch: Some("main".into()),
+        ask: 3,
+    };
+    let (back, json) = round_trip(&created);
+    assert_eq!((back, &json["event"], json.get("provider")), (created, &serde_json::json!("session_created"), None));
+
+    let set = ChatCommand::SetProvider { provider: Provider::Agy };
+    let (back, json) = round_trip(&set);
+    assert_eq!((back, json), (set, serde_json::json!({"op": "set_provider", "provider": "agy"})));
+
+    let fresh = super::Transcript::fresh(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"), None);
+    let (back, json) = round_trip(&fresh);
+    assert_eq!((back, &json["provider"]), (fresh, &serde_json::Value::Null));
 }
 
 #[test]
 fn a_provider_info_round_trips_tagged_in_snake_case() {
     use super::chat::{ChatInfo, ModelChoice};
-    let model =
-        ModelChoice { id: "gemini-4-neon-high".into(), label: "Gemini 4 Neon (High)".into(), efforts: Vec::new(), description: None };
+    let model = ModelChoice {
+        id: "gemini-4-neon-high".into(),
+        label: "Gemini 4 Neon (High)".into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: None,
+    };
     let event = Event::ProviderInfo { info: ChatInfo { provider: crate::Provider::Agy, models: vec![model], ..ChatInfo::default() } };
     let (back, json) = round_trip(&event);
     assert_eq!(back, event);
@@ -140,7 +171,7 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
 #[test]
 fn probed_models_fill_only_an_empty_cache() {
     use super::chat::{ChatInfo, ModelChoice};
-    let model = |id: &str| ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None };
+    let model = |id: &str| ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None, resolved: None };
     let probed =
         ChatInfo { models: vec![model("probed")], session: Some(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10")), ..ChatInfo::default() };
     let reported = ChatInfo { models: vec![model("reported")], ..ChatInfo::default() };

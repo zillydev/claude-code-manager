@@ -41,7 +41,7 @@ fn bash_call(id: &str) -> Block {
 fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
     Transcript {
         session: sid(n),
-        provider: Provider::Claude,
+        provider: Some(Provider::Claude),
         title: "t".into(),
         latest_prompt: None,
         turns,

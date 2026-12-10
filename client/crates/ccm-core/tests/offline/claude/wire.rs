@@ -21,7 +21,7 @@ fn argv_is_the_recorded_command_line() {
     for rec in all_recordings() {
         let at = rec.args.iter().position(|a| a == "--session-id" || a == "--resume");
         let Some(at) = at else { panic!("{}: no session flag", rec.name) };
-        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None, false);
+        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None, None);
         // The permission recordings ran without bypass, so that Claude would ask.
         if !rec.args.iter().any(|a| a == "--dangerously-skip-permissions") {
             ours.retain(|a| a != "--dangerously-skip-permissions");
@@ -34,17 +34,19 @@ fn argv_is_the_recorded_command_line() {
 
 #[test]
 fn argv_carries_a_safe_pick_and_drops_one_that_reads_as_a_flag() {
-    let args = wire::args("s", true, Some("claude-opus-5-5[1m]"), Some("xhigh"), false);
+    let args = wire::args("s", true, Some("claude-opus-5-5[1m]"), Some("xhigh"), None);
     assert_eq!(args[args.len() - 6..], ["--resume", "s", "--model", "claude-opus-5-5[1m]", "--effort", "xhigh"]);
-    let args = wire::args("s", false, Some("--dangerously-skip-permissions"), Some("ultra"), false);
+    let args = wire::args("s", false, Some("--dangerously-skip-permissions"), Some("ultra"), None);
     assert_eq!(args[args.len() - 2..], ["--session-id", "s"], "unsafe flags are left out: {args:?}");
 }
 
 #[test]
-fn argv_turns_ultracode_on_through_the_flag_settings() {
-    let args = wire::args("s", false, None, Some("high"), true);
+fn argv_sets_ultracode_on_or_off_through_the_flag_settings() {
+    let args = wire::args("s", false, None, Some("high"), Some(true));
     assert_eq!(args[args.len() - 4..], ["--effort", "high", "--settings", r#"{"ultracode":true}"#]);
-    assert!(!wire::args("s", false, None, None, false).contains(&"--settings".to_string()));
+    let off = wire::args("s", false, None, None, Some(false));
+    assert_eq!(off[off.len() - 2..], ["--settings", r#"{"ultracode":false}"#], "overrides a user setting that turns it on");
+    assert!(!wire::args("s", false, None, None, None).contains(&"--settings".to_string()), "unchosen: the CLI's own");
 }
 
 /// Ultracode is its own setting (2.1.336: `applied.ultracode`, offered while `ultracodeAvailable`), never an effort.

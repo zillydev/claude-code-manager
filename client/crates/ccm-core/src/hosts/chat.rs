@@ -13,6 +13,7 @@ use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::window::WindowKey;
 
+use super::Minted;
 use super::session::Session;
 use super::step::Step;
 use crate::driver::{ChatDriver, DriverError, DriverInput, Sink};
@@ -20,14 +21,30 @@ use crate::util::now_ms;
 
 /// Why a Close without `force` is refused.
 pub const CLOSE_REFUSED: &str = "The session is waiting for your answer.";
+/// Why a Send (or a setting) to a new session no `SetProvider` named a provider for is refused.
+pub const NO_PROVIDER: &str = "no provider chosen";
+/// Why a `SetProvider` is refused.
+pub const PROVIDER_FIXED: &str = "only a new session that has never run takes a provider";
 
 impl Step<'_> {
-    pub(super) fn new_session(&mut self, provider: Provider, cwd: String, ask: u64) {
+    pub(super) fn new_session(&mut self, cwd: String, ask: u64) {
         let Ok(session) = SessionId::new(uuid::Uuid::new_v4().to_string()) else { return };
-        self.st.catalog.insert(session.clone(), (provider, Some(cwd.clone())));
-        self.st.minted.insert(session.clone());
+        self.st.minted.insert(session.clone(), Minted { cwd: cwd.clone(), hosted: false });
         let branch = (self.inner.stores.branch_of)(std::path::Path::new(&cwd));
-        self.emit(Event::SessionCreated { session, provider, cwd, branch, ask });
+        self.emit(Event::SessionCreated { session, cwd, branch, ask });
+    }
+
+    /// Enters an unborn session in the catalog under `provider`, which lets a host start for it. A state kept under
+    /// another provider (settings chosen before) goes, since what it wants is that provider's.
+    fn set_provider(&mut self, session: &SessionId, provider: Provider) {
+        let Some(minted) = self.st.minted.get(session).filter(|m| !m.hosted) else {
+            return self.refuse(session, "set provider", PROVIDER_FIXED);
+        };
+        let cwd = minted.cwd.clone();
+        if self.st.sessions.get(session).is_some_and(|s| s.provider != provider) {
+            self.st.sessions.remove(session);
+        }
+        self.st.catalog.insert(session.clone(), (provider, Some(cwd)));
     }
 
     pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
@@ -40,6 +57,7 @@ impl Step<'_> {
             ChatCommand::SetModel { model } => self.set(session, "set model", DriverInput::SetModel { model }),
             ChatCommand::SetEffort { effort } => self.set(session, "set effort", DriverInput::SetEffort { effort }),
             ChatCommand::SetMode { mode } => self.set(session, "set mode", DriverInput::SetMode { mode }),
+            ChatCommand::SetProvider { provider } => self.set_provider(session, provider),
             ChatCommand::SetUltracode { on } => self.set(session, "set ultracode", DriverInput::SetUltracode { on }),
             ChatCommand::Close { force } => {
                 if !force && self.st.sessions.get(session).is_some_and(Session::awaits_user) {
@@ -70,13 +88,27 @@ impl Step<'_> {
         }
         match self.st.registry.claim(session, window) {
             Claim::Spawn { host, starting } => {
+                if let Some(minted) = self.st.minted.get_mut(session) {
+                    minted.hosted = true;
+                }
                 self.emit(Event::Chat(*starting));
                 self.st.generations.insert(host, session.clone());
                 self.router(RouterInput::HostStarted { session: session.clone(), owner });
                 let started = self.start(session, host);
                 self.submit(session, prompt, text, images);
                 if let Err(why) = started {
-                    let exit = HostExit { code: None, stderr_tail: vec![why], closed: false, at_start: true, during_turn: false };
+                    // Nothing ran, so nothing was written: a new session may still go to the other provider.
+                    if let Some(minted) = self.st.minted.get_mut(session) {
+                        minted.hosted = false;
+                    }
+                    let exit = HostExit {
+                        code: None,
+                        stderr_tail: vec![why],
+                        closed: false,
+                        at_start: true,
+                        during_turn: false,
+                        spawn_failed: true,
+                    };
                     self.observe(session, host, ChatEvent::Exit { exit });
                 }
             }
@@ -95,11 +127,15 @@ impl Step<'_> {
         self.refuse(session, "send", why);
     }
 
-    /// The session's state, made from what discovery or `NewSession` said of it on first use.
+    /// The session's state, made from what discovery or `SetProvider` said of it on first use.
     fn session(&mut self, session: &SessionId) -> Result<&mut Session, String> {
         if !self.st.sessions.contains_key(session) {
             let Some((provider, cwd)) = self.st.catalog.get(session).cloned() else {
-                return Err(format!("no session {session} is known"));
+                return Err(if self.st.minted.contains_key(session) {
+                    NO_PROVIDER.into()
+                } else {
+                    format!("no session {session} is known")
+                });
             };
             let cwd = cwd.filter(|c| !c.is_empty()).ok_or_else(|| format!("session {session} names no working folder"))?;
             self.st.sessions.insert(session.clone(), Session::new(provider, PathBuf::from(cwd)));
@@ -158,8 +194,12 @@ impl Step<'_> {
     /// A setting goes to the running CLI and is kept for every later start; with none running it is only kept, and
     /// the windows (and later snapshots) see the settings the next start asks for.
     fn set(&mut self, session: &SessionId, what: &str, input: DriverInput) {
-        let Ok(s) = self.session(session) else { return self.refuse(session, what, format!("no session {session} is known")) };
-        let wants = s.wants.with(s.provider, &input);
+        if let Err(why) = self.session(session) {
+            return self.refuse(session, what, why);
+        }
+        let Some(s) = self.st.sessions.get_mut(session) else { return };
+        let models = s.info.as_ref().or_else(|| self.st.infos.get(&s.provider)).map(|i| i.models.as_slice()).unwrap_or_default();
+        let wants = s.wants.with(s.provider, models, &input);
         if s.driver.is_none() {
             s.settings = wants.applied(s.provider);
             s.wants = wants;

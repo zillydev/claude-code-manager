@@ -7,7 +7,7 @@ use ccm_domain::Provider;
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::support::{Seed, TestApp, click, rect, rect_in, reveal, settle};
+use crate::support::{Seed, TestApp, new_session, rect, rect_in, reveal, settle};
 
 /// How far the list is scrolled.
 fn offset(rt: &Runtime<State>) -> f32 {
@@ -84,10 +84,10 @@ fn a_new_session_scrolled_away_from_shows_once_its_first_turn_lists_it() {
     settle(&mut app.rt);
     wheel_list(&mut app.rt, -600.0);
     assert!(offset(&app.rt) > 0.0);
-    click(&mut app.rt, "new-session");
+    new_session(&mut app.rt);
     app.pump_until("the new session", |rt| rt.state.fresh_session().is_some());
     let made = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"));
-    let cwd = app.rt.state.fresh_session().map(|(_, cwd)| cwd.to_owned()).unwrap_or_default();
+    let cwd = app.rt.state.fresh_session().map(str::to_owned).unwrap_or_default();
     app.advance_clock(1_000);
     app.land_first_turn(&made, &cwd);
     settle(&mut app.rt);

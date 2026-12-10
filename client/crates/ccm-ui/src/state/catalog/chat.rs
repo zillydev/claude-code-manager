@@ -5,7 +5,7 @@
 use ccm_domain::backend::chat::{
     Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
 };
-use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
 use ccm_domain::machines::queue::{Timed, return_to_box};
 use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::Data;
+use crate::chat::model;
 
 /// A text handed back to the composer, for the box of `to` (the window that sent its prompt or asked it back) while
 /// that window shows the session, else for any box showing it.
@@ -42,6 +43,9 @@ pub struct SessionChat {
     pub info: Option<ChatInfo>,
     /// What answers next.
     pub settings: Applied,
+    /// The panel's last change its running host has not answered with `Settings` yet: what the panel shows and steps
+    /// from until then, so a quick second press builds on the first.
+    pub chosen: Option<Pick>,
     /// Agy's work outlives its prompt.
     pub detached: bool,
     /// The waiting prompts ↑ takes back, as the host last listed them (its snapshot, then each `Withdrawable`).
@@ -125,6 +129,7 @@ impl SessionChat {
                 self.notice_at = self.rev;
             }
             ChatEvent::Exit { ref exit } => {
+                self.chosen = None;
                 self.live.apply(&event);
                 self.exit = Some(exit.clone());
                 self.notice_at = self.rev;
@@ -138,14 +143,22 @@ impl SessionChat {
             }
             ChatEvent::Activity { activity } => self.activity = Some(activity),
             ChatEvent::Info { info } => (self.info, self.own_info) = (Some(info), true),
-            ChatEvent::Settings(applied) => self.settings = applied,
+            ChatEvent::Settings(applied) => {
+                let models = self.info.as_ref().map(|i| i.models.as_slice()).unwrap_or_default();
+                self.chosen = self.chosen.take().filter(|pick| !model::answers(pick, &applied, models));
+                self.settings = applied;
+            }
             ChatEvent::Detached { active } => {
                 self.detached = active;
                 self.live.apply(&event);
             }
             ChatEvent::Returned { texts, prompts } => self.returned_texts(texts, &prompts, now_ms),
             ChatEvent::Withdrawable { prompts } => self.withdrawable = prompts,
-            ChatEvent::CloseRefused { reason } | ChatEvent::Refused { reason, .. } => self.say(reason),
+            ChatEvent::CloseRefused { reason } => self.say(reason),
+            ChatEvent::Refused { reason, .. } => {
+                self.chosen = None;
+                self.say(reason);
+            }
             ChatEvent::Snapshot { snapshot } => self.restore(&snapshot),
             other => self.live.apply(&other),
         }
@@ -165,6 +178,7 @@ impl SessionChat {
         (self.phase, self.run, self.activity) = (s.phase, s.run, Some(s.activity.clone()));
         (self.failure, self.exit, self.returned) = (s.failure.clone(), s.exit.clone(), s.returned);
         self.settings.clone_from(&s.settings);
+        self.chosen = None;
         if s.info.is_some() {
             self.info.clone_from(&s.info);
             self.own_info = self.hosted() || s.exit.is_some();
@@ -277,7 +291,12 @@ impl Data {
             self.versions.chat += 1;
         }
         self.chat_floors.forget(from);
-        self.compose(ComposerCommand::MoveDraft { from: session_key(from), to: session_key(to) });
+        let (from, to) = (session_key(from), session_key(to));
+        if let Some(pick) = self.composer.picks.get(&from).filter(|_| !self.composer.picks.contains_key(&to)).cloned() {
+            self.compose(ComposerCommand::SetPick { key: to.clone(), pick: Some(pick) });
+            self.compose(ComposerCommand::SetPick { key: from.clone(), pick: None });
+        }
+        self.compose(ComposerCommand::MoveDraft { from, to });
     }
 
     /// `session`, a new one no file lists whose first prompt never reached its CLI, gives its stored draft and the
@@ -299,6 +318,51 @@ impl Data {
         let parked = return_to_box(&text, &[self.composer.draft(&folder).to_owned()]);
         self.compose(ComposerCommand::SetDraft { key: folder, text: parked });
         self.compose(ComposerCommand::SetDraft { key, text: String::new() });
+    }
+
+    /// `session`'s first prompt goes from its start screen in `cwd` on `provider`'s tab: until its CLI takes one its
+    /// texts are the folder's; it runs on `provider`, standing in with that provider's info, and the tab's pick becomes
+    /// the session's (none: the provider's default, as the tab showed) while the folder's start picks are spent, as
+    /// its draft is.
+    pub(in crate::state) fn first_send(&mut self, session: &SessionId, cwd: &str, provider: Provider) {
+        if self.created.get(session).is_some_and(|c| !c.sent)
+            && let Some(made) = Arc::make_mut(&mut self.created).get_mut(session)
+        {
+            made.provider = Some(provider);
+            self.versions.outcomes += 1;
+        }
+        let info = self.infos.get(&provider).cloned();
+        let chat = self.chat_mut(session);
+        chat.folder = Some(cwd.to_owned());
+        if !chat.own_info {
+            chat.info = info;
+        }
+        let key = session_key(session);
+        let tab = self.composer.picks.get(&start_key(cwd, provider)).cloned();
+        if tab.is_some() || self.composer.picks.contains_key(&key) {
+            self.compose(ComposerCommand::SetPick { key, pick: tab });
+        }
+        for key in [Provider::Claude, Provider::Agy].map(|p| start_key(cwd, p)) {
+            if self.composer.picks.contains_key(&key) {
+                self.compose(ComposerCommand::SetPick { key, pick: None });
+            }
+        }
+    }
+
+    /// A new session's first launch could not run its CLI: its start screen opens again, on the tab it sent from with
+    /// that tab's pick, so the user can send again or choose the other provider.
+    pub(super) fn unsend(&mut self, session: &SessionId) {
+        let Some(made) = self.created.get(session).filter(|c| c.sent).cloned() else { return };
+        if let Some(c) = Arc::make_mut(&mut self.created).get_mut(session) {
+            c.sent = false;
+        }
+        self.chat_mut(session).replayed = false;
+        self.versions.outcomes += 1;
+        let (key, provider) = (session_key(session), made.provider);
+        if let (Some(pick), Some(provider)) = (self.composer.picks.get(&key).cloned(), provider) {
+            self.compose(ComposerCommand::SetPick { key: start_key(&made.cwd, provider), pick: Some(pick) });
+            self.compose(ComposerCommand::SetPick { key, pick: None });
+        }
     }
 
     /// The host's ultracode (a typed `/effort ultracode off`, a level move) becomes the session's stored pick, so a
@@ -327,6 +391,10 @@ impl Data {
 
     /// `info` is what its provider's CLI offers now: every session standing in with its provider's info shows it.
     pub(super) fn stand_in(&mut self, info: &ChatInfo) {
+        if self.infos.get(&info.provider) != Some(info) {
+            Arc::make_mut(&mut self.infos).insert(info.provider, info.clone());
+            self.versions.infos += 1;
+        }
         let standing: Vec<SessionId> = self
             .chat
             .iter()
@@ -338,9 +406,9 @@ impl Data {
         }
     }
 
-    /// The CLI `session` runs under: the list's, else the new session's, else what its host said.
+    /// The CLI `session` runs under: the list's, else the one a new session's first send chose, else what its host said.
     pub fn provider_of(&self, session: &SessionId) -> Option<Provider> {
-        let created = self.created.get(session).map(|c| c.provider);
+        let created = self.created.get(session).and_then(|c| c.provider);
         self.row(session).map(|r| r.provider).or(created).or_else(|| Some(self.chat_of(session)?.info.as_ref()?.provider))
     }
 

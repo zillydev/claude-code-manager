@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+use ccm_domain::backend::chat::{ChatInfo, ModelChoice, collapse_levels};
 
 use super::driver;
 use crate::driver::{DriverError, DriverSpec};
@@ -25,10 +25,10 @@ pub fn probe(spec: &DriverSpec, within: Duration) -> Result<ChatInfo, DriverErro
     Ok(ChatInfo { provider: Provider::Agy, models, ..ChatInfo::default() })
 }
 
-/// The models `agy models` printed. An id carries its thinking level (`gemini-4-neon-high`), as ACP's
-/// `availableModels[].modelId` does, so a choice has no efforts and a pick replays as `session/set_model`.
+/// The models `agy models` printed, one choice per model: it lists an id per thinking level (`gemini-4-neon-high`),
+/// as ACP's `availableModels` does, and those collapse into the base model with the levels as its efforts.
 pub fn parse_models(out: &str) -> Result<Vec<ModelChoice>, String> {
-    let models: Vec<ModelChoice> = out
+    let listed: Vec<ModelChoice> = out
         .lines()
         .filter_map(|line| {
             let (id, label) = line.split_once('\t')?;
@@ -39,11 +39,12 @@ pub fn parse_models(out: &str) -> Result<Vec<ModelChoice>, String> {
                 label: Some(label.trim()).filter(|l| !l.is_empty()).unwrap_or(id).to_owned(),
                 efforts: Vec::new(),
                 description: None,
+                resolved: None,
             })
         })
         .collect();
-    if !models.is_empty() {
-        return Ok(models);
+    if !listed.is_empty() {
+        return Ok(collapse_levels(listed));
     }
     Err(signed_out(out).unwrap_or_else(|| match out.lines().rev().find(|l| !l.trim().is_empty()) {
         Some(last) => format!("`agy models` listed no models: {last}"),

@@ -8,7 +8,9 @@ mod update;
 use std::collections::HashMap;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{Activity, Applied, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState, TurnFailure};
+use ccm_domain::backend::chat::{
+    Activity, Applied, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState, TurnFailure, split_unlisted,
+};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::host::{AgyContinuation, AgyWire};
 use serde_json::{Value, json};
@@ -28,6 +30,9 @@ pub struct Output {
     pub fail_start: bool,
 }
 
+const SET_MODEL: &str = "set model";
+const SET_EFFORT: &str = "set effort";
+
 /// What a client request in flight was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
@@ -35,8 +40,8 @@ enum Pending {
     Open,
     Prompt,
     SetMode(String),
-    SetModel(String),
-    SetEffort,
+    /// A `session/set_config_option`, whose reply holds every option; what it set, for a refusal.
+    SetConfig(&'static str),
 }
 
 /// The running turn: every prompt it took (the first, then steers) and the text it answered.
@@ -53,10 +58,14 @@ pub struct Translator {
     /// agy's session id, once `session/new|resume` answered.
     session: Option<String>,
     info: ChatInfo,
-    model_ids: Vec<String>,
+    /// The base model (`configOptions`' `model`) and its thinking level as the effort.
     settings: Applied,
-    /// Inputs that arrived before the session was open, replayed once it is.
+    /// Inputs that arrived before the session was open, and prompts sent while a model or level change is unanswered,
+    /// replayed in order once the session is open and settled.
     held: Vec<DriverInput>,
+    /// A thinking level asked for while a model change is unanswered: agy checks a level against the model in force, so
+    /// it goes out once the change is answered.
+    level_after_model: Option<String>,
     in_flight: Vec<u64>,
     turn: Option<Turn>,
     stream: Stream,
@@ -73,9 +82,9 @@ impl Translator {
             pending: HashMap::new(),
             session: None,
             info: ChatInfo { provider: Provider::Agy, ..ChatInfo::default() },
-            model_ids: Vec::new(),
             settings: Applied::default(),
             held: Vec::new(),
+            level_after_model: None,
             in_flight: Vec::new(),
             turn: None,
             stream: Stream::default(),
@@ -159,12 +168,41 @@ impl Translator {
                 out.fail_start = true;
             }
             (Pending::Prompt, outcome) => self.prompt_replied(out, id, outcome),
-            (Pending::SetMode(mode), Ok(_)) => self.set(out, None, None, Some(mode)),
-            (Pending::SetModel(model), Ok(_)) => self.set(out, Some(model), None, None),
-            (Pending::SetEffort, Ok(result)) => self.config_options(out, &result),
+            (Pending::SetMode(mode), Ok(_)) => self.set(out, Applied { mode: Some(mode), ..self.settings.clone() }),
+            (Pending::SetConfig(what), outcome) => {
+                match outcome {
+                    Ok(result) => self.config_options(out, &result),
+                    Err(err) => out.events.push(refused(what, &err)),
+                }
+                if what == SET_MODEL
+                    && !self.model_pending()
+                    && let (Some(level), Some(session)) = (self.level_after_model.take(), self.session.clone())
+                {
+                    self.set_config(out, &session, "thought_level", level, SET_EFFORT);
+                }
+                if !self.settling() {
+                    self.replay_held(out, now_ms);
+                }
+            }
             (Pending::SetMode(_), Err(err)) => out.events.push(refused("set mode", &err)),
-            (Pending::SetModel(_), Err(err)) => out.events.push(refused("set model", &err)),
-            (Pending::SetEffort, Err(err)) => out.events.push(refused("set effort", &err)),
+        }
+    }
+
+    fn model_pending(&self) -> bool {
+        self.pending.values().any(|p| matches!(p, Pending::SetConfig(what) if *what == SET_MODEL))
+    }
+
+    /// A model or level change is unanswered or queued: a prompt sent now could start its turn on the old settings.
+    fn settling(&self) -> bool {
+        self.level_after_model.is_some() || self.pending.values().any(|p| matches!(p, Pending::SetConfig(_)))
+    }
+
+    fn replay_held(&mut self, out: &mut Output, now_ms: i64) {
+        for input in std::mem::take(&mut self.held) {
+            match self.input(input, now_ms) {
+                Ok(more) => merge(out, more),
+                Err(err) => out.events.push(ChatEvent::Refused { what: "held input".into(), reason: err.to_string() }),
+            }
         }
     }
 
@@ -175,49 +213,57 @@ impl Translator {
         self.models(result.get("models").unwrap_or(&Value::Null));
         let modes = result.pointer("/modes/availableModes").and_then(Value::as_array).cloned().unwrap_or_default();
         self.info.modes = modes.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
-        self.settings.model = result.pointer("/models/currentModelId").and_then(Value::as_str).map(str::to_string);
+        // `configOptions` names the base model and level apart; `currentModelId` stands in where it is missing.
+        let (model, effort) = result.pointer("/models/currentModelId").and_then(Value::as_str).map(|id| self.split(id)).unzip();
+        self.settings.model = model;
+        self.settings.effort = effort.flatten();
+        self.settings.mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
+        self.config_options(&mut Output::default(), result);
         // A resumed conversation answers with its own model; a new one with agy's default, before the pick is set.
         if !self.spec.resume {
             self.info.default_model.clone_from(&self.settings.model);
         }
-        self.settings.mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
-        self.config_options(&mut Output::default(), result);
         out.events.push(ChatEvent::Info { info: self.info.clone() });
         out.events.push(self.settings_event());
         out.events.push(ChatEvent::Phase { phase: HostPhase::Live });
+        let (model, level) = self.spec.model.as_deref().map(|m| self.split(m)).unzip();
+        let effort = self.spec.effort.clone().or(level.flatten());
+        // A model listing no levels (Orchestrator) has no `thought_level` to set.
+        let runs = model.as_ref().or(self.settings.model.as_ref());
+        let leveled = self.info.models.iter().find(|m| Some(&m.id) == runs).is_none_or(|m| !m.efforts.is_empty());
         let wants = [
             self.spec.mode.clone().filter(|m| self.settings.mode.as_ref() != Some(m)).map(|mode| DriverInput::SetMode { mode }),
-            self.spec.model.clone().filter(|m| self.settings.model.as_ref() != Some(m)).map(|m| DriverInput::SetModel { model: Some(m) }),
-            self.spec
-                .effort
-                .clone()
-                .filter(|e| self.settings.effort.as_ref() != Some(e))
-                .map(|e| DriverInput::SetEffort { effort: Some(e) }),
+            model.clone().filter(|m| self.settings.model.as_ref() != Some(m)).map(|m| DriverInput::SetModel { model: Some(m) }),
+            effort.filter(|e| leveled && self.settings.effort.as_ref() != Some(e)).map(|e| DriverInput::SetEffort { effort: Some(e) }),
         ];
-        for input in wants.into_iter().flatten().chain(std::mem::take(&mut self.held)) {
-            match self.input(input, now_ms) {
-                Ok(more) => merge(out, more),
-                Err(err) => out.events.push(ChatEvent::Refused { what: "start setting".into(), reason: err.to_string() }),
-            }
-        }
+        let held = std::mem::take(&mut self.held);
+        self.held = wants.into_iter().flatten().chain(held).collect();
+        self.replay_held(out, now_ms);
     }
 
-    /// Handles the host's input. Before the session is open, inputs wait and run in order once it is.
+    /// Handles the host's input. Before the session is open, inputs wait and run in order once it is; a prompt also waits
+    /// for an unanswered model or level change. A stop cancels the prompts still waiting.
     pub fn input(&mut self, input: DriverInput, now_ms: i64) -> Result<Output, DriverError> {
         let mut out = Output::default();
-        let Some(session) = self.session.clone() else {
-            if matches!(input, DriverInput::Interrupt { .. }) {
-                for held in std::mem::take(&mut self.held) {
-                    match held {
-                        DriverInput::Prompt { prompt, .. } => out.events.push(stage(prompt, PromptStage::Cancelled)),
-                        other => self.held.push(other),
-                    }
+        let interrupt = matches!(input, DriverInput::Interrupt { .. });
+        if interrupt {
+            for held in std::mem::take(&mut self.held) {
+                match held {
+                    DriverInput::Prompt { prompt, .. } => out.events.push(stage(prompt, PromptStage::Cancelled)),
+                    other => self.held.push(other),
                 }
-            } else {
+            }
+        }
+        let Some(session) = self.session.clone() else {
+            if !interrupt {
                 self.held.push(input);
             }
             return Ok(out);
         };
+        if matches!(input, DriverInput::Prompt { .. }) && self.settling() {
+            self.held.push(input);
+            return Ok(out);
+        }
         match input {
             DriverInput::Prompt { prompt, text, images, .. } => self.prompt(&mut out, &session, prompt, text, &images, now_ms)?,
             DriverInput::Interrupt { .. } => {
@@ -237,13 +283,15 @@ impl Translator {
             DriverInput::SendNow => return Err(DriverError::Unsupported("send now: agy steers a running turn instead".into())),
             DriverInput::Withdraw { .. } => return Err(DriverError::Unsupported("withdraw: agy keeps no queue".into())),
             DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
+            // The base model keeps the session's thinking level (agy fits it to the model); a leveled id sets both.
             DriverInput::SetModel { model: Some(model) } => {
-                self.request(&mut out, "session/set_model", json!({"sessionId": session, "modelId": model}), Pending::SetModel(model));
+                let (base, level) = self.split(&model);
+                self.set_config(&mut out, &session, "model", base, SET_MODEL);
+                // A level queued for an earlier model change belongs to that model, never this one.
+                self.level_after_model = level;
             }
-            DriverInput::SetEffort { effort: Some(effort) } => {
-                let params = json!({"sessionId": session, "configId": "thought_level", "value": effort});
-                self.request(&mut out, "session/set_config_option", params, Pending::SetEffort);
-            }
+            DriverInput::SetEffort { effort: Some(effort) } if self.model_pending() => self.level_after_model = Some(effort),
+            DriverInput::SetEffort { effort: Some(effort) } => self.set_config(&mut out, &session, "thought_level", effort, SET_EFFORT),
             DriverInput::SetModel { model: None } | DriverInput::SetEffort { effort: None } => {}
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
             DriverInput::SetMode { mode } => {
@@ -255,6 +303,17 @@ impl Translator {
             }
         }
         Ok(out)
+    }
+
+    fn set_config(&mut self, out: &mut Output, session: &str, option: &str, value: String, what: &'static str) {
+        let params = json!({"sessionId": session, "configId": option, "value": value});
+        self.request(out, "session/set_config_option", params, Pending::SetConfig(what));
+    }
+
+    /// A model id as base and level: a listed id is a base, a leveled one (`gemini-4-neon-high`) its base at that level.
+    fn split(&self, id: &str) -> (String, Option<String>) {
+        let (base, level) = split_unlisted(&self.info.models, id);
+        (base.to_owned(), level.map(str::to_owned))
     }
 
     fn prompt(
@@ -352,11 +411,11 @@ impl Translator {
         ChatEvent::Settings(self.settings.clone())
     }
 
-    fn set(&mut self, out: &mut Output, model: Option<String>, effort: Option<String>, mode: Option<String>) {
-        let before = self.settings.clone();
-        let (model, effort, mode) = (model.or(before.model.clone()), effort.or(before.effort.clone()), mode.or(before.mode.clone()));
-        self.settings = Applied { model, effort, mode, ultracode: None };
-        if self.settings != before {
+    /// The settings are `applied` (agy offers no ultracode); reported when they changed.
+    fn set(&mut self, out: &mut Output, applied: Applied) {
+        let changed = self.settings != applied;
+        self.settings = applied;
+        if changed {
             out.events.push(self.settings_event());
         }
     }

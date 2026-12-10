@@ -9,7 +9,9 @@ use crate::session::{Provider, SessionId};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
     pub session: SessionId,
-    pub provider: Provider,
+    /// `None` for a session `NewSession` minted that has no provider yet.
+    #[serde(default)]
+    pub provider: Option<Provider>,
     pub title: String,
     pub latest_prompt: Option<String>,
     pub turns: Vec<Turn>,
@@ -181,7 +183,7 @@ pub struct ToolResult {
 
 impl Transcript {
     /// A session `NewSession` minted that has no file yet: nothing to show.
-    pub fn fresh(session: SessionId, provider: Provider) -> Transcript {
+    pub fn fresh(session: SessionId, provider: Option<Provider>) -> Transcript {
         Transcript {
             session,
             provider,

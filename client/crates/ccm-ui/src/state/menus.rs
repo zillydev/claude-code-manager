@@ -1,5 +1,5 @@
 //! The drawn menus opened under their triggers: the project selector, the tag, time and provider filters, the
-//! new-session button's CLIs and then its folders, and the session header's appearance mode. Each lists `MenuItem`s
+//! folders "+ New" offers, and the session header's appearance mode. Each lists `MenuItem`s
 //! for what the window holds now; ↑/↓ move the highlight, Return picks it, typing filters the searchable ones, and
 //! Escape closes the menu through the resolver.
 
@@ -14,7 +14,7 @@ use super::State;
 use super::keys;
 use super::overlays::Surface;
 use super::settings::FontKind;
-use crate::list::paths::{abbreviate, absolute, recent_folders};
+use crate::list::paths::{abbreviate, absolute, recent_matching};
 use crate::list::projects::{self, choices, groups};
 use crate::list::{ProjectPick, TimeWindow};
 
@@ -27,10 +27,8 @@ pub enum Menu {
     Tags,
     Time,
     Provider,
-    /// The new-session button's ▾: which CLI to start.
-    NewProvider,
-    /// The folders to start a CLI's session in, once picked from the ▾.
-    NewSession(Provider),
+    /// The folders "+ New" offers to start a session in.
+    NewSession,
     /// This window's appearance mode, under the session header's trigger.
     Mode,
     /// Settings' pickers.
@@ -47,7 +45,7 @@ impl Menu {
             Menu::Tags => "filter-tags",
             Menu::Time => "filter-time",
             Menu::Provider => "filter-provider",
-            Menu::NewProvider | Menu::NewSession(_) => "new-session-menu",
+            Menu::NewSession => "new-session",
             Menu::Mode => "header-mode",
             Menu::DefaultProject => "settings-default-project",
             Menu::DefaultMode => "settings-default-mode",
@@ -62,9 +60,7 @@ impl Menu {
             Menu::Tags => "Tags",
             Menu::Time => "Updated within",
             Menu::Provider => "Provider",
-            Menu::NewProvider => "Start a session with",
-            Menu::NewSession(Provider::Claude) => "New Claude session in",
-            Menu::NewSession(Provider::Agy) => "New Agy session in",
+            Menu::NewSession => "New session in",
             Menu::Mode => "Appearance mode",
             Menu::DefaultProject => "Default project",
             Menu::DefaultMode => "Default mode for new windows",
@@ -78,8 +74,8 @@ impl Menu {
         match self {
             Menu::Project | Menu::DefaultProject => Some("Filter projects"),
             Menu::Tags => Some("Filter tags"),
-            Menu::NewSession(_) => Some("Filter folders, or type a path"),
-            Menu::Time | Menu::Provider | Menu::NewProvider | Menu::Mode | Menu::DefaultMode | Menu::Font(_) => None,
+            Menu::NewSession => Some("Filter folders, or type a path"),
+            Menu::Time | Menu::Provider | Menu::Mode | Menu::DefaultMode | Menu::Font(_) => None,
         }
     }
 
@@ -92,12 +88,12 @@ impl Menu {
     /// The filter row's menus, which span the row under it as Tauri's `fullWidth` Dropdown does, so a long name never
     /// carries one past the sidebar.
     pub fn spans_row(self) -> bool {
-        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::NewProvider | Menu::NewSession(_))
+        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::NewSession)
     }
 
     /// The menus Tauri lists in a `MenuList`, which caps the list's height before it scrolls (`max-h-64`).
     pub fn capped(self) -> bool {
-        !matches!(self, Menu::NewProvider | Menu::NewSession(_) | Menu::Mode)
+        !matches!(self, Menu::NewSession | Menu::Mode)
     }
 }
 
@@ -111,8 +107,6 @@ pub enum Pick {
     Window(Option<TimeWindow>),
     /// The provider filter; `None` lists both CLIs.
     Provider(Option<Provider>),
-    /// The CLI the new-session button starts.
-    NewProvider(Provider),
     Folder(String),
     /// This window's appearance mode, by id.
     Mode(&'static str),
@@ -169,20 +163,12 @@ pub fn provider_filter_label(provider: Option<Provider>) -> &'static str {
     }
 }
 
-/// A CLI's short name, as the new-session button says it.
-pub fn provider_name(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Claude => "Claude",
-        Provider::Agy => "Agy",
-    }
-}
-
 /// The tag menu's header over the archived tags.
 const ARCHIVED: &str = "Archived";
 
 /// The new-session menu's headers over its recent folders and its projects.
 const RECENT: &str = "Recent";
-const PROJECTS: &str = "Projects";
+pub(super) const PROJECTS: &str = "Projects";
 
 /// The most recent folders a new-session menu offers.
 const RECENT_FOLDERS: usize = 8;
@@ -260,14 +246,7 @@ impl State {
             Menu::Provider => [None, Some(Provider::Claude), Some(Provider::Agy)]
                 .map(|p| MenuItem::new(Pick::Provider(p), provider_filter_label(p), self.filters.provider == p))
                 .into(),
-            Menu::NewProvider => {
-                // The ellipsis promises the folder list, which a filtered folder skips.
-                let more = if self.filter_folder().is_some() { "" } else { "…" };
-                [Provider::Claude, Provider::Agy]
-                    .map(|p| MenuItem::new(Pick::NewProvider(p), format!("New {} session{more}", provider_name(p)), false))
-                    .into()
-            }
-            Menu::NewSession(_) => self.folder_items(&query),
+            Menu::NewSession => self.folder_items(&query),
             Menu::Mode => MODES
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
@@ -298,9 +277,9 @@ impl State {
         items
     }
 
-    /// The new-session menu's items for `query`: a typed path to start in, the recent folders, and, while no project
-    /// filter points anywhere, every project as a project selector would list it, each started in its folder; then the
-    /// folder dialog.
+    /// The new-session menu's items for `query`: a typed path to start in, the recent folders (under a project filter,
+    /// its own), and, while no project filter points anywhere, every project as a project selector would list it, each
+    /// started in its folder; then the folder dialog.
     fn folder_items(&self, query: &str) -> Vec<MenuItem> {
         let home = self.shared.home();
         let typed = self.menu.query.text.trim();
@@ -309,8 +288,10 @@ impl State {
             path.map(|p| MenuItem::new(Pick::Folder(p.clone()), format!("Start in {}", abbreviate(&p, home)), false)).into_iter().collect();
         let projects = if self.filters.project.is_none() { self.project_folders(query) } else { Vec::new() };
         let recent_section = (!projects.is_empty()).then(|| RECENT.to_owned());
-        let recent = recent_folders(&self.data.rows, RECENT_FOLDERS).into_iter().map(|f| (abbreviate(&f, home), f));
-        items.extend(recent.filter(|(shown, _)| query.is_empty() || shown.to_lowercase().contains(query)).map(|(shown, f)| MenuItem {
+        let scope = self.filters.project.as_ref();
+        let rows = self.data.rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r)));
+        let recent = recent_matching(rows, query, home, RECENT_FOLDERS).into_iter().map(|f| (abbreviate(&f, home), f));
+        items.extend(recent.map(|(shown, f)| MenuItem {
             section: recent_section.clone(),
             help: Some(f.clone()),
             ..MenuItem::new(Pick::Folder(f), shown, false)
@@ -371,16 +352,17 @@ impl State {
             Pick::Tag(tag) => self.toggle_tag(&tag),
             Pick::Window(window) => self.set_window(window),
             Pick::Provider(provider) => self.set_provider(provider),
-            Pick::NewProvider(provider) => self.pick_new_provider(provider),
             Pick::Mode(id) => self.set_mode(id),
             Pick::Folder(folder) => {
-                if let Menu::NewSession(provider) = menu {
-                    self.new_session(provider, &folder);
+                if menu == Menu::NewSession {
+                    self.new_session(&folder);
                 }
             }
             Pick::DefaultProject(_) | Pick::DefaultMode(_) | Pick::Font(..) => {}
             Pick::OtherFolder => {
-                let Menu::NewSession(provider) = menu else { return };
+                if menu != Menu::NewSession {
+                    return;
+                }
                 let options = FileDialogOptions {
                     title: menu.label().to_owned(),
                     directory: self.shared.home().map(Into::into),
@@ -388,7 +370,7 @@ impl State {
                 };
                 tx.open_folder(options, move |s: &mut State, picked, _tx| {
                     if let Ok(Some(folder)) = picked {
-                        s.new_session(provider, &folder.display().to_string());
+                        s.new_session(&folder.display().to_string());
                     }
                 });
             }
