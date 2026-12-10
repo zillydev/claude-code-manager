@@ -132,7 +132,7 @@ impl Translator {
         self.stream.message = Some(id.clone());
         let prompts = self.turn.as_ref().map(|t| t.prompts.clone()).unwrap_or_default();
         let (model, effort) = (self.settings.model.clone(), self.settings.effort.clone());
-        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model, effort, prompts });
+        out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model, effort, prompts, settles_each: false });
         id
     }
 
@@ -256,7 +256,7 @@ impl Translator {
             let id = str_at(m, "modelId")?.to_string();
             let description = str_at(m, "description").map(str::to_string);
             let label = str_at(m, "name").unwrap_or(&id).to_string();
-            Some(ModelChoice { label, id, efforts: Vec::new(), description, resolved: None })
+            Some(ModelChoice { label, id, efforts: Vec::new(), description, resolved: None, default_effort: None })
         });
         self.info.models = collapse_levels(listed.collect());
     }

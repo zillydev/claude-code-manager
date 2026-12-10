@@ -24,12 +24,19 @@ pub fn wall_clock() -> Clock {
 /// The git branch checked out in a folder, if it is in a repository.
 pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
-/// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`).
+/// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`), and the ids of
+/// every prompt handed back to a box until a host of the session has made sure its CLI never runs them.
 pub trait ReturnedPrompts: Send + Sync {
     /// Appends each session's texts after any already kept.
     fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()>;
     /// Removes and returns what is kept for `session`, oldest first.
     fn take(&self, session: &SessionId) -> io::Result<Vec<String>>;
+    /// Notes each session's prompts as handed back to a box.
+    fn give_back(&self, given: Vec<(SessionId, Vec<PromptId>)>) -> io::Result<()>;
+    /// The prompts noted for `session`, oldest first.
+    fn given_back(&self, session: &SessionId) -> io::Result<Vec<PromptId>>;
+    /// Forgets `prompts` of those noted for `session`.
+    fn forget_given_back(&self, session: &SessionId, prompts: &[PromptId]) -> io::Result<()>;
 }
 
 /// Prompts sent and not yet taken by their CLI, written ahead so a crash of the app loses none of them.
@@ -105,6 +112,18 @@ impl ReturnedPrompts for ReturnedStore {
 
     fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
         ReturnedStore::take(self, session)
+    }
+
+    fn give_back(&self, given: Vec<(SessionId, Vec<PromptId>)>) -> io::Result<()> {
+        ReturnedStore::give_back(self, given)
+    }
+
+    fn given_back(&self, session: &SessionId) -> io::Result<Vec<PromptId>> {
+        ReturnedStore::given_back(self, session)
+    }
+
+    fn forget_given_back(&self, session: &SessionId, prompts: &[PromptId]) -> io::Result<()> {
+        ReturnedStore::forget_given_back(self, session, prompts)
     }
 }
 

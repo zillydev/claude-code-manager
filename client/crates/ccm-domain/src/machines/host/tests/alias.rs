@@ -70,7 +70,13 @@ impl Agy {
                     Some(m) => m,
                     None => {
                         let id = self.id("m");
-                        self.live.apply(&ChatEvent::StreamStart { message_id: id.clone(), model: None, effort: None, prompts: Vec::new() });
+                        self.live.apply(&ChatEvent::StreamStart {
+                            message_id: id.clone(),
+                            model: None,
+                            effort: None,
+                            prompts: Vec::new(),
+                            settles_each: false,
+                        });
                         (id, 0)
                     }
                 };

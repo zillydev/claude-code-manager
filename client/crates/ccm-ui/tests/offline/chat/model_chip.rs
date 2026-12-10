@@ -19,6 +19,7 @@ pub fn cached_default() -> Seed {
             efforts: Vec::new(),
             description: None,
             resolved: None,
+            default_effort: None,
         };
         let info = ChatInfo {
             provider: Provider::Claude,

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # client/scripts/live-tests.sh --budget S [TEST NAME FILTER...] (`make test-client-live`): every live test against the
-# installed claude and agy, both trees at once: ccm-core's integration tests (RealBackend) and ccm-app's live walks (the
+# installed claude, agy and codex, both trees at once: ccm-core's integration tests (RealBackend) and ccm-app's live walks (the
 # binary, through app-tests.sh; default filter live::). Every test makes its own sandbox
 # (crates/ccm-core/tests/shared/live_sandbox.rs); this script only hands down the sign-ins: ~/.claude-code-oauth-token as
-# CLAUDE_CODE_OAUTH_TOKEN, and the signed-in agy home's .gemini (scripts/real-agy.sh) as CCM_LIVE_AGY_AUTH, whose auth
-# files each sandbox copies. Neither sign-in is used up by a copy (Google keeps agy's refresh token), so the tests run
-# in parallel and no run waits on another checkout's. The temp dir is this user's own (getconf DARWIN_USER_TEMP_DIR),
+# CLAUDE_CODE_OAUTH_TOKEN, the signed-in agy home's .gemini (scripts/real-agy.sh) as CCM_LIVE_AGY_AUTH, whose auth
+# files each sandbox copies, and a copy of ~/.codex/auth.json in the run's folder with an empty refresh token
+# (kb agents/codex-sandbox-home-auth.md) as CCM_LIVE_CODEX_AUTH; with no codex or no Codex sign-in the Codex tests say
+# why and skip. No sign-in is used up by a copy (Google keeps agy's refresh token, Codex's copy holds none), so the
+# tests run in parallel and no run waits on another checkout's. The temp dir is this user's own (getconf DARWIN_USER_TEMP_DIR),
 # never an inherited TMPDIR, and exits 2 if it lies in ~/Library, ~/.claude, ~/.gemini, ~/.codex or <config>/claude-code-manager.
 # It exits 2 naming the one-time sign-in when either is missing, and fails when a tree passed no test, the largest cargo
 # `finished in` is at least S seconds, or a process group a test ran or a process naming a test's session outlives the
@@ -26,7 +28,7 @@ shift 2
 
 # Nothing inherited may sign a CLI in another way or point it at another store: the sandboxes' own sign-ins only.
 for v in $(compgen -e); do
-  if [[ "$v" =~ ^(AGY_|GEMINI_|ANTIGRAVITY_|CLAUDE|CCM_AGY_|ANTHROPIC_|GOOGLE_) ]]; then unset "$v"; fi
+  if [[ "$v" =~ ^(AGY_|GEMINI_|ANTIGRAVITY_|CLAUDE|CCM_AGY_|CCM_LIVE_|ANTHROPIC_|GOOGLE_|CODEX_|OPENAI_) ]]; then unset "$v"; fi
 done
 
 for cli in claude agy; do
@@ -73,12 +75,29 @@ leaks() {
   done < <(cat "$RUN"/sessions/* 2>/dev/null)
 }
 
-# Ends each tree's process group (cargo, the test binary, ccm-app; the CLIs' own groups die with the process that
-# holds their watchdog's lifeline) and waits for it, so nothing writes into the run's folder once it goes.
-stop_workers() {
-  local pid
+# Whether a worker still runs: one that exited stays a zombie until `wait`, which a signal still reaches.
+workers_running() {
+  local pid state
   for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
-    kill -TERM -- "-$pid" 2>/dev/null || true
+    state="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
+    if [[ -n "$state" && "$state" != Z* ]]; then return 0; fi
+  done
+  return 1
+}
+
+# Ends each tree's process group (cargo, the test binary, ccm-app; the CLIs' own groups die with the process that
+# holds their watchdog's lifeline) and waits for it, so nothing writes into the run's folder once it goes. A worker
+# signalled before its setpgrp leads no group yet, so it is signalled by pid as well, and again for about 2 s while it
+# or its group lives, which catches one whose setpgrp ran in between.
+stop_workers() {
+  local pid tries
+  for tries in $(seq 20); do
+    for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      kill -TERM "$pid" 2>/dev/null || true
+    done
+    workers_running || break
+    sleep 0.1
   done
   for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
     wait "$pid" 2>/dev/null || true
@@ -112,6 +131,23 @@ trap 'exit 130' INT TERM
 mkdir -p "$RUN/version"
 say "claude $(cd "$RUN/version" && CLAUDE_CONFIG_DIR="$RUN/version" claude --version 2>/dev/null | head -1)"
 say "agy $(cd "$RUN/version" && HOME="$RUN/version" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy --version 2>/dev/null | head -1)"
+# Codex's sign-in, copied with its refresh token emptied, so no sandbox can rotate (and so sign out) the user's own.
+CODEX_AUTH="$HOME/.codex/auth.json"
+if ! command -v codex >/dev/null; then
+  say "codex: none on PATH; the Codex tests skip"
+elif [[ ! -s "$CODEX_AUTH" ]]; then
+  say "codex: no sign-in in $CODEX_AUTH; the Codex tests skip (sign in once, in your own terminal: codex login)"
+else
+  say "codex $(cd "$RUN/version" && CODEX_HOME="$RUN/version" codex --version 2>/dev/null | head -1)"
+  (umask 077 && python3 -I -c '
+import datetime, json, sys
+auth = json.load(open(sys.argv[1]))
+auth.setdefault("tokens", {})["refresh_token"] = ""
+auth["last_refresh"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+open(sys.argv[2], "w").write(json.dumps(auth))
+' "$CODEX_AUTH" "$RUN/codex-auth.json")
+  export CCM_LIVE_CODEX_AUTH="$RUN/codex-auth.json"
+fi
 
 cd "$CLIENT"
 # Built first, so a compile error spends no model turn.
@@ -128,9 +164,10 @@ say "running both trees; their logs follow once both end"
 set +e
 own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture ${1+"$@"} >"$RUN/core.log" 2>&1 &
 core=$!
+WORKERS+=("$core")
 own_group "$CLIENT/scripts/app-tests.sh" "${app_filters[@]}" -- --ignored --show-output >"$RUN/app.log" 2>&1 &
 app=$!
-WORKERS=("$core" "$app")
+WORKERS+=("$app")
 wait "$core"
 core_status=$?
 wait "$app"

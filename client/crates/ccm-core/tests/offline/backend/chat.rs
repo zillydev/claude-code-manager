@@ -111,7 +111,7 @@ fn login_vars_reaching(provider: Provider) -> Vec<String> {
         let stand_in = match provider {
             Provider::Agy => dirs.bin.join("agy"),
             Provider::Claude => config.claude_binary.clone().unwrap_or_else(|| panic!("the rig's claude")),
-            Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
+            Provider::Codex => unreachable!("this check runs Claude and Agy"),
         };
         let body = std::fs::read_to_string(&stand_in).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(&stand_in, body.replacen("#!/bin/sh\n", &format!("#!/bin/sh\nenv > '{}'\n", dump.display()), 1))
@@ -124,7 +124,7 @@ fn login_vars_reaching(provider: Provider) -> Vec<String> {
     match provider {
         Provider::Agy => drop(rig.until("the rekey", |e| matches!(e, Event::SessionRekeyed { from, .. } if *from == s))),
         Provider::Claude => drop(rig.chat_until(&s, "the turn's end", ended)),
-        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
+        Provider::Codex => unreachable!("this check runs Claude and Agy"),
     }
     let env = std::fs::read_to_string(rig.dirs().work.join("cli.env")).unwrap_or_else(|e| panic!("{e}"));
     let mut got: Vec<String> = env.lines().filter_map(|l| l.strip_suffix("=login")).map(str::to_owned).collect();

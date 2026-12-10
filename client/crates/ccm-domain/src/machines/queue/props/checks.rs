@@ -16,7 +16,7 @@ impl Harness {
                 assert!(!self.returned.contains(&prompt), "{prompt:?} written after it was returned");
                 assert!(self.submitted.iter().any(|(id, t)| id == &prompt && t == &text), "{prompt:?} written with the wrong text");
                 assert_eq!(behind, self.cli_busy(), "{prompt:?} written with behind={behind} against the CLI's state");
-                assert!(!behind || !self.agy || self.steers, "{prompt:?} steered into an Agy that cannot steer");
+                assert!(!behind || self.steers, "{prompt:?} written behind to a CLI that takes nothing mid-turn");
                 if !behind {
                     self.turn.clear();
                     self.turn_open = true;
@@ -42,7 +42,7 @@ impl Harness {
             QueueEffect::Withdraw { prompt } => {
                 assert!(!self.agy, "a withdraw to Agy");
                 let queued = self.written.iter().any(|w| w.id == prompt && w.wire == Wire::Queued && w.behind);
-                assert!(queued, "{prompt:?} withdrawn while not waiting in Claude's queue");
+                assert!(queued, "{prompt:?} withdrawn while not waiting in the CLI's queue");
             }
             QueueEffect::ReturnToComposer { prompts, texts } => {
                 assert_eq!(prompts.len(), texts.len());

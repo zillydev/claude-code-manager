@@ -89,21 +89,21 @@ fn a_provider_is_refused_once_a_host_ran_and_for_a_listed_session() {
 }
 
 #[test]
-fn showing_an_unborn_session_hears_both_providers_offers() {
+fn showing_an_unborn_session_hears_every_providers_offer() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory.clone());
     h.window(MAIN);
     let s = unborn(&mut h);
     assert_eq!(snapshot(&mut h, &s).info, None, "no provider, so no info of its own");
     let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
-    assert_eq!(asked, [Provider::Claude, Provider::Agy], "either may run it");
+    assert_eq!(asked, Provider::ALL, "any may run it");
     factory.answer(Ok(claude_info()));
     h.until("Claude's offer", |e| *e == Event::ProviderInfo { info: claude_info() });
 
     let other = unborn(&mut h);
     snapshot(&mut h, &other);
     h.until("Claude's cached offer, again", |e| *e == Event::ProviderInfo { info: claude_info() });
-    assert_eq!(factory.probes().len(), 1, "only agy, still out, is asked: once");
+    assert_eq!(factory.probes().len(), 2, "only agy and codex, still out, are asked: once");
     assert!(started.try_recv().is_err(), "asking starts no host");
 }
 
@@ -188,4 +188,31 @@ proptest! {
             prop_assert_eq!(kept, 0, "a setting for a session with no provider is refused, never kept");
         }
     }
+}
+
+/// A window that sent the first prompt under the minted id may still name it after the CLI rekeyed the session to its
+/// own id (Codex's `thread/start`, agy's `session/new`): every command it sends under the minted id reaches the host.
+#[test]
+fn commands_under_the_minted_id_reach_the_host_after_its_rekey() {
+    use ccm_core::driver::DriverInput;
+    use ccm_domain::backend::chat::{ChatInfo, PromptStage, RunState};
+
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let minted = h.minted(Provider::Codex);
+    let first = h.send(&minted, MAIN, "first");
+    let host = next(&started);
+    let codex = SessionId::new("01a25fdd-62ae-7000-8000-000000000001").unwrap_or_else(|e| panic!("{e}"));
+    host.say(ChatEvent::Info { info: ChatInfo { provider: Provider::Codex, session: Some(codex.clone()), ..ChatInfo::default() } });
+    h.until("the rekey", |e| matches!(e, Event::SessionRekeyed { to, .. } if *to == codex));
+    host.say(ChatEvent::Prompt { prompt: first, stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    h.chat(&minted, MAIN, ChatCommand::SetModel { model: Some("gpt-6.2-astra".into()) });
+    h.chat(&minted, MAIN, ChatCommand::Stop);
+    let inputs = host.inputs();
+    assert!(inputs.iter().any(|i| matches!(i, DriverInput::SetModel { model: Some(m) } if m == "gpt-6.2-astra")), "{inputs:?}");
+    assert!(matches!(inputs.last(), Some(DriverInput::Interrupt { .. })), "the Stop reached the rekeyed host: {inputs:?}");
+    let refused = h.drain().iter().any(|e| matches!(e, Event::Chat(env) if matches!(env.event, ChatEvent::Refused { .. })));
+    assert!(!refused, "nothing was refused");
 }

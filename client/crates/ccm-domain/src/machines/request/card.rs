@@ -221,7 +221,8 @@ fn permission(p: &Permission, s: &mut CardState, input: &CardInput) -> CardStep 
 pub fn asker(card: &RequestCard) -> &'static str {
     let provider = match card.source {
         RequestSource::ClaudeQuestion | RequestSource::ClaudePermission => crate::Provider::Claude,
-        _ => crate::Provider::Agy,
+        RequestSource::AgyInteraction | RequestSource::AgyPermission | RequestSource::AgyForm => crate::Provider::Agy,
+        RequestSource::CodexApproval | RequestSource::CodexQuestion => crate::Provider::Codex,
     };
     provider.who()
 }

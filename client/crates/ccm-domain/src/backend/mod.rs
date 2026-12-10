@@ -15,7 +15,7 @@ pub mod transcript;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{SessionId, SessionRow};
+use crate::session::{Provider, SessionId, SessionRow};
 
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
 pub use composer::{ComposerCommand, ComposerDoc};
@@ -101,8 +101,8 @@ pub enum Command {
         session: SessionId,
         ask: u64,
     },
-    /// Delete sessions (Claude's to its trash, Agy's permanently). A session whose host is busy is refused, not
-    /// closed; an idle host is closed first. Answered by `Event::Deleted`.
+    /// Delete sessions (Claude's to its trash, Agy's permanently, Codex's to its archive). A session whose host is busy
+    /// is refused, not closed; an idle host is closed first. Answered by `Event::Deleted`.
     Delete {
         sessions: Vec<SessionId>,
     },
@@ -233,9 +233,10 @@ pub enum Event {
         nodes: Vec<crate::lineage::LineageNode>,
     },
     Settings(Config),
-    /// The `agy` a new Antigravity session would run under the stored settings (its path), or why none would; sent with
-    /// every `Settings` a load or save answers.
-    AgyProgram {
+    /// The program a new session of `provider` (Antigravity or Codex, whose binary Settings names) would run under the
+    /// stored settings (its path), or why none would; sent for each with every `Settings` a load or save answers.
+    Program {
+        provider: Provider,
         found: Result<String, String>,
     },
     /// What a provider's CLI offers changed in the cache (a host said so, or a probe asked it before any send): every

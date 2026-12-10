@@ -1,9 +1,10 @@
-//! Codex sessions in the window, read only, through Rune's real input: their rows carry Codex's mark and the provider
-//! menu narrows to them; one opens with its tool cards and no composer, its header saying it is read only; its turns
-//! offer no fork; a fork reads its parent's turns above the marker; Details names the rollout and the CLI's version and
-//! copies the bare id; and Delete leaves Codex sessions out.
+//! Codex sessions in the window through Rune's real input: their rows carry Codex's mark and the provider menu narrows
+//! to them; one opens with its tool cards under a composer that chats with Codex; a reply whose Codex turn
+//! ended offers a fork and a prompt or a running turn none; a fork reads its parent's turns above the marker; Details
+//! names the rollout and the CLI's version and copies the bare id; and Delete says Codex's go to its archive.
 
-use ccm_domain::{CODEX_NO_DELETE, Provider};
+use ccm_domain::Provider;
+use ccm_domain::backend::transcript::TurnKind;
 use ccm_ui::state::transcript::{OriginSays, RowKind};
 use ccm_ui::state::turn_menu::TurnAction;
 
@@ -42,14 +43,12 @@ fn codex_rows_carry_codex_s_mark_and_the_provider_menu_narrows_to_them() {
 }
 
 #[test]
-fn a_codex_session_opens_read_only_with_its_tool_cards() {
+fn a_codex_session_opens_with_its_tool_cards_under_a_composer() {
     let app = opened("codex-mixed");
     let tree = elements(&app.rt);
-    assert!(tree.has("read-only-banner"), "the header says it is read only");
-    let says = tree.text_in("read-only-banner", "text").unwrap_or_default();
-    assert!(says.contains(&format!("codex resume {}", app.id("codex-mixed"))), "{says}");
-    assert!(!tree.has("composer"), "no box to send from");
-    assert_eq!(app.rt.state.chat_provider(), None, "nothing chats with it");
+    assert!(tree.has("composer"), "a box to send from");
+    assert!(!tree.has("read-only-banner"));
+    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Codex), "it chats with Codex");
     assert_eq!(app.rt.state.shown_provider(), Some(Provider::Codex));
     let names: Vec<String> = app
         .rt
@@ -68,16 +67,42 @@ fn a_codex_session_opens_read_only_with_its_tool_cards() {
     }
 }
 
+/// Each turn row's key with whether it is a reply and whether its menu offers Fork from here.
+fn fork_offers(app: &TestApp) -> Vec<(String, bool, bool)> {
+    let tv = app.rt.state.transcript_view();
+    let turns = tv.rows().iter().filter(|r| matches!(r.kind, RowKind::Turn(_)));
+    let offers = turns.filter_map(|r| {
+        let reply = matches!(tv.turns().get(r.turn)?.kind, TurnKind::Assistant { .. });
+        Some((r.key.clone(), reply, app.rt.state.turn_actions(&r.key).contains(&TurnAction::Fork)))
+    });
+    offers.collect()
+}
+
 #[test]
-fn a_codex_turn_offers_no_fork() {
+fn a_reply_whose_codex_turn_ended_offers_a_fork_and_a_prompt_none() {
     let mut app = opened("codex-commands");
-    let reply = app.rt.state.transcript_view().rows().iter().find(|r| matches!(r.kind, RowKind::Turn(_)) && r.key.starts_with("turn:"));
-    let key = reply.map(|r| r.key.clone()).unwrap_or_else(|| panic!("a turn row"));
-    assert!(!app.rt.state.turn_actions(&key).is_empty());
-    assert!(!app.rt.state.turn_actions(&key).contains(&TurnAction::Fork));
+    let offers = fork_offers(&app);
+    assert!(offers.iter().all(|(_, reply, fork)| *reply || !fork), "no prompt forks: {offers:?}");
+    let (key, ..) = offers.iter().rev().find(|(_, _, fork)| *fork).cloned().unwrap_or_else(|| panic!("a reply forks: {offers:?}"));
     right_click(&mut app.rt, &key);
-    let tree = elements(&app.rt);
-    assert!(tree.has("turn-menu") && !tree.has("turn-fork"), "the menu without Fork from here");
+    assert!(elements(&app.rt).has("turn-fork"), "the menu offers Fork from here");
+}
+
+#[test]
+fn a_codex_turn_still_running_offers_no_fork() {
+    let mut app = tall(Seed::new().copy(|root, ids| {
+        lay_out_codex(root, ids);
+        let day = root.join("codex/sessions/2026/12/06");
+        let id = ids["codex-commands"].clone();
+        let file = std::fs::read_dir(&day).unwrap_or_else(|e| panic!("{e}")).flatten().map(|e| e.path());
+        let file = file.into_iter().find(|p| p.to_string_lossy().contains(&id)).unwrap_or_else(|| panic!("the rollout"));
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{e}"));
+        let kept: Vec<&str> = text.lines().filter(|l| !l.contains("\"task_complete\"")).collect();
+        std::fs::write(&file, kept.join("\n") + "\n").unwrap_or_else(|e| panic!("{e}"));
+    }));
+    open(&mut app, "codex-commands");
+    let offers = fork_offers(&app);
+    assert!(!offers.is_empty() && offers.iter().all(|(_, _, fork)| !fork), "{offers:?}");
 }
 
 #[test]
@@ -145,7 +170,7 @@ fn details_name_the_rollout_the_cli_s_version_and_copy_the_bare_id() {
 }
 
 #[test]
-fn delete_leaves_codex_sessions_out_and_says_why() {
+fn delete_names_codex_sessions_and_says_they_go_to_codex_s_archive() {
     let mut app = tall(Seed::new().with_codex());
     let (codex, claude) = (app.row("codex-commands"), app.row("inbox/discovery"));
     click_with(&mut app.rt, &codex, CMD);
@@ -153,9 +178,10 @@ fn delete_leaves_codex_sessions_out_and_says_why() {
     right_click(&mut app.rt, &claude);
     click(&mut app.rt, "action-delete");
     let tree = elements(&app.rt);
-    assert_eq!(tree.text("delete-title"), Some("Delete 1 session?"));
-    assert_eq!(tree.text("delete-codex"), Some(format!("{CODEX_NO_DELETE}: 1 left out.").as_str()));
-    assert!(!tree.has(&format!("deleting:{}", app.id("codex-commands"))), "only the Claude session is named");
+    assert_eq!(tree.text("delete-title"), Some("Delete 2 sessions?"));
+    assert!(tree.has(&format!("deleting:{}", app.id("codex-commands"))), "the Codex session is named");
+    assert!(tree.has("delete-trash"));
+    assert_eq!(tree.text("delete-archive"), Some(CODEX_ARCHIVE));
     escape(&mut app.rt);
 
     let mut alone = tall(Seed::new().with_codex());
@@ -163,6 +189,9 @@ fn delete_leaves_codex_sessions_out_and_says_why() {
     right_click(&mut alone.rt, &row);
     click(&mut alone.rt, "action-delete");
     let tree = elements(&alone.rt);
-    assert_eq!(tree.text("delete-title"), Some("Nothing to delete"));
-    assert!(!tree.has("delete-confirm") && tree.texts_under("delete-cancel") == ["Close"]);
+    assert_eq!(tree.text("delete-title"), Some("Delete 1 session?"));
+    assert_eq!(tree.text("delete-archive"), Some(CODEX_ARCHIVE));
+    assert_eq!(tree.texts_under("delete-confirm"), ["Delete"], "restorable, so not permanently");
 }
+
+const CODEX_ARCHIVE: &str = "Codex sessions move to Codex's archive, where you can restore them.";

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ccm_domain::{CODEX_NO_DELETE, CODEX_READ_ONLY, Provider, SessionId};
+use ccm_domain::{Provider, SessionId};
 use claude_code_manager_core::session::clone::{CloneOpts, CommitResult, clone_prefix};
 use claude_code_manager_core::session::raw::{first_cwd, read_raw};
 use claude_code_manager_core::store::paths::Roots;
@@ -11,6 +11,10 @@ use claude_code_manager_core::store::{agy, trash_session};
 use uuid::Uuid;
 
 use super::{SessionFile, is_under};
+
+/// Why the store copies or removes no file of a provider whose CLI forks and archives its own sessions
+/// (`Provider::forks_natively`): the backend has that CLI do it.
+pub const NATIVE: &str = "Codex forks and archives its own sessions";
 
 /// The session a fork wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +52,7 @@ pub(super) fn fork(roots: &Roots, file: &SessionFile, at_message: &str) -> Resul
             root_of(roots.agy.as_deref(), file, "conversations")?;
             agy::fork::fork(&file.path, cut).map_err(|e| format!("{e:#}"))?
         }
-        Provider::Codex => return Err(CODEX_READ_ONLY.into()),
+        Provider::Codex => return Err(NATIVE.into()),
     };
     Ok(Forked {
         session: SessionId::new(made.new_session_id).map_err(|e| e.to_string())?,
@@ -103,7 +107,7 @@ fn delete_one(roots: &Roots, file: &SessionFile) -> Result<(Option<PathBuf>, Vec
             root_of(roots.agy.as_deref(), file, "conversations")?;
             Ok((None, agy::delete::delete(&file.path).map_err(|e| format!("{e:#}"))?))
         }
-        Provider::Codex => Err(CODEX_NO_DELETE.into()),
+        Provider::Codex => Err(NATIVE.into()),
     }
 }
 

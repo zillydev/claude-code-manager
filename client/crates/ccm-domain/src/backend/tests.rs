@@ -40,9 +40,11 @@ fn tools_agy_program_and_find_hits_round_trip() {
     let (back, json) = round_trip(&tools);
     assert_eq!((back, &json["event"]), (tools, &serde_json::json!("tools")));
     for found in [Ok("/usr/local/bin/agy".to_owned()), Err("couldn't find the `agy` executable".to_owned())] {
-        let event = Event::AgyProgram { found };
+        let event = Event::Program { provider: crate::Provider::Agy, found };
         assert_eq!(round_trip(&event).0, event);
     }
+    let codex = Event::Program { provider: crate::Provider::Codex, found: Ok("/opt/homebrew/bin/codex".into()) };
+    assert_eq!(round_trip(&codex).1["provider"], "codex");
     let hit = super::FindHit {
         session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
         message_uuid: "m".into(),
@@ -158,6 +160,7 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
         efforts: Vec::new(),
         description: None,
         resolved: None,
+        default_effort: None,
     };
     let event = Event::ProviderInfo { info: ChatInfo { provider: crate::Provider::Agy, models: vec![model], ..ChatInfo::default() } };
     let (back, json) = round_trip(&event);
@@ -171,7 +174,14 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
 #[test]
 fn probed_models_fill_only_an_empty_cache() {
     use super::chat::{ChatInfo, ModelChoice};
-    let model = |id: &str| ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None, resolved: None };
+    let model = |id: &str| ModelChoice {
+        id: id.into(),
+        label: id.into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: None,
+        default_effort: None,
+    };
     let probed =
         ChatInfo { models: vec![model("probed")], session: Some(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10")), ..ChatInfo::default() };
     let reported = ChatInfo { models: vec![model("reported")], ..ChatInfo::default() };

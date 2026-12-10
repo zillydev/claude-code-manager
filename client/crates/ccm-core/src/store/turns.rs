@@ -11,6 +11,7 @@ use ccm_domain::backend::transcript::{
 use claude_code_manager_core::session::display;
 use claude_code_manager_core::session::event::{Event, MessageContent, UserBlock};
 use claude_code_manager_core::session::file_changes;
+use claude_code_manager_core::session::reader::call_summary;
 use claude_code_manager_core::session::render::{RenderedBlock, RenderedImage, RenderedTurn, SessionStats, ToolResultUpdate};
 
 /// The uuids of Claude's compaction summary lines among `events`.
@@ -230,8 +231,15 @@ pub fn tool_summary(name: &str, input_json: &str) -> String {
     } else {
         serde_json::from_str(input_json).unwrap_or_else(|_| serde_json::Value::String(input_json.to_owned()))
     };
+    // Codex's shell call heads as its rollout's transcript heads it: by the command it runs.
+    if name == CODEX_SHELL {
+        return call_summary(name, &input);
+    }
     display::tool_input_summary(name, &input)
 }
+
+/// The name Codex's transcript and live stream give a shell command.
+const CODEX_SHELL: &str = "exec_command";
 
 fn block(b: &RenderedBlock) -> Block {
     match b {

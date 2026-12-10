@@ -1,6 +1,7 @@
 //! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at both window
 //! sizes and in both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the
-//! smallest window and the narrow one; `chat::NARROW_PANE` at the smallest window in large type), brought to its state
+//! smallest window and the narrow one; `chat::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
+//! at all three), brought to its state
 //! through Rune's real input and the hosts `ccm-replay` plays, settled, checked for the keys it must show and for every
 //! layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
 //! in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs smoke-draw the first case offscreen on Metal;
@@ -48,6 +49,8 @@ const SIZES: [(f32, f32); 2] = [ccm_ui::tokens::WINDOW, NARROW];
 const SHORT_SIZES: [(f32, f32); 2] = [ccm_ui::tokens::MIN_WINDOW, NARROW];
 /// `chat::NARROW_PANE`'s one size: the smallest window, whose main pane its large type makes narrow.
 const NARROW_PANE_SIZES: [(f32, f32); 1] = [ccm_ui::tokens::MIN_WINDOW];
+/// `chat_menus::EVERY_SIZE`'s: the opening window, the narrow one and the smallest.
+const EVERY_SIZES: [(f32, f32); 3] = [ccm_ui::tokens::WINDOW, NARROW, ccm_ui::tokens::MIN_WINDOW];
 /// Every case run at `SIZES`, one line a file.
 const GROUPS: &[&[Case]] = &[
     &cases::CASES,
@@ -182,6 +185,7 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
         .flat_map(each(&SIZES))
         .chain(chat::SHORT.iter().flat_map(each(&SHORT_SIZES)))
         .chain(chat::NARROW_PANE.iter().flat_map(each(&NARROW_PANE_SIZES)))
+        .chain(chat_menus::EVERY_SIZE.iter().flat_map(each(&EVERY_SIZES)))
         .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
         .collect();
     if let Some(names) = &only {

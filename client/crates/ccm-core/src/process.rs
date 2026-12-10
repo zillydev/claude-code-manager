@@ -1,9 +1,10 @@
 //! A CLI child in its own process group that can never outlive the app. Every driver spawns through `ChildGroup`:
 //!
-//! - The group holds a watchdog `sh` (`WATCHDOG`) whose stdin is a pipe only this process writes to. When
-//!   the app ends in any way (quit, crash, SIGKILL), the kernel closes that end, the watchdog's `read` ends and it kills
-//!   its whole group, the CLI and every tool it started included. Teardown never depends on code running at exit. The
-//!   watchdog ignores the group's SIGTERM, so it still guards a `terminate` the app dies in the middle of.
+//! - The group holds a watchdog `sh` (`watchdog`) whose stdin is a pipe only this process writes to. When
+//!   the app ends in any way (quit, crash, SIGKILL), the kernel closes that end, the watchdog's `read` ends and it
+//!   SIGTERMs its whole group, the CLI and every tool it started included, then SIGKILLs it `timing::WATCHDOG_GRACE`
+//!   later, so a CLI that reaps its own children on SIGTERM (Codex) gets to. Teardown never depends on code running at
+//!   exit. The watchdog ignores the group's SIGTERM, so it still guards a `terminate` the app dies in the middle of.
 //! - Exit is decided from the leader (`waitid(WNOWAIT)`), never from its pipes closing: a descendant that left the group
 //!   can hold stdout open. The leader stays a zombie until the group is killed, so its pgid cannot be reused first.
 //! - `terminate` sends SIGTERM to the group, waits `timing::CLOSE_GRACE`, then SIGKILLs it; `Drop` SIGKILLs it.
@@ -21,11 +22,15 @@ use crate::timing;
 use crate::util::{lock, wait};
 
 mod ask;
-pub use ask::{AskError, Heard, ask_once};
+pub use ask::{AskError, Heard, ask_once, converse};
 
 /// The watchdog's script: ignore the catchable signals a group gets (only a SIGKILL ends it early, so `terminate`'s
-/// SIGTERM leaves it on guard), say so, wait for the lifeline to close, then kill the process group it shares with the CLI.
-const WATCHDOG: &str = "trap '' TERM INT HUP; echo; read _; kill -KILL 0";
+/// SIGTERM leaves it on guard), say so, wait for the lifeline to close, then SIGTERM the process group it shares with the
+/// CLI and SIGKILL it once `timing::WATCHDOG_GRACE` has passed.
+fn watchdog() -> String {
+    let grace = timing::WATCHDOG_GRACE.as_secs_f64();
+    format!("trap '' TERM INT HUP; echo; read _; kill -TERM 0; sleep {grace:.3}; kill -KILL 0")
+}
 
 /// What a spawn hands the driver: the group and the CLI's pipes.
 pub struct Spawned {
@@ -52,7 +57,7 @@ impl ChildGroup {
     pub fn spawn(mut command: Command, on_exit: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<Spawned> {
         let (lifeline_read, lifeline) = io::pipe()?;
         let mut watchdog = Command::new("/bin/sh")
-            .args(["-c", WATCHDOG])
+            .args(["-c", &watchdog()])
             .stdin(Stdio::from(lifeline_read))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

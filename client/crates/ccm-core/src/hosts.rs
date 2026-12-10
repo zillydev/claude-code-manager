@@ -31,7 +31,7 @@ use ccm_domain::session::{Provider, SessionId, SessionRow};
 use ccm_domain::window::{CloseDecision, WindowKey};
 use ccm_domain::{Command, Event};
 
-use crate::driver::{ChatDriver, DriverFactory, TitleDone};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, NativeCall, NativeDone, TitleDone};
 use crate::timing;
 use crate::util::{lock, wait};
 
@@ -90,6 +90,9 @@ struct State {
     catalog: BTreeMap<SessionId, (Provider, Option<String>)>,
     /// Sessions `NewSession` minted whose CLI has taken no prompt yet, so it has written no file any list shows.
     minted: BTreeMap<SessionId, Minted>,
+    /// The id each rekeyed session had before its CLI named it, to the one it has now: a window's command under the
+    /// old id, sent before it heard the rekey, reaches the session. Dropped when that session's host ends.
+    forwards: BTreeMap<SessionId, SessionId>,
     /// The last `Event::Activity` sent, so an unchanged list is not sent again.
     activity: Vec<ccm_domain::backend::SessionActivity>,
     /// `shutdown` ran: windows closing now never close hosts again, and links go nowhere.
@@ -153,7 +156,10 @@ impl Hosts {
     pub fn handle(&self, command: Command) -> Option<Command> {
         match command {
             Command::NewSession { cwd, ask } => self.step(|s| s.new_session(cwd, ask)),
-            Command::Chat { session, window, command } => self.step(|s| s.chat(&session, &window, command)),
+            Command::Chat { session, window, command } => self.step(|s| {
+                let session = s.current(&session);
+                s.chat(&session, &window, command)
+            }),
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
             Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),
             Command::WindowClosed { key } => self.step(|s| s.window_closed(&key)),
@@ -180,7 +186,7 @@ impl Hosts {
     /// Asks Claude for a fresh title from `description` with no session, in Claude's own folder as a probe runs, beside
     /// any host `session` has, which hears nothing of it; `done` hears the answer from any thread.
     pub fn regenerate_title(&self, session: &SessionId, description: String, done: TitleDone) {
-        let spec = self.inner.lock().launch.probe_spec(Provider::Claude, session);
+        let spec = self.inner.lock().launch.one_shot_spec(Provider::Claude, session);
         match spec {
             Ok(spec) => self.inner.factory.regenerate_title(spec, description, done),
             Err(why) => done(Err(ccm_domain::backend::TitleFailure::Failed(why))),
@@ -201,6 +207,19 @@ impl Hosts {
     pub fn streams(&self, session: &SessionId) -> bool {
         let state = self.inner.lock();
         state.sessions.get(session).is_some_and(|s| s.driver.is_some() && (s.run != RunState::Idle || s.live.is_streaming()))
+    }
+
+    /// Runs `call` on `session`'s files through one short run of `provider`'s CLI, off the lock; it blocks until the CLI
+    /// answers or `timing::ONE_SHOT` passes, so call it on a thread nothing else waits on.
+    pub fn native(&self, provider: Provider, call: NativeCall) -> Result<NativeDone, String> {
+        let session = match &call {
+            NativeCall::Fork { session, .. } | NativeCall::Archive { session } => session.clone(),
+        };
+        let spec = self.inner.lock().launch.one_shot_spec(provider, &session)?;
+        self.inner.factory.native(provider, spec, call).map_err(|err| match err {
+            DriverError::Spawn(why) | DriverError::Unsupported(why) | DriverError::Refused(why) => why,
+            DriverError::Gone => err.to_string(),
+        })
     }
 
     /// The process group of `session`'s CLI while it runs.

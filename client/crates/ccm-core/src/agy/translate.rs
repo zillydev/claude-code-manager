@@ -17,18 +17,10 @@ use serde_json::{Value, json};
 
 use super::{FORBIDDEN_MODES, STEER_SINCE, rpc};
 use crate::driver::{DriverError, DriverInput, DriverSpec};
+pub use crate::line_driver::Output;
+use crate::line_driver::Wire;
 use ask::OpenAsk;
 use update::Stream;
-
-/// What one line or input produced.
-#[derive(Debug, Default, PartialEq)]
-pub struct Output {
-    pub events: Vec<ChatEvent>,
-    /// Lines for agy's stdin, in order.
-    pub lines: Vec<String>,
-    /// The session could not be opened: the driver ends the CLI.
-    pub fail_start: bool,
-}
 
 const SET_MODEL: &str = "set model";
 const SET_EFFORT: &str = "set effort";
@@ -200,7 +192,7 @@ impl Translator {
     fn replay_held(&mut self, out: &mut Output, now_ms: i64) {
         for input in std::mem::take(&mut self.held) {
             match self.input(input, now_ms) {
-                Ok(more) => merge(out, more),
+                Ok(more) => out.merge(more),
                 Err(err) => out.events.push(ChatEvent::Refused { what: "held input".into(), reason: err.to_string() }),
             }
         }
@@ -371,7 +363,7 @@ impl Translator {
         out.events.push(ChatEvent::RequestSettled { request: ask.card.id, ok: true, error: None });
         self.run_after_asks(out);
         if let RequestAnswer::Dismiss { interrupt: true, .. } = answer {
-            merge(out, self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
+            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
         }
         Ok(())
     }
@@ -421,12 +413,6 @@ impl Translator {
     }
 }
 
-fn merge(out: &mut Output, more: Output) {
-    out.events.extend(more.events);
-    out.lines.extend(more.lines);
-    out.fail_start |= more.fail_start;
-}
-
 /// A tool call's input: ACP's `rawInput`, or agy's own `args` (the same JSON).
 fn raw_input(call: &Value) -> Option<&Value> {
     call.get("rawInput").or_else(|| call.get("args")).filter(|v| !v.is_null())
@@ -455,4 +441,26 @@ fn failure(kind: &str, message: String, prompts: Vec<PromptId>, stop_reason: Opt
 
 fn refused(what: &str, err: &rpc::RpcError) -> ChatEvent {
     ChatEvent::Refused { what: what.into(), reason: err.to_string() }
+}
+
+impl Wire for Translator {
+    fn start(&mut self) -> Output {
+        Translator::start(self)
+    }
+
+    fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+        Translator::on_line(self, line, now_ms)
+    }
+
+    fn input(&mut self, input: DriverInput, now_ms: i64) -> Result<Output, DriverError> {
+        Translator::input(self, input, now_ms)
+    }
+
+    fn live(&self) -> bool {
+        Translator::live(self)
+    }
+
+    fn in_turn(&self) -> bool {
+        Translator::in_turn(self)
+    }
 }

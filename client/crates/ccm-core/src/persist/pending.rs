@@ -97,28 +97,33 @@ impl PendingStore {
     }
 
     /// At startup: the prompts of processes that are gone go into `returned` (a new session's into its folder's draft
-    /// in `composer`), kept first and dropped here after, so a crash between the two hands a prompt back twice rather
+    /// in `composer`) with their ids noted as given back, kept first and dropped here after, so a crash between the two hands a prompt back twice rather
     /// than never. The number moved.
     pub fn recover(&self, returned: &ReturnedStore, composer: &ComposerStore, now_ms: i64) -> io::Result<usize> {
         let _held = file::hold(&self.lock);
         let _across = file::hold_across(&self.path);
         let (mut pending, malformed) = self.load()?;
         let mut orphans: Vec<(SessionId, Vec<String>)> = Vec::new();
+        let mut given: Vec<(SessionId, Vec<PromptId>)> = Vec::new();
         let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (id, entries) in &mut pending {
             let (live, dead): (Vec<Entry>, Vec<Entry>) = std::mem::take(entries).into_iter().partition(alive);
             *entries = live;
             let mut texts = Vec::new();
+            let ids: Vec<PromptId> = dead.iter().map(|e| e.prompt.clone()).collect();
             for e in dead {
                 match e.folder {
                     Some(folder) => folders.entry(folder).or_default().push(e.text),
                     None => texts.push(e.text),
                 }
             }
-            if let Ok(session) = SessionId::new(id.clone())
-                && !texts.is_empty()
-            {
-                orphans.push((session, texts));
+            if let Ok(session) = SessionId::new(id.clone()) {
+                if !ids.is_empty() {
+                    given.push((session.clone(), ids));
+                }
+                if !texts.is_empty() {
+                    orphans.push((session, texts));
+                }
             }
         }
         let moved = orphans.iter().map(|(_, texts)| texts.len()).chain(folders.values().map(Vec::len)).sum();
@@ -126,6 +131,7 @@ impl PendingStore {
             return Ok(0);
         }
         returned.keep_all(orphans)?;
+        returned.give_back(given)?;
         for (folder, texts) in folders {
             let key = folder_key(&folder);
             let text = return_to_box(composer.load(now_ms)?.doc.draft(&key), &texts);

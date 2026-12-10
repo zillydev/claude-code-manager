@@ -158,9 +158,19 @@ impl Step<'_> {
         if let Some(scratch) = &self.st.launch.confine {
             scratch.check("the working folder", &s.cwd)?;
         }
-        let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants)?;
-        let driver: Box<dyn ChatDriver> = self.inner.factory.start(s.provider, spec, sink).map_err(|e| e.to_string())?;
-        s.driver = Some(Arc::from(driver));
+        let minted = self.st.minted.contains_key(session);
+        let mut spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants, minted)?;
+        let provider = s.provider;
+        spec.returned = self.inner.stores.returned.given_back(session).unwrap_or_else(|err| {
+            eprintln!("ccm-core: reading the prompts handed back for {session}: {err}");
+            Vec::new()
+        });
+        let told = spec.returned.clone();
+        let driver = self.inner.factory.start(provider, spec, sink).map_err(|e| e.to_string())?;
+        if let Some(s) = self.st.sessions.get_mut(session) {
+            s.driver = Some(Arc::from(driver));
+            s.told = told;
+        }
         Ok(())
     }
 

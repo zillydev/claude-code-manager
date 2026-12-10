@@ -1,6 +1,7 @@
 //! One card model for everything a CLI asks the user: Claude's `AskUserQuestion` and permission `can_use_tool`
 //! requests, Agy's `interaction_*` single-choice questions and permissions on `session/request_permission`, and Agy's
-//! `elicitation` forms (`qN` / `qN_other`). `machines::request` turns raw asks into these and locks their answers.
+//! `elicitation` forms (`qN` / `qN_other`), and Codex's approvals and `requestUserInput` questions. `machines::request`
+//! turns raw asks into these and locks their answers.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,10 @@ pub enum RequestSource {
     AgyPermission,
     /// `elicitation` with `mode: "form"` (`ask_question`).
     AgyForm,
+    /// A command, file change or MCP tool call Codex asks to run; the option ids are its decisions.
+    CodexApproval,
+    /// `item/tool/requestUserInput`.
+    CodexQuestion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

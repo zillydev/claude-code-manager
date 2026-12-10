@@ -1,10 +1,10 @@
 //! The panel's rows: one per model its CLI listed, named by the model it resolves to, with Claude's aliases of one
 //! model (`default`, `opus`, both Opus 5.5) as one row, and the model in use added when no row names it.
 
-use ccm_domain::backend::chat::ModelChoice;
+use ccm_domain::backend::chat::{CLAUDE_EFFORTS, ModelChoice};
 use ccm_domain::details::{model_name, short_model};
 
-use super::{DEFAULT_ID, EFFORTS, SHOWN_ROWS, unlisted_name};
+use super::{DEFAULT_ID, SHOWN_ROWS, unlisted_name};
 
 const CUSTOM: &str = "Custom model";
 
@@ -69,7 +69,7 @@ pub fn menu_rows(models: &[ModelChoice], current: Option<&str>) -> Vec<ModelRow>
         }
     }
     if let Some(value) = current.filter(|v| !rows.iter().any(|r| r.names(v))) {
-        let efforts = if value.starts_with("claude-") { EFFORTS.map(str::to_string).to_vec() } else { Vec::new() };
+        let efforts = if value.starts_with("claude-") { CLAUDE_EFFORTS.map(str::to_string).to_vec() } else { Vec::new() };
         let row = ModelRow {
             value: value.to_string(),
             label: unlisted_name(value),

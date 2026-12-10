@@ -1,4 +1,5 @@
-//! A new session's start screen chooses its provider: the panel's Tab shows the other provider's tab, keeping the draft
+//! A new session's start screen chooses its provider: the panel's Tab (⇧Tab) shows the next (previous) provider's tab
+//! of three, a tab whose CLI listed nothing saying so, keeping the draft
 //! and each tab's own choice (`start_key`), and a start screen opens on the tab chosen last in its folder; the first
 //! send names the tab's provider to core, then replays the tab's choice, then sends, and from then on the session shows
 //! only its own provider's models, with no tabs.
@@ -22,34 +23,70 @@ fn choice(id: &str, label: &str, resolved: Option<&str>, efforts: &[&str]) -> Mo
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
         description: None,
         resolved: resolved.map(str::to_owned),
+        default_effort: None,
     }
 }
 
-/// Both providers' cached models, as their CLIs last listed them: Claude's aliases, Agy's one row per model.
+/// Each provider's cached models, as its CLI last listed them: Claude's aliases, Agy's one row per model, and Codex's
+/// `model/list` rows (codex-cli 0.175.0's current four) with their default levels.
+fn infos() -> [ChatInfo; 3] {
+    let levels = ["low", "medium", "high", "xhigh", "max"];
+    let claude = ChatInfo {
+        provider: Provider::Claude,
+        models: vec![
+            choice("default", "Default (recommended)", Some("claude-opus-5-5"), &levels),
+            choice("fable", "Fable", Some("claude-fable-5-2"), &levels),
+            choice("sonnet", "Sonnet", Some("claude-sonnet-5-5"), &levels),
+        ],
+        default_model: Some("claude-opus-5-5".into()),
+        ..ChatInfo::default()
+    };
+    let agy = ChatInfo {
+        provider: Provider::Agy,
+        models: vec![
+            choice("gemini-4-neon", "Gemini 4 Neon", None, &["low", "high"]),
+            choice("gemini-4-carbon", "Gemini 4 Carbon", None, &["low", "high"]),
+        ],
+        default_model: Some("gemini-4-neon".into()),
+        ..ChatInfo::default()
+    };
+    let six = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    let codex = |id: &str, label: &str, about: &str, efforts: &[&str], default: &str| ModelChoice {
+        description: Some(about.into()),
+        default_effort: Some(default.into()),
+        ..choice(id, label, None, efforts)
+    };
+    let codex = ChatInfo {
+        provider: Provider::Codex,
+        version: Some("0.175.0".into()),
+        models: vec![
+            codex("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, go-to model for coding and everyday work.", &six, "low"),
+            codex("gpt-6.2-astra", "GPT-6.2-Astra", "Our most capable model for complex coding and professional work.", &six, "low"),
+            codex("gpt-6.1-terra", "GPT-6.1 Terra", "Efficient model that excels at visual understanding and computer use.", &six, "low"),
+            codex("gpt-6-luna", "GPT-6-Luna", "Fast and affordable model for easier tasks.", &levels, "medium"),
+        ],
+        default_model: Some("gpt-6.2-sol".into()),
+        ..ChatInfo::default()
+    };
+    [claude, agy, codex]
+}
+
+/// Claude's and Agy's cached models; Codex has listed none.
 pub fn both_cached() -> Seed {
-    Seed::new().files(|config, _| {
-        let levels = ["low", "medium", "high", "xhigh", "max"];
-        let claude = ChatInfo {
-            provider: Provider::Claude,
-            models: vec![
-                choice("default", "Default (recommended)", Some("claude-opus-5-5"), &levels),
-                choice("fable", "Fable", Some("claude-fable-5-2"), &levels),
-                choice("sonnet", "Sonnet", Some("claude-sonnet-5-5"), &levels),
-            ],
-            default_model: Some("claude-opus-5-5".into()),
-            ..ChatInfo::default()
-        };
-        let agy = ChatInfo {
-            provider: Provider::Agy,
-            models: vec![
-                choice("gemini-4-neon", "Gemini 4 Neon", None, &["low", "high"]),
-                choice("gemini-4-carbon", "Gemini 4 Carbon", None, &["low", "high"]),
-            ],
-            default_model: Some("gemini-4-neon".into()),
-            ..ChatInfo::default()
-        };
+    cached(2)
+}
+
+/// Every provider's cached models.
+pub fn three_cached() -> Seed {
+    cached(3)
+}
+
+/// The first `n` of `infos` in the cache a new session's tabs read.
+fn cached(n: usize) -> Seed {
+    Seed::new().files(move |config, _| {
         let store = InfoStore::new(config.path().join("chat-info.rune.json"));
-        store.save(&BTreeMap::from([(Provider::Claude, claude), (Provider::Agy, agy)])).unwrap_or_else(|e| panic!("{e}"));
+        let infos: BTreeMap<Provider, ChatInfo> = infos().into_iter().take(n).map(|i| (i.provider, i)).collect();
+        store.save(&infos).unwrap_or_else(|e| panic!("{e}"));
     })
 }
 
@@ -67,6 +104,11 @@ fn option_p(rt: &mut Runtime<State>) {
 
 fn key(rt: &mut Runtime<State>, key: Key) {
     press(rt, key, Mods::default());
+    settle(rt);
+}
+
+fn shift_tab(rt: &mut Runtime<State>) {
+    press(rt, Key::Tab, Mods { shift: true, ..Mods::default() });
     settle(rt);
 }
 
@@ -112,8 +154,13 @@ fn tab_shows_the_other_provider_keeping_the_draft_and_each_tabs_choice() {
 
     option_p(&mut app.rt);
     key(&mut app.rt, Key::Tab);
-    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude));
-    assert_eq!(app.rt.state.model_shown().model.as_deref(), Some("fable"), "Tab back shows the earlier choice");
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex), "the third tab");
+    let empty = elements(&app.rt).text("model-empty").map(str::to_owned);
+    assert_eq!(empty.as_deref(), Some("Codex hasn't reported its models yet. Send a message, then try again."), "nothing listed");
+    shift_tab(&mut app.rt);
+    shift_tab(&mut app.rt);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude), "⇧Tab walks back");
+    assert_eq!(app.rt.state.model_shown().model.as_deref(), Some("fable"), "the earlier tab shows its earlier choice");
     assert!(app.rt.state.chat_chip(false).starts_with("Fable 5.2"), "{}", app.rt.state.chat_chip(false));
     key(&mut app.rt, Key::Escape);
 
@@ -184,11 +231,44 @@ fn a_first_send_whose_cli_cannot_run_leaves_the_tabs_to_choose_again() {
 
     click(&mut app.rt, "composer");
     option_p(&mut app.rt);
-    key(&mut app.rt, Key::Tab);
+    shift_tab(&mut app.rt);
     key(&mut app.rt, Key::Escape);
     assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude));
     enter(&mut app.rt);
     app.pump_until("a Claude host", |rt| rt.state.chat().is_some_and(|c| c.hosted() && c.settings.model.is_some()));
     assert_eq!(app.rt.state.data().created.get(&fresh).and_then(|c| c.provider), Some(Provider::Claude), "core took the switch");
     assert_eq!(app.rt.state.start_tab(), None);
+}
+
+/// The Codex tab: its `model/list` rows, its model's six levels with the default one chosen while nothing is picked, a
+/// level stored under the tab, and ⌘↵ making Codex, its model and level what new sessions start on.
+#[test]
+fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
+    let mut app = three_cached().start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    option_p(&mut app.rt);
+    key(&mut app.rt, Key::Tab);
+    key(&mut app.rt, Key::Tab);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
+    assert!(elements(&app.rt).has("model-tab-codex"));
+    assert_eq!(label(&app.rt, "model-row-0").as_deref(), Some("GPT-6.2-Sol"));
+    let levels: Vec<String> = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        .iter()
+        .filter(|l| elements(&app.rt).has(&format!("level-{l}")))
+        .map(|l| (*l).to_owned())
+        .collect();
+    assert_eq!(levels.len(), 6, "six levels: {levels:?}");
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.2-Sol · low", "the model's default level, unpicked");
+    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)), None, "shown, never stored");
+
+    key(&mut app.rt, Key::Right);
+    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)).and_then(|p| p.effort).as_deref(), Some("medium"), "→ from the default");
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
+    settle(&mut app.rt);
+    app.pump_until("Codex as the default", |rt| rt.state.config().ui.default_new_provider == Provider::Codex);
+    option_p(&mut app.rt);
+    assert_eq!(elements(&app.rt).text("default-text"), Some("GPT-6.2-Sol · medium"));
+    assert_eq!(app.rt.state.model_default(), (Provider::Codex, "GPT-6.2-Sol · medium".to_owned()));
 }

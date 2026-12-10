@@ -1,4 +1,4 @@
-//! What the rig reads and writes on disk: the session's file in its sandbox, the backend's own `pending.json`,
+//! What the rig reads and writes on disk: the session's file in its sandbox (Codex's rollout, archived or not, too), the backend's own `pending.json`,
 //! `chat-info.rune.json` and `session-status.rune.json`. The backend writes its files before it hands back the events
 //! of the same pass, so an event already seen means its write is on disk.
 
@@ -15,8 +15,8 @@ use ccm_domain::{Command, Provider};
 use super::Rig;
 
 impl Rig {
-    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`; none before the CLI
-    /// made its folder.
+    /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`, Codex's
+    /// `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`; none before the CLI made its folder.
     pub fn session_files(&self) -> Vec<PathBuf> {
         let id = self.session();
         match self.provider {
@@ -31,8 +31,20 @@ impl Rig {
             Provider::Agy => {
                 Some(agy_store(&self.agy_home).join("conversations").join(format!("{id}.db"))).filter(|p| p.is_file()).into_iter().collect()
             }
-            Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
+            Provider::Codex => rollouts(&self.codex_home.join("sessions"), id.as_str()),
         }
+    }
+
+    /// `session`'s rollout in Codex's archive (`archived_sessions/`, flat), once Delete moved it there.
+    pub fn archived_rollouts(&self, session: &str) -> Vec<PathBuf> {
+        rollouts(&self.codex_home.join("archived_sessions"), session)
+    }
+
+    /// The session's rollout lines whose `type` is `kind`, as JSON.
+    pub fn rollout_lines(&self, kind: &str) -> Vec<serde_json::Value> {
+        let text: String = self.session_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        let lines = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        lines.filter(|v| v["type"] == kind).collect()
     }
 
     /// The last `aiTitle` of the Claude session's file, once Claude wrote one.
@@ -79,4 +91,22 @@ impl Rig {
         let doc: StatusDoc = serde_json::from_str(&text).ok()?;
         doc.sessions.get(self.session().as_str()).map(|s| s.state)
     }
+}
+
+/// Every rollout under `dir` (any depth) whose name ends in `-<id>.jsonl`.
+fn rollouts(dir: &std::path::Path, id: &str) -> Vec<PathBuf> {
+    let suffix = format!("-{id}.jsonl");
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix)) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }

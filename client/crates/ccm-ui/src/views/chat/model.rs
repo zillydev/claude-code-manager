@@ -1,5 +1,5 @@
 //! The model panel over its chip (`ModelMenu.tsx`, ⌥P or the chip), so it opens over the toolbar however tall the box:
-//! on a start screen the two provider tabs (Tab switches), then a numbered row per model (its name, what it is for, the session's ticked), "More models" past the first five; the
+//! on a start screen the three provider tabs (Tab and ⇧Tab switch), then a numbered row per model (its name, what it is for, the session's ticked), "More models" past the first five; the
 //! session's model's efforts, Claude's ultracode where offered, and the footer naming what new sessions start on with
 //! "Save as default". A narrow panel drops the part names' column and the key hints. Every press applies at once. Like the `/` menu it never takes focus: the box routes its keys
 //! (`chat::model::menu`).
@@ -10,8 +10,8 @@ use rune::{Cx, El, col, el, row, text};
 use super::MODEL_CHIP;
 use super::slash::{foot, room, surface, surface_w};
 use crate::chat::model::{
-    EFFORT, Menu, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_DEFAULT_TOOLTIP, Shown, ULTRACODE, ULTRACODE_ABOUT, effort_glyph,
-    fit, more_label, no_effort_line, no_models_line, shown_name, visible_count,
+    EFFORT, Menu, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_DEFAULT_TOOLTIP, Shown, TAB_HINT, ULTRACODE, ULTRACODE_ABOUT,
+    effort_glyph, fit, more_label, no_effort_line, no_models_line, shown_name, visible_count,
 };
 use crate::state::State;
 use crate::state::chat::reveal::{self, MODEL_MENU, MODEL_MORE};
@@ -85,10 +85,9 @@ fn tabs(on: Provider, t: &Theme) -> El {
         .gap(t.space.xs)
         .center_y()
         .border_sides(BOTTOM_RULE, p.border)
-        .child(tab(Provider::Claude))
-        .child(tab(Provider::Agy))
+        .children(Provider::ALL.map(tab))
         .child(el().grow(size::FILL))
-        .child(hint("Tab", t))
+        .child(hint(TAB_HINT, t))
 }
 
 fn model_row(menu: &Menu, ticked: Option<usize>, i: usize, r: &ModelRow, t: &Theme) -> El {
@@ -148,7 +147,7 @@ fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Them
     if efforts.is_empty() {
         return line.child(text(no_effort_line(label)).key("strip-says").shrink().truncate().font(t.font.detail).color(p.muted));
     }
-    let on = fit(efforts, shown.effort.as_deref());
+    let on = fit(efforts, shown.level());
     let levels = efforts.iter().map(|l| {
         let level = l.clone();
         let chosen = on.as_deref() == Some(l.as_str());

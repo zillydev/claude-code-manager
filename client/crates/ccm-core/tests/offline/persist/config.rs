@@ -63,6 +63,7 @@ fn a_missing_file_is_created_with_defaults_and_a_save_round_trips() {
     assert_eq!(names_in(dir.path()), ["config.json"]);
     let mut config = Config { theme: "light".to_owned(), ..Config::default() };
     config.sessions.agy.binary_path = "~/bin/agy".to_owned();
+    (config.sessions.codex.binary_path, config.sessions.codex.sandbox) = ("/opt/homebrew/bin/codex".to_owned(), true);
     config.integrations.publish_status = true;
     assert_eq!(store.save(config.clone()).unwrap_or_else(|e| panic!("save: {e}")), config);
     assert_eq!(ConfigStore::new(store.path()).load(), config);
@@ -126,6 +127,8 @@ fn retired_keys_are_dropped_on_save_and_partial_objects_default_field_by_field()
     assert_eq!(saved["integrations"], json!({"publishStatus": false}), "a retired key is dropped");
     assert_eq!(saved["ui"]["defaultTab"], json!("terminal"), "the Tauri app's launch tab survives a save from this one");
     assert_eq!(saved["sessions"]["agy"]["autoApprove"], json!(true));
+    let codex = json!({"autoApprove": true, "sandbox": false, "binaryPath": ""});
+    assert_eq!(saved["sessions"]["codex"], codex, "a file from before Codex's block takes its defaults");
 }
 
 #[test]

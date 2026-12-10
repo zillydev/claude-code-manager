@@ -1,5 +1,5 @@
-//! Settings (⌘,): the dialog, its pickers' menus, and its text fields' drafts (a custom UI or Mono font, the agy
-//! binary), each saved on Return or blur and put back by Escape without closing the dialog. Every change saves the
+//! Settings (⌘,): the dialog, its pickers' menus, and its text fields' drafts (a custom UI or Mono font, the agy and
+//! codex binaries), each saved on Return or blur and put back by Escape without closing the dialog. Every change saves the
 //! whole document at once through `Shared::save_settings`, which every window restyles from.
 
 use ccm_domain::appearance::{self, MODES};
@@ -19,16 +19,18 @@ pub enum TextSetting {
     UiFont,
     MonoFont,
     AgyBinary,
+    CodexBinary,
 }
 
 impl TextSetting {
-    const ALL: [TextSetting; 3] = [TextSetting::UiFont, TextSetting::MonoFont, TextSetting::AgyBinary];
+    const ALL: [TextSetting; 4] = [TextSetting::UiFont, TextSetting::MonoFont, TextSetting::AgyBinary, TextSetting::CodexBinary];
 
     pub fn key(self) -> &'static str {
         match self {
             TextSetting::UiFont => "ui-font-custom",
             TextSetting::MonoFont => "mono-font-custom",
             TextSetting::AgyBinary => "agy-binary",
+            TextSetting::CodexBinary => "codex-binary",
         }
     }
 
@@ -38,6 +40,7 @@ impl TextSetting {
             TextSetting::UiFont => &c.typography.ui_font,
             TextSetting::MonoFont => &c.typography.mono_font,
             TextSetting::AgyBinary => &c.sessions.agy.binary_path,
+            TextSetting::CodexBinary => &c.sessions.codex.binary_path,
         }
     }
 
@@ -46,6 +49,7 @@ impl TextSetting {
             TextSetting::UiFont => c.typography.ui_font = value,
             TextSetting::MonoFont => c.typography.mono_font = value,
             TextSetting::AgyBinary => c.sessions.agy.binary_path = value,
+            TextSetting::CodexBinary => c.sessions.codex.binary_path = value,
         }
     }
 }
@@ -83,7 +87,7 @@ struct Draft {
 
 /// The Settings dialog's text fields, by `TextSetting`.
 #[derive(Clone, Debug, Default)]
-pub struct SettingsDrafts([Draft; 3]);
+pub struct SettingsDrafts([Draft; 4]);
 
 impl SettingsDrafts {
     pub fn edit(&self, field: TextSetting) -> &TextEdit {

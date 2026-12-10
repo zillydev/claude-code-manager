@@ -9,7 +9,7 @@ use crate::session::{Provider, SessionId};
 mod levels;
 mod snapshot;
 
-pub use levels::{EFFORTS, collapse_levels, split_level, split_unlisted};
+pub use levels::{CLAUDE_EFFORTS, EFFORTS, collapse_levels, split_level, split_unlisted};
 pub use snapshot::{Activity, ChatSnapshot, HostExit, TurnEnd, TurnFailure, TurnOutcome};
 
 /// A prompt's id: a UUID the client mints. Claude writes it as the prompt line's `uuid` in the session file, so a live
@@ -170,6 +170,10 @@ pub struct ChatInfo {
     /// started without `--model`, agy's `session/new` before any pick is set. Its user and project settings decide it.
     #[serde(default)]
     pub default_model: Option<String>,
+    /// `Some(false)` when the CLI cannot take a prompt mid-turn though its provider's can (a Codex without
+    /// `thread/queue/*`): the client holds such prompts until the turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_turn: Option<bool>,
 }
 
 impl ChatInfo {
@@ -195,6 +199,9 @@ pub struct ModelChoice {
     /// The versioned model an alias runs (Claude's `resolvedModel`: `opus` → `claude-opus-5-5`); none for Agy.
     #[serde(default)]
     pub resolved: Option<String>,
+    /// The level the model runs at when none is picked (Codex's `defaultReasoningEffort`); none where the CLI never says.
+    #[serde(default)]
+    pub default_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +238,11 @@ pub enum ChatEvent {
         #[serde(default)]
         effort: Option<String>,
         prompts: Vec<PromptId>,
+        /// The CLI files each of the message's blocks under its own `Settled` uuid as that block finishes, in any order
+        /// (Codex's rollout), so a block retires only once the transcript holds its uuid, never because a later block
+        /// is on disk; otherwise the file holds the message in stream order (Claude, Agy).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        settles_each: bool,
     },
     BlockStart {
         message_id: String,

@@ -1,5 +1,5 @@
 //! A new session's model menu before its first send, through `RealBackend`: showing a session of a provider nothing
-//! has cached asks its CLI (`initialize` and `agy models` as recorded), whose answer every window hears as
+//! has cached asks its CLI (`initialize`, `agy models` and `model/list` as recorded), whose answer every window hears as
 //! `Event::ProviderInfo` and `chat-info.rune.json` keeps, with no host started and no session file written.
 
 use ccm_core::persist::InfoStore;
@@ -18,7 +18,7 @@ fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn a_cold_snapshot_fills_each_providers_models_from_its_cli() {
     let mut rig = Rig::new();
     rig.window(MAIN);
-    for provider in [Provider::Claude, Provider::Agy] {
+    for provider in Provider::ALL {
         let session = rig.new_session(provider);
         rig.chat(&session, ChatCommand::Snapshot);
         let said = rig.until("the provider's info", |e| matches!(e, Event::ProviderInfo { info } if info.provider == provider));
@@ -28,7 +28,7 @@ fn a_cold_snapshot_fills_each_providers_models_from_its_cli() {
         assert_eq!(phases, 0, "no host started for {provider:?}");
     }
     let cached = InfoStore::new(rig.dirs().config.join("chat-info.rune.json")).load().unwrap_or_else(|e| panic!("{e}"));
-    assert!(cached.values().all(|i| !i.models.is_empty()) && cached.len() == 2, "{cached:?}");
+    assert!(cached.values().all(|i| !i.models.is_empty()) && cached.len() == 3, "{cached:?}");
     let dirs = rig.dirs();
     let written: Vec<_> = [files_under(&dirs.claude.join("projects")), files_under(&ccm_core::real::agy_store(&dirs.agy_home))].concat();
     assert_eq!(written, Vec::<std::path::PathBuf>::new(), "asking writes no session file");

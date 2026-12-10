@@ -5,6 +5,7 @@ use std::fmt;
 use crate::backend::request::{Answer, Permission, PermissionKind, Question, RequestAnswer, RequestBody, RequestCard, RequestSource};
 
 use super::build::{CLAUDE_ALLOW, CLAUDE_DENY};
+use super::codex::CODEX_CANCEL;
 
 /// What the driver writes for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +24,12 @@ pub enum AnswerPayload {
     AgyFormAccept { content: Vec<(String, FormValue)> },
     /// Elicitation `{action: "decline"}`.
     AgyFormDecline,
+    /// Codex's `{decision}` to an approval (an MCP tool's as `{action}`): one of `machines::request::CODEX_DECISIONS` or
+    /// `cancel`.
+    CodexDecision { decision: String },
+    /// Codex's `{answers: {<question id>: {answers}}}`: each answered question's chosen labels, then its typed text.
+    /// Empty for a dismissed card, which Codex reads as no answer.
+    CodexAnswers { answers: Vec<(String, Vec<String>)> },
 }
 
 /// One form field's value.
@@ -72,11 +79,20 @@ pub fn payload(card: &RequestCard, answer: &RequestAnswer) -> Result<AnswerPaylo
         (RequestBody::Questions { .. }, RequestAnswer::Dismiss { .. }) => Ok(match card.source {
             RequestSource::AgyForm => AnswerPayload::AgyFormDecline,
             RequestSource::AgyInteraction => AnswerPayload::AgyCancelled,
+            RequestSource::CodexQuestion => AnswerPayload::CodexAnswers { answers: Vec::new() },
             _ => AnswerPayload::ClaudeDeny { message: QUESTION_DISMISSED.into() },
         }),
         (RequestBody::Permission(p), RequestAnswer::Permit { option, reason }) => permit(card.source, p, option, reason.as_deref()),
         (RequestBody::Permission(p), RequestAnswer::Dismiss { reason, .. }) => match card.source {
             RequestSource::ClaudePermission => permit(card.source, p, CLAUDE_DENY, reason.as_deref()),
+            RequestSource::CodexApproval => Ok(AnswerPayload::CodexDecision {
+                decision: p
+                    .options
+                    .iter()
+                    .find(|o| o.kind == PermissionKind::RejectOnce)
+                    .map_or(CODEX_CANCEL, |o| o.id.as_str())
+                    .to_owned(),
+            }),
             _ => Ok(p
                 .options
                 .iter()
@@ -92,8 +108,10 @@ fn permit(source: RequestSource, p: &Permission, option: &str, reason: Option<&s
     if !p.options.iter().any(|o| o.id == option) {
         return err(format!("no option `{option}` on this permission"));
     }
-    if source != RequestSource::ClaudePermission {
-        return Ok(AnswerPayload::AgySelected { option: option.to_string() });
+    match source {
+        RequestSource::ClaudePermission => {}
+        RequestSource::CodexApproval => return Ok(AnswerPayload::CodexDecision { decision: option.to_string() }),
+        _ => return Ok(AnswerPayload::AgySelected { option: option.to_string() }),
     }
     let words = reason.map(str::trim).filter(|r| !r.is_empty());
     Ok(match (option, words) {
@@ -152,6 +170,16 @@ fn questions_payload(source: RequestSource, ordered: Vec<(&Question, &Answer)>) 
         RequestSource::AgyForm => {
             Ok(AnswerPayload::AgyFormAccept { content: ordered.into_iter().flat_map(|(q, a)| form_values(q, a)).collect() })
         }
+        RequestSource::CodexQuestion => Ok(AnswerPayload::CodexAnswers {
+            answers: ordered
+                .into_iter()
+                .map(|(q, a)| {
+                    let mut said: Vec<String> = q.options.iter().filter(|o| a.chosen.contains(&o.value)).map(|o| o.value.clone()).collect();
+                    said.extend(typed(a).map(str::to_owned));
+                    (q.key.clone(), said)
+                })
+                .collect(),
+        }),
         // Claude reads one string per question: the chosen labels, then the typed text, joined ", ".
         _ => Ok(AnswerPayload::ClaudeAnswers {
             answers: ordered

@@ -1,4 +1,5 @@
-//! A new session's provider chosen at its first send, on the installed CLIs: `NewSession` mints a session on no
+//! A new session's provider chosen at its first send, on the installed CLIs (Codex's mints its own id, so the session
+//! is followed through its rekey): `NewSession` mints a session on no
 //! provider, a send before `SetProvider` is refused and its prompt handed back, the provider set last before the first
 //! send is the one whose CLI answers it, and once that CLI ran `SetProvider` is refused. Only one send is a model turn.
 
@@ -12,8 +13,7 @@ use crate::scenarios::OK;
 pub fn chosen_at_send(provider: Provider) {
     let other = match provider {
         Provider::Claude => Provider::Agy,
-        Provider::Agy => Provider::Claude,
-        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
+        Provider::Agy | Provider::Codex => Provider::Claude,
     };
     let mut rig = Rig::minted("provider at send", provider);
     let early = rig.mark();

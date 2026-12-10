@@ -52,6 +52,8 @@ pub(super) struct Session {
     /// A closed host's driver, by generation, until its `Exit`: the file it still writes is synced against it
     /// (`Hosts::before_disk_delta`), but it takes no input.
     pub(super) closing: Option<(u64, Arc<dyn ChatDriver>)>,
+    /// The handed-back prompts the running host's CLI was told (`DriverSpec::returned`), until it ends.
+    pub(super) told: Vec<PromptId>,
 }
 
 impl Session {
@@ -77,6 +79,7 @@ impl Session {
             wants: Wants::default(),
             driver: None,
             closing: None,
+            told: Vec::new(),
         }
     }
 
@@ -166,6 +169,7 @@ fn stream(live: &LiveTurn) -> Vec<ChatEvent> {
                 model: b.model.clone(),
                 effort: b.effort.clone(),
                 prompts: Vec::new(),
+                settles_each: b.settles_each,
             });
         }
         let (message_id, index) = (b.message_id.clone(), b.index);

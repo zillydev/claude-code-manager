@@ -21,6 +21,49 @@ pub fn agy_trace(name: &str) -> String {
     format!("{}/tests/fixtures/agy-wire/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))
 }
 
+/// `tests/fixtures/codex-wire/<name>.jsonl`.
+pub fn codex_trace(name: &str) -> String {
+    format!("{}/tests/fixtures/codex-wire/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A `/bin/sh` `codex app-server` at `at` playing `trace` in order: each line the client wrote is read (its content
+/// unchecked) and kept in `<at>.stdin`, each line Codex wrote is printed, and it then waits for stdin's end. Its argv goes
+/// to `<at>.argv` and its `CODEX_HOME` to `<at>.home`.
+pub fn codex_stand_in(at: &Path, trace: &str) -> PathBuf {
+    codex_stand_in_acting(at, trace, &[], "")
+}
+
+/// `codex_stand_in` over `trace` with each recorded id in `swaps` replaced by the test's own, running the shell `act`
+/// right before it answers the client's call (the reply to request id 2), as Codex moves or writes a rollout then.
+pub fn codex_stand_in_acting(at: &Path, trace: &str, swaps: &[(&str, &str)], act: &str) -> PathBuf {
+    let mut text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    for (recorded, live) in swaps {
+        text = text.replace(recorded, live);
+    }
+    let mut body = format!("echo \"$@\" > '{0}.argv'\necho \"$CODEX_HOME\" > '{0}.home'\n", at.display());
+    for line in text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{trace}: {e}"))) {
+        match line["dir"].as_str() {
+            Some("out") => body.push_str(&format!("IFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> '{}.stdin'\n", at.display())),
+            _ => {
+                let msg = &line["msg"];
+                if msg["id"] == 2 && msg.get("method").is_none() {
+                    body.push_str(act);
+                    body.push('\n');
+                }
+                body.push_str(&format!("cat <<'LINE'\n{msg}\nLINE\n"));
+            }
+        }
+    }
+    body.push_str("cat > /dev/null");
+    script(at, &body)
+}
+
+/// The lines a `codex_stand_in` at `at` read, as JSON.
+pub fn codex_heard(at: &Path) -> Vec<Value> {
+    let kept = std::fs::read_to_string(format!("{}.stdin", at.display())).unwrap_or_default();
+    kept.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+}
+
 /// The output `agy models` gave on agy 1.5.23.
 pub fn agy_models() -> String {
     format!("{}/tests/fixtures/agy-wire/models-1.5.23.txt", env!("CARGO_MANIFEST_DIR"))

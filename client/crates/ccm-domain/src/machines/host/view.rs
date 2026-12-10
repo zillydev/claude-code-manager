@@ -1,6 +1,8 @@
 //! The join of the live fold with the settled transcript, 1-to-1. The session file is append-only and the live fold
 //! is in the file's order, so the moment the file holds any live item, it holds every item before it too: the shown
-//! part of the fold is always a prefix, and what draws under the transcript is the rest, in the same order.
+//! part of the fold is a prefix, and what draws under the transcript is the rest, in the same order. A block whose
+//! message `settles_each` (Codex files each item as it finishes, so one started earlier can land later) is the
+//! exception: it retires only once the file holds its own uuid.
 
 use std::collections::{HashMap, HashSet};
 
@@ -92,7 +94,11 @@ impl Held {
     }
 
     fn holds_block(&self, b: &LiveBlock) -> bool {
-        b.uuid.as_deref().is_some_and(|u| self.shown.contains(u)) || b.index < self.lines.get(b.message_id.as_str()).copied().unwrap_or(0)
+        self.holds_uuid(b) || b.index < self.lines.get(b.message_id.as_str()).copied().unwrap_or(0)
+    }
+
+    fn holds_uuid(&self, b: &LiveBlock) -> bool {
+        b.uuid.as_deref().is_some_and(|u| self.shown.contains(u))
     }
 
     fn holds_prompt(&self, p: &LivePrompt) -> bool {
@@ -109,7 +115,8 @@ impl LiveTurn {
     pub fn view<'a>(&'a self, turns: &'a [Turn]) -> Vec<ViewItem<'a>> {
         let held = Held::of(turns, self);
         let cut = self.cut(&held);
-        let mut rest: Vec<(u64, Live<'a>)> = self.blocks.iter().filter(|b| b.order > cut).map(|b| (b.order, Live::Block(b))).collect();
+        let mut rest: Vec<(u64, Live<'a>)> =
+            self.blocks.iter().filter(|b| !retires(b, &held, cut)).map(|b| (b.order, Live::Block(b))).collect();
         rest.extend(self.prompts.iter().filter_map(|p| p.taken.filter(|at| *at > cut).map(|at| (at, Live::Prompt(p)))));
         rest.extend(self.outputs.iter().filter(|o| o.order > cut).map(|o| (o.order, Live::Output(o))));
         rest.sort_by_key(|(order, _)| *order);
@@ -140,7 +147,7 @@ impl LiveTurn {
         let held = Held::of(turns, self);
         let cut = self.cut(&held);
         let (blocks, prompts, outputs) = (self.blocks.len(), self.prompts.len(), self.outputs.len());
-        self.blocks.retain(|b| b.order > cut);
+        self.blocks.retain(|b| !retires(b, &held, cut));
         self.outputs.retain(|o| o.order > cut);
         // A queued prompt the file already shows was taken and written before its `Started` reached the window.
         self.prompts.retain(|p| !held.holds_prompt(p) && p.taken.is_none_or(|at| at > cut));
@@ -154,6 +161,12 @@ impl LiveTurn {
         let outputs = self.outputs.iter().filter(|o| held.holds_output(o)).map(|o| o.order);
         blocks.chain(prompts).chain(outputs).max().unwrap_or(0)
     }
+}
+
+/// Whether the transcript holds `b`: by its own uuid alone when its message `settles_each`, else by its place before
+/// `cut`.
+fn retires(b: &LiveBlock, held: &Held, cut: u64) -> bool {
+    if b.settles_each { held.holds_uuid(b) } else { b.order <= cut }
 }
 
 /// Whether Claude writes `next` in the same line as `prev`: both taken at the same turn's start.

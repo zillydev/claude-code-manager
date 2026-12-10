@@ -1,21 +1,87 @@
 //! Codex's picture cases: the sidebar with all three providers' marks, the list narrowed to Codex, a Codex transcript
-//! read only with its tool cards, a fork's parent turns above its marker, and a fork whose parent is gone.
+//! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
+//! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
+//! Claude one, Codex's permission card (a patch to approve) and question card, and a prompt on Codex's queue in the
+//! tray while a turn runs.
 
 use super::Case;
-use crate::support::{Seed, TestApp, reveal, settle};
+use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, settle};
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 5] = [
+pub const CASES: [Case; 10] = [
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
-    Case { name: "codex-transcript", seed: codex, setup: |app, _| open(app, "codex-mixed"), shows: &["read-only-banner"], sidebar: false },
+    Case { name: "codex-transcript", seed: codex, setup: |app, _| open(app, "codex-mixed"), shows: &["composer"], sidebar: false },
+    Case {
+        name: "chat-codex-streaming",
+        seed: streaming,
+        setup: streamed,
+        shows: &["composer", "activity-mark", "chat-action"],
+        sidebar: false,
+    },
     Case { name: "codex-fork", seed: codex, setup: fork, shows: &["fork-marker"], sidebar: false },
     Case { name: "codex-fork-orphan", seed: orphan, setup: |app, _| open(app, "codex-fork"), shows: &["fork-marker"], sidebar: false },
+    Case {
+        name: "delete-confirm-codex",
+        seed: codex,
+        setup: delete_confirm,
+        shows: &["delete-dialog", "delete-trash", "delete-archive", "delete-confirm"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-permission-codex",
+        seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-patch-0.175.0")),
+        setup: |app, _| asked(app, crate::chat::codex::PATCH_PROMPT),
+        shows: &["chat-card", "card-title", "card-diff", "card-option-2"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-question-codex",
+        seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-question-0.175.0")),
+        setup: |app, _| asked(app, crate::chat::codex::QUESTION_PROMPT),
+        shows: &["chat-card", "card-header", "card-option-1", "card-keys"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-queue-codex",
+        seed: || crate::chat::codex::seed(Replay::new("codex-wire/queue-drain-0.175.0").hold("ended", "turn/completed")),
+        setup: queued,
+        shows: &["queue-tray", "composer", "chat-action"],
+        sidebar: false,
+    },
 ];
+
+/// A new session's first Codex turn running, a second prompt waiting on Codex's queue in the tray.
+fn queued(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::codex_queue::running_on(app, crate::chat::codex_queue::SLEEP_4);
+    crate::chat::codex_queue::queue(app, crate::chat::codex_queue::TWO);
+    app.hold("ended");
+    settle(&mut app.rt);
+}
+
+/// A new session's first prompt sent on Codex, its card waiting.
+fn asked(app: &mut TestApp, prompt: &str) {
+    crate::chat::codex::first_send(app, prompt);
+    app.pump_until("Codex's card", |rt| rt.find("card-option-0").is_some());
+    settle(&mut app.rt);
+}
 
 fn codex() -> Seed {
     Seed::new().with_codex()
+}
+
+/// Every `codex app-server` playing the recorded tool turn, held before it completes.
+fn streaming() -> Seed {
+    crate::chat::codex::seed(Replay::new("codex-wire/turn-tools-0.175.0").hold("ended", "turn/completed"))
+}
+
+/// A new session's first prompt sent on Codex, its four calls streamed live under the composer.
+fn streamed(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::codex::first_send(app, crate::chat::codex::TOOLS_PROMPT);
+    app.hold("ended");
+    app.pump_until("every call live", |rt| crate::chat::codex::live_tools(rt).len() == 4);
+    settle(&mut app.rt);
 }
 
 /// The Codex sessions beside one Claude session and the Antigravity ones, so each provider's mark shows in the first rows.
@@ -70,5 +136,16 @@ fn filtered(app: &mut TestApp, _: (f32, f32)) {
 fn fork(app: &mut TestApp, _: (f32, f32)) {
     open(app, "codex-fork");
     reveal(&mut app.rt, "fork-marker");
+    settle(&mut app.rt);
+}
+
+/// A Codex session and a Claude one picked for Delete, so the confirm says where each goes.
+fn delete_confirm(app: &mut TestApp, _: (f32, f32)) {
+    for name in ["codex-commands", "inbox/discovery"] {
+        let row = app.row(name);
+        reveal(&mut app.rt, &row);
+        click_with(&mut app.rt, &row, CMD);
+    }
+    click(&mut app.rt, "bulk-delete");
     settle(&mut app.rt);
 }

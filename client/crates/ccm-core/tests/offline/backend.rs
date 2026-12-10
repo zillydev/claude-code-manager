@@ -5,6 +5,7 @@
 //! passing run never reaches.
 
 mod chat;
+mod codex;
 mod commands;
 mod composer;
 mod list;
@@ -93,12 +94,14 @@ impl Rig {
         let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let dir = tmp.path().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
         let dirs = Dirs::under(&dir);
-        for d in [&dirs.claude, &dirs.agy_home, &dirs.config, &dirs.work, &dirs.bin] {
+        for d in [&dirs.claude, &dirs.agy_home, &dirs.codex_root, &dirs.config, &dirs.work, &dirs.bin] {
             std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
         }
         let agy = format!("[ \"$1\" = models ] && exec cat '{}'\nexec '{REPLAY}' '{}' \"$@\"", agy_models(), agy_trace("acp-session"));
         let mut settings = Config::default();
         settings.sessions.agy.binary_path = script(&dirs.bin.join("agy"), &agy).display().to_string();
+        let codex = crate::cli::codex_stand_in(&dirs.bin.join("codex"), &crate::cli::codex_trace("model-list-0.175.0"));
+        settings.sessions.codex.binary_path = codex.display().to_string();
         ConfigStore::new(dirs.config.join("config.json")).save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
         let opener = Arc::new(RecordingOpener::new());
         let mut config = RealConfig {

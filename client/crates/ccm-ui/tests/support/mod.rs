@@ -97,6 +97,7 @@ enum Play {
     Fixture(String),
     AnyClaude,
     Agy,
+    Codex,
 }
 
 impl Seed {
@@ -201,6 +202,12 @@ impl Seed {
         self
     }
 
+    /// `play` for every `codex app-server` a host starts (Codex is started without its thread's id).
+    pub fn replay_codex(mut self, play: Replay) -> Seed {
+        self.plays.push((Play::Codex, play));
+        self
+    }
+
     /// The backend's clock at `ms` when the app starts.
     pub fn clock(mut self, ms: i64) -> Seed {
         self.clock = ms;
@@ -256,6 +263,7 @@ impl Seed {
                     Play::Fixture(name) => For::Session(id_of(&ids, &name).to_owned()),
                     Play::AnyClaude => For::AnyClaude,
                     Play::Agy => For::Agy,
+                    Play::Codex => For::Codex,
                 };
                 (who, replay)
             })
@@ -265,6 +273,7 @@ impl Seed {
         let holds = replay::install(&cli, &by_id);
         let mut config_doc = Config::default();
         config_doc.sessions.agy.binary_path = cli.join("agy").display().to_string();
+        config_doc.sessions.codex.binary_path = cli.join("codex").display().to_string();
         settings.into_iter().for_each(|edit| edit(&mut config_doc));
         ConfigStore::new(config.config_json()).save(config_doc).unwrap_or_else(|e| panic!("config.json: {e}"));
         if !meta.is_empty() {
@@ -324,7 +333,11 @@ impl Seed {
             let loaded = |rt: &Runtime<State>| {
                 let data = rt.state.data();
                 let composer = data.versions.composer > 0;
-                data.settings.is_some() && data.meta_rev.is_some() && data.agy.is_some() && composer && (empty || !data.rows.is_empty())
+                data.settings.is_some()
+                    && data.meta_rev.is_some()
+                    && data.programs.len() == 2
+                    && composer
+                    && (empty || !data.rows.is_empty())
             };
             app.pump_until("the session list, settings, meta and drafts", loaded);
             // The list mounts its rows past the fold over the next frames; a user's first look is at the settled view.

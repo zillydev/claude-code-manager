@@ -1,8 +1,8 @@
 //! `model.test.ts`'s chip, rows, effort steps and panel keys, with what a live change writes and sends and what ⌘↵
-//! saves, for Claude's recorded model list and Agy's collapsed one.
+//! saves, for Claude's recorded model list, Agy's collapsed one and Codex's `model/list`.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{Applied, ChatCommand, ChatInfo, ModelChoice};
+use ccm_domain::backend::chat::{Applied, CLAUDE_EFFORTS, ChatCommand, ChatInfo, ModelChoice};
 use ccm_domain::backend::composer::Pick;
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
 
@@ -11,9 +11,10 @@ use crate::chat::keys::Press;
 
 const C: Provider = Provider::Claude;
 const A: Provider = Provider::Agy;
+const X: Provider = Provider::Codex;
 
 fn model(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {
-    ModelChoice { id: id.into(), label: label.into(), efforts: strs(efforts), description: None, resolved: None }
+    ModelChoice { id: id.into(), label: label.into(), efforts: strs(efforts), description: None, resolved: None, default_effort: None }
 }
 
 fn claude(id: &str, resolved: &str, label: &str, about: &str, efforts: &[&str]) -> ModelChoice {
@@ -23,15 +24,24 @@ fn claude(id: &str, resolved: &str, label: &str, about: &str, efforts: &[&str]) 
 /// Claude 2.1.340's `initialize` models (`model-settings.jsonl`), the first eight.
 fn models() -> Vec<ModelChoice> {
     vec![
-        claude("default", "claude-opus-5-5", "Default (recommended)", "Opus 5.5 · Best for everyday, complex tasks", &EFFORTS),
-        claude("opus", "claude-opus-5-5", "Opus 5.5", "For complex work and everyday tasks", &EFFORTS),
-        claude("fable", "claude-fable-5-2", "Fable 5.2", "For your toughest challenges", &EFFORTS),
-        claude("sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "Most efficient for simpler tasks", &EFFORTS),
-        claude("haiku", "claude-haiku-5-5", "Haiku 5.5", "Fastest for quick answers", &EFFORTS),
-        claude("claude-fable-5-1", "claude-fable-5-1", "Fable 5.1", "Most capable for your hardest tasks", &EFFORTS),
+        claude("default", "claude-opus-5-5", "Default (recommended)", "Opus 5.5 · Best for everyday, complex tasks", &CLAUDE_EFFORTS),
+        claude("opus", "claude-opus-5-5", "Opus 5.5", "For complex work and everyday tasks", &CLAUDE_EFFORTS),
+        claude("fable", "claude-fable-5-2", "Fable 5.2", "For your toughest challenges", &CLAUDE_EFFORTS),
+        claude("sonnet", "claude-sonnet-5-5", "Sonnet 5.5", "Most efficient for simpler tasks", &CLAUDE_EFFORTS),
+        claude("haiku", "claude-haiku-5-5", "Haiku 5.5", "Fastest for quick answers", &CLAUDE_EFFORTS),
+        claude("claude-fable-5-1", "claude-fable-5-1", "Fable 5.1", "Most capable for your hardest tasks", &CLAUDE_EFFORTS),
         claude("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", "Fastest for quick answers", &[]),
         claude("claude-opus-4-6", "claude-opus-4-6", "Opus 4.6", "Best for everyday, complex tasks", &["low", "medium", "high", "max"]),
     ]
+}
+
+/// codex-cli 0.175.0's `model/list`, the first and the last: six levels at `low` by default, five at `medium`.
+fn codex_models() -> Vec<ModelChoice> {
+    let codex = |id: &str, label: &str, efforts: &[&str], default: &str| ModelChoice {
+        default_effort: Some(default.into()),
+        ..model(id, label, efforts)
+    };
+    vec![codex("gpt-6.2-sol", "GPT-6.2-Sol", &EFFORTS, "low"), codex("gpt-5.6-luna", "GPT-5.6-Luna", &CLAUDE_EFFORTS, "medium")]
 }
 
 /// agy 1.5.27's models, collapsed: one row per model, its levels as efforts.
@@ -69,10 +79,47 @@ fn the_chip_names_the_resolved_model_never_a_bare_alias() {
     assert_eq!(chip_text(&[], &unpicked, false), "Fable 5.2", "the model the CLI runs it on");
     let default_picked = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, Some(&pick(Some("default"), None))) };
     assert_eq!(chip_text(&[], &default_picked, false), "Opus 5.5", "the default row is the CLI's default");
-    let old_cache = vec![model("opus", "Opus", &EFFORTS)];
+    let old_cache = vec![model("opus", "Opus", &CLAUDE_EFFORTS)];
     assert_eq!(chip_text(&old_cache, &opus, false), "Opus · medium", "a list from before `resolved`: its label");
     assert_eq!((CHIP_TOOLTIP, CHIP_NAME), ("Model and effort (⌥P)", "Model and effort"));
-    assert_eq!(EFFORTS.iter().filter_map(|e| effort_glyph(e)).collect::<String>(), "○◐●◉◈");
+    assert_eq!(EFFORTS, ["low", "medium", "high", "xhigh", "max", "ultra"]);
+    assert_eq!(EFFORTS.iter().filter_map(|e| effort_glyph(e)).collect::<String>(), "○◐●◉◈❖");
+    assert_eq!(effort_glyph("zany"), None, "a level outside EFFORTS draws no glyph");
+}
+
+#[test]
+fn an_unpicked_codex_session_shows_its_models_default_level() {
+    let m = codex_models();
+    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_default_effort(&m);
+    assert_eq!((unpicked.effort.as_deref(), unpicked.level()), (None, Some("low")), "shown, never picked");
+    assert_eq!(chip_text(&m, &unpicked, false), "GPT-6.2-Sol · low");
+    let luna = shown(X, None, Some(&pick(Some("gpt-5.6-luna"), None))).with_default_effort(&m);
+    assert_eq!(chip_text(&m, &luna, false), "GPT-5.6-Luna · medium", "the picked model's own default");
+    let picked = shown(X, None, Some(&pick(Some("gpt-6.2-sol"), Some("ultra")))).with_default_effort(&m);
+    assert_eq!(chip_text(&m, &picked, false), "GPT-6.2-Sol · ultra", "a pick wins");
+    assert_eq!(shown(X, None, None).ultracode, None, "Codex has no ultracode");
+    let info = ChatInfo { provider: X, models: m.clone(), default_model: Some("gpt-6.2-sol".into()), ..ChatInfo::default() };
+    assert_eq!(default_text(X, None, Some(&info)), "GPT-6.2-Sol · low", "the footer names the default level too");
+    let claude = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) }.with_default_effort(&models());
+    assert_eq!(claude.level(), None, "Claude says no default level");
+}
+
+#[test]
+fn a_default_level_is_stepped_and_pressed_from_where_it_shows() {
+    let m = codex_models();
+    let rows = menu_rows(&m, None);
+    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_default_effort(&m);
+    let ticked = current_row(&rows, None, unpicked.default_model.as_deref());
+    assert_eq!(ticked, Some(0));
+    assert_eq!(sent(live(&Change::Step(true), &rows, ticked, &unpicked, 1)), [ChatCommand::SetEffort { effort: Some("medium".into()) }]);
+    assert_eq!(live(&Change::Effort("low".into()), &rows, ticked, &unpicked, 1), None, "already the level shown");
+    assert_eq!(
+        sent(live(&Change::Effort("ultra".into()), &rows, ticked, &unpicked, 1)),
+        [ChatCommand::SetEffort { effort: Some("ultra".into()) }]
+    );
+    let to_luna = live(&Change::Model(1), &rows, ticked, &unpicked, 1).unwrap_or_else(|| panic!("a change"));
+    assert_eq!(to_luna.pick.effort, None, "the next model runs at its own default");
+    assert_eq!(saved(&rows, ticked, &unpicked, 1).effort, None, "⌘↵ keeps the default a default");
 }
 
 #[test]
@@ -144,7 +191,7 @@ fn rows_add_the_model_in_use_the_cli_did_not_list() {
 
 #[test]
 fn efforts_fit_and_step_within_what_a_model_takes() {
-    let all = strs(&EFFORTS);
+    let all = strs(&CLAUDE_EFFORTS);
     let opus46 = strs(&["low", "medium", "high", "max"]);
     assert_eq!(fit(&opus46, Some("xhigh")).as_deref(), Some("high"));
     assert_eq!(fit(&opus46, Some("max")).as_deref(), Some("max"));
@@ -160,6 +207,16 @@ fn efforts_fit_and_step_within_what_a_model_takes() {
     assert_eq!(step_level(&all, None, true).as_deref(), Some("medium"));
     assert_eq!(step_level(&strs(&["low", "high"]), None, true).as_deref(), Some("low"), "no medium: the first");
     assert_eq!(step_level(&[], None, true), None);
+    let six = strs(&EFFORTS);
+    let five = strs(&CLAUDE_EFFORTS);
+    assert_eq!(fit(&five, Some("ultra")).as_deref(), Some("max"), "a five-level model takes ultra as max");
+    assert_eq!(fit(&six, Some("ultra")).as_deref(), Some("ultra"));
+    assert_eq!(fit(&six, Some("max")).as_deref(), Some("max"));
+    assert_eq!(step_level(&six, Some("max"), true).as_deref(), Some("ultra"));
+    assert_eq!(step_level(&five, Some("ultra"), false).as_deref(), Some("max"));
+    let odd = strs(&["low", "zany", "high"]);
+    assert_eq!(fit(&odd, Some("zany")).as_deref(), Some("zany"), "a level outside EFFORTS is itself");
+    assert_eq!(step_level(&odd, Some("zany"), true).as_deref(), Some("high"), "and keeps the CLI's place");
 }
 
 fn key(k: Key, mods: Mods) -> KeyEvent {
@@ -203,8 +260,11 @@ fn panel_keys_pick_highlight_step_save_and_close() {
     let command = Mods { cmd: true, logo: true, ..Mods::default() };
     assert_eq!(act(&menu, &rows, &key(Key::Enter, command), false), Some(MenuAction::SaveDefault), "⌘↵");
     assert_eq!(act(&menu, &rows, &key(Key::Enter, command), true), Some(MenuAction::Swallow));
-    assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), false), Some(MenuAction::Tab));
-    assert_eq!(act(&menu, &[], &key(Key::Tab, Mods::default()), false), Some(MenuAction::Tab), "a tab with no models still switches");
+    assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), false), Some(MenuAction::Tab { back: false }));
+    let tab = Some(MenuAction::Tab { back: false });
+    assert_eq!(act(&menu, &[], &key(Key::Tab, Mods::default()), false), tab, "a tab with no models still switches");
+    let shift_tab = act(&menu, &rows, &key(Key::Tab, Mods { shift: true, ..Mods::default() }), false);
+    assert_eq!(shift_tab, Some(MenuAction::Tab { back: true }), "⇧Tab goes back");
     assert_eq!(act(&menu, &rows, &key(Key::Tab, Mods::default()), true), Some(MenuAction::Swallow), "a held Tab switches once");
     let shift = Mods { shift: true, ..Mods::default() };
     assert_eq!(act(&menu, &rows, &key(Key::Down, shift), false), Some(MenuAction::Highlight(2)), "Shift rides on the arrows");
@@ -356,4 +416,5 @@ fn slash_model_and_effort_open_the_panel_and_its_words() {
     assert_eq!(more_label(1), "More models (1)");
     assert_eq!(no_effort_line("Haiku 4.5"), "Haiku 4.5 has no effort setting");
     assert_eq!(no_models_line(A), "Antigravity hasn't reported its models yet. Send a message, then try again.");
+    assert_eq!(no_models_line(X), "Codex hasn't reported its models yet. Send a message, then try again.");
 }

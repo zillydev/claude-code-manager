@@ -7,6 +7,8 @@
 //! is logged, so a case counts what the CLI was sent: its answers and its prompts.
 
 mod cards;
+pub mod codex;
+pub mod codex_queue;
 mod elsewhere;
 mod faults;
 mod handover;

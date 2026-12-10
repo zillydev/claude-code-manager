@@ -310,3 +310,34 @@ fn the_agy_binary_says_which_agy_it_runs_or_why_none() {
     enter(&mut app.rt);
     app.pump_until("why none runs", |rt| says(rt).contains("/nope/agy is not an executable"));
 }
+
+/// The Codex hint says what the two checkboxes make Codex do now, never a setting and its alternative.
+#[test]
+fn the_codex_hint_says_what_codex_does_for_each_pair_of_checkboxes() {
+    let says = |rt: &Runtime<State>| elements(rt).text("codex-hint").map(str::to_owned).unwrap_or_default();
+    let after = " Applies to sessions started after the change.";
+    let mut app = opened(ROOMY);
+    let want = format!(
+        "Codex runs commands without asking (approvalPolicy never) and with full disk and network access (sandbox \
+         danger-full-access).{after}"
+    );
+    assert_eq!(says(&app.rt), want, "the defaults: auto-approve on, sandbox off");
+    saves(&mut app, "setting-codex-sandbox", |c| c.sessions.codex.sandbox = true);
+    let want = format!(
+        "Codex runs commands without asking (approvalPolicy never) and writes only inside the session's folder (sandbox \
+         workspace-write).{after}"
+    );
+    assert_eq!(says(&app.rt), want);
+    saves(&mut app, "setting-codex-auto-approve", |c| c.sessions.codex.auto_approve = false);
+    let want = format!(
+        "Codex asks before commands that need approval (approvalPolicy on-request) and writes only inside the session's \
+         folder (sandbox workspace-write).{after}"
+    );
+    assert_eq!(says(&app.rt), want);
+    saves(&mut app, "setting-codex-sandbox", |c| c.sessions.codex.sandbox = false);
+    let want = format!(
+        "Codex asks before commands that need approval (approvalPolicy on-request) and runs them with full disk and \
+         network access (sandbox danger-full-access).{after}"
+    );
+    assert_eq!(says(&app.rt), want);
+}

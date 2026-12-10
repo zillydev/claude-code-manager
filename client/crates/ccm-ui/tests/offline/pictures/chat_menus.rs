@@ -1,7 +1,8 @@
 //! The chat box's menus' picture cases on a session its own host ran (so the box knows the commands and models that CLI
 //! listed): the slash menu, a command's ghost after ⇥, the model panel from ⌥P with ultracode off and turned on, its
 //! footer after ⌘↵, an Antigravity session's panel (one row per model, its levels on the Effort strip), the panel over a
-//! tall draft, the keys sheet, and a new session's model panel and its tabs before any send.
+//! tall draft, the keys sheet, and a new session's model panel and its tabs before any send, Codex's tab among them at
+//! every window size (`EVERY_SIZE`): its six levels on one line, `ultra` inside the panel however narrow.
 
 use ccm_domain::Provider;
 use ccm_domain::SessionState::Idle;
@@ -11,7 +12,7 @@ use rune::{Key, Mods};
 use super::Case;
 use super::chat::{assert_narrow, replied};
 use crate::chat::model_chip::{cached_default, unpicked};
-use crate::chat::start_tabs::both_cached;
+use crate::chat::start_tabs::{both_cached, three_cached};
 use crate::chat::{HOSTED, enter};
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
@@ -80,6 +81,24 @@ pub const CASES: [Case; 12] = [
         seed: cached_default,
         setup: chip_default,
         shows: &["model-chip", "chip-text", "start-title"],
+        sidebar: false,
+    },
+];
+
+/// Codex's tab on a start screen, at every window size: at medium in the default type, and at ultra in 13 pt type.
+pub const EVERY_SIZE: [Case; 2] = [
+    Case {
+        name: "chat-start-codex-tab",
+        seed: three_cached,
+        setup: |app, _| codex_tab(app, "medium"),
+        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-ultra", "model-default"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-model-codex",
+        seed: three_cached,
+        setup: |app, _| codex_tab(app, "ultra"),
+        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-ultra", "model-default", "chip-text"],
         sidebar: false,
     },
 ];
@@ -189,6 +208,26 @@ fn start_agy_tab(app: &mut TestApp, size: (f32, f32)) {
     press(&mut app.rt, Key::Tab, Mods::default());
     settle(&mut app.rt);
     assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+}
+
+/// A new session's start screen with every provider cached, ⌥P, Tab twice: Codex's tab, at `level` pressed on its strip,
+/// whose last level lies inside the panel.
+pub(super) fn codex_tab(app: &mut TestApp, level: &str) {
+    let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(&cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    click(&mut app.rt, "composer");
+    option_p(app);
+    press(&mut app.rt, Key::Tab, Mods::default());
+    press(&mut app.rt, Key::Tab, Mods::default());
+    settle(&mut app.rt);
+    click(&mut app.rt, &format!("level-{level}"));
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
+    assert!(app.rt.state.chat_chip(false).ends_with(level), "{}", app.rt.state.chat_chip(false));
+    let ([x, _, w, _], [px, _, pw, _]) = (rect(&app.rt, "level-ultra"), rect(&app.rt, "model-menu"));
+    assert!(x >= px && x + w <= px + pw, "every effort level fits inside the panel: ultra at {x}+{w}, the panel {px}+{pw}");
 }
 
 /// The Claude panel with ultracode turned on by U.

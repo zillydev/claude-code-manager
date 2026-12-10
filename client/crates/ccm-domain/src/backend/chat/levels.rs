@@ -3,12 +3,19 @@
 
 use super::ModelChoice;
 
-/// Effort levels, lowest first: Claude's `effort` and agy's `thought_level` alike.
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Effort levels, lowest first: Claude's `effort`, agy's `thought_level` and Codex's `effort` alike. Claude takes the
+/// first five (`CLAUDE_EFFORTS`); only Codex lists `ultra`.
+pub const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// `gemini-4-neon-high` → (`gemini-4-neon`, `high`); an id with no level after its last `-` is itself with none.
+/// The levels Claude's `--effort` and `effortLevel` take.
+pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The thinking levels agy's leveled model ids end in.
+const AGY_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// `gemini-4-neon-high` → (`gemini-4-neon`, `high`); an id with no agy level after its last `-` is itself with none.
 pub fn split_level(id: &str) -> (&str, Option<&'static str>) {
-    for level in EFFORTS {
+    for level in AGY_LEVELS {
         if let Some(base) = id.strip_suffix(level).and_then(|m| m.strip_suffix('-'))
             && !base.is_empty()
         {
@@ -42,6 +49,7 @@ pub fn collapse_levels(models: Vec<ModelChoice>) -> Vec<ModelChoice> {
                 efforts: vec![level.to_owned()],
                 description: model.description.clone(),
                 resolved: None,
+                default_effort: None,
             }),
         }
     }
@@ -65,7 +73,7 @@ mod tests {
     use super::*;
 
     fn choice(id: &str, label: &str) -> ModelChoice {
-        ModelChoice { id: id.into(), label: label.into(), efforts: Vec::new(), description: None, resolved: None }
+        ModelChoice { id: id.into(), label: label.into(), efforts: Vec::new(), description: None, resolved: None, default_effort: None }
     }
 
     fn row(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {
@@ -98,6 +106,12 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)";
         assert_eq!(split_level("gemini-pro-orchestrator-neon"), ("gemini-pro-orchestrator-neon", None));
         assert_eq!(split_level("high"), ("high", None));
         assert_eq!(split_level("-high"), ("-high", None));
+    }
+
+    #[test]
+    fn an_agy_id_ending_in_ultra_is_a_model_of_its_own() {
+        assert_eq!(split_level("gemini-x-ultra"), ("gemini-x-ultra", None));
+        assert_eq!(split_unlisted(&[], "gemini-x-ultra"), ("gemini-x-ultra", None));
     }
 
     #[test]

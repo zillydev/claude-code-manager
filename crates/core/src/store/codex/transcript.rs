@@ -95,8 +95,8 @@ fn turns_of(r: &Reading, load_images: bool) -> Vec<RenderedTurn> {
                 effort: info.effort.clone(),
                 blocks: t.parts.iter().filter_map(|p| block(p, load_images)).collect(),
                 edit_uuid: uuid.clone(),
-                // A fork keeps the whole Codex turn: `thread/fork`'s `lastTurnId`.
-                fork_uuid: info.codex_turn.clone(),
+                // `thread/fork`'s `lastTurnId`, on the reply ending a Codex turn that ended; empty offers no fork.
+                fork_uuid: if info.forks_here { info.codex_turn.clone() } else { String::new() },
                 uuid,
                 edit_index: i,
                 fork_index: i,
@@ -109,7 +109,8 @@ fn turns_of(r: &Reading, load_images: bool) -> Vec<RenderedTurn> {
                 text: texts(&t.parts),
                 images: Vec::new(),
                 edit_uuid: uuid.clone(),
-                fork_uuid: uuid.clone(),
+                // A prompt names no Codex turn that `thread/fork` could keep.
+                fork_uuid: String::new(),
                 uuid,
                 edit_index: i,
                 fork_index: i,

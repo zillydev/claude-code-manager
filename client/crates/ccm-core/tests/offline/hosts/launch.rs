@@ -154,6 +154,7 @@ fn agy_rows() -> ChatInfo {
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
         description: None,
         resolved: None,
+        default_effort: None,
     };
     let models = vec![
         row("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
@@ -195,7 +196,14 @@ fn a_claude_model_without_levels_drops_the_effort() {
     let s = h.session(Provider::Claude);
     h.send(&s, MAIN, "go");
     let first = next(&started);
-    let haiku = ModelChoice { id: "haiku".into(), label: "Haiku".into(), efforts: Vec::new(), description: None, resolved: None };
+    let haiku = ModelChoice {
+        id: "haiku".into(),
+        label: "Haiku".into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: None,
+        default_effort: None,
+    };
     first.say(ChatEvent::Info { info: ChatInfo { models: vec![haiku], ..super::claude_info() } });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("max".into()) });
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("haiku".into()) });
@@ -234,6 +242,7 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
         model: Some("opus".into()),
         effort: Some("high".into()),
         prompts: vec![prompt.clone()],
+        settles_each: false,
     });
     host.say(ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
     for text in ["hel", "lo"] {
@@ -251,7 +260,13 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let ChatEvent::Snapshot { snapshot } = snap.event else { panic!() };
     assert_eq!((snapshot.run, snapshot.prompts), (RunState::Running, vec![(prompt, "go".to_string(), PromptStage::Started)]));
     let stream = vec![
-        ChatEvent::StreamStart { message_id: "m1".into(), model: Some("opus".into()), effort: Some("high".into()), prompts: Vec::new() },
+        ChatEvent::StreamStart {
+            message_id: "m1".into(),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            prompts: Vec::new(),
+            settles_each: false,
+        },
         ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None },
         ChatEvent::Delta { message_id: "m1".into(), index: 0, text: "hello".into() },
         ChatEvent::BlockStop { message_id: "m1".into(), index: 0 },

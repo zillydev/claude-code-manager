@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # client/scripts/tests/live_tests_test.sh: live-tests.sh on a scratch copy of client/scripts under a scratch HOME
-# holding the two sign-ins, with a stub cargo that prints a canned integration log, a stub app-tests.sh that prints a
-# canned multi-target log, and stub claude and agy on PATH. A missing sign-in exits 2 before anything runs; the token
-# and agy's auth folder reach both trees while the inherited CLAUDE*/ANTHROPIC_*/CCM_AGY_* variables do not, and the
-# token is never printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
+# holding the three sign-ins, with a stub cargo that prints a canned integration log, a stub app-tests.sh that prints a
+# canned multi-target log, and stub claude, agy and codex on PATH. A missing Claude or agy sign-in exits 2 before
+# anything runs, a missing Codex one only skips the Codex tests; the token, agy's auth folder and a copy of Codex's
+# auth.json with its refresh token emptied (the user's own untouched) reach both trees while the inherited
+# CLAUDE*/ANTHROPIC_*/CCM_AGY_*/CODEX_*/OPENAI_* variables do not, and the token is never printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
 # each tree must pass a test (a filter may match one) and the slowest stay under the budget, while a failed run keeps
 # its own exit code; a process group a test recorded that outlives the run fails it; and a TERM to the runner ends both
 # trees before it exits. Nothing real runs: no CLI, no model turn.
@@ -21,12 +22,17 @@ HOME_DIR="$TMP/home"
 AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
 mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
 cp "$CLIENT/scripts/live-tests.sh" "$TMP/client/scripts/"
+CODEX_AUTH="$HOME_DIR/.codex/auth.json"
+CODEX_SIGNED_IN='{"auth_mode": "chatgpt", "tokens": {"access_token": "codex-access", "refresh_token": "codex-refresh-secret"}, "last_refresh": "2020-01-01T00:00:00Z"}'
 signed_in() {
   printf '%s\n' "$TOKEN" >"$HOME_DIR/.claude-code-oauth-token"
   echo '{"token": {}}' >"$AUTH/antigravity-cli/antigravity-oauth-token"
+  mkdir -p "$HOME_DIR/.codex"
+  printf '%s\n' "$CODEX_SIGNED_IN" >"$CODEX_AUTH"
 }
 printf '#!/bin/sh\necho "claude 9.9"\n' >"$TMP/bin/claude"
 printf '#!/bin/sh\n[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ] || exit 1\necho "agy 9.9"\n' >"$TMP/bin/agy"
+printf '#!/bin/sh\necho "codex-cli 9.9"\n' >"$TMP/bin/codex"
 # getconf: STUB_TEMP as the user's temp dir when set.
 cat >"$TMP/bin/getconf" <<'STUB'
 #!/bin/sh
@@ -37,8 +43,11 @@ STUB
 seen='printf "%s\n" "$*" >"'"$TMP"'/args-$1"
   echo "$TMPDIR" >"'"$TMP"'/tmpdir-$1"
   { echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-}"; echo "auth=${CCM_LIVE_AGY_AUTH:-}";
-    echo "file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}";
-    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_)" || true; } >"'"$TMP"'/env-$1"'
+    echo "file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}"; echo "codex_auth=${CCM_LIVE_CODEX_AUTH:+set}";
+    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_|CODEX_|OPENAI_)" || true; } >"'"$TMP"'/env-$1"
+  if [ -n "${CCM_LIVE_CODEX_AUTH:-}" ]; then
+    { cat "$CCM_LIVE_CODEX_AUTH"; echo; stat -f %Lp "$CCM_LIVE_CODEX_AUTH"; } >"'"$TMP"'/codex-$1"
+  fi'
 # cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
 # exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length).
 cat >"$TMP/bin/cargo" <<STUB
@@ -58,6 +67,17 @@ $seen
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.2"; fi
 cat "\$STUB_APP_LOG"
 exit "\${STUB_APP_RC:-0}"
+STUB
+# perl (the runner's `own_group`): with STUB_NO_SETPGRP, a worker caught before its setpgrp, still in the runner's
+# group, notes the run's folder and waits; otherwise the real one.
+cat >"$TMP/bin/perl" <<STUB
+#!/usr/bin/env bash
+if [[ -n "\${STUB_NO_SETPGRP:-}" ]]; then
+  echo "\$CCM_LIVE_RUN" >"$TMP/early-run"
+  touch "$TMP/early-\$\$"
+  exec sleep "\$STUB_NO_SETPGRP.3"
+fi
+exec /usr/bin/perl "\$@"
 STUB
 chmod +x "$TMP/bin/"* "$TMP/client/scripts/"*.sh
 
@@ -90,9 +110,10 @@ canned() {
 # Runs live-tests.sh with the inherited variables a Claude Code session carries; its output lands in $out.
 live() {
   local rc=0
-  rm -f "$TMP"/args-* "$TMP"/env-*
+  rm -f "$TMP"/args-* "$TMP"/env-* "$TMP"/codex-*
   env -u XDG_CONFIG_HOME TMPDIR="$HOME_DIR/Library/tmp" "$@" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" CLAUDECODE=1 \
-    ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere CCM_AGY_ROOT=/elsewhere PATH="$TMP/bin:$PATH" \
+    ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere CCM_AGY_ROOT=/elsewhere CODEX_HOME=/elsewhere OPENAI_API_KEY=k \
+    CCM_LIVE_CODEX_AUTH=/elsewhere/auth.json PATH="$TMP/bin:$PATH" \
     bash "$TMP/client/scripts/live-tests.sh" --budget 45 ${FILTER:-} >"$TMP/out" 2>&1 </dev/null || rc=$?
   out="$(cat "$TMP/out")"
   return "$rc"
@@ -122,13 +143,27 @@ says "the slowest tree finished in 44.99s (budget 45s)"
 says "passed: 18 integration, 1 live"
 says "claude claude 9.9"
 says "agy agy 9.9"
+says "codex codex-cli 9.9"
 ran_tests
 [[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
 [[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture" ]] || fail "cargo got $(cat "$TMP/args-core")"
 for tree in core app; do
-  want="$(printf 'token=%s\nauth=%s\nfile_store=1' "$TOKEN" "$AUTH")"
+  want="$(printf 'token=%s\nauth=%s\nfile_store=1\ncodex_auth=set' "$TOKEN" "$AUTH")"
   [[ "$(cat "$TMP/env-$tree")" == "$want" ]] || fail "the $tree tree saw $(cat "$TMP/env-$tree"), not only the sign-ins"
+  copy="$(cat "$TMP/codex-$tree")"
+  [[ "$copy" == *'"access_token": "codex-access"'* && "$copy" == *'"refresh_token": ""'* ]] \
+    || fail "the $tree tree's Codex sign-in is not the access token alone: $copy"
+  [[ "$copy" != *codex-refresh-secret* && "$copy" != *2020-01-01* && "$(tail -1 <<<"$copy")" == 600 ]] \
+    || fail "the $tree tree's Codex sign-in kept the refresh token or its date, or is not mode 600: $copy"
 done
+[[ "$(cat "$CODEX_AUTH")" == "$CODEX_SIGNED_IN" ]] || fail "the user's own Codex sign-in changed: $(cat "$CODEX_AUTH")"
+
+# No Codex sign-in: the Codex tests skip, the others run.
+rm "$CODEX_AUTH"
+expect_exit 0
+says "the Codex tests skip"
+[[ "$(sed -n 4p "$TMP/env-core")" == "codex_auth=" && ! -e "$TMP/codex-core" ]] || fail "a Codex sign-in reached a tree: $(cat "$TMP/env-core")"
+signed_in
 
 canned 18 1 45.00
 expect_exit 1
@@ -200,6 +235,39 @@ if [[ -n "$left" ]]; then
   pkill -f "sleep $hang\.[12]" || true
   fail "a tree outlived the TERM: $left"
 fi
+
+# A TERM that lands while the workers are still before their setpgrp (not yet group leaders) ends them too, and the
+# run's folder, with its copy of Codex's sign-in, goes.
+mkdir -p "$TMP/usertemp"
+rm -f "$TMP"/early-*
+env -u XDG_CONFIG_HOME STUB_NO_SETPGRP="$hang" STUB_TEMP="$TMP/usertemp" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" \
+  STUB_APP_LOG="$TMP/app.log" PATH="$TMP/bin:$PATH" bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/out" 2>&1 </dev/null &
+runner=$!
+for _ in $(seq 100); do
+  if [[ "$(ls "$TMP" | grep -c '^early-[0-9]')" == 2 ]]; then break; fi
+  sleep 0.1
+done
+[[ "$(ls "$TMP" | grep -c '^early-[0-9]')" == 2 ]] || fail "the workers never started: $(cat "$TMP/out")"
+early_run="$(cat "$TMP/early-run")"
+[[ -s "$early_run/codex-auth.json" ]] || fail "no Codex sign-in copy in $early_run"
+kill -TERM "$runner"
+for _ in $(seq 100); do
+  if ! kill -0 "$runner" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+if kill -0 "$runner" 2>/dev/null; then
+  pkill -f "sleep $hang\.3" || true
+  fail "the runner still waits 10 s after a TERM: workers caught before their setpgrp never ended"
+fi
+rc=0
+wait "$runner" || rc=$?
+[[ "$rc" == 130 ]] || fail "a TERM before setpgrp exited $rc, not 130: $(cat "$TMP/out")"
+left="$(pgrep -lf "sleep $hang\.3" || true)"
+if [[ -n "$left" ]]; then
+  pkill -f "sleep $hang\.3" || true
+  fail "a worker caught before its setpgrp outlived the TERM: $left"
+fi
+[[ ! -e "$early_run" ]] || fail "the run's folder and its Codex sign-in copy stayed: $(ls -A "$early_run")"
 
 rm "$HOME_DIR/.claude-code-oauth-token"
 expect_exit 2

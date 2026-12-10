@@ -37,6 +37,8 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
         mode: None,
         ultracode: None,
         title: Some(TitleHint::default()),
+        permissions: Default::default(),
+        returned: Vec::new(),
     }
 }
 
@@ -334,6 +336,8 @@ fn the_factory_starts_claude_only() {
         mode: None,
         ultracode: None,
         title: None,
+        permissions: Default::default(),
+        returned: Vec::new(),
     };
     let sink: ccm_core::driver::Sink = Arc::new(|_: ChatEvent| {});
     let agy = factory.start(Provider::Agy, spec.clone(), Arc::clone(&sink));

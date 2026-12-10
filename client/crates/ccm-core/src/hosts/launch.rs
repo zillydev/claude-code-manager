@@ -1,21 +1,22 @@
-//! How a host's CLI starts: the program and its environment per provider, the user's Agy settings, whether a session
-//! resumes its file or starts fresh, and what an untitled Claude session asks its title with.
+//! How a host's CLI starts: the program and its environment per provider, the user's Agy and Codex settings, whether a
+//! session resumes its file or starts fresh, and what an untitled Claude session asks its title with.
 
 use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::chat::{Applied, ModelChoice, split_unlisted};
-use ccm_domain::backend::settings::AgyConfig;
-use ccm_domain::session::{CODEX_READ_ONLY, Provider, SessionId};
+use ccm_domain::backend::settings::{AgyConfig, CodexConfig};
+use ccm_domain::session::{Provider, SessionId};
+use claude_code_manager_core::store::codex as codex_store;
 
 use crate::agy::steps;
 use crate::claude::title_hint;
-use crate::driver::{DriverInput, DriverSpec, TitleHint};
+use crate::driver::{DriverInput, DriverSpec, Permissions, TitleHint};
 use crate::real::scratch::Scratch;
 
 /// One CLI's command line and environment, before the driver's own arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cli {
-    /// `claude`, `agy`, or a scripted stand-in.
+    /// `claude`, `agy`, `codex`, or a scripted stand-in.
     pub program: PathBuf,
     /// Arguments before every other (a stand-in's script path).
     pub args: Vec<String>,
@@ -23,11 +24,12 @@ pub struct Cli {
     pub env_remove: Vec<String>,
 }
 
-/// Everything the host manager needs to start either CLI for a session.
+/// Everything the host manager needs to start any provider's CLI for a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub claude: Cli,
     pub agy: Cli,
+    pub codex: Cli,
     /// The folder holding Claude's `projects/`: a session resumes iff `projects/*/<id>.jsonl` exists.
     pub claude_root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` for the CLI, when it is not Claude's default (a sandbox).
@@ -37,6 +39,10 @@ pub struct Launch {
     pub agy_home: PathBuf,
     /// Settings → Sessions → Antigravity.
     pub agy_config: AgyConfig,
+    /// `CODEX_HOME` for the CLI: the folder discovery reads Codex's sessions from.
+    pub codex_home: PathBuf,
+    /// Settings → Sessions → Codex.
+    pub codex_config: CodexConfig,
     /// A live test run's scratch places: a host starts only in a working folder they accept.
     pub confine: Option<Scratch>,
 }
@@ -113,25 +119,37 @@ impl Launch {
         steps::conversation_db(&self.agy_root(), session.as_str())
     }
 
-    /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`. No
-    /// Codex host starts here.
+    /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`, a
+    /// rollout listed under Codex's `sessions/` (an archived one is no longer the user's to carry on).
     pub fn resumes(&self, provider: Provider, session: &SessionId) -> bool {
         match provider {
             Provider::Claude => claude_file(&self.claude_root, session).is_some(),
             Provider::Agy => self.agy_db(session).is_file(),
-            Provider::Codex => false,
+            Provider::Codex => codex_store::index(&self.codex_home).get(session.as_str()).is_some(),
         }
     }
 
-    /// The spec a host of `session` in `cwd` starts with; a Codex session is refused before any program is looked for.
-    pub(super) fn spec(&self, provider: Provider, session: &SessionId, cwd: &Path, wants: &Wants) -> Result<DriverSpec, String> {
+    /// The spec a host of `session` in `cwd` starts with. `minted`: the session is one this client made, which its CLI
+    /// may not have written yet; a listed Codex session whose rollout left `sessions/` starts none, since `thread/start`
+    /// would carry it on under a new id.
+    pub(super) fn spec(
+        &self,
+        provider: Provider,
+        session: &SessionId,
+        cwd: &Path,
+        wants: &Wants,
+        minted: bool,
+    ) -> Result<DriverSpec, String> {
         let (resume, title) = match provider {
             Provider::Claude => match claude_file(&self.claude_root, session) {
                 Some(file) => (true, title_hint(&file)),
                 None => (false, Some(TitleHint::default())),
             },
             Provider::Agy => (self.resumes(provider, session), None),
-            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
+            Provider::Codex => match self.resumes(provider, session) {
+                false if !minted => return Err(crate::codex::GONE.into()),
+                resume => (resume, None),
+            },
         };
         let mut spec = DriverSpec {
             resume,
@@ -142,11 +160,16 @@ impl Launch {
             ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
             ..self.base(provider, session, cwd)?
         };
+        spec.permissions = match provider {
+            Provider::Claude => Permissions::default(),
+            Provider::Agy => Permissions { auto_approve: self.agy_config.auto_approve, sandbox: self.agy_config.sandbox },
+            Provider::Codex => Permissions { auto_approve: self.codex_config.auto_approve, sandbox: self.codex_config.sandbox },
+        };
         if provider == Provider::Agy {
-            if self.agy_config.auto_approve {
+            if spec.permissions.auto_approve {
                 spec.program_args.push("--dangerously-skip-permissions".into());
             }
-            if self.agy_config.sandbox {
+            if spec.permissions.sandbox {
                 spec.program_args.push("--sandbox".into());
             }
             let mode = self.agy_config.execution_mode.as_str();
@@ -157,18 +180,19 @@ impl Launch {
         Ok(spec)
     }
 
-    /// The spec a probe of `provider`'s CLI runs with: its program and environment as a host's, none of a host's flags,
-    /// in the provider's own folder (never a session's, which may be any project).
-    pub(super) fn probe_spec(&self, provider: Provider, session: &SessionId) -> Result<DriverSpec, String> {
+    /// The spec a probe or a one-shot call of `provider`'s CLI runs with: its program and environment as a host's, none
+    /// of a host's flags, in the provider's own folder (never a session's, which may be any project).
+    pub(super) fn one_shot_spec(&self, provider: Provider, session: &SessionId) -> Result<DriverSpec, String> {
         let folder = match provider {
             Provider::Claude => &self.claude_root,
             Provider::Agy => &self.agy_home,
-            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
+            Provider::Codex => &self.codex_home,
         };
         self.base(provider, session, folder)
     }
 
-    /// `provider`'s program and environment in `cwd`: Claude on `claude_config_dir`, agy under `agy_home`.
+    /// `provider`'s program and environment in `cwd`: Claude on `claude_config_dir`, agy under `agy_home`, Codex on
+    /// `codex_home`.
     fn base(&self, provider: Provider, session: &SessionId, cwd: &Path) -> Result<DriverSpec, String> {
         let (cli, env) = match provider {
             Provider::Claude => {
@@ -179,7 +203,10 @@ impl Launch {
                 let home = ("HOME".to_owned(), self.agy_home.display().to_string());
                 (&self.agy, self.agy.env.iter().cloned().chain([home]).collect())
             }
-            Provider::Codex => return Err(CODEX_READ_ONLY.into()),
+            Provider::Codex => {
+                let home = (crate::codex::HOME_ENV.to_owned(), self.codex_home.display().to_string());
+                (&self.codex, self.codex.env.iter().cloned().chain([home]).collect())
+            }
         };
         Ok(DriverSpec {
             session: session.clone(),
@@ -194,6 +221,8 @@ impl Launch {
             mode: None,
             ultracode: None,
             title: None,
+            permissions: Permissions::default(),
+            returned: Vec::new(),
         })
     }
 }

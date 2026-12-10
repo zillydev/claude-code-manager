@@ -87,3 +87,42 @@ fn the_group_dies_with_the_app_even_mid_grace() {
     assert_group_gone(pgid);
     std::mem::forget(spawned.group);
 }
+
+/// When the app dies, the group gets SIGTERM first: a CLI that cleans up on it (Codex reaps the shells it started in
+/// process groups of their own) runs its handler and exits as it chooses.
+#[test]
+fn a_dying_app_gives_the_cli_its_sigterm_before_the_kill() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let marker = dir.path().join("termed");
+    let mut command = Command::new("/bin/sh");
+    let script = format!("trap 'echo termed > \"{}\"; exit 3' TERM; echo ready; sleep 600 & wait", marker.display());
+    command.args(["-c", &script]);
+    let (mut spawned, exited) = spawn(command);
+    let pgid = spawned.group.pgid();
+    let mut ready = String::new();
+    std::io::BufReader::new(&mut spawned.stdout).read_line(&mut ready).unwrap_or_else(|e| panic!("ready: {e}"));
+    spawned.group.sever_lifeline();
+    assert_eq!(exited.recv_timeout(NEVER).ok(), Some(3), "the CLI's own SIGTERM handler ended it");
+    assert!(marker.exists(), "the handler ran");
+    assert_group_gone(pgid);
+    std::mem::forget(spawned.group);
+}
+
+/// A CLI that ignores SIGTERM still ends once the grace passes.
+#[test]
+fn a_dying_app_kills_a_cli_that_ignores_sigterm_after_the_grace() {
+    use std::io::BufRead;
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "trap '' TERM; echo ready; read _"]);
+    let (mut spawned, exited) = spawn(command);
+    let pgid = spawned.group.pgid();
+    let mut ready = String::new();
+    std::io::BufReader::new(&mut spawned.stdout).read_line(&mut ready).unwrap_or_else(|e| panic!("ready: {e}"));
+    let severed = std::time::Instant::now();
+    spawned.group.sever_lifeline();
+    assert_eq!(exited.recv_timeout(NEVER).ok(), Some(-1), "killed, not exited");
+    assert!(severed.elapsed() >= ccm_core::timing::WATCHDOG_GRACE, "it had the grace first: {:?}", severed.elapsed());
+    assert_group_gone(pgid);
+    std::mem::forget(spawned.group);
+}

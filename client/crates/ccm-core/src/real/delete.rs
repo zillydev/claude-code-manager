@@ -1,14 +1,16 @@
 //! `Command::Delete`: a session whose host is busy is refused, never closed; an idle host is closed and awaited first,
-//! so no CLI writes into a trashed file or holds an Agy conversation open. Claude sessions go to the root's trash (the
-//! user can restore them, so their meta stays); Agy ones are deleted for good unless an `agy` holds them, and their
-//! meta goes with them.
+//! so no CLI writes into a trashed file or holds an Agy conversation open, and Codex archives a thread no host of this
+//! app holds, on a thread of its own so its one-shot runs hold up no later command. Claude sessions go to the root's trash and Codex's to its archive (the user can restore either, so their
+//! meta stays); Agy ones are deleted for good unless an `agy` holds them, and their meta goes with them.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use ccm_domain::backend::chat::ChatCommand;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
-use crate::store::SessionFile;
+use crate::driver::NativeCall;
+use crate::store::{Deleted, SessionFile};
 use crate::timing;
 
 use super::shared::Shared;
@@ -17,7 +19,7 @@ use super::shared::Shared;
 pub const BUSY: &str = "its CLI is working or waiting for you; stop it first";
 
 impl Shared {
-    pub(super) fn delete(&self, sessions: Vec<SessionId>) {
+    pub(super) fn delete(self: &Arc<Self>, sessions: Vec<SessionId>) {
         let activity = self.hosts.activity();
         let mut refused: Vec<(SessionId, String)> = Vec::new();
         let mut closing = Vec::new();
@@ -48,6 +50,7 @@ impl Shared {
             }
             !stays
         });
+        let (native, files): (Vec<SessionFile>, Vec<SessionFile>) = files.into_iter().partition(|f| f.provider.forks_natively());
         let mut deleted = self.store.delete(&files);
         deleted.refused.splice(0..0, refused);
         let gone_agy: Vec<SessionId> =
@@ -55,6 +58,22 @@ impl Shared {
         if let Err(error) = self.forget_meta(&gone_agy) {
             deleted.warnings.push(format!("the deleted sessions' tags and notes stay: {error}"));
         }
+        if native.is_empty() {
+            return self.deleted(deleted);
+        }
+        self.off_worker("ccm-native-archive", move |shared| {
+            for file in native {
+                match shared.hosts.native(file.provider, NativeCall::Archive { session: file.id.clone() }) {
+                    Ok(_) => deleted.sessions.push(file.id),
+                    Err(why) => deleted.refused.push((file.id, why)),
+                }
+            }
+            shared.deleted(deleted);
+        });
+    }
+
+    /// Answers the delete with one `Event::Deleted`, then lists the sessions again.
+    fn deleted(&self, deleted: Deleted) {
         self.push([Event::Deleted { sessions: deleted.sessions, refused: deleted.refused, warnings: deleted.warnings }]);
         self.refresh(false);
     }

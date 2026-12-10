@@ -30,7 +30,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::Activity(Vec::new()),
         Event::Warnings(vec!["unreadable".into()]),
         Event::Tools { tools: vec![("Bash".into(), 3)] },
-        Event::AgyProgram { found: Ok("/usr/local/bin/agy".into()) },
+        Event::Program { provider: Provider::Agy, found: Ok("/usr/local/bin/agy".into()) },
         Event::Meta { rev: 1, doc: meta("a") },
         Event::Settings(Config::default()),
         Event::MessagePreviews { session: s.clone(), previews: vec![preview] },

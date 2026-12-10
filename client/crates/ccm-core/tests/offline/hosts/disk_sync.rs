@@ -76,7 +76,7 @@ fn an_agy_sync_racing_its_wire_settles_each_block_once_after_it_starts() {
     let host = next(&started);
     host.say(info("1.5.22", None));
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
-    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt] });
+    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt], settles_each: false });
     step(&db, 1, 14, 3);
     let (hosts, session) = (h.hosts.clone(), s.clone());
     let (stop, stopped) = mpsc::channel::<()>();
@@ -122,7 +122,7 @@ fn a_closing_agy_host_still_settles_what_its_file_shows_until_its_exit() {
     let host = next(&started);
     host.say(info("1.5.22", None));
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
-    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt] });
+    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt], settles_each: false });
     host.say(ChatEvent::BlockStart { message_id: "agy-1".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
     host.say(ChatEvent::BlockStop { message_id: "agy-1".into(), index: 0 });
     let (entered_tx, entered) = mpsc::channel();

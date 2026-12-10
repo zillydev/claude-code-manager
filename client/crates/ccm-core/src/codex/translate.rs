@@ -1,0 +1,549 @@
+//! The sans-IO half of `CodexDriver`: `start`, `on_line` and `input` turn `codex app-server` lines and the host's
+//! `DriverInput`s into `ChatEvent`s and the lines to write, with no process, clock or thread.
+//!
+//! The thread opens with `thread/start` (Codex mints its id, and `Info.session` rekeys the session to it) or
+//! `thread/resume`; each prompt is a `turn/start` carrying the model and effort chosen last. A turn runs from its
+//! `turn/start` to its `turn/completed`, whose `status` says how it ended; a Stop asks `turn/interrupt` and settles on
+//! that `turn/completed`. `items` streams the turn's items and settles each by the id its rollout line carries;
+//! `turn` reads usage, failures and the turn's end; `ask` makes cards of what Codex asks and replies to them. A Stop
+//! refuses every open ask before it interrupts.
+//!
+//! One connection also streams the session's subagents' threads: their turns and items are theirs, never the
+//! session's, while what they ask is shown as asked by a subagent.
+
+mod ask;
+mod items;
+mod queue;
+mod turn;
+
+use std::collections::HashMap;
+
+use ccm_domain::Provider;
+use ccm_domain::backend::chat::{
+    Activity, Applied, ChatEvent, ChatInfo, HostPhase, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState,
+};
+use ccm_domain::backend::request::RequestAnswer;
+use ccm_domain::backend::settings::CodexConfig;
+use ccm_domain::session::SessionId;
+use serde_json::{Value, json};
+
+use super::probe::models_page;
+use super::rpc::{self, Incoming, RpcError};
+use crate::driver::{DriverError, DriverInput, DriverSpec, Permissions};
+pub use crate::line_driver::Output;
+use crate::line_driver::Wire;
+use crate::util::str_at;
+use ask::OpenAsk;
+use items::Stream;
+pub(super) use turn::Turn;
+
+/// What a client request in flight was for.
+#[derive(Clone, Debug, PartialEq)]
+enum Pending {
+    Initialize,
+    /// A `model/list` page.
+    Models,
+    /// `thread/start` or `thread/resume`.
+    Open,
+    TurnStart,
+    Interrupt,
+    /// `thread/queue/list` as the thread opened: whether the CLI has a queue, and what a resumed thread's holds.
+    QueueList,
+    QueueAdd(PromptId),
+    QueueDelete(PromptId, queue::Unqueue),
+    QueueStart,
+    /// A row off the queue steering the running turn, and whether this is its second try.
+    Steer(Box<queue::Row>, bool),
+}
+
+/// `thread/start|resume`'s permissions, as Settings → Codex chose them, and the user reviewing approvals.
+fn policy(permissions: Permissions) -> Value {
+    json!({
+        "approvalPolicy": CodexConfig::approval_policy(permissions.auto_approve),
+        "sandbox": CodexConfig::sandbox_mode(permissions.sandbox),
+        "approvalsReviewer": "user",
+    })
+}
+
+/// `model/list`'s pages so far.
+#[derive(Debug, Default)]
+struct Pages {
+    models: Vec<ModelChoice>,
+    default_model: Option<String>,
+}
+
+pub struct Translator {
+    spec: DriverSpec,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    /// Codex's thread id, once `thread/start|resume` answered.
+    thread: Option<String>,
+    info: ChatInfo,
+    /// The model and effort the next `turn/start` names.
+    settings: Applied,
+    /// Inputs that arrived before the thread opened, run in order once it has.
+    held: Vec<DriverInput>,
+    /// `model/list` is unanswered: the open thread is announced once it is, so its `Info` names the models.
+    listing: bool,
+    /// The `model/list` pages read so far, which name the models only once the last one is in.
+    pages: Pages,
+    /// The open thread was announced (`Info`, `Settings`, `Live`).
+    announced: bool,
+    turn: Option<Turn>,
+    stream: Stream,
+    /// The cards Codex waits on, oldest first.
+    asks: Vec<OpenAsk>,
+    /// Each file change of any thread (a subagent's too) from its start to its end: its approval names it only by id.
+    changes: HashMap<String, Value>,
+    queued: queue::Queued,
+    /// Of `DriverSpec::returned`, those not yet made sure of: all until the resumed thread's queue is listed, then
+    /// those whose row is still being taken off.
+    returned_left: Vec<PromptId>,
+}
+
+impl Translator {
+    pub fn new(spec: DriverSpec) -> Translator {
+        let returned_left = spec.returned.clone();
+        Translator {
+            spec,
+            next_id: 0,
+            pending: HashMap::new(),
+            thread: None,
+            info: ChatInfo { provider: Provider::Codex, ..ChatInfo::default() },
+            settings: Applied::default(),
+            held: Vec::new(),
+            listing: false,
+            pages: Pages::default(),
+            announced: false,
+            turn: None,
+            stream: Stream::default(),
+            asks: Vec::new(),
+            changes: HashMap::new(),
+            queued: queue::Queued::default(),
+            returned_left,
+        }
+    }
+
+    /// The thread is open and takes prompts.
+    pub fn live(&self) -> bool {
+        self.announced
+    }
+
+    /// A turn is running.
+    pub fn in_turn(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    /// Codex's id for the thread, once open.
+    pub fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
+    fn request(&mut self, out: &mut Output, method: &str, params: Value, pending: Pending) -> u64 {
+        self.next_id += 1;
+        out.lines.push(rpc::request(self.next_id, method, params));
+        self.pending.insert(self.next_id, pending);
+        self.next_id
+    }
+
+    pub fn start(&mut self) -> Output {
+        let mut out = Output { events: vec![ChatEvent::Phase { phase: HostPhase::Starting }], ..Output::default() };
+        self.next_id += 1;
+        out.lines.push(rpc::initialize(self.next_id));
+        self.pending.insert(self.next_id, Pending::Initialize);
+        out
+    }
+
+    pub fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+        let mut out = Output::default();
+        match rpc::parse(line) {
+            Some(Incoming::Response { id, outcome }) => {
+                if let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) {
+                    self.on_reply(&mut out, pending, outcome, now_ms);
+                }
+            }
+            Some(Incoming::Request { id, method, params }) => self.on_request(&mut out, id, &method, &params),
+            Some(Incoming::Notification { method, params }) => self.on_notification(&mut out, &method, &params, now_ms),
+            None => {}
+        }
+        out
+    }
+
+    fn on_reply(&mut self, out: &mut Output, pending: Pending, outcome: Result<Value, RpcError>, now_ms: i64) {
+        match (pending, outcome) {
+            (Pending::Initialize, Ok(result)) => {
+                self.info.version = str_at(&result, "userAgent").and_then(super::probe::version);
+                out.lines.push(rpc::initialized());
+                self.request(out, "model/list", json!({}), Pending::Models);
+                self.listing = true;
+                let mut params = policy(self.spec.permissions);
+                let method = if self.spec.resume {
+                    params["threadId"] = json!(self.spec.session.as_str());
+                    params["excludeTurns"] = json!(true);
+                    "thread/resume"
+                } else {
+                    params["cwd"] = json!(self.spec.cwd.to_string_lossy());
+                    if let Some(model) = &self.spec.model {
+                        params["model"] = json!(model);
+                    }
+                    "thread/start"
+                };
+                self.request(out, method, params, Pending::Open);
+            }
+            (Pending::Models, Ok(result)) => {
+                let page = models_page(&result);
+                self.pages.models.extend(page.models);
+                self.pages.default_model = self.pages.default_model.take().or(page.default_model);
+                match page.next_cursor {
+                    Some(cursor) => {
+                        self.request(out, "model/list", json!({"cursor": cursor}), Pending::Models);
+                    }
+                    None => {
+                        let pages = std::mem::take(&mut self.pages);
+                        self.info.models = pages.models;
+                        if self.info.default_model.is_none() && !self.spec.resume {
+                            self.info.default_model = pages.default_model;
+                        }
+                        self.listed(out, now_ms);
+                    }
+                }
+            }
+            // A list cut short names no models, so the ones the provider's cache lists stay.
+            (Pending::Models, Err(_)) => {
+                self.pages = Pages::default();
+                self.listed(out, now_ms);
+            }
+            (Pending::Open, Ok(result)) => self.opened(out, &result, now_ms),
+            (Pending::Initialize | Pending::Open, Err(err)) => {
+                out.events.push(turn::failure("session_start", None, err.message, Vec::new(), Vec::new()));
+                out.fail_start = true;
+            }
+            (Pending::TurnStart, outcome) => self.turn_started(out, outcome),
+            (Pending::Interrupt, Ok(_)) => {}
+            (Pending::Interrupt, Err(err)) => {
+                // The turn runs on: the next Stop asks again.
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.interrupting = false;
+                }
+                out.events.push(ChatEvent::Refused { what: "stop".into(), reason: err.to_string() });
+            }
+            (Pending::QueueList, outcome) => self.queue_listed(out, outcome),
+            (Pending::QueueAdd(prompt), outcome) => self.queue_added(out, &prompt, outcome),
+            (Pending::QueueDelete(prompt, why), outcome) => self.queue_deleted(out, prompt, why, outcome),
+            (Pending::QueueStart, _) => self.queue_started(),
+            (Pending::Steer(row, retried), outcome) => self.steered(out, *row, retried, outcome),
+        }
+    }
+
+    fn opened(&mut self, out: &mut Output, result: &Value, now_ms: i64) {
+        let Some(id) = result.pointer("/thread/id").and_then(Value::as_str).map(str::to_owned) else {
+            out.events.push(turn::failure("session_start", None, "Codex opened no thread".into(), Vec::new(), Vec::new()));
+            out.fail_start = true;
+            return;
+        };
+        self.info.session = SessionId::new(id.clone()).ok();
+        self.request(out, "thread/queue/list", json!({"threadId": id}), Pending::QueueList);
+        self.thread = Some(id);
+        let model = str_at(result, "model").map(str::to_owned);
+        if !self.spec.resume && self.spec.model.is_none() {
+            self.info.default_model.clone_from(&model);
+        }
+        self.settings = Applied {
+            model: self.spec.model.clone().or(model),
+            effort: self.spec.effort.clone().or_else(|| str_at(result, "reasoningEffort").map(str::to_owned)),
+            mode: None,
+            ultracode: None,
+        };
+        self.announce(out, now_ms);
+    }
+
+    /// `model/list` answered its last page (or failed): an open thread waiting for it is announced.
+    fn listed(&mut self, out: &mut Output, now_ms: i64) {
+        self.listing = false;
+        self.announce(out, now_ms);
+    }
+
+    /// Once the thread is open and the models listed: its `Info` (which rekeys a new session to Codex's id), its
+    /// settings and `Live`, then the inputs that waited for it.
+    fn announce(&mut self, out: &mut Output, now_ms: i64) {
+        if self.announced || self.listing || self.thread.is_none() {
+            return;
+        }
+        self.announced = true;
+        out.events.push(ChatEvent::Info { info: self.info.clone() });
+        out.events.push(ChatEvent::Settings(self.settings.clone()));
+        out.events.push(ChatEvent::Phase { phase: HostPhase::Live });
+        for input in std::mem::take(&mut self.held) {
+            match self.input(input, now_ms) {
+                Ok(more) => out.merge(more),
+                Err(err) => out.events.push(ChatEvent::Refused { what: "held input".into(), reason: err.to_string() }),
+            }
+        }
+    }
+
+    fn on_notification(&mut self, out: &mut Output, method: &str, params: &Value, now_ms: i64) {
+        if method == "serverRequest/resolved" {
+            return self.resolved(out, params.get("requestId").unwrap_or(&Value::Null));
+        }
+        self.note_change(method, params);
+        if let (Some(own), Some(said)) = (self.thread.as_deref(), str_at(params, "threadId"))
+            && own != said
+        {
+            return;
+        }
+        match method {
+            "turn/started" => self.turn_running(out, params, now_ms),
+            "turn/completed" => self.turn_completed(out, params),
+            "error" => self.error(out, params, now_ms),
+            "thread/tokenUsage/updated" => self.usage(out, params, now_ms),
+            "item/started"
+            | "item/completed"
+            | "item/agentMessage/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/reasoning/summaryPartAdded" => self.item_event(out, method, params, now_ms),
+            _ => {}
+        }
+    }
+
+    /// Keeps a file change while it runs, whichever thread runs it.
+    fn note_change(&mut self, method: &str, params: &Value) {
+        let item = params.get("item").filter(|i| str_at(i, "type") == Some("fileChange"));
+        let Some(id) = item.and_then(|i| str_at(i, "id")) else { return };
+        match method {
+            "item/started" => {
+                self.changes.insert(id.to_owned(), item.cloned().unwrap_or_default());
+            }
+            "item/completed" => {
+                self.changes.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles the host's input. Before the thread opens, inputs wait and run in order once it has; a Stop cancels
+    /// the prompts still waiting.
+    pub fn input(&mut self, input: DriverInput, now_ms: i64) -> Result<Output, DriverError> {
+        let mut out = Output::default();
+        let interrupt = matches!(input, DriverInput::Interrupt { .. });
+        if interrupt {
+            for held in std::mem::take(&mut self.held) {
+                match held {
+                    DriverInput::Prompt { prompt, .. } => out.events.push(stage(prompt, PromptStage::Cancelled)),
+                    other => self.held.push(other),
+                }
+            }
+        }
+        let Some(thread) = self.thread.clone().filter(|_| self.announced) else {
+            if !interrupt {
+                self.held.push(input);
+            }
+            return Ok(out);
+        };
+        match input {
+            DriverInput::Prompt { prompt, text, images, .. } => self.prompt(&mut out, &thread, prompt, text, images, now_ms),
+            DriverInput::Interrupt { .. } => {
+                self.withdraw_asks(&mut out);
+                self.interrupt(&mut out, &thread);
+            }
+            DriverInput::SendNow => self.send_now(&mut out, &thread),
+            DriverInput::Withdraw { prompt } => self.withdraw(&mut out, &prompt),
+            DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
+            DriverInput::SetModel { model } => {
+                let model = model.or_else(|| self.info.default_model.clone());
+                self.set(&mut out, Applied { model, ..self.settings.clone() });
+            }
+            DriverInput::SetEffort { effort } => self.set(&mut out, Applied { effort, ..self.settings.clone() }),
+            DriverInput::SetMode { mode } => return Err(DriverError::Unsupported(format!("mode {mode}: Codex takes no mode here"))),
+            DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
+        }
+        Ok(out)
+    }
+
+    /// A prompt starts a turn, or, while one runs or rows wait, waits on the thread's queue behind them. A CLI with no
+    /// queue (the host holds what is sent mid-turn) gives one that raced its `Info` back.
+    fn prompt(&mut self, out: &mut Output, thread: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>, now_ms: i64) {
+        if self.turn.is_none() && !self.queued.busy() {
+            self.start_turn(out, thread, prompt, text, &images);
+            return self.activity(out, Some("requesting"), now_ms);
+        }
+        if self.queued.missing {
+            out.events.push(stage(prompt, PromptStage::Cancelled));
+            let reason = "this Codex has no queue: send it again once the reply ends".to_owned();
+            return out.events.push(ChatEvent::Refused { what: "send".into(), reason });
+        }
+        self.enqueue(out, thread, prompt, text, images);
+    }
+
+    /// `turn/start` for `prompt`, with the model and effort chosen last.
+    fn start_turn(&mut self, out: &mut Output, thread: &str, prompt: PromptId, text: String, images: &[ImageAttachment]) {
+        let mut params = json!({
+            "threadId": thread,
+            "input": input_items(&text, images),
+            "clientUserMessageId": prompt.0,
+        });
+        if let Some(model) = &self.settings.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.settings.effort {
+            params["effort"] = json!(effort);
+        }
+        self.request(out, "turn/start", params, Pending::TurnStart);
+        self.turn = Some(Turn::new(None, vec![(prompt.clone(), text)]));
+        self.stream.reset();
+        out.events.push(stage(prompt, PromptStage::Started));
+        out.events.push(ChatEvent::Run { run: RunState::Running });
+    }
+
+    /// A request of Codex's: a card for an approval or a question, a refusal for anything else.
+    fn on_request(&mut self, out: &mut Output, id: Value, method: &str, params: &Value) {
+        let agent = str_at(params, "threadId").filter(|t| self.thread.as_deref().is_some_and(|own| own != *t)).map(str::to_owned);
+        let asked = match method {
+            "item/commandExecution/requestApproval" => Some(ask::command(&id, params, agent)),
+            "item/fileChange/requestApproval" => {
+                let item = str_at(params, "itemId").and_then(|item| self.changes.get(item));
+                Some(ask::file_change(&id, params, item, agent))
+            }
+            "mcpServer/elicitation/request" => ask::mcp(&id, params, agent).or_else(|| {
+                out.lines.push(rpc::result(&id, ask::declined()));
+                None
+            }),
+            "item/tool/requestUserInput" => ask::question(&id, params, agent).or_else(|| {
+                out.lines.push(rpc::result(&id, ask::unanswered()));
+                None
+            }),
+            _ => {
+                out.lines.push(rpc::error(&id, rpc::METHOD_NOT_FOUND, &format!("{method}: this client does not serve it")));
+                None
+            }
+        };
+        let Some(asked) = asked else { return };
+        out.events.push(ChatEvent::Request { card: asked.card.clone() });
+        self.asks.push(asked);
+        out.events.push(ChatEvent::Run { run: RunState::RequiresAction });
+    }
+
+    fn answer(&mut self, out: &mut Output, card: &str, answer: &RequestAnswer, now_ms: i64) -> Result<(), DriverError> {
+        let at =
+            self.asks.iter().position(|a| a.card.id == card).ok_or_else(|| DriverError::Unsupported(format!("no open request {card}")))?;
+        let reply = ask::reply(&self.asks[at], answer)?;
+        let asked = self.asks.remove(at);
+        out.lines.push(rpc::result(&asked.wire, reply));
+        out.events.push(ChatEvent::RequestSettled { request: asked.card.id, ok: true, error: None });
+        self.run_after_asks(out);
+        if let RequestAnswer::Dismiss { interrupt: true, .. } = answer {
+            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
+        }
+        Ok(())
+    }
+
+    /// Codex no longer waits on request `id` (answered elsewhere, or withdrawn by an interrupt): its card goes.
+    fn resolved(&mut self, out: &mut Output, id: &Value) {
+        let Some(at) = self.asks.iter().position(|a| &a.wire == id) else { return };
+        let asked = self.asks.remove(at);
+        out.events.push(ChatEvent::RequestCancelled { request: asked.card.id });
+        self.run_after_asks(out);
+    }
+
+    /// A Stop refuses every open ask, so Codex hears it before the interrupt.
+    fn withdraw_asks(&mut self, out: &mut Output) {
+        if self.asks.is_empty() {
+            return;
+        }
+        for asked in std::mem::take(&mut self.asks) {
+            out.lines.push(rpc::result(&asked.wire, ask::cancel(&asked)));
+            out.events.push(ChatEvent::RequestCancelled { request: asked.card.id });
+        }
+        self.run_after_asks(out);
+    }
+
+    /// The session's own turn ended: an ask of its thread Codex did not resolve is gone with it.
+    pub(super) fn drop_turn_asks(&mut self, out: &mut Output) {
+        let own = self.thread.clone();
+        let (gone, kept) = std::mem::take(&mut self.asks).into_iter().partition(|a: &OpenAsk| a.thread.is_none() || a.thread == own);
+        self.asks = kept;
+        out.events.extend(gone.into_iter().map(|a: OpenAsk| ChatEvent::RequestCancelled { request: a.card.id }));
+    }
+
+    /// Once no card is open, the run goes back to the turn, or to idle when none runs.
+    fn run_after_asks(&self, out: &mut Output) {
+        if self.asks.is_empty() {
+            let run = if self.turn.is_some() { RunState::Running } else { RunState::Idle };
+            out.events.push(ChatEvent::Run { run });
+        }
+    }
+
+    /// `turn/interrupt` for the running turn, once `turn/start` has named it.
+    fn interrupt(&mut self, out: &mut Output, thread: &str) {
+        let Some(turn) = self.turn.as_mut() else { return };
+        match turn.id.clone() {
+            Some(id) if !turn.interrupting => {
+                turn.interrupting = true;
+                self.request(out, "turn/interrupt", json!({"threadId": thread, "turnId": id}), Pending::Interrupt);
+            }
+            Some(_) => {}
+            None => turn.interrupting = true,
+        }
+    }
+
+    fn activity(&mut self, out: &mut Output, label: Option<&str>, now_ms: i64) {
+        let tokens = self.turn.as_ref().map(|t| t.tokens).filter(|t| *t > 0);
+        let activity = Activity { label: label.map(str::to_owned), since_ms: label.map(|_| now_ms), tokens, ..Activity::default() };
+        out.events.push(ChatEvent::Activity { activity });
+    }
+
+    /// The settings are `applied`; reported when they changed.
+    fn set(&mut self, out: &mut Output, applied: Applied) {
+        if self.settings != applied {
+            self.settings = applied;
+            out.events.push(ChatEvent::Settings(self.settings.clone()));
+        }
+    }
+}
+
+impl Wire for Translator {
+    fn start(&mut self) -> Output {
+        Translator::start(self)
+    }
+
+    fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+        Translator::on_line(self, line, now_ms)
+    }
+
+    fn input(&mut self, input: DriverInput, now_ms: i64) -> Result<Output, DriverError> {
+        Translator::input(self, input, now_ms)
+    }
+
+    fn live(&self) -> bool {
+        Translator::live(self)
+    }
+
+    fn in_turn(&self) -> bool {
+        Translator::in_turn(self)
+    }
+
+    fn closing(&mut self) -> Output {
+        Translator::closing(self)
+    }
+
+    fn closed_clean(&self) -> bool {
+        self.queued.closed_clean()
+    }
+
+    fn returned_unsettled(&self) -> Vec<PromptId> {
+        self.returned_left.clone()
+    }
+}
+
+/// A prompt as `turn/start`'s `input`: its text, then each image as a data URL.
+fn input_items(text: &str, images: &[ImageAttachment]) -> Value {
+    let mut items: Vec<Value> = Vec::with_capacity(images.len() + 1);
+    if !text.is_empty() || images.is_empty() {
+        items.push(json!({"type": "text", "text": text}));
+    }
+    items.extend(images.iter().map(|i| json!({"type": "image", "url": format!("data:{};base64,{}", i.media_type, i.base64)})));
+    Value::Array(items)
+}
+
+fn stage(prompt: PromptId, stage: PromptStage) -> ChatEvent {
+    ChatEvent::Prompt { prompt, stage }
+}

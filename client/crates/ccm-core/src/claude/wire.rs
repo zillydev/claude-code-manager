@@ -1,7 +1,8 @@
 //! The stream-json lines ccm writes, and the argv, pure. Shapes follow `@anthropic-ai/claude-agent-sdk`'s `sdk.d.ts`
 //! at 2.1.332, as the recordings in `tests/fixtures/claude-wire/` hold them.
 
-pub use ccm_domain::backend::chat::EFFORTS;
+/// The levels Claude takes: never Codex's `ultra`.
+pub use ccm_domain::backend::chat::CLAUDE_EFFORTS as EFFORTS;
 use ccm_domain::backend::chat::{ImageAttachment, PromptId};
 use serde_json::{Value, json};
 

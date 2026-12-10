@@ -40,6 +40,7 @@ pub fn parse_models(out: &str) -> Result<Vec<ModelChoice>, String> {
                 efforts: Vec::new(),
                 description: None,
                 resolved: None,
+                default_effort: None,
             })
         })
         .collect();

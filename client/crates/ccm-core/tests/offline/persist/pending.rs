@@ -1,5 +1,6 @@
 //! `pending.json`: prompts written ahead per session and dropped once taken, following a rekey, and at a restart those
-//! a dead process left moved into `returned.json` (an app crash) while a live one's stay.
+//! a dead process left moved into `returned.json` (an app crash), their ids noted as handed back, while a live one's
+//! stay.
 
 use ccm_core::persist::{ComposerStore, PendingStore, ReturnedStore};
 use ccm_domain::backend::chat::PromptId;
@@ -56,6 +57,9 @@ fn a_restart_hands_a_crashed_runs_prompts_back_and_leaves_a_live_ones() {
     let store = PendingStore::new(&path);
     assert_eq!(recover(&store), 2);
     assert_eq!(returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["queued one", "queued two"]);
+    let given = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(given("s1"), [p("p1"), p("p2")], "the next host is told which prompts went back to the box");
+    assert!(given("s2").is_empty());
     let left = store.read().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(left.keys().collect::<Vec<_>>(), [&sid("s2")], "a running process's prompt is its own");
     assert_eq!(recover(&store), 0, "a second start finds nothing more");

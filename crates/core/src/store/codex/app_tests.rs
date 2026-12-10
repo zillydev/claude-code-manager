@@ -99,6 +99,35 @@ fn a_transcript_shows_commands_reasoning_and_every_item_id_once() {
 }
 
 #[test]
+fn only_the_reply_ending_a_codex_turn_that_ended_names_its_fork_point() {
+    let root = Root::of(&["mixed"]);
+    let path = root.rollout("01a24b03");
+    let forks = |path: &Path| -> Vec<(bool, String)> {
+        let r = open(path, "p".into(), false).unwrap();
+        let point = |t: &RenderedTurn| match t {
+            RenderedTurn::Assistant { fork_uuid, .. } => Some((true, fork_uuid.clone())),
+            RenderedTurn::User { fork_uuid, .. } => Some((false, fork_uuid.clone())),
+            _ => None,
+        };
+        r.turns.iter().filter_map(point).collect()
+    };
+    let ended = forks(&path);
+    assert!(ended.iter().all(|(reply, at)| *reply || at.is_empty()), "a prompt names no Codex turn: {ended:?}");
+    let points: Vec<&String> = ended.iter().map(|(_, at)| at).filter(|at| !at.is_empty()).collect();
+    assert_eq!(points.len(), 2, "one per Codex turn, on the reply that ends it: {ended:?}");
+
+    // The last turn still running: its reply names no fork point, and the first turn's keeps its own.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let done = lines.iter().rposition(|l| l.contains("\"task_complete\"")).unwrap();
+    lines.remove(done);
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let running = forks(&path);
+    let left: Vec<&String> = running.iter().map(|(_, at)| at).filter(|at| !at.is_empty()).collect();
+    assert_eq!(left, [points[0]], "{running:?}");
+}
+
+#[test]
 fn a_transcript_shows_patches_image_views_and_web_searches() {
     let r = open(&rollout(&fixture("mixed"), "01a24b03"), "p".into(), false).unwrap();
     let names: Vec<String> = calls(&r.turns).into_iter().map(|(n, _)| n).collect();

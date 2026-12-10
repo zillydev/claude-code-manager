@@ -55,13 +55,8 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Why a Codex session takes no prompt here: this client reads Codex's files and never starts `codex`.
-pub const CODEX_READ_ONLY: &str = "Codex sessions are read-only here for now";
-/// Why Delete leaves a Codex session in place.
-pub const CODEX_NO_DELETE: &str = "Codex sessions cannot be deleted here yet";
-
-/// Which CLI owns a session: Claude Code (`claude -p` over stream-json), Antigravity CLI (`agy acp`) or Codex CLI, whose
-/// sessions this client only reads.
+/// Which CLI owns a session: Claude Code (`claude -p` over stream-json), Antigravity CLI (`agy acp`) or Codex CLI
+/// (`codex app-server`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -83,9 +78,10 @@ impl Provider {
         }
     }
 
-    /// Whether this client starts the CLI to send, fork or delete; a Codex session is only read.
-    pub fn writes(self) -> bool {
-        self != Provider::Codex
+    /// Whether the CLI forks and deletes its own sessions (Codex's `thread/fork` and `thread/archive`) rather than this
+    /// client copying or removing their files; such a fork cuts only where a turn names its fork point.
+    pub fn forks_natively(self) -> bool {
+        self == Provider::Codex
     }
 
     /// Whether a fork keeps the turns before its fork point in its parent's file, read from there, rather than copying

@@ -105,7 +105,9 @@ impl State {
         let Some(turn) = self.acting_turn(row) else { return Vec::new() };
         let marked = self.bookmarks().iter().any(|b| *b == turn.uuid || turn.uuids.contains(b));
         let bookmark = if marked { TurnAction::RemoveBookmark } else { TurnAction::Bookmark };
-        let fork = self.shown_provider().is_none_or(Provider::writes).then_some(TurnAction::Fork);
+        // A CLI that forks its own sessions cuts only where the turn names its fork point (a Codex turn that ended).
+        let native = self.shown_provider().is_some_and(Provider::forks_natively);
+        let fork = (!native || turn.fork_uuid.is_some()).then_some(TurnAction::Fork);
         fork.into_iter().chain([bookmark, TurnAction::CopyImage]).collect()
     }
 

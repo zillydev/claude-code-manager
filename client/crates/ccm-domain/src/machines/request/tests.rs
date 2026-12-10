@@ -2,6 +2,7 @@
 
 mod build;
 mod card;
+mod codex;
 mod invariants;
 mod json;
 mod lock;

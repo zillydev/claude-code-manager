@@ -19,7 +19,7 @@ pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
             let efforts = if supports { strings(m.get("supportedEffortLevels")) } else { Vec::new() };
             let description = str_at(m, "description").filter(|d| !d.is_empty()).map(str::to_string);
             let resolved = str_at(m, "resolvedModel").filter(|r| !r.is_empty()).map(str::to_string);
-            Some(ModelChoice { id, label, efforts, description, resolved })
+            Some(ModelChoice { id, label, efforts, description, resolved, default_effort: None })
         })
         .collect();
     Some(ChatInfo {
@@ -33,6 +33,7 @@ pub(super) fn from_initialize(answer: &Value) -> Option<ChatInfo> {
         session: None,
         // `get_settings` names it.
         default_model: None,
+        mid_turn: None,
     })
 }
 

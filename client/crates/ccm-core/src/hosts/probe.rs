@@ -1,7 +1,7 @@
 //! Asking a CLI what it offers before any session of it has run, so a new session's model menu lists its provider's
 //! models before the first send. A provider is asked once per run (again after a Settings change if it could not say),
 //! when a window shows a session that no host runs and its provider's cached info lists no models, or was read at start
-//! from before Claude's aliases named their model (either provider's, for a new session no provider is chosen for
+//! from before Claude's aliases named their model (every provider's, for a new session no provider is chosen for
 //! yet); the answer fills the cache, and `Event::ProviderInfo` brings it to every window standing in with that
 //! provider's info.
 
@@ -44,8 +44,8 @@ impl Inner {
 
 impl Step<'_> {
     /// A window shows `session`, which no host runs: its provider's CLI is asked what it offers if nothing cached lists
-    /// its models and it is neither being asked nor failed to say. An unborn session may run on either provider, so the
-    /// windows hear both offers: each cached one at once, each missing one once its CLI answers.
+    /// its models and it is neither being asked nor failed to say. An unborn session may run on any provider, so the
+    /// windows hear every offer: each cached one at once, each missing one once its CLI answers.
     pub(super) fn want_info(&mut self, session: &SessionId) {
         if self.st.quitting || self.st.registry.slot(session).is_some() {
             return;
@@ -54,7 +54,7 @@ impl Step<'_> {
         match sessions.or_else(|| self.st.catalog.get(session).map(|(p, _)| *p)) {
             Some(provider) => self.ask_cli(provider, session),
             None if self.st.minted.contains_key(session) => {
-                for provider in [Provider::Claude, Provider::Agy] {
+                for provider in Provider::ALL {
                     if let Some(info) = self.st.infos.get(&provider).filter(|i| !i.models.is_empty()) {
                         self.emit(Event::ProviderInfo { info: info.clone() });
                     }
@@ -70,12 +70,11 @@ impl Step<'_> {
         if cached || self.st.probes.contains_key(&provider) {
             return;
         }
-        match self.st.launch.probe_spec(provider, session) {
+        match self.st.launch.one_shot_spec(provider, session) {
             Ok(spec) => {
                 self.st.probes.insert(provider, Probing::Asking);
                 self.probing.push((provider, spec));
             }
-            // A provider this client only reads has no CLI to ask.
             Err(_) => {
                 self.st.probes.insert(provider, Probing::Failed);
             }

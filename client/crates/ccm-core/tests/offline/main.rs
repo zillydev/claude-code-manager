@@ -8,6 +8,7 @@ mod agy;
 mod backend;
 mod claude;
 mod cli;
+mod codex;
 mod hosts;
 mod persist;
 mod process;

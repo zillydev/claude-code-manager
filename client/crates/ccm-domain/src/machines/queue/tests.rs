@@ -286,7 +286,7 @@ fn a_stop_names_no_stale_turn_once_idle_or_a_stream_of_claudes_own_begins() {
     stage(&mut q, "b", PromptStage::Started);
     event(&mut q, turn_ended());
     event(&mut q, ChatEvent::Run { run: RunState::Running });
-    event(&mut q, ChatEvent::StreamStart { message_id: "own".into(), model: None, effort: None, prompts: Vec::new() });
+    event(&mut q, ChatEvent::StreamStart { message_id: "own".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     assert_eq!(q.apply(QueueInput::Stop, 2), bare, "a stream naming no prompt after b's end is not b's turn");
 }
 
@@ -296,7 +296,10 @@ fn a_streamed_prompt_the_cli_cancels_before_it_starts_leaves_the_turn() {
     submit(&mut q, "a");
     submit(&mut q, "b");
     stage(&mut q, "a", PromptStage::Started);
-    event(&mut q, ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![id("a"), id("b")] });
+    event(
+        &mut q,
+        ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![id("a"), id("b")], settles_each: false },
+    );
     assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![returned(&["b"])]);
     assert_eq!(q.apply(QueueInput::Stop, 2), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
 }
@@ -368,4 +371,70 @@ fn recall_steps_through_history_until_the_text_is_edited() {
     assert_eq!(recall_step(Direction::Up, "two\nlines", (9, 9), &lines, Some(&at(1))), None, "↑ only from the first line");
     assert_eq!(recall_step(Direction::Down, "two\nlines", (0, 0), &lines, Some(&at(1))), None, "↓ only from the last line");
     assert!(recall_step(Direction::Up, "two\nlines", (2, 2), &lines, Some(&at(1))).is_some());
+}
+
+#[test]
+fn codex_queues_behind_steers_on_send_now_and_keeps_its_queue_across_a_stop() {
+    let mut q = Queue::new(Capabilities::codex());
+    assert_eq!(submit(&mut q, "a"), vec![write("a", false)]);
+    stage(&mut q, "a", PromptStage::Started);
+    assert_eq!(submit(&mut q, "b"), vec![write("b", true)], "thread/queue/add");
+    assert_eq!(q.apply(QueueInput::Arm { prompt: id("c") }, 2), Vec::new());
+    submit(&mut q, "c");
+    assert_eq!(q.apply(QueueInput::Arm { prompt: id("c") }, 2), Vec::new(), "armed until Codex names its queue row");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(stage(&mut q, "c", PromptStage::Queued), vec![QueueEffect::SendNow], "⌃Enter steers what waits");
+    stage(&mut q, "b", PromptStage::Steered);
+    stage(&mut q, "c", PromptStage::Steered);
+    assert_eq!(q.withdrawable(), Vec::<PromptId>::new(), "a steered prompt is the turn's");
+
+    submit(&mut q, "d");
+    stage(&mut q, "d", PromptStage::Queued);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: vec![id("a"), id("b"), id("c")] }]);
+    event(&mut q, ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
+    for raw in ["a", "b", "c"] {
+        stage(&mut q, raw, PromptStage::Completed);
+    }
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    assert_eq!(q.withdrawable(), vec![id("d")], "a Stop leaves the queue to run next");
+    assert_eq!(stage(&mut q, "d", PromptStage::Started), Vec::new());
+}
+
+#[test]
+fn a_codex_withdraw_that_lost_to_the_drain_is_taken_not_returned() {
+    let mut q = Queue::new(Capabilities::codex());
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![QueueEffect::Withdraw { prompt: id("b") }]);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Completed);
+    // `thread/queue/delete` answered `deleted: false`: the drained turn carries it.
+    assert_eq!(stage(&mut q, "b", PromptStage::Started), Vec::new());
+    assert_eq!(event(&mut q, exit()), Vec::new(), "b was taken: nothing returns");
+}
+
+#[test]
+fn a_codex_without_a_queue_holds_mid_turn_prompts_until_the_turn_ends() {
+    let mut q = Queue::new(Capabilities::codex());
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    let info = ChatInfo { provider: Provider::Codex, mid_turn: Some(false), ..ChatInfo::default() };
+    event(&mut q, ChatEvent::Info { info });
+    assert!(!q.capabilities().writes_mid_turn);
+    assert_eq!(submit(&mut q, "b"), Vec::new(), "held");
+    assert_eq!(q.withdrawable(), vec![id("b")]);
+    assert_eq!(event(&mut q, turn_ended()), vec![write("b", false)], "sent as the next turn once the turn ends");
+}
+
+#[test]
+fn codex_queue_rows_return_to_the_box_when_its_host_exits() {
+    let mut q = Queue::new(Capabilities::codex());
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Queued);
+    submit(&mut q, "c");
+    assert_eq!(event(&mut q, exit()), vec![returned(&["b", "c"])]);
 }

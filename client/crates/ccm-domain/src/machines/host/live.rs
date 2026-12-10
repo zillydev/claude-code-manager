@@ -21,6 +21,8 @@ pub struct LiveBlock {
     pub done: bool,
     /// The session file's uuid for it, once `Settled` named it.
     pub uuid: Option<String>,
+    /// Its message's `StreamStart` said the file holds each block by its own uuid, in any order.
+    pub settles_each: bool,
     pub(super) order: u64,
 }
 
@@ -65,9 +67,9 @@ pub struct LiveTurn {
     pub(super) blocks: Vec<LiveBlock>,
     pub(super) prompts: Vec<LivePrompt>,
     pub(super) outputs: Vec<LiveOutput>,
-    /// The streaming message's model and effort, while a turn or Agy's detached stretch streams (`StreamStart` to
-    /// `TurnEnded` or `Detached { active: false }`).
-    streaming: Option<(Option<String>, Option<String>)>,
+    /// The streaming message's model, effort and `settles_each`, while a turn or Agy's detached stretch streams
+    /// (`StreamStart` to `TurnEnded` or `Detached { active: false }`).
+    streaming: Option<(Option<String>, Option<String>, bool)>,
     last_order: u64,
     /// Turns ended so far (`TurnEnded`, `Exit`): the number of the turn a prompt taken now belongs to.
     turn: u64,
@@ -130,13 +132,15 @@ impl LiveTurn {
     pub fn apply(&mut self, event: &ChatEvent) {
         match event {
             ChatEvent::Prompt { prompt, stage } => self.prompt_stage(prompt, *stage),
-            ChatEvent::StreamStart { model, effort, .. } => self.streaming = Some((model.clone(), effort.clone())),
+            ChatEvent::StreamStart { model, effort, settles_each, .. } => {
+                self.streaming = Some((model.clone(), effort.clone(), *settles_each))
+            }
             ChatEvent::BlockStart { message_id, index, block, tool_name, tool_id } => {
                 if self.block(message_id, *index).is_some() {
                     return;
                 }
                 let order = self.next_order();
-                let (model, effort) = self.streaming.clone().unwrap_or_default();
+                let (model, effort, settles_each) = self.streaming.clone().unwrap_or_default();
                 self.blocks.push(LiveBlock {
                     message_id: message_id.clone(),
                     index: *index,
@@ -148,6 +152,7 @@ impl LiveTurn {
                     effort,
                     done: false,
                     uuid: None,
+                    settles_each,
                     order,
                 });
             }

@@ -54,6 +54,8 @@ pub struct Rig {
     groups: BTreeSet<i32>,
     pub claude_dir: PathBuf,
     pub agy_home: PathBuf,
+    /// Codex's `CODEX_HOME`, whose `sessions/` and `archived_sessions/` hold its rollouts.
+    pub codex_home: PathBuf,
     pub cwd: PathBuf,
     name: &'static str,
     started: Instant,
@@ -75,7 +77,7 @@ impl Rig {
     pub fn minted(name: &'static str, provider: Provider) -> Rig {
         let sandbox = Sandbox::new();
         let cwd = sandbox.workdir(provider, name);
-        let (claude_dir, agy_home) = (sandbox.claude.clone(), sandbox.agy_home.clone());
+        let (claude_dir, agy_home, codex_home) = (sandbox.claude.clone(), sandbox.agy_home.clone(), sandbox.codex_root());
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("config dir: {e}"));
         let path = std::env::var("PATH").ok();
         let cfg = RealConfig {
@@ -114,6 +116,7 @@ impl Rig {
             groups: BTreeSet::new(),
             claude_dir,
             agy_home,
+            codex_home,
             cwd,
             name,
             started: Instant::now(),

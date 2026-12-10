@@ -16,7 +16,7 @@ const BASH: &str = r#"{"command":"cargo test"}"#;
 /// `events` folded into a fresh live turn streaming message `m1`.
 fn streamed(events: &[ChatEvent]) -> LiveTurn {
     let mut live = LiveTurn::new();
-    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new() });
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     for e in events {
         live.apply(e);
     }
@@ -161,7 +161,13 @@ fn live_parts_open_as_the_mode_says_until_the_reader_says_otherwise() {
 fn a_live_reply_of_real_thinking_alone_has_no_row_until_a_summary_or_text_does() {
     let mut tv = opened(vec![user("u1", "go")]);
     let mut live = LiveTurn::new();
-    let start = ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: Some("high".into()), prompts: Vec::new() };
+    let start = ChatEvent::StreamStart {
+        message_id: "m1".into(),
+        model: None,
+        effort: Some("high".into()),
+        prompts: Vec::new(),
+        settles_each: false,
+    };
     live.apply(&start);
     live.apply(&ChatEvent::BlockStart { message_id: "m1".into(), index: 0, block: BlockKind::Thinking, tool_name: None, tool_id: None });
     live.apply(&ChatEvent::BlockStop { message_id: "m1".into(), index: 0 });

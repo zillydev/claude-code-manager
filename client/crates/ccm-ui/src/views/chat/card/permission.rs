@@ -32,7 +32,7 @@ pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Per
     let line =
         |key: &str, says: &str| text(says.to_owned()).key(key).w_full().pt(t.space.xxs).wrap_anywhere().font(t.font.t.meta).color(p.muted);
     let input: Value = serde_json::from_str(&perm.input_json).unwrap_or(Value::Null);
-    let path = shown_path(&input, s.active().and_then(|r| r.cwd.as_deref()));
+    let path = shown_path(&perm.tool, &input, s.active().and_then(|r| r.cwd.as_deref()));
     let about = Some(perm.summary.as_str()).filter(|d| !d.is_empty() && *d != perm.tool && !perm.input_json.contains(*d));
     let about = about.filter(|d| path.as_deref().is_none_or(|p| !p.ends_with(d)));
     let head = col()
@@ -100,9 +100,10 @@ fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o:
     option_row(card_option(i), state.highlight == i, row_hint(card, state, i), Some(i), t).child(number(Some(i + 1), t)).child(words)
 }
 
-/// A file tool's path, relative to the session's folder when under it (`shownPath`).
-fn shown_path(input: &Value, cwd: Option<&str>) -> Option<String> {
-    let raw = ["file_path", "notebook_path"].iter().filter_map(|k| input.get(*k)?.as_str()).find(|p| !p.is_empty())?;
+/// A file tool's path, relative to the session's folder when under it (`shownPath`); Codex's patch names its file `path`.
+fn shown_path(tool: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
+    let keys: &[&str] = if tool == "apply_patch" { &["path"] } else { &["file_path", "notebook_path"] };
+    let raw = keys.iter().filter_map(|k| input.get(*k)?.as_str()).find(|p| !p.is_empty())?;
     let base = cwd.map(|c| c.trim_end_matches('/'));
     let inside = base.and_then(|b| raw.strip_prefix(b)?.strip_prefix('/'));
     Some(inside.unwrap_or(raw).to_owned())

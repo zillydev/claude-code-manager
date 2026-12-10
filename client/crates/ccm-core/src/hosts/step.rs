@@ -24,6 +24,10 @@ pub(super) struct Step<'a> {
     /// The CLIs to ask what they offer once the lock is released.
     pub(super) probing: Vec<(Provider, DriverSpec)>,
     keep: Vec<(SessionId, Vec<String>)>,
+    /// Prompts handed back to a box this pass, noted once it ends.
+    pub(super) given_back: Vec<(SessionId, Vec<PromptId>)>,
+    /// Handed-back prompts an ended host made sure of, forgotten once the pass ends.
+    settled: Vec<(SessionId, Vec<PromptId>)>,
     /// A provider's info changed: the cache is saved once the pass ends.
     pub(super) infos_changed: bool,
 }
@@ -36,7 +40,17 @@ pub(super) struct After {
 
 impl<'a> Step<'a> {
     pub(super) fn new(inner: &'a Arc<Inner>, st: &'a mut State) -> Step<'a> {
-        Step { inner, st, out: Vec::new(), closing: Vec::new(), probing: Vec::new(), keep: Vec::new(), infos_changed: false }
+        Step {
+            inner,
+            st,
+            out: Vec::new(),
+            closing: Vec::new(),
+            probing: Vec::new(),
+            keep: Vec::new(),
+            given_back: Vec::new(),
+            settled: Vec::new(),
+            infos_changed: false,
+        }
     }
 
     /// Keeps the prompts no window could take (before they leave `pending.json`, so a crash between the two writes
@@ -48,6 +62,17 @@ impl<'a> Step<'a> {
             && let Err(err) = self.inner.stores.returned.keep(keep)
         {
             self.emit(Event::Failed { what: "keep returned prompts".into(), error: err.to_string() });
+        }
+        let given = std::mem::take(&mut self.given_back);
+        if !given.is_empty()
+            && let Err(err) = self.inner.stores.returned.give_back(given)
+        {
+            self.emit(Event::Failed { what: "note returned prompts".into(), error: err.to_string() });
+        }
+        for (session, prompts) in std::mem::take(&mut self.settled) {
+            if let Err(err) = self.inner.stores.returned.forget_given_back(&session, &prompts) {
+                self.emit(Event::Failed { what: "forget returned prompts".into(), error: err.to_string() });
+            }
         }
         self.sync_pending();
         self.sync_withdrawable();
@@ -243,11 +268,19 @@ impl<'a> Step<'a> {
         for prompt in &prompts {
             self.note(session, ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled });
         }
+        if !prompts.is_empty() {
+            self.given_back.push((session.clone(), prompts.clone()));
+        }
         if open && !self.st.quitting {
             self.note(session, ChatEvent::Returned { texts, prompts });
         } else {
             self.keep.push((session.clone(), texts));
         }
+    }
+
+    /// The id `session` goes by now: the one a rekey moved it to, else itself.
+    pub(super) fn current(&self, session: &SessionId) -> SessionId {
+        self.st.forwards.get(session).unwrap_or(session).clone()
     }
 
     /// The CLI named the session `to` when it opened (agy's `session/new` mints its own id): every per-session state
@@ -268,6 +301,10 @@ impl<'a> Step<'a> {
         if let Some(minted) = self.st.minted.remove(from) {
             self.st.minted.insert(to.clone(), minted);
         }
+        for current in self.st.forwards.values_mut().filter(|c| *c == from) {
+            current.clone_from(to);
+        }
+        self.st.forwards.insert(from.clone(), to.clone());
         self.st.generations.insert(host, to.clone());
         let home = self.st.router.home_window(from).cloned();
         self.router(RouterInput::HostEnded { session: from.clone() });
@@ -279,11 +316,27 @@ impl<'a> Step<'a> {
 
     /// The host of generation `host` exited and every window heard it: the session is free for the next.
     fn exited(&mut self, session: &SessionId, host: u64) {
+        self.st.forwards.retain(|_, current| current != session);
+        self.settle_told(session, host);
         self.st.registry.release(session, host);
         self.st.generations.remove(&host);
         self.router(RouterInput::HostEnded { session: session.clone() });
         if let Some(s) = self.st.sessions.get_mut(session) {
             s.host_ended(host);
+        }
+    }
+
+    /// The handed-back prompts the ended host of generation `host` made sure its CLI never runs are forgotten; the
+    /// rest stay noted for the next start.
+    fn settle_told(&mut self, session: &SessionId, host: u64) {
+        let Some(s) = self.st.sessions.get_mut(session) else { return };
+        let told = std::mem::take(&mut s.told);
+        let closing = s.closing.as_ref().filter(|(generation, _)| *generation == host).map(|(_, d)| d);
+        let Some(driver) = s.driver.as_ref().or(closing) else { return };
+        let left = driver.returned_unsettled();
+        let settled: Vec<PromptId> = told.into_iter().filter(|p| !left.contains(p)).collect();
+        if !settled.is_empty() {
+            self.settled.push((session.clone(), settled));
         }
     }
 

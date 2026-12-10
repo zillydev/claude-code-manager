@@ -23,5 +23,5 @@ pub mod window;
 
 pub use backend::{Command, Event};
 pub use deep_link::{DeepLink, DeepLinkError};
-pub use session::{CODEX_NO_DELETE, CODEX_READ_ONLY, InvalidSessionId, LineageRefs, Provider, SessionId, SessionRow, SessionState};
+pub use session::{InvalidSessionId, LineageRefs, Provider, SessionId, SessionRow, SessionState};
 pub use window::{BlockReason, CloseDecision, WindowKey, WindowKeys, close_decision};

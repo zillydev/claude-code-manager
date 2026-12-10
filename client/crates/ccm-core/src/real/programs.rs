@@ -1,4 +1,4 @@
-//! Which `claude` and `agy` a host runs, and the environment it runs them with. A Dock launch inherits launchd's
+//! Which `claude`, `agy` and `codex` a host runs, and the environment it runs them with. A Dock launch inherits launchd's
 //! minimal environment, so the login shell's is asked for once (`LoginEnv`): its PATH finds the CLIs, and the variables
 //! the app's own environment lacks (a profile's `AGY_CLI_*` or `ANTHROPIC_*` settings) reach them too, each provider's
 //! only its own and never a store root the app resolved itself. The lookup is an explicit binary, else that PATH, else
@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ccm_domain::backend::TitleFailure;
-use ccm_domain::{CODEX_READ_ONLY, Provider};
+use ccm_domain::{Event, Provider};
 
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink, TitleDone};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, TitleDone};
 use crate::util::lock;
-use crate::{agy, claude};
+use crate::{agy, claude, codex};
 
 /// Where a CLI is looked for once the login PATH has none (`~` is the user's home).
 pub const FALLBACK_DIRS: [&str; 3] = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
@@ -210,6 +210,8 @@ pub(super) struct Programs {
     pub(super) claude: Option<PathBuf>,
     /// Settings → Sessions → Antigravity's binary path; empty looks agy up.
     pub(super) agy: Mutex<String>,
+    /// Settings → Sessions → Codex's binary path; empty looks codex up.
+    pub(super) codex: Mutex<String>,
     /// agy's `HOME`, or why this copy may not start agy.
     pub(super) agy_home: Result<PathBuf, String>,
     pub(super) home: Option<PathBuf>,
@@ -217,9 +219,10 @@ pub(super) struct Programs {
 }
 
 impl Programs {
-    /// `Event::AgyProgram`'s answer: the `agy` a start would run now, or why none would.
-    pub(super) fn agy_program(&self) -> Result<String, String> {
-        self.find(Provider::Agy).map(|found| found.program.display().to_string())
+    /// `Event::Program` for each provider whose binary Settings names: what a start would run now, or why none would.
+    pub(super) fn found(&self) -> [Event; 2] {
+        [Provider::Agy, Provider::Codex]
+            .map(|provider| Event::Program { provider, found: self.find(provider).map(|found| found.program.display().to_string()) })
     }
 
     fn find(&self, provider: Provider) -> Result<Found, String> {
@@ -234,12 +237,15 @@ impl Programs {
                 let explicit = lock(&self.agy).clone();
                 find_program("agy", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
             }
-            Provider::Codex => Err(CODEX_READ_ONLY.into()),
+            Provider::Codex => {
+                let explicit = lock(&self.codex).clone();
+                find_program("codex", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
+            }
         }
     }
 }
 
-/// Starts either CLI: finds its program now (so a Settings change applies to the next start), then hands the spec to
+/// Starts any provider's CLI: finds its program now (so a Settings change applies to the next start), then hands the spec to
 /// that provider's driver.
 pub(super) struct RealFactory {
     pub(super) programs: Arc<Programs>,
@@ -251,11 +257,7 @@ impl RealFactory {
     /// `spec` running the program a start would find now, on its `PATH`, with the login variables the app lacks first
     /// so the launch's own `env` still wins.
     fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
-        // A provider this client only reads has no program to find: refused, not failed.
-        let found = self
-            .programs
-            .find(provider)
-            .map_err(|why| if provider.writes() { DriverError::Spawn(why) } else { DriverError::Unsupported(why) })?;
+        let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
         spec.program = found.program;
         let own: Vec<&str> = spec.env.iter().map(|(k, _)| k.as_str()).chain(claude::ENV.iter().map(|(k, _)| *k)).collect();
         let extras = login_extras(self.programs.login.vars(), provider, |k| std::env::var_os(k).is_some(), &own);
@@ -271,7 +273,7 @@ impl DriverFactory for RealFactory {
         match provider {
             Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
             Provider::Agy => agy::AgyDriver::host(spec, sink, Arc::clone(&self.clock)),
-            Provider::Codex => Err(DriverError::Unsupported(CODEX_READ_ONLY.into())),
+            Provider::Codex => Ok(Box::new(codex::CodexDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
         }
     }
 
@@ -282,7 +284,7 @@ impl DriverFactory for RealFactory {
         match provider {
             Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
             Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
-            Provider::Codex => done(Err(DriverError::Unsupported(CODEX_READ_ONLY.into()))),
+            Provider::Codex => codex::CodexDriverFactory.probe(provider, spec, done),
         }
     }
 
@@ -291,6 +293,14 @@ impl DriverFactory for RealFactory {
             Ok(()) => claude::ClaudeDriverFactory.regenerate_title(spec, description, done),
             Err(_) => done(Err(TitleFailure::Missing)),
         }
+    }
+
+    fn native(&self, provider: Provider, mut spec: DriverSpec, call: NativeCall) -> Result<NativeDone, DriverError> {
+        if !provider.forks_natively() {
+            return Err(DriverError::Unsupported(format!("{} changes no sessions of its own", provider.as_str())));
+        }
+        self.resolve(provider, &mut spec)?;
+        codex::CodexDriverFactory.native(provider, spec, call)
     }
 }
 

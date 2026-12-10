@@ -1,10 +1,8 @@
 //! The notices round the transcript (`Transcript.tsx`, `CommitResultBanner.tsx`). Under the header: a branch view's
 //! frozen banner with `Back to current branch`, and a jump that missed (a message the mode hides, with `Show in
 //! Default mode`; one on a rewound branch, with `Show this branch`). At the top of the transcript: the session this
-//! window's fork just made, with its resume command to copy, or why the fork failed. A session this client only reads
-//! (Codex's) says so under the header, with the command that carries it on.
+//! window's fork just made, with its resume command to copy, or why the fork failed.
 
-use ccm_domain::CODEX_READ_ONLY;
 use ccm_domain::jump::Located;
 use rune::{El, Tx, col, row, text};
 
@@ -34,10 +32,6 @@ pub fn banners(s: &State, t: &Theme) -> Vec<El> {
             ),
         };
         out.push(banner("miss-banner", &says, false, vec![go, dismiss("miss-dismiss", t).on_press(State::dismiss_miss)], t));
-    }
-    if let Some(r) = s.active().filter(|r| !r.provider.writes()) {
-        let says = format!("{CODEX_READ_ONLY}. To carry it on, run {} in a terminal.", resume_command(r.provider, &r.id));
-        out.push(banner("read-only-banner", &says, false, Vec::new(), t));
     }
     out
 }

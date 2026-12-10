@@ -1,12 +1,12 @@
 //! Codex sessions through the store, from crates/core's sanitized rollouts copied into a temp `CODEX_HOME`: rows, the
-//! rendered transcript (tools, a fork's parent turns), fork and delete refused, global find and the live tail. Nothing
-//! runs `codex`.
+//! rendered transcript (tools, a fork's parent turns), fork and delete left to Codex, global find and the live tail.
+//! Nothing runs `codex`.
 
 use std::path::{Path, PathBuf};
 
-use ccm_core::store::{DiscoverCache, Roots, SearchRequest, Selection, SessionFile, Store};
+use ccm_core::store::{DiscoverCache, NATIVE, Roots, SearchRequest, Selection, SessionFile, Store};
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
-use ccm_domain::{CODEX_NO_DELETE, CODEX_READ_ONLY, Provider, SessionRow};
+use ccm_domain::{Provider, SessionRow};
 use claude_code_manager_core::store::codex::testkit::fixture;
 
 use super::{file, row, rows, temp};
@@ -121,14 +121,14 @@ fn a_codex_fork_holds_its_parent_s_turns_once_and_its_row_names_where_they_end()
 }
 
 #[test]
-fn a_codex_session_is_neither_forked_nor_deleted_here() {
+fn the_store_never_copies_or_removes_a_codex_rollout() {
     let (_tmp, dir) = temp();
     let home = codex_home(&dir, &["commands"]);
     let store = codex_store(&home);
     let target = file(&rows(&store), COMMANDS);
-    assert_eq!(store.fork(&target, "01a24c05-e9ab-7f80-a17f-ffc950a924c0"), Err(CODEX_READ_ONLY.to_owned()));
+    assert_eq!(store.fork(&target, "01a24c05-e9ab-7f80-a17f-ffc950a924c0"), Err(NATIVE.to_owned()));
     let deleted = store.delete(std::slice::from_ref(&target));
-    assert_eq!(deleted.refused, [(target.id.clone(), CODEX_NO_DELETE.to_owned())], "{deleted:?}");
+    assert_eq!(deleted.refused, [(target.id.clone(), NATIVE.to_owned())], "{deleted:?}");
     assert!(target.path.is_file(), "the rollout stays");
 }
 

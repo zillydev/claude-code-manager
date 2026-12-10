@@ -2,8 +2,8 @@
 //! first, and does the disk and process work `send` must never do on the UI thread. Every answer goes through the
 //! outbox.
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::ImageAttachment;
@@ -11,6 +11,7 @@ use ccm_domain::lineage::build_tree;
 use ccm_domain::{Command, Event, SessionId};
 use claude_code_manager_core::image_file;
 
+use crate::driver::{NativeCall, NativeDone};
 use crate::persist::open_in_zed;
 use crate::store::SessionFile;
 use crate::util::{lock, thread};
@@ -36,7 +37,7 @@ pub(super) fn run(shared: &Arc<Shared>, jobs: &Receiver<Job>, done: &Sender<()>)
 }
 
 impl Shared {
-    pub(super) fn handle(&self, command: Command) {
+    pub(super) fn handle(self: &Arc<Self>, command: Command) {
         let window_change = matches!(
             command,
             Command::WindowOpened { .. }
@@ -87,12 +88,12 @@ impl Shared {
             Command::LoadSettings => {
                 let config = self.settings.load();
                 self.use_settings(config.clone());
-                self.push([Event::Settings(config), Event::AgyProgram { found: self.programs.agy_program() }]);
+                self.push([Event::Settings(config)].into_iter().chain(self.programs.found()));
             }
             Command::SaveSettings(config) => match self.settings.save(config) {
                 Ok(saved) => {
                     self.use_settings(saved.clone());
-                    self.push([Event::Settings(saved), Event::AgyProgram { found: self.programs.agy_program() }]);
+                    self.push([Event::Settings(saved)].into_iter().chain(self.programs.found()));
                     self.watch.wake(super::watch::Wake::Poke);
                 }
                 Err(error) => self.failed("save settings", error.to_string()),
@@ -143,19 +144,54 @@ impl Shared {
         }
     }
 
-    /// Copies `session` up to `at_message`; the list is sent again first, so the window can open the copy at once.
-    fn fork(&self, session: &SessionId, at_message: &str, ask: u64) {
-        let answer = |made| Event::Forked { from: session.clone(), ask, made };
-        let Some(row) = self.row(session) else { return self.push([answer(Err(format!("no session {session} is listed")))]) };
-        match self.store.fork(&SessionFile::from(&row), at_message) {
-            Ok(forked) => {
-                for repair in forked.repairs {
-                    eprintln!("ccm-core: fork of {session}: {repair}");
-                }
-                self.refresh(false);
-                self.push([answer(Ok(forked.session))]);
+    /// Copies `session` up to `at_message`, or has its CLI fork it there (`Provider::forks_natively`, where
+    /// `at_message` names the last turn kept, on a thread of its own); the list is sent again first, so the window can
+    /// open the fork at once.
+    fn fork(self: &Arc<Self>, session: &SessionId, at_message: &str, ask: u64) {
+        let Some(row) = self.row(session) else { return self.forked(session, ask, Err(format!("no session {session} is listed"))) };
+        if row.provider.forks_natively() {
+            let call = NativeCall::Fork { session: session.clone(), last_turn: at_message.to_owned() };
+            let session = session.clone();
+            return self.off_worker("ccm-native-fork", move |shared| {
+                let made = match shared.hosts.native(row.provider, call) {
+                    Ok(NativeDone::Forked(made)) => Ok(made),
+                    Ok(NativeDone::Archived) => Err("the CLI archived instead of forking".to_owned()),
+                    Err(error) => Err(error),
+                };
+                shared.forked(&session, ask, made);
+            });
+        }
+        let made = self.store.fork(&SessionFile::from(&row), at_message).map(|forked| {
+            for repair in forked.repairs {
+                eprintln!("ccm-core: fork of {session}: {repair}");
             }
-            Err(error) => self.push([answer(Err(error))]),
+            forked.session
+        });
+        self.forked(session, ask, made);
+    }
+
+    /// Answers a fork of `session`, listing a fork that was made first.
+    fn forked(&self, session: &SessionId, ask: u64, made: Result<SessionId, String>) {
+        if made.is_ok() {
+            self.refresh(false);
+        }
+        self.push([Event::Forked { from: session.clone(), ask, made }]);
+    }
+
+    /// Runs `work` on a thread named `name`, so a CLI's one-shot run never holds up the commands behind it; when no
+    /// thread starts, it runs here.
+    pub(super) fn off_worker(self: &Arc<Self>, name: &str, work: impl FnOnce(&Shared) + Send + 'static) {
+        let slot = Arc::new(Mutex::new(Some(work)));
+        let (taken, shared) = (Arc::clone(&slot), Arc::clone(self));
+        let started = thread(name, move || {
+            let work = lock(&taken).take();
+            if let Some(work) = work {
+                work(&shared);
+            }
+        });
+        let unstarted = if started.is_err() { lock(&slot).take() } else { None };
+        if let Some(work) = unstarted {
+            work(self);
         }
     }
 }

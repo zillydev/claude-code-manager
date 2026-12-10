@@ -41,6 +41,31 @@ pub struct DriverSpec {
     /// While Claude's session file holds no title, what to ask Claude to title it with; `None` for a titled session,
     /// an Agy one or a probe.
     pub title: Option<TitleHint>,
+    /// Settings → Sessions' tool permissions for Agy and Codex: agy takes them as flags, Codex on `thread/start`.
+    pub permissions: Permissions,
+    /// Prompts this client handed back to the box that no host has yet made sure of: the CLI must never run one of
+    /// them on its own (Codex takes them off the queue its threads keep across processes).
+    pub returned: Vec<PromptId>,
+}
+
+/// Whether tool calls run without asking, and whether shell commands run in the CLI's sandbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Permissions {
+    pub auto_approve: bool,
+    pub sandbox: bool,
+}
+
+impl DriverSpec {
+    /// The program with its `program_args`, then `args`, in `cwd` with `env`, never with `env_remove` or `remove`.
+    pub fn command(&self, args: &[&str], remove: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(&self.program_args).args(args).current_dir(&self.cwd);
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
+        for key in self.env_remove.iter().map(String::as_str).chain(remove.iter().copied()) {
+            command.env_remove(key);
+        }
+        command
+    }
 }
 
 /// An untitled Claude session's ask for a title.
@@ -100,6 +125,8 @@ pub enum DriverError {
     Gone,
     /// The input makes no sense for this CLI (`SendNow` to Agy, an answer to a card it never sent).
     Unsupported(String),
+    /// The CLI ran and refused a call; the text is what the user reads.
+    Refused(String),
 }
 
 impl std::fmt::Display for DriverError {
@@ -108,6 +135,7 @@ impl std::fmt::Display for DriverError {
             DriverError::Spawn(why) => write!(f, "could not start the CLI: {why}"),
             DriverError::Gone => f.write_str("the CLI has exited"),
             DriverError::Unsupported(what) => write!(f, "not supported: {what}"),
+            DriverError::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -128,6 +156,11 @@ pub trait ChatDriver: Send + Sync {
     /// names no file rows sends `PromptSettled` / `Settled` ahead of them. Called off the hosts' lock: it may call the
     /// sink, and returns once what it sent was heard.
     fn sync_before_disk_delta(&self) {}
+    /// Of `DriverSpec::returned`, the prompts the CLI has not yet made sure it never runs on its own; the host keeps
+    /// them noted for its next start once this one ends, and forgets the rest. None for a CLI that keeps no prompt.
+    fn returned_unsettled(&self) -> Vec<PromptId> {
+        Vec::new()
+    }
 }
 
 /// A probe's answer, called once from any thread.
@@ -135,6 +168,23 @@ pub type ProbeDone = Box<dyn FnOnce(Result<ChatInfo, DriverError>) + Send>;
 
 /// A regenerated title's answer, called once from any thread.
 pub type TitleDone = Box<dyn FnOnce(Result<String, TitleFailure>) + Send>;
+
+/// A change to a session's files that its CLI makes itself (`Provider::forks_natively`), in one short run of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeCall {
+    /// A new session holding `session`'s turns up to and including turn `last_turn`.
+    Fork { session: SessionId, last_turn: String },
+    /// `session` leaves the CLI's list, kept where the CLI can restore it.
+    Archive { session: SessionId },
+}
+
+/// What a `NativeCall` made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeDone {
+    /// The fork, under the id the CLI gave it.
+    Forked(SessionId),
+    Archived,
+}
 
 /// Starts drivers; the real one spawns CLIs, a test's scripted in-memory ones.
 pub trait DriverFactory: Send + Sync {
@@ -152,6 +202,13 @@ pub trait DriverFactory: Send + Sync {
     fn regenerate_title(&self, spec: DriverSpec, description: String, done: TitleDone) {
         drop((spec, description));
         done(Err(TitleFailure::Failed("this client cannot ask Claude for a title".into())));
+    }
+
+    /// Runs `call` through one short run of `provider`'s CLI as `spec` says (in `spec.cwd`) and waits for its answer;
+    /// it blocks, so never call it on a UI thread or under the hosts' lock.
+    fn native(&self, provider: Provider, spec: DriverSpec, call: NativeCall) -> Result<NativeDone, DriverError> {
+        drop((spec, call));
+        Err(DriverError::Unsupported(format!("{} changing its own sessions", provider.as_str())))
     }
 }
 

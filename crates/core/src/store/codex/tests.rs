@@ -299,3 +299,42 @@ fn a_rollout_names_its_id_and_root_and_a_half_written_line_is_left_for_later() {
     std::fs::write(&copy, text).unwrap();
     assert_eq!(read(&copy).unwrap().doc.turns.len(), 4);
 }
+
+/// An MCP tool a script called through `exec` (codex 0.175.0) is on disk only as its `McpToolCall` item, so it is a call
+/// named and carried by that item's id; a model's own raw call of the same id draws once.
+#[test]
+fn an_mcp_tool_call_is_a_call_carrying_its_item_id_and_a_raw_call_of_that_id_draws_once() {
+    let line = |n: u32, kind: &str, payload: &str| {
+        format!(r#"{{"timestamp":"2026-12-10T10:00:{n:02}.000Z","ordinal":{n},"type":"{kind}","payload":{payload}}}"#)
+    };
+    let turn = r#""turn_id":"01a25f75-32d5-7762-b304-72cf96946505""#;
+    let item = |id: &str| {
+        format!(
+            r#"{{"type":"item_completed",{turn},"item":{{"type":"McpToolCall","id":"{id}","server":"echo","tool":"shout","arguments":{{"text":"hello"}},"status":"completed","result":{{"content":[{{"type":"text","text":"HELLO"}}]}},"error":null}}}}"#
+        )
+    };
+    let lines = [
+        line(0, "session_meta", r#"{"id":"01a25f75-32be-7711-876b-9482da13a829","cwd":"/w","cli_version":"0.175.0","originator":"t"}"#),
+        line(1, "event_msg", &format!(r#"{{"type":"task_started",{turn}}}"#)),
+        line(2, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"UserMessage","id":"01a25f75-u","content":[{{"type":"text","text":"shout"}}]}}}}"#)),
+        line(3, "response_item", r#"{"type":"custom_tool_call","call_id":"call_script","name":"exec","input":"text(await tools.mcp__echo__shout({text:\"hello\"}))"}"#),
+        line(4, "event_msg", &item("exec-cdd8d465")),
+        line(5, "response_item", r#"{"type":"custom_tool_call_output","call_id":"call_script","output":"HELLO"}"#),
+        line(6, "response_item", r#"{"type":"function_call","call_id":"call_direct","name":"mcp__echo__shout","arguments":"{\"text\":\"hello\"}"}"#),
+        line(7, "event_msg", &item("call_direct")),
+        line(8, "response_item", r#"{"type":"function_call_output","call_id":"call_direct","output":"HELLO"}"#),
+        line(9, "event_msg", &format!(r#"{{"type":"task_complete",{turn}}}"#)),
+    ];
+    let tmp = Root::of(&[]);
+    let day = tmp.dir.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&day).unwrap();
+    let path = day.join("rollout-2026-12-10T10-00-00-01a25f75-32be-7711-876b-9482da13a829.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let r = read(&path).unwrap();
+    let mcp: Vec<(&str, &str)> = r.doc.model_calls().map(|c| (c.id.as_str(), c.name.as_str())).collect();
+    assert_eq!(mcp, [("exec-cdd8d465", "mcp__echo__shout"), ("call_direct", "mcp__echo__shout")]);
+    let first = r.doc.model_calls().next().unwrap();
+    assert_eq!((first.input["text"].as_str(), first.result.as_ref().map(|r| r.text.as_str())), (Some("hello"), Some("HELLO")));
+    let reply = r.doc.turns.iter().position(|t| t.kind == Kind::Assistant).unwrap();
+    assert!(r.turns[reply].items.iter().any(|id| id == "exec-cdd8d465"), "the turn carries the item's id: {:?}", r.turns[reply].items);
+}

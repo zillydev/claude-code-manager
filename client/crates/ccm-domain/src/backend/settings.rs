@@ -115,6 +115,7 @@ pub struct SessionsConfig {
     pub capture_chats: bool,
     pub chat_pane_enabled: bool,
     pub agy: AgyConfig,
+    pub codex: CodexConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,5 +132,35 @@ pub struct AgyConfig {
 impl Default for AgyConfig {
     fn default() -> AgyConfig {
         AgyConfig { execution_mode: "default".to_owned(), auto_approve: true, sandbox: false, binary_path: String::new() }
+    }
+}
+
+/// Settings → Sessions → Codex: sent on `thread/start` and `thread/resume`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CodexConfig {
+    /// `approvalPolicy` `never`, else `on-request`.
+    pub auto_approve: bool,
+    /// `sandbox` `workspace-write`, else `danger-full-access`.
+    pub sandbox: bool,
+    /// An explicit `codex` binary; empty finds it on the login PATH.
+    pub binary_path: String,
+}
+
+impl CodexConfig {
+    /// The `approvalPolicy` sessions start with: `never` with auto-approve, else `on-request`, which asks.
+    pub fn approval_policy(auto_approve: bool) -> &'static str {
+        if auto_approve { "never" } else { "on-request" }
+    }
+
+    /// The `sandbox` sessions start with: `workspace-write` with the terminal sandbox, else `danger-full-access`.
+    pub fn sandbox_mode(sandbox: bool) -> &'static str {
+        if sandbox { "workspace-write" } else { "danger-full-access" }
+    }
+}
+
+impl Default for CodexConfig {
+    fn default() -> CodexConfig {
+        CodexConfig { auto_approve: true, sandbox: false, binary_path: String::new() }
     }
 }

@@ -8,6 +8,7 @@
 
 mod build;
 mod card;
+mod codex;
 mod lock;
 mod payload;
 mod question;
@@ -19,6 +20,10 @@ pub use build::{
 pub use card::{
     ARRIVAL_DWELL_MS, CardInput, CardKey, CardState, CardStep, REFUSE_ALLOW, REFUSE_TYPED, asker, early_draft_line, send_failure_line,
     step_card,
+};
+pub use codex::{
+    CODEX_ACCEPT, CODEX_ACCEPT_FOR_SESSION, CODEX_CANCEL, CODEX_DECISIONS, CODEX_DECLINE, RawCodexApproval, RawCodexOption,
+    RawCodexQuestion, codex_permission, codex_questions,
 };
 pub use lock::{ANSWER_IN_FLIGHT, ANSWER_UNKNOWN, ComposerEnter, LockEffect, LockInput, LockStep, RequestLock};
 pub use payload::{AnswerPayload, FormValue, PERMISSION_DENIED, PayloadError, QUESTION_DISMISSED, deny_message, payload};

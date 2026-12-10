@@ -1,5 +1,5 @@
 //! A new session's model menu before its first send, on the installed CLIs: showing a session on a cold cache asks the
-//! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME) with no host and no session file,
+//! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME, `codex app-server`'s `model/list`) with no host and no session file,
 //! and the first turn's own list holds every id the probe gave, so a pick replays as the CLI expects. Claude's alias
 //! rows (`opus`, `default`) name the versioned model they resolve to, which the chip reads (`Opus 5.5`).
 
@@ -21,12 +21,12 @@ fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
     paths.flat_map(|p| if p.is_dir() { files_under(&p) } else { BTreeSet::from([p]) }).collect()
 }
 
-/// Where a session of the provider writes its file: Claude's `projects/`, Agy's `conversations/`.
+/// Where a session of the provider writes its file: Claude's `projects/`, Agy's `conversations/`, Codex's `sessions/`.
 fn session_store(rig: &Rig) -> BTreeSet<PathBuf> {
     match rig.provider {
         Provider::Claude => files_under(&rig.claude_dir.join("projects")),
         Provider::Agy => files_under(&agy_store(&rig.agy_home).join("conversations")),
-        Provider::Codex => unreachable!("no Codex host runs: its sessions are only read"),
+        Provider::Codex => files_under(&rig.codex_home.join("sessions")),
     }
 }
 

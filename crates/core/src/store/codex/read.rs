@@ -60,6 +60,9 @@ pub struct TurnInfo {
     pub usage: Option<Usage>,
     /// It is the last turn of a Codex turn that was stopped.
     pub interrupted: bool,
+    /// It is the reply that ends a Codex turn that completed or was stopped: `thread/fork`'s `lastTurnId` keeps that
+    /// whole turn, and a turn still running names no fork point.
+    pub forks_here: bool,
     /// The Codex turn it belongs to.
     pub codex_turn: String,
     /// The rollout item ids it shows, in the order they completed: what a live item is matched against.
@@ -402,6 +405,15 @@ impl Builder {
                 let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, search_results(item.get("results")), 0), info);
                 self.carry(i, &id);
             }
+            // A tool a script called through `exec` is on disk only as this item; a raw call of the same id draws itself.
+            "McpToolCall" if !self.pending.contains_key(&id) && !self.placed.contains_key(&id) => {
+                let content = item.pointer("/result/content");
+                let text = item.pointer("/error/message").and_then(Value::as_str).map_or_else(|| texts(content, "text"), str::to_string);
+                let input = item.get("arguments").cloned().unwrap_or(Value::Null);
+                let info = CallInfo { started, completed: done, exit_code: None };
+                let (i, _) = self.call(turn, at, call(id.clone(), &format!("mcp__{}__{}", s("server"), s("tool")), input, text, 0), info);
+                self.carry(i, &id);
+            }
             // `SubAgentActivity` and `CollabAgentToolCall` link or repeat a raw call.
             _ => {}
         }
@@ -496,10 +508,10 @@ impl Builder {
                 self.info[i].effort = ct.effort.clone();
             }
         }
-        for ct in self.codex.values().filter(|ct| ct.aborted) {
-            if let Some(last) = ct.last {
-                self.info[last].interrupted = true;
-            }
+        for ct in self.codex.values() {
+            let Some(last) = ct.last else { continue };
+            self.info[last].interrupted |= ct.aborted;
+            self.info[last].forks_here = (ct.completed || ct.aborted) && self.turns[last].kind == Kind::Assistant;
         }
         let completions = self
             .completions

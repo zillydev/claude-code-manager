@@ -46,6 +46,8 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
         mode: None,
         ultracode: None,
         title: None,
+        permissions: Default::default(),
+        returned: Vec::new(),
     }
 }
 

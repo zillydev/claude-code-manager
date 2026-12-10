@@ -1,7 +1,7 @@
 //! The ⌥P panel over the chip (⌥P, the chip, `/model`, `/effort`): every change is the shown session's at once (its
 //! pick stored and told to its host, which core keeps for the next start while none runs), ⌘↵ saves the session's
-//! choice and provider as the default for new sessions, and on a start screen Tab shows the other provider's tab,
-//! whose choice is stored apart (`start_key`) until the first send.
+//! choice and provider as the default for new sessions, and on a start screen Tab (⇧Tab) shows the next (previous)
+//! provider's tab, whose choice is stored apart (`start_key`) until the first send.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
@@ -37,7 +37,7 @@ impl State {
             Some(pick) => model::chosen(pick),
             None => model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider)),
         };
-        Shown { default_model, ..shown }.normalized(provider, self.chat_models())
+        Shown { default_model, ..shown }.normalized(provider, self.chat_models()).with_default_effort(self.chat_models())
     }
 
     /// The row ticked as the shown session's model.
@@ -113,9 +113,9 @@ impl State {
                 self.save_model_default();
                 self.chat.model = None;
             }
-            MenuAction::Tab => {
+            MenuAction::Tab { back } => {
                 if let Some(tab) = self.start_tab() {
-                    self.model_tab(other(tab));
+                    self.model_tab(next_tab(tab, back));
                 }
             }
             other @ (MenuAction::Swallow | MenuAction::Highlight(_) | MenuAction::More) => {
@@ -161,10 +161,23 @@ impl State {
     }
 }
 
-/// The start screen's other tab; Codex has none yet.
-fn other(provider: Provider) -> Provider {
-    match provider {
-        Provider::Claude => Provider::Agy,
-        Provider::Agy | Provider::Codex => Provider::Claude,
+/// The start screen's tab after `provider` (before it when `back`), in `Provider::ALL`'s order, wrapping.
+fn next_tab(provider: Provider, back: bool) -> Provider {
+    let all = Provider::ALL;
+    let at = all.iter().position(|p| *p == provider).unwrap_or(0);
+    let step = if back { all.len() - 1 } else { 1 };
+    all[(at + step) % all.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_and_shift_tab_walk_the_three_tabs_wrapping() {
+        let forward: Vec<Provider> = Provider::ALL.iter().map(|p| next_tab(*p, false)).collect();
+        assert_eq!(forward, [Provider::Agy, Provider::Codex, Provider::Claude]);
+        let back: Vec<Provider> = Provider::ALL.iter().map(|p| next_tab(*p, true)).collect();
+        assert_eq!(back, [Provider::Codex, Provider::Claude, Provider::Agy]);
     }
 }

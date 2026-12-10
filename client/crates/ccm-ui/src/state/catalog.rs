@@ -27,7 +27,7 @@ pub struct Versions {
     pub tools: u64,
     pub meta: u64,
     pub settings: u64,
-    pub agy: u64,
+    pub programs: u64,
     pub previews: u64,
     pub pictures: u64,
     pub lineage: u64,
@@ -112,8 +112,9 @@ pub struct Data {
     pub settings: Option<Arc<Config>>,
     /// Saves sent and not yet answered; `settings` already holds the newest, so only the last answer replaces it.
     settings_pending: usize,
-    /// The `agy` new Antigravity sessions run under the stored settings, or why none would; `None` until the backend says.
-    pub agy: Option<Result<String, String>>,
+    /// The program new sessions of a provider whose binary Settings names run under the stored settings, or why none
+    /// would; absent until the backend says.
+    pub programs: BTreeMap<Provider, Result<String, String>>,
     /// Per session, per message uuid: only bookmarked messages'.
     pub previews: Arc<BTreeMap<SessionId, BTreeMap<String, Preview>>>,
     /// The image files replies name, by path: asked for once app-wide.
@@ -182,9 +183,9 @@ impl Data {
                 self.tools = Arc::new(tools);
                 v.tools += 1;
             }
-            Event::AgyProgram { found } => {
-                self.agy = Some(found);
-                v.agy += 1;
+            Event::Program { provider, found } => {
+                self.programs.insert(provider, found);
+                v.programs += 1;
             }
             Event::ProviderInfo { info } => self.stand_in(&info),
             Event::Meta { rev, doc } => {

@@ -22,7 +22,8 @@ pub struct RealConfig {
     pub claude_config_dir: Option<PathBuf>,
     /// The Antigravity CLI store discovery reads (`conversations/`, `brain/`).
     pub agy_root: PathBuf,
-    /// The Codex CLI home discovery reads (`sessions/`, `archived_sessions/`, `session_index.jsonl`); no `codex` runs.
+    /// The Codex CLI home discovery reads (`sessions/`, `archived_sessions/`, `session_index.jsonl`), and `CODEX_HOME`
+    /// for every `codex` the app runs.
     pub codex_root: PathBuf,
     /// The `HOME` agy runs under (it reads and writes `<home>/.gemini/antigravity-cli`), or why this copy must not
     /// start agy.
@@ -33,7 +34,7 @@ pub struct RealConfig {
     pub cache_dir: Option<PathBuf>,
     /// Optional shared cache of rendered transcripts, keyed by file stamp; `None` in production.
     pub open_cache: Option<Arc<OpenCache>>,
-    /// A `claude` to run; `None` looks it up. agy's comes from Settings (`sessions.agy.binaryPath`).
+    /// A `claude` to run; `None` looks it up. agy's and codex's come from Settings (`sessions.*.binaryPath`).
     pub claude_binary: Option<PathBuf>,
     /// The user's home: `~/` in a binary path and the `~/.local/bin` fallback.
     pub home: Option<PathBuf>,

@@ -1,6 +1,6 @@
 //! The ⌥P panel's keys and highlight (`model.ts` `menuKey`, `reduceMenu`): ↑/↓ highlight a row (and More), a number,
 //! Enter or a click puts the session on that model and closes, ←/→ step its effort, U flips Claude's ultracode, Tab
-//! shows a start screen's other provider, ⌘↵ saves the session's choice as the default for new sessions and closes. What a change writes and sends is `apply`'s.
+//! and ⇧Tab show a start screen's next and previous provider, ⌘↵ saves the session's choice as the default for new sessions and closes. What a change writes and sends is `apply`'s.
 
 use rune::{Key, PhysicalKeyCode};
 
@@ -41,8 +41,10 @@ pub enum MenuAction {
     Ultracode,
     /// ⌘↵ or the footer's button: the session's choice becomes the default for new sessions; the panel closes.
     SaveDefault,
-    /// Tab: a start screen's other provider tab (nothing once the session took a prompt).
-    Tab,
+    /// Tab (⇧Tab `back`): a start screen's next (previous) provider tab, wrapping; nothing once the session took a prompt.
+    Tab {
+        back: bool,
+    },
 }
 
 impl MenuAction {
@@ -63,11 +65,11 @@ pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow], shown: &Shown) -> Opt
     if p.option_letter() == Some('p') {
         return Some(held(MenuAction::Close { handled: true }));
     }
-    // Shift may ride along on the arrows and digits, as the Tauri menu reads them; Tab and U take it bare.
+    // Shift may ride along on the arrows and digits, as the Tauri menu reads them, and turns Tab back; U takes it bare.
     let plain = !(m.cmd || m.alt || m.ctrl || m.logo);
     let bare = plain && !m.shift;
-    if p.ev.key == Key::Tab && bare {
-        return Some(held(MenuAction::Tab));
+    if p.ev.key == Key::Tab && plain {
+        return Some(held(MenuAction::Tab { back: m.shift }));
     }
     if rows.is_empty() {
         return Some(held(MenuAction::Close { handled: false }));

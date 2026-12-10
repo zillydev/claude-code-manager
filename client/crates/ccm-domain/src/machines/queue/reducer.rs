@@ -118,7 +118,7 @@ impl Queue {
 
     fn event(&mut self, event: ChatEvent, now_ms: u64, out: &mut Vec<QueueEffect>) {
         match event {
-            ChatEvent::Info { info } => self.caps = Capabilities::for_provider(info.provider, info.version.as_deref()),
+            ChatEvent::Info { info } => self.caps = Capabilities::of(&info),
             ChatEvent::Run { run: RunState::Idle } => {
                 self.running = false;
                 self.turn.clear();
@@ -199,7 +199,7 @@ impl Queue {
 
     fn send_now(&mut self, arm: Option<PromptId>, out: &mut Vec<QueueEffect>) {
         match self.caps.provider {
-            // Codex holds its queue on the thread too.
+            // Claude stops the turn so its queue runs; Codex steers what waits into the running turn.
             Provider::Claude | Provider::Codex => {
                 // Only a prompt waiting behind is armed: a Send now for a turn's own prompt (sent idle, or taken) would stop it.
                 let stage = |id: &PromptId| self.prompts.iter().find(|p| &p.id == id && p.behind).map(|p| p.stage);

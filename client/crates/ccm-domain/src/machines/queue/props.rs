@@ -1,7 +1,10 @@
-//! Random interleavings of user inputs and CLI events, for Claude and for Agy before and from 1.5.0, through
-//! `Queue::apply`, against a model CLI that only ever speaks of prompts it was written. Every invariant is checked after
-//! every step. The model Agy holds what it is written until its session opens, and works detached or asks on a card
-//! with no prompt RPC open, so a Stop there gets no `TurnEnded`.
+//! Random interleavings of user inputs and CLI events, for Claude, for Agy before and from 1.5.0 and for Codex with
+//! and without `thread/queue/*`, through `Queue::apply`, against a model CLI that only ever speaks of prompts it was
+//! written. Every invariant is checked after every step. The model Agy holds what it is written until its session
+//! opens, and works detached or asks on a card with no prompt RPC open, so a Stop there gets no `TurnEnded`. The model
+//! Codex queues what it is written behind, steers a waiting prompt into the running turn, starts one as a turn of its
+//! own (its queue draining), cancels one a withdraw took off its queue, drops a steer a stopped turn never showed, and
+//! may say mid-run that it has no queue.
 
 use std::collections::BTreeSet;
 
@@ -18,6 +21,8 @@ enum Cli {
     Claude,
     /// Agy with this version in its `Info` (`None`: no `Info` heard), and whether that version steers.
     Agy(Option<&'static str>, bool),
+    /// Codex, and whether it has `thread/queue/*` from the start.
+    Codex(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +63,11 @@ enum Op {
     CliDetachedCard,
     /// Agy's background work starts or ends with no prompt RPC open.
     CliDetached,
+    /// Codex says it has no `thread/queue/*` (its `Info` with `mid_turn: Some(false)`).
+    CliNoQueue,
+    /// Codex took the n-th waiting prompt as the running turn's pending input (an accepted steer), and the turn ended
+    /// stopped before it showed the prompt: it never ran, and comes back.
+    CliSteerLost(usize),
 }
 
 const DRAFTS: [&str; 4] = ["", "x", "  ", "draft\nline two"];
@@ -77,6 +87,8 @@ struct Written {
 
 struct Harness {
     agy: bool,
+    codex: bool,
+    /// The CLI takes a prompt written behind: always Claude, Agy that steers, Codex with a queue.
     steers: bool,
     q: Queue,
     // The model CLI.
@@ -109,9 +121,11 @@ impl Harness {
         let (caps, agy, steers) = match cli {
             Cli::Claude => (Capabilities::claude(), false, true),
             Cli::Agy(_, steers) => (Capabilities::agy(None), true, steers),
+            Cli::Codex(queues) => (Capabilities::codex(), false, queues),
         };
         let mut h = Harness {
             agy,
+            codex: matches!(cli, Cli::Codex(_)),
             steers,
             q: Queue::new(caps),
             written: Vec::new(),
@@ -133,6 +147,9 @@ impl Harness {
         if let Cli::Agy(Some(version), _) = cli {
             h.feed(ChatEvent::Info { info: ChatInfo { provider: Provider::Agy, version: Some(version.into()), ..ChatInfo::default() } });
         }
+        if let Cli::Codex(false) = cli {
+            h.no_queue();
+        }
         h
     }
 
@@ -152,6 +169,13 @@ impl Harness {
 
     fn stage(&mut self, id: PromptId, stage: PromptStage) {
         self.feed(ChatEvent::Prompt { prompt: id, stage });
+    }
+
+    /// Codex says it has no queue: what it holds stays its own, later prompts wait for the turn's end.
+    fn no_queue(&mut self) {
+        self.steers = false;
+        let info = ChatInfo { provider: Provider::Codex, mid_turn: Some(false), ..ChatInfo::default() };
+        self.feed(ChatEvent::Info { info });
     }
 
     fn cli_busy(&self) -> bool {
@@ -262,6 +286,13 @@ impl Harness {
                 self.detached = !self.detached;
                 self.feed(ChatEvent::Detached { active: self.detached });
             }
+            Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
+            Op::CliSteerLost(n) if self.codex && self.running => {
+                let Some(i) = self.pick(n, |w| w.wire == Wire::Queued && w.behind) else { return };
+                let w = self.written.remove(i);
+                self.end_turn(true);
+                self.stage(w.id, PromptStage::Cancelled);
+            }
             Op::CliQueue(n) if !self.agy => {
                 let Some(i) = self.pick(n, |w| w.wire == Wire::Sent) else { return };
                 self.written[i].wire = Wire::Queued;
@@ -277,7 +308,7 @@ impl Harness {
                     self.start(i);
                 }
             }
-            Op::CliPutBack(n) if !self.agy && self.running => {
+            Op::CliPutBack(n) if !self.agy && !self.codex && self.running => {
                 let Some(i) = self.pick(n, |w| w.wire == Wire::Started && w.behind) else { return };
                 let id = self.written[i].id.clone();
                 self.written[i].wire = Wire::Queued;
@@ -293,9 +324,13 @@ impl Harness {
                 }
                 self.stage(w.id, PromptStage::Cancelled);
             }
-            Op::CliStream if self.running => {
-                self.feed(ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: self.turn.clone() })
-            }
+            Op::CliStream if self.running => self.feed(ChatEvent::StreamStart {
+                message_id: "m".into(),
+                model: None,
+                effort: None,
+                prompts: self.turn.clone(),
+                settles_each: false,
+            }),
             Op::CliEnd { interrupted } if self.turn_running() => self.end_turn(interrupted),
             Op::CliIdle if !self.running && self.written.is_empty() => {
                 self.card = false;
@@ -305,7 +340,13 @@ impl Harness {
             }
             Op::CliOwnTurn if !self.agy && !self.running => {
                 self.feed(ChatEvent::Run { run: RunState::Running });
-                self.feed(ChatEvent::StreamStart { message_id: "own".into(), model: None, effort: None, prompts: Vec::new() });
+                self.feed(ChatEvent::StreamStart {
+                    message_id: "own".into(),
+                    model: None,
+                    effort: None,
+                    prompts: Vec::new(),
+                    settles_each: false,
+                });
                 self.feed(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
                 if !self.turn_open {
                     self.turn.clear();
@@ -344,7 +385,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => n.clone().prop_map(Op::CliStart),
         1 => Just(Op::CliTakeAll),
         1 => n.clone().prop_map(Op::CliPutBack),
-        1 => n.prop_map(Op::CliCancel),
+        1 => n.clone().prop_map(Op::CliCancel),
         1 => Just(Op::CliStream),
         2 => any::<bool>().prop_map(|interrupted| Op::CliEnd { interrupted }),
         1 => Just(Op::CliIdle),
@@ -352,6 +393,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::CliOpen),
         1 => Just(Op::CliDetachedCard),
         1 => Just(Op::CliDetached),
+        1 => Just(Op::CliNoQueue),
+        1 => n.prop_map(Op::CliSteerLost),
     ]
 }
 
@@ -361,6 +404,8 @@ fn cli() -> impl Strategy<Value = Cli> {
         1 => Just(Cli::Agy(Some("1.5.21"), true)),
         1 => Just(Cli::Agy(Some("1.4.3"), false)),
         1 => Just(Cli::Agy(None, false)),
+        2 => Just(Cli::Codex(true)),
+        1 => Just(Cli::Codex(false)),
     ]
 }
 

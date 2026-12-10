@@ -41,6 +41,13 @@ fn argv_carries_a_safe_pick_and_drops_one_that_reads_as_a_flag() {
 }
 
 #[test]
+fn claude_takes_five_levels_and_never_codexs_ultra() {
+    assert_eq!(wire::EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
+    assert!(ccm_domain::backend::chat::EFFORTS.contains(&"ultra"), "the shared strip lists ultra for Codex");
+    assert!(!wire::safe_effort("ultra"));
+}
+
+#[test]
 fn argv_sets_ultracode_on_or_off_through_the_flag_settings() {
     let args = wire::args("s", false, None, Some("high"), Some(true));
     assert_eq!(args[args.len() - 4..], ["--effort", "high", "--settings", r#"{"ultracode":true}"#]);

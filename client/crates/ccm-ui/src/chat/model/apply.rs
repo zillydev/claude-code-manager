@@ -41,14 +41,14 @@ pub fn live(change: &Change, rows: &[ModelRow], ticked: Option<usize>, shown: &S
         }
         Change::Effort(level) => {
             let level = level.clone();
-            if !levels().contains(&level) || shown.effort.as_ref() == Some(&level) {
+            if !levels().contains(&level) || shown.level() == Some(level.as_str()) {
                 return None;
             }
             pick.effort = Some(level.clone());
             commands.push(ChatCommand::SetEffort { effort: Some(level) });
         }
         Change::Step(up) => {
-            let from = fit(levels(), shown.effort.as_deref());
+            let from = fit(levels(), shown.level());
             let to = step_level(levels(), from.as_deref(), *up).filter(|to| from.as_ref() != Some(to))?;
             pick.effort = Some(to.clone());
             commands.push(ChatCommand::SetEffort { effort: Some(to) });

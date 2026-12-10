@@ -21,6 +21,7 @@ fn agy_models() -> ChatInfo {
         efforts: Vec::new(),
         description: None,
         resolved: None,
+        default_effort: None,
     };
     ChatInfo { provider: Provider::Agy, models: vec![model], ..ChatInfo::default() }
 }
@@ -64,7 +65,14 @@ fn a_probe_fills_only_what_no_cli_reported() {
     h.send(&hosted, MAIN, "hi");
     next(&started).say(ChatEvent::Info { info: claude_info() });
     h.until("the host's info for the rest", |e| *e == Event::ProviderInfo { info: claude_info() });
-    let model = ModelChoice { id: "probed".into(), label: "Probed".into(), efforts: Vec::new(), description: None, resolved: None };
+    let model = ModelChoice {
+        id: "probed".into(),
+        label: "Probed".into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: None,
+        default_effort: None,
+    };
     factory.answer(Ok(ChatInfo { models: vec![model], ..claude_info() }));
     assert_eq!(snapshot(&mut h, &cold).info, Some(claude_info()), "the CLI's own list stays");
     assert_eq!(provider_infos(&mut h).len(), 1, "the late answer changed nothing");
@@ -140,22 +148,26 @@ fn the_probe_spec_is_scrubbed_and_runs_in_the_providers_own_folder() {
             env: vec![("A".into(), "1".into())],
             env_remove: vec!["CLAUDECODE".into()],
         };
-        (launch.claude, launch.agy) = (cli("claude"), cli("agy"));
+        (launch.claude, launch.agy, launch.codex) = (cli("claude"), cli("agy"), cli("codex"));
+        launch.codex_home = dir.join("codex");
         launch.claude_config_dir = Some(dir.join("claude"));
         (launch.agy_config.auto_approve, launch.agy_config.sandbox, launch.agy_config.execution_mode) = (true, true, "plan".into());
     });
     h.window(MAIN);
-    let (claude, agy) = (h.session(Provider::Claude), h.session(Provider::Agy));
+    let (claude, agy, codex) = (h.session(Provider::Claude), h.session(Provider::Agy), h.session(Provider::Codex));
     snapshot(&mut h, &claude);
     snapshot(&mut h, &agy);
+    snapshot(&mut h, &codex);
     let dir = h.dir.path().to_path_buf();
     let specs = factory.probes();
-    let [(Provider::Claude, claude), (Provider::Agy, agy)] = specs.as_slice() else { panic!("{specs:?}") };
+    let [(Provider::Claude, claude), (Provider::Agy, agy), (Provider::Codex, codex)] = specs.as_slice() else { panic!("{specs:?}") };
     assert_eq!((&claude.cwd, &agy.cwd), (&dir.join("claude"), &dir.join("agy")), "never a session's folder");
     let config = ("CLAUDE_CONFIG_DIR".to_owned(), dir.join("claude").display().to_string());
     assert_eq!(claude.env, [("A".to_owned(), "1".to_owned()), config]);
     assert_eq!(agy.env, [("A".to_owned(), "1".to_owned()), ("HOME".to_owned(), dir.join("agy").display().to_string())]);
-    for spec in [claude, agy] {
+    assert_eq!(codex.cwd, dir.join("codex"), "Codex's own home");
+    assert_eq!(codex.env, [("A".to_owned(), "1".to_owned()), ("CODEX_HOME".to_owned(), dir.join("codex").display().to_string())]);
+    for spec in [claude, agy, codex] {
         assert_eq!((&spec.program_args, &spec.env_remove), (&vec!["--stand-in".to_owned()], &vec!["CLAUDECODE".to_owned()]));
         assert_eq!((spec.resume, &spec.model, &spec.effort, &spec.mode), (false, &None, &None, &None), "no host's flags");
     }
@@ -191,6 +203,7 @@ fn a_cache_from_before_resolved_aliases_is_shown_then_asked_again_once() {
         efforts: vec!["high".into()],
         description: None,
         resolved: resolved.map(Into::into),
+        default_effort: None,
     };
     let old = ChatInfo { models: vec![alias(None)], default_model: Some("claude-opus-5-5".into()), ..claude_info() };
     let store = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
@@ -209,4 +222,25 @@ fn a_cache_from_before_resolved_aliases_is_shown_then_asked_again_once() {
     snapshot(&mut h, &s);
     assert!(factory.probes().is_empty(), "asked once");
     assert_eq!(store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&fresh), "saved for the next start");
+}
+
+/// A host whose CLI could not list its models (Codex's `model/list` failed) reports none: the models known for its
+/// provider stay, for its own windows, the cache and every session standing in with it.
+#[test]
+fn a_report_that_lists_no_models_keeps_the_ones_known() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory.clone());
+    h.window(MAIN);
+    let (cold, first, second) = (h.session(Provider::Claude), h.session(Provider::Claude), h.session(Provider::Claude));
+    h.send(&first, MAIN, "hi");
+    next(&started).say(ChatEvent::Info { info: claude_info() });
+    h.until("the models", |e| *e == Event::ProviderInfo { info: claude_info() });
+    h.send(&second, MAIN, "hi");
+    let bare = ChatInfo { models: Vec::new(), version: Some("2.1.337".into()), ..claude_info() };
+    next(&started).say(ChatEvent::Info { info: bare.clone() });
+    let heard = h.chat_until(&second, "the host's info", |e| matches!(e, ChatEvent::Info { .. }));
+    let ChatEvent::Info { info } = heard.event else { panic!("not info") };
+    assert_eq!(info.models, claude_info().models, "the session's windows keep the models");
+    assert_eq!(snapshot(&mut h, &second).info.map(|i| i.models), Some(claude_info().models));
+    assert_eq!(snapshot(&mut h, &cold).info.map(|i| i.models), Some(claude_info().models), "the cache keeps them");
 }

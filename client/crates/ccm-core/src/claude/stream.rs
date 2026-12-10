@@ -41,7 +41,7 @@ impl Stream {
                     .unwrap_or_default();
                 let model = str_at(message, "model").map(str::to_string);
                 let effort = effort.map(str::to_string);
-                out.push(ChatEvent::StreamStart { message_id: id.to_string(), model, effort, prompts });
+                out.push(ChatEvent::StreamStart { message_id: id.to_string(), model, effort, prompts, settles_each: false });
             }
             Some("content_block_start") => {
                 let (Some(index), Some(block)) = (index, event.get("content_block")) else { return };

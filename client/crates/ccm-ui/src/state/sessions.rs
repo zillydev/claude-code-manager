@@ -178,7 +178,8 @@ impl State {
         }
     }
 
-    /// The confirm's Delete: Claude's sessions go to the Trash, Agy's for good; the answer is reported here.
+    /// The confirm's Delete: Claude's sessions go to the Trash, Codex's to its archive, Agy's for good; the answer is
+    /// reported here.
     pub fn confirm_delete(&mut self, sessions: Vec<SessionId>) {
         self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
         self.selection.retain(|id| !sessions.contains(id));
@@ -199,18 +200,9 @@ impl State {
         self.delete_report = None;
     }
 
-    /// The sessions a delete of `sessions` takes, and how many it leaves out: Codex's, which this client only reads.
-    pub fn deletable(&self, sessions: &[SessionId]) -> (Vec<SessionId>, usize) {
-        let (take, keep): (Vec<SessionId>, Vec<SessionId>) =
-            sessions.iter().cloned().partition(|id| self.data.row(id).is_none_or(|r| r.provider.writes()));
-        (take, keep.len())
-    }
-
-    /// The providers among `sessions`, for the confirm to say where each goes.
-    pub fn providers_of(&self, sessions: &[SessionId]) -> (bool, bool) {
-        let provider = |id: &SessionId| self.data.row(id).map(|r| r.provider);
-        let claude = sessions.iter().any(|id| provider(id) == Some(Provider::Claude));
-        let agy = sessions.iter().any(|id| provider(id) == Some(Provider::Agy));
-        (claude, agy)
+    /// The providers among `sessions`, in `Provider::ALL`'s order, for the confirm to say where each goes.
+    pub fn providers_of(&self, sessions: &[SessionId]) -> Vec<Provider> {
+        let among: Vec<Provider> = sessions.iter().filter_map(|id| self.data.row(id).map(|r| r.provider)).collect();
+        Provider::ALL.into_iter().filter(|p| among.contains(p)).collect()
     }
 }

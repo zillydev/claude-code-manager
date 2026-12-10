@@ -150,7 +150,7 @@ impl State {
         if self.transcript.branched() {
             return None;
         }
-        self.start_tab().or_else(|| self.shown_provider()).filter(|p| p.writes())
+        self.start_tab().or_else(|| self.shown_provider())
     }
 
     /// The CLI that wrote the shown session, whether or not this client chats with it.

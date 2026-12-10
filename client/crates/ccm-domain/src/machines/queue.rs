@@ -1,11 +1,11 @@
 //! Queue, steer and interrupt: one session's composer draft and the prompts it sent that the CLI has not yet taken.
 //!
 //! `Queue::apply` takes what the user did and what the driver reported, and answers what to tell the driver. Mid-turn
-//! sends queue on Claude and steer on Agy >= 1.5.0; an older Agy gets them one turn at a time. Stop interrupts the
-//! running turn by name and never touches the draft; on Agy it waits for the reply of a prompt RPC open or on its way
-//! before writing again, and with no turn running it ends Agy's detached work. Every prompt the CLI never took goes
-//! back into the draft exactly once, oldest first, when the host exits, is closed or the app quits, so a prompt is
-//! never lost and never both answered and returned.
+//! sends queue on Claude and Codex and steer on Agy >= 1.5.0; an older Agy, or a Codex without a queue, gets them one
+//! turn at a time. Stop interrupts the running turn by name and never touches the draft or what waits; on Agy it waits
+//! for the reply of a prompt RPC open or on its way before writing again, and with no turn running it ends Agy's
+//! detached work. Every prompt the CLI never took goes back into the draft exactly once, oldest first, when the host
+//! exits, is closed or the app quits, so a prompt is never lost and never both answered and returned.
 
 mod compose;
 mod reducer;
@@ -18,7 +18,7 @@ mod tests;
 pub use compose::{Direction, Recall, RecallStep, Timed, history_entries, recall_step, return_to_box, session_prompts};
 pub use reducer::Queue;
 
-use crate::backend::chat::{ChatEvent, ImageAttachment, PromptId};
+use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
 use crate::session::Provider;
 
 /// How many of the running turn's prompts an interrupt names (Claude's `for_user_message_uuids`).
@@ -44,18 +44,26 @@ impl Capabilities {
         Capabilities { provider: Provider::Agy, writes_mid_turn: version.is_some_and(|v| at_least(v, (1, 5))) }
     }
 
-    /// Codex queues a mid-turn prompt on its thread (`thread/queue/add`) and starts it as the next turn.
+    /// Codex queues a mid-turn prompt on its thread (`thread/queue/add`), starts it as the next turn, and steers the
+    /// running turn with what Send now delivers (`turn/steer`).
     pub fn codex() -> Capabilities {
         Capabilities { provider: Provider::Codex, writes_mid_turn: true }
     }
 
-    /// The capabilities a CLI's `ChatInfo` names.
+    /// The capabilities of `provider` at `version`, before its CLI said more.
     pub fn for_provider(provider: Provider, version: Option<&str>) -> Capabilities {
         match provider {
             Provider::Claude => Capabilities::claude(),
             Provider::Agy => Capabilities::agy(version),
             Provider::Codex => Capabilities::codex(),
         }
+    }
+
+    /// The capabilities a CLI's `ChatInfo` names: its provider's at its version, unless it said it takes nothing
+    /// mid-turn.
+    pub fn of(info: &ChatInfo) -> Capabilities {
+        let caps = Capabilities::for_provider(info.provider, info.version.as_deref());
+        Capabilities { writes_mid_turn: caps.writes_mid_turn && info.mid_turn != Some(false), ..caps }
     }
 }
 

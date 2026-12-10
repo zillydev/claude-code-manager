@@ -41,7 +41,7 @@ fn op() -> impl Strategy<Value = Op> {
     // Weighted so most runs answer several cards of every source: waits that pass the dwell, Enter, outcomes.
     prop_oneof![
         5 => any::<u8>().prop_map(Op::Rearrive),
-        20 => (prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => Just(2), 1 => Just(3), 3 => Just(4)], any::<u32>()).prop_map(|(k, seed)| Op::Arrive(k, seed)),
+        20 => (prop_oneof![2 => Just(0u8), 1 => Just(1), 1 => Just(2), 1 => Just(3), 3 => Just(4), 1 => Just(5), 1 => Just(6)], any::<u32>()).prop_map(|(k, seed)| Op::Arrive(k, seed)),
         10 => prop::bool::weighted(0.2).prop_map(Op::Show),
         40 => prop_oneof![0u64..120, 500u64..900].prop_map(Op::Wait),
         40 => (key, prop::bool::weighted(0.1)).prop_map(|(k, r)| Op::Key(k, r)),
@@ -73,6 +73,30 @@ fn card(id: &str, kind: u8, seed: u32) -> RequestCard {
         1 => claude_perm(id, bit(0)),
         2 => agy_interaction(id, &labels[..1 + small(0, 2) as usize]),
         3 => agy_perm(id),
+        5 => {
+            let raw = (0..=small(0, 2))
+                .map(|p| RawCodexQuestion {
+                    id: format!("q{p}"),
+                    header: None,
+                    question: format!("Q{p}?"),
+                    is_other: bit(12 + p),
+                    options: Some(
+                        labels[..small(4 + p * 2, 3) as usize]
+                            .iter()
+                            .map(|l| RawCodexOption { label: (*l).into(), description: None })
+                            .collect(),
+                    ),
+                })
+                .collect();
+            codex_questions(id, raw, None).unwrap_or_else(|| panic!("a Codex question card"))
+        }
+        6 => {
+            let all = [CODEX_ACCEPT, CODEX_ACCEPT_FOR_SESSION, CODEX_DECLINE, CODEX_CANCEL, "acceptWithExecpolicyAmendment"];
+            let decisions = all.iter().enumerate().filter(|(i, _)| bit(*i as u32)).map(|(_, d)| (*d).to_owned()).collect();
+            let raw =
+                RawCodexApproval { tool: "exec_command".into(), summary: "ls".into(), input_json: "{}".into(), reason: None, decisions };
+            codex_permission(id, raw, None)
+        }
         _ => {
             // Up to four questions numbered sparsely from 1 to 12, so `q10` sorts lexically before `q2`.
             let mut fields = Vec::new();

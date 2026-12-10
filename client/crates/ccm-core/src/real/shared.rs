@@ -68,6 +68,7 @@ impl Shared {
         let programs = Arc::new(Programs {
             claude: cfg.claude_binary.clone(),
             agy: Mutex::new(String::new()),
+            codex: Mutex::new(String::new()),
             agy_home: cfg.agy_home.clone(),
             home: cfg.home.clone(),
             login: Arc::clone(&cfg.login_env),
@@ -130,8 +131,12 @@ impl Shared {
     /// Makes `config` the settings every later host start and status pass reads.
     pub(super) fn use_settings(&self, config: Config) {
         *lock(&self.programs.agy) = config.sessions.agy.binary_path.clone();
-        let agy = config.sessions.agy.clone();
-        self.hosts.configure(|launch| launch.agy_config = agy);
+        *lock(&self.programs.codex) = config.sessions.codex.binary_path.clone();
+        let (agy, codex) = (config.sessions.agy.clone(), config.sessions.codex.clone());
+        self.hosts.configure(|launch| {
+            launch.agy_config = agy;
+            launch.codex_config = codex;
+        });
         *lock(&self.config) = config;
     }
 
@@ -156,9 +161,9 @@ impl Shared {
     }
 }
 
-/// How either CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
-/// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox). Programs are
-/// found per start (`RealFactory`).
+/// How each CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
+/// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox), Codex on the
+/// home discovery reads. Programs are found per start (`RealFactory`).
 fn launch(cfg: &RealConfig) -> Launch {
     let env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
     let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: Vec::new(), env_remove: env_remove.clone() };
@@ -169,11 +174,14 @@ fn launch(cfg: &RealConfig) -> Launch {
     Launch {
         claude: cli("claude"),
         agy,
+        codex: cli("codex"),
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
         // A copy refused agy never starts it, so the home stays unset.
         agy_home: cfg.agy_home.clone().unwrap_or_default(),
         agy_config: Config::default().sessions.agy,
+        codex_home: cfg.codex_root.clone(),
+        codex_config: Config::default().sessions.codex,
         confine: cfg.live.clone(),
     }
 }

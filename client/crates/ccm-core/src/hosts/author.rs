@@ -34,6 +34,12 @@ impl Step<'_> {
                 }
                 None
             }
+            // A CLI that could not list its models (Codex's `model/list` failed) leaves the ones known in place.
+            ChatEvent::Info { info } if info.models.is_empty() => {
+                let known = s.info.as_ref().filter(|i| !i.models.is_empty()).or_else(|| self.st.infos.get(&info.provider));
+                info.models = known.map(|i| i.models.clone()).unwrap_or_default();
+                None
+            }
             // The host is gone, and its row with it.
             ChatEvent::Exit { .. } => None,
             _ if changed => {

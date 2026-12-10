@@ -210,6 +210,7 @@ pub fn claude_info() -> ChatInfo {
         efforts: vec!["high".into()],
         description: None,
         resolved: None,
+        default_effort: None,
     };
     ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() }
 }

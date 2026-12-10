@@ -1,0 +1,6 @@
+{"dir": "out", "proc": "c", "msg": {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ccm-recorder", "version": "0.0.1"}, "capabilities": {"experimentalApi": true}}}}
+{"dir": "in", "proc": "c", "msg": {"id": 1, "result": {"userAgent": "ccm-recorder/0.175.0 (Mac OS 27.2.1; arm64) unknown (ccm-recorder; 0.0.1)", "codexHome": "/sandbox/codex-home", "platformFamily": "unix", "platformOs": "macos"}}}
+{"dir": "in", "proc": "c", "msg": {"method": "remoteControl/status/changed", "params": {"status": "disabled", "serverName": "sandbox-host", "installationId": "00000000-0000-4000-8000-000000000000", "environmentId": null}, "emittedAtMs": 1796895212607}}
+{"dir": "out", "proc": "c", "msg": {"method": "initialized"}}
+{"dir": "out", "proc": "c", "msg": {"id": 2, "method": "thread/archive", "params": {"threadId": "01a25f00-0000-7000-8000-00000000f001"}}}
+{"dir": "in", "proc": "c", "msg": {"error": {"code": -32600, "message": "thread 01a25f00-0000-7000-8000-00000000f001 already has an active writer"}, "id": 2}}

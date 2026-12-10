@@ -17,7 +17,7 @@ impl Harness {
         let (id, behind) = (self.written[i].id.clone(), self.written[i].behind);
         self.written[i].wire = Wire::Started;
         self.consumed.insert(id.clone());
-        let steer = self.agy && behind && self.running;
+        let steer = (self.agy || self.codex) && behind && self.running;
         if self.detached && !steer {
             self.detached = false;
             self.feed(ChatEvent::Detached { active: false });

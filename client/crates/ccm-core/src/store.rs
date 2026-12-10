@@ -27,7 +27,7 @@ pub use claude_code_manager_core::store::paths::Roots;
 pub use claude_code_manager_core::store::{DiscoverCache, External};
 pub use discover::{Activity, Discovered};
 pub use follow::Follower;
-pub use mutate::{Deleted, Forked};
+pub use mutate::{Deleted, Forked, NATIVE};
 pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
 pub use tail::Tail;
 pub use transcript::{OpenCache, Opened};

@@ -1,7 +1,8 @@
 //! One live test's sandbox (`make test-client-live`): a fresh `TempDir` holding Claude's config dir, signed in by the
-//! inherited `CLAUDE_CODE_OAUTH_TOKEN`, and a `HOME` for agy holding a copy of only the auth and settings files under
-//! `$CCM_LIVE_AGY_AUTH` (a signed-in `.gemini`). Nothing a test runs reads or writes another test's folders or the
-//! user's own `~/.claude` and `~/.gemini`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
+//! inherited `CLAUDE_CODE_OAUTH_TOKEN`, a `HOME` for agy holding a copy of only the auth and settings files under
+//! `$CCM_LIVE_AGY_AUTH` (a signed-in `.gemini`), and a `CODEX_HOME` holding a fresh `config.toml` and, when the runner
+//! handed one down, a copy of `$CCM_LIVE_CODEX_AUTH` (Codex's `auth.json` with an empty refresh token). Nothing a test
+//! runs reads or writes another test's folders or the user's own `~/.claude`, `~/.gemini` and `~/.codex`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
 //! `ccm-core`'s integration tests and `ccm-app`'s live walks, with `record`, where both note what `live-tests.sh` checks
 //! for orphans.
 
@@ -14,7 +15,19 @@ use ccm_domain::Provider;
 pub const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const AGY_AUTH_ENV: &str = "CCM_LIVE_AGY_AUTH";
 pub const RUN_ENV: &str = "CCM_LIVE_RUN";
+pub const CODEX_AUTH_ENV: &str = "CCM_LIVE_CODEX_AUTH";
 const RUNNER: &str = "run client/scripts/live-tests.sh (make test-client-live)";
+
+/// Codex's settings in every sandbox, never the user's (whose `notify` and MCP servers would run on every turn): the
+/// default level `low`, the sign-in read from `auth.json`, and no temp folder writable under `workspace-write`, so a
+/// write outside the working folder (still inside the sandbox) asks for approval.
+const CODEX_CONFIG: &str = "model_reasoning_effort = \"low\"
+cli_auth_credentials_store = \"file\"
+
+[sandbox_workspace_write]
+exclude_tmpdir_env_var = true
+exclude_slash_tmp = true
+";
 
 /// What is copied from `$CCM_LIVE_AGY_AUTH`; the sign-in first, which must be there.
 const AGY_FILES: [&str; 8] = [
@@ -48,14 +61,21 @@ impl Sandbox {
         // In the run's folder, which the runner removes once the tests stopped: a test killed before its `Drop` leaves no
         // copy of a sign-in behind. Checked before anything is written in it.
         let run = scratch.check(RUN_ENV, &run_dir()).unwrap_or_else(|e| panic!("{e}"));
-        let dir = tempfile::Builder::new().prefix("ccm-live-").tempdir_in(run).unwrap();
+        let dir = tempfile::Builder::new().prefix("ccm-live-").tempdir_in(&run).unwrap();
         let root = scratch.check("the sandbox", dir.path()).unwrap_or_else(|e| panic!("{e}"));
         let claude = root.join("claude");
         std::fs::create_dir(&claude).unwrap();
         // The cheapest model, as every turn here only checks what the CLI and the backend do with it, and the thinking
         // summaries the user's own settings ask for (`get_settings`' `showThinkingSummaries`).
         std::fs::write(claude.join("settings.json"), "{\"model\": \"haiku\", \"showThinkingSummaries\": true}\n").unwrap();
-        std::fs::create_dir(root.join("codex")).unwrap();
+        let codex = root.join("codex");
+        std::fs::create_dir(&codex).unwrap();
+        std::fs::write(codex.join("config.toml"), CODEX_CONFIG).unwrap();
+        if let Some(signed) = codex_auth(&run) {
+            let to = codex.join("auth.json");
+            std::fs::copy(&signed, &to).unwrap_or_else(|e| panic!("{}: {e}", signed.display()));
+            std::fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
         let agy_home = root.join("agy-home");
         for file in AGY_FILES {
             let (from, to) = (auth.join(file), agy_home.join(".gemini").join(file));
@@ -73,7 +93,7 @@ impl Sandbox {
         ccm_core::real::agy_store(&self.agy_home)
     }
 
-    /// Codex's home, which no test writes to: discovery reads it, and no `codex` runs.
+    /// Codex's home (`CODEX_HOME`): discovery reads it and every `codex` the backend runs keeps its threads there.
     pub fn codex_root(&self) -> PathBuf {
         self.root.join("codex")
     }
@@ -105,6 +125,14 @@ fn plain_file(path: &Path) -> bool {
     assert!(!meta.file_type().is_symlink(), "{} is a symlink: the sandbox copies only plain files", path.display());
     assert!(path.canonicalize().is_ok_and(|p| p == path), "{} is reached through a symlink", path.display());
     meta.file_type().is_file()
+}
+
+/// `$CCM_LIVE_CODEX_AUTH`, canonical: a plain file the runner wrote in `run`, the run's folder, which it removes once
+/// the tests stopped; `None` when the runner found no codex or no Codex sign-in.
+fn codex_auth(run: &Path) -> Option<PathBuf> {
+    let auth = PathBuf::from(std::env::var_os(CODEX_AUTH_ENV)?).canonicalize().ok()?;
+    assert!(auth.starts_with(run) && plain_file(&auth), "{} is no Codex sign-in the runner wrote: {RUNNER}", auth.display());
+    Some(auth)
 }
 
 /// `$CCM_LIVE_RUN`, where `live-tests.sh` reads what to check once every test is done: a run that could not record

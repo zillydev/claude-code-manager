@@ -5,12 +5,15 @@
 
 pub mod agy;
 pub mod claude;
+pub mod codex;
 pub mod driver;
 pub mod hosts;
+pub mod line_driver;
 mod outbox;
 pub mod persist;
 pub mod process;
 pub mod real;
+pub mod rpc;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;

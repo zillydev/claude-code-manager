@@ -70,7 +70,13 @@ fn running(h: &mut Harness, started: &std::sync::mpsc::Receiver<Scripted>) -> (S
     host.say(info("1.5.22", None));
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
-    host.say(ChatEvent::StreamStart { message_id: "agy-1".into(), model: None, effort: None, prompts: vec![prompt.clone()] });
+    host.say(ChatEvent::StreamStart {
+        message_id: "agy-1".into(),
+        model: None,
+        effort: None,
+        prompts: vec![prompt.clone()],
+        settles_each: false,
+    });
     (s, db, prompt, host)
 }
 
@@ -238,7 +244,7 @@ fn a_detached_stretch_settles_its_blocks_on_its_own_steps() {
     host.say(ended());
     host.say(ChatEvent::Run { run: RunState::Idle });
     host.say(ChatEvent::Detached { active: true });
-    host.say(ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, effort: None, prompts: Vec::new() });
+    host.say(ChatEvent::StreamStart { message_id: "agy-2".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     block(&host, "agy-2", 0, "build finished");
     step(&db, 3, 15, 3);
     host.say(ChatEvent::Detached { active: false });

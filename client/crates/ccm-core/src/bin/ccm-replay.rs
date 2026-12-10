@@ -1,16 +1,18 @@
-//! `ccm-replay`: plays one recorded CLI trace (`tests/fixtures/claude-wire/*.jsonl` or `agy-wire/*.jsonl`) as the CLI
+//! `ccm-replay`: plays one recorded CLI trace (`tests/fixtures/claude-wire/*.jsonl`, `agy-wire/*.jsonl` or
+//! `codex-wire/*.jsonl`) as the CLI
 //! that recorded it, for the fault, race and card states a real CLI cannot be made to produce on demand. The test names
 //! the trace; nothing here reads a prompt's text.
 //!
 //!   ccm-replay TRACE [FLAG]... [CLI ARGS]...
 //!
 //! Each recorded stdin line waits for a live line with the same protocol key (Claude: `type` and a request's
-//! `subtype`; agy: the JSON-RPC method) and binds the recorded request ids, uuids and session ids to the live ones;
+//! `subtype`; agy and Codex: the JSON-RPC method) and binds the recorded request ids, uuids and session ids (Codex's
+//! thread ids and `clientUserMessageId`s) to the live ones;
 //! each recorded output line is written with the live ids. A recorded request answered before any other output
 //! (`initialize`, a setting) is answered as soon as it arrives, even one the trace holds for later. When the client sends a turn input (Claude `user`,
-//! agy `session/prompt`) that a later step expects, the steps before that one are skipped: the client never sent what
+//! agy `session/prompt`, Codex `turn/start`) that a later step expects, the steps before that one are skipped: the client never sent what
 //! they wait for. A live request the trace does not expect gets an empty success, during the trace and after it,
-//! until stdin closes. An agy trace plays its first process only. The first argument that is not a flag below starts
+//! until stdin closes. An agy or Codex trace plays its first process only. The first argument that is not a flag below starts
 //! the CLI's own arguments.
 //!
 //!   --hold-before MATCH   wait before the output line containing MATCH until a byte is written to the FIFO named by
@@ -18,7 +20,8 @@
 //!                           at the hold. One FIFO per hold; closing stdin at a hold ends the replay
 //!   --append FILE         Claude: append FILE's lines (live ids in place) to the session file under $CLAUDE_CONFIG_DIR;
 //!                           agy: copy the rows of the SQLite database FILE into the session's conversation database
-//!                           under $HOME, as agy writes its steps there
+//!                           under $HOME, as agy writes its steps there; Codex: append FILE's lines (live ids in
+//!                           place) to the thread's rollout under $CODEX_HOME/sessions
 //!   --exit-code N         exit with N, or raise SIGNAL (KILL or TERM), at the trace's end or where `--before` or
 //!   --signal SIGNAL         `--after` says
 //!   --before MATCH, --after MATCH  where the flag before it acts: around the output line containing MATCH
@@ -37,6 +40,8 @@ use serde_json::{Value, json};
 enum Wire {
     Claude,
     Agy,
+    /// `codex app-server`: agy's JSON-RPC without the `jsonrpc` member.
+    Codex,
 }
 
 impl Wire {
@@ -44,7 +49,7 @@ impl Wire {
     fn key(self, v: &Value) -> String {
         match self {
             Wire::Claude => format!("{}/{}/{}", v["type"], v["request"]["subtype"], v["response"]["request_id"]),
-            Wire::Agy => v.get("method").map_or_else(|| format!("response/{}", v["id"]), Value::to_string),
+            Wire::Agy | Wire::Codex => v.get("method").map_or_else(|| format!("response/{}", v["id"]), Value::to_string),
         }
     }
 
@@ -53,7 +58,7 @@ impl Wire {
     fn request_at(self, v: &Value) -> Option<&'static str> {
         match self {
             Wire::Claude => (v["type"] == "control_request").then_some("/request_id"),
-            Wire::Agy => (v.get("method").is_some() && v.get("id").is_some()).then_some("/id"),
+            Wire::Agy | Wire::Codex => (v.get("method").is_some() && v.get("id").is_some()).then_some("/id"),
         }
     }
 
@@ -61,7 +66,7 @@ impl Wire {
     fn answer_at(self, v: &Value) -> Option<&'static str> {
         match self {
             Wire::Claude => (v["type"] == "control_response").then_some("/response/request_id"),
-            Wire::Agy => v.get("method").is_none().then_some("/id"),
+            Wire::Agy | Wire::Codex => v.get("method").is_none().then_some("/id"),
         }
     }
 
@@ -70,6 +75,7 @@ impl Wire {
         match self {
             Wire::Claude => v["type"] == "user",
             Wire::Agy => v["method"] == "session/prompt",
+            Wire::Codex => v["method"] == "turn/start",
         }
     }
 
@@ -80,6 +86,7 @@ impl Wire {
             &match self {
                 Wire::Claude => json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
                 Wire::Agy => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+                Wire::Codex => json!({"id": id, "result": {}}),
             }
             .to_string(),
         )
@@ -158,13 +165,14 @@ fn run() -> Result<(), String> {
     let mut plan = parse(std::env::args().skip(1).collect())?;
     let text = std::fs::read_to_string(&plan.trace).map_err(|e| format!("{}: {e}", plan.trace.display()))?;
     let (wire, steps, recorded) = load(&text)?;
-    // agy names its own session, so the recorded id is the live one; Claude is started on an id of the client's.
+    // agy and Codex name their own session, so the recorded id is the live one (a resumed Codex thread's is bound as the
+    // client names it); Claude is started on an id of the client's.
     let (session, text) = match wire {
         Wire::Claude => {
             let session = session_arg(&plan.cli_args);
             (session.clone(), recorded.zip(session).into_iter().collect())
         }
-        Wire::Agy => (recorded, Vec::new()),
+        Wire::Agy | Wire::Codex => (recorded, Vec::new()),
     };
     let mut live = Live { wire, session, responses: HashMap::new(), text };
     let mut log = match &plan.log {
@@ -313,7 +321,11 @@ fn signal(name: &str) -> Result<i32, String> {
 fn load(text: &str) -> Result<(Wire, Vec<Step>, Option<String>), String> {
     let lines: Vec<Value> = text.lines().filter(|l| !l.trim().is_empty()).map(parsed).collect::<Result<_, _>>()?;
     let agy = lines.first().filter(|v| v.get("msg").is_some()).map(|v| v["proc"].clone());
-    let wire = if agy.is_some() { Wire::Agy } else { Wire::Claude };
+    let wire = match lines.first() {
+        Some(v) if v.get("msg").is_some_and(|m| m.get("jsonrpc").is_none()) => Wire::Codex,
+        Some(v) if v.get("msg").is_some() => Wire::Agy,
+        _ => Wire::Claude,
+    };
     let step = |input: bool, raw: String| parsed(&raw).map(|v| Step { input, key: wire.key(&v), raw, v });
     let steps: Vec<_> = match &agy {
         Some(proc) => lines.iter().filter(|v| &v["proc"] == proc).map(|v| step(v["dir"] == "out", v["msg"].to_string())).collect(),
@@ -332,6 +344,7 @@ fn load(text: &str) -> Result<(Wire, Vec<Step>, Option<String>), String> {
     let session = match wire {
         Wire::Claude => session_arg(&args),
         Wire::Agy => steps.iter().find_map(|s| s.v.pointer("/result/sessionId").and_then(Value::as_str).map(str::to_owned)),
+        Wire::Codex => steps.iter().find_map(|s| s.v.pointer("/result/thread/id").and_then(Value::as_str).map(str::to_owned)),
     };
     Ok((wire, steps, session))
 }
@@ -350,7 +363,7 @@ impl Live {
         if let (Some(r), Some(l)) = (request(rec), request(live)) {
             self.responses.insert(r.to_string(), l.clone());
         }
-        for k in ["/uuid", "/session_id", "/params/sessionId"] {
+        for k in ["/uuid", "/session_id", "/params/sessionId", "/params/threadId", "/params/clientUserMessageId"] {
             if let (Some(r), Some(l)) = (rec.pointer(k).and_then(Value::as_str), live.pointer(k).and_then(Value::as_str))
                 && r != l
                 && !self.text.iter().any(|(from, _)| from == r)
@@ -434,11 +447,12 @@ fn act(acts: &mut Vec<(Act, At)>, here: impl Fn(&At) -> bool, live: &Live) -> Re
 /// Appends `file` where the real CLI writes this session: Claude's `.jsonl` for this cwd, agy's conversation database.
 fn append(file: &PathBuf, live: &Live) -> Result<(), String> {
     let Some(session) = &live.session else {
-        return Err("--append needs the session: Claude's --session-id or --resume, agy's session/new".into());
+        return Err("--append needs the session: Claude's --session-id or --resume, agy's session/new, Codex's thread".into());
     };
     match live.wire {
         Wire::Claude => append_lines(file, live, session),
         Wire::Agy => append_steps(file, session),
+        Wire::Codex => append_rollout(file, live, &live.rewrite(session)),
     }
 }
 
@@ -453,6 +467,37 @@ fn append_lines(file: &PathBuf, live: &Live, session: &str) -> Result<(), String
         .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
         .and_then(|mut out| out.write_all(body.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Appends `file`'s lines to thread `thread`'s rollout under `$CODEX_HOME/sessions/`, made under a dated folder when
+/// the thread has none yet.
+fn append_rollout(file: &PathBuf, live: &Live, thread: &str) -> Result<(), String> {
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").ok_or("--append needs CODEX_HOME")?);
+    let suffix = format!("-{thread}.jsonl");
+    let path = find_rollout(&home.join("sessions"), &suffix)
+        .unwrap_or_else(|| home.join("sessions/2026/12/10").join(format!("rollout-2026-12-10T09-48-00{suffix}")));
+    let lines = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let body: String = lines.lines().filter(|l| !l.trim().is_empty()).map(|l| live.rewrite(l) + "\n").collect();
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
+        .and_then(|mut out| out.write_all(body.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The file under `dir` whose name ends in `suffix`, at any depth.
+fn find_rollout(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_rollout(&path, suffix) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(suffix)) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// Copies every table's rows of the database `file` into `$HOME/.gemini/antigravity-cli/conversations/<session>.db`,

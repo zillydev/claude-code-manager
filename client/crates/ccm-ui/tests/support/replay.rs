@@ -53,10 +53,13 @@ pub enum For {
     AnyClaude,
     /// Every agy session (agy is started without its session id).
     Agy,
+    /// Every Codex session (`codex app-server` is started without its thread's id).
+    Codex,
 }
 
-/// The wrapper programs under `dir`: `claude` (the backend's `claude_binary`) and `agy` (Settings' agy binary), the
-/// per-session scripts they pick from, and a FIFO per hold. Returns each hold's FIFO by name.
+/// The wrapper programs under `dir`: `claude` (the backend's `claude_binary`), `agy` and `codex` (Settings' binaries),
+/// the per-session scripts they pick from, and a FIFO per hold. Returns each hold's FIFO by name. A `codex` no play
+/// names exits at once, so no test ever reaches the installed one.
 pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, PathBuf> {
     let bin = replay_bin();
     let scripts = dir.join("plays");
@@ -67,6 +70,7 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
             For::Session(id) => id.clone(),
             For::AnyClaude => "any-claude".to_owned(),
             For::Agy => "agy".to_owned(),
+            For::Codex => "codex".to_owned(),
         };
         let trace = if play.trace.starts_with('/') { play.trace.clone() } else { format!("{FIXTURES}/{}.jsonl", play.trace) };
         let mut args = vec![quote(&trace)];
@@ -93,7 +97,9 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
          [ -n \"${{id:-}}\" ] && [ -x \"$d/$id\" ] && exec \"$d/$id\" \"$@\"\n[ -x \"$d/any-claude\" ] && exec \"$d/any-claude\" \"$@\"\nexit 1\n"
     );
     executable(&dir.join("claude"), &claude);
-    executable(&dir.join("agy"), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/agy\" ] && exec \"$d/agy\" \"$@\"\nexit 1\n"));
+    for cli in ["agy", "codex"] {
+        executable(&dir.join(cli), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/{cli}\" ] && exec \"$d/{cli}\" \"$@\"\nexit 1\n"));
+    }
     fifos
 }
 

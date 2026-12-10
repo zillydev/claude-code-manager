@@ -151,8 +151,11 @@ fn settings_reach_every_window_and_the_next_cli_start() {
     rig.send(Command::LoadSettings);
     let Event::Settings(config) = rig.until("the settings", |e| matches!(e, Event::Settings(_))) else { panic!() };
     assert!(config.sessions.agy.binary_path.ends_with("bin/agy"), "the file the rig wrote");
-    let Event::AgyProgram { found } = rig.until("where agy is", |e| matches!(e, Event::AgyProgram { .. })) else { panic!() };
+    let program = |provider| move |e: &Event| matches!(e, Event::Program { provider: p, .. } if *p == provider);
+    let Event::Program { found, .. } = rig.until("where agy is", program(Provider::Agy)) else { panic!() };
     assert_eq!(found, Ok(config.sessions.agy.binary_path.clone()), "the explicit binary resolves to itself");
+    let Event::Program { found, .. } = rig.until("where codex is", program(Provider::Codex)) else { panic!() };
+    assert_eq!(found, Ok(config.sessions.codex.binary_path.clone()));
     let mut next = config.clone();
     next.theme = "light".into();
     next.typography.font_size = 99;
@@ -166,7 +169,7 @@ fn settings_reach_every_window_and_the_next_cli_start() {
     rig.send(Command::SaveSettings(moved));
     rig.until("the moved binary", |e| matches!(e, Event::Settings(c) if c.sessions.agy.binary_path == "~/gone/agy"));
     let gone = rig.dir.join("gone/agy").display().to_string();
-    let Event::AgyProgram { found } = rig.until("the moved agy", |e| matches!(e, Event::AgyProgram { .. })) else { panic!() };
+    let Event::Program { found, .. } = rig.until("the moved agy", program(Provider::Agy)) else { panic!() };
     assert!(found.as_ref().is_err_and(|e| e.contains(&format!("{gone} is not an executable"))), "{found:?}");
     rig.window(MAIN);
     let s = rig.new_session(Provider::Agy);
