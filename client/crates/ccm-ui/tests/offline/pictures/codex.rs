@@ -1,7 +1,8 @@
 //! Codex's picture cases: the sidebar with all three providers' marks, the list narrowed to Codex, a Codex transcript
 //! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
 //! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
-//! Claude one, Codex's permission card (a patch to approve) and question card, and a prompt on Codex's queue in the
+//! Claude one, Codex's permission cards (a patch to approve, and a command with words typed in the box, which Codex's
+//! answer cannot carry), its question card and a secret one typed into, and a prompt on Codex's queue in the
 //! tray while a turn runs.
 
 use super::Case;
@@ -9,7 +10,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 10] = [
+pub const CASES: [Case; 12] = [
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
     Case { name: "codex-transcript", seed: codex, setup: |app, _| open(app, "codex-mixed"), shows: &["composer"], sidebar: false },
@@ -37,10 +38,24 @@ pub const CASES: [Case; 10] = [
         sidebar: false,
     },
     Case {
+        name: "chat-permission-codex-words",
+        seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-command-0.175.0")),
+        setup: words_typed,
+        shows: &["chat-card", "card-title", "card-option-1", "card-keys-armed", "composer"],
+        sidebar: false,
+    },
+    Case {
         name: "chat-question-codex",
         seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-question-0.175.0")),
         setup: |app, _| asked(app, crate::chat::codex::QUESTION_PROMPT),
         shows: &["chat-card", "card-header", "card-option-1", "card-keys"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-question-codex-secret",
+        seed: || crate::chat::codex::seed(crate::chat::codex_secret::secret_question()),
+        setup: secret_typed,
+        shows: &["chat-card", "card-header", "card-own", "composer"],
         sidebar: false,
     },
     Case {
@@ -57,6 +72,22 @@ fn queued(app: &mut TestApp, _: (f32, f32)) {
     crate::chat::codex_queue::running_on(app, crate::chat::codex_queue::SLEEP_4);
     crate::chat::codex_queue::queue(app, crate::chat::codex_queue::TWO);
     app.hold("ended");
+    settle(&mut app.rt);
+}
+
+/// A new session's first prompt on Codex asking to run a command, words for it typed in the box past the dwell.
+fn words_typed(app: &mut TestApp, _: (f32, f32)) {
+    asked(app, crate::chat::codex::COMMAND_PROMPT);
+    crate::chat::past_dwell(app);
+    crate::support::type_text(&mut app.rt, "use a temp dir instead");
+    settle(&mut app.rt);
+}
+
+/// A new session's first prompt on Codex asking for a secret, the secret typed into the box.
+fn secret_typed(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::codex::first_send(app, crate::chat::codex::QUESTION_PROMPT);
+    app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
+    crate::support::type_text(&mut app.rt, crate::chat::codex_secret::SECRET);
     settle(&mut app.rt);
 }
 

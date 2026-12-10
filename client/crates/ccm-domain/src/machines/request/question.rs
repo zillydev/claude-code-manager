@@ -2,7 +2,7 @@
 
 use crate::backend::request::{Answer, Question, RequestAnswer};
 
-use super::card::{CardInput, CardKey, CardState, CardStep, REFUSE_TYPED};
+use super::card::{CardInput, CardKey, CardState, CardStep};
 
 /// Rows of a part: its options, then its own-answer row when it takes text.
 fn rows(q: &Question) -> usize {
@@ -15,10 +15,8 @@ pub(super) fn step(questions: &[Question], s: &mut CardState, input: &CardInput)
     match input {
         CardInput::Click(row) => take_row(questions, s, *row),
         CardInput::Digit(d) => take_row(questions, s, (*d as usize).saturating_sub(1)),
+        // `step_card` refused text for a part that takes none.
         CardInput::Box { text } => {
-            if q.other.is_none() {
-                return CardStep::refused(REFUSE_TYPED);
-            }
             let text = text.trim().to_string();
             let chosen = if q.multi_select { s.picks[s.part].clone() } else { Vec::new() };
             let mut step = answer_part(questions, s, chosen, Some(text));

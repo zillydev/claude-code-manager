@@ -34,6 +34,9 @@ pub struct RawCodexQuestion {
     /// A typed answer is taken beside the options.
     #[serde(default)]
     pub is_other: bool,
+    /// The typed answer is a secret (a password or token).
+    #[serde(default)]
+    pub is_secret: bool,
     #[serde(default)]
     pub options: Option<Vec<RawCodexOption>>,
 }
@@ -112,6 +115,7 @@ pub fn codex_questions(id: &str, questions: Vec<RawCodexQuestion>, agent: Option
                 text: q.question,
                 options,
                 multi_select: false,
+                secret: q.is_secret,
             }
         })
         .collect();

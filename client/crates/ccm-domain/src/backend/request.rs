@@ -25,6 +25,14 @@ pub enum RequestSource {
     CodexQuestion,
 }
 
+impl RequestSource {
+    /// A deny can carry the user's words to the CLI: Claude's `{behavior: "deny", message}`. Codex's decisions and ACP's
+    /// `optionId` carry none, so their cards never ask for any.
+    pub fn supports_deny_reason(self) -> bool {
+        self == RequestSource::ClaudePermission
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestCard {
     /// The wire id: Claude's `request_id`, Agy's JSON-RPC id (as text).
@@ -55,6 +63,9 @@ pub struct Question {
     pub multi_select: bool,
     /// A free-text answer is allowed; for a form, the paired `qN_other` field it is written back to.
     pub other: Option<String>,
+    /// Its typed answer is a secret (Codex `isSecret`): drawn masked and never kept outside the card.
+    #[serde(default)]
+    pub secret: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

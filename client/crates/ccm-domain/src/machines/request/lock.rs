@@ -29,9 +29,10 @@ pub enum LockInput {
         repeat: bool,
         at_ms: u64,
     },
-    /// A number on the focused card (1 is the first row).
+    /// A number on the focused card (1 is the first row); `repeat` is a held key's auto-repeat.
     Digit {
         n: u32,
+        repeat: bool,
         at_ms: u64,
     },
     Click {
@@ -174,9 +175,12 @@ impl RequestLock {
                 }
                 LockStep::default()
             }
-            LockInput::Key { key: CardKey::Enter, repeat: true, .. } => LockStep { effects: Vec::new(), handled: self.head().is_some() },
+            // A held Enter or number would answer part after part.
+            LockInput::Key { key: CardKey::Enter, repeat: true, .. } | LockInput::Digit { repeat: true, .. } => {
+                LockStep { effects: Vec::new(), handled: self.head().is_some() }
+            }
             LockInput::Key { key, at_ms, .. } => self.card_input(CardInput::Key(key), at_ms),
-            LockInput::Digit { n, at_ms } => self.card_input(CardInput::Digit(n), at_ms),
+            LockInput::Digit { n, at_ms, .. } => self.card_input(CardInput::Digit(n), at_ms),
             LockInput::Click { row, at_ms } => self.card_input(CardInput::Click(row), at_ms),
             LockInput::Submit { text, at_ms } => self.card_input(CardInput::Box { text }, at_ms),
             LockInput::BoxEdited { text } => {
@@ -192,7 +196,7 @@ impl RequestLock {
                 // Ids are unique only within one process: Agy's JSON-RPC ids start over in the next host.
                 self.answered.clear();
                 let mut texts: Vec<String> = self.flight.take().and_then(|f| f.gone).unwrap_or_default();
-                texts.extend(self.queue.drain(..).flat_map(|e| e.state.kept_typed()));
+                texts.extend(self.queue.drain(..).flat_map(|e| e.state.kept_typed(&e.card)));
                 LockStep { effects: returned(texts), handled: false }
             }
         }
@@ -271,7 +275,7 @@ impl RequestLock {
     fn cancel(&mut self, request: &str) -> LockStep {
         let Some(at) = self.queue.iter().position(|e| e.card.id == request) else { return LockStep::default() };
         let Some(entry) = self.queue.remove(at) else { return LockStep::default() };
-        let typed = entry.state.kept_typed();
+        let typed = entry.state.kept_typed(&entry.card);
         match self.flight.as_mut() {
             // Whether it was answered waits for the answer's outcome.
             Some(flight) if flight.id == request => {

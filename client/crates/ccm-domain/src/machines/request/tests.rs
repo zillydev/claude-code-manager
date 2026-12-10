@@ -7,6 +7,7 @@ mod invariants;
 mod json;
 mod lock;
 mod payload;
+mod secret_box;
 
 use super::*;
 use crate::backend::request::{RequestCard, SecurityWarning};

@@ -112,7 +112,7 @@ fn request_keys_send_through_the_lock_and_never_pick_from_digits() {
         assert_eq!(k(key.clone(), NONE, "draft"), None, "with text the key is the field's");
         assert_eq!(k(key, SHIFT, ""), None);
     }
-    assert_eq!(k(text("2"), NONE, ""), None, "digits type into the box");
+    assert_eq!(k(text("2"), NONE, ""), None, "digits type into the box: numbers are the focused card's");
     assert_eq!(k(text("™"), ALT, ""), None);
     assert_eq!(request_key(&press(&ev(Key::Enter, NONE)), "", true), None, "an open menu goes first");
     assert_eq!(request_key(&ime(&ev(Key::Enter, NONE)), "", false), None);

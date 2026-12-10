@@ -12,14 +12,15 @@ mod codex;
 mod lock;
 mod payload;
 mod question;
+mod secret_box;
 
 pub use build::{
     CLAUDE_ALLOW, CLAUDE_DENY, RawAgyOption, RawAgyOptionMeta, RawAgyToolCall, RawClaudePermission, RawFormChoice, RawFormField, RawOption,
     RawQuestion, RawToolInput, agy_form, agy_request_permission, claude_permission, claude_question, strip_ansi,
 };
 pub use card::{
-    ARRIVAL_DWELL_MS, CardInput, CardKey, CardState, CardStep, REFUSE_ALLOW, REFUSE_TYPED, asker, early_draft_line, send_failure_line,
-    step_card,
+    ARRIVAL_DWELL_MS, CardInput, CardKey, CardState, CardStep, REFUSE_ALLOW, REFUSE_TYPED, asker, early_draft_line, no_words_line,
+    send_failure_line, step_card, takes_box_text, takes_secret,
 };
 pub use codex::{
     CODEX_ACCEPT, CODEX_ACCEPT_FOR_SESSION, CODEX_CANCEL, CODEX_DECISIONS, CODEX_DECLINE, RawCodexApproval, RawCodexOption,
@@ -27,6 +28,7 @@ pub use codex::{
 };
 pub use lock::{ANSWER_IN_FLIGHT, ANSWER_UNKNOWN, ComposerEnter, LockEffect, LockInput, LockStep, RequestLock};
 pub use payload::{AnswerPayload, FormValue, PERMISSION_DENIED, PayloadError, QUESTION_DISMISSED, deny_message, payload};
+pub use secret_box::{BoxSet, OnScreen, SecretBox};
 
 #[cfg(test)]
 mod tests;

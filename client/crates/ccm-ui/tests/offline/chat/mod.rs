@@ -9,6 +9,8 @@
 mod cards;
 pub mod codex;
 pub mod codex_queue;
+pub mod codex_secret;
+mod deny_words;
 mod elsewhere;
 mod faults;
 mod handover;

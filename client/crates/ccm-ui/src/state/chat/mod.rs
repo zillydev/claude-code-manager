@@ -11,6 +11,7 @@ mod keys;
 mod menus;
 mod model;
 pub mod reveal;
+mod secret;
 mod send;
 
 use std::collections::BTreeSet;
@@ -21,7 +22,7 @@ use ccm_domain::backend::chat::{ChatCommand, ChatInfo, ImageAttachment, PromptId
 use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key, start_key};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::machines::queue::{Recall, return_to_box};
-use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput};
+use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput, SecretBox};
 use ccm_domain::{Provider, SessionId};
 use rune::{TextEdit, Tx};
 
@@ -59,8 +60,10 @@ pub struct Line {
 
 #[derive(Default)]
 pub struct ChatPane {
-    /// The box. The view borrows it; its text belongs to `key`'s draft.
+    /// The box. The view borrows it; its text belongs to `key`'s draft, except while a card holds it (`secret.rs`).
     pub draft: TextEdit,
+    /// Who owns the box while a card with a secret question waits, and the draft parked for it.
+    secret_box: SecretBox,
     key: Option<String>,
     /// The text last stored under `key`, and the pause after typing before it is stored again.
     saved: String,
@@ -207,6 +210,7 @@ impl State {
         {
             return self.chat_rekeyed(to);
         }
+        self.leave_secret();
         self.store_draft();
         if self.chat.fresh.as_ref().is_some_and(|f| Some(&f.session) == was.as_ref()) {
             self.park_fresh();
@@ -289,6 +293,17 @@ impl State {
             self.chat.snapshot_asked = true;
             self.send_chat(ChatCommand::Snapshot);
         }
+        // An answer that reached its CLI leaves the box first, so a draft the card parked comes back alone.
+        if let Some((at, text)) = chat.clear_if.as_ref().filter(|(at, _)| *at > self.chat.clear_seen) {
+            self.chat.clear_seen = *at;
+            if self.chat.draft.text == *text {
+                self.set_box(String::new());
+                self.store_draft();
+            }
+        }
+        // Before texts are handed back (a card holding the box parks them) and before a card is shown (a parked
+        // draft is no early draft).
+        self.sync_secret_box();
         let taken = |id: &PromptId| chat.live.prompts().iter().any(|p| p.prompt == *id && p.is_taken());
         let pending = take_back::waiting(&self.chat.taking, &chat.unclaimed_texts(), taken);
         let hold: Vec<String> = if pending { self.chat.taking.iter().map(|(_, t)| t.clone()).collect() } else { Vec::new() };
@@ -296,8 +311,10 @@ impl State {
             let order = if pending { Vec::new() } else { std::mem::take(&mut self.chat.taking) };
             let texts = take_back::ordered(self.shared.claim_returned(&session, &self.key, &hold), &order);
             if !texts.is_empty() {
-                let text = return_to_box(&self.chat.draft.text, &texts);
-                self.set_box(text);
+                if !self.chat.secret_box.give_back(&texts) {
+                    let text = return_to_box(&self.chat.draft.text, &texts);
+                    self.set_box(text);
+                }
                 self.store_draft();
                 self.chat.claimed.extend(texts);
             }
@@ -305,13 +322,6 @@ impl State {
         if let Some((at, line)) = chat.line.as_ref().filter(|(at, _)| *at > self.chat.line_seen) {
             self.chat.line_seen = *at;
             self.chat.line = Some(Line { text: line.clone(), send_anyway: false });
-        }
-        if let Some((at, text)) = chat.clear_if.as_ref().filter(|(at, _)| *at > self.chat.clear_seen) {
-            self.chat.clear_seen = *at;
-            if self.chat.draft.text == *text {
-                self.set_box(String::new());
-                self.store_draft();
-            }
         }
         self.show_card(&session, &chat);
         self.chat_files();

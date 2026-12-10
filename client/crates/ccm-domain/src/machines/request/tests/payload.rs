@@ -62,7 +62,8 @@ fn a_claude_permission_allows_or_denies_in_the_tuis_words() {
 fn agy_permissions_and_interactions_select_an_option_id() {
     let card = agy_perm("7");
     assert_eq!(payload(&card, &permit("allow_always", None)), Ok(AnswerPayload::AgySelected { option: "allow_always".into() }));
-    assert_eq!(payload(&card, &permit("reject_once", Some("words"))), Ok(AnswerPayload::AgySelected { option: "reject_once".into() }));
+    assert_eq!(payload(&card, &permit("reject_once", None)), Ok(AnswerPayload::AgySelected { option: "reject_once".into() }));
+    assert!(payload(&card, &permit("reject_once", Some("words"))).is_err(), "words ACP cannot carry are refused, never dropped");
     let dismissed = payload(&card, &RequestAnswer::Dismiss { reason: None, interrupt: false });
     assert_eq!(dismissed, Ok(AnswerPayload::AgySelected { option: "reject_once".into() }), "a dismiss rejects once");
     let interaction = agy_interaction("8", &["yes", "no"]);

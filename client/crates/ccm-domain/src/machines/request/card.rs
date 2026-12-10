@@ -101,9 +101,22 @@ impl CardState {
         }
     }
 
-    /// The own answers kept for parts moved past, which go back to the composer when the card leaves unanswered.
-    pub fn kept_typed(&self) -> Vec<String> {
-        self.typed.iter().flatten().cloned().collect()
+    /// The own answers kept for parts moved past, which go back to the composer when the card leaves unanswered. A
+    /// secret part's never does: the plain box would show it and store it as a draft.
+    pub fn kept_typed(&self, card: &RequestCard) -> Vec<String> {
+        let secret = |part: usize| match &card.body {
+            RequestBody::Questions { questions } => questions.get(part).is_some_and(|q| q.secret),
+            RequestBody::Permission(_) => false,
+        };
+        self.typed.iter().enumerate().filter(|(part, _)| !secret(*part)).filter_map(|(_, t)| t.clone()).collect()
+    }
+}
+
+/// The part on screen takes a typed secret: the box masks what it types and keeps it out of its stored draft.
+pub fn takes_secret(card: &RequestCard, s: &CardState) -> bool {
+    match &card.body {
+        RequestBody::Questions { questions } => questions.get(s.part).is_some_and(|q| q.secret && q.other.is_some()),
+        RequestBody::Permission(_) => false,
     }
 }
 
@@ -139,7 +152,8 @@ impl CardStep {
 }
 
 /// The card's one transition. Gates, in order: an answer in flight takes nothing; a digit naming no row is ignored; a
-/// sending input before the dwell ends is ignored; a blank box submit is Enter; an early draft's first box submit is refused.
+/// sending input before the dwell ends is ignored; a blank box submit is Enter; box text where the card takes none is
+/// refused and stays in the box; an early draft's first box submit is refused.
 pub fn step_card(card: &RequestCard, s: &mut CardState, input: &CardInput, at_ms: u64) -> CardStep {
     if s.sending {
         return CardStep::handled();
@@ -155,6 +169,9 @@ pub fn step_card(card: &RequestCard, s: &mut CardState, input: &CardInput, at_ms
     if let CardInput::Box { text } = input {
         if text.trim().is_empty() {
             return step_card(card, s, &CardInput::Key(CardKey::Enter), at_ms);
+        }
+        if !takes_box_text(card, s) {
+            return CardStep::refused(&no_words_line(card));
         }
         if s.early_draft && !s.confirming {
             s.confirming = true;
@@ -196,7 +213,7 @@ fn permission(p: &Permission, s: &mut CardState, input: &CardInput) -> CardStep 
             let allows = p.options.get(row).is_some_and(|o| matches!(o.kind, PermissionKind::AllowOnce | PermissionKind::AllowAlways));
             if p.default_deny && allows { CardStep::refused(REFUSE_ALLOW) } else { take(row) }
         }
-        // Words in the box deny the call and tell the CLI what to do instead.
+        // Words in the box (where the wire carries them) deny the call and tell the CLI what to do instead.
         CardInput::Box { text } => match first_reject(p) {
             Some(row) => {
                 CardStep::answered(RequestAnswer::Permit { option: p.options[row].id.clone(), reason: Some(text.trim().to_string()) })
@@ -214,6 +231,27 @@ fn permission(p: &Permission, s: &mut CardState, input: &CardInput) -> CardStep 
         CardInput::Key(CardKey::Left | CardKey::Right) => CardStep::passed(),
         CardInput::Key(CardKey::Space) => CardStep::handled(),
         CardInput::Key(CardKey::Enter) => take(s.highlight),
+    }
+}
+
+/// The box's text answers the card: a question part's own answer, or a permission's deny words where the CLI takes
+/// them (`RequestSource::supports_deny_reason`).
+pub fn takes_box_text(card: &RequestCard, s: &CardState) -> bool {
+    match &card.body {
+        RequestBody::Questions { questions } => questions.get(s.part).is_some_and(|q| q.other.is_some()),
+        RequestBody::Permission(_) => card.source.supports_deny_reason(),
+    }
+}
+
+/// Refused for box text on a card that takes none; the text stays in the box.
+pub fn no_words_line(card: &RequestCard) -> String {
+    if is_permission(card) {
+        format!(
+            "{} takes no words with this answer, so your text stays in the box: empty it to choose with ↑ / ↓ and Enter, or Shift+Tab to the card for numbers",
+            asker(card)
+        )
+    } else {
+        REFUSE_TYPED.into()
     }
 }
 

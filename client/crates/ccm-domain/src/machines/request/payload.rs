@@ -108,12 +108,15 @@ fn permit(source: RequestSource, p: &Permission, option: &str, reason: Option<&s
     if !p.options.iter().any(|o| o.id == option) {
         return err(format!("no option `{option}` on this permission"));
     }
+    let words = reason.map(str::trim).filter(|r| !r.is_empty());
+    if words.is_some() && !source.supports_deny_reason() {
+        return err("this permission's answer takes no words: they would never reach the CLI");
+    }
     match source {
         RequestSource::ClaudePermission => {}
         RequestSource::CodexApproval => return Ok(AnswerPayload::CodexDecision { decision: option.to_string() }),
         _ => return Ok(AnswerPayload::AgySelected { option: option.to_string() }),
     }
-    let words = reason.map(str::trim).filter(|r| !r.is_empty());
     Ok(match (option, words) {
         (CLAUDE_ALLOW, _) => AnswerPayload::ClaudeAllow,
         (_, Some(words)) => AnswerPayload::ClaudeDeny { message: deny_message(words) },

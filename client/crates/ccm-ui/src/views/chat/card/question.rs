@@ -11,7 +11,7 @@ use ccm_domain::machines::request::{CardKey, CardState};
 use rune::{El, Icon, Span, col, el, rich, row, text};
 
 use super::{number, option_row};
-use crate::chat::card::{OWN_ROW, kept_row, row_hint};
+use crate::chat::card::{OWN_ROW, kept_row, row_hint, shown_answer};
 use crate::state::State;
 use crate::state::chat::reveal::{CARD_OWN, card_option};
 use crate::tokens::chat::CARD_ICON;
@@ -100,8 +100,9 @@ fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
     let kept = s.typed.get(s.part).and_then(Option::as_deref);
     let (says, press) = match kept {
         Some(kept) => {
-            let all = kept_row(kept);
-            let at = all.len() - kept.len();
+            let shown = shown_answer(q, kept);
+            let all = kept_row(shown);
+            let at = all.len() - shown.len();
             let words = rich(all.clone(), vec![Span::new(at, all.len()).color(p.text)]);
             (words, Some(n))
         }

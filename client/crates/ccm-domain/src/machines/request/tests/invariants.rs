@@ -80,6 +80,7 @@ fn card(id: &str, kind: u8, seed: u32) -> RequestCard {
                     header: None,
                     question: format!("Q{p}?"),
                     is_other: bit(12 + p),
+                    is_secret: bit(20 + p),
                     options: Some(
                         labels[..small(4 + p * 2, 3) as usize]
                             .iter()
@@ -172,7 +173,7 @@ impl Harness {
                 LockStep::default()
             }
             Op::Key(key, repeat) => self.lock.step(LockInput::Key { key: *key, repeat: *repeat, at_ms }),
-            Op::Digit(n) => self.lock.step(LockInput::Digit { n: *n, at_ms }),
+            Op::Digit(n) => self.lock.step(LockInput::Digit { n: *n, repeat: false, at_ms }),
             Op::Click(row) => self.lock.step(LockInput::Click { row: *row, at_ms }),
             Op::Submit(text) => self.lock.step(LockInput::Submit { text: (*text).into(), at_ms }),
             Op::Edit(text) => self.lock.step(LockInput::BoxEdited { text: (*text).into() }),

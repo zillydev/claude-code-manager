@@ -1,6 +1,7 @@
 //! A permission card (`PermissionCard.tsx`): `Allow <Tool>?` with the tool in its colour, who asked and why, the file
 //! it touches and its input as the transcript draws it, then its options: Claude's Allow and Deny (Deny saying the box
-//! can say what to do instead), or Agy's own, an always-allow carrying Agy's security warning in the warning tone.
+//! can say what to do instead, as only Claude's deny carries words), or Codex's and Agy's own, an always-allow carrying
+//! Agy's security warning in the warning tone.
 
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestCard};
 use ccm_domain::machines::request::CardState;
@@ -84,7 +85,7 @@ fn diff(d: &DiffFile, t: &Theme) -> El {
 
 fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o: &PermissionOption, t: &Theme) -> El {
     let p = t.p;
-    let label = match (two_way(perm), o.kind) {
+    let label = match (two_way(perm) && card.source.supports_deny_reason(), o.kind) {
         (true, PermissionKind::RejectOnce | PermissionKind::RejectAlways) => format!("{}{DENY_HINT}", o.label),
         _ => o.label.clone(),
     };

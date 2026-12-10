@@ -13,7 +13,7 @@ use crate::state::State;
 
 impl State {
     /// One input on the shown session's head card; false when the card did not take it.
-    fn card_input(&mut self, input: LockInput) -> bool {
+    pub(super) fn card_input(&mut self, input: LockInput) -> bool {
         let Some(session) = self.active.clone() else { return false };
         let step = self.shared.lock_input(&session, &self.key, input);
         let handled = step.handled;
@@ -27,10 +27,10 @@ impl State {
         self.card_input(LockInput::Click { row, at_ms })
     }
 
-    /// A number on the focused card (1 is the first row).
-    pub fn card_digit(&mut self, n: u32) -> bool {
+    /// A number on the focused card (1 is the first row); `repeat`: a held key's auto-repeat.
+    pub fn card_digit(&mut self, n: u32, repeat: bool) -> bool {
         let at_ms = self.now_at();
-        self.card_input(LockInput::Digit { n, at_ms })
+        self.card_input(LockInput::Digit { n, repeat, at_ms })
     }
 
     /// An arrow, Space or Enter on the focused card.
@@ -62,7 +62,7 @@ impl State {
                 true
             }
             Some(CardFocusKey::Card(key)) => self.card_key(key, p.repeat),
-            Some(CardFocusKey::Digit(n)) => self.card_digit(n),
+            Some(CardFocusKey::Digit(n)) => self.card_digit(n, p.repeat),
             Some(CardFocusKey::Box) => self.type_into_box(ev),
             None => false,
         }

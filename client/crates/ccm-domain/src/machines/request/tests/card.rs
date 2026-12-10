@@ -76,11 +76,23 @@ fn a_default_deny_permission_starts_on_deny_and_refuses_a_bare_one() {
 }
 
 #[test]
-fn box_text_on_a_permission_denies_with_that_reason() {
-    for (card, reject) in [(claude_perm("p", false), CLAUDE_DENY), (agy_perm("a"), "reject_once")] {
+fn box_text_denies_with_that_reason_only_where_the_cli_takes_words() {
+    let claude = claude_perm("p", false);
+    let mut s = fresh(&claude);
+    let step = step_card(&claude, &mut s, &boxed("  use a temp dir "), READY);
+    assert_eq!(step.answer, Some(RequestAnswer::Permit { option: CLAUDE_DENY.into(), reason: Some("use a temp dir".into()) }));
+    let codex = codex_permission("c", RawCodexApproval { tool: "exec_command".into(), ..RawCodexApproval::default() }, None);
+    for card in [agy_perm("a"), codex] {
         let mut s = fresh(&card);
-        let step = step_card(&card, &mut s, &boxed("  use a temp dir "), READY);
-        assert_eq!(step.answer, Some(RequestAnswer::Permit { option: reject.into(), reason: Some("use a temp dir".into()) }));
+        s.early_draft = true;
+        let step = step_card(&card, &mut s, &boxed("use a temp dir"), READY);
+        assert_eq!(step.answer, None, "{:?}: no silent deny", card.source);
+        assert!(!step.clear_box, "the words stay in the box");
+        let line = step.refusal.unwrap_or_default();
+        assert!(line.contains("takes no words") && !line.contains("Enter again"), "{line}");
+        assert!(!s.confirming, "no early-draft confirm that would send the words next time");
+        let digit = step_card(&card, &mut s, &CardInput::Digit(1), READY);
+        assert!(digit.answer.is_some(), "a number still picks its row");
     }
 }
 
@@ -116,12 +128,12 @@ fn an_own_answer_for_an_earlier_part_leaves_the_box_and_is_kept() {
     let mut s = fresh(&card);
     let step = step_card(&card, &mut s, &boxed("typed one"), READY);
     assert!(step.clear_box && step.answer.is_none());
-    assert_eq!(s.kept_typed(), ["typed one"]);
+    assert_eq!(s.kept_typed(&card), ["typed one"]);
     key(&card, &mut s, CardKey::Left);
     assert_eq!(s.highlight, 1, "the own-answer row is highlighted");
     key(&card, &mut s, CardKey::Enter);
     assert_eq!(s.part, 1, "Enter on the own-answer row takes the kept text");
-    assert_eq!(s.kept_typed(), ["typed one"]);
+    assert_eq!(s.kept_typed(&card), ["typed one"]);
 }
 
 #[test]

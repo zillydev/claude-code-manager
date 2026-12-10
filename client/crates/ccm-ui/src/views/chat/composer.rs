@@ -40,6 +40,8 @@ pub(super) fn composer(s: &State, narrow: bool, max_h: f32, floor: Option<usize>
         .on_input_key(on_composer_key)
         .on_input_paste(on_composer_paste)
         .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Composer, focused));
+    // A secret draws one bullet a character on one line, as a password field does (`state::chat::secret`).
+    let field = if s.chat.draft.is_secure() { field.single_line().label("Secret answer") } else { field };
     let field = col()
         .key("field")
         .w_full()

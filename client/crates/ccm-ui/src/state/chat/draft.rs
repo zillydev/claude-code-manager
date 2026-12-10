@@ -39,8 +39,10 @@ impl State {
     pub(super) fn store_draft(&mut self) {
         self.chat.save = None;
         let Some(key) = self.chat.key.clone() else { return };
-        if self.chat.draft.text != self.chat.saved {
-            self.chat.saved.clone_from(&self.chat.draft.text);
+        // While a card holds the box its parked draft is the draft, so a secret never is.
+        let draft = self.chat.secret_box.draft(&self.chat.draft.text);
+        if draft != self.chat.saved {
+            self.chat.saved = draft.to_owned();
             self.shared.compose(ComposerCommand::SetDraft { key, text: self.chat.saved.clone() });
         }
     }
@@ -50,7 +52,7 @@ impl State {
     /// window's save left out go back in ahead of it and are stored again, so two boxes on one session never lose one.
     pub(in crate::state) fn composer_reloaded(&mut self) {
         let Some(key) = self.chat.key.clone() else { return };
-        if self.chat.draft.text != self.chat.saved || self.chat.save.is_some() {
+        if self.chat.draft.text != self.chat.saved || self.chat.save.is_some() || self.chat.secret_box.holds() {
             return;
         }
         let stored = self.data.composer.draft(&key).to_owned();

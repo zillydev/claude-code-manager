@@ -142,6 +142,7 @@ pub fn claude_question(id: &str, questions: Vec<RawQuestion>, agent: Option<Stri
             header: q.header.filter(|h| !h.is_empty()),
             text: q.question,
             options: q.options.into_iter().map(option).collect(),
+            secret: false,
         })
         .collect();
     Some(RequestCard { id: id.to_string(), source: RequestSource::ClaudeQuestion, body: RequestBody::Questions { questions }, agent })
@@ -206,6 +207,7 @@ pub fn agy_request_permission(id: &str, call: RawAgyToolCall, input_json: String
             options,
             multi_select: false,
             other: None,
+            secret: false,
         };
         let body = RequestBody::Questions { questions: vec![question] };
         return RequestCard { id: id.to_string(), source: RequestSource::AgyInteraction, body, agent: None };
@@ -284,6 +286,7 @@ fn form_question(field: RawFormField, text_only: bool) -> Question {
         header: None,
         text,
         options,
+        secret: false,
     }
 }
 

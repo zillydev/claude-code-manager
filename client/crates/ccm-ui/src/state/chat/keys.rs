@@ -103,15 +103,9 @@ impl State {
                     Some(true)
                 }
             },
-            RequestKey::Card(key) if waiting => {
-                let input = LockInput::Key { key, repeat: p.repeat, at_ms: self.now_at() };
-                let step = self.shared.lock_input(&session, &self.key, input);
-                let handled = step.handled;
-                self.lock_effects(step);
-                Some(handled)
-            }
+            RequestKey::Card(key) if waiting => Some(self.card_input(LockInput::Key { key, repeat: p.repeat, at_ms: self.now_at() })),
             RequestKey::Waiting if waiting => {
-                let card = chat.as_ref().and_then(|c| c.lock.head().map(|(card, _)| waiting_line(card)));
+                let card = chat.as_ref().and_then(|c| c.lock.head().map(|(card, s)| waiting_line(card, s)));
                 self.chat.line = card.map(|text| Line { text, send_anyway: false });
                 Some(true)
             }
@@ -136,6 +130,8 @@ impl State {
                 LockEffect::Answer { .. } | LockEffect::ClearBoxIf(_) | LockEffect::ReturnToComposer(_) => {}
             }
         }
+        // The input may have moved the card to or past a secret part.
+        self.sync_secret_box();
     }
 
     /// The queue's layer: take-back on ↑, and ⌃Enter's Send now.

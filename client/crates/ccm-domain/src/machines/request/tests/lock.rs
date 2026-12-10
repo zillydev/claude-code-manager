@@ -32,6 +32,18 @@ fn a_held_enter_is_swallowed() {
 }
 
 #[test]
+fn a_held_number_picks_once_and_never_answers_the_next_part_too() {
+    let mut lock = RequestLock::new();
+    lock.step(LockInput::Arrived(claude_q("q", &[("One", &["A", "B"], false), ("Two", &["C", "D"], false)])));
+    let ready = shown(&mut lock, 0);
+    assert!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready })).is_empty(), "the first part, picked");
+    let held = lock.step(LockInput::Digit { n: 1, repeat: true, at_ms: ready + 30 });
+    assert!(held.handled && answers(&held).is_empty(), "the held 1 picks nothing on the second part");
+    assert_eq!(lock.head().map(|(_, s)| (s.part, s.answers[1].is_none())), Some((1, true)));
+    assert_eq!(answers(&lock.step(LockInput::Digit { n: 2, repeat: false, at_ms: ready + 60 })).len(), 1);
+}
+
+#[test]
 fn cards_queue_and_each_waits_out_its_own_dwell() {
     let mut lock = RequestLock::new();
     lock.step(LockInput::Arrived(claude_perm("a", false)));
@@ -39,14 +51,14 @@ fn cards_queue_and_each_waits_out_its_own_dwell() {
     lock.step(LockInput::Arrived(claude_perm("a", false)));
     assert_eq!(lock.cards().count(), 2, "a repeated id is one card");
     let ready = shown(&mut lock, 0);
-    lock.step(LockInput::Digit { n: 1, at_ms: ready });
+    lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready });
     settled(&mut lock, "a", true);
     lock.step(LockInput::Arrived(claude_perm("a", false)));
     assert_eq!(lock.cards().map(|(c, _)| c.id.as_str()).collect::<Vec<_>>(), ["b"], "an answered id never comes back");
-    assert!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: ready })).is_empty(), "b is not shown yet");
+    assert!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready })).is_empty(), "b is not shown yet");
     let ready = shown(&mut lock, ready + 5);
-    assert!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: ready - 1 })).is_empty());
-    assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: ready })).len(), 1);
+    assert!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready - 1 })).is_empty());
+    assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready })).len(), 1);
 }
 
 #[test]
@@ -84,10 +96,13 @@ fn a_card_cancelled_mid_answer_waits_for_the_outcome_before_returning_its_text()
         assert_eq!(lock.composer_enter("", false, ready), ComposerEnter::Swallowed);
         lock.step(LockInput::Arrived(claude_perm("next", false)));
         let next_ready = shown(&mut lock, ready);
-        assert!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: next_ready })).is_empty(), "the next card waits for the outcome");
+        assert!(
+            answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: next_ready })).is_empty(),
+            "the next card waits for the outcome"
+        );
         assert_eq!(lock.composer_enter("", false, next_ready), ComposerEnter::Swallowed);
         assert_eq!(settled(&mut lock, "q", ok).effects, back);
-        assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: next_ready })).len(), 1);
+        assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: next_ready })).len(), 1);
         settled(&mut lock, "next", true);
         assert!(lock.may_close_idle());
     }
@@ -104,7 +119,7 @@ fn a_cancelled_card_and_an_exited_host_return_their_kept_text() {
     assert!(lock.step(LockInput::Cancelled { request: "nope".into() }).effects.is_empty());
     lock.step(LockInput::Arrived(claude_q("r", &[("One", &["A"], false), ("Two", &["B"], false)])));
     let ready = shown(&mut lock, ready);
-    lock.step(LockInput::Digit { n: 1, at_ms: ready });
+    lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready });
     settled(&mut lock, "p", true);
     let ready = shown(&mut lock, ready);
     lock.step(LockInput::Submit { text: "again".into(), at_ms: ready });
@@ -131,7 +146,7 @@ fn a_new_host_may_reuse_an_answered_id() {
     let mut lock = RequestLock::new();
     lock.step(LockInput::Arrived(agy_perm("0")));
     let ready = shown(&mut lock, 0);
-    assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, at_ms: ready })).len(), 1);
+    assert_eq!(answers(&lock.step(LockInput::Digit { n: 1, repeat: false, at_ms: ready })).len(), 1);
     settled(&mut lock, "0", true);
     lock.step(LockInput::Arrived(agy_perm("0")));
     assert!(lock.head().is_none(), "the same host never asks an answered id again");

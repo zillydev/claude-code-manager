@@ -16,13 +16,21 @@ pub struct Replay {
     trace: String,
     flags: Vec<String>,
     holds: Vec<String>,
+    edits: Vec<(String, String)>,
 }
 
 impl Replay {
     /// `trace` under the fixture root, without `.jsonl` (`claude-wire/turn-reply`, `agy-wire/acp-session`), or an
     /// absolute path to a trace a test wrote.
     pub fn new(trace: &str) -> Replay {
-        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new() }
+        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), edits: Vec::new() }
+    }
+
+    /// Plays the trace with every `from` made `to`, a copy written beside the scripts: a field the CLI sends but no
+    /// prompt makes it set (Codex's `isSecret`) on an otherwise recorded run.
+    pub fn edit(mut self, from: &str, to: &str) -> Replay {
+        self.edits.push((from.to_owned(), to.to_owned()));
+        self
     }
 
     /// Waits before the output line containing `before` until the test lets hold `name` go (`TestApp::release`).
@@ -76,6 +84,7 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
             For::Codex => "codex".to_owned(),
         };
         let trace = if play.trace.starts_with('/') { play.trace.clone() } else { format!("{FIXTURES}/{}.jsonl", play.trace) };
+        let trace = if play.edits.is_empty() { trace } else { edited(&trace, &play.edits, &dir.join(format!("trace-{name}.jsonl"))) };
         let mut args = vec![quote(&trace)];
         for flag in &play.flags {
             let hold = flag.strip_prefix('@').filter(|h| play.holds.iter().any(|n| n == h));
@@ -105,6 +114,17 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
         executable(&dir.join(cli), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/{cli}\" ] && exec \"$d/{cli}\" \"$@\"\nexit 1\n"));
     }
     fifos
+}
+
+/// `trace` with `edits` made, written to `to`; an edit that finds nothing fails the test.
+fn edited(trace: &str, edits: &[(String, String)], to: &Path) -> String {
+    let mut text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    for (from, with) in edits {
+        assert!(text.contains(from.as_str()), "{trace} has no `{from}` to edit");
+        text = text.replace(from.as_str(), with);
+    }
+    std::fs::write(to, text).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+    to.display().to_string()
 }
 
 /// A replay waiting at a hold; dropping this writes the byte that releases it. A replay that left the hold another way

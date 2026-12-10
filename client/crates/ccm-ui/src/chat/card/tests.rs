@@ -19,6 +19,7 @@ fn ask(text: &str, labels: &[&str], multi: bool, other: bool) -> Question {
         options: labels.iter().map(|l| option(l)).collect(),
         multi_select: multi,
         other: other.then(|| text.to_string()),
+        secret: false,
     }
 }
 
@@ -79,7 +80,7 @@ fn answering_names_the_button_and_placeholder_and_when_enter_answers() {
     fs.picks[0].push(0);
     assert!(answering(&f, &fs, "").ready, "a tick answers with an empty box");
     let a = agy_perm();
-    assert_eq!(answering(&a, &state(&a), "").placeholder, "Or say what Antigravity should do instead…");
+    assert_eq!(answering(&a, &state(&a), "").placeholder, "Choose one of the options above");
 }
 
 #[test]
@@ -92,30 +93,36 @@ fn a_question_taking_only_its_options_is_never_ready_on_text() {
 
 #[test]
 fn the_waiting_line_says_what_enter_does_with_the_text() {
-    assert_eq!(waiting_line(&color()), "Claude is waiting for your answer: Enter answers with your text, Esc stops the reply.");
     assert_eq!(
-        waiting_line(&claude_perm(false)),
+        waiting_line(&color(), &state(&color())),
+        "Claude is waiting for your answer: Enter answers with your text, Esc stops the reply."
+    );
+    assert_eq!(
+        waiting_line(&claude_perm(false), &state(&claude_perm(false))),
         "Claude is waiting for your answer: Enter denies the call with your text, Esc stops the reply."
     );
-    assert!(waiting_line(&agy_perm()).starts_with("Antigravity is waiting"));
+    assert!(waiting_line(&agy_perm(), &state(&agy_perm())).starts_with("Antigravity takes no words"));
 }
 
 #[test]
-fn an_agy_permission_names_its_own_reject_option_in_the_box_and_the_keys_line() {
-    let mut card = agy_perm();
-    if let RequestBody::Permission(p) = &mut card.body {
-        for o in &mut p.options {
-            o.label = match o.kind {
-                PermissionKind::RejectOnce => "Reject".into(),
-                _ => o.label.clone(),
-            };
-        }
+fn codex_and_agy_permissions_never_invite_words_their_answer_cannot_carry() {
+    let codex = perm(
+        RequestSource::CodexApproval,
+        false,
+        vec![opt("accept", PermissionKind::AllowOnce), opt("cancel", PermissionKind::RejectOnce)],
+    );
+    for card in [agy_perm(), codex] {
+        let s = state(&card);
+        let who = asker(&card);
+        let a = answering(&card, &s, "use a temp dir");
+        assert_eq!((a.placeholder.as_str(), a.ready), ("Choose one of the options above", false), "{who}: Enter never sends the words");
+        assert_eq!(keys_line(&card, &s, "use a temp dir", false), format!("{who} takes no words here: empty the box to choose · {ESC}"));
+        assert!(waiting_line(&card, &s).contains("your text stays in the box"), "{}", waiting_line(&card, &s));
+        assert!(keys_line(&card, &s, "", false).contains(NUMBERS), "{who}: numbers are the focused card's");
     }
-    let s = state(&card);
-    assert_eq!(answering(&card, &s, "x").label, "Reject", "the card's word, not Claude's Deny");
-    assert_eq!(keys_line(&card, &s, "x", false), "Enter chooses Reject with your text");
-    assert_eq!(waiting_line(&card), "Antigravity is waiting for your answer: Enter chooses Reject with your text, Esc stops the reply.");
-    assert_eq!(answering(&claude_perm(false), &state(&claude_perm(false)), "x").label, "Deny");
+    let claude = claude_perm(false);
+    assert_eq!(answering(&claude, &state(&claude), "x").label, "Deny");
+    assert_eq!(keys_line(&claude, &state(&claude), "x", false), "Enter denies with your text");
 }
 
 #[test]
@@ -181,6 +188,10 @@ fn row_words() {
     let RequestBody::Permission(bash) = &p.body else { panic!("a permission") };
     assert_eq!(permission_title(bash), "Allow Bash?");
     assert_eq!(kept_row("teal"), "Your answer: teal");
+    let mut token = ask("Token?", &[], false, true);
+    assert_eq!(shown_answer(&token, "hunter2"), "hunter2");
+    token.secret = true;
+    assert_eq!(kept_row(shown_answer(&token, "hunter2")), format!("Your answer: {SECRET_MASK}"), "a kept secret is masked");
 }
 
 #[test]
@@ -208,4 +219,14 @@ fn agys_wider_permissions_name_no_key_on_their_rows_and_mcp_titles_read_pretty()
         options: Vec::new(),
     };
     assert_eq!(permission_title(&mcp), "Allow github · create_issue?");
+}
+
+#[test]
+fn a_secret_part_says_its_answer_stays_hidden() {
+    let mut token = ask("Paste your API token", &[], false, true);
+    token.secret = true;
+    let card = questions(RequestSource::CodexQuestion, vec![token]);
+    let a = answering(&card, &state(&card), "");
+    assert_eq!((a.placeholder.as_str(), a.label.as_str()), (SECRET_PLACEHOLDER, "Answer"));
+    assert!(answering(&card, &state(&card), "hunter2").ready);
 }

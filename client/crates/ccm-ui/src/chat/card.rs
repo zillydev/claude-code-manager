@@ -3,7 +3,7 @@
 //! draft and send-failure lines are `machines::request`'s; who asks is its `asker`.
 
 use ccm_domain::backend::request::{Permission, PermissionKind, Question, RequestBody, RequestCard};
-use ccm_domain::machines::request::{CardState, asker};
+use ccm_domain::machines::request::{CardState, asker, no_words_line, takes_box_text};
 
 use crate::transcript::cards::pretty_name;
 
@@ -39,39 +39,37 @@ fn permission(card: &RequestCard) -> Option<&Permission> {
 pub fn answering(card: &RequestCard, s: &CardState, box_text: &str) -> Answering {
     let typed = !box_text.trim().is_empty();
     match (permission(card), question(card, s)) {
-        (Some(p), _) => {
+        (Some(_), _) if card.source.supports_deny_reason() => {
             let placeholder = format!("Or say what {} should do instead…", asker(card));
-            Answering { label: refusing(p), placeholder, ready: typed }
+            Answering { label: "Deny".into(), placeholder, ready: typed }
         }
+        (Some(_), _) => Answering { label: "Answer".into(), placeholder: CHOOSE.into(), ready: false },
         (None, q) => {
             let takes_text = q.is_some_and(|q| q.other.is_some());
             let ticked = q.is_some_and(|q| q.multi_select) && s.picks.get(s.part).is_some_and(|p| !p.is_empty());
-            let placeholder = if takes_text { "Type your own answer…" } else { "Choose one of the options above" };
+            let placeholder = match (takes_text, q.is_some_and(|q| q.secret)) {
+                (true, true) => SECRET_PLACEHOLDER,
+                (true, false) => "Type your own answer…",
+                (false, _) => CHOOSE,
+            };
             Answering { label: "Answer".into(), placeholder: placeholder.into(), ready: (typed && takes_text) || ticked }
         }
     }
 }
 
-/// The word for the answer the box's text goes with on a permission: Claude's Deny, or the label of the option Agy
-/// offers for it (its `Reject`), so the box and the card say the same.
-fn refusing(p: &Permission) -> String {
-    let own = p.options.iter().find(|o| o.kind == PermissionKind::RejectOnce).filter(|_| !two_way(p)).map(|o| o.label.clone());
-    own.unwrap_or_else(|| "Deny".into())
-}
+/// The placeholder of a card that takes no words: a question part of options only, a Codex or Antigravity permission.
+const CHOOSE: &str = "Choose one of the options above";
 
-/// What Enter does with the box's text on a permission: `denies`, or `chooses Reject` for Agy's own word.
-fn with_text(p: &Permission) -> String {
-    if two_way(p) { "denies".into() } else { format!("chooses {}", refusing(p)) }
-}
-
-/// Refused for ⌃Enter with text while the card waits.
-pub fn waiting_line(card: &RequestCard) -> String {
-    let call = |p: &Permission| if two_way(p) { "denies the call".to_owned() } else { with_text(p) };
-    let what = permission(card).map_or_else(|| "answers".to_owned(), call);
+/// Refused for ⌃Enter with text while the card waits; on a card that takes no words, why the text stays in the box.
+pub fn waiting_line(card: &RequestCard, s: &CardState) -> String {
+    if !takes_box_text(card, s) {
+        return no_words_line(card);
+    }
+    let what = if permission(card).is_some() { "denies the call" } else { "answers" };
     format!("{} is waiting for your answer: Enter {what} with your text, Esc stops the reply.", asker(card))
 }
 
-/// A Claude-shaped permission: Allow then Deny. Agy's carry more options, read by number.
+/// Allow then Deny (Claude's, and Codex's command `accept` / `cancel`). Agy's carry more options, read by number.
 pub fn two_way(p: &Permission) -> bool {
     matches!(p.options.iter().map(|o| o.kind).collect::<Vec<_>>().as_slice(), [PermissionKind::AllowOnce, PermissionKind::RejectOnce])
 }
@@ -80,11 +78,13 @@ pub fn two_way(p: &Permission) -> bool {
 /// (with the box focused) replaces the keys with what Enter does with it.
 pub fn keys_line(card: &RequestCard, s: &CardState, box_text: &str, focused: bool) -> String {
     let typed = !box_text.trim().is_empty() && !focused;
+    let words = takes_box_text(card, s);
     let keys = match (permission(card), question(card, s)) {
-        (Some(p), _) if typed => return format!("Enter {} with your text", with_text(p)),
-        (None, Some(q)) if typed && q.other.is_some() => return "Enter answers with your text".into(),
+        (Some(_), _) if typed && words => return "Enter denies with your text".into(),
+        (Some(_), _) if typed => return format!("{} takes no words here: empty the box to choose · {ESC}", asker(card)),
+        (None, Some(_)) if typed && words => return "Enter answers with your text".into(),
         (Some(p), _) => permission_line(p, focused),
-        (None, q) => question_line(q.is_some_and(|q| q.multi_select), q.is_some_and(|q| q.other.is_some()), focused),
+        (None, q) => question_line(q.is_some_and(|q| q.multi_select), words, focused),
     };
     let parts = matches!(&card.body, RequestBody::Questions { questions } if questions.len() > 1);
     let keys = if parts { format!("{PARTS}{keys}") } else { keys };
@@ -119,15 +119,25 @@ pub fn permission_title(p: &Permission) -> String {
 
 /// Beside the heading when a subagent asked.
 pub const SUBAGENT: &str = "Asked by a subagent";
-/// After a two-way card's Deny row.
+/// After the Deny row of a two-way card whose CLI takes words with a deny.
 pub const DENY_HINT: &str = " — or type below to say what to do instead";
 
 /// The own-answer row before anything is typed for the part.
 pub const OWN_ROW: &str = "Or type your own answer in the box below";
 
+/// The box's placeholder on a part whose answer is a secret.
+pub const SECRET_PLACEHOLDER: &str = "Type your answer — it stays hidden…";
+/// A secret answer kept for its part, as the own-answer row shows it: its length hidden too.
+pub const SECRET_MASK: &str = "••••••••";
+
 /// The own-answer row once an answer is kept for the part.
 pub fn kept_row(kept: &str) -> String {
     format!("Your answer: {kept}")
+}
+
+/// What the card shows of an answer kept for `q`: a secret's mask, else the answer.
+pub fn shown_answer<'a>(q: &Question, kept: &'a str) -> &'a str {
+    if q.secret { SECRET_MASK } else { kept }
 }
 
 /// A row's key hint, its accessible label (sighted users read it on the keys line): a multi-select ticks, anything else

@@ -17,6 +17,10 @@ impl State {
     /// Enter in the box with no card to answer: `/model` and `/effort` open the menu, a refused command says why on the
     /// line, anything else is sent. Returns the prompt sent, if one was.
     pub fn submit(&mut self, anyway: bool) -> Option<ccm_domain::backend::chat::PromptId> {
+        // A waiting card owns the box (`QueueKey::Swallow`), so no path (a single-line secret's Shift+Enter) sends it.
+        if self.chat().is_some_and(|c| !c.lock.may_close_idle()) {
+            return None;
+        }
         let text = self.chat.draft.text.trim().to_owned();
         let provider = self.chat_provider()?;
         if model_command(&text) {
