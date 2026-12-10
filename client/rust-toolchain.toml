@@ -1,4 +1,4 @@
-# Rune rev ab17b4a8 builds on this channel; bump only together with the Rune rev.
+# Rune rev d863b17d builds on this channel; bump only together with the Rune rev.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]

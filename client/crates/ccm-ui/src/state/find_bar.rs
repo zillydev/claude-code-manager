@@ -50,6 +50,8 @@ pub struct FindBar {
     typed: Option<Option<f64>>,
     /// The active match moved: the next poll scrolls to it.
     scroll: bool,
+    /// The active match's key and where it centres in its box that scrolls, for the poll after the box's row mounts.
+    in_box: Option<(String, f32)>,
     /// The key of what had keyboard focus as the bar opened, which closing the bar hands focus back to.
     before: Option<String>,
 }
@@ -287,6 +289,10 @@ impl State {
             Some(Some(due)) => tx.wake_after(Duration::from_secs_f64(due - now)),
             None => {}
         }
+        if let Some((mark, at)) = self.find_bar.in_box.take() {
+            tx.scroll_key_center_at(mark, at);
+            changed = true;
+        }
         if std::mem::take(&mut self.find_bar.scroll) {
             self.scroll_to_match(tx);
             changed = true;
@@ -322,8 +328,9 @@ impl State {
         self.shared.wake(&self.key);
     }
 
-    /// The active match to the middle of the transcript; in a box that scrolls, to the middle of the box, and the box
-    /// to the middle of the transcript.
+    /// The active match to the middle of the transcript; in a box that scrolls, the box to the middle of the transcript,
+    /// then on the next poll the match to the middle of the box: a row the list has not mounted takes a key inside it
+    /// to the list's own scroller, not the box's.
     fn scroll_to_match(&mut self, tx: &mut Tx) {
         let tv = &self.transcript;
         let (Some(hit), Some(h)) = (tv.search().active_hit(), tv.scroll.viewport().map(|v| v[3])) else { return };
@@ -335,8 +342,9 @@ impl State {
         let seg = tv.search().seg(hit).map(|seg| seg.id);
         match seg.and_then(|id| Some((id.block, boxed(id.field, self.mode)?))) {
             Some((block, (px, part))) => {
-                tx.scroll_key_center_at(mark, middle(scroll_box(px)));
                 tx.scroll_key_center_at(format!("{}/{}", row.key, FoldKey::new(&row.id, block, part).frame()), middle(h));
+                self.find_bar.in_box = Some((mark, middle(scroll_box(px))));
+                self.shared.wake(&self.key);
             }
             None => tx.scroll_key_center_at(mark, middle(h)),
         }

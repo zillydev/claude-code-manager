@@ -1,39 +1,36 @@
-# Rune cheatsheet (rev `ab17b4a8`)
+# Rune cheatsheet (rev `d863b17d`)
 
-Pinned rev: `ab17b4a8f0f8158da53b792c41d070a02db15f6f`, toolchain `1.99.1`, for the `client/` workspace (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`). Citations are `path:line` under `crates/rune/src/` unless they name another crate (`rune-kit/src/…`, `rune-core/src/…`, `rune-edit/src/…`) or a README; §7's are at this rev, the rest at `9adfeafe` and not yet re-checked. Snippets outside the repo-compiled sections compiled clean under `cargo clippy --all-targets -- -D warnings` (with `unwrap_used`/`expect_used` denied, tests included) at `86df731b` on 2026-12-03, in a scratch crate using `client/`'s pins and `[patch.crates-io]` block, and have not been recompiled at this rev. The multi-window (§3), Markdown (§7), DiffView (§8) and tokens (§13) snippets, with the tests behind their **Verified** lines, are compiled in the repo as `client/crates/ccm-ui/tests/offline/cheatsheet.rs` and its `cheatsheet/` modules (clean at this rev on 2026-12-10), so `cargo clippy --workspace --all-targets` and `cargo test -p ccm-ui` keep them honest; edit the two together. Signature listings (blocks whose lines end in a `// path:line` comment) quote Rune's own declarations and are not compiled. **Verified** marks a behaviour that passed as an in-process `cargo test` (the repo's tests at this rev on 2026-12-10, the rest at `86df731b` on 2026-12-03); **verified in Switchboard** marks one the beeper-clone client verified at `86df731b` (2026-11-28 to 2026-12-02); everything else is read from source. Bumping the rev invalidates this file: re-check every signature.
+Pinned rev: `d863b17daada7febeef70c403af82218b6abe9e6`, toolchain `1.99.1`, for the `client/` workspace (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`). Citations are `path:line` under `crates/rune/src/` unless they name another crate (`rune-kit-core/src/…`, `rune-core/src/…`, `rune-edit/src/…`) or a README; §1's and §7's are at this rev, the rest at `9adfeafe` and not yet re-checked (their `rune-kit-core` paths are current, their line numbers are not). Snippets outside the repo-compiled sections compiled clean under `cargo clippy --all-targets -- -D warnings` (with `unwrap_used`/`expect_used` denied, tests included) at `86df731b` on 2026-12-03, in a scratch crate using `client/`'s pins and `[patch.crates-io]` block, and have not been recompiled at this rev. The multi-window (§3), Markdown (§7), DiffView (§8) and tokens (§13) snippets, with the tests behind their **Verified** lines, are compiled in the repo as `client/crates/ccm-ui/tests/offline/cheatsheet.rs` and its `cheatsheet/` modules (clean at this rev on 2026-12-10), so `cargo clippy --workspace --all-targets` and `cargo test -p ccm-ui` keep them honest; edit the two together. Signature listings (blocks whose lines end in a `// path:line` comment) quote Rune's own declarations and are not compiled. **Verified** marks a behaviour that passed as an in-process `cargo test` (the repo's tests at this rev on 2026-12-10, the rest at `86df731b` on 2026-12-03); **verified in Switchboard** marks one the beeper-clone client verified at `86df731b` (2026-11-28 to 2026-12-02); everything else is read from source. Bumping the rev invalidates this file: re-check every signature.
 
-Rune is pre-release: about four app-visible breaking changes a week, no semver, PRs refused. Never guess an API; grep `crates/rune/README.md` and the source (`~/.cargo/git/checkouts/rune-*/ab17b4a`). The plan this serves is `docs/specs/2026-12-03-rust-rune-plan.md`.
+Rune is pre-release: about four app-visible breaking changes a week, no semver, PRs refused. Never guess an API; grep `crates/rune/README.md` and the source (`~/.cargo/git/checkouts/rune-*/d863b17`). The plan this serves is `docs/specs/2026-12-03-rust-rune-plan.md`.
 
 ## 1. Dependency pinning
 
 ```toml
 # client/Cargo.toml [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
 
-# Cargo never inherits a dependency's [patch]: all 9, same URL + rev as `rune`.
+# Cargo never inherits a dependency's [patch]: all 5, same URL + rev as `rune`.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "ab17b4a8f0f8158da53b792c41d070a02db15f6f" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d863b17daada7febeef70c403af82218b6abe9e6" }
 
 # client/crates/ccm-ui/Cargo.toml: Markdown sits behind rune-kit's `markdown` feature.
 [dependencies]
 rune = { workspace = true }
-rune-kit = { workspace = true, features = ["markdown"] }
+rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 ```
 
-- Only `ccm-ui` and `ccm-app` name `rune*`; `ccm-domain` and `ccm-core` have no `rune*` edge of any kind. `ccm-core`'s backend waker is its own `Arc<dyn Fn() + Send + Sync>`, the same type as `rune::Waker` (`rune-core/src/lib.rs:83`), so Rune's waker passes straight through without a dependency.
-- **Gotcha:** rune-kit's default feature is `syntax` only (`rune-kit/Cargo.toml:34`); `Markdown`, `MarkdownStyle` and `rune_kit::markdown` exist only with `markdown` (`rune-kit/Cargo.toml:43`, `rune-kit/src/lib.rs:28-29,201-230`), which pulls `pulldown-cmark` 0.13. `rune_kit::diff` needs no feature (`lib.rs:24`). Add the feature at the crate (`workspace = true, features = [...]`) so the workspace pin stays identical to `rune`'s.
-- Every Rune line (`rune`, `rune-kit`, `rune-notify`, each patch) must name the same URL and rev, or Cargo builds two Rune copies with mismatched types (`crates/rune/README.md:44-48`). The patch list mirrors Rune's root `Cargo.toml:129-216`; on a bump, diff it and look for ``Patch `…` was not used in the crate graph`` (`README.md:62-74`). `winit` and `sctk-adwaita` must be patched together (`README.md:40-41`).
-- **Gotcha (verified in Switchboard):** headless tooling (`--snap`/`--tree`/`--script`) exists only when `rune` compiles with `debug_assertions` or `features = ["tooling"]` (`tooling/args.rs:199-201`). `debug-assertions = false` under `[profile.dev.package.rune]` makes `is_headless()` false and every "headless" run open a real window and Dock icon. `rune` also reads `cfg(debug_assertions)` fields of `rune-image` (`runtime/frame.rs:637`), so the Rune crates must agree. `client/scripts/check-structure.sh` and `profiles.sha256` lock the dev profile; `rune::tooling::flags()` is empty when tooling is compiled out, so a unit test can assert it lists `--snap`.
+- Only `ccm-ui` and `ccm-app` name `rune*`; `ccm-domain` and `ccm-core` have no `rune*` edge of any kind. `ccm-core`'s backend waker is its own `Arc<dyn Fn() + Send + Sync>`, the same type as `rune::Waker` (`rune-core/src/lib.rs:85`), so Rune's waker passes straight through without a dependency.
+- `rune-kit` is a facade over `rune-kit-core` (`rune-kit/src/lib.rs:11`, `pub use rune_kit_core::*`), where all its source lives; each `rune-kit` feature forwards to `rune-kit-core`'s.
+- **Gotcha:** rune-kit's default feature is `syntax` only (`rune-kit/Cargo.toml:15`); `Markdown`, `MarkdownStyle` and `rune_kit::markdown` exist only with `markdown` (`rune-kit/Cargo.toml:24`, `rune-kit-core/src/lib.rs:31-32,195-200`), which pulls `pulldown-cmark` 0.13. `rune_kit::diff` needs no feature (`rune-kit-core/src/lib.rs:27`). Add the feature at the crate (`workspace = true, features = [...]`) so the workspace pin stays identical to `rune`'s.
+- Every Rune line (`rune`, `rune-kit`, `rune-notify`, each patch) must name the same URL and rev, or Cargo builds two Rune copies with mismatched types (`crates/rune/README.md:43-45`). The patch list mirrors Rune's root `Cargo.toml:138-177`; on a bump, diff it and look for ``Patch `…` was not used in the crate graph`` (`README.md:59-71`). `winit` and `sctk-adwaita` must be patched together (`README.md:36-37`). Rune's AccessKit forks (`rune-accesskit-*`) and `tiny-skia-path` are path dependencies inside Rune and take no patch entry; a leftover `accesskit_*` entry must be deleted (`README.md:37-39`).
+- **Gotcha (verified in Switchboard):** headless tooling (`--snap`/`--tree`/`--script`) exists only when `rune` compiles with `debug_assertions` or `features = ["tooling"]` (`tooling/args.rs:207-209`). `debug-assertions = false` under `[profile.dev.package.rune]` makes `is_headless()` false and every "headless" run open a real window and Dock icon. `rune` also reads `cfg(debug_assertions)` fields of `rune-image` (`runtime/frame.rs:656`), so the Rune crates must agree. `client/scripts/check-structure.sh` and `profiles.sha256` lock the dev profile; `rune::tooling::flags()` is empty when tooling is compiled out, so a unit test can assert it lists `--snap`.
 
 ## 2. App skeleton
 
@@ -323,11 +320,12 @@ pub fn prepend(s: &mut Transcript, older: Vec<Item>) {
 - No API reports an unbuilt virtual row's offset, and measured heights are kept by key for good (`el/virtual_list.rs:34-56`): a mark lane or a find ruler keeps its own per-row height cache (measured rows from their `on_layout_tx`, a per-kind estimate otherwise).
 - `.no_scroll_anchor()` on divider rows (a compaction marker) makes the row under it the anchor across a prepend (verified in Switchboard).
 - Programmatic scroll (`el/tx/scroll.rs`): `scroll_into_view(key)` `:112`, `scroll_center_in(scope, key)` `:130`, `scroll_to_bottom(key)` `:176`, `scroll_key_to(key, at)` `:336` (instant, mounts unbuilt rows), `scroll_page(key, pages)` `:188`. A `scroll_key_to` made in the update whose commit first mounts a `stick_bottom` viewport lands the row on that first frame (verified in Switchboard), which is how a Find hit or a mark (`⌘[`/`⌘]`) opens a session at a row.
+- **Gotcha (verified):** a keyed request (`scroll_key_center_at("row/mark", y)`, `scroll_key_to`) moves the nearest scroller holding `mark` only once `row` is mounted; for an unmounted virtual row it moves the list's own scroller to mount it. A `stick_bottom` list mounts tall rows sparingly (`el/virtual_list/mounted.rs` `pinned_window_start`, a pixel ceiling of `max(viewport × (1 + overscan), 1200)`), so to land a mark inside a box that scrolls within a row, centre the box this update and the mark on the next (`ccm-ui/src/state/find_bar.rs` `scroll_to_match`).
 - Geometry handlers (`on_visible_rows`, `on_at_bottom_if` `el/scroll.rs:92`, `on_far_from_bottom_if` `:106-132`) have no `Tx`: store what they report, return true only when something drawn changed, and let the next `poll` act. The visible range is reported again in the frame that commits new rows (`el/virtual_rows.rs:430-437`), so a stored range is stale between a batch and that report. `on_at_bottom_if` reports once after the first layout and then only on a change; the state is the element's, so a view run that rebuilds the viewport under the same key reports nothing, and a session switch that keeps the scroll keeps it: never reset an app-side mirror of it (**verified**, `the_bottom_is_reported_once_then_only_on_a_change_across_view_runs`).
 - A `Tx::wake_after` deadline is not "pending" to a headless `rt.frame()`, so an `on_layout_tx` that must re-run `poll` in the same frame calls `tx.request_poll()` (verified in `ccm-ui`'s lane tests). Rows built in a frame report their layout on the next one: settle twice before reading what those reports fed.
 - Use unique keys: `auto_grow` keys its viewport `"scroll"` (§9) and `DiffView` keys its own `"{key}/scroll"` (§8).
 - A plain offset request (`scroll_to_y`, `scroll_to`) finds its viewport by a key path whose keys are a contiguous suffix of the keyed path down to it (`runtime/commit/path.rs:210` `keyed_suffix_matches`, via `flight.rs:118`): `diff-key/scroll-scroll-area/scroll` reaches a `DiffView`'s viewport, `row/diff-key/scroll` does not. Anchored requests (`scroll_key_to`, `scroll_key_center_at`) take `"row/mark"` with `mark` anywhere inside `row` (verified in `ccm-ui`'s `find_diffs.rs`).
-- Scroll affordances: `scroll_edge_fade(w)` (`el/scroll.rs:188`) fades an edge only while content hides past it, and it shows in a headless picture; rune-kit's `ScrollBar::scroll_bar_styled(ScrollBarStyle::neutral(dark).thumb(..))` (`rune-kit/src/scroll_bar.rs:54-145`) follows the system's "Show scroll bars", so a headless overlay bar draws nothing at rest. The bar wraps the viewport in a column keyed `"{key}-scroll-area"` that takes the viewport's box placement (`el/layout/pointer.rs:303-324`): key the viewport before wrapping, and a `.key()` set on what it returns names the area, not the viewport (verified in `ccm-ui`'s `views::parts::scrolling` and its "scroll bar" picture invariant).
+- Scroll affordances: `scroll_edge_fade(w)` (`el/scroll.rs:188`) fades an edge only while content hides past it, and it shows in a headless picture; rune-kit's `ScrollBar::scroll_bar_styled(ScrollBarStyle::neutral(dark).thumb(..))` (`rune-kit-core/src/scroll_bar.rs:54-145`) follows the system's "Show scroll bars", so a headless overlay bar draws nothing at rest. The bar wraps the viewport in a column keyed `"{key}-scroll-area"` that takes the viewport's box placement (`el/layout/pointer.rs:303-324`): key the viewport before wrapping, and a `.key()` set on what it returns names the area, not the viewport (verified in `ccm-ui`'s `views::parts::scrolling` and its "scroll bar" picture invariant).
 - `hover_fill` replaces the fill while hovered (`el/visuals/interaction.rs:41`), so a selected row needs a selection-tinted hover colour or it reads as unselected under the pointer (verified in `ccm-ui`'s `session_select.rs`).
 - **Gotcha (verified):** a margin on a virtual row's root (`mb`) is not part of the row's measured height, so rows draw flush; put the gap in a wrapper's padding (`col().pb(gap).child(card)`, `ccm-ui`'s `views/find/results.rs`).
 - **Measured in Switchboard:** under a hard flick Rune commits about every 0.25 viewport on its own (0.65–0.72 commits a frame); count your own view runs and rows built, not `stats.commits`.
@@ -344,7 +342,7 @@ pub fn prepend(s: &mut Transcript, older: Vec<Item>) {
 - **Gotcha (verified):** the line breaker widens a line by up to a padded span's pad (rune-kit's inline code, `Span::bg(_, pad)`) to keep its closing pad with its last word (`rune-text/src/layout/line_break.rs:26`), so the pill inks past the text's box. `MarkdownStyle::prose_width(w - pad)` caps paragraphs, lists and quotes inside the column while code blocks and tables keep its full width.
 - **Verified:** `items_baseline()` / `self_baseline()` (`el/layout/spacing.rs:240,297`) align a row's children on their first lines' baselines, as CSS flexbox does; a container takes its first in-flow child's, so a label stays level with an id centred on a taller button (`views/details.rs`'s `fact`). A child with no text aligns its bottom edge on the line, so a glyph beside the texts opts out with `self_start()` (the card's option mark in `views/chat/card/question.rs`). `--tree` reports each text's `baseline` in window points, which `ccm-app`'s walks read through `Elements::baseline_in`; `Runtime::elements` does not.
 - `selection_color(c)` (`el/text/selection.rs:575`) per surface: the default white at 0.2 (`el.rs:199`) vanishes on a light surface. It is not inherited: set it on every selectable text, and on Markdown through `MarkdownStyle::selection`.
-- **Gotcha (verified):** `Markdown::selectable(true)` makes its document a selection group of its own (`rune-kit/src/markdown.rs:808-810`), so a drag stops at the end of its reply. Call `.selection_group(false)` on the `El` that `render`/`build` returns (`selection_copy` with `copy_source` goes with it); paragraphs then copy joined by a blank line:
+- **Gotcha (verified):** `Markdown::selectable(true)` makes its document a selection group of its own (`rune-kit-core/src/markdown.rs:808-810`), so a drag stops at the end of its reply. Call `.selection_group(false)` on the `El` that `render`/`build` returns (`selection_copy` with `copy_source` goes with it); paragraphs then copy joined by a blank line:
 
 ```rust
 pub fn reply(src: &str, dark: bool, joined: bool) -> El {
@@ -363,41 +361,41 @@ pub fn reply(src: &str, dark: bool, joined: bool) -> El {
 Assistant turns, tool output and thinking blocks render through `rune_kit::Markdown` (GFM tables, task lists, fenced code with built-in highlighting for 80 languages, ```` ```diff ```` fences, links). It is a builder that ends in `.build(&Kit)` or `.render(&MarkdownStyle)` and returns an `El`.
 
 ```rust
-// rune-kit/src/markdown.rs
-pub fn new(src: impl Into<String>) -> Markdown                                       // :361
-pub fn style(self, style: MarkdownStyle) -> Self                                     // :414
-pub fn reveal(self, word_fade: f32) -> Self                                          // markdown/stream.rs:422, word fade-in seconds
-pub fn streaming(self, on: bool) -> Self                                             // :440
-pub fn streaming_motion(self, on: bool) -> Self                                      // markdown/stream.rs:412, default true
-pub fn selectable(self, on: bool) -> Self                                            // :479
-pub fn copy_source(self, on: bool) -> Self                                           // :490
-pub fn scroll_wide(self, on: bool) -> Self                                           // :507
-pub fn wrap_anywhere(self, on: bool) -> Self                                         // :523
-pub fn block_keys<I, K>(self, keys: I) -> Self where I: IntoIterator<Item = (usize, K)>, K: Into<String>  // :405
-pub fn highlights(self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self  // :388
-pub fn code_frame(self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self      // :569
-pub fn diff_frame(self, f: impl Fn(El, &DiffFrame<'_>) -> El + 'static) -> Self      // :602
-pub fn quote_frame(self, f: impl Fn(El, &QuoteFrame<'_>) -> El + 'static) -> Self    // :637
-pub fn wrap_code(self, wrap: bool) -> Self                                           // :612
-pub fn highlight(self, f: impl Fn(Option<&str>, &str) -> Vec<syntax::Highlight> + 'static) -> Self  // :659
-pub fn build(self, k: &Kit) -> El                                                    // :693
-pub fn render(self, style: &MarkdownStyle) -> El                                     // :699
-pub fn hard_breaks(self, on: bool) -> Self                                           // rune-kit/src/markdown/dialect.rs:100
-// rune-kit/src/markdown/links.rs
-pub fn on_link<S: 'static>(self, f: impl Fn(&mut S, &str) + 'static) -> Self         // :48
-pub fn on_link_tx<S: 'static>(self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self  // :55
-pub fn link_menu(self, on: bool) -> Self                                             // :93
-pub fn on_link_secondary<S: 'static>(self, f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self  // :102
-pub fn on_link_hover<S: 'static>(self, f: impl Fn(&mut S, Option<&str>, Option<[f32; 4]>, &mut Tx) + 'static) -> Self  // :151
-pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>>            // rune-kit/src/markdown/find.rs:63
-// rune-kit/src/markdown/style.rs: MarkdownStyle (Clone, Hash; private fields, builders only)
+// rune-kit-core/src/markdown.rs (the builder setters come from `markdown_setters!`, :283)
+pub fn new(src: impl Into<String>) -> Markdown                                       // :308
+pub fn style(self, style: MarkdownStyle) -> Self                                     // :387
+pub fn reveal(self, word_fade: f32) -> Self                                          // markdown/stream.rs:427, word fade-in seconds
+pub fn streaming(self, on: bool) -> Self                                             // :401
+pub fn streaming_motion(self, on: bool) -> Self                                      // markdown/stream.rs:417, default true
+pub fn selectable(self, on: bool) -> Self                                            // :413
+pub fn copy_source(self, on: bool) -> Self                                           // :420
+pub fn scroll_wide(self, on: bool) -> Self                                           // :430
+pub fn wrap_anywhere(self, on: bool) -> Self                                         // :442
+pub fn block_keys<I, K>(self, keys: I) -> Self where I: IntoIterator<Item = (usize, K)>, K: Into<String>  // :350
+pub fn highlights(self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self  // :335
+pub fn code_frame(self, f: impl Fn(El, &CodeFrame<'_>) -> El + 'static) -> Self      // :476
+pub fn diff_frame(self, f: impl Fn(El, &DiffFrame<'_>) -> El + 'static) -> Self      // :497
+pub fn quote_frame(self, f: impl Fn(El, &QuoteFrame<'_>) -> El + 'static) -> Self    // :520
+pub fn wrap_code(self, wrap: bool) -> Self                                           // :503
+pub fn highlight(self, f: impl Fn(Option<&str>, &str) -> Vec<syntax::Highlight> + 'static) -> Self  // :541
+pub fn build(self, k: &Kit) -> El                                                    // :568
+pub fn render(self, style: &MarkdownStyle) -> El                                     // :574
+pub fn hard_breaks(self, on: bool) -> Self                                           // rune-kit-core/src/markdown/dialect.rs:100
+// rune-kit-core/src/markdown/links.rs
+pub fn on_link<S: 'static>(self, f: impl Fn(&mut S, &str) + 'static) -> Self         // :51
+pub fn on_link_tx<S: 'static>(self, f: impl Fn(&mut S, &str, &mut Tx) + 'static) -> Self  // :58
+pub fn link_menu(self, on: bool) -> Self                                             // :96
+pub fn on_link_secondary<S: 'static>(self, f: impl Fn(&mut S, &str, PointerPress, &mut Tx) + 'static) -> Self  // :105
+pub fn on_link_hover<S: 'static>(self, f: impl Fn(&mut S, Option<&str>, Option<[f32; 4]>, &mut Tx) + 'static) -> Self  // :154
+pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>>            // rune-kit-core/src/markdown/find.rs:63
+// rune-kit-core/src/markdown/style.rs: MarkdownStyle (Clone, Hash; private fields, builders only)
 pub fn from_kit(k: &Kit) -> MarkdownStyle  /* :183 */   pub fn neutral(dark: bool) -> MarkdownStyle  /* :314 */
-// rune-kit/src/markdown/style/builders.rs
-pub fn text(self, c: Color)  /* :7 */  pub fn muted(self, c: Color)  /* :12 */  pub fn link(self, c: Color)  /* :17 */
-pub fn code_block(self, fill: Color, border: Color)  /* :43 */  pub fn body_font(self, f: TextStyle)  /* :122 */
-pub fn heading_font(self, level: u8, f: TextStyle)  /* :128 */  pub fn code_block_font(self, f: TextStyle)  /* :151 */
-pub fn text_width(self, points: f32)  /* :197 */  pub fn diff(self, added: Color, removed: Color)  /* :303 */
-pub fn syntax_theme(self, theme: SyntaxTheme)  /* :333 */  pub fn selection(self, c: Color)  /* :346 */
+// rune-kit-core/src/markdown/style/builders.rs (most setters come from `style_setters!`, :5)
+pub fn text(self, c: Color)  /* :52 */  pub fn muted(self, c: Color)  /* :54 */  pub fn link(self, c: Color)  /* :266 */
+pub fn code_block(self, fill: Color, border: Color)  /* :67 */  pub fn body_font(self, f: TextStyle)  /* :101 */
+pub fn heading_font(self, level: u8, f: TextStyle)  /* :280 */  pub fn code_block_font(self, f: TextStyle)  /* :114 */
+pub fn text_width(self, points: f32)  /* :143 */  pub fn diff(self, added: Color, removed: Color)  /* :206 */
+pub fn syntax_theme(self, theme: SyntaxTheme)  /* :212 */  pub fn selection(self, c: Color)  /* :219 */
 ```
 
 ```rust
@@ -419,26 +417,26 @@ pub fn reply(t: &Turn, dark: bool) -> El {
 }
 ```
 
-- **Streaming has no append API:** rebuild `Markdown::new(full_text_so_far)` each view with `.streaming(true)` while the turn is live. `parse_cached` keeps the parse of every source the last two commits drew, and a growing stream parses only from the start of its last top-level block (`markdown.rs:23-26`, `markdown/cache.rs:407`). Appending only changes the last block or adds blocks after it, so earlier blocks (`b0`, `b1`, …) keep their keys and never remount (`markdown.rs:44-47`).
-- **`streaming(true)` brings motion with it** (a diagram's fade and glide, enter and layout transitions, implicit word reveal) unless paired with `streaming_motion(false)`, which keeps the structural half: an open Mermaid fence that may still draw holds an empty place instead of showing its source, open-tail parsing, column settling and chunked block memoisation (`markdown/stream.rs:398-414`). This client streams only a live reply's still-arriving text, always as `.streaming(true).streaming_motion(false)` on one line (rule `rust-ui-motion`).
+- **Streaming has no append API:** rebuild `Markdown::new(full_text_so_far)` each view with `.streaming(true)` while the turn is live. `parse_cached` keeps the parse of every source the last two commits drew, and a growing stream parses only from the start of its last top-level block (`markdown.rs:23-26`, `markdown/cache.rs:220`). Appending only changes the last block or adds blocks after it, so earlier blocks (`b0`, `b1`, …) keep their keys and never remount (`markdown.rs:44-47`).
+- **`streaming(true)` brings motion with it** (a diagram's fade and glide, enter and layout transitions, implicit word reveal) unless paired with `streaming_motion(false)`, which keeps the structural half: an open Mermaid fence that may still draw holds an empty place instead of showing its source, open-tail parsing, column settling and chunked block memoisation (`markdown/stream.rs:402-417`). This client streams only a live reply's still-arriving text, always as `.streaming(true).streaming_motion(false)` on one line (rule `rust-ui-motion`).
 - **Verified:** with `streaming(true)`, `"Hello **wor"` draws `Hello wor` (styled, no `**`); the same text with `streaming(false)` draws `**wor` as written, so set `streaming(false)` once the turn settles. An open fence is a growing code block; a trailing `| a` line draws nothing until it is a table (`markdown/stream.rs:1-20`).
 - **Verified:** appending to a live document mounts `b0`, `b1`, `b2` in order; a link's element key is its destination, so `rt.find("https://example.com/docs")` finds it and a press calls `on_link_tx` with that URL and records nothing in `take_url_requests` (the handler replaces the default open). Without any link handler links are styled text only.
 - **Gotcha (verified):** a `code_frame`/`diff_frame`/`quote_frame` closure's root element is re-keyed with the block key: `col().key("code-0").child(card)` shows up as `t1/#0/b2`, the card inside as `t1/#0/b2/card`. Key a child (`copy-0`) and find it by key or by `t1/b2/card`.
 - Images (`markdown/image.rs`): `.images(|src| Option<Image>)` hands a picture per source (`None`, or one not ready, draws the broken-image glyph and the alt text), and `.image_frame(|el, frame| …)` replaces each shown one; its root is re-keyed like the frames above. To draw a loading box or a missing file's chip in the image's place, hand every source a ready one-pixel picture and draw the app's own element from `frame.src` (verified in `ccm-ui`'s `views/transcript/shots.rs`). An image alone in its paragraph is lifted to a block spaced by `image_margin` (24 by default).
-- `render` memo-caches the built tree only when no handler, frame, custom highlighter, image or emoji hook is set and `streaming` is off (`markdown.rs:705-729`): a turn with `on_link_tx` rebuilds every view, so wrap each transcript row in `memo(id, rev, ..)` (§5).
-- Give each `Markdown` root a key when several are on screen (`markdown.rs:47`). `block_keys` pins block keys to source offsets when the text is edited rather than appended (`:395-402`).
-- Find (`⌘F`): `Markdown::highlights(markdown::find(src, q, Case::Insensitive))`; each hit is reachable by `Tx::scroll_into_view` under `Markdown::highlight_key(i)` (`md-mark-{i}`, `markdown.rs:370-393`) and adds no layout nodes.
-- `selectable(true)` makes the whole reply one selection group of its own (§6: `.selection_group(false)` to join a transcript's) (paragraphs, list items, code, table cells; Cmd+C copies drawn text, `copy_source(true)` copies Markdown source by whole blocks, `markdown.rs:472-494`).
-- Tables size columns to content and shrink to `table_min_column`; while `streaming`, the row still arriving doesn't widen columns (`markdown.rs:49-56`). `scroll_wide(true)` keeps code lines whole and scrolls them sideways (`:505-511`); off, code wraps.
+- `render` memo-caches the built tree only when no handler, frame, custom highlighter, image or emoji hook is set and `streaming` is off (`markdown.rs:583-593`): a turn with `on_link_tx` rebuilds every view, so wrap each transcript row in `memo(id, rev, ..)` (§5).
+- Give each `Markdown` root a key when several are on screen (`markdown.rs:47`). `block_keys` pins block keys to source offsets when the text is edited rather than appended (`:342-349`).
+- Find (`⌘F`): `Markdown::highlights(markdown::find(src, q, Case::Insensitive))`; each hit is reachable by `Tx::scroll_into_view` under `Markdown::highlight_key(i)` (`md-mark-{i}`, `markdown.rs:317-341`) and adds no layout nodes.
+- `selectable(true)` makes the whole reply one selection group of its own (§6: `.selection_group(false)` to join a transcript's) (paragraphs, list items, code, table cells; Cmd+C copies drawn text, `copy_source(true)` copies Markdown source by whole blocks, `markdown.rs:405-420`).
+- Tables size columns to content and shrink to `table_min_column`; while `streaming`, the row still arriving doesn't widen columns (`markdown.rs:49-56`). `scroll_wide(true)` keeps code lines whole and scrolls them sideways (`:427-430`); off, code wraps.
 - `images(|src| Option<Image>)` (`markdown/image.rs:62`) supplies block images (the app loads them; Markdown never fetches), `emoji(..)` (`markdown/emoji.rs:38`) custom emoji.
 - Inline math needs the `math` feature and diagrams `mermaid`; leave both off unless a fixture needs them.
-- `markdown::parse(src)` (`markdown/parser.rs:103`) gives `Block`s whose `Inline::spans` are packed `(u32, u32, Style)` byte ranges (`markdown.rs:150-156`), while `rune::Span::new` and `El::strikes` take `usize`: widen with `as usize` at the one place that turns them into spans.
-- Highlighting code outside a `Markdown` (a shell card's script): `syntax::Highlighter::builtin().highlight(Some("bash"), code)` (`syntax.rs:318-334`) returns cached `Rc<[Highlight]>` for the first 128 KiB, which `SyntaxTheme::spans(&highlights, offset)` (`syntax/theme.rs:96`) turns into `Span`s. For an unbounded or streaming document use `SyntaxSession`.
+- `markdown::parse(src)` (`markdown/parser.rs:139`) gives `Block`s whose `Inline::spans` are packed `(u32, u32, Style)` byte ranges (`markdown.rs:168-174`), while `rune::Span::new` and `El::strikes` take `usize`: widen with `as usize` at the one place that turns them into spans.
+- Highlighting code outside a `Markdown` (a shell card's script): `syntax::Highlighter::builtin().highlight(Some("bash"), code)` (`syntax.rs:341-357`) returns cached `Rc<[Highlight]>` for the first 128 KiB, which `SyntaxTheme::spans(&highlights, offset)` (`syntax/theme.rs:96`) turns into `Span`s. For an unbounded or streaming document use `SyntaxSession`.
 
 ## 8. rune-kit `DiffView`
 
 ```rust
-// rune-kit/src/diff/mod.rs:15-19 re-exports; FileDiff in rune-headless/src/diff/{model,parse}.rs, DiffState in rune-kit/src/diff/state.rs
+// rune-kit-core/src/diff/mod.rs:15-19 re-exports; FileDiff in rune-headless/src/diff/{model,parse}.rs, DiffState in rune-kit-core/src/diff/state.rs
 pub fn parse(patch: &str) -> Vec<FileDiff>                                             // parse.rs:17
 pub fn from_texts(path: impl Into<String>, old: &str, new: &str) -> FileDiff            // model.rs:420, 3 lines of context
 pub fn from_texts_with_context(path: impl Into<String>, old: &str, new: &str, context: u32) -> FileDiff  // :426
@@ -506,8 +504,8 @@ pub fn inline(file: &FileDiff, dark: bool) -> El {
 - **Verified:** `FileDiff::from_texts("src/lib.rs", "fn a() {}\nfn b() {}\n", "fn a() {}\nfn c() {}\n")` gives 1 addition and 1 deletion and draws both lines in a 300-pt parent (the `edit-diff` root measures 300 pt); `parse` of a one-hunk `git diff` gives one file at `x.txt`, 1/1.
 - **Gotcha (verified):** inside an auto-height parent the same `DiffView` measures 0 pt tall (the zero flex basis of `grow`, §6). For a tool card in the transcript, either give it a token height or draw the patch as a Markdown ```` ```diff ```` fence (`inline` above), which sizes to its content (**verified:** a two-line change measures over 40 pt in an auto-height row) and takes `MarkdownStyle::diff(added, removed)` colours and a `diff_frame` wrapper (`markdown.rs:590-606`).
 - Give every `DiffView` in a window its own `key` (default `"diff"`).
-- `DiffView::marks(|s, file, at| Vec<(Range<usize>, Mark)>)` paints byte ranges in its code lines in the kit's find colours and `text_highlights` takes custom `TextHighlight`s (`diff/view/marks.rs:193,222`); a parent's `highlight_texts` never reaches its rows, which build lazily inside its own list. Its file header is the app's element (`file_header`). Its rows are keyed `df{file}.c{old}` for an unchanged line, `.o{old}` removed, `.n{new}` added (`rune-kit/src/diff/state/layout.rs:240-269`), and `DiffState::set_selection(Some(LineRange::line(file, at)))` fills a line in the view's selection colour (verified in `ccm-ui`'s `find_diffs.rs`).
-- `DiffMode::Split` (`rune-headless/src/diff/rows.rs:7-16`, `rune-kit/src/diff/state.rs:339-342`) shows old and new side by side; an added or deleted file shows its one side.
+- `DiffView::marks(|s, file, at| Vec<(Range<usize>, Mark)>)` paints byte ranges in its code lines in the kit's find colours and `text_highlights` takes custom `TextHighlight`s (`diff/view/marks.rs:193,222`); a parent's `highlight_texts` never reaches its rows, which build lazily inside its own list. Its file header is the app's element (`file_header`). Its rows are keyed `df{file}.c{old}` for an unchanged line, `.o{old}` removed, `.n{new}` added (`rune-kit-core/src/diff/state/layout.rs:240-269`), and `DiffState::set_selection(Some(LineRange::line(file, at)))` fills a line in the view's selection colour (verified in `ccm-ui`'s `find_diffs.rs`).
+- `DiffMode::Split` (`rune-headless/src/diff/rows.rs:7-16`, `rune-kit-core/src/diff/state.rs:339-342`) shows old and new side by side; an added or deleted file shows its one side.
 - Keys: `j`/`k` hunks, `]`/`[` files, Escape clears the line selection, Cmd-C copies it, via `DiffState::key` from the app's router (`state/nav.rs:97-110`), or on the focused view itself with `DiffView::focusable(true)` (`diff/view/actions.rs:10-31`).
 
 ## 9. Composer: `text_input` + `auto_grow`
@@ -626,7 +624,7 @@ pub fn root(content: El) -> El {
 - `on_link_hover` (`el/text/selection.rs:85`) reports `(Some(id), Some([x, y, w, h]))` on entering a link and `(None, None)` on leaving, scrolling away, a modal covering it or the text unmounting; links take no `hover_delays`. A press or keyboard activation reaches `on_link`, where `tx.link_rect()` (`el/tx/press.rs:159`) gives the line box to anchor at.
 - A card over a trigger needs two flags (`over_trigger`, `over_card`) and closes only when both are false: the trigger's leave can land after the card's enter (`runtime/input/hover_delay.rs:57-64`; verified in Switchboard).
 - Anchor cards with `.anchored_fit(anchor_key, Side::Bottom, Align::Center, gap)`: it flips, clamps 8 pt inside the window and shrinks to the room (`runtime/anchor.rs:172-263`). Anchors match one exact key and take the first match (`runtime/anchor.rs:19-37`).
-- rune-kit's `HoverCard` (`rune-kit/src/overlays/hover_card.rs:12-205`) mounts through `rune_kit::root(base, overlays)` (`rune-headless/src/lib.rs:547`, re-exported at `rune-kit/src/lib.rs:183`).
+- rune-kit's `HoverCard` (`rune-kit-core/src/overlays/hover_card.rs:12-205`) mounts through `rune_kit::root(base, overlays)` (`rune-headless/src/lib.rs:547`, re-exported at `rune-kit-core/src/lib.rs:183`).
 
 ## 12. Context menus
 
@@ -677,7 +675,7 @@ pub fn native(id: &str) -> El {
 
 ## 13. Tokens
 
-Core tokens live at `rune::tok` (`rune-core/src/tok.rs`): `tok::theme(dark) -> Theme` (`:171`; fields `bg card card_border text text_secondary separator control_track control_off indicator knob hover press shadow shadow_soft edge knob_shadow`), `tok::accent(i, dark)` (`:215`), `tok::space::{S1=4,S2=8,S3=12,S6=24}`, `tok::radius::{SM=6,MD=8,LG=12}`, `tok::type_::{BODY,LABEL,SECTION,TITLE,MONO_CAPTION}`, `tok::motion::{SNAP, SETTLE, GLIDE, POP, SNAPPY, DEFAULT, ..}` (`rune-motion/src/tokens.rs:12-41`). Colours: `rune::{oklch, oklcha, hex}`, `Color::{WHITE, BLACK, TRANSPARENT}.alpha(a)`. rune-kit components read a `Kit` (`Kit::neutral(dark)`, `rune-kit/src/tokens/neutral.rs:17`).
+Core tokens live at `rune::tok` (`rune-core/src/tok.rs`): `tok::theme(dark) -> Theme` (`:171`; fields `bg card card_border text text_secondary separator control_track control_off indicator knob hover press shadow shadow_soft edge knob_shadow`), `tok::accent(i, dark)` (`:215`), `tok::space::{S1=4,S2=8,S3=12,S6=24}`, `tok::radius::{SM=6,MD=8,LG=12}`, `tok::type_::{BODY,LABEL,SECTION,TITLE,MONO_CAPTION}`, `tok::motion::{SNAP, SETTLE, GLIDE, POP, SNAPPY, DEFAULT, ..}` (`rune-motion/src/tokens.rs:12-41`). Colours: `rune::{oklch, oklcha, hex}`, `Color::{WHITE, BLACK, TRANSPARENT}.alpha(a)`. rune-kit components read a `Kit` (`Kit::neutral(dark)`, `rune-kit-core/src/tokens/neutral.rs:17`).
 
 Read `cx.system_dark()` in the view so `--theme light|dark` and `Env::new(dark, scale)` both switch it. `ccm-ui/src/tokens` is the only place colour literals live (`checks.toml` `rust-ui-color-literal`); a spacing or size two views share gets a token there, and a one-off stays where it is used:
 

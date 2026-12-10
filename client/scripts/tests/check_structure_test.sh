@@ -17,6 +17,9 @@ trap 'echo "check_structure_test: line $LINENO exited $?" >&2' ERR
 [[ -f "$CLIENT/Cargo.lock" ]] || fail "client/Cargo.lock is missing: run cargo once in client/ so the cargo tree checks resolve"
 # cargo tree and cargo metadata build nothing; offline keeps every case off the network.
 export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$TMP/target"
+# A relock reads every locked package, including ones no build on this target downloads.
+(cd "$CLIENT" && cargo fetch --locked >/dev/null 2>&1) ||
+  fail "client/Cargo.lock names crates missing from cargo's cache: run \`cargo fetch --locked\` in client/ once online"
 
 LINT_ATTR='#![deny(clippy::unwrap_used, clippy::expect_used)]'
 SHARED_CORE_DEP="claude-code-manager-core = { path = \"$REPO/crates/core\" }"

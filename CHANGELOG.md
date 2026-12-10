@@ -77,6 +77,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **The theme follows macOS light/dark switches under Appearance → Auto (Rune client).** With the app's theme set to follow the system and macOS on Auto, a light/dark switch (at sunset, or from a menu-bar toggle) restyles the whole window instead of only its titlebar.
 - **A new session's first prompt that never started comes back to its folder, however fast you sent it (Rune client).** Sending the first prompt from a new session's start screen right as it opened could leave that prompt, once Claude failed to start, in the abandoned session's draft instead of the folder's, where the next new session there picks it up.
 - **Session Details labels line up with their values (Rune client).** In the Details popover, `session` sits level with the session id beside its `copy` button instead of above it, and every other label (`cwd`, `branch`, `model`, …) sits on the first line of its value.
 - **Session Details' `copy` copies just the session id (Rune client).** The button beside the id in the Details popover puts the bare id on the clipboard instead of `claude --resume <id>`; the new-fork banner's `copy` still gives the resume command.
