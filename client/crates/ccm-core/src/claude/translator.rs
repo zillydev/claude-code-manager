@@ -292,7 +292,7 @@ impl Translator {
     fn ask_title(&mut self, description: Option<String>, replies: &mut Vec<String>) {
         if let Some(description) = description {
             let id = self.ask(Own::Title);
-            replies.push(wire::generate_session_title(&id, &description));
+            replies.push(wire::generate_session_title(&id, &description, true));
         }
     }
 

@@ -11,6 +11,7 @@ mod levels;
 #[path = "../shared/live_sandbox.rs"]
 mod live_sandbox;
 mod probe;
+mod retitle;
 mod rig;
 mod scenarios;
 mod stream;
@@ -44,6 +45,12 @@ fn agy_runs_a_new_session_once_set_provider_names_it() {
 #[ignore = "real model turns: make test-client-live"]
 fn claude_titles_a_new_session_while_its_first_turn_runs() {
     title::titled_while_the_first_turn_runs();
+}
+
+#[test]
+#[ignore = "real model turns: make test-client-live"]
+fn claude_regenerates_a_sessions_title_with_no_host_and_no_file() {
+    retitle::regenerated_by_a_hostless_claude();
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! A session's actions menu, opened by a right-click on its row or the open session's header, or by the row's ⋯: Rename,
-//! Tags…, Note…, Copy link and Delete. On a row inside a pick of several, Delete takes the whole pick, as Finder does.
+//! Regenerate title, Tags…, Note…, Copy link and Delete. On a row inside a pick of several, Delete takes the whole pick,
+//! as Finder does; the others name the one row. Opening it reads a failed title's line away.
 
 use ccm_domain::SessionId;
 use ccm_domain::deep_link::DeepLink;
@@ -45,6 +46,10 @@ impl RowMenu {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowAction {
     Rename,
+    /// `Regenerating title…`, disabled, while one is out for the session.
+    RegenerateTitle {
+        out: bool,
+    },
     Tags,
     Note,
     CopyLink,
@@ -55,6 +60,7 @@ impl RowAction {
     pub fn key(&self) -> &'static str {
         match self {
             RowAction::Rename => "action-rename",
+            RowAction::RegenerateTitle { .. } => "action-regenerate-title",
             RowAction::Tags => "action-tags",
             RowAction::Note => "action-note",
             RowAction::CopyLink => "action-copy-link",
@@ -65,6 +71,8 @@ impl RowAction {
     pub fn label(&self) -> String {
         match self {
             RowAction::Rename => "Rename".to_owned(),
+            RowAction::RegenerateTitle { out: false } => "Regenerate title".to_owned(),
+            RowAction::RegenerateTitle { out: true } => "Regenerating title…".to_owned(),
             RowAction::Tags => "Tags…".to_owned(),
             RowAction::Note => "Note…".to_owned(),
             RowAction::CopyLink => "Copy link".to_owned(),
@@ -72,11 +80,17 @@ impl RowAction {
             RowAction::Delete(_) => "Delete…".to_owned(),
         }
     }
+
+    pub fn enabled(&self) -> bool {
+        !matches!(self, RowAction::RegenerateTitle { out: true })
+    }
 }
 
 impl State {
     /// Opens `session`'s actions in place of any other menu.
     pub fn open_row_menu(&mut self, session: SessionId, anchor: MenuAnchor) {
+        self.shared.title_failure_read(&session);
+        self.refresh();
         self.open_menu_surface(Surface::RowMenu(RowMenu { session, anchor }));
     }
 
@@ -91,14 +105,24 @@ impl State {
     pub fn row_actions(&self, session: &SessionId) -> Vec<RowAction> {
         let pick = self.selection.len() > 1 && self.selection.contains(session);
         let deleting = if pick { self.selection.iter().cloned().collect() } else { vec![session.clone()] };
-        vec![RowAction::Rename, RowAction::Tags, RowAction::Note, RowAction::CopyLink, RowAction::Delete(deleting)]
+        let regenerate = RowAction::RegenerateTitle { out: self.data.retitling(session) };
+        vec![RowAction::Rename, regenerate, RowAction::Tags, RowAction::Note, RowAction::CopyLink, RowAction::Delete(deleting)]
     }
 
-    /// Takes `action` on `session` and closes the menu.
+    /// Takes `action` on `session` and closes the menu; a disabled one does nothing.
     pub fn take_row_action(&mut self, session: SessionId, action: RowAction, tx: &mut Tx) {
+        if !action.enabled() {
+            return;
+        }
         self.close_menu();
         match action {
             RowAction::Rename => self.start_rename(session),
+            RowAction::RegenerateTitle { .. } => {
+                // A row with no prompt line grows one, which could push its last line under the list's edge.
+                self.owe_reveal(Some(session.clone()));
+                self.shared.regenerate_title(session);
+                self.refresh();
+            }
             RowAction::Tags => self.open_editor(session, Edit::Tags),
             RowAction::Note => self.open_editor(session, Edit::Note),
             RowAction::CopyLink => tx.copy(DeepLink::Session(session).to_url()),

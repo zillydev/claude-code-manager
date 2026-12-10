@@ -21,7 +21,7 @@ use crate::timing;
 use crate::util::{lock, wait};
 
 mod ask;
-pub use ask::{Heard, ask_once};
+pub use ask::{AskError, Heard, ask_once};
 
 /// The watchdog's script: ignore the catchable signals a group gets (only a SIGKILL ends it early, so `terminate`'s
 /// SIGTERM leaves it on guard), say so, wait for the lifeline to close, then kill the process group it shares with the CLI.

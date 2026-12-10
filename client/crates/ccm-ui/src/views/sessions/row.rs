@@ -1,7 +1,7 @@
 //! A session's row as the Tauri app's `SessionRow` draws it, over a hairline, padded `pl-4 pr-3 py-2`: the status dot
 //! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
-//! the latest prompt beneath when it differs; `mt-0.5` lower the context size, the git branch in the soft accent, the
+//! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out); `mt-0.5` lower the context size, the git branch in the soft accent, the
 //! fork count and the note mark; then, `mt-1` apart, the tag chips and where it was forked or copied from, each on a
 //! line of its own. The open row is tinted with the accent and edged in it on the left, a picked one tinted more
 //! faintly. Names and prompts lay out in their own direction, so a Hebrew or Arabic title never mirrors the row around
@@ -18,7 +18,7 @@ use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
 use crate::state::session_list::row_key;
-use crate::state::{MenuAnchor, State, display_name, row_tokens_label, status};
+use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_tokens_label, status, title_status};
 use crate::tokens::glyphs::{CIRCLE_CHECK, FORK, FORKED_FROM, MORE, NOTE, Status};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
@@ -31,10 +31,13 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         return renaming_row(s, r, name, status, (open, picked), t);
     }
     let font = if status == Status::Unread { t.font.item_strong } else { t.font.item };
-    let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(t.p.text)));
-    let body = match prompt {
-        Some(prompt) => body.child(prompt_line(prompt, t)),
-        None => body,
+    let retitle = title_status(s.data(), &r.id);
+    let ink = if retitle.as_ref().is_some_and(|r| !r.failed) { t.p.muted } else { t.p.text };
+    let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(ink)));
+    let body = match (retitle, prompt) {
+        (Some(retitle), _) => body.child(title_status_line(retitle, t)),
+        (None, Some(prompt)) => body.child(prompt_line(prompt, t)),
+        (None, None) => body,
     };
     let lines = col()
         .grow(size::FILL)
@@ -116,6 +119,12 @@ fn prompt_line(prompt: String, t: &Theme) -> El {
         .center_y()
         .child(marker)
         .child(name_text(prompt, "prompt", t.font.detail).color(t.p.muted))
+}
+
+/// A regenerated title's state in place of the prompt line, still: muted while out, in danger once failed.
+fn title_status_line(retitle: TitleStatus, t: &Theme) -> El {
+    let ink = if retitle.failed { t.p.danger } else { t.p.muted };
+    row().key("title-status-line").w_full().child(name_text(retitle.says, "title-status", t.font.detail).color(ink))
 }
 
 /// The ⋯ that opens the row's actions, shown while the row is hovered or holds focus, and while its menu is open: pinned

@@ -104,6 +104,12 @@ impl Store {
         }
     }
 
+    /// What reads a regenerated title's slice, on any thread: it holds only the open cache, so a long session's read
+    /// never holds up the caller.
+    pub fn title_slicer(&self) -> TitleSlicer {
+        TitleSlicer { open_cache: self.open_cache.clone() }
+    }
+
     /// Copies `file` up to and including message `at_message` into a new session beside it.
     pub fn fork(&self, file: &SessionFile, at_message: &str) -> Result<Forked, String> {
         mutate::fork(&self.roots, file, at_message)
@@ -123,6 +129,24 @@ impl Store {
     /// Global find over the sessions `rows` lists, narrowed by `request`; see [`SearchRequest`].
     pub fn search(&self, rows: &[SessionRow], request: &SearchRequest) -> FindPage {
         search::search(rows, request)
+    }
+}
+
+/// Reads what a regenerated title is asked with; `Store::title_slicer` makes one.
+#[derive(Clone)]
+pub struct TitleSlicer {
+    open_cache: Option<Arc<OpenCache>>,
+}
+
+impl TitleSlicer {
+    /// `naming::title_slice` of `file`'s own main-chain turns, those after message `fork_boundary` for a fork; `None`
+    /// when they hold too little to name.
+    pub fn slice(&self, file: &SessionFile, fork_boundary: Option<&str>) -> Result<Option<String>, String> {
+        let opened = match &self.open_cache {
+            Some(cache) => cache.open(file, None, Generating::Draw),
+            None => transcript::open(file, None, Generating::Draw),
+        }?;
+        Ok(ccm_domain::naming::title_slice(file.provider, &opened.transcript.turns, fork_boundary))
     }
 }
 

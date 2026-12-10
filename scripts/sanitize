@@ -38,7 +38,7 @@ STREAMS = ("stdin", "stdout", "stderr", "file")
 PID = 1
 CREDENTIAL_EXPIRES_AT = "2100-01-01T00:00:00.000Z"
 REMOVED_KEYS = ("email", "organization")
-ACCOUNT_IDS = ("accountUuid", "organizationUuid", "account_uuid", "organization_uuid")
+ACCOUNT_IDS = ("accountUuid", "organizationUuid", "account_uuid", "organization_uuid", "stored_login_organization_uuid")
 ZERO_UUID = "00000000-0000-4000-8000-000000000000"
 UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 # What a recording's meta line may keep: the chat host's arguments and the variables recordings are made with.
@@ -46,7 +46,7 @@ META_ENV = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "ANTHR
 META_ARGS = {"-p", "--print", "--input-format", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
              "--replay-user-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions",
              "--session-id", "--resume", "--model", "haiku", "sonnet", "opus", "--permission-mode", "default",
-             "acceptEdits", "plan", "bypassPermissions"}
+             "acceptEdits", "plan", "bypassPermissions", "--no-session-persistence"}
 
 
 def dashed(path):

@@ -6,7 +6,7 @@ use rune::{Align, El, Side, Tx, col, el, text};
 use super::super::parts::{button, menu_surface};
 use crate::state::State;
 use crate::state::row_menu::{MenuAnchor, POINT_KEY, RowAction, RowMenu, on_row_menu_key};
-use crate::tokens::{Theme, ems, size};
+use crate::tokens::{Theme, ems, opacity, size};
 
 pub(in crate::views) fn row_menu(s: &State, menu: &RowMenu, t: &Theme) -> Vec<El> {
     let actions = s.row_actions(&menu.session);
@@ -30,8 +30,11 @@ fn item(menu: &RowMenu, action: RowAction, highlighted: bool, t: &Theme) -> El {
     let color = if matches!(action, RowAction::Delete(_)) { t.p.danger } else { t.p.text };
     let line = button(rune::row().key(action.key()).label(label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).center_y())
         .role("menuitem")
-        .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.take_row_action(session.clone(), action.clone(), tx))
         .child(text(label).font(t.font.detail).color(color));
+    let line = if action.enabled() {
+        line.hover_fill(t.p.hover).on_press(move |s: &mut State, tx: &mut Tx| s.take_row_action(session.clone(), action.clone(), tx))
+    } else {
+        line.opacity(opacity::DISABLED_SOFT).disabled(true)
+    };
     if highlighted { line.fill(t.p.highlight) } else { line }
 }

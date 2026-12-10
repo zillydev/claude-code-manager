@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Provider;
+use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::session::SessionId;
@@ -132,6 +133,9 @@ pub trait ChatDriver: Send + Sync {
 /// A probe's answer, called once from any thread.
 pub type ProbeDone = Box<dyn FnOnce(Result<ChatInfo, DriverError>) + Send>;
 
+/// A regenerated title's answer, called once from any thread.
+pub type TitleDone = Box<dyn FnOnce(Result<String, TitleFailure>) + Send>;
+
 /// Starts drivers; the real one spawns CLIs, a test's scripted in-memory ones.
 pub trait DriverFactory: Send + Sync {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError>;
@@ -142,10 +146,23 @@ pub trait DriverFactory: Send + Sync {
         drop(spec);
         done(Err(DriverError::Unsupported(format!("asking {} what it offers", provider.as_str()))));
     }
+
+    /// Asks Claude, with no session, for a fresh title for the conversation `description` tells of, in `spec.cwd`
+    /// (`claude::regenerate_title`), and calls `done` with the answer.
+    fn regenerate_title(&self, spec: DriverSpec, description: String, done: TitleDone) {
+        drop((spec, description));
+        done(Err(TitleFailure::Failed("this client cannot ask Claude for a title".into())));
+    }
 }
 
-/// Runs `ask` on a thread of its own and hands its answer to `done`; a thread that cannot start answers at once.
-pub(crate) fn probe_on_thread(name: &str, ask: impl FnOnce() -> Result<ChatInfo, DriverError> + Send + 'static, done: ProbeDone) {
+/// Runs `ask` on a thread of its own and hands its answer to `done`; a thread that cannot start answers at once with
+/// `unstarted` of why.
+pub(crate) fn answer_on_thread<T: 'static>(
+    name: &str,
+    ask: impl FnOnce() -> T + Send + 'static,
+    done: Box<dyn FnOnce(T) + Send>,
+    unstarted: impl FnOnce(String) -> T,
+) {
     let slot = Arc::new(std::sync::Mutex::new(Some(done)));
     let taken = Arc::clone(&slot);
     let started = crate::util::thread(name, move || {
@@ -157,6 +174,6 @@ pub(crate) fn probe_on_thread(name: &str, ask: impl FnOnce() -> Result<ChatInfo,
     if let Err(err) = started
         && let Some(done) = crate::util::lock(&slot).take()
     {
-        done(Err(DriverError::Spawn(format!("could not start a thread to ask the CLI: {err}"))));
+        done(unstarted(format!("could not start a thread to ask the CLI: {err}")));
     }
 }

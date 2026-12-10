@@ -44,11 +44,11 @@ fn a_right_click_opens_the_rows_actions_at_the_pointer_without_opening_the_row()
     assert!(menu_open(rt));
     assert_eq!(rt.state.active_id(), None, "a right-click opens nothing");
     let tree = elements(rt);
-    let labels: Vec<&str> = ["action-rename", "action-tags", "action-note", "action-copy-link", "action-delete"]
+    let labels: Vec<&str> = ["action-rename", "action-regenerate-title", "action-tags", "action-note", "action-copy-link", "action-delete"]
         .iter()
         .map(|k| tree.texts_under(k).first().copied().unwrap_or_else(|| panic!("no {k}")))
         .collect();
-    assert_eq!(labels, ["Rename", "Tags…", "Note…", "Copy link", "Delete…"]);
+    assert_eq!(labels, ["Rename", "Regenerate title", "Tags…", "Note…", "Copy link", "Delete…"]);
     let [mx, my, ..] = rect(rt, "row-menu");
     assert!((mx - x).abs() < 1.0 && my >= y && my - y < 12.0, "under the pointer: menu at ({mx}, {my}), press at ({x}, {y})");
 }
@@ -74,14 +74,14 @@ fn arrows_move_through_the_actions_and_return_takes_one() {
     let row = app.row("inbox/discovery");
     let rt = &mut app.rt;
     right_click(rt, &row);
-    for _ in 0..2 {
+    for _ in 0..3 {
         press(rt, Key::Down, Mods::default());
     }
     press(rt, Key::Up, Mods::default());
     press(rt, Key::Down, Mods::default());
     press(rt, Key::Enter, Mods::default());
     assert!(!menu_open(rt), "taking an action closes the menu");
-    assert_eq!(rt.state.editor().map(|e| e.edit), Some(Edit::Note), "Rename, Tags…, then Note…");
+    assert_eq!(rt.state.editor().map(|e| e.edit), Some(Edit::Note), "Rename, Regenerate title, Tags…, then Note…");
 }
 
 #[test]

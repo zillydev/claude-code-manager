@@ -68,3 +68,6 @@ pub const REAL_CLI_EVENT: Duration = Duration::from_secs(180);
 /// How long asking a CLI what it offers may take before it is ended and the menu keeps saying it has no models: agy
 /// fetches its list from the network (about 4 s), the bound `scripts/real-agy.sh`'s sign-in check uses too.
 pub const INFO_PROBE: Duration = Duration::from_secs(30);
+
+/// How long a regenerated title may take before the row says it timed out: Claude answers in about 2.6 s from spawn.
+pub const TITLE_REGENERATE: Duration = Duration::from_secs(15);

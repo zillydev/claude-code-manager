@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
+use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::lineage::build_tree;
 use ccm_domain::{Command, Event, SessionId};
@@ -12,7 +13,7 @@ use claude_code_manager_core::image_file;
 
 use crate::persist::open_in_zed;
 use crate::store::SessionFile;
-use crate::util::lock;
+use crate::util::{lock, thread};
 
 use super::shared::Shared;
 
@@ -75,6 +76,7 @@ impl Shared {
             },
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
+            Command::RegenerateTitle { session, ask } => self.regenerate_title(session, ask),
             Command::Delete { sessions } => self.delete(sessions),
             Command::Lineage { session } => {
                 // Lists a session written a moment ago before the tree is built.
@@ -116,6 +118,29 @@ impl Shared {
         let Some(row) = self.row(&session) else { return self.failed("message previews", format!("no session {session} is listed")) };
         let previews = self.store.previews(&SessionFile::from(&row), messages);
         self.push([Event::MessagePreviews { session, previews }]);
+    }
+
+    /// Reads `session`'s slice and asks Claude on a thread of their own, so a long session never holds up the worker
+    /// (a Stop, a transcript switch) and the model is never waited on here.
+    fn regenerate_title(&self, session: SessionId, ask: u64) {
+        let answered = move |session: SessionId, title| Event::TitleRegenerated { session, ask, title };
+        let Some(row) = self.row(&session) else {
+            let why = format!("no session {session} is listed");
+            return self.push([answered(session, Err(TitleFailure::Failed(why)))]);
+        };
+        let (slicer, hosts, outbox) = (self.store.title_slicer(), self.hosts.clone(), Arc::clone(&self.outbox));
+        let started = thread("ccm-title-slice", move || {
+            let description = match slicer.slice(&SessionFile::from(&row), row.lineage.fork_boundary.as_deref()) {
+                Ok(Some(description)) => description,
+                Ok(None) => return outbox.push([answered(row.id, Err(TitleFailure::TooShort))]),
+                Err(why) => return outbox.push([answered(row.id, Err(TitleFailure::Failed(why)))]),
+            };
+            let id = row.id.clone();
+            hosts.regenerate_title(&row.id, description, Box::new(move |title| outbox.push([answered(id, title)])));
+        });
+        if let Err(err) = started {
+            self.push([answered(session, Err(TitleFailure::Failed(format!("could not start a thread to read it: {err}"))))]);
+        }
     }
 
     /// Copies `session` up to `at_message`; the list is sent again first, so the window can open the copy at once.

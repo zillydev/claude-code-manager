@@ -41,14 +41,16 @@ impl State {
     }
 
     /// Return in the field: the trimmed text as the alias, or none when blank; nothing is written when it says what the
-    /// row already shows (the alias, or with none, the CLI's title).
+    /// row already shows (the alias, or with none, the CLI's title), unless a regenerated title is out, which the
+    /// written alias ends so the typed name stands.
     pub fn save_rename(&mut self) {
         let Some(session) = self.renaming.session.clone() else { return };
         self.cancel_rename();
         let typed = Some(self.renaming.draft.text.trim().to_owned()).filter(|t| !t.is_empty());
         let alias = self.data.meta.sessions.get(session.as_str()).and_then(|m| m.alias.clone());
         let title = self.data.row(&session).map(|r| r.title.as_str());
-        if typed == alias || (alias.is_none() && typed.as_deref() == title) {
+        let unchanged = typed == alias || (alias.is_none() && typed.as_deref() == title);
+        if unchanged && !self.data.retitling(&session) {
             return;
         }
         self.shared.edit_meta(MetaCommand::SetAlias { session, alias: typed });

@@ -5,7 +5,23 @@ use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::naming::{UNTITLED, truncate_title};
 use ccm_domain::{Provider, SessionId, SessionRow, SessionState};
 
+use super::catalog::{Data, Retitle};
 use crate::tokens::glyphs::Status;
+
+/// What a row and the header show in place of the `› prompt` while a regenerated title is out (the name muted too) or
+/// failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleStatus {
+    pub says: String,
+    pub failed: bool,
+}
+
+pub fn title_status(data: &Data, session: &SessionId) -> Option<TitleStatus> {
+    Some(match data.retitle(session)? {
+        Retitle::Asking(_) => TitleStatus { says: "Regenerating title…".to_owned(), failed: false },
+        Retitle::Failed(why) => TitleStatus { says: format!("Couldn't regenerate: {why}"), failed: true },
+    })
+}
 
 /// The name a session goes by, its alias first, then its CLI's title, then its latest prompt; and the latest prompt
 /// to show beneath it when that says something the name does not.

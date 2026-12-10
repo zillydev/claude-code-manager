@@ -51,7 +51,7 @@ pub use guard::{Closing, Guard};
 pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url, quit_request};
 pub use hosts::OpenHost;
 pub use menus::{Menu, MenuItem, MenuState, Pick};
-pub use names::{display_name, resume_command, row_tokens_label, state_status, status};
+pub use names::{TitleStatus, display_name, resume_command, row_tokens_label, state_status, status, title_status};
 pub use overlays::{Layer, Overlays, Surface};
 pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};

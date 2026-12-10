@@ -17,7 +17,7 @@ use super::probe::probe;
 use super::reconcile::Reconciled;
 use super::translate::{Output, Translator};
 use super::{ACP_ARGS, ENV_REMOVE};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, answer_on_thread};
 use crate::hosts::{Clock, wall_clock};
 use crate::process::{ChildGroup, each_line, keep_tail};
 use crate::timing;
@@ -37,7 +37,9 @@ impl DriverFactory for AgyDriverFactory {
 
     fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
         match provider {
-            Provider::Agy => probe_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done),
+            Provider::Agy => {
+                answer_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done, |why| Err(DriverError::Spawn(why)));
+            }
             Provider::Claude | Provider::Codex => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
         }
     }

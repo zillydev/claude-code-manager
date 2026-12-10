@@ -7,6 +7,7 @@ mod edges;
 mod probe;
 mod recordings;
 mod requests;
+mod retitle;
 mod scripted;
 mod title;
 mod turns;
@@ -78,13 +79,14 @@ pub fn recording(name: &str) -> Recording {
     Recording { name: name.to_string(), args, lines }
 }
 
-/// Every fixture, by name.
+/// Every host's fixture, by name: a hostless run (`regenerate-title`) has no session for a translator to follow.
 pub fn all_recordings() -> Vec<Recording> {
     let entries = std::fs::read_dir(fixtures()).unwrap_or_else(|e| panic!("fixtures: {e}"));
     let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".jsonl").map(str::to_string)).collect();
     names.sort();
     assert!(names.len() >= 30, "the recordings are in tests/fixtures/claude-wire: {names:?}");
-    names.iter().map(|n| recording(n)).collect()
+    let hosted = |r: &Recording| r.args.iter().any(|a| a == "--session-id" || a == "--resume");
+    names.iter().map(|n| recording(n)).filter(hosted).collect()
 }
 
 /// The recording replayed through a translator: its stdin noted as sent, each stdout line fed (the line's number as

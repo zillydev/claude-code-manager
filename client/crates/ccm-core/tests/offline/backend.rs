@@ -10,6 +10,7 @@ mod composer;
 mod list;
 mod live;
 mod probe;
+mod retitle;
 mod worker;
 
 use std::path::{Path, PathBuf};

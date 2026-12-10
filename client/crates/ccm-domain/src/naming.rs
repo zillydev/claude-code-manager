@@ -2,10 +2,12 @@
 //! `last-prompt` record, else `(untitled)`; every title is one line of at most `TITLE_MAX_CHARS`.
 
 mod classify;
+mod slice;
 #[cfg(test)]
 mod tests;
 
 pub use classify::{Machinery, UserLine, agy_user_text};
+pub use slice::{SLICE_MAX, SLICE_MIN, title_slice};
 
 use crate::session::Provider;
 

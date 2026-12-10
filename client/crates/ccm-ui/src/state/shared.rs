@@ -138,6 +138,21 @@ impl Shared {
         self.wake_all(None);
     }
 
+    /// Asks for a fresh title for `session` under an ask of its own, which every window shows as out at once.
+    pub(super) fn regenerate_title(&self, session: SessionId) {
+        let ask = self.next_number();
+        lock(&self.catalog).asking_title(&session, ask);
+        self.send(Command::RegenerateTitle { session, ask });
+        self.wake_all(None);
+    }
+
+    /// `session`'s failed title is read (its menu opened): the failure line goes.
+    pub(super) fn title_failure_read(&self, session: &SessionId) {
+        if lock(&self.catalog).end_title(session, true) {
+            self.wake_all(None);
+        }
+    }
+
     /// Every open window's key, oldest first.
     pub fn open_keys(&self) -> Vec<WindowKey> {
         lock(&self.keys).open_keys().cloned().collect()
@@ -389,6 +404,10 @@ impl Shared {
             events.into_iter().filter_map(|e| catalog.absorb(e)).collect()
         };
         self.chat_absorbed();
+        let named = lock(&self.catalog).take_named();
+        for (session, title) in named {
+            self.edit_meta(MetaCommand::SetAlias { session, alias: Some(title) });
+        }
         // Every window shows what it asked to save; what the file holds replaces it.
         if unsaved {
             self.send(Command::LoadSettings);

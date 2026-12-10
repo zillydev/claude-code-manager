@@ -8,9 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use ccm_domain::backend::TitleFailure;
 use ccm_domain::{CODEX_READ_ONLY, Provider};
 
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink, TitleDone};
 use crate::util::lock;
 use crate::{agy, claude};
 
@@ -282,6 +283,13 @@ impl DriverFactory for RealFactory {
             Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
             Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
             Provider::Codex => done(Err(DriverError::Unsupported(CODEX_READ_ONLY.into()))),
+        }
+    }
+
+    fn regenerate_title(&self, mut spec: DriverSpec, description: String, done: TitleDone) {
+        match self.resolve(Provider::Claude, &mut spec) {
+            Ok(()) => claude::ClaudeDriverFactory.regenerate_title(spec, description, done),
+            Err(_) => done(Err(TitleFailure::Missing)),
         }
     }
 }

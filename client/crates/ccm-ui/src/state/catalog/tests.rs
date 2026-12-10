@@ -3,10 +3,10 @@
 
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::transcript::TurnStats;
-use ccm_domain::backend::{Config, FindPage, MessagePreview, MetaDoc, Transcript, TranscriptDelta};
+use ccm_domain::backend::{Config, FindPage, MessagePreview, MetaCommand, MetaDoc, TitleFailure, Transcript, TranscriptDelta};
 use ccm_domain::{Event, LineageRefs, Provider, SessionId, SessionRow, SessionState};
 
-use super::{Data, Preview};
+use super::{Data, Preview, Retitle};
 
 fn sid(raw: &str) -> SessionId {
     SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
@@ -23,6 +23,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
     let mut data = Data::default();
     let s = sid("s");
     data.asking(1);
+    data.asking_title(&s, 9);
     let preview = MessagePreview { message_uuid: "m".into(), role: None, text: "hi".into(), at_ms: None };
     let events = vec![
         Event::Sessions(Vec::new()),
@@ -34,6 +35,7 @@ fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
         Event::Settings(Config::default()),
         Event::MessagePreviews { session: s.clone(), previews: vec![preview] },
         Event::Lineage { session: s.clone(), nodes: Vec::new() },
+        Event::TitleRegenerated { session: s.clone(), ask: 9, title: Err(TitleFailure::TimedOut) },
         Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() },
         Event::SessionCreated { session: s.clone(), cwd: "/w".into(), branch: None, ask: 1 },
         Event::Forked { from: s.clone(), ask: 1, made: Ok(sid("f")) },
@@ -274,4 +276,76 @@ fn a_provider_info_reaches_only_folds_standing_in() {
     let info = |id: &str| data.chat_of(&sid(id)).and_then(|c| c.info.clone());
     assert_eq!((info("cold"), info("own"), info("agy")), (Some(probed), Some(reported), None));
     assert!(data.versions.chat > before, "the windows redraw the fold that changed");
+}
+
+fn retitled(data: &mut Data, session: &SessionId, ask: u64, title: Result<&str, TitleFailure>) {
+    let title = title.map(str::to_owned);
+    assert_eq!(data.absorb(Event::TitleRegenerated { session: session.clone(), ask, title }), None);
+}
+
+#[test]
+fn a_regenerated_title_goes_out_as_the_alias_once_and_a_failure_stays_to_be_read() {
+    let (mut data, s) = (Data::default(), sid("s"));
+    data.asking_title(&s, 1);
+    assert!(data.retitling(&s));
+    retitled(&mut data, &s, 1, Ok("Postgres billing tables"));
+    assert_eq!(data.take_named(), [(s.clone(), "Postgres billing tables".to_owned())]);
+    assert_eq!(data.take_named(), Vec::new(), "named once");
+    assert_eq!(data.retitle(&s), None, "and nothing is left out");
+
+    data.asking_title(&s, 2);
+    retitled(&mut data, &s, 2, Err(TitleFailure::TimedOut));
+    assert_eq!(data.retitle(&s), Some(&Retitle::Failed("timed out".into())));
+    assert!(!data.end_title(&sid("other"), true));
+    data.asking_title(&s, 3);
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking(3)), "a retry replaces the failure");
+    assert!(!data.end_title(&s, true), "the menu opening leaves one still out");
+    retitled(&mut data, &s, 3, Err(TitleFailure::SignedOut));
+    assert!(data.end_title(&s, true), "the menu opening reads the failure away");
+    assert_eq!(data.retitle(&s), None);
+}
+
+#[test]
+fn an_answer_for_an_ask_a_rename_a_delete_or_a_newer_ask_ended_is_dropped() {
+    let (mut data, s) = (Data::default(), sid("s"));
+    data.asking_title(&s, 1);
+    data.sending_meta(&MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
+    assert_eq!(data.retitle(&s), None, "the typed alias ends the ask");
+    retitled(&mut data, &s, 1, Ok("Late"));
+    assert_eq!(data.take_named(), Vec::new(), "its answer is dropped");
+    assert_eq!(data.meta.sessions.get("s").and_then(|m| m.alias.as_deref()), Some("Mine"));
+
+    data.asking_title(&s, 2);
+    data.asking_title(&s, 3);
+    retitled(&mut data, &s, 2, Ok("Older"));
+    assert_eq!(data.take_named(), Vec::new(), "the older ask's answer is dropped");
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking(3)), "and the newer ask stands");
+
+    data.absorb(Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() });
+    assert_eq!(data.retitle(&s), None, "a delete clears it");
+    retitled(&mut data, &s, 3, Err(TitleFailure::TimedOut));
+    assert_eq!(data.retitle(&s), None, "and a late failure finds nothing to mark");
+
+    let other = sid("o");
+    data.sending_meta(&MetaCommand::SetAlias { session: other.clone(), alias: Some("x".into()) });
+    data.asking_title(&s, 4);
+    data.absorb(Event::SessionRekeyed { from: s.clone(), to: sid("t") });
+    retitled(&mut data, &sid("t"), 4, Ok("Followed"));
+    assert_eq!(data.take_named(), [(sid("t"), "Followed".to_owned())], "a rekey carries the ask");
+}
+
+#[test]
+fn a_title_answered_in_the_batch_that_deletes_its_session_is_never_stored() {
+    let (mut data, s, kept) = (Data::default(), sid("s"), sid("k"));
+    data.asking_title(&s, 1);
+    data.asking_title(&kept, 2);
+    retitled(&mut data, &s, 1, Ok("Gone"));
+    retitled(&mut data, &kept, 2, Ok("Kept"));
+    data.absorb(Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() });
+    assert_eq!(data.take_named(), [(kept, "Kept".to_owned())], "no alias would recreate the deleted session's meta");
+
+    data.asking_title(&s, 3);
+    retitled(&mut data, &s, 3, Ok("Late"));
+    data.sending_meta(&MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
+    assert_eq!(data.take_named(), Vec::new(), "a typed alias in the same frame wins over one answered but not stored");
 }

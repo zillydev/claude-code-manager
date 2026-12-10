@@ -94,6 +94,7 @@ def capture(path, lines, env=None, args=None):
 
 init_response = json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": "r1", "response": {
     "pid": 48213, "account": {"email": EMAIL, "organization": ORG, "subscriptionType": "Claude Max"},
+    "stored_login_organization_uuid": "3d0e5bc4-9f60-4132-be5c-7a8b9c0d1e2f",
     "credential_expires_at": "2026-12-01T10:00:00.000Z"}}}, separators=(",", ":"))
 system_init = json.dumps({"type": "system", "subtype": "init", "cwd": CWD, "tools": ["Bash", "mcp__planted__tool"],
                           "session_id": "s-1", "uuid": "u-1"}, separators=(",", ":"))
@@ -134,6 +135,7 @@ if len(lines) == 11:
     resp = json.loads(lines[2]["stdout"])["response"]["response"]
     check(resp["pid"] == 1 and resp["credential_expires_at"] == "2100-01-01T00:00:00.000Z", f"constants: {resp}")
     check(resp["account"] == {"subscriptionType": "Claude Max"}, f"email and organization removed: {resp['account']}")
+    check(resp["stored_login_organization_uuid"] == zero, f"initialize's stored login organization zeroed: {resp}")
     init = json.loads(lines[3]["stdout"])
     check(init["cwd"] == "/work" and init["tools"] == ["Bash", "mcp__planted__tool"], f"cwd placeholder, tools kept: {init}")
     check(json.loads(lines[4]["stdout"])["message"]["content"][0]["content"] == "wrote /work/a.txt and /home/user/notes.md",

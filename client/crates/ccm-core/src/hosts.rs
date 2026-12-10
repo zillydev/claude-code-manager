@@ -31,7 +31,7 @@ use ccm_domain::session::{Provider, SessionId, SessionRow};
 use ccm_domain::window::{CloseDecision, WindowKey};
 use ccm_domain::{Command, Event};
 
-use crate::driver::{ChatDriver, DriverFactory};
+use crate::driver::{ChatDriver, DriverFactory, TitleDone};
 use crate::timing;
 use crate::util::{lock, wait};
 
@@ -175,6 +175,16 @@ impl Hosts {
     pub fn activity_numbered(&self) -> Vec<(ccm_domain::backend::SessionActivity, Option<i64>)> {
         let state = self.inner.lock();
         state.activity.iter().map(|a| (a.clone(), state.router.status_window(&a.session))).collect()
+    }
+
+    /// Asks Claude for a fresh title from `description` with no session, in Claude's own folder as a probe runs, beside
+    /// any host `session` has, which hears nothing of it; `done` hears the answer from any thread.
+    pub fn regenerate_title(&self, session: &SessionId, description: String, done: TitleDone) {
+        let spec = self.inner.lock().launch.probe_spec(Provider::Claude, session);
+        match spec {
+            Ok(spec) => self.inner.factory.regenerate_title(spec, description, done),
+            Err(why) => done(Err(ccm_domain::backend::TitleFailure::Failed(why))),
+        }
     }
 
     /// Whether `window` (or, with `None`, the app) may close: blocked while a host the close would end runs or asks the

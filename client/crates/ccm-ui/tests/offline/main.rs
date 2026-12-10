@@ -24,6 +24,7 @@ mod project_selector;
 mod real_fixtures;
 mod render;
 mod resize;
+mod retitle;
 mod routing;
 mod row_menu;
 mod session_filters;

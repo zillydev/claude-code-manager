@@ -4,7 +4,7 @@
 //! a clock: a live tail is awaited on its channel.
 
 mod branch;
-mod codex;
+pub mod codex;
 mod discover;
 mod fidelity;
 mod mutate;

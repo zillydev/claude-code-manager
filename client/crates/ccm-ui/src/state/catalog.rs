@@ -16,6 +16,7 @@ use super::names::display_name;
 use crate::list::unread::{self, Viewed};
 pub use chat::{Handed, SessionChat};
 pub use pictures::Picture;
+pub use retitle::Retitle;
 
 /// Each part's count of changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub struct Versions {
     pub composer: u64,
     pub failure: u64,
     pub viewed: u64,
+    pub titles: u64,
 }
 
 /// `Event::Failed`'s `what` for message previews.
@@ -142,6 +144,10 @@ pub struct Data {
     pub failure: Option<Failure>,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
     pub viewed: Arc<Viewed>,
+    /// Each session's regenerated title while out or failed (`retitle`).
+    pub titles: Arc<BTreeMap<SessionId, Retitle>>,
+    /// Titles answered and not yet stored as aliases, which the shared state sends once the fold is done.
+    named: Vec<(SessionId, String)>,
     pub versions: Versions,
 }
 
@@ -212,8 +218,10 @@ impl Data {
                 Arc::make_mut(&mut self.lineage).insert(session, nodes);
                 v.lineage += 1;
             }
+            Event::TitleRegenerated { session, ask, title } => self.retitled(session, ask, title),
             Event::Deleted { sessions, refused, warnings } => {
                 self.forget_created(|id| sessions.contains(id));
+                self.forget_titles(&sessions);
                 self.deleted = Some(Arc::new(Deleted { sessions, refused, warnings }));
                 self.versions.outcomes += 1;
             }
@@ -234,6 +242,7 @@ impl Data {
             }
             Event::SessionRekeyed { from, to } => {
                 self.rekey_chat(&from, &to);
+                self.rekey_title(&from, &to);
                 if self.created.contains_key(&from) {
                     let created = Arc::make_mut(&mut self.created);
                     if let Some(made) = created.remove(&from) {
@@ -313,6 +322,10 @@ impl Data {
     /// A meta load or write was sent: every window shows its edit at once, and an edit made before the answer builds on
     /// it.
     pub(super) fn sending_meta(&mut self, command: &MetaCommand) {
+        // An alias written by any other hand than the title's own answer ends a title still out for it.
+        if let MetaCommand::SetAlias { session, .. } = command {
+            self.end_title(session, false);
+        }
         if *command != MetaCommand::Load {
             self.meta = Arc::new(edited(&self.meta, command.clone()));
             self.versions.meta += 1;
@@ -458,5 +471,6 @@ impl Data {
 
 mod chat;
 mod pictures;
+mod retitle;
 #[cfg(test)]
 mod tests;

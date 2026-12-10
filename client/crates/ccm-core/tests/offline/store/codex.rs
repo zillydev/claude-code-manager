@@ -12,13 +12,13 @@ use claude_code_manager_core::store::codex::testkit::fixture;
 use super::{file, row, rows, temp};
 
 const COMMANDS: &str = "01a24c05-d534-7320-9a90-502c272b95e4";
-const PARENT: &str = "01a24d62-881b-7c73-9b4a-04823550e761";
-const FORK: &str = "01a24d62-e411-7652-b8d5-f70025787fed";
+pub const PARENT: &str = "01a24d62-881b-7c73-9b4a-04823550e761";
+pub const FORK: &str = "01a24d62-e411-7652-b8d5-f70025787fed";
 const SPAWNER: &str = "01a24d63-5351-7683-ad12-4da816810fc5";
 const SPAWNED: &str = "01a24d63-694b-70e1-bf18-58f3b284b54e";
 
 /// A `CODEX_HOME` under `dir` holding the fixtures' rollouts and thread names.
-fn codex_home(dir: &Path, fixtures: &[&str]) -> PathBuf {
+pub fn codex_home(dir: &Path, fixtures: &[&str]) -> PathBuf {
     let home = dir.join("codex");
     let mut names = String::new();
     for name in fixtures {

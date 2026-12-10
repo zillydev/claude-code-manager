@@ -11,8 +11,8 @@ pub const REQUEUE_MS: u64 = 10_000;
 /// Print mode speaking stream-json both ways, which every run ccm starts uses.
 const STREAM: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 
-/// The args of a run that only asks Claude what it offers (`initialize`) and writes no session file.
-pub fn probe_args() -> Vec<String> {
+/// The args of a run that only answers control requests (`initialize`, a title) and writes no session file.
+pub fn hostless_args() -> Vec<String> {
     STREAM.iter().chain(&["--no-session-persistence"]).map(|s| s.to_string()).collect()
 }
 
@@ -77,10 +77,11 @@ pub fn thinking_summaries(request_id: &str) -> String {
     request(request_id, json!({ "subtype": "set_max_thinking_tokens", "thinking_display": "summarized" }))
 }
 
-/// Asks Claude to name the session from `description` and write the name as its `ai-title` line (`persist`); answered
-/// `{title}`, where a rename or an earlier title comes back as it stands and a description under 10 characters is null.
-pub fn generate_session_title(request_id: &str, description: &str) -> String {
-    request(request_id, json!({ "subtype": "generate_session_title", "description": description, "persist": true }))
+/// Asks Claude to name a conversation from `description`; answered `{title}`, null for a description under 10
+/// characters. With `persist` the name is written as the session's `ai-title` line, and a rename or an earlier title
+/// comes back as it stands; without it a fresh title is only answered, and no session need run.
+pub fn generate_session_title(request_id: &str, description: &str, persist: bool) -> String {
+    request(request_id, json!({ "subtype": "generate_session_title", "description": description, "persist": persist }))
 }
 
 /// `None` is the plan's default model.

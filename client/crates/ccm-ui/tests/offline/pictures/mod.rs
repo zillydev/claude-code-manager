@@ -21,6 +21,7 @@ mod marks;
 mod negative;
 mod negative_transcript;
 mod notices;
+mod retitle;
 mod select;
 mod sidebar_states;
 mod transcript;
@@ -64,6 +65,7 @@ const GROUPS: &[&[Case]] = &[
     &sidebar_states::CASES,
     &notices::CASES,
     &codex::CASES,
+    &retitle::CASES,
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.

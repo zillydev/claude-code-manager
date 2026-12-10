@@ -18,17 +18,38 @@ pub enum Heard<'a> {
     End { stderr: &'a [String] },
 }
 
+/// Why a run gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AskError {
+    /// The CLI could not be started; `missing` when there is no such program.
+    Start { missing: bool, why: String },
+    /// `within` passed first, and the CLI was ended.
+    TimedOut(Duration),
+    /// `answer` decided on an error, or the CLI ended with it undecided (its last stderr line says why).
+    Unanswered(String),
+}
+
+impl std::fmt::Display for AskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AskError::Start { why, .. } | AskError::Unanswered(why) => f.write_str(why),
+            AskError::TimedOut(within) => write!(f, "no answer within {within:?}"),
+        }
+    }
+}
+
 /// Runs `command`, writes `lines` to its stdin (none closes it at once), and hands `answer` each stdout line, then the
 /// end, until it decides; the CLI is then let go (stdin closed, `timing::CLOSE_GRACE` to exit) and its group ended.
-/// An end `answer` leaves undecided, or `within` passing first, is an error saying why.
+/// Stdin stays open until then: Claude ends on stdin's end without answering what it has not finished.
 pub fn ask_once<T>(
     command: Command,
     lines: &[String],
     within: Duration,
     mut answer: impl FnMut(Heard<'_>) -> Option<Result<T, String>>,
-) -> Result<T, String> {
+) -> Result<T, AskError> {
     let deadline = Instant::now() + within;
-    let Spawned { group, stdin, stdout, stderr } = ChildGroup::spawn(command, drop).map_err(|e| e.to_string())?;
+    let Spawned { group, stdin, stdout, stderr } = ChildGroup::spawn(command, drop)
+        .map_err(|e| AskError::Start { missing: e.kind() == std::io::ErrorKind::NotFound, why: e.to_string() })?;
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let (heard, hear) = mpsc::channel::<Option<String>>();
     let (err_done, err_ended) = mpsc::channel::<()>();
@@ -45,7 +66,7 @@ pub fn ask_once<T>(
     });
     if let Err(err) = threads {
         group.terminate();
-        return Err(format!("could not start the threads reading it: {err}"));
+        return Err(AskError::Start { missing: false, why: format!("could not start the threads reading it: {err}") });
     }
     let mut stdin = (!lines.is_empty()).then_some(stdin);
     for line in lines {
@@ -60,15 +81,16 @@ pub fn ask_once<T>(
         match hear.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Some(line)) => {
                 if let Some(decided) = answer(Heard::Line(&line)) {
-                    break (decided, true);
+                    break (decided.map_err(AskError::Unanswered), true);
                 }
             }
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 err_ended.recv_timeout(timing::PIPE_DRAIN).ok();
                 let stderr: Vec<String> = lock(&tail).iter().cloned().collect();
-                break (answer(Heard::End { stderr: &stderr }).unwrap_or_else(|| Err(unanswered(&stderr))), true);
+                let decided = answer(Heard::End { stderr: &stderr }).unwrap_or_else(|| Err(unanswered(&stderr)));
+                break (decided.map_err(AskError::Unanswered), true);
             }
-            Err(RecvTimeoutError::Timeout) => break (Err(format!("no answer within {within:?}")), false),
+            Err(RecvTimeoutError::Timeout) => break (Err(AskError::TimedOut(within)), false),
         }
     };
     drop(stdin);

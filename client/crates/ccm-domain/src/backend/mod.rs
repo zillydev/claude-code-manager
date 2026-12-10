@@ -10,6 +10,7 @@ pub mod preview;
 pub mod request;
 pub mod settings;
 pub mod status;
+pub mod title;
 pub mod transcript;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ pub use preview::MessagePreview;
 pub use request::{RequestAnswer, RequestCard};
 pub use settings::Config;
 pub use status::StatusDoc;
+pub use title::TitleFailure;
 pub use transcript::{Transcript, TranscriptDelta};
 
 /// A session with a live host (or one that just ended).
@@ -90,6 +92,13 @@ pub enum Command {
     Fork {
         session: SessionId,
         at_message: String,
+        ask: u64,
+    },
+    /// Name `session` anew from its own conversation with one hostless Claude call, whichever CLI it runs on and
+    /// whether or not a host runs it; answered by `Event::TitleRegenerated` under the same `ask`. Nothing is written:
+    /// the caller stores the title as the session's alias.
+    RegenerateTitle {
+        session: SessionId,
         ask: u64,
     },
     /// Delete sessions (Claude's to its trash, Agy's permanently). A session whose host is busy is refused, not
@@ -207,6 +216,12 @@ pub enum Event {
         from: SessionId,
         ask: u64,
         made: Result<SessionId, String>,
+    },
+    /// A `RegenerateTitle`'s answer: the new title, or why there is none.
+    TitleRegenerated {
+        session: SessionId,
+        ask: u64,
+        title: Result<String, title::TitleFailure>,
     },
     Deleted {
         sessions: Vec<SessionId>,
