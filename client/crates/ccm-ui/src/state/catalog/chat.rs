@@ -187,7 +187,9 @@ impl SessionChat {
         self.withdrawable.clone_from(&s.withdrawable);
         let live = &self.live;
         self.taking.retain(|id| live.prompts().iter().any(|p| p.prompt == *id && !p.is_taken()));
-        if live.prompts().iter().any(LivePrompt::is_taken) {
+        // Only the host's word counts: a prompt sent after the snapshot was made is drawn taken before its CLI took it.
+        let listed = |p: &LivePrompt| s.prompts.iter().any(|(id, ..)| *id == p.prompt);
+        if live.prompts().iter().any(|p| p.is_taken() && listed(p)) {
             self.folder = None;
         }
     }

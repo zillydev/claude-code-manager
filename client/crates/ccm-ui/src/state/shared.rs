@@ -27,6 +27,8 @@ pub struct Shared {
     home: Option<String>,
     /// How Copy as image draws a turn: the views' offscreen render.
     draw: Draw,
+    /// A test holds the backend's events in its queue, to fold them after input that would otherwise come later.
+    held_for_test: AtomicBool,
 }
 
 /// One open window's slot.
@@ -89,6 +91,7 @@ impl Shared {
             loaded: AtomicBool::new(false),
             home: std::env::home_dir().map(|h| h.display().to_string()),
             draw,
+            held_for_test: AtomicBool::new(false),
         }
     }
 
@@ -211,6 +214,12 @@ impl Shared {
         if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
             slot.number_for_test = Some(number);
         }
+    }
+
+    /// While `held`, frames leave the backend's events queued: released, they fold after whatever input came between.
+    #[doc(hidden)]
+    pub fn hold_events_for_test(&self, held: bool) {
+        self.held_for_test.store(held, Ordering::Relaxed);
     }
 
     /// Asks Rune to bring `key`'s window forward; false when it has no native handle (yet, or headless).
@@ -358,6 +367,9 @@ impl Shared {
 
     /// Folds the backend's queued events into the catalog and delivers the ones addressed to a window.
     pub(super) fn absorb(&self) {
+        if self.held_for_test.load(Ordering::Relaxed) {
+            return;
+        }
         let events = self.backend.drain();
         if events.is_empty() {
             return;

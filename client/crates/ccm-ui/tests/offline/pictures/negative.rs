@@ -251,3 +251,46 @@ fn a_tooltip_repeating_its_shown_text_fails_unless_the_text_is_cut() {
     (cut.truncate, cut.text_cut) = (true, true);
     assert_eq!(violations(&nodes, WINDOW, IDS), Vec::<String>::new());
 }
+
+/// A reply paragraph whose first link wraps from the end of its first line onto its second, where a second link follows
+/// it: Rune reports the wrapped one as both lines' union, the paragraph's full width.
+fn wrapped_link() -> Vec<Node> {
+    let lined = |n: Node| Node { line_height: Some(21.0), ..n };
+    let link = |path: &str, rect: [f32; 4], s: &str| Node { focusable: true, text_size: None, ..lined(text(path, rect, s)) };
+    let mut nodes = clean();
+    nodes.extend([
+        node("app-root/reply", [0.0, 100.0, 320.0, 60.0]),
+        lined(text("app-root/reply/para", [8.0, 100.0, 300.0, 42.0], "Hold it, as the spec asks; bare.png shows it.")),
+        link("app-root/reply/para#link-0", [8.0, 100.0, 300.0, 42.0], "the spec"),
+        link("app-root/reply/para#link-1", [120.0, 121.0, 80.0, 21.0], "bare.png"),
+    ]);
+    nodes
+}
+
+/// Whether `nodes` break the overlap invariant with `a` crossing `b`.
+fn crossing(nodes: &[Node], a: &str, b: &str) -> bool {
+    violations(nodes, WINDOW, IDS).iter().any(|v| v.starts_with("overlap:") && v.contains(a) && v.contains(b))
+}
+
+#[test]
+fn a_wrapped_link_beside_another_run_of_its_text_passes() {
+    assert_eq!(violations(&wrapped_link(), WINDOW, IDS), Vec::<String>::new());
+}
+
+#[test]
+fn a_wrapped_link_still_overlaps_what_is_not_a_run_of_its_text() {
+    let mut nodes = wrapped_link();
+    nodes.push(Node { role: "icon", ..node("app-root/reply/badge", [250.0, 124.0, 12.0, 12.0]) });
+    assert!(crossing(&nodes, "para#link-0", "badge"), "an icon on the wrapped link's line");
+    let mut nodes = wrapped_link();
+    nodes.push(Node { focusable: true, line_height: Some(21.0), ..text("app-root/reply/note#link-0", [40.0, 121.0, 60.0, 21.0], "x") });
+    assert!(crossing(&nodes, "para#link-0", "note#link-0"), "another text's run on it");
+}
+
+#[test]
+fn runs_of_one_text_that_cross_without_wrapping_overlap() {
+    let mut nodes = wrapped_link();
+    at(&mut nodes, "app-root/reply/para#link-0").rect = [8.0, 100.0, 150.0, 21.0];
+    at(&mut nodes, "app-root/reply/para#link-1").rect = [100.0, 100.0, 80.0, 21.0];
+    assert!(crossing(&nodes, "para#link-0", "para#link-1"));
+}

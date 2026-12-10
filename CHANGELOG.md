@@ -67,6 +67,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A new session's first prompt that never started comes back to its folder, however fast you sent it (Rune client).** Sending the first prompt from a new session's start screen right as it opened could leave that prompt, once Claude failed to start, in the abandoned session's draft instead of the folder's, where the next new session there picks it up.
 - **Session Details labels line up with their values (Rune client).** In the Details popover, `session` sits level with the session id beside its `copy` button instead of above it, and every other label (`cwd`, `branch`, `model`, …) sits on the first line of its value.
 - **Session Details' `copy` copies just the session id (Rune client).** The button beside the id in the Details popover puts the bare id on the clipboard instead of `claude --resume <id>`; the new-fork banner's `copy` still gives the resume command.
 - **A streaming Mermaid diagram no longer flashes its source (Rune client).** While a reply writes a ```` ```mermaid ```` block, the space holds empty until the diagram's first complete line, then the diagram draws, with nothing fading or sliding in.

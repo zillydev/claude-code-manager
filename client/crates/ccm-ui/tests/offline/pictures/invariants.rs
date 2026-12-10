@@ -3,8 +3,9 @@
 //!
 //! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
 //!   status dot, clipped as drawn) cross unless one holds the other, they sit in different surfaces of the overlay
-//!   stack under `app-root`, or one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
-//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines);
+//!   stack under `app-root`, one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
+//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines), or both are inline runs of one text and one
+//!   wraps (Rune reports a wrapped link as its lines' union);
 //! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
 //!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
 //!   as short as `SHORT_TEXT_CHARS` is never cut (`core` read as `c…`);
@@ -64,6 +65,8 @@ pub struct Node {
     pub visible: [f32; 4],
     /// The laid-out text's size and the padding around it, for ink past the box.
     pub text_size: Option<[f32; 2]>,
+    /// One line of its text, for a text or an inline run inside one.
+    pub line_height: Option<f32>,
     pub inset: [f32; 4],
     /// Truncates, fades or line-clamps on purpose.
     pub truncate: bool,
@@ -96,6 +99,7 @@ impl Node {
             rect: e.rect,
             visible: e.visible,
             text_size: e.text_size,
+            line_height: e.text_style.map(|s| s.line_height),
             inset: e.inset,
             truncate: e.truncate,
             text_cut: e.text_cut,
@@ -108,6 +112,11 @@ impl Node {
 
     fn name(&self) -> &str {
         self.key.as_deref().unwrap_or(&self.path)
+    }
+
+    /// An inline run (`INLINE`) wrapped across lines: Rune reports it as the union of its line fragments.
+    fn wraps(&self) -> bool {
+        inline_in(&self.path).is_some() && self.line_height.is_some_and(|line| self.rect[3] > line * 1.5)
     }
 
     /// Where it draws: its box, widened by text that does not fit it and is not cut on purpose.
@@ -248,7 +257,7 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     for (at, (a, ra)) in content.iter().enumerate() {
         for (b, rb) in &content[at + 1..] {
             let cross = intersect(*ra, *rb);
-            if cross[2] <= TOL || cross[3] <= TOL || holds(a, b) || holds(b, a) || floats(a) != floats(b) || highlight(a) || highlight(b) {
+            if cross[2] <= TOL || cross[3] <= TOL || may_cross(a, b) {
                 continue;
             }
             let common = common_path(&a.path, &b.path);
@@ -257,6 +266,19 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Whether `a` and `b` may cross on purpose: one holds the other, only one floats, one is a highlight, or both are
+/// inline runs of one text and one wraps.
+fn may_cross(a: &Node, b: &Node) -> bool {
+    holds(a, b) || holds(b, a) || floats(a) != floats(b) || highlight(a) || highlight(b) || wrapped_in_one_text(a, b)
+}
+
+/// A wrapped run's union spans its text's width on every line it touches, so it crosses every other run of that text
+/// on them, though the text's one layout never draws two runs over each other.
+fn wrapped_in_one_text(a: &Node, b: &Node) -> bool {
+    let text = inline_in(&a.path).map(|(text, _)| text);
+    text.is_some() && text == inline_in(&b.path).map(|(text, _)| text) && (a.wraps() || b.wraps())
 }
 
 /// What Rune reports a text's inline link and paint-only highlight (a find match) as: `<text path>#link-k`,

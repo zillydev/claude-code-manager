@@ -131,6 +131,19 @@ fn a_snapshot_rebuilds_the_session_and_keeps_what_the_composer_owes() {
 }
 
 #[test]
+fn a_snapshot_made_before_a_new_sessions_first_send_leaves_its_texts_the_folders() {
+    let mut data = Data::default();
+    data.first_send(&sid("s"), "/w", Provider::Claude);
+    data.chat_mut(&sid("s")).live.sent(pid("p"), "Go.".into(), false);
+    data.absorb(at(0, 0, ChatEvent::Snapshot { snapshot: Box::default() }));
+    let folder = |data: &Data| data.chat_of(&sid("s")).and_then(|c| c.folder.clone());
+    assert_eq!(folder(&data), Some("/w".into()), "drawn taken as it was sent, but no host said its CLI took it");
+    let taken = ChatSnapshot { prompts: vec![(pid("p"), "Go.".into(), PromptStage::Started)], ..ChatSnapshot::default() };
+    data.absorb(at(1, 3, ChatEvent::Snapshot { snapshot: Box::new(taken) }));
+    assert_eq!(folder(&data), None, "the host's snapshot says its CLI took it: the session's own");
+}
+
+#[test]
 fn an_exit_drops_the_cards_and_a_new_host_clears_the_exit() {
     let mut data = Data::default();
     data.absorb(at(1, 1, question("q1")));
