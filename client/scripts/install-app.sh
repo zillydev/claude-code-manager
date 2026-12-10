@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# client/scripts/install-app.sh: builds client/build/Claude Code Manager Rune.app (bundle-app.sh) and installs it as
-# $INSTALL_DIR/Claude Code Manager Rune.app (default /Applications), beside the Tauri Claude Code Manager.app, refusing
-# while that copy runs. The new bundle is copied beside the old one, verified there and swapped in, so a failed copy or
-# verification leaves the installed app as it was. SKIP_BUILD=1 installs APP_SRC (default the last build) without
-# building. It writes the user's Applications folder, so only the user's own terminal runs it.
+# client/scripts/install-app.sh: builds client/build/Claude Code Manager.app (bundle-app.sh) and installs it as
+# $INSTALL_DIR/Claude Code Manager.app (default /Applications), refusing while the installed copy runs. The new bundle is
+# copied beside the old one, verified there and swapped in, so a failed copy or verification leaves the installed app as
+# it was. SKIP_BUILD=1 installs APP_SRC (default the last build) without building. It writes the user's Applications
+# folder, so only the user's own terminal runs it.
 set -euo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-BUNDLE_ID="com.zillydev.claude-code-manager.rune"
+BUNDLE_ID="dev.zilly.claude-code-manager"
 INSTALL_DIR="${INSTALL_DIR:-/Applications}"
-APP_SRC="${APP_SRC:-$(cd "$SCRIPTS/.." && pwd -P)/build/Claude Code Manager Rune.app}"
-NAME="Claude Code Manager Rune.app"
+APP_SRC="${APP_SRC:-$(cd "$SCRIPTS/.." && pwd -P)/build/Claude Code Manager.app}"
+NAME="Claude Code Manager.app"
+# The bundle this one replaced under another name and bundle id; only ever mentioned, never touched.
+RETIRED="Claude Code Manager Rune.app"
 dest="$INSTALL_DIR/$NAME"
 
 fail() {
@@ -29,13 +31,13 @@ refuse_running() {
   local exe pattern pids
   [[ -d "$dest" ]] || return 0
   exe="$(plist_value "$dest" CFBundleExecutable)"
-  exe="$dest/Contents/MacOS/${exe:-ClaudeCodeManagerRune}"
+  exe="$dest/Contents/MacOS/${exe:-ClaudeCodeManager}"
   pattern="$(printf '%s' "$exe" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   pids="$(pgrep -f "^$pattern( |\$)" | tr '\n' ' ' || true)"
   [[ -z "${pids// /}" ]] || fail "$dest is running (pid ${pids% }): quit it with ⌘Q first, then run this again" 3
 }
 
-for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION; do
+for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID; do
   [[ -z "${!name+set}" ]] ||
     fail "refusing to install ($name is set): only the user's own terminal installs into $INSTALL_DIR; agents run make build-client-app" 4
 done
@@ -53,9 +55,14 @@ trap 'rm -rf "$new"' EXIT
 rm -rf "$new"
 ditto "$APP_SRC" "$new"
 codesign --verify --strict "$new" || fail "$APP_SRC does not verify; rebuild it (make build-client-app)"
+# The copy and the verify take seconds, long enough for the user to open the installed app.
+refuse_running
 if [[ -e "$dest" ]]; then
+  # A ^C or TERM between the two moves would leave no app at $dest, so both run with INT and TERM ignored.
+  trap '' INT TERM
   mv "$dest" "$old"
   mv "$new" "$dest" || { mv "$old" "$dest"; fail "could not move the new bundle into place; the old one is back"; }
+  trap - INT TERM
   rm -rf "$old"
 else
   mv "$new" "$dest"
@@ -63,3 +70,5 @@ fi
 
 echo "install-app: installed $dest: build $(plist_value "$dest" CFBundleVersion), commit $(plist_value "$dest" CCMCommit)"
 echo "install-app: open it with: open '$dest'"
+[[ ! -e "$INSTALL_DIR/$RETIRED" ]] ||
+  echo "install-app: note: $INSTALL_DIR/$RETIRED is still there; remove it once you run this app"

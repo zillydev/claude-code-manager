@@ -1,5 +1,5 @@
 //! What the host manager keeps outside itself: prompts handed back with no window to take them (`returned.json`),
-//! prompts written ahead before the CLI took them (`pending.json`), each provider's last `ChatInfo` (`chat-info.rune.json`),
+//! prompts written ahead before the CLI took them (`pending.json`), each provider's last `ChatInfo` (`chat-info.json`),
 //! a folder's git branch and the clock. The real backend keeps them on disk.
 
 use std::collections::BTreeMap;

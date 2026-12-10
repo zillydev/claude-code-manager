@@ -1,5 +1,5 @@
 //! `session-status.json`, the file other tools (a status bar, a hook) read to see which sessions run, wait for the user
-//! or have unread replies, and which window hosts them (schema v1, snake_case, the Tauri app's format).
+//! or have unread replies, and which window hosts them (schema v1, snake_case).
 
 use std::collections::BTreeMap;
 

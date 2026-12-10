@@ -268,7 +268,7 @@ impl Rig {
         reason
     }
 
-    /// The backend's own config dir: `pending.json`, `chat-info.rune.json` and the rest.
+    /// The backend's own config dir: `pending.json`, `chat-info.json` and the rest.
     pub fn config_path(&self) -> PathBuf {
         self.config.path().to_path_buf()
     }

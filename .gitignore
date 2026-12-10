@@ -1,9 +1,6 @@
 /target
 /client/target
 /client/build
-node_modules/
-crates/app/frontend/dist
-crates/app/gen
 .DS_Store
 screenshots/
 TODOS.md

@@ -77,7 +77,7 @@ impl Harness {
         let pending = PendingStore::new(dir.path().join("pending.json"));
         let stores = HostStores {
             pending: Arc::new(pending.clone()),
-            infos: Arc::new(InfoStore::new(dir.path().join("chat-info.rune.json"))),
+            infos: Arc::new(InfoStore::new(dir.path().join("chat-info.json"))),
             ..HostStores::returning(Arc::new(returned.clone()))
         };
         let hosts = Hosts::new(factory, launch, sink, stores);

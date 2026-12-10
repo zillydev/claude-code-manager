@@ -52,7 +52,7 @@ mod tests {
 
     /// A recording's lines of one stream (`stdin`, `stdout`, `file`), parsed.
     fn recorded(name: &str, stream: &str) -> Vec<Value> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/chat/testdata");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
         let text = std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap();
         text.lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

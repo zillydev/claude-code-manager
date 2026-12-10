@@ -28,7 +28,7 @@ pub fn cached_default() -> Seed {
             default_model: Some("claude-opus-5-5".into()),
             ..ChatInfo::default()
         };
-        let store = InfoStore::new(config.path().join("chat-info.rune.json"));
+        let store = InfoStore::new(config.path().join("chat-info.json"));
         store.save(&BTreeMap::from([(Provider::Claude, info)])).unwrap_or_else(|e| panic!("{e}"));
     })
 }

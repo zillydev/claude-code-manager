@@ -1,6 +1,6 @@
 //! `returned.json`: texts of prompts Claude never read, kept per session when hosts are torn down with no window to
-//! take them back (`{"<session>": ["text", …]}`), and handed to the session's composer when it is next shown. The Tauri
-//! app shares that file, so the ids of every prompt handed back to a box live beside it in `<stem>-prompts.rune.json`
+//! take them back (`{"<session>": ["text", …]}`), and handed to the session's composer when it is next shown. The ids
+//! of every prompt handed back to a box live beside it in `<stem>-prompts.rune.json`
 //! (`{"<session>": ["<prompt id>", …]}`) until a host of the session has made sure its CLI never runs them on its own
 //! (Codex, whose queue outlives its process); a host that ends before it could leaves them for the next.
 

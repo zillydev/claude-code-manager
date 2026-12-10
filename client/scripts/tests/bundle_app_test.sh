@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# bundle-app.sh on a scratch copy of the files it reads, with cargo, swiftc, iconutil and codesign stubbed and a stand-in
-# release binary: the bundle's identity, executable and ccm:// scheme, and each refusal (an argument, a build-flag
-# override in the environment or a cargo config, a quit path missing orderly_exit or the backend's shutdown, teardown
-# tests that did not all pass, and a binary that lacks or skips the headless guard) stopping it before a bundle exists.
+# bundle-app.sh on a scratch copy of the files it reads, with cargo and codesign stubbed and a stand-in release binary:
+# the bundle's identity, executable, icon and claude-code-manager:// and ccm:// schemes, and each refusal (an argument, a
+# build-flag override in the environment or a cargo config, a missing icon, a quit path missing orderly_exit or the
+# backend's shutdown, teardown tests that did not all pass, and a binary that lacks or skips the headless guard) stopping
+# it before a bundle exists.
 set -euo pipefail
 
 REAL="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -12,7 +13,7 @@ TMP="$(cd "$TMP" && pwd -P)"
 fail() { echo "bundle_app_test: $*" >&2; exit 1; }
 
 CLIENT="$TMP/client"
-for file in scripts/bundle-app.sh scripts/cargo_facts.py scripts/app-icon.swift crates/ccm-app/Cargo.toml \
+for file in scripts/bundle-app.sh scripts/cargo_facts.py assets/AppIcon.icns crates/ccm-app/Cargo.toml \
   crates/ccm-app/src/main.rs crates/ccm-ui/src/lib.rs crates/ccm-ui/src/state/hooks.rs; do
   mkdir -p "$(dirname "$CLIENT/$file")"
   cp "$REAL/$file" "$CLIENT/$file"
@@ -42,14 +43,6 @@ mkdir -p "$TMP/target/release"
 } >"$TMP/target/release/ccm-app"
 chmod +x "$TMP/target/release/ccm-app"
 EOF
-cat >"$TMP/bin/swiftc" <<'EOF'
-#!/usr/bin/env bash
-out="${*: -1}"
-printf '#!/usr/bin/env bash\nmkdir -p "$1"\n' >"$out"
-chmod +x "$out"
-EOF
-# shellcheck disable=SC2016 # expanded by the script it writes
-printf '#!/usr/bin/env bash\ntouch "$4"\n' >"$TMP/bin/iconutil"
 cat >"$TMP/bin/codesign" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == -d ]]; then echo "Identifier=$(plutil -extract CFBundleIdentifier raw -o - "${*: -1}/Contents/Info.plist")" >&2; fi
@@ -57,24 +50,29 @@ EOF
 chmod +x "$TMP/bin/"*
 export PATH="$TMP/bin:$PATH"
 key() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist"; }
-app="$BUNDLE_DIR/Claude Code Manager Rune.app"
+app="$BUNDLE_DIR/Claude Code Manager.app"
 
 "$SCRIPT" >"$TMP/out" 2>&1 || fail "the bundle fails: $(cat "$TMP/out")"
-[[ "$(key "$app" CFBundleIdentifier)" == com.zillydev.claude-code-manager.rune && "$(key "$app" CFBundleExecutable)" == ClaudeCodeManagerRune &&
-  "$(key "$app" CFBundleName)" == "Claude Code Manager Rune" ]] || fail "the bundle's identity changed"
+[[ "$(key "$app" CFBundleIdentifier)" == dev.zilly.claude-code-manager && "$(key "$app" CFBundleExecutable)" == ClaudeCodeManager &&
+  "$(key "$app" CFBundleName)" == "Claude Code Manager" ]] || fail "the bundle's identity changed"
 # plutil prints an array's length as its raw value.
-[[ "$(key "$app" CFBundleURLTypes)" == 1 && "$(key "$app" CFBundleURLTypes.0.CFBundleURLSchemes)" == 1 &&
-  "$(key "$app" CFBundleURLTypes.0.CFBundleURLSchemes.0)" == ccm ]] ||
-  fail "the bundle must declare exactly ccm://, leaving claude-code-manager:// to the Tauri app until the cutover"
+[[ "$(key "$app" CFBundleURLTypes)" == 1 && "$(key "$app" CFBundleURLTypes.0.CFBundleURLSchemes)" == 2 &&
+  "$(key "$app" CFBundleURLTypes.0.CFBundleURLSchemes.0)" == claude-code-manager &&
+  "$(key "$app" CFBundleURLTypes.0.CFBundleURLSchemes.1)" == ccm ]] ||
+  fail "the bundle must declare exactly claude-code-manager:// and ccm://, the links ccm_domain::deep_link reads"
+[[ "$(key "$app" CFBundleIconFile)" == AppIcon ]] && cmp -s "$app/Contents/Resources/AppIcon.icns" "$CLIENT/assets/AppIcon.icns" ||
+  fail "the bundle's icon isn't client/assets/AppIcon.icns"
 [[ -n "$(key "$app" CCMCommit)" && "$(key "$app" CFBundleShortVersionString)" == "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$CLIENT/crates/ccm-app/Cargo.toml")" ]] ||
   fail "the bundle carries no commit or the wrong version"
-[[ "$(ls "$app/Contents/MacOS")" == ClaudeCodeManagerRune ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
-cmp -s "$app/Contents/MacOS/ClaudeCodeManagerRune" "$TMP/target/release/ccm-app" || fail "the executable isn't the release binary"
+[[ "$(ls "$app/Contents/MacOS")" == ClaudeCodeManager ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
+cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$TMP/target/release/ccm-app" || fail "the executable isn't the release binary"
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
   fail "the binary wasn't asked for each headless run: $(cat "$TMP/ran.log")"
 [[ "$(cat "$TMP/cargo.log")" == $'test\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
 grep -qF "open it with: open '$app'" "$TMP/out" || fail "the bundle doesn't name its launch command: $(cat "$TMP/out")"
-[[ "$("$SCRIPT" --dry-run | sed -n 's/^bundle_id=//p')" == com.zillydev.claude-code-manager.rune ]] || fail "--dry-run's identity differs"
+dry="$("$SCRIPT" --dry-run)"
+[[ "$(sed -n 's/^bundle_id=//p' <<<"$dry")" == dev.zilly.claude-code-manager &&
+  "$(sed -n 's/^schemes=//p' <<<"$dry")" == "claude-code-manager ccm" ]] || fail "--dry-run's identity differs: $dry"
 
 # refused EXPECT [VAR=value…]: bundle-app.sh exits 1 naming EXPECT and builds no bundle.
 refused() {
@@ -100,6 +98,10 @@ printf '[profile.release]\ndebug-assertions = true\n' >"$CLIENT/.cargo/config.to
 refused "sets a profile or rustflags"
 not_built "a cargo config's profile"
 rm -rf "$CLIENT/.cargo"
+mv "$CLIENT/assets/AppIcon.icns" "$TMP/AppIcon.icns"
+refused "AppIcon.icns is missing"
+not_built "no icon"
+mv "$TMP/AppIcon.icns" "$CLIENT/assets/AppIcon.icns"
 
 cp "$CLIENT/crates/ccm-app/src/main.rs" "$TMP/main.rs"
 grep -v '^    rune::orderly_exit();$' "$TMP/main.rs" >"$CLIENT/crates/ccm-app/src/main.rs"

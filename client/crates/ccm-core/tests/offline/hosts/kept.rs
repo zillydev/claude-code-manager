@@ -48,7 +48,7 @@ fn a_session_never_hosted_answers_its_providers_last_info_even_after_a_restart()
     assert_eq!(snapshot(&mut h, &never).info, Some(claude_info()), "without the session the CLI named");
     assert_eq!(snapshot(&mut h, &agy).info, None, "another provider's");
 
-    let cached = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
+    let cached = InfoStore::new(h.dir.path().join("chat-info.json"));
     let stores = HostStores { infos: Arc::new(cached), ..HostStores::returning(Arc::new(h.returned.clone())) };
     let (factory, _) = Factory::new();
     let launch = Launch { claude_root: h.dir.path().join("claude"), ..Launch::default() };
@@ -60,7 +60,7 @@ fn a_session_never_hosted_answers_its_providers_last_info_even_after_a_restart()
     restarted.handle(Command::Chat { session: never.clone(), window: MAIN.into(), command: ChatCommand::Snapshot });
     let Ok(Event::Chat(envelope)) = rx.try_recv() else { panic!("a snapshot") };
     let ChatEvent::Snapshot { snapshot } = envelope.event else { panic!("not a snapshot: {envelope:?}") };
-    assert_eq!(snapshot.info, Some(claude_info()), "read back from chat-info.rune.json");
+    assert_eq!(snapshot.info, Some(claude_info()), "read back from chat-info.json");
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn a_window_that_starts_listening_hears_each_providers_cached_models() {
     next(&started).say(ChatEvent::Info { info: claude_info() });
     h.until("the first report", |e| matches!(e, Event::ProviderInfo { .. }));
 
-    let cached = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
+    let cached = InfoStore::new(h.dir.path().join("chat-info.json"));
     let stores = HostStores { infos: Arc::new(cached), ..HostStores::returning(Arc::new(h.returned.clone())) };
     let (factory, _) = Factory::new();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -83,7 +83,7 @@ fn a_window_that_starts_listening_hears_each_providers_cached_models() {
     restarted.handle(Command::WindowOpened { key: MAIN.into(), window_number: Some(7) });
     restarted.handle(Command::WindowListening { key: MAIN.into() });
     let heard: Vec<ChatInfo> = rx.try_iter().filter_map(|e| if let Event::ProviderInfo { info } = e { Some(info) } else { None }).collect();
-    assert_eq!(heard, [claude_info()], "read back from chat-info.rune.json, before any session is shown");
+    assert_eq!(heard, [claude_info()], "read back from chat-info.json, before any session is shown");
 }
 
 #[test]

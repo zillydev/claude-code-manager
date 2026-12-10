@@ -1,6 +1,6 @@
 # claude-manager
 
-The product is the Rust + Rune client in `client/`, its own Cargo workspace (run cargo from `client/`, `cargo fmt --check` and never `--all`). `crates/core`, `crates/query` and `crates/cli` are shared and live.
+The product is the Rust + Rune app in `client/`, its own Cargo workspace (run cargo from `client/`, `cargo fmt --check` and never `--all`), bundled as `Claude Code Manager.app`. `crates/core`, `crates/query` and `crates/cli` are the shared crates in the root workspace; `scripts/` holds the shared tooling (the checker, the recording tools, the CLI lanes, the test lock and `land.sh`).
 
 ## Loop: align first, build fast
 
@@ -12,17 +12,17 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 
 ## Definition of done
 
-1. `make test-client`: `scripts/check`, fmt, clippy, the offline tests and `check-structure.sh`. Add `make perf-client` after a transcript, list, find or streaming change, and root `make test` after a change under `crates/` or `scripts/`.
+1. `make test-client`: `scripts/check`, fmt, clippy, the offline tests and `check-structure.sh`. After a change under `crates/` or `scripts/`, run `make test` instead, which runs the shared crates' and scripts' tests and then `make test-client`. Add `make perf` after a transcript, list, find or streaming change.
 2. UI: write the case's PNG, crop the changed region at 2× beside the pinned target, and look at both. The headless PNG and its element tree are this client's user-level exercise.
-3. Run `make test-client-live` (the installed `claude` and `agy`, real model turns, each test in its own sandbox) after a change to `ccm-core`'s `claude/`, `agy/`, `hosts/` or `real/`, to `crates/core/src/store/` or to `ccm-app`'s live path, and after upgrading either CLI; report the versions they print. A CLI's lifecycle (start, exit, fork, resume) is never verified by a stand-in alone.
-4. Report 1–3 screenshot paths (target beside result), split into **Verified mechanically** and **What only the user can check**: usually empty; a macOS desktop seam (bundle launch, Dock icon, Spaces/focus, the system clipboard, opening Zed or a browser) adds exactly one line for the user's `make install-client-app`.
+3. Run `make test-live` (the installed `claude` and `agy`, real model turns, each test in its own sandbox) after a change to `ccm-core`'s `claude/`, `agy/`, `hosts/` or `real/`, to `crates/core/src/store/` or to `ccm-app`'s live path, and after upgrading either CLI; report the versions they print. A CLI's lifecycle (start, exit, fork, resume) is never verified by a stand-in alone.
+4. Report 1–3 screenshot paths (target beside result), split into **Verified mechanically** and **What only the user can check**: usually empty; a macOS desktop seam (bundle launch, Dock icon, Spaces/focus, the system clipboard, opening Zed or a browser) adds exactly one line for the user's `make install`.
 
 ## Shared Mac
 
-- Never run `ccm-app` yourself: only through `client/scripts/app-tests.sh`, which runs it headless (`--snap`, `--tree`, `--script`). The release binary runs only inside `make build-client-app`'s refusal probe; never `open` the built `Claude Code Manager Rune.app`, and leave `make install-client-app` to the user.
+- Never run `ccm-app` yourself: only through `client/scripts/app-tests.sh`, which runs it headless (`--snap`, `--tree`, `--script`). The release binary runs only inside `make app`'s refusal probe; never `open` the built `Claude Code Manager.app`, and leave `make install` to the user.
 - `client/scripts/profiles.sha256` pins the cargo profiles, build flags and Rune features that keep headless runs windowless. Change them only with the user's sign-off, in the same commit.
 - Other sessions work in sibling worktrees at the same time: a test keeps its files, CLI config dirs and homes in its own `TempDir`, never at a fixed path under `/tmp`, `~/.config` or `client/target`; whatever it draws on the GPU holds a GPU slot (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), and `app-tests.sh` refuses a cargo target dir shared with another checkout.
-- `make perf-client` queues behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
+- `make perf` queues behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
 
 ## Code
 
@@ -32,7 +32,3 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 - `ccm-domain` and `ccm-core` stay Rune-free, and only `ccm-core` reaches `crates/core` (`check-structure.sh`).
 - Read `docs/rune-cheatsheet.md` before writing a view, and grep Rune's source at the pinned rev rather than guessing an API.
 - A correction a pattern can catch becomes a `[[rule]]` in `checks.toml`, a clippy lint or a test whose message names the root-cause fix, before it becomes a sentence here. Never raise `.checks-baseline.json` to make a check pass.
-
-## Legacy Tauri (`crates/app`)
-
-Frozen until cutover. Do not fix, extend or run it or its harness (`scripts/agent-app.sh`, `scripts/ui`, `scripts/proofs/`, `make proofs`, `make smoke-real`, the `verify-ui` skill) unless the user asks for it by name.

@@ -48,7 +48,7 @@ STUB
   PATH="$HOME/bin:$BASE_PATH"
 }
 
-# A process that stays alive until cleanup, standing in for a claimer or a running copy.
+# A process that stays alive until cleanup, standing in for a claimer.
 sleeper() {
   sleep 600 &
   SLEEPERS+=($!)
@@ -103,26 +103,6 @@ claim_refuses_a_live_holder() {
   "$LANE" reset 2>/dev/null || rc=$?
   [[ $rc == 2 && -e "$SB/projects/-x/s.jsonl" ]] || fail "reset under another holder: exit $rc"
   echo "ok claim_refuses_a_live_holder"
-}
-
-# The holder's claimer is gone, but its copy runs: agent-app.sh's state dir for that worktree holds a live app.pid.
-claim_refuses_a_holder_whose_copy_runs() {
-  fixture
-  local other="$HOME/other-worktree" state
-  state="/tmp/ccm-agent-$(printf %s "$other" | shasum | cut -c1-8)"
-  mkdir -p "$state"
-  TMPS+=("$state")
-  sleeper
-  echo "$SLEEPER" >"$state/app.pid"
-  printf '%s\n999999\nnever\n' "$other" >"$HOLDER"
-  echo "$HOME/elsewhere" >"$state/claude-sandbox"
-  [[ "$("$LANE" status)" == *"holder=free (stale"* ]] || fail "a copy on another sandbox counted: $("$LANE" status)"
-  echo "$SB" >"$state/claude-sandbox"
-  local rc=0
-  "$LANE" claim 2>/dev/null || rc=$?
-  [[ $rc == 2 ]] || fail "exit $rc"
-  [[ "$("$LANE" status)" == *"holder=$other"* ]] || fail "status"
-  echo "ok claim_refuses_a_holder_whose_copy_runs"
 }
 
 claim_takes_a_stale_holder() {
@@ -244,7 +224,7 @@ claim_needs_the_sandbox() {
 }
 
 for t in path_follows_xdg_then_home claim_names_the_worktree_and_sets_haiku claim_refuses_a_live_holder \
-  claim_refuses_a_holder_whose_copy_runs claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
+  claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
   a_dead_holders_lock_is_broken_at_once a_live_holders_lock_waits release_idle_keeps_a_running_claimer release_only_by_the_holder \
   reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account claim_needs_the_sandbox; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")

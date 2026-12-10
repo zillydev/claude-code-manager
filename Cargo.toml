@@ -4,9 +4,8 @@ members = [
     "crates/core",
     "crates/cli",
     "crates/query",
-    "crates/app",
 ]
-# client/ is its own workspace (the Rune client) until cutover; neither claims the other.
+# client/ is its own workspace (the Rune app); neither claims the other.
 exclude = ["client"]
 
 # Line tables keep panic and backtrace file:line for our crates; dependencies carry no debuginfo.

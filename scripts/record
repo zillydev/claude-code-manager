@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
 """Records a scenario: runs `claude` through scripts/claude-tap from a scratch cwd, plays the scenario's steps,
-and writes the capture through scripts/sanitize into crates/app/src/chat/testdata/<name>.jsonl.
+and writes the capture through scripts/sanitize into client/crates/ccm-core/tests/fixtures/claude-wire/<name>.jsonl.
 
   scripts/record <name | path/to/scenario.json> [--out PATH]
   scripts/record <scenario> --claude PROG --sandbox DIR [--out PATH]
@@ -9,7 +9,10 @@ Without --claude it runs the installed `claude` in the lane: it claims the agent
 claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. --claude runs any claude-speaking
 program on a sandbox of your own instead.
 
-A scenario (crates/app/src/chat/testdata/scenarios/<name>.json):
+The shared crates' own recordings and their scenarios live in crates/core/testdata/claude-wire/; record one there with
+--out and the scenario's path.
+
+A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.json):
 
   {"args": [...]         the command line, "{sid}" for the session id; default HOST_ARGS, the chat host's
    "env": {...}          added to HOST_ENV and the sandbox's CLAUDE_CONFIG_DIR
@@ -57,7 +60,7 @@ import time
 import uuid
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-DATA = os.path.join(CHECKOUT, "crates", "app", "src", "chat", "testdata")
+DATA = os.path.join(CHECKOUT, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
 HOST_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions", "--session-id", "{sid}"]
 HOST_ENV = {"CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1"}
 UPSTREAM = "api.anthropic.com"
@@ -80,18 +83,13 @@ def load_tap():
 TAP = load_tap()
 
 
-def guided_sandbox():
-    r = subprocess.run([os.path.join(CHECKOUT, "scripts", "guided.sh"), "paths"], capture_output=True, text=True)
-    return next((l[len("claude="):] for l in r.stdout.splitlines() if l.startswith("claude=")), None)
-
-
 def check_own_sandbox(path):
-    """A sandbox of the caller's own for --claude: never the real root, the lane's or the guided window's."""
+    """A sandbox of the caller's own for --claude: never the real root or the lane's."""
     if not TAP.is_sandbox(path):
         die("the sandbox must be an absolute Claude config dir apart from the real ~/.claude")
-    for other, what in ((TAP.lane_sandbox(), "the agents' sandbox (the lane)"), (guided_sandbox(), "the guided sandbox")):
-        if other and TAP.same(path, other):
-            die(f"--sandbox must not be {what}")
+    lane = TAP.lane_sandbox()
+    if lane and TAP.same(path, lane):
+        die("--sandbox must not be the agents' sandbox (the lane)")
 
 
 def logged_in(sandbox):
@@ -361,7 +359,7 @@ def main(argv):
         if lane:
             holder = TAP.lane_holder()
             if holder and TAP.same(holder, CHECKOUT):
-                die("this checkout already holds the lane (its agent copy?): stop it before recording")
+                die("this checkout already holds the lane (a live test or recording?): release it before recording")
             if subprocess.run([real_claude, "claim", "--pid", str(os.getpid())]).returncode != 0:
                 die("the lane is not free (scripts/real-claude.sh status)")
             claimed = True

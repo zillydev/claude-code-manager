@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # The message types `claude` may print and the control requests either side may send, from the Agent SDK's sdk.d.ts
-# at the installed `claude`'s version, into crates/app/src/chat/testdata/sdk-wire.txt.
+# at the installed `claude`'s version, into client/crates/ccm-core/tests/fixtures/claude-wire/sdk-wire.txt.
 USAGE="usage: scripts/sdk-wire.sh [--claude VERSION] [--from PACKAGE_DIR] [--out PATH] | --check
   (default)          npm pack the SDK matching \`claude --version\` (2.1.N is SDK 0.3.N; SDK_VERSION overrides)
   --claude VERSION   the SDK matching that claude instead
   --from DIR         an unpacked package (package.json, sdk.d.ts) instead of npm
-  --out PATH         write there instead of testdata/sdk-wire.txt
-  --check            fail unless sdk-wire.txt, the stand-in and every recording are for \`claude --version\`
+  --out PATH         write there instead of claude-wire/sdk-wire.txt
+  --check            fail unless sdk-wire.txt and every recording are for \`claude --version\`
 Fails when a member of a listed union is not a string literal, or when the package is for another claude."
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/.." && pwd -P)"
-OUT="$CHECKOUT/crates/app/src/chat/testdata/sdk-wire.txt"
+OUT="$CHECKOUT/client/crates/ccm-core/tests/fixtures/claude-wire/sdk-wire.txt"
 CLAUDE_VER=""
 FROM=""
 CHECK=""
@@ -33,12 +33,10 @@ import glob, json, os, re, sys
 checkout, installed = sys.argv[1:]
 if not installed:
     sys.exit("claude-version: no claude on PATH")
-data = os.path.join(checkout, "crates", "app", "src", "chat", "testdata")
+data = os.path.join(checkout, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
 found = {}
 header = open(os.path.join(data, "sdk-wire.txt")).readline()
 found["sdk-wire.txt"] = header.rsplit("claude ", 1)[-1].strip()
-m = re.search(r'^VERSION = "([^"]+)"', open(os.path.join(checkout, "scripts", "fake-claude")).read(), re.M)
-found["scripts/fake-claude"] = m and m.group(1)
 for path in sorted(glob.glob(os.path.join(data, "*.jsonl"))):
     with open(path) as f:
         first = json.loads(f.readline() or "{}")
@@ -49,14 +47,12 @@ for k, v in off.items():
 todo = []
 if "sdk-wire.txt" in off:
     todo.append("run scripts/sdk-wire.sh")
-if "scripts/fake-claude" in off:
-    todo.append(f"move scripts/fake-claude's VERSION to {installed}")
 stale = [k[:-len(".jsonl")] for k in off if k.endswith(".jsonl")]
 if stale:
     todo.append("re-record " + ", ".join(stale) + " (scripts/record <name>)")
 if todo:
     sys.exit("claude-version: " + "; ".join(todo))
-print(f"claude-version: sdk-wire.txt, the stand-in and {len(found) - 2} recordings are for claude {installed}")
+print(f"claude-version: sdk-wire.txt and {len(found) - 1} recordings are for claude {installed}")
 PY
   exit
 fi

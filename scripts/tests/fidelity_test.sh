@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The recording tools on scratch data: scripts/sdk-wire.sh on a made-up SDK package, scripts/sanitize on captures with
-# planted personal data, scripts/claude-tap and scripts/record driving scripts/fake-claude on a scratch config dir.
+# planted personal data, scripts/claude-tap and scripts/record driving a small claude stand-in on a scratch config dir.
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -315,12 +315,89 @@ check(r.returncode == 1, "the real name and home in text fail the check")
 said = (r.stdout + r.stderr).lower()
 check(not any(v.lower() in said for v in real), "the check never prints the real values")
 
-# --- claude-tap, around the stand-in and around a made-up program ---
+# --- claude-tap, around a stand-in ---
 part = "tap"
 import re, select, shutil, uuid
 TAP = os.path.join(checkout, "scripts", "claude-tap")
-FAKE = os.path.join(checkout, "scripts", "fake-claude")
-VERSION = re.search(r'^VERSION = "([^"]+)"', open(FAKE).read(), re.M).group(1)
+VERSION = "2.1.999"
+# Just enough of `claude -p --input-format stream-json` for the tap and record: initialize and set_model answered, a
+# turn per prompt written to the session file (with its cwd, as the real one does) and echoed, "ask …" asking an
+# AskUserQuestion, "hold …" streaming until an interrupt and "crash …" dying mid-turn.
+STUB = os.path.join(tmp, "stand-in", "claude")
+os.makedirs(os.path.dirname(STUB))
+with open(STUB, "w") as f:
+    f.write("""#!/usr/bin/env python3
+import json, os, re, sys, uuid
+args = sys.argv[1:]
+sid = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), None)
+cwd = os.getcwd()
+project = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+asked = 0
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+def ok(rid, response=None):
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": response or {}}})
+
+def file(obj):
+    os.makedirs(project, exist_ok=True)
+    with open(os.path.join(project, sid + ".jsonl"), "a") as f:
+        f.write(json.dumps({**obj, "sessionId": sid, "cwd": cwd}) + "\\n")
+
+def state(name):
+    out({"type": "system", "subtype": "session_state_changed", "state": name, "session_id": sid})
+
+def reply(text, uid, subtype="success"):
+    if subtype == "success":
+        message = {"role": "assistant", "content": [{"type": "text", "text": text}]}
+        file({"type": "assistant", "uuid": str(uuid.uuid4()), "message": message})
+        out({"type": "assistant", "message": message, "session_id": sid})
+    out({"type": "result", "subtype": subtype, "is_error": subtype != "success", "result": text, "session_id": sid})
+    out({"type": "command_lifecycle", "command_uuid": uid, "state": "completed"})
+    state("idle")
+
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line.strip() else None
+
+def turn(msg):
+    global asked
+    text, uid = msg["message"]["content"], msg.get("uuid") or str(uuid.uuid4())
+    file({"type": "user", "uuid": uid, "message": msg["message"]})
+    out({**msg, "isReplay": True})
+    state("running")
+    if text.startswith("crash"):
+        print("claude: crashed mid-turn", file=sys.stderr, flush=True)
+        sys.exit(1)
+    if text.startswith("ask"):
+        asked += 1
+        rid = f"ask-{asked}"
+        question = {"question": "Which one?", "header": "Pick", "multiSelect": False,
+                    "options": [{"label": "Alpha", "description": "a"}, {"label": "Beta", "description": "b"}]}
+        out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool",
+             "tool_name": "AskUserQuestion", "input": {"questions": [question]}}})
+        while (got := read()) and not (got.get("type") == "control_response" and got["response"]["request_id"] == rid):
+            pass
+        return reply("Answered.", uid)
+    if text.startswith("hold"):
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hel"}},
+             "session_id": sid})
+        while (got := read()) and not (got.get("type") == "control_request" and got["request"]["subtype"] == "interrupt"):
+            pass
+        if got:
+            ok(got["request_id"])
+        return reply("", uid, "error_during_execution")
+    reply("Echo: " + text, uid)
+
+while (msg := read()) is not None:
+    if msg.get("type") == "control_request":
+        info = {"claude_code_version": "%s", "commands": [], "models": []} if msg["request"]["subtype"] == "initialize" else None
+        ok(msg["request_id"], info)
+    elif msg.get("type") == "user":
+        turn(msg)
+""" % VERSION)
+os.chmod(STUB, 0o755)
 HOST = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
         "--dangerously-skip-permissions"]
@@ -381,7 +458,7 @@ def capture_of(path):
 
 sid = str(uuid.uuid4())
 cap1 = os.path.join(tmp, "tap-1.jsonl")
-t = Tapped([*HOST, "--session-id", sid], base_env | {"CM_TAP_BIN": FAKE, "CM_TAP_OUT": cap1})
+t = Tapped([*HOST, "--session-id", sid], base_env | {"CM_TAP_BIN": STUB, "CM_TAP_OUT": cap1})
 t.send({"type": "control_request", "request_id": "i1", "request": {"subtype": "initialize"}})
 turn(t, sid, "hello there")
 code, err = t.close()
@@ -401,7 +478,7 @@ ts = [r["t"] for r in recs]
 check(ts == sorted(ts) and ts[0] == 0, "times only grow")
 
 cap2 = os.path.join(tmp, "tap-2.jsonl")
-t = Tapped([*HOST, "--resume", sid], base_env | {"CM_TAP_BIN": FAKE, "CM_TAP_OUT": cap2})
+t = Tapped([*HOST, "--resume", sid], base_env | {"CM_TAP_BIN": STUB, "CM_TAP_OUT": cap2})
 t.send({"type": "control_request", "request_id": "i1", "request": {"subtype": "initialize"}})
 before = len(open(session).read().splitlines())
 turn(t, sid, "and again")
@@ -410,7 +487,7 @@ recs, by = capture_of(cap2)
 check(by("file") == open(session).read().splitlines()[before:], "a resume records only the lines it appends")
 
 cap3 = os.path.join(tmp, "tap-3.jsonl")
-t = Tapped([*HOST, "--session-id", str(uuid.uuid4())], base_env | {"CM_TAP_BIN": FAKE, "CM_TAP_OUT": cap3})
+t = Tapped([*HOST, "--session-id", str(uuid.uuid4())], base_env | {"CM_TAP_BIN": STUB, "CM_TAP_OUT": cap3})
 t.send({"type": "control_request", "request_id": "i1", "request": {"subtype": "initialize"}})
 t.send({"type": "user", "uuid": str(uuid.uuid4()), "session_id": "x", "parent_tool_use_id": None,
         "message": {"role": "user", "content": "crash now"}})
@@ -419,23 +496,11 @@ recs, by = capture_of(cap3)
 check(code == 1 and "crashed mid-turn" in err, f"a crash's code and stderr pass through: {code} {err!r}")
 check(any("crashed mid-turn" in l for l in by("stderr")), "stderr lines are recorded")
 
-# In the agent copy the tap writes <state dir>/taps/<sid>-<n>.jsonl, a new n per run.
-state = os.path.join(tmp, "copy-state")
-copy_env = base_env | {"CM_TAP_BIN": FAKE, "CM_AGENT": "1", "CLAUDE_CODE_MANAGER_CONFIG_DIR": os.path.join(state, "config")}
-for n in (1, 2):
-    t = Tapped([*HOST, "--resume", sid], copy_env)
-    t.send({"type": "control_request", "request_id": "i1", "request": {"subtype": "initialize"}})
-    t.close()
-check(sorted(os.listdir(os.path.join(state, "taps"))) == [f"{sid}-1.jsonl", f"{sid}-2.jsonl"], "taps/<sid>-<n>.jsonl")
-r = run(TAP, "-p", env={k: v for k, v in base_env.items()} | {"CM_TAP_BIN": FAKE}, cwd=work, input="")
-check(r.returncode != 0 and "CM_TAP_OUT" in r.stderr, f"outside the copy without CM_TAP_OUT it refuses: {r.stderr}")
+r = run(TAP, "-p", env={k: v for k, v in base_env.items()} | {"CM_TAP_BIN": STUB}, cwd=work, input="")
+check(r.returncode != 0 and "CM_TAP_OUT" in r.stderr, f"without CM_TAP_OUT it refuses: {r.stderr}")
 
-# Any claude-speaking program, as the stand-in of a copy of the tap: it writes a subagent file and ends without a
-# newline.
-tap_copy = os.path.join(tmp, "tap-copy")
-os.makedirs(tap_copy)
-shutil.copy(TAP, tap_copy)
-prog = os.path.join(tap_copy, "fake-claude")
+# Any claude-speaking program: it writes a subagent file and ends without a newline.
+prog = os.path.join(tmp, "made-up-claude")
 with open(prog, "w") as f:
     f.write("""#!/usr/bin/env python3
 import json, os, sys
@@ -451,7 +516,7 @@ sys.stdout.write('{"type":"result","subtype":"success"}')
 os.chmod(prog, 0o755)
 sid2 = str(uuid.uuid4())
 cap4 = os.path.join(tmp, "tap-4.jsonl")
-t = Tapped(["--session-id", sid2], base_env | {"CM_TAP_BIN": prog, "CM_TAP_OUT": cap4}, os.path.join(tap_copy, "claude-tap"))
+t = Tapped(["--session-id", sid2], base_env | {"CM_TAP_BIN": prog, "CM_TAP_OUT": cap4})
 t.until(lambda l: l.get("type") == "control_response")
 t.send({"type": "user"})
 code, _ = t.close()
@@ -463,20 +528,19 @@ check(by("file") == ['{"isSidechain":true,"agentId":"a1"}'] and recs[order.index
 check(order.index("file") < order.index("stdin"), f"a file line is recorded as it lands: {order}")
 check(by("stdout")[-1] == '{"type":"result","subtype":"success"}', "a last line without a newline is kept")
 
-# The tap's own fence: a sandbox, a cwd below the home, and only the stand-in or, in this checkout's lane, the real
-# claude. A refusal runs nothing and writes nothing.
+# The tap's own fence: a sandbox, a cwd below the home, and the real claude only in this checkout's lane. A refusal
+# runs nothing and writes nothing.
 part = "tap-refusals"
 refused_out = os.path.join(tmp, "refused.jsonl")
 real_root = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude")
 os.makedirs(os.path.join(tmp, "notes"), exist_ok=True)
 cases = [
-    ("no config dir", {k: v for k, v in base_env.items() if k != "CLAUDE_CONFIG_DIR"} | {"CM_TAP_BIN": FAKE}, work, "CLAUDE_CONFIG_DIR"),
-    ("a relative config dir", base_env | {"CLAUDE_CONFIG_DIR": "config", "CM_TAP_BIN": FAKE}, work, "CLAUDE_CONFIG_DIR"),
-    ("the real root", base_env | {"CLAUDE_CONFIG_DIR": real_root, "CM_TAP_BIN": FAKE}, work, "CLAUDE_CONFIG_DIR"),
-    ("inside the real root", base_env | {"CLAUDE_CONFIG_DIR": os.path.join(real_root, "x"), "CM_TAP_BIN": FAKE}, work, "CLAUDE_CONFIG_DIR"),
-    ("the home as cwd", base_env | {"CM_TAP_BIN": FAKE}, tmp, "home directory"),
-    ("/ as cwd", base_env | {"CM_TAP_BIN": FAKE}, "/", "home directory"),
-    ("another program", base_env | {"CM_TAP_BIN": "/bin/cat"}, work, "neither"),
+    ("no config dir", {k: v for k, v in base_env.items() if k != "CLAUDE_CONFIG_DIR"} | {"CM_TAP_BIN": STUB}, work, "CLAUDE_CONFIG_DIR"),
+    ("a relative config dir", base_env | {"CLAUDE_CONFIG_DIR": "config", "CM_TAP_BIN": STUB}, work, "CLAUDE_CONFIG_DIR"),
+    ("the real root", base_env | {"CLAUDE_CONFIG_DIR": real_root, "CM_TAP_BIN": STUB}, work, "CLAUDE_CONFIG_DIR"),
+    ("inside the real root", base_env | {"CLAUDE_CONFIG_DIR": os.path.join(real_root, "x"), "CM_TAP_BIN": STUB}, work, "CLAUDE_CONFIG_DIR"),
+    ("the home as cwd", base_env | {"CM_TAP_BIN": STUB}, tmp, "home directory"),
+    ("/ as cwd", base_env | {"CM_TAP_BIN": STUB}, "/", "home directory"),
 ]
 real = shutil.which("claude")
 if real:
@@ -484,8 +548,23 @@ if real:
 for what, env, cwd, said in cases:
     r = run(TAP, "-p", "--session-id", str(uuid.uuid4()), env=env | {"CM_TAP_OUT": refused_out}, cwd=cwd, input="")
     check(r.returncode == 2 and said in r.stderr and not os.path.exists(refused_out), f"{what} is refused: {r.returncode} {r.stderr}")
+# A bare CM_TAP_BIN names what PATH runs, so `claude` is the real claude (any `claude` on PATH counts) and off the lane.
+named = os.path.join(tmp, "named-bin")
+os.makedirs(named)
+ran_marker = os.path.join(tmp, "bare-claude-ran")
+with open(os.path.join(named, "claude"), "w") as f:
+    f.write(f"#!/bin/sh\ntouch '{ran_marker}'\n")
+os.chmod(os.path.join(named, "claude"), 0o755)
+for bare in ("claude", "./claude"):
+    for leftover in (ran_marker, refused_out):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    r = run(TAP, "-p", "--session-id", str(uuid.uuid4()), cwd=named if bare.startswith("./") else work, input="",
+            env=base_env | {"PATH": named + os.pathsep + base_env["PATH"], "CM_TAP_BIN": bare, "CM_TAP_OUT": refused_out})
+    check(r.returncode == 2 and "lane" in r.stderr and not os.path.exists(ran_marker) and not os.path.exists(refused_out),
+          f"CM_TAP_BIN={bare} off the lane is refused before anything runs: {r.returncode} {r.stderr}")
 r = subprocess.run([TAP, *HOST, "--session-id", str(uuid.uuid4())], cwd=work, stdin=subprocess.DEVNULL, capture_output=True,
-                   text=True, timeout=20, env=base_env | {"CM_TAP_BIN": FAKE, "CM_TAP_OUT": refused_out})
+                   text=True, timeout=20, env=base_env | {"CM_TAP_BIN": STUB, "CM_TAP_OUT": refused_out})
 check(r.returncode == 0, f"stdin from /dev/null is no stdin, not a crash: {r.returncode} {r.stderr}")
 
 # --- record, driving the stand-in ---
@@ -511,7 +590,7 @@ rec_out = os.path.join(tmp, "ask-then-stop.jsonl")
 rec_tmp = os.path.join(tmp, "rec-tmp")
 os.makedirs(rec_tmp)
 rec_env = {k: v for k, v in base_env.items() if k != "CLAUDE_CONFIG_DIR"} | {"TMPDIR": rec_tmp}
-r = run(RECORD, scenario, "--claude", FAKE, "--sandbox", rec_config, "--out", rec_out, env=rec_env)
+r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", rec_out, env=rec_env)
 check(r.returncode == 0, f"record exits 0: {r.stdout} {r.stderr}")
 recs, by = capture_of(rec_out) if os.path.exists(rec_out) else ([{}], lambda k: [])
 meta = recs[0].get("meta", {})
@@ -544,7 +623,7 @@ json.dump({"steps": [
     {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "accept_requests": True},
 ]}, open(accept_sc, "w"))
 accept_out = os.path.join(tmp, "accept.jsonl")
-r = run(RECORD, accept_sc, "--claude", FAKE, "--sandbox", rec_config, "--out", accept_out, env=rec_env)
+r = run(RECORD, accept_sc, "--claude", STUB, "--sandbox", rec_config, "--out", accept_out, env=rec_env)
 check(r.returncode == 0, f"accept_all and accept_requests: {r.stderr}")
 if r.returncode == 0:
     recs, by = capture_of(accept_out)
@@ -582,23 +661,20 @@ for bad in ("../escape.txt", "/tmp/escape.txt", "sub/../../escape.txt"):
     except SystemExit:
         pass
 check(not os.path.exists(os.path.join(tmp, "escape.txt")), "nothing is written outside the cwd")
-r = run(RECORD, scenario, "--claude", FAKE, "--sandbox", os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"),
+r = run(RECORD, scenario, "--claude", STUB, "--sandbox", os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"),
         "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
 check(r.returncode == 2 and "apart from the real" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
       f"record refuses the real config dir: {r.stderr}")
 json.dump({"timeout": 1, "steps": [{"send": "prompt", "text": "hello"}, {"wait": {"type": "never"}}]}, open(scenario, "w"))
-r = run(RECORD, scenario, "--claude", FAKE, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
+r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
 check(r.returncode == 1 and "no line matching" in r.stderr, f"a wait that never matches fails: {r.stderr}")
 check(os.listdir(rec_tmp) == [], f"record leaves no scratch behind: {os.listdir(rec_tmp)}")
 
-# record's own fence: never the real claude under --claude, never the lane's or the guided sandbox as --sandbox.
+# record's own fence: never the real claude under --claude, never the lane's sandbox as --sandbox.
 part = "record-refusals"
 lane_path = subprocess.run([os.path.join(checkout, "scripts", "real-claude.sh"), "path"], capture_output=True, text=True).stdout.strip()
-guided_path = next(l[7:] for l in subprocess.run([os.path.join(checkout, "scripts", "guided.sh"), "paths"], capture_output=True,
-                                                 text=True).stdout.splitlines() if l.startswith("claude="))
 never = os.path.join(tmp, "never.jsonl")
-refusals = [("the lane's sandbox", ["--claude", FAKE, "--sandbox", lane_path], "agents' sandbox"),
-            ("the guided sandbox", ["--claude", FAKE, "--sandbox", guided_path], "guided sandbox")]
+refusals = [("the lane's sandbox", ["--claude", STUB, "--sandbox", lane_path], "agents' sandbox")]
 if real:
     refusals.append(("the real claude", ["--claude", real, "--sandbox", rec_config], "must not be the real claude"))
 for what, args, said in refusals:

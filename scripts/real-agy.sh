@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The agents' agy home, where agents run the real `agy` (scripts/agent-app.sh --real-agy); one holder, by worktree.
+# The agents' agy home, where agents run the real `agy` (client/scripts/live-tests.sh, store fixtures); one holder, by
+# worktree.
 # login|claim [--pid PID]|release [--idle]|reset|status|holder|path|root
 set -euo pipefail
 
@@ -9,7 +10,6 @@ CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
 # never reads or writes the user's own Keychain item.
 LANE_SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/agy-home"
 LANE_HOLDER="${LANE_SANDBOX%/*}/agy-holder"
-LANE_MARK=agy-home
 LANE_LOGIN="$CHECKOUT/scripts/real-agy.sh login"
 ROOT="$LANE_SANDBOX/.gemini/antigravity-cli"
 

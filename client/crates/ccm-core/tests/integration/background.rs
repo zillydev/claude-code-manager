@@ -1,5 +1,5 @@
 //! Work that outlives its turn, on the installed Claude: a backgrounded `sleep` keeps the session `Running` (the
-//! sidebar's `Event::Activity` and `session-status.rune.json`) after Claude reports itself idle, and both clear once the
+//! sidebar's `Event::Activity` and `session-status.json`) after Claude reports itself idle, and both clear once the
 //! sleep exits; a quit while one sleeps reaps it with the rest of the CLI's process group.
 
 use ccm_core::timing;
@@ -25,14 +25,14 @@ fn state_at(rig: &Rig, to: usize) -> Option<SessionState> {
     })
 }
 
-/// Waits until `session-status.rune.json` shows the session in a state `want` accepts.
+/// Waits until `session-status.json` shows the session in a state `want` accepts.
 fn published(rig: &Rig, what: &str, want: impl Fn(Option<Indicator>) -> bool) {
     let mut last = None;
     let shown = timing::poll_until(timing::REAL_CLI_EVENT, || {
         last = rig.published_state();
         want(last)
     });
-    assert!(shown, "session-status.rune.json never showed the session {what}: last {last:?}");
+    assert!(shown, "session-status.json never showed the session {what}: last {last:?}");
 }
 
 pub fn keeps_running_past_idle() {

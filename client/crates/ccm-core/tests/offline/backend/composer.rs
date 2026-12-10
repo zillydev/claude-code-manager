@@ -79,8 +79,7 @@ fn a_draft_written_as_the_app_quits_still_lands_and_the_providers_info_is_cached
     let s = rig.new_session(Provider::Claude);
     rig.prompt(&s, "hello");
     rig.chat_until(&s, "the turn's end", ended);
-    let infos =
-        std::fs::read_to_string(rig.dirs().config.join("chat-info.rune.json")).unwrap_or_else(|e| panic!("chat-info.rune.json: {e}"));
+    let infos = std::fs::read_to_string(rig.dirs().config.join("chat-info.json")).unwrap_or_else(|e| panic!("chat-info.json: {e}"));
     assert!(infos.contains("\"claude\"") && infos.contains("2.1.332"), "{infos}");
 
     rig.send(Command::OpenInZed { dir: rig.dirs().work.display().to_string() });
@@ -111,13 +110,34 @@ fn a_draft_written_as_the_app_quits_still_lands_and_the_providers_info_is_cached
 fn a_session_never_hosted_answers_the_info_cached_by_an_earlier_run() {
     let cached = r#"{"claude": {"provider": "claude", "version": "2.1.332", "models": [], "commands":
         [{"name": "compact", "description": "Compact", "argument_hint": null}], "modes": [], "account": null}}"#;
-    let mut rig = Rig::with(|dirs, _| std::fs::write(dirs.config.join("chat-info.rune.json"), cached).unwrap_or_else(|e| panic!("{e}")));
+    let mut rig = Rig::with(|dirs, _| std::fs::write(dirs.config.join("chat-info.json"), cached).unwrap_or_else(|e| panic!("{e}")));
     let s = rig.new_session(Provider::Claude);
     rig.chat(&s, ChatCommand::Snapshot);
     let envelope = rig.chat_until(&s, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
     let ChatEvent::Snapshot { snapshot } = envelope.event else { panic!() };
     let commands: Vec<String> = snapshot.info.map(|i| i.commands.into_iter().map(|c| c.name).collect()).unwrap_or_default();
     assert_eq!(commands, ["compact"], "the `/` menu works before the first send");
+}
+
+#[test]
+fn the_backend_reads_the_rune_named_info_cache_and_saves_the_next_one_as_chat_info_json() {
+    let cached = r#"{"claude": {"provider": "claude", "version": "2.1.300", "models": [], "commands":
+        [{"name": "compact", "description": "Compact", "argument_hint": null}], "modes": [], "account": null}}"#;
+    let mut rig = Rig::with(|dirs, _| std::fs::write(dirs.config.join("chat-info.rune.json"), cached).unwrap_or_else(|e| panic!("{e}")));
+    let s = rig.new_session(Provider::Claude);
+    rig.chat(&s, ChatCommand::Snapshot);
+    let envelope = rig.chat_until(&s, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
+    let ChatEvent::Snapshot { snapshot } = envelope.event else { panic!() };
+    assert_eq!(snapshot.info.and_then(|i| i.version).as_deref(), Some("2.1.300"), "read from chat-info.rune.json");
+    assert!(!rig.dirs().config.join("chat-info.json").exists());
+
+    rig.window(MAIN);
+    rig.prompt(&s, "hello");
+    rig.chat_until(&s, "the turn's end", ended);
+    let infos = std::fs::read_to_string(rig.dirs().config.join("chat-info.json")).unwrap_or_else(|e| panic!("chat-info.json: {e}"));
+    assert!(infos.contains("2.1.332"), "the host's report goes to chat-info.json: {infos}");
+    let old = std::fs::read_to_string(rig.dirs().config.join("chat-info.rune.json")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(old, cached, "chat-info.rune.json is left as it was");
 }
 
 #[test]

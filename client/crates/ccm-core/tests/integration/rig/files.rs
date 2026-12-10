@@ -1,5 +1,5 @@
 //! What the rig reads and writes on disk: the session's file in its sandbox (Codex's rollout, archived or not, too), the backend's own `pending.json`,
-//! `chat-info.rune.json` and `session-status.rune.json`. The backend writes its files before it hands back the events
+//! `chat-info.json` and `session-status.json`. The backend writes its files before it hands back the events
 //! of the same pass, so an event already seen means its write is on disk.
 
 use std::collections::BTreeMap;
@@ -71,21 +71,21 @@ impl Rig {
             .collect()
     }
 
-    /// Each provider's info as the backend cached it in `chat-info.rune.json`.
+    /// Each provider's info as the backend cached it in `chat-info.json`.
     pub fn cached_infos(&self) -> BTreeMap<Provider, ChatInfo> {
         let path = ConfigDir::new(self.config_path()).chat_info_json();
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}: {text}", path.display()))
     }
 
-    /// Turns on `integrations.publishStatus`, so the backend writes `session-status.rune.json`.
+    /// Turns on `integrations.publishStatus`, so the backend writes `session-status.json`.
     pub fn publish_status(&self) {
         let mut settings = Config::default();
         settings.integrations.publish_status = true;
         self.send(Command::SaveSettings(settings));
     }
 
-    /// The session's state as `session-status.rune.json` shows it now; `None` while the file or its entry is missing.
+    /// The session's state as `session-status.json` shows it now; `None` while the file or its entry is missing.
     pub fn published_state(&self) -> Option<Indicator> {
         let text = std::fs::read_to_string(ConfigDir::new(self.config_path()).status_json(false)).ok()?;
         let doc: StatusDoc = serde_json::from_str(&text).ok()?;

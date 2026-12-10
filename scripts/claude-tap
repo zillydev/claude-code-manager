@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-"""Runs `claude` with this program's arguments and records what passes, for a chat host's CM_CLAUDE_BIN.
+"""Runs `claude` with this program's arguments and records what passes: the capture scripts/record plays a scenario into.
 
 Every stdin, stdout and stderr line, and every line appended to the session file and its subagent files under
 $CLAUDE_CONFIG_DIR/projects/, is written in the recording format: {"t": <ms since spawn>, "<stream>": "<raw line>"},
@@ -7,12 +7,12 @@ file lines with "path" relative to the project dir, after a first line {"t": 0, 
 "args", "env"}}. Bytes pass through unchanged; the tap exits with the program's code.
 
   CM_TAP_BIN       the program to run (default: `claude` on PATH)
-  CM_TAP_OUT       the file to write (default: <copy state dir>/taps/<sid>-<n>.jsonl in the agent copy)
+  CM_TAP_OUT       the file to write
   CM_TAP_SCENARIO  meta.scenario
 
-It runs this checkout's scripts/fake-claude, or the real `claude` only in this checkout's lane (scripts/real-claude.sh
-claimed here, CLAUDE_CONFIG_DIR its sandbox), and refuses anything else, a CLAUDE_CONFIG_DIR that is not a sandbox,
-and a cwd that is the home directory or above it.
+It runs the real `claude` only in this checkout's lane (scripts/real-claude.sh claimed here, CLAUDE_CONFIG_DIR its
+sandbox) and any other program as a stand-in, and refuses a CLAUDE_CONFIG_DIR that is not a sandbox and a cwd that is
+the home directory or above it.
 
 meta.claude is the version the program reports in its first line carrying `claude_code_version`, so the tap holds
 its first lines until that one arrives. meta.env keeps CLAUDE*, ANTHROPIC* and CM_* variables, never one naming a
@@ -32,7 +32,6 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 CHECKOUT = os.path.dirname(HERE)
-STAND_IN = os.path.join(HERE, "fake-claude")
 LANE = os.path.join(HERE, "real-claude.sh")
 SECRET = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|AUTH|CREDENTIAL", re.I)
 KEPT_ENV = re.compile(r"^(CLAUDE|ANTHROPIC|CM_)")
@@ -63,8 +62,8 @@ def real_home():
 
 
 def is_sandbox(given):
-    """The stand-in's rule (scripts/fake-claude is_sandbox): absolute, and neither inside nor around the real root,
-    links resolved, the real root found from the account's home."""
+    """Absolute, and neither inside nor around the real root, links resolved, the real root found from the account's
+    home."""
     if not given or not os.path.isabs(given):
         return False
     real = os.path.realpath(os.path.join(real_home(), ".claude"))
@@ -112,10 +111,8 @@ def refusal(program, config, cwd):
     for home in {real_home(), os.environ.get("HOME") or real_home()}:
         if identity(os.path.realpath(cwd)) in map(identity, lineage(os.path.realpath(home))):
             return "the cwd must not be the home directory or one above it"
-    if os.path.realpath(program) == os.path.realpath(STAND_IN):
-        return None
     if not is_real_claude(program):
-        return f"{program} is neither this checkout's scripts/fake-claude nor the real claude"
+        return None
     lane = lane_sandbox()
     # The lane's path first: it is cheap, and `status` runs claude to check the login.
     if not lane or not same(config, lane) or not (holder := lane_holder()) or not same(holder, CHECKOUT):
@@ -130,22 +127,8 @@ def session_id(args):
     return None
 
 
-def out_path(sid):
-    if os.environ.get("CM_TAP_OUT"):
-        return os.environ["CM_TAP_OUT"]
-    app_config = os.environ.get("CLAUDE_CODE_MANAGER_CONFIG_DIR")
-    if os.environ.get("CM_AGENT") != "1" or not app_config:
-        sys.exit("claude-tap: set CM_TAP_OUT, or run in the agent copy, which taps to <state dir>/taps/")
-    taps = os.path.join(os.path.dirname(app_config.rstrip("/")), "taps")
-    os.makedirs(taps, exist_ok=True)
-    n = 1
-    while True:
-        path = os.path.join(taps, f"{sid or 'no-session'}-{n}.jsonl")
-        try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            return path
-        except FileExistsError:
-            n += 1
+def out_path():
+    return os.environ.get("CM_TAP_OUT") or sys.exit("claude-tap: set CM_TAP_OUT to the file to write")
 
 
 class Tap:
@@ -260,14 +243,15 @@ class Tap:
 
 def main():
     args = sys.argv[1:]
-    target = os.environ.get("CM_TAP_BIN") or shutil.which("claude")
-    if not target:
-        sys.exit("claude-tap: no claude on PATH; set CM_TAP_BIN")
+    target = os.environ.get("CM_TAP_BIN") or "claude"
+    # A bare name runs what PATH finds, so the fence must judge that program, not a file of that name in the cwd.
+    if os.sep not in target:
+        target = shutil.which(target) or sys.exit(f"claude-tap: no {target} on PATH; set CM_TAP_BIN")
     why = refusal(target, os.environ.get("CLAUDE_CONFIG_DIR", ""), os.getcwd())
     if why:
         print(f"claude-tap: {why}", file=sys.stderr)
         sys.exit(2)
-    tap = Tap(args, out_path(session_id(args)))
+    tap = Tap(args, out_path())
     stdin_fd = sys.stdin.fileno()
     open_fds = {}
     try:

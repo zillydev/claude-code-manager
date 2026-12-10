@@ -44,7 +44,7 @@ fn a_cold_snapshot_asks_each_provider_once_and_caches_what_it_says() {
     factory.answer(Ok(ChatInfo { session: Some(one.clone()), ..claude_info() }));
     let said = h.until("the provider's info", |e| matches!(e, Event::ProviderInfo { .. }));
     assert_eq!(said, Event::ProviderInfo { info: claude_info() }, "without a session");
-    let saved = InfoStore::new(h.dir.path().join("chat-info.rune.json")).load().unwrap_or_else(|e| panic!("{e}"));
+    let saved = InfoStore::new(h.dir.path().join("chat-info.json")).load().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(saved.get(&Provider::Claude), Some(&claude_info()), "kept for the next run");
     assert_eq!(snapshot(&mut h, &two).info, Some(claude_info()));
     assert!(factory.probes().is_empty(), "a cache with models is never asked again");
@@ -207,7 +207,7 @@ fn a_cache_from_before_resolved_aliases_is_shown_then_asked_again_once() {
         default_effort: None,
     };
     let old = ChatInfo { models: vec![alias(None)], default_model: Some("claude-opus-5-5".into()), ..claude_info() };
-    let store = InfoStore::new(h.dir.path().join("chat-info.rune.json"));
+    let store = InfoStore::new(h.dir.path().join("chat-info.json"));
     store.save(&[(Provider::Claude, old.clone()), (Provider::Agy, agy_models())].into()).unwrap_or_else(|e| panic!("{e}"));
     h.hosts.load_infos();
     h.window(MAIN);

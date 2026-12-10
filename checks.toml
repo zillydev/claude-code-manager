@@ -2,8 +2,6 @@
 # A correction a pattern can catch becomes a [[rule]], not an AGENTS.md line. Rules skip comments unless `raw = true`.
 
 [allow]
-timers = ["crates/app/frontend/src/lib/time.ts"]
-tauri-listen = ["crates/app/frontend/src/lib/unlisten.ts"]
 rust-sleeps = ["client/crates/ccm-core/src/timing.rs"]
 # Each closes the handle before it returns.
 rust-test-held-append = ["client/crates/ccm-ui/tests/support/mod.rs", "client/crates/ccm-core/tests/offline/store.rs"]
@@ -13,39 +11,6 @@ rust-test-gpu-slot = [
   "client/crates/ccm-ui/tests/offline/cheatsheet/transcript.rs",
   "client/crates/ccm-ui/tests/offline/transcript/capture.rs",
 ]
-
-[[rule]]
-id = "timers"
-pattern = '\b(setTimeout|setInterval|requestAnimationFrame|requestIdleCallback)\s*\('
-include = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
-exclude = ["**/*.test.*", "**/*.spec.*", "**/*.config.*", "**/dist/**", "**/node_modules/**"]
-message = """
-A timer orders work by waiting, and the next change copies it as the pattern. Fix the cause instead:
-derive the value during render, react to the event that says the thing is ready (ResizeObserver,
-onTransitionEnd, the awaited command), or let React schedule it. A delay that is itself the requirement
-(a debounce, a "Copied" flash, a retry backoff) goes through the one timing helper, lib/time.ts.
-"""
-
-[[rule]]
-id = "tauri-listen"
-pattern = '''from\s+["']@tauri-apps/api/event["']|\.listen\s*(<[^>]*>)?\s*\('''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*"]
-message = """
-Listen for Tauri events with subscribe() from src/lib/unlisten.ts, and stop with its off(). Tauri resolves
-listen() before the page has registered the id, so unlistening straight away (StrictMode's mount→cleanup,
-a panel closed at once) throws an unhandled error and leaves the listener on the backend.
-"""
-
-[[rule]]
-id = "hover-reveal"
-pattern = '''group-hover:visible'''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*", "crates/app/frontend/src/components/Dropdown.tsx"]
-message = """
-Reveal hover-only controls with hoverRevealClass from src/components/Dropdown.tsx. A hand-written
-`invisible group-hover:visible` also hides any Dropdown menu opened inside it once the pointer leaves the row.
-"""
 
 [[rule]]
 id = "background-stdin-feeder"
@@ -104,81 +69,17 @@ plain `trap cleanup EXIT` leaves the trap's last status as the subshell's, so a 
 """
 
 [[rule]]
-id = "chat-pane-colour"
-pattern = '''#[0-9a-fA-F]{3}\b|#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{8}\b|\btext-white\b'''
-include = [
-  "crates/app/frontend/src/components/Composer.tsx",
-  "crates/app/frontend/src/components/ComposerDock.tsx",
-  "crates/app/frontend/src/components/NewSessionScreen.tsx",
-  "crates/app/frontend/src/components/LiveArea.tsx",
-  "crates/app/frontend/src/components/QuestionCard.tsx",
-  "crates/app/frontend/src/components/PermissionCard.tsx",
-  "crates/app/frontend/src/components/KeysList.tsx",
-  "crates/app/frontend/src/components/atoms/**",
-]
-exclude = ["**/*.test.*", "crates/app/frontend/src/components/atoms/Button.tsx"]
-message = """
-Use atoms/Button for an accent button (it owns the white-on-accent text) and the theme's var(--color-*)
-variables for every other colour. A hex colour or text-white in the chat pane breaks one of the themes.
-"""
-
-[[rule]]
-id = "raw-overlay"
-pattern = '''\bfixed\b[^"'`]*\binset-0\b|\binset-0\b[^"'`]*\bfixed\b'''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*", "crates/app/frontend/src/components/atoms/Modal.tsx"]
-message = """
-Render a full-window overlay with components/atoms/Modal.tsx: it closes only on a click pressed and released on the
-backdrop (lib/backdropDismiss.ts), so a text selection dragged out of the dialog keeps it open, and takes Esc through
-lib/escStack.ts, so the innermost overlay closes first and a data-esc-local field keeps its own Esc.
-"""
-
-[[rule]]
-id = "raw-z-index"
-pattern = '''\bz-\d+\b|\bz-\[(?!var\(--z-)|\b(?:zIndex|z-index)\s*[:=](?!\s*["'`]?var\(--z-)'''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*"]
-message = """
-Stack a layer with one of the --z-* tokens in src/index.css (`z-[var(--z-menu)]`, `z-index: var(--z-popover)`), adding
-a token there when none names it. A bare number has no order against the others: a menu opened inside a modal or the
-rebuild toast ends up underneath it.
-"""
-
-[[rule]]
-id = "session-alias-display"
-pattern = '''sessions\[[^\]]*\]\??\.alias\b'''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*", "crates/app/frontend/src/lib/sessionMeta.ts"]
-message = """
-Show a session's name through sessionTitle, forkLabel or sessionLines in src/lib/sessionMeta.ts, and ask
-sessionAlias there whether it has one: they trim the alias and fall back to the title, so a whitespace alias never
-shows a blank name. Only a rename field's draft reads the raw alias, from the session's entry.
-"""
-
-[[rule]]
-id = "navigator-clipboard"
-pattern = '''\bnavigator\.clipboard\b'''
-include = ["crates/app/frontend/src/**"]
-exclude = ["**/*.test.*"]
-message = """
-Copy text through copyText() from src/lib/clipboard.ts (the copy_text Rust command), not navigator.clipboard:
-WKWebView blocks navigator.clipboard on tauri://localhost in the bundled macOS app, so writes fail silently.
-"""
-
-[[rule]]
 id = "cache-dir"
 pattern = '''\bdefault_cache_dir\s*\(|\bdirs::cache_dir\s*\(|\bDiscoverCache::in_dir\s*\('''
 include = ["crates/**/*.rs"]
 exclude = [
   "crates/core/src/store/paths.rs",
   "crates/core/src/store/discover_cache/**",
-  "crates/app/src/cache_dir.rs",
   "crates/cli/src/sessions.rs",
 ]
 message = """
-Resolve a cache dir through app::cache_dir::discover_cache_dir in the app (the agent and guided copies only ever get
-their sandbox's) or paths::default_cache_dir in the CLI. Tests use DiscoverCache::in_memory() or a temp dir, never
-the user's own cache.
+Resolve a cache dir through paths::default_cache_dir in the CLI's sessions.rs, or take one from the caller (the Rune
+app's RealConfig.cache_dir). Tests use DiscoverCache::in_memory() or a temp dir, never the user's own cache.
 """
 
 # Rust client (client/): these scan tests too, since a #[cfg(test)] module can't be excluded by glob.

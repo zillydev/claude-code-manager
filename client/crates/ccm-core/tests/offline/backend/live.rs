@@ -176,9 +176,7 @@ fn state_of(doc: &Value, session: &SessionId) -> Option<String> {
 #[test]
 fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit() {
     let mut rig = Rig::replaying("turn-interrupt-text");
-    let path = rig.dirs().config.join("session-status.rune.json");
-    let tauri = rig.dirs().config.join("session-status.json");
-    std::fs::write(&tauri, "the Tauri app's file").unwrap_or_else(|e| panic!("{e}"));
+    let path = rig.dirs().config.join("session-status.json");
     rig.window(MAIN);
     let s = rig.new_session(Provider::Claude);
     rig.prompt(&s, "rivers");
@@ -207,7 +205,6 @@ fn the_status_file_is_written_only_when_on_and_changed_and_removed_at_the_quit()
 
     rig.backend.shutdown();
     assert!(!path.exists(), "the quit removes the file");
-    assert_eq!(std::fs::read_to_string(&tauri).ok().as_deref(), Some("the Tauri app's file"), "the Tauri app's file is never touched");
 }
 
 #[test]
@@ -219,7 +216,7 @@ fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
         store.save(config).unwrap_or_else(|e| panic!("settings: {e}"));
         real.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
     });
-    let path = rig.dirs().config.join("session-status.rune.json");
+    let path = rig.dirs().config.join("session-status.json");
     // A window announces itself on mount with no number, and again once the OS gave it one.
     rig.send(Command::WindowOpened { key: MAIN.into(), window_number: None });
     rig.send(Command::WindowListening { key: MAIN.into() });
@@ -252,7 +249,7 @@ fn a_hosted_session_keeps_its_cli_and_badges_the_remaining_window_once_its_home_
         store.save(config).unwrap_or_else(|e| panic!("settings: {e}"));
         real.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
     });
-    let path = rig.dirs().config.join("session-status.rune.json");
+    let path = rig.dirs().config.join("session-status.json");
     for (key, number) in [(OTHER, 22), (MAIN, 11)] {
         rig.send(Command::WindowOpened { key: key.into(), window_number: Some(number) });
         rig.send(Command::WindowListening { key: key.into() });
@@ -295,7 +292,7 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
         store.save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
         config.clock = Arc::new(move || ticks.load(Ordering::Relaxed));
     });
-    let path = rig.dirs().config.join("session-status.rune.json");
+    let path = rig.dirs().config.join("session-status.json");
     let file = rig.dirs().claude.join("projects/-work-app").join(format!("{LIVE}.jsonl"));
     let s = sid(LIVE);
     let state = |rig: &mut Rig, what: &str| {
@@ -358,7 +355,7 @@ fn a_session_mid_turn_in_an_outside_cli_lists_and_publishes_as_running() {
     assert_eq!((state(fresh), state(stale)), (Some(SessionState::Running), Some(SessionState::Idle)), "no host here runs either");
 
     rig.backend.poll_now();
-    let (_, doc) = status(&rig.dirs().config.join("session-status.rune.json")).unwrap_or_else(|| panic!("no status file"));
+    let (_, doc) = status(&rig.dirs().config.join("session-status.json")).unwrap_or_else(|| panic!("no status file"));
     assert_eq!(state_of(&doc, &sid(fresh)).as_deref(), Some("running"), "{doc:#}");
     assert_eq!(doc["sessions"][fresh]["hosted"].as_bool(), Some(false));
     assert_eq!(state_of(&doc, &sid(stale)), None, "a stale unfinished turn is not running, and never viewed is never unread");

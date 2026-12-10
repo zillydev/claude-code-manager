@@ -1,6 +1,6 @@
 # claude-code-manager
 
-A desktop app for browsing, searching, branching, and resuming [Claude Code](https://claude.com/claude-code) sessions.
+A native macOS app for browsing, searching, branching, and continuing [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) and Codex CLI sessions, written in Rust on the [Rune](https://github.com/anomalyco/rune) UI toolkit.
 
 Claude Code stores every session as a JSON-lines file under `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`, linked into a tree by `parentUuid`. That format is great for the CLI and awkward for everything else: you can't easily find the session where you solved something, fork a conversation before it went sideways, or trim a bloated context. This reads those files directly and gives you a real interface over them.
 
@@ -10,7 +10,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 **Browse & read**
 - Session list across all projects — title, project, token cost, last activity — with project, tag, and time filters, and live status dots for sessions Claude is mid-turn on or that are waiting on you.
-- Rendered transcript: merged assistant turns, GFM markdown, syntax-highlighted code, expandable tool calls with full input/output, attached and tool-returned images, and a **Compact** mode that collapses tool churn to just the prompts and replies.
+- Rendered transcript: merged assistant turns, GFM markdown, syntax-highlighted code, Mermaid diagrams, expandable tool calls with full input/output, and attached and tool-returned images.
 - Renders pre-compaction history: a compacted session's earlier trees are shown with segment dividers instead of silently disappearing.
 
 **Search**
@@ -24,23 +24,22 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 **Organize**
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
 
-**Live terminal**
-- A built-in terminal tab runs the real `claude --resume <session>` in a PTY, so you can read a session and continue it in the same window. One terminal per session, app-wide, so two processes can never corrupt the same file.
+**Chat**
+- A composer under an open session drives its CLI headless (`claude -p` over stream-json, and the Antigravity and Codex CLIs the same way), one process per session app-wide, so you read a session and continue it in the same window: questions and permissions as cards, queued messages, Stop, the `/` menu, and the model and effort shown and switched.
 
 **Lineage**
 - Fork/copy relationships are detected (including Claude's own background session copies) and shown as an explorable tree.
 
 **Antigravity CLI sessions**
-- Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them, the terminal tab runs `agy` on them, and they fork from any turn. Deleting one is permanent, since `agy` keeps no trash.
+- Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them, the chat drives `agy` on them, and they fork from any turn. Deleting one is permanent, since `agy` keeps no trash.
+- Codex CLI sessions (under `~/.codex`, or `$CODEX_HOME`) are listed and chatted with the same way.
 
 ## Requirements
 
-- **macOS** (the app ships as a macOS bundle)
-- [Rust](https://rustup.rs) (stable)
-- [Node.js](https://nodejs.org) 20+ (for the app's frontend)
+- **macOS** 14+ (the app ships as a macOS bundle)
+- [Rust](https://rustup.rs) via rustup: `client/rust-toolchain.toml` pins the app's toolchain, and the shared crates build on stable
 - [Python](https://www.python.org) 3.13+ for `make lint` / `make test` (macOS's own `/usr/bin/python3` is older; put a newer `python3` first on `PATH`)
-- [Claude Code](https://claude.com/claude-code) — this reads the sessions it writes
-- [`cargo-tauri`](https://tauri.app) for the desktop app: `cargo install tauri-cli --version '^2'`
+- [Claude Code](https://claude.com/claude-code), and `agy` or `codex` if you use them: the app reads the sessions they write and drives them
 
 ## Install
 
@@ -52,14 +51,15 @@ cd claude-code-manager
 make install
 ```
 
-`make install` installs the frontend's npm packages, builds the bundle with `cargo tauri build`, and copies `Claude Code Manager.app` into `/Applications`, replacing any copy already there (quit and reopen the app if it was running). A locally built app carries no quarantine attribute, so Gatekeeper opens it without a prompt. Other entry points:
+`make install` builds the release app as `client/build/Claude Code Manager.app` (bundle id `dev.zilly.claude-code-manager`), checks and signs it ad hoc, and swaps it into `/Applications/Claude Code Manager.app`. It refuses while that app runs, so quit it first. A locally built app carries no quarantine attribute, so Gatekeeper opens it without a prompt. Other entry points:
 
 | | |
 | --- | --- |
-| `make dev` | run the app in dev mode (Vite HMR; `PORT=3000` to change port) |
 | `make app` | build the bundle without installing it |
-| `make build` | compile everything (no bundle) |
-| `make test` | lint, then the Rust, shell, page and frontend tests |
+| `make test` | every offline gate: lint, the shared crates' and scripts' tests, then the app's (`make test-client`) |
+| `make test-live` | the app's live tests against the installed `claude` and `agy` (real model turns) |
+| `make perf` | the app's frame-time and memory gates |
+| `make help` | every target |
 
 ## Configuration
 
@@ -98,11 +98,11 @@ With **Publish session status** enabled (Settings → Integrations), ccm keeps `
 }
 ```
 
-`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `unread` also covers Claude sitting on a question: Claude Code records a question only once it is answered, so `awaiting_input` is still `false` and `last_event_at` is still your own prompt — ccm dates that wait from the moment the terminal went quiet instead. `window` is the macOS window id (the same integer yabai and similar tools use) when ccm is running that session in a terminal tab, `null` otherwise; `hosted` says which. `provider` is the tool the session belongs to: `claude` or `agy`. Only sessions that are running, unread, or hosted appear.
+`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `awaiting_input` is also `true` while its CLI waits on a question or a permission, which Claude Code writes to the session file only once it is answered. `window` is the macOS window id (the same integer yabai and similar tools use) of the window whose chat hosts that session, `null` otherwise; `hosted` says which. `provider` is the tool the session belongs to: `claude`, `agy` or `codex`. Only sessions that are running, unread, or hosted appear.
 
-A **dev build writes `session-status.dev.json` instead**, so running `make dev` next to the installed app leaves the real file — and whatever polls it — alone.
+A **dev build writes `session-status.dev.json` instead**, so a dev build running next to the installed app leaves the real file — and whatever polls it — alone.
 
-State is derived from the session files themselves — the same 3s poller behind the sidebar's status dots — so it self-corrects and can't be stranded the way Claude Code hook-driven state can. The file is replaced atomically, rewritten only when the contents change, and removed when publishing is switched off or the app exits, so a stale snapshot never outlives the app.
+State is derived from the session files and the app's own chat hosts — the same poller behind the sidebar's status dots — so it self-corrects and can't be stranded the way Claude Code hook-driven state can. The file is replaced atomically, rewritten only when the contents change, and removed when publishing is switched off or the app exits, so a stale snapshot never outlives the app.
 
 ## Skills
 
@@ -141,36 +141,22 @@ ccm sessions report failures --provider agy        # one CLI's sessions only
 
 ## Architecture
 
-A Cargo workspace. All session logic lives in `core`, so the app and the CLI can't drift — and another front-end can be added without touching it:
+Two Cargo workspaces. All session logic lives in the shared crates, so the app and the CLI can't drift:
 
 | Crate | What it is |
 | --- | --- |
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
-| `crates/app` | Tauri 2 desktop app; React 19 + TypeScript + Tailwind frontend |
 | `crates/query` | The cross-session store: every session's rows in SQLite, synced per file, with the views, reports and search behind `ccm sessions` |
 | `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` and `sessions` commands, driven by the `session-read` skill |
+| `client/` | The app, its own workspace on a pinned Rune: `ccm-domain` (pure state machines), `ccm-core` (the backend over `crates/core` and the CLIs), `ccm-ui` (the Rune views) and `ccm-app` (the binary) — see [`client/README.md`](client/README.md) |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 
 ## Development
 
-```bash
-cargo test
-cargo clippy --workspace --all-targets
-```
+`make test` runs every offline gate: `scripts/check` (the `checks.toml` rules), clippy and the tests of the shared crates, the scripts' own tests, then `make test-client` (the app's fmt, clippy, offline tests and headless app tests). CI runs the shared crates' clippy and tests and the checker; the app's gates draw on the GPU, so they run locally. The app never opens a window under test: `client/scripts/app-tests.sh` runs it headless.
 
-```bash
-cd crates/app/frontend
-npx tsc --noEmit && npx vitest run && npx vite build
-```
-
-```bash
-node --test scripts/ui-page/
-```
-
-CI runs exactly these: the Rust tests, clippy with `-D warnings`, the frontend typecheck, tests and build, and the driver's page tests. `make test` runs them plus `scripts/check` (the `checks.toml` rules) and the shell tests, and `make proofs` replays the UI proofs in the hidden agent copy; both need this Mac, so they run locally.
-
-The codebase is deliberately hand-formatted, so `cargo fmt` is **not** enforced.
+The shared crates are hand-formatted, so `cargo fmt` is not enforced there; the app's workspace is (`cd client && cargo fmt --check`).
 
 ## License
 

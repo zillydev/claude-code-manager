@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# client/scripts/bundle-app.sh [--dry-run]: builds a release ccm-app and packages it as client/build/Claude Code Manager
-# Rune.app, bundle id com.zillydev.claude-code-manager.rune, beside the installed Tauri app (dev.zilly.claude-code-manager):
-# its own LaunchServices identity, Rune data folder and status file (session-status.rune.json) over the same ~/.claude
-# and ~/.gemini/antigravity-cli sessions. It declares only the ccm:// scheme, so claude-code-manager:// links keep reaching
-# the Tauri app until the cutover. It refuses build-flag overrides, checks the quit path (orderly_exit, on_quit's backend
-# shutdown and the CLIs' process-group teardown) and that the release binary refuses every headless run, ad-hoc signs
-# and verifies the bundle, and never launches it: `open` it by hand. --dry-run prints the bundle's identity and builds
-# nothing. BUNDLE_DIR (default client/build) is where the .app goes.
+# client/scripts/bundle-app.sh [--dry-run]: builds a release ccm-app and packages it as client/build/Claude Code
+# Manager.app, bundle id dev.zilly.claude-code-manager, with client/assets/AppIcon.icns and both the
+# claude-code-manager:// and ccm:// schemes. It refuses build-flag overrides, checks the quit path (orderly_exit,
+# on_quit's backend shutdown and the CLIs' process-group teardown) and that the release binary refuses every headless
+# run, ad-hoc signs and verifies the bundle, and never launches it: `open` it by hand. --dry-run prints the bundle's
+# identity and builds nothing. BUNDLE_DIR (default client/build) is where the .app goes.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-APP_NAME="Claude Code Manager Rune"
-BUNDLE_ID="com.zillydev.claude-code-manager.rune"
-EXECUTABLE="ClaudeCodeManagerRune"
-SCHEME="ccm"
+APP_NAME="Claude Code Manager"
+BUNDLE_ID="dev.zilly.claude-code-manager"
+EXECUTABLE="ClaudeCodeManager"
+SCHEMES=(claude-code-manager ccm)
+ICON="$CLIENT/assets/AppIcon.icns"
 # ccm-core's offline tests that end real process groups: a CLI's whole group on terminate and when the app dies without
 # teardown, and RealBackend's and Hosts' quit ending every CLI.
 TEARDOWN_TESTS=(
@@ -37,11 +36,12 @@ fail() {
 }
 
 if [[ -n "$dry_run" ]]; then
-  printf 'app=%s\nbundle_id=%s\nexecutable=%s\nscheme=%s\n' "$app" "$BUNDLE_ID" "$EXECUTABLE" "$SCHEME"
+  printf 'app=%s\nbundle_id=%s\nexecutable=%s\nschemes=%s\n' "$app" "$BUNDLE_ID" "$EXECUTABLE" "${SCHEMES[*]}"
   exit 0
 fi
 
 [[ "$(uname -s)" == "Darwin" ]] || fail "a macOS .app is built on macOS"
+[[ -s "$ICON" ]] || fail "$ICON is missing; the bundle's icon is that file"
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET \
   $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do
   [[ -z "${!name+set}" ]] || fail "$name is set; the bundle is the plain release profile, so unset it and run again"
@@ -91,19 +91,11 @@ build="$(git -C "$CLIENT" rev-list --count HEAD)"
 commit="$(git -C "$CLIENT" rev-parse --short HEAD)"
 [[ -z "$(git -C "$CLIENT" status --porcelain -- .)" ]] || commit="$commit-dirty"
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/bundle-app.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
-icon_tool="$target/tools/app-icon"
-if [[ ! -x "$icon_tool" || "$CLIENT/scripts/app-icon.swift" -nt "$icon_tool" ]]; then
-  mkdir -p "$(dirname "$icon_tool")"
-  swiftc -O "$CLIENT/scripts/app-icon.swift" -o "$icon_tool"
-fi
-"$icon_tool" "$work/AppIcon.iconset"
-
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$EXECUTABLE"
-iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$work/AppIcon.iconset"
+cp "$ICON" "$app/Contents/Resources/AppIcon.icns"
+schemes="$(printf '<string>%s</string>' "${SCHEMES[@]}")"
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -122,7 +114,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
     <array>
         <dict>
             <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
-            <key>CFBundleURLSchemes</key><array><string>$SCHEME</string></array>
+            <key>CFBundleURLSchemes</key><array>$schemes</array>
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>

@@ -10,7 +10,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# The Tauri proofs (agent copy) need this Mac: they run locally via `make proofs`.
+# The Rune client draws on the GPU and drives real CLIs, so its gates run locally (`make test-client`).
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -25,8 +25,7 @@ jobs:
         run: python3 -B scripts/tests/check_test.py
 
   rust:
-    # macOS: the app is a macOS Tauri bundle, and the terminal tests exercise
-    # real PTYs and process groups.
+    # macOS, where the app and the CLIs it reads run.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,26 +37,3 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
-
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/app/frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: crates/app/frontend/package-lock.json
-      - run: npm ci
-      - name: Typecheck
-        run: npx tsc --noEmit
-      - name: Test
-        run: npx vitest run
-      - name: Build
-        run: npx vite build
-      - name: Page tests
-        working-directory: .
-        run: node --test scripts/ui-page/

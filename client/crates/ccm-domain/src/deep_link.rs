@@ -1,6 +1,6 @@
-//! `claude-code-manager://` links the system hands the app (`App::on_open_url`), the scheme the bundle registers and "Copy
-//! link" writes (`crates/app/src/session_link.rs`, FEATURES.md "Session links"). `ccm://` is accepted as a short alias. They
-//! come from outside the app, so the parser accepts exactly the routes it knows and nothing else.
+//! `claude-code-manager://` links the system hands the app (`App::on_open_url`), the scheme the bundle registers beside
+//! `ccm://`, its short alias (FEATURES.md "Session links"). They come from outside the app, so the parser accepts exactly
+//! the routes it knows and nothing else.
 
 use std::fmt;
 

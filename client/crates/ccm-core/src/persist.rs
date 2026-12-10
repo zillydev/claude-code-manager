@@ -1,7 +1,7 @@
-//! The Manager's own files in its config dir: in the Tauri app's formats `config.json` (settings), `session-meta.json`
-//! (tags, aliases, notes, bookmarks), `returned.json` (prompts a CLI never read) and the session status file (published
-//! for other tools); the client's own `composer.json` (drafts and model picks), `pending.json` (prompts written ahead of
-//! their CLI) and `chat-info.rune.json` (each provider's models and commands); plus opening a folder in Zed. Every store
+//! The Manager's own files in its config dir: `config.json` (settings), `session-meta.json` (tags, aliases, notes,
+//! bookmarks), `returned.json` (prompts a CLI never read), the session status file (published for other tools),
+//! `composer.json` (drafts and model picks), `pending.json` (prompts written ahead of their CLI) and `chat-info.json`
+//! (each provider's models and commands); plus opening a folder in Zed. Every store
 //! takes an explicit path (from `ConfigDir`), never the process env, so tests run against temp dirs only. Every write
 //! goes through `file::write_atomic` under the file's lock.
 
@@ -88,16 +88,19 @@ impl ConfigDir {
         self.0.join("pending.json")
     }
 
-    /// Each provider's last `ChatInfo`: the Tauri app keeps its own per-root cache as `chat-info.json` in a shape this
-    /// one cannot read, so the two never share a name.
+    /// Each provider's last `ChatInfo`.
     pub fn chat_info_json(&self) -> PathBuf {
+        self.0.join("chat-info.json")
+    }
+
+    /// The same cache as the Rune bundle named it, read only while `chat_info_json` does not exist yet.
+    pub fn rune_chat_info_json(&self) -> PathBuf {
         self.0.join("chat-info.rune.json")
     }
 
-    /// The status file this app publishes: its own, apart from the Tauri app's `session-status.json` and
-    /// `session-status.dev.json` while both are installed, and a dev build's apart from the installed one's, so no two
-    /// apps overwrite each other's file.
+    /// The status file this app publishes, a dev build's apart from the installed one's, so the two never overwrite
+    /// each other's file.
     pub fn status_json(&self, dev_build: bool) -> PathBuf {
-        self.0.join(if dev_build { "session-status.rune.dev.json" } else { "session-status.rune.json" })
+        self.0.join(if dev_build { "session-status.dev.json" } else { "session-status.json" })
     }
 }

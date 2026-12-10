@@ -1,6 +1,6 @@
 # Claude Code Manager desktop client (Rust + Rune)
 
-The pure-Rust desktop client: Claude Code Manager's sessions under a [Rune](https://github.com/anomalyco/rune) UI, read through the root workspace's `crates/core`. It is its own Cargo workspace beside the Tauri app (the root `Cargo.toml` excludes `client/`), so run cargo from `client/`. Read `docs/rune-cheatsheet.md` before writing a view, and grep Rune's source at the pinned rev rather than guessing an API.
+The app: Claude Code Manager's sessions under a [Rune](https://github.com/anomalyco/rune) UI, read through the root workspace's `crates/core`. It is its own Cargo workspace (the root `Cargo.toml` excludes `client/`), so run cargo from `client/`. Read `docs/rune-cheatsheet.md` before writing a view, and grep Rune's source at the pinned rev rather than guessing an API.
 
 ## Crates
 
@@ -35,7 +35,7 @@ Every test runs `RealBackend`. Offline it reads the store fixtures under `crates
 
 `CCM_WRITE_SNAPS=1` writes each picture under `target/tmp/snaps/` (`<case>[-min-sidebar]-<dark|light>-<W>x<H>.png`, `capture-<name>.png`, `app-<name>.png`); `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases so named.
 
-### Live (`make test-client-live`)
+### Live (`make test-live`)
 
 Real model turns, on demand: after a change to `ccm-core`'s `claude/`, `agy/`, `hosts/` or `real/`, to `crates/core/src/store/`, to `ccm-app`'s live path, or after a CLI upgrade. `scripts/live-tests.sh --budget 45 [FILTER…]` runs two `#[ignore]`d trees at once, each test in its own sandbox (`ccm-core/tests/shared/live_sandbox.rs`: a `TempDir` with Claude's config dir signed in by `CLAUDE_CODE_OAUTH_TOKEN`, and an agy `HOME` holding a copy of only the signed-in agy home's auth and settings files):
 
@@ -44,7 +44,7 @@ Real model turns, on demand: after a change to `ccm-core`'s `claude/`, `agy/`, `
 
 The runner scrubs inherited `CLAUDE*`, `ANTHROPIC_*`, `AGY_*`, `GEMINI_*`, `ANTIGRAVITY_*`, `CCM_AGY_*` and `GOOGLE_*`, exits 2 when a sign-in is missing, prints both CLI versions, and fails when a tree passes no test, the slowest `finished in` reaches the budget, or a recorded process group or session outlives the run. `ccm-app --live` refuses to start unless it is headless `--realtime` and every folder its environment names holds to `Scratch`'s rule (strictly inside the temp dir or this checkout's `client/target`, never under `~/Library`, `~/.claude`, `~/.gemini` or `<config>/claude-code-manager`); its backend writes the `ccm-live:` stderr lines the harness (`ccm-app/tests/support/live.rs`) reads, acting at each `rune-mark` with no sleeps, to check `on_quit` ran once and nothing outlived the run.
 
-### Perf (`make perf-client`)
+### Perf (`make perf`)
 
 Run under the heavy-test lock, one test at a time, since load moves the gates. Every test is `#[ignore = "perf: make perf-client"]`, and each step fails unless its named test reported `ok`.
 
@@ -65,18 +65,19 @@ Run under the heavy-test lock, one test at a time, since load moves the gates. E
 
 ## App bundle
 
-`make build-client-app` runs `scripts/bundle-app.sh [--dry-run]`, which packages the release `ccm-app` as `client/build/Claude Code Manager Rune.app` (git-ignored) and never launches it; `make install-client-app` (`scripts/install-app.sh`, the user's own terminal only) installs it as `/Applications/Claude Code Manager Rune.app`.
+`make app` runs `scripts/bundle-app.sh [--dry-run]`, which packages the release `ccm-app` as `client/build/Claude Code Manager.app` (git-ignored) and never launches it; `make install` (`scripts/install-app.sh`, the user's own terminal only) installs it as `/Applications/Claude Code Manager.app`.
 
-- Bundle id `com.zillydev.claude-code-manager.rune`, apart from the Tauri app and reading the same `~/.claude`, `~/.gemini` and `~/.config/claude-code-manager`; it publishes `session-status.rune.json` and declares only `ccm://`.
+- Bundle id `dev.zilly.claude-code-manager`, executable `ClaudeCodeManager`, icon `assets/AppIcon.icns`; it declares both `claude-code-manager://` and `ccm://`, reads `~/.claude`, `~/.gemini`, `~/.codex` and `~/.config/claude-code-manager`, and publishes `session-status.json` there when the setting is on.
 - Before the build it refuses any argument but `--dry-run` and any build-flag or profile override. It then checks the quit path (`orderly_exit()` before `app.run()`, `on_quit` calling `s.shutdown()`, `ccm-core`'s `TEARDOWN_TESTS` passing), that the release binary exits 2 on each of `--snap`, `--tree` and `--script`, and the ad-hoc signature.
-- `install-app.sh` refuses an agent session, a running installed copy and any other bundle id.
+- `install-app.sh` refuses an agent session, a running installed copy and any other bundle id, and swaps the new bundle in atomically. A leftover `/Applications/Claude Code Manager Rune.app` only gets a one-line note; removing it is the user's call.
 
 ## Gates
 
-`make test-client` (repo root) runs, in order: `python3 -B scripts/check` (the `rust-*` rules in `checks.toml`), `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, a prebuild of every target, `cargo test --workspace --exclude ccm-app --locked`, `scripts/app-tests.sh`, then `scripts/tests/{check_structure,app_tests,live_tests,bundle_app,install_app}_test.sh`. It builds the `#[ignore]`d live and perf tests and runs none of them.
+`make test-client` (repo root; root `make test` ends with it) runs, in order: `python3 -B scripts/check` (the `rust-*` rules in `checks.toml`), `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, a prebuild of every target, `cargo test --workspace --exclude ccm-app --locked`, `scripts/app-tests.sh`, then `scripts/tests/{check_structure,app_tests,live_tests,bundle_app,install_app}_test.sh`. It builds the `#[ignore]`d live and perf tests and runs none of them.
 
 - `cargo fmt --check`, never `--all`, which would follow the path dependency into `../crates`.
 - `unwrap_used` and `expect_used` are denied in `[workspace.lints.clippy]` and at every `src/` crate root; `clippy.toml` allows them in `#[test]` functions and `#[cfg(test)]` modules, and each `tests/*/main.rs` allows them for its helpers.
 - `scripts/check-structure.sh`: the rune-free boundary of `ccm-domain` and `ccm-core`, the domain's dependency allowlist, no path dependency leaving `client/` but `ccm-core`'s, the lint wiring, Rune's tooling kept in dev and test builds, and `check_profiles_pinned`. `scripts/tests/check_structure_test.sh` proves each check fails on a mutated copy.
 - `scripts/app-tests.sh [FILTER…] [-- HARNESS ARGS]`: refuses build-flag overrides, any cargo option and a target dir other than this checkout's `client/target`; runs `check-structure.sh`, then `tests::rune_tooling_is_compiled_in` alone (it must report `1 passed`), then `CCM_APP_TESTS=1 cargo test -p ccm-app --locked`.
-- `make test-client`, `make test-client-live`, `make build-client-app` and `make install-client-app` time nothing and take no lock, so sibling worktrees build and test at once; `make perf-client` queues on the heavy-test lock (`scripts/test-lock.sh`). Every test that draws on the GPU (a `ccm-app` run, a picture, a Copy as image) holds one of this Mac's GPU slots (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), since unbounded concurrent suites reset the GPU and fault Metal's shared shader cache.
+- `make test-client`, `make test-live`, `make app` and `make install` time nothing and take no lock, so sibling worktrees build and test at once; `make perf` queues on the heavy-test lock (`scripts/test-lock.sh`). Every test that draws on the GPU (a `ccm-app` run, a picture, a Copy as image) holds one of this Mac's GPU slots (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), since unbounded concurrent suites reset the GPU and fault Metal's shared shader cache.
+- `make test-client-live`, `make perf-client`, `make build-client-app` and `make install-client-app` are aliases of `make test-live`, `make perf`, `make app` and `make install`.

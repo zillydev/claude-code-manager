@@ -85,31 +85,6 @@ class CheckTest(unittest.TestCase):
         self.assertIn("timers (src/b.ts)", out.stdout)
         self.assertEqual(json.loads((self.root / ".checks-baseline.json").read_text()), {"timers": {"src/a.ts": 2}})
 
-    def test_raw_z_index_refuses_a_bare_layer_anywhere_and_passes_tokens(self) -> None:
-        self.use_repo_rule("raw-z-index")
-        src = "crates/app/frontend/src"
-        offenders = {
-            f"{src}/index.css": ".x { z-index: 45; }\n",
-            f"{src}/components/atoms/Pop.tsx": 'const c = "absolute z-40";\n',
-            f"{src}/components/A.tsx": 'const c = "z-[45]";\n',
-            f"{src}/components/B.tsx": 'el.style.zIndex = "99";\n',
-            f"{src}/components/C.tsx": "const s = { zIndex: open ? 60 : 10 };\n",
-        }
-        for path, text in offenders.items():
-            self.write(path, text)
-        out = self.run_check()
-        self.assertEqual(out.returncode, 1)
-        for path in offenders:
-            self.assertIn(f"{path}:1", out.stdout)
-
-        for path in offenders:
-            (self.root / path).unlink()
-        self.write(f"{src}/index.css", ":root { --z-menu: 30; }\n.x { z-index: var(--z-menu); }\n")
-        self.write(f"{src}/components/atoms/Pop.tsx", 'const c = "absolute z-[var(--z-menu)] size-4";\n')
-        self.write(f"{src}/components/C.tsx", 'const s = { zIndex: "var(--z-menu)" };\n')
-        out = self.run_check()
-        self.assertEqual(out.returncode, 0, out.stdout)
-
     def test_rune_colour_module_is_refused_in_views_and_the_word_tok_in_copy_passes(self) -> None:
         self.use_repo_rule("rust-ui-color-literal")
         views = "client/crates/ccm-ui/src/views"
@@ -153,11 +128,11 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
-    def test_cache_dir_resolves_only_through_the_sandbox_aware_helpers(self) -> None:
+    def test_cache_dir_resolves_only_through_the_cli_or_the_caller(self) -> None:
         self.use_repo_rule("cache-dir")
         offenders = {
-            "crates/app/src/lib.rs": "let c = DiscoverCache::in_dir(&dirs::cache_dir().unwrap());\n",
-            "crates/app/src/shared.rs": "let d = paths::default_cache_dir();\n",
+            "crates/core/src/session/mod.rs": "let c = DiscoverCache::in_dir(&dirs::cache_dir().unwrap());\n",
+            "crates/cli/src/main.rs": "let d = paths::default_cache_dir();\n",
             "crates/query/src/store.rs": "let d = dirs::cache_dir();\n",
         }
         for path, text in offenders.items():
@@ -169,8 +144,8 @@ class CheckTest(unittest.TestCase):
 
         for path in offenders:
             (self.root / path).unlink()
-        self.write("crates/app/src/cache_dir.rs", "paths::default_cache_dir()\n")
-        self.write("crates/app/src/lib.rs", "DiscoverCache::from_dir(cache_dir::discover_cache_dir())\n")
+        self.write("crates/cli/src/sessions.rs", "named.or_else(paths::default_cache_dir)\n")
+        self.write("crates/core/src/store/paths.rs", "pub fn default_cache_dir() { dirs::cache_dir() }\n")
         self.write("crates/core/src/store/discover_cache/tests.rs", "dirs::cache_dir()\n")
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)

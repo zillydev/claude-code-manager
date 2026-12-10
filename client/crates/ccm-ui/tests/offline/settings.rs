@@ -253,7 +253,7 @@ fn about_names_the_build_and_integrations_the_status_file() {
         "the Manager's folder: {:?}",
         tree.text("about-config-dir")
     );
-    assert!(tree.text("publish-status-hint").is_some_and(|t| t.contains("session-status.rune.json")));
+    assert!(tree.text("publish-status-hint").is_some_and(|t| t.contains("session-status.json") && !t.contains("Tauri")));
     assert!(tree.text("skip-permissions-hint").is_some_and(|t| t.contains("dangerous")));
 }
 

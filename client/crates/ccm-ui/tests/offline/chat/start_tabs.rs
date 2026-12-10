@@ -84,7 +84,7 @@ pub fn three_cached() -> Seed {
 /// The first `n` of `infos` in the cache a new session's tabs read.
 fn cached(n: usize) -> Seed {
     Seed::new().files(move |config, _| {
-        let store = InfoStore::new(config.path().join("chat-info.rune.json"));
+        let store = InfoStore::new(config.path().join("chat-info.json"));
         let infos: BTreeMap<Provider, ChatInfo> = infos().into_iter().take(n).map(|i| (i.provider, i)).collect();
         store.save(&infos).unwrap_or_else(|e| panic!("{e}"));
     })

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The agents' sandbox, where agents run the real `claude` (scripts/agent-app.sh --real-claude); one holder, by worktree.
+# The agents' sandbox, where agents run the real `claude` (scripts/record); one holder, by worktree.
 # claim [--pid PID]|release [--idle]|reset|status|holder|path
 set -euo pipefail
 
@@ -7,7 +7,6 @@ CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
 # Fixed path: its login lives in the Keychain under it, so it is never moved.
 LANE_SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/claude"
 LANE_HOLDER="${LANE_SANDBOX%/*}/holder"
-LANE_MARK=claude-sandbox
 LANE_LOGIN="CLAUDE_CONFIG_DIR=$LANE_SANDBOX claude auth login"
 
 log() { printf '\033[1;33m[real-claude]\033[0m %s\n' "$*" >&2; }

@@ -41,7 +41,7 @@ pub fn cold_models(provider: Provider) {
     assert!(!probed.models.is_empty(), "{} listed its models: {probed:#?}", provider.as_str());
     let hosted = rig.chats(from).into_iter().filter(|env| matches!(env.event, ChatEvent::Phase { .. })).count();
     assert_eq!(hosted, 0, "asking started no host: {:#?}", rig.chats(from));
-    assert_eq!(rig.cached_infos().get(&provider).map(|i| &i.models), Some(&probed.models), "chat-info.rune.json keeps them");
+    assert_eq!(rig.cached_infos().get(&provider).map(|i| &i.models), Some(&probed.models), "chat-info.json keeps them");
     let written: Vec<_> = session_store(&rig).difference(&before).cloned().collect();
     assert!(written.is_empty(), "asking wrote a session file: {written:#?}");
     eprintln!("live: {} listed {} models before a send", provider.as_str(), probed.models.len());

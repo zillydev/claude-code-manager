@@ -41,7 +41,7 @@ pub struct RealConfig {
     /// The login shell's environment: the PATH a CLI is looked up on and runs with, and the variables it adds.
     pub login_env: Arc<LoginEnv>,
     pub opener: Arc<dyn Opener>,
-    /// A dev build publishes `session-status.rune.dev.json`, so it never fights the installed app over one file.
+    /// A dev build publishes `session-status.dev.json`, so it never fights the installed app over one file.
     pub dev_build: bool,
     /// The UTC offset in effect at a local minute, for global find's `before:`/`after:` dates.
     pub local_offset: OffsetAt,

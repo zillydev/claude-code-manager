@@ -143,10 +143,10 @@ fn the_backend_names_its_config_folder_and_status_file() {
     let rig = Rig::new();
     let paths = rig.backend.paths();
     assert_eq!(paths.config_dir, rig.dirs().config);
-    assert_eq!(paths.status_file, rig.dirs().config.join("session-status.rune.json"), "a release build's own status file");
+    assert_eq!(paths.status_file, rig.dirs().config.join("session-status.json"), "a release build's own status file");
     let dev = Rig::with(|_, config| config.dev_build = true);
     let paths = dev.backend.paths();
-    assert_eq!(paths.status_file, dev.dirs().config.join("session-status.rune.dev.json"));
+    assert_eq!(paths.status_file, dev.dirs().config.join("session-status.dev.json"));
 }
 
 #[test]

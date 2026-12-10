@@ -202,7 +202,7 @@ fn turning_publishing_off_removes_only_a_file_this_process_wrote() {
 #[test]
 fn a_file_another_writer_replaced_since_this_process_wrote_is_left_alone() {
     let dir = temp();
-    let path = dir.path().join("session-status.rune.json");
+    let path = dir.path().join("session-status.json");
     let viewed = BTreeMap::new();
     let hosted = [host("s", SessionState::Running, None)];
     let on = inputs(&[], &hosted, &viewed);

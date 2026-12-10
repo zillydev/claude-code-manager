@@ -1,7 +1,6 @@
-//! The host's half of the activity row, after Tauri's activity tracker (`crates/app/src/chat/activity.rs`): when the
-//! running turn began, how the last one ended and whether Agy's detached work runs, folded from the host's own events.
-//! The driver names the step; the host stamps every `Activity` with this, so a snapshot replays the row a live window
-//! drew.
+//! The host's half of the activity row: when the running turn began, how the last one ended and whether Agy's detached
+//! work runs, folded from the host's own events. The driver names the step; the host stamps every `Activity` with this,
+//! so a snapshot replays the row a live window drew.
 
 use crate::backend::chat::{Activity, ChatEvent, PromptStage, RunState, TurnEnd, TurnOutcome};
 

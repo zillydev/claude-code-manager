@@ -82,7 +82,7 @@ pub fn create(provider: Provider) {
     let cached = rig.cached_infos();
     assert!(
         cached.get(&provider).is_some_and(|c| !c.commands.is_empty()),
-        "chat-info.rune.json caches {}'s commands: {cached:#?}",
+        "chat-info.json caches {}'s commands: {cached:#?}",
         provider.as_str()
     );
 

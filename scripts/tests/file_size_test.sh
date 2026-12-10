@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# No .rs, .ts or .tsx file under crates/ grows past 600 prod lines unless grandfathered below, and those only shrink.
+# No .rs file under crates/ grows past 600 prod lines unless grandfathered below, and those only shrink.
 # Runs the check on the real tree, then on scratch dirs to prove each violation fails.
 set -euo pipefail
 
@@ -18,24 +18,19 @@ fail() { printf 'FAIL %s: %s\n' "${T-?}" "$*" >&2; exit 1; }
 # "<prod line count> <path from the repo root>": each ceiling is the file's exact prod length, lowered whenever it
 # shrinks and dropped once it is ≤600, so a grandfathered file can never regrow.
 GRANDFATHERED='1080 crates/core/src/session/render.rs
-1123 crates/app/src/chat/host.rs
 676 crates/core/src/session/reader/view.rs
-767 crates/app/src/chat/protocol.rs
 658 crates/core/src/store/agy/mod.rs'
 
-# Prod lines: a .rs file's lines before the #[cfg(test)] module that starts its tests, all lines of anything else. A
-# #[cfg(test)] on any other item (a helper fn, a use) counts with it. awk counts a last line with no trailing newline.
+# Prod lines: a .rs file's lines before the #[cfg(test)] module that starts its tests. A #[cfg(test)] on any other
+# item (a helper fn, a use) counts with it. awk counts a last line with no trailing newline.
 prod_lines_of() {
-  case "$1" in
-    *.rs) awk '
+  awk '
       function opens_module(s) { return s ~ /^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+[[:space:]]*[;{]/ }
       held && /^[[:space:]]*#\[/ { held++; next }
       held { if (opens_module($0)) { held = 0; exit } n += held; held = 0 }
       index($0, "#[cfg(test)]") { if (opens_module(substr($0, index($0, "#[cfg(test)]") + 12))) exit; held = 1; next }
       { n++ }
-      END { print n + held }' "$1" ;;
-    *) awk 'END { print NR }' "$1" ;;
-  esac
+      END { print n + held }' "$1"
 }
 
 # Whether <dir>/tests.rs is the test module of its parent (<dir>/mod.rs, lib.rs, main.rs or <dir>.rs): declared
@@ -67,10 +62,9 @@ ceiling_of() {
 check_sizes() {
   local root="$1" allow="${2-$GRANDFATHERED}" bad=0 files f rel n ceil path
   if [[ ! -d "$root/crates" ]]; then echo "$root/crates: no such directory" >&2; return 1; fi
-  # find, not git ls-files, so a new file counts before it is staged; the prunes skip installs, build output and
-  # integration-test dirs, and *.test.* skips the frontend's colocated tests.
-  files="$(cd "$root" && find crates \( -name node_modules -o -name target -o -name dist -o -name tests \) -prune -o \
-    -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' \) -not -name '*.test.*' -print | LC_ALL=C sort)" ||
+  # find, not git ls-files, so a new file counts before it is staged; the prunes skip build output and integration-test
+  # dirs.
+  files="$(cd "$root" && find crates \( -name target -o -name tests \) -prune -o -type f -name '*.rs' -print | LC_ALL=C sort)" ||
     { echo "$root/crates: find failed, so some files went unchecked" >&2; return 1; }
   while IFS= read -r rel; do
     if [[ -z "$rel" ]]; then continue; fi
@@ -137,19 +131,6 @@ the_real_tree_passes() {
   echo "ok the_real_tree_passes"
 }
 
-a_600_line_ts_passes_and_601_fails() {
-  scratch
-  lines 600 "$D/crates/app/frontend/src/lib/big.ts"
-  lines 600 "$D/crates/app/frontend/src/components/Big.tsx"
-  check_sizes "$D" '' || fail "600-line .ts and .tsx files failed"
-  lines 601 "$D/crates/app/frontend/src/lib/big.ts"
-  expect_violation "big.ts: 601 prod lines; split it into cohesive modules of ≤600 prod lines" "$D" ''
-  scratch
-  lines 601 "$D/crates/app/frontend/src/components/Big.tsx"
-  expect_violation "Big.tsx: 601 prod lines" "$D" ''
-  echo "ok a_600_line_ts_passes_and_601_fails"
-}
-
 rust_counts_only_lines_before_cfg_test() {
   scratch
   rust_with_tests 600 2000 "$D/crates/core/src/big.rs"
@@ -162,22 +143,18 @@ rust_counts_only_lines_before_cfg_test() {
   echo "ok rust_counts_only_lines_before_cfg_test"
 }
 
-tests_installs_and_build_output_are_ignored() {
+tests_and_build_output_are_ignored() {
   scratch
-  lines 900 "$D/crates/app/frontend/src/components/Big.test.tsx"
-  lines 900 "$D/crates/app/frontend/src/lib/big.test.ts"
   lines 900 "$D/crates/core/tests/big.rs"
   lines 900 "$D/crates/core/src/fixtures/tests/deep.rs"
   lines 900 "$D/crates/core/src/store/cache/tests.rs"
   printf 'fn f() {}\n#[cfg(test)]\nmod tests;\n' >"$D/crates/core/src/store/cache/mod.rs"
   lines 900 "$D/crates/core/src/store/flat/tests.rs"
   printf '#[cfg(test)] mod tests;\n' >"$D/crates/core/src/store/flat.rs"
-  lines 900 "$D/crates/app/frontend/node_modules/pkg/index.ts"
-  lines 900 "$D/crates/app/frontend/dist/assets/index.ts"
   lines 900 "$D/crates/target/debug/build/out.rs"
-  lines 900 "$D/crates/app/frontend/src/data.json"
+  lines 900 "$D/crates/core/src/data.json"
   check_sizes "$D" '' || fail "an ignored file failed the check"
-  echo "ok tests_installs_and_build_output_are_ignored"
+  echo "ok tests_and_build_output_are_ignored"
 }
 
 a_tests_rs_its_parent_builds_into_the_crate_counts() {
@@ -208,8 +185,8 @@ a_cfg_test_item_mid_file_counts_as_prod() {
 
 a_last_line_with_no_newline_counts() {
   scratch
-  mkdir -p "$D/crates/app/frontend/src"
-  { seq 600; printf 'tail'; } >"$D/crates/app/frontend/src/no-newline.ts"
+  mkdir -p "$D/crates/core/src"
+  { seq 600; printf 'tail'; } >"$D/crates/core/src/no_newline.rs"
   expect_violation "601 prod lines" "$D" ''
   echo "ok a_last_line_with_no_newline_counts"
 }
@@ -256,8 +233,8 @@ an_unreadable_subdir_fails() {
   echo "ok an_unreadable_subdir_fails"
 }
 
-for t in the_real_tree_passes a_600_line_ts_passes_and_601_fails rust_counts_only_lines_before_cfg_test \
-  tests_installs_and_build_output_are_ignored a_tests_rs_its_parent_builds_into_the_crate_counts \
+for t in the_real_tree_passes rust_counts_only_lines_before_cfg_test \
+  tests_and_build_output_are_ignored a_tests_rs_its_parent_builds_into_the_crate_counts \
   a_cfg_test_item_mid_file_counts_as_prod a_last_line_with_no_newline_counts a_grandfathered_ceiling_ratchets_down \
   a_duplicate_grandfather_entry_fails a_stale_grandfather_entry_fails an_unreadable_subdir_fails; do
   (T="$t"; trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")

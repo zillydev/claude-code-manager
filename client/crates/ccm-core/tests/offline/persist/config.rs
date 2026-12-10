@@ -25,34 +25,13 @@ fn the_config_dir_resolves_from_the_first_non_empty_variable() {
     });
     assert_eq!(resolve(&[]), PathBuf::from("./.config/claude-code-manager"));
     let dir = ConfigDir::new("/c");
-    assert_eq!(dir.status_json(true), PathBuf::from("/c/session-status.rune.dev.json"));
-    assert_eq!(dir.status_json(false), PathBuf::from("/c/session-status.rune.json"), "never the Tauri app's session-status.json");
+    assert_eq!(dir.status_json(true), PathBuf::from("/c/session-status.dev.json"));
+    assert_eq!(dir.status_json(false), PathBuf::from("/c/session-status.json"));
+    assert_eq!(
+        (dir.chat_info_json(), dir.rune_chat_info_json()),
+        (PathBuf::from("/c/chat-info.json"), PathBuf::from("/c/chat-info.rune.json"))
+    );
     assert_eq!(dir.meta_json(), PathBuf::from("/c/session-meta.json"));
-}
-
-/// The Tauri app's files in the same directory: only those both apps read and write in one shape may share a name.
-const TAURI_FILES: [&str; 6] =
-    ["config.json", "session-meta.json", "returned.json", "chat-info.json", "session-status.json", "session-status.dev.json"];
-const SHARED_ON_PURPOSE: [&str; 3] = ["config.json", "session-meta.json", "returned.json"];
-
-#[test]
-fn no_file_takes_a_name_the_tauri_app_keeps_in_another_shape() {
-    let dir = ConfigDir::new("/c");
-    let ours = [
-        dir.config_json(),
-        dir.meta_json(),
-        dir.returned_json(),
-        dir.composer_json(),
-        dir.pending_json(),
-        dir.chat_info_json(),
-        dir.status_json(false),
-        dir.status_json(true),
-    ];
-    for path in ours {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-        let clash = TAURI_FILES.contains(&name.as_str()) && !SHARED_ON_PURPOSE.contains(&name.as_str());
-        assert!(!clash, "{name} is the Tauri app's own file: give this store a name of its own (e.g. `<name>.rune.json`)");
-    }
 }
 
 #[test]

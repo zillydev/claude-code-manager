@@ -78,7 +78,7 @@ impl Shared {
         let stores = HostStores {
             returned: Arc::new(returned.clone()),
             pending: Arc::new(pending.clone()),
-            infos: Arc::new(InfoStore::new(cfg.config_dir.chat_info_json())),
+            infos: Arc::new(InfoStore::with_fallback(cfg.config_dir.chat_info_json(), cfg.config_dir.rune_chat_info_json())),
             branch_of: Arc::new(branch_of),
             clock: Arc::clone(&cfg.clock),
         };

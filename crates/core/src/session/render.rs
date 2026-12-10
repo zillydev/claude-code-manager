@@ -2552,7 +2552,7 @@ mod render_tests {
 
     /// A recording's session file: the `file` lines of its first path, the session's own (`sessions/` holds bare ones).
     fn recorded_file(name: &str) -> Vec<Event> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/chat/testdata");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
         let mut main: Option<String> = None;
         let mut text = String::new();
         for line in std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap().lines() {
@@ -2652,7 +2652,7 @@ mod render_tests {
 
     #[test]
     fn seams_hold_over_every_recording() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src/chat/testdata");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
         let mut names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
