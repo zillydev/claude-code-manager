@@ -66,7 +66,7 @@ impl Opener for ZedOpener {
         let cli = self.cli().ok_or("Zed isn't installed: no Zed.app in /Applications or ~/Applications, and no zed on PATH")?;
         let mut command = Command::new(&cli);
         command.arg("-n").arg(dir);
-        let Spawned { mut group, stdin, stdout, stderr } =
+        let Spawned { group, stdin, stdout, stderr } =
             ChildGroup::spawn(command, |_| {}).map_err(|e| format!("couldn't run {}: {e}", cli.display()))?;
         drop(stdin);
         let drained = drain(stdout, stderr).map_err(|e| format!("couldn't read {}: {e}", cli.display()))?;

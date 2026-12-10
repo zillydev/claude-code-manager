@@ -105,8 +105,8 @@ fn a_user_step_a_views_tail_reads_names_its_prompt_before_any_block() {
     let (s, db, prompt, _host) = running(&mut h, &started);
     step(&db, 1, 14, 3);
     assert!(named(&h.chats(&s), &prompt).is_empty(), "no wire event read the step yet");
-    h.hosts.agy_steps_written(&s);
-    h.hosts.agy_steps_written(&s);
+    h.hosts.before_disk_delta(&s);
+    h.hosts.before_disk_delta(&s);
     assert_eq!(named(&h.chats(&s), &prompt), [uuid(&s, 1)], "named once, by its step");
     let live = fold(&mut h, &s, &prompt);
     let shown = file(&s, 1, &[2]);
@@ -120,7 +120,7 @@ fn a_snapshot_mid_turn_carries_the_name_a_tails_read_gave_the_prompt() {
     let mut h = Harness::new(factory);
     let (s, db, prompt, _host) = running(&mut h, &started);
     step(&db, 1, 14, 3);
-    h.hosts.agy_steps_written(&s);
+    h.hosts.before_disk_delta(&s);
     h.chat(&s, MAIN, ChatCommand::Snapshot);
     let snap = h.chat_until(&s, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
     let ChatEvent::Snapshot { snapshot } = snap.event else { panic!("not a snapshot") };
@@ -144,7 +144,7 @@ fn a_finished_step_settles_the_blocks_it_holds_even_before_they_stop() {
     host.say(ChatEvent::Delta { message_id: "agy-1".into(), index: 0, text: "Let me look.".into() });
     step(&db, 1, 14, 3);
     planner(&db, 2, &[StepBlock::Text, StepBlock::Call("c1".into())]);
-    h.hosts.agy_steps_written(&s);
+    h.hosts.before_disk_delta(&s);
     assert!(h.chats(&s).contains(&settled(&s, 0, 2)), "the open preamble settles on the step that holds it");
     let (live, shown) = (fold(&mut h, &s, &prompt), file(&s, 1, &[2]));
     assert!(live.view(&shown).iter().all(|i| matches!(i, ViewItem::Turn(_))), "drawn once");
@@ -170,7 +170,7 @@ fn a_block_settles_on_the_step_that_holds_it_not_the_newest() {
     planner(&db, 2, &[StepBlock::Text, StepBlock::Call("c1".into())]);
     step(&db, 3, 132, 1);
     host.say(text_start(2));
-    h.hosts.agy_steps_written(&s);
+    h.hosts.before_disk_delta(&s);
     let events = h.chats(&s);
     let on: Vec<(u32, String)> = events
         .iter()
@@ -208,7 +208,7 @@ fn a_follow_up_with_an_earlier_prompts_text_is_named_by_its_own_step_on_a_tails_
     host.say(ChatEvent::Prompt { prompt: next.clone(), stage: PromptStage::Started });
     step(&db, 3, 14, 3);
     assert!(named(&h.chats(&s), &next).is_empty(), "the Started read ran before agy wrote the step");
-    h.hosts.agy_steps_written(&s);
+    h.hosts.before_disk_delta(&s);
     let events = h.chats(&s);
     assert_eq!((named(&events, &first), named(&events, &next)), (vec![uuid(&s, 1)], vec![uuid(&s, 3)]), "{events:#?}");
 }
@@ -279,6 +279,8 @@ fn a_prompt_sent_as_a_turn_ends_is_named_and_classified_with_its_own_turn() {
     let failures: Vec<&TurnFailure> =
         events.iter().filter_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure) } else { None }).collect();
     assert_eq!(failures.iter().map(|f| f.prompts.clone()).collect::<Vec<_>>(), [vec![second]], "the error step is the second turn's");
+    let oks: Vec<bool> = events.iter().filter_map(|e| if let ChatEvent::TurnEnded { ok, .. } = e { Some(*ok) } else { None }).collect();
+    assert_eq!(oks, [true, false], "only the turn its error step ends failed");
 }
 
 #[test]

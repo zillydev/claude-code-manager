@@ -336,7 +336,7 @@ pub enum ChatEvent {
     },
 }
 
-/// One row of Agy's `conversations/<id>.db` `steps` table, as the hosts layer reads it: user steps name prompts,
+/// One row of Agy's `conversations/<id>.db` `steps` table, as Agy's driver reads it: user steps name prompts,
 /// answering steps settle blocks, and a turn's last rows say whether it really failed (agy reports upstream API errors
 /// as `stopReason: "end_turn"`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -20,7 +20,7 @@ pub(super) struct Step<'a> {
     pub(super) inner: &'a Arc<Inner>,
     pub(super) st: &'a mut State,
     out: Vec<Event>,
-    closing: Vec<Box<dyn ChatDriver>>,
+    closing: Vec<Arc<dyn ChatDriver>>,
     /// The CLIs to ask what they offer once the lock is released.
     pub(super) probing: Vec<(Provider, DriverSpec)>,
     keep: Vec<(SessionId, Vec<String>)>,
@@ -30,7 +30,7 @@ pub(super) struct Step<'a> {
 
 /// What a pass leaves to do once the lock is released: drivers to end, CLIs to ask what they offer.
 pub(super) struct After {
-    pub(super) closing: Vec<Box<dyn ChatDriver>>,
+    pub(super) closing: Vec<Arc<dyn ChatDriver>>,
     pub(super) probing: Vec<(Provider, DriverSpec)>,
 }
 
@@ -71,17 +71,14 @@ impl<'a> Step<'a> {
     }
 
     /// Hands a driver over to be ended once the lock is released.
-    pub(super) fn end_later(&mut self, driver: Box<dyn ChatDriver>) {
+    pub(super) fn end_later(&mut self, driver: Arc<dyn ChatDriver>) {
         self.closing.push(driver);
     }
 
     /// A driver of generation `host` reported `event`.
     pub(super) fn driver_event(&mut self, host: u64, event: ChatEvent) {
         let Some(session) = self.st.generations.get(&host).cloned() else { return };
-        match self.st.sessions.get(&session).map(|s| s.provider) {
-            Some(Provider::Agy) => self.agy_event(&session, host, event),
-            _ => self.observe(&session, host, event),
-        }
+        self.observe(&session, host, event);
     }
 
     /// Numbers a driver event of `host` and runs every envelope it gives through the machines.
@@ -180,8 +177,7 @@ impl<'a> Step<'a> {
         for effect in effects {
             match effect {
                 QueueEffect::Write { prompt, text, images, behind } => {
-                    self.agy_written(session);
-                    self.input(session, "send", DriverInput::Prompt { prompt, text, images, behind });
+                    self.input(session, "send", DriverInput::Prompt { prompt, text, images, behind })
                 }
                 QueueEffect::Interrupt { for_prompts } => self.input(session, "stop", DriverInput::Interrupt { for_prompts }),
                 QueueEffect::SendNow => self.input(session, "send now", DriverInput::SendNow),
@@ -218,7 +214,7 @@ impl<'a> Step<'a> {
     }
 
     pub(super) fn try_input(&mut self, session: &SessionId, input: DriverInput) -> Result<(), DriverError> {
-        let running = self.st.sessions.get_mut(session).and_then(|s| s.driver.as_mut());
+        let running = self.st.sessions.get(session).and_then(|s| s.driver.as_ref());
         running.map_or(Err(DriverError::Gone), |driver| driver.input(input))
     }
 
@@ -254,13 +250,40 @@ impl<'a> Step<'a> {
         }
     }
 
+    /// The CLI named the session `to` when it opened (agy's `session/new` mints its own id): every per-session state
+    /// moves there, and the windows hear it.
+    fn rekey(&mut self, from: &SessionId, to: &SessionId, host: u64) {
+        if self.st.sessions.contains_key(to) || !self.st.registry.rekey(from, to) {
+            return;
+        }
+        if let Some(s) = self.st.sessions.remove(from) {
+            self.st.sessions.insert(to.clone(), s);
+        }
+        if let Err(err) = self.inner.stores.pending.rekey(from, to) {
+            self.emit(Event::Failed { what: "keep pending prompts".into(), error: err.to_string() });
+        }
+        if let Some(entry) = self.st.catalog.remove(from) {
+            self.st.catalog.insert(to.clone(), entry);
+        }
+        if let Some(minted) = self.st.minted.remove(from) {
+            self.st.minted.insert(to.clone(), minted);
+        }
+        self.st.generations.insert(host, to.clone());
+        let home = self.st.router.home_window(from).cloned();
+        self.router(RouterInput::HostEnded { session: from.clone() });
+        if let Some(window) = home {
+            self.router(RouterInput::HostStarted { session: to.clone(), window });
+        }
+        self.emit(Event::SessionRekeyed { from: from.clone(), to: to.clone() });
+    }
+
     /// The host of generation `host` exited and every window heard it: the session is free for the next.
     fn exited(&mut self, session: &SessionId, host: u64) {
         self.st.registry.release(session, host);
         self.st.generations.remove(&host);
         self.router(RouterInput::HostEnded { session: session.clone() });
         if let Some(s) = self.st.sessions.get_mut(session) {
-            s.host_ended();
+            s.host_ended(host);
         }
     }
 
@@ -284,13 +307,17 @@ impl<'a> Step<'a> {
     }
 
     /// Ends `session`'s host: every prompt it never took goes back (`Close` or `Quit`), and its driver is handed back.
-    pub(super) fn end_host(&mut self, session: &SessionId, why: QueueInput) -> Option<Box<dyn ChatDriver>> {
+    pub(super) fn end_host(&mut self, session: &SessionId, why: QueueInput) -> Option<Arc<dyn ChatDriver>> {
+        let host = self.st.registry.slot(session).map(|slot| slot.host);
         if let Some(closing) = self.st.registry.close(session) {
             self.emit(Event::Chat(closing.envelope));
         }
         let s = self.st.sessions.get_mut(session)?;
         let effects = s.queue.apply(why, now_ms());
         let driver = s.driver.take();
+        if let (Some(host), Some(driver)) = (host, &driver) {
+            s.closing = Some((host, Arc::clone(driver)));
+        }
         self.queue_effects(session, effects);
         driver
     }

@@ -1,4 +1,4 @@
-//! The rows agy adds to a session's `conversations/<id>.db` `steps` table. The hosts layer takes `baseline` (max `idx`)
+//! The rows agy adds to a session's `conversations/<id>.db` `steps` table. `Reconciled` takes `baseline` (max `idx`)
 //! before a host's first prompt is written and reads `steps_after` the newest row it saw on every prompt, block and
 //! tool event, to name prompts by their user steps and settle blocks on the answering ones. agy answers a turn that
 //! failed upstream with `stopReason: "end_turn"`, so at the turn's end the rows since the turn's baseline say whether

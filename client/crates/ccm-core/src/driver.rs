@@ -113,15 +113,20 @@ impl std::fmt::Display for DriverError {
 
 impl std::error::Error for DriverError {}
 
-pub trait ChatDriver: Send {
+/// Shared: the hosts call `sync_before_disk_delta` off their lock while another thread may write to the driver.
+pub trait ChatDriver: Send + Sync {
     fn provider(&self) -> Provider;
     /// Queues `input` for the CLI's stdin; never blocks on the pipe (a writer thread owns it).
-    fn input(&mut self, input: DriverInput) -> Result<(), DriverError>;
+    fn input(&self, input: DriverInput) -> Result<(), DriverError>;
     /// Ends the CLI and its whole process group (`ChildGroup::terminate`), then returns. Idempotent; the driver's
     /// `ChatEvent::Exit` reports `closed: true`.
-    fn close(&mut self);
+    fn close(&self);
     /// The CLI's process group, while it runs.
     fn pgid(&self) -> Option<i32>;
+    /// Runs right before a disk `TranscriptDelta` of the driver's session goes to the windows, so a driver whose wire
+    /// names no file rows sends `PromptSettled` / `Settled` ahead of them. Called off the hosts' lock: it may call the
+    /// sink, and returns once what it sent was heard.
+    fn sync_before_disk_delta(&self) {}
 }
 
 /// A probe's answer, called once from any thread.

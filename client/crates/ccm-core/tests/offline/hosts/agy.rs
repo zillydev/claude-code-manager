@@ -173,6 +173,7 @@ fn a_settled_turn_names_its_steps_and_reports_the_error_agy_hid() {
     let end = at("end", &|e| matches!(e, ChatEvent::TurnEnded { .. }));
     let failed = at("failure", &|e| matches!(e, ChatEvent::Failure { failure } if failure.prompts == [prompt.clone()]));
     assert!(settled < end && named < end && end < failed, "settled before the end reaches a window, the failure after");
+    assert!(matches!(events[end], ChatEvent::TurnEnded { ok: false, .. }), "agy's end_turn ends a failed turn: {:?}", events[end]);
 
     let mut live = LiveTurn::new();
     live.sent(prompt.clone(), "go".into(), false);

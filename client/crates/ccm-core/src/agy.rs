@@ -3,20 +3,22 @@
 //!
 //! - `rpc`: line framing (requests both ways, notifications, replies in any order, error objects).
 //! - `translate`: the sans-IO translator, wire lines in, `ChatEvent`s and reply lines out.
-//! - `steps`: the read-only reader of the `conversations/<id>.db` rows agy adds, which the hosts layer reads as agy
-//!   writes them to name prompts and settle blocks, and at a turn's end to tell a failed turn apart (agy reports
-//!   upstream API errors as `end_turn`).
-//! - `driver`: the process shell over `process::ChildGroup` and its `DriverFactory`.
+//! - `steps`: the read-only reader of the `conversations/<id>.db` rows agy adds.
+//! - `reconcile`: `Reconciled`, which wraps the wire driver and reads those rows as agy writes them to name prompts and
+//!   settle blocks, and at a turn's end to tell a failed turn apart (agy reports upstream API errors as `end_turn`).
+//! - `driver`: the process shell over `process::ChildGroup` and its `DriverFactory`, which starts it reconciled.
 //! - `probe`: `agy models`, which lists the models before any session of agy runs.
 
 mod driver;
 mod probe;
+mod reconcile;
 pub mod rpc;
 pub mod steps;
 pub mod translate;
 
 pub use driver::{AgyDriver, AgyDriverFactory};
 pub use probe::{parse_models, probe};
+pub use reconcile::Reconciled;
 pub use translate::{Output, Translator};
 
 /// The arguments the driver adds after `DriverSpec::program_args`.

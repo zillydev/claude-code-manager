@@ -32,7 +32,7 @@ fn assert_group_gone(pgid: i32) {
 
 #[test]
 fn terminate_ends_the_cli_and_everything_in_its_group() {
-    let (mut spawned, exited) = spawn(tree());
+    let (spawned, exited) = spawn(tree());
     let pgid = spawned.group.pgid();
     assert!(group_alive(pgid));
     assert!(spawned.group.terminate().is_some(), "the group exited within the grace");

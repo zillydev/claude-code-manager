@@ -11,7 +11,6 @@
 //! One lock holds all of it. Driver calls under it never block (a driver's writer thread owns its stdin); ending a
 //! driver can take `timing::CLOSE_GRACE`, so it happens after the lock is released.
 
-mod agy;
 mod author;
 mod chat;
 mod launch;
@@ -199,10 +198,14 @@ impl Hosts {
         self.inner.lock().sessions.get(session).and_then(|s| s.driver.as_ref()).and_then(|d| d.pgid())
     }
 
-    /// agy's database for `session` changed and a view's tail read it: the prompts its new user steps answer are named
-    /// now, ahead of the delta that shows them, so call it before sending that delta.
-    pub fn agy_steps_written(&self, session: &SessionId) {
-        self.step(|s| s.agy_steps_written(session));
+    /// A view's tail read `session`'s file and is about to send the delta: its driver, a closing one included, settles
+    /// what the file now shows (`ChatDriver::sync_before_disk_delta`) first. The driver runs off the lock, since its
+    /// sink takes it.
+    pub fn before_disk_delta(&self, session: &SessionId) {
+        let driver = self.inner.lock().sessions.get(session).and_then(|s| s.driver.clone().or_else(|| s.closing.clone().map(|c| c.1)));
+        if let Some(driver) = driver {
+            driver.sync_before_disk_delta();
+        }
     }
 
     /// Quit: closes every host, keeps every unread prompt in `returned` synchronously (the next launch's
@@ -253,7 +256,7 @@ impl Inner {
 
 impl Closes {
     /// Ends `driver` on a thread of its own: it can take `timing::CLOSE_GRACE`.
-    fn spawn(self: &Arc<Closes>, mut driver: Box<dyn ChatDriver>) {
+    fn spawn(self: &Arc<Closes>, driver: Arc<dyn ChatDriver>) {
         *self.lock() += 1;
         let closes = Arc::clone(self);
         let close = move || {

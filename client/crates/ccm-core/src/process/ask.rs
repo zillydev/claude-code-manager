@@ -28,7 +28,7 @@ pub fn ask_once<T>(
     mut answer: impl FnMut(Heard<'_>) -> Option<Result<T, String>>,
 ) -> Result<T, String> {
     let deadline = Instant::now() + within;
-    let Spawned { mut group, stdin, stdout, stderr } = ChildGroup::spawn(command, drop).map_err(|e| e.to_string())?;
+    let Spawned { group, stdin, stdout, stderr } = ChildGroup::spawn(command, drop).map_err(|e| e.to_string())?;
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let (heard, hear) = mpsc::channel::<Option<String>>();
     let (err_done, err_ended) = mpsc::channel::<()>();

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ccm_domain::backend::chat::{
     Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
@@ -13,7 +14,6 @@ use ccm_domain::machines::queue::{Capabilities, Queue, Stage};
 use ccm_domain::machines::request::RequestLock;
 use ccm_domain::session::{Provider, SessionState};
 
-use super::agy::AgySteps;
 use super::launch::Wants;
 use crate::driver::ChatDriver;
 
@@ -46,10 +46,12 @@ pub(super) struct Session {
     pub(super) info: Option<ChatInfo>,
     /// Model, effort, mode and ultracode chosen before a host runs, applied when it starts.
     pub(super) wants: Wants,
-    /// The CLI's driver while it runs; taken when the host is closed, dropped when it exits.
-    pub(super) driver: Option<Box<dyn ChatDriver>>,
-    /// What this Agy host read of its session's steps.
-    pub(super) agy: AgySteps,
+    /// The CLI's driver while it runs; taken when the host is closed, dropped when it exits. Shared only to call
+    /// `sync_before_disk_delta` off the lock.
+    pub(super) driver: Option<Arc<dyn ChatDriver>>,
+    /// A closed host's driver, by generation, until its `Exit`: the file it still writes is synced against it
+    /// (`Hosts::before_disk_delta`), but it takes no input.
+    pub(super) closing: Option<(u64, Arc<dyn ChatDriver>)>,
 }
 
 impl Session {
@@ -74,18 +76,18 @@ impl Session {
             info: None,
             wants: Wants::default(),
             driver: None,
-            agy: AgySteps::default(),
+            closing: None,
         }
     }
 
-    /// The host is gone: what only that host knew goes with it.
-    pub(super) fn host_ended(&mut self) {
+    /// Generation `host` is gone: what only that host knew goes with it.
+    pub(super) fn host_ended(&mut self, host: u64) {
+        self.closing = self.closing.take().filter(|(generation, _)| *generation != host);
         self.end_turn();
         self.run = RunState::Idle;
         self.activity = Activity::default();
         self.step = Activity::default();
         self.clock = TurnClock::new();
-        self.agy = AgySteps::default();
         self.driver = None;
     }
 
@@ -218,7 +220,7 @@ mod tests {
         assert_eq!(s.state(), SessionState::AwaitingInput);
 
         s.lock = RequestLock::new();
-        s.host_ended();
+        s.host_ended(1);
         assert_eq!(s.state(), SessionState::Idle, "a dead host's tasks died with it");
     }
 }

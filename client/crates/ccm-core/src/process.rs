@@ -114,7 +114,7 @@ impl ChildGroup {
     }
 
     /// Ends the whole group: SIGTERM, `timing::CLOSE_GRACE` to exit, then SIGKILL. Idempotent; the exit status.
-    pub fn terminate(&mut self) -> Option<ExitStatus> {
+    pub fn terminate(&self) -> Option<ExitStatus> {
         if let Some(status) = self.status() {
             return Some(status);
         }

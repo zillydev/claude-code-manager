@@ -263,7 +263,7 @@ impl DriverFactory for RealFactory {
         self.resolve(provider, &mut spec)?;
         match provider {
             Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
-            Provider::Agy => Ok(Box::new(agy::AgyDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
+            Provider::Agy => agy::AgyDriver::host(spec, sink, Arc::clone(&self.clock)),
         }
     }
 

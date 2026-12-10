@@ -140,7 +140,7 @@ impl Shared {
             Ok(opened) => opened,
             Err(error) => return self.failed("open transcript", error),
         };
-        self.name_prompts(session, opened.tail.as_ref());
+        self.hosts.before_disk_delta(session);
         let shown = Event::Transcript { view, transcript: opened.transcript };
         let Some(number) = self.views.show(&self.outbox, view, shown, None) else { return };
         if let Some(tail) = opened.tail {
@@ -154,7 +154,7 @@ impl Shared {
             let Some(row) = self.listed(&session) else { continue };
             // A file caught mid-write is tried again on the next pass.
             let Ok(opened) = self.store.open(&SessionFile::from(&row), None, generating(&self.hosts, &session)) else { continue };
-            self.name_prompts(&session, opened.tail.as_ref());
+            self.hosts.before_disk_delta(&session);
             if self.views.listed(&self.outbox, view, number, opened.transcript.catch_up())
                 && let Some(tail) = opened.tail
             {
@@ -167,12 +167,10 @@ impl Shared {
     fn follow(&self, view: u64, number: u64, session: &SessionId, tail: Tail) {
         let (views, outbox) = (Arc::clone(&self.views), Arc::clone(&self.outbox));
         let agy_session = matches!(tail, Tail::Agy(_)).then(|| session.clone());
-        let agy = agy_session.clone().map(|s| (self.hosts.clone(), s));
         let (hosts, watched) = (self.hosts.clone(), session.clone());
+        let (synced, delivered) = (self.hosts.clone(), session.clone());
         let deliver = move |delta| {
-            if let Some((hosts, session)) = &agy {
-                hosts.agy_steps_written(session);
-            }
+            synced.before_disk_delta(&delivered);
             views.deliver(&outbox, view, number, delta)
         };
         match Follower::start(tail, move || generating(&hosts, &watched), deliver) {
@@ -180,18 +178,12 @@ impl Shared {
             Err(error) => self.failed("follow transcript", error),
         }
     }
-
-    /// Names the prompts an Agy view's steps answer, read after `tail`'s render and before it is sent.
-    fn name_prompts(&self, session: &SessionId, tail: Option<&Tail>) {
-        if matches!(tail, Some(Tail::Agy(_))) {
-            self.hosts.agy_steps_written(session);
-        }
-    }
 }
 
 /// While this app's host of `session` streams a turn, the window's live fold draws the reply agy is still writing, so
-/// its transcript leaves that planner row out until agy finishes it, when the hosts settle the live blocks on it before
-/// the delta goes. Once the turn ends or stops (`Views::refresh`) the row draws however far agy wrote it.
+/// its transcript leaves that planner row out until agy finishes it, when its driver settles the live blocks on it
+/// before the delta goes (`Hosts::before_disk_delta`). Once the turn ends or stops (`Views::refresh`) the row draws
+/// however far agy wrote it.
 fn generating(hosts: &Hosts, session: &SessionId) -> Generating {
     if hosts.streams(session) { Generating::Leave } else { Generating::Draw }
 }

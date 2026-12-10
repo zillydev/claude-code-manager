@@ -305,7 +305,7 @@ fn a_large_prompt_never_blocks_the_caller() {
     // A CLI that never reads its stdin: the 1 MiB prompt fills the pipe and the writer thread waits, not the caller.
     let mut host = Host::start(|_| (PathBuf::from("python3"), vec!["-I".into(), "-c".into(), "import signal; signal.pause()".into()]));
     let (done, sent) = mpsc::channel();
-    let mut driver = host.driver;
+    let driver = host.driver;
     let writer = std::thread::spawn(move || {
         let input = DriverInput::Prompt { prompt: PromptId("big".into()), text: "x".repeat(1 << 20), images: Vec::new(), behind: false };
         done.send(driver.input(input)).ok();

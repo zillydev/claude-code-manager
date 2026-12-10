@@ -84,7 +84,7 @@ impl ClaudeDriver {
             let shared = shared.clone();
             move |status| report_exit(&shared, status, &out_ended, &err_ended)
         };
-        let Spawned { mut group, stdin, stdout, stderr } =
+        let Spawned { group, stdin, stdout, stderr } =
             ChildGroup::spawn(command, on_exit).map_err(|e| DriverError::Spawn(format!("{}: {e}", spec.program.display())))?;
         let (lines, queue) = mpsc::channel::<String>();
         let threads = thread("ccm-claude-stdin", move || write_lines(stdin, queue))
@@ -127,7 +127,7 @@ impl ChatDriver for ClaudeDriver {
         Provider::Claude
     }
 
-    fn input(&mut self, input: DriverInput) -> Result<(), DriverError> {
+    fn input(&self, input: DriverInput) -> Result<(), DriverError> {
         if self.group.status().is_some() {
             return Err(DriverError::Gone);
         }
@@ -141,7 +141,7 @@ impl ChatDriver for ClaudeDriver {
         Ok(())
     }
 
-    fn close(&mut self) {
+    fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.group.terminate();
     }

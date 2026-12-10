@@ -160,7 +160,7 @@ impl Step<'_> {
         }
         let spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants);
         let driver: Box<dyn ChatDriver> = self.inner.factory.start(s.provider, spec, sink).map_err(|e| e.to_string())?;
-        s.driver = Some(driver);
+        s.driver = Some(Arc::from(driver));
         Ok(())
     }
 
@@ -246,7 +246,7 @@ impl Step<'_> {
     }
 
     /// The app quits: every host closes and hands back what it never read; their drivers are returned to be ended.
-    pub(super) fn quit(&mut self) -> Vec<Box<dyn ChatDriver>> {
+    pub(super) fn quit(&mut self) -> Vec<Arc<dyn ChatDriver>> {
         self.st.quitting = true;
         let hosted: Vec<SessionId> = self.st.registry.slots().map(|(id, _)| id.clone()).collect();
         hosted.iter().filter_map(|session| self.end_host(session, QueueInput::Quit)).collect()

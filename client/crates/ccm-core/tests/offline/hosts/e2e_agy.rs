@@ -93,6 +93,8 @@ fn an_agy_session_replies_settles_reports_a_hidden_error_asks_and_ends_with_its_
     let ChatEvent::Failure { failure } = failure.event else { panic!() };
     assert_eq!(failure.prompts, [second], "{failure:?}");
     assert!(failure.message.contains("quota exceeded"), "{failure:?}");
+    let ended = h.chats(&s).into_iter().rev().find_map(|e| if let ChatEvent::TurnEnded { ok, .. } = e { Some(ok) } else { None });
+    assert_eq!(ended, Some(false), "the turn the hidden error ended failed");
     assert!(streamed(&mut h, &s).ends_with("hi"));
     let written = crate::cli::logged(&h.dir.path().join("stdin.jsonl"));
     assert!(written.iter().any(|l| l["id"] == "1" && l["result"]["outcome"]["optionId"] == "allow"), "{written:#?}");

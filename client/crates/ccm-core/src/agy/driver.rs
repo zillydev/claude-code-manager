@@ -14,6 +14,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, HostExit};
 
 use super::probe::probe;
+use super::reconcile::Reconciled;
 use super::translate::{Output, Translator};
 use super::{ACP_ARGS, ENV_REMOVE};
 use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, probe_on_thread};
@@ -29,7 +30,7 @@ pub struct AgyDriverFactory;
 impl DriverFactory for AgyDriverFactory {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
         match provider {
-            Provider::Agy => Ok(Box::new(AgyDriver::start(spec, sink)?)),
+            Provider::Agy => AgyDriver::host(spec, sink, wall_clock()),
             Provider::Claude => Err(DriverError::Unsupported("AgyDriverFactory starts agy only".into())),
         }
     }
@@ -79,6 +80,12 @@ impl AgyDriver {
     /// prompts sent before the session opens are written once it has.
     pub fn start(spec: DriverSpec, sink: Sink) -> Result<AgyDriver, DriverError> {
         AgyDriver::start_on(spec, sink, wall_clock())
+    }
+
+    /// An Agy host: the driver on `spec`, its events stamped by `clock` and reconciled against its steps.
+    pub fn host(spec: DriverSpec, sink: Sink, clock: Clock) -> Result<Box<dyn ChatDriver>, DriverError> {
+        let start = |spec, sink| Ok(Box::new(AgyDriver::start_on(spec, sink, clock)?) as Box<dyn ChatDriver>);
+        Ok(Box::new(Reconciled::wrap(spec, sink, start)?))
     }
 
     /// `start`, its events stamped by `clock` (the backend's).
@@ -212,7 +219,7 @@ impl ChatDriver for AgyDriver {
         Provider::Agy
     }
 
-    fn input(&mut self, input: DriverInput) -> Result<(), DriverError> {
+    fn input(&self, input: DriverInput) -> Result<(), DriverError> {
         let mut state = lock(&self.shared);
         if state.exited || state.lines.is_none() {
             return Err(DriverError::Gone);
@@ -223,7 +230,7 @@ impl ChatDriver for AgyDriver {
         Ok(())
     }
 
-    fn close(&mut self) {
+    fn close(&self) {
         {
             let mut state = lock(&self.shared);
             state.closed = true;
