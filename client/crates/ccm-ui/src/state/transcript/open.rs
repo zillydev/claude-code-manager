@@ -36,6 +36,15 @@ impl State {
         self.transcript.transcript()
     }
 
+    /// The open transcript and the sidebar refresh independently. A rewound branch has its own context.
+    pub fn live_context(&self, session: &SessionId) -> Option<u64> {
+        if self.live_session()? != session {
+            return None;
+        }
+        let tokens = self.transcript()?.stats.context_tokens;
+        (tokens > 0).then_some(tokens)
+    }
+
     /// The active session's transcript in a fresh view, the last one closed; nothing shown closes it.
     pub(in crate::state) fn open_transcript(&mut self) {
         self.open_transcript_at(None);

@@ -4,6 +4,7 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostPhase, RunState};
+use ccm_domain::details::compact_tokens;
 
 use super::card::Answering;
 
@@ -99,20 +100,8 @@ pub const CONTEXT_TOOLTIP: &str = "Tokens of context this session uses";
 
 /// The toolbar's context figure, `347k context`; a narrow pane keeps only the figure.
 pub fn context_label(tokens: u64, narrow: bool) -> String {
-    if narrow { compact_num(tokens) } else { format!("{} context", compact_num(tokens)) }
-}
-
-/// `950`, `1.2k`, `30k`, `1.5M`: one decimal under ten thousand and in millions, a trailing `.0` dropped.
-pub fn compact_num(n: u64) -> String {
-    let tenths = |unit: u64| (n * 10 + unit / 2) / unit;
-    let decimal =
-        |t: u64, suffix: &str| if t.is_multiple_of(10) { format!("{}{suffix}", t / 10) } else { format!("{}.{}{suffix}", t / 10, t % 10) };
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..10_000 => decimal(tenths(1_000), "k"),
-        10_000..1_000_000 => format!("{}k", (n + 500) / 1_000),
-        _ => decimal(tenths(1_000_000), "M"),
-    }
+    let count = compact_tokens(tokens);
+    if narrow { count } else { format!("{count} context") }
 }
 
 #[cfg(test)]

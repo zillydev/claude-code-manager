@@ -82,13 +82,6 @@ impl State {
         placeholder(provider, running, self.chat_steers(), self.chat_answering().as_ref())
     }
 
-    /// The tokens of context the session's last reply read (`stats.context_tokens`), none before any reply did: every
-    /// reply reads its input, so zero means nothing was read yet.
-    pub fn chat_context(&self) -> Option<u64> {
-        let active = self.active.as_ref()?;
-        self.transcript().filter(|tr| tr.session == *active).map(|tr| tr.stats.context_tokens).filter(|&n| n > 0)
-    }
-
     /// The activity row's line now, by the backend's clock.
     pub fn chat_row_line(&self) -> Option<RowLine> {
         let (chat, provider) = (self.chat()?, self.chat_provider()?);

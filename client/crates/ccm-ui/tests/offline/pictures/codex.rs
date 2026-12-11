@@ -13,10 +13,20 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 13] = [
+pub const CASES: [Case; 14] = [
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
     Case { name: "codex-result-image", seed: recorded_image, setup: viewed_image, shows: &["result-images"], sidebar: false },
+    Case {
+        name: "codex-context",
+        seed: codex,
+        setup: |app, _| {
+            open(app, "codex-mixed");
+            crate::codex::context_update(app, 177_977);
+        },
+        shows: &["context", "tokens"],
+        sidebar: false,
+    },
     Case { name: "codex-transcript", seed: codex, setup: |app, _| open(app, "codex-mixed"), shows: &["composer"], sidebar: false },
     Case {
         name: "chat-codex-streaming",

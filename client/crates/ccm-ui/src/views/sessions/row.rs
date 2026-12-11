@@ -142,7 +142,8 @@ fn more(s: &State, r: &SessionRow, t: &Theme) -> El {
 
 /// The facts line: context size, the git branch (a long one giving way to the rest), fork count and the note mark.
 fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
-    let tokens = text(row_tokens_label(r.total_tokens)).key("tokens").font(t.font.caption).color(t.p.muted);
+    let context = s.live_context(&r.id).unwrap_or(r.total_tokens);
+    let tokens = text(row_tokens_label(context)).key("tokens").font(t.font.caption).color(t.p.muted);
     let mut facts = row().w_full().pt(t.space.xxs).gap(t.space.sm).center_y().child(tokens);
     if let Some(branch) = &r.git_branch {
         facts = facts.child(giving_way(text(branch.clone()), branch, t).key("branch").font(t.font.caption).color(t.p.accent_soft));

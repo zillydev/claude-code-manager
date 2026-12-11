@@ -4,12 +4,13 @@
 //! names the rollout and the CLI's version and copies the bare id; and Delete says Codex's go to its archive.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::transcript::TurnKind;
+use ccm_domain::backend::transcript::{TranscriptDelta, TurnKind};
+use ccm_ui::state::WindowEvent;
 use ccm_ui::state::transcript::{OriginSays, RowKind};
 use ccm_ui::state::turn_menu::TurnAction;
 
 use crate::session_filters::{labels, pick_provider, tall};
-use crate::support::{CMD, Seed, TestApp, click, click_with, elements, escape, right_click};
+use crate::support::{CMD, Seed, TestApp, click, click_with, elements, escape, right_click, settle};
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
@@ -21,6 +22,39 @@ fn opened(name: &str) -> TestApp {
     let mut app = codex();
     open(&mut app, name);
     app
+}
+
+/// The follower can deliver usage without a new message or a sidebar refresh.
+pub fn context_update(app: &mut TestApp, tokens: u64) {
+    let state = &app.rt.state;
+    let tr = state.transcript().unwrap();
+    let mut stats = tr.stats.clone();
+    stats.context_tokens = tokens;
+    let delta = TranscriptDelta { from: tr.turns.len().try_into().unwrap(), stats: Some(stats), ..TranscriptDelta::default() };
+    let view = state.transcript_view().view().unwrap();
+    state.shared().deliver(state.key(), WindowEvent::TranscriptDelta { view, delta });
+    settle(&mut app.rt);
+}
+
+#[test]
+fn the_active_context_matches_across_sidebar_composer_and_details_between_list_refreshes() {
+    let mut app = opened("codex-mixed");
+    let row = app.row("codex-mixed");
+    let other = app.row("codex-commands");
+    let other_count = elements(&app.rt).text_in(&other, "tokens").unwrap().to_owned();
+    click(&mut app.rt, "header-details");
+    for (tokens, figure) in [(177_977, "177k"), (16_358, "16k")] {
+        context_update(&mut app, tokens);
+        let tree = elements(&app.rt);
+        assert_eq!(tree.text("context"), Some(format!("{figure} context").as_str()), "format the composer like the sidebar");
+        assert_eq!(
+            tree.text_in(&row, "tokens"),
+            Some(format!("{figure} tok").as_str()),
+            "use the open transcript even when context shrinks"
+        );
+        assert_eq!(tree.text("details-context"), Some(format!("{figure} tokens").as_str()));
+        assert_eq!(tree.text_in(&other, "tokens"), Some(other_count.as_str()), "other sessions keep their own counts");
+    }
 }
 
 #[test]

@@ -133,8 +133,10 @@ fn toolbar(s: &State, narrow: bool, t: &Theme) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
         .child(glyph(&PAPERCLIP, PAPERCLIP_ICON).color(p.muted).group_color(p.text));
     let left = row().key("toolbar-left").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(chip).child(clip);
-    let context =
-        s.chat_context().map(|n| text(context_label(n, narrow)).key("context").help(CONTEXT_TOOLTIP).font(t.font.t.meta).color(p.muted));
+    let context = s
+        .active_id()
+        .and_then(|id| s.live_context(id))
+        .map(|n| text(context_label(n, narrow)).key("context").help(CONTEXT_TOOLTIP).font(t.font.t.meta).color(p.muted));
     let right = row().key("toolbar-right").gap(t.space.md).center_y().children(context).child(action(s, t));
     row()
         .key("toolbar")

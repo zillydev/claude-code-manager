@@ -61,8 +61,9 @@ fn placeholders_name_who_answers_and_what_a_send_does() {
 fn the_context_figure_is_compact_and_never_a_share() {
     assert_eq!(context_label(347_000, false), "347k context");
     assert_eq!(context_label(24_300, true), "24k", "a narrow pane keeps the figure");
-    for (n, out) in [(950, "950"), (1_000, "1k"), (1_234, "1.2k"), (9_999, "10k"), (30_400, "30k"), (1_500_000, "1.5M"), (2_000_000, "2M")]
-    {
-        assert_eq!(compact_num(n), out, "{n}");
+    for n in [950, 1_000, 1_234, 9_999, 177_977, 999_999, 1_500_000, 2_000_000, u64::MAX] {
+        let figure = ccm_domain::details::compact_tokens(n);
+        assert_eq!(context_label(n, true), figure);
+        assert_eq!(context_label(n, false), format!("{figure} context"));
     }
 }
