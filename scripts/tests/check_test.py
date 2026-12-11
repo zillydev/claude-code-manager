@@ -11,7 +11,9 @@ import unittest
 from pathlib import Path
 
 CHECK = Path(__file__).resolve().parent.parent / "check"
-REPO_CHECKS = CHECK.parent.parent / "checks.toml"
+REPO = CHECK.parent.parent
+REPO_CHECKS = REPO / "checks.toml"
+CAPTURE = "client/crates/ccm-ui/tests/offline/transcript/capture.rs"
 
 CONFIG = """
 [allow]
@@ -41,9 +43,17 @@ class CheckTest(unittest.TestCase):
         (self.root / name).write_text(text)
 
     def use_repo_rule(self, rule_id: str) -> None:
-        rule = next(r for r in tomllib.loads(REPO_CHECKS.read_text())["rule"] if r["id"] == rule_id)
-        lines = ["[[rule]]"] + [f"{k} = {json.dumps(v)}" for k, v in rule.items()]
+        """The repo's own rule and its [allow] entry, alone in the scratch checks.toml."""
+        config = tomllib.loads(REPO_CHECKS.read_text())
+        rule = next(r for r in config["rule"] if r["id"] == rule_id)
+        lines = [f"[allow]\n{json.dumps(rule_id)} = {json.dumps(config['allow'][rule_id])}"] if rule_id in config["allow"] else []
+        lines += ["[[rule]]"] + [f"{k} = {json.dumps(v)}" for k, v in rule.items()]
         self.write("checks.toml", "\n".join(lines) + "\n")
+
+    def assert_hits(self, out: subprocess.CompletedProcess[str], *where: str) -> None:
+        self.assertEqual(out.returncode, 1, out.stdout)
+        for w in where:
+            self.assertIn(w, out.stdout)
 
     def run_check(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -147,6 +157,106 @@ class CheckTest(unittest.TestCase):
         self.write("crates/cli/src/sessions.rs", "named.or_else(paths::default_cache_dir)\n")
         self.write("crates/core/src/store/paths.rs", "pub fn default_cache_dir() { dirs::cache_dir() }\n")
         self.write("crates/core/src/store/discover_cache/tests.rs", "dirs::cache_dir()\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_a_gpu_draw_needs_its_slot_bound_above_it_in_the_same_fn(self) -> None:
+        self.use_repo_rule("rust-test-gpu-slot")
+        real = (REPO / CAPTURE).read_text()
+        take = "    let _slot = gpu_slot::take();\n"
+        self.assertGreaterEqual(real.count(take), 2, "capture.rs draws under its slot in two helpers")
+        self.write(CAPTURE, real)
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+        self.write(CAPTURE, real.replace(take, ""))
+        out = self.run_check()
+        self.assert_hits(out, "capture::render(job)", "capture::render_within(job, TIGHT_PX)")
+        self.assertIn(f"{CAPTURE}: 2 found", out.stdout)
+
+        tests = "client/crates/ccm-ui/tests/offline"
+        self.write(CAPTURE, real.replace(take, "    let _ = gpu_slot::take();\n"))
+        self.write(f"{tests}/a.rs", "fn slot() {\n    let _slot = gpu_slot::take();\n}\n\nfn draw() {\n    Gpu::test_headless();\n}\n")
+        self.write(f"{tests}/b.rs", "fn draw() {\n    // let _slot = gpu_slot::take();\n    renderer.render_runtime_to_offscreen(d, q, t, rt);\n}\n")
+        out = self.run_check()
+        self.assert_hits(out, f"{CAPTURE}: 2 found", f"{tests}/a.rs:6", f"{tests}/b.rs:3")
+
+        self.write(CAPTURE, real)
+        self.write(f"{tests}/a.rs", "fn draw() {\n    let slot = crate::support::gpu_slot::take();\n    let gpu = Gpu::try_new(i, None)?;\n}\n")
+        self.write(f"{tests}/b.rs", "fn draw() { let _slot = gpu_slot::take(); capture::render(job) }\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_a_guard_comes_with_the_line_it_looks_back_to(self) -> None:
+        self.write("checks.toml", CONFIG + "guard = 'clearTimeout'\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("guard and guard_since go together", out.stderr)
+
+    def test_a_test_appends_only_through_the_shared_helper(self) -> None:
+        self.use_repo_rule("rust-test-held-append")
+        helper = "client/crates/ccm-core/tests/shared/append.rs"
+        self.write(helper, (REPO / helper).read_text())
+        offenders = {
+            "client/crates/ccm-ui/tests/support/mod.rs": "let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();\n",
+            "client/crates/ccm-core/tests/offline/store.rs": "let f = File::options().append(true).open(p);\n",
+            "client/crates/ccm-ui/tests/offline/a.rs": "let f = std::fs::File::options().create(true).append(true).open(p);\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assert_hits(out, *(f"{p}:1" for p in offenders))
+        self.assertNotIn(helper, out.stdout)
+        self.write("client/crates/ccm-ui/tests/offline/c.rs", "let f = File::options().read(true).open(p);\nappend(&path, text);\n")
+        self.assertNotIn("c.rs", self.run_check().stdout)
+
+    def test_a_negation_must_name_its_failure_in_either_scripts_folder(self) -> None:
+        self.use_repo_rule("bare-negation")
+        offenders = {
+            "scripts/a.sh": '! grep -q x "$f"\n',
+            "client/scripts/b.sh": "  ! cmp -s a b && echo same\n",
+            "client/scripts/tests/c.sh": "! (a || b)\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        self.assert_hits(self.run_check(), *(f"{p}:1" for p in offenders))
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("client/scripts/tests/d.sh", '! grep -q x "$f" || fail "x leaked"\n  ! cmp -s a b || { echo differ; exit 1; }\n')
+        self.write("scripts/e.sh", '! kill -0 "$p" 2>/dev/null || exit 1\nif ! cmd; then fail; fi\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_a_feeder_is_a_process_substitution_that_never_ends(self) -> None:
+        self.use_repo_rule("background-stdin-feeder")
+        # Split, so this file's own strings are no feeder to the rule.
+        feed = "< " + "<("
+        self.write("client/scripts/a.sh", f"done {feed}tail -f /dev/null)\n")
+        self.write("client/scripts/b.sh", f"read -r x {feed}cat)\n")
+        self.write("scripts/c.sh", f"read -r x {feed}cat -)\n")
+        self.assert_hits(self.run_check(), "client/scripts/a.sh:1", "client/scripts/b.sh:1", "scripts/c.sh:1")
+        for path in ("client/scripts/a.sh", "client/scripts/b.sh", "scripts/c.sh"):
+            (self.root / path).unlink()
+        self.write("client/scripts/d.sh", 'done < <(cat "$RUN"/groups/* 2>/dev/null)\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_the_client_resolves_no_cache_dir_but_through_its_config(self) -> None:
+        self.use_repo_rule("cache-dir")
+        offenders = {
+            "client/crates/ccm-core/src/real/shared.rs": "let d = dirs::cache_dir();\n",
+            "client/crates/ccm-ui/tests/support/mod.rs": "let c = DiscoverCache::in_dir(&cache_dir);\n",
+            "client/crates/ccm-app/src/live.rs": "let d = claude_code_manager_core::store::paths::default_cache_dir();\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        self.assert_hits(self.run_check(), *(f"{p}:1" for p in offenders))
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("client/crates/ccm-core/src/real/config.rs", "cache_dir: paths::default_cache_dir(),\n")
+        self.write("client/crates/ccm-core/tests/offline/store/discover.rs", 'DiscoverCache::in_dir(&dir.join("cache"))\n')
+        self.write("client/crates/ccm-ui/tests/support/mod.rs", "DiscoverCache::from_dir(Some(cache_dir.clone()))\n")
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 

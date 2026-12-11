@@ -3,19 +3,14 @@
 
 [allow]
 rust-sleeps = ["client/crates/ccm-core/src/timing.rs"]
-# Each closes the handle before it returns.
-rust-test-held-append = ["client/crates/ccm-ui/tests/support/mod.rs", "client/crates/ccm-core/tests/offline/store.rs"]
-# Each holds crate::support::gpu_slot::take() around its draw.
-rust-test-gpu-slot = [
-  "client/crates/ccm-ui/tests/offline/pictures/mod.rs",
-  "client/crates/ccm-ui/tests/offline/cheatsheet/transcript.rs",
-  "client/crates/ccm-ui/tests/offline/transcript/capture.rs",
-]
+# The one append helper, which closes the handle before it returns; ccm-ui's test support re-exports it.
+rust-test-held-append = ["client/crates/ccm-core/tests/shared/append.rs"]
 
 [[rule]]
 id = "background-stdin-feeder"
-pattern = '''<\s*<\(\s*(tail\s+-f|yes|sleep|cat)\b'''
-include = ["scripts/**"]
+# `cat` only as a feeder: reading stdin (no file, or `-`); `cat FILE…` ends on its own.
+pattern = '''<\s*<\(\s*(tail\s+-f|yes|sleep|cat(?:\s+-)?\s*\))'''
+include = ["scripts/**", "client/scripts/**"]
 message = """
 Keep a background process alive with a wait of its own (Python's signal.pause(), a read on a FIFO the script
 holds open), not stdin from a process substitution: nothing waits for <(tail -f /dev/null), so killing the reader
@@ -34,17 +29,18 @@ tool is each CLI's own spelling (Bash, run_command), so tool = 'Bash' leaves Ant
 
 [[rule]]
 id = "bare-negation"
-pattern = '''^\s*!\s'''
-include = ["scripts/**"]
+# An assertion that names its failure (`! cmd || fail '…'`) checks what it says, so only a bare `! cmd` is caught.
+pattern = '''^\s*!\s(?!.*\|\|\s*(?:\{|(?:fail|die|exit|return)\b))'''
+include = ["scripts/**", "client/scripts/**"]
 message = """
 set -e ignores a negated command, so `! cmd` checks nothing. Assert the exit status instead:
-`if cmd; then echo '…' >&2; exit 1; fi`, or `expect_exit 1 cmd` from `scripts/proofs/lib/expect.sh`.
+`if cmd; then fail '…'; fi`, or `! cmd || fail '…'`, which runs fail whenever cmd succeeds.
 """
 
 [[rule]]
 id = "pipefail-grep-q"
 pattern = '''\|\s*grep\s+-[A-Za-z]*q'''
-include = ["scripts/tests/**"]
+include = ["scripts/tests/**", "client/scripts/tests/**"]
 message = """
 Feed `grep -q` from a here-string (`grep -q -- "$pat" <<<"$OUT"`), not a pipe: grep -q exits on its first match,
 the writer dies of SIGPIPE on a large input, and under `set -o pipefail` the check fails although it matched.
@@ -53,7 +49,7 @@ the writer dies of SIGPIPE on a large input, and under `set -o pipefail` the che
 [[rule]]
 id = "named-fd"
 pattern = '''\bexec\s+\{[A-Za-z_][A-Za-z0-9_]*\}[<>]'''
-include = ["scripts/**"]
+include = ["scripts/**", "client/scripts/**"]
 message = """
 Open a fixed descriptor (`exec 8>>file`, `<&8`, `exec 8>&-`), not `{var}>`: a script run as `#!/usr/bin/env bash`
 gets macOS's /bin/bash 3.2 whenever Homebrew's bash is not first on PATH, and 3.2 runs `{var}` as a command.
@@ -62,7 +58,7 @@ gets macOS's /bin/bash 3.2 whenever Homebrew's bash is not first on PATH, and 3.
 [[rule]]
 id = "test-runner-status"
 pattern = '''trap +[A-Za-z_]+ +EXIT *; *"\$'''
-include = ["scripts/**"]
+include = ["scripts/**", "client/scripts/**"]
 message = """
 Re-raise the test's own status from its EXIT trap: `(trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")`. On bash 3.2 a
 plain `trap cleanup EXIT` leaves the trap's last status as the subshell's, so a failed test reads as passed.
@@ -71,15 +67,20 @@ plain `trap cleanup EXIT` leaves the trap's last status as the subshell's, so a 
 [[rule]]
 id = "cache-dir"
 pattern = '''\bdefault_cache_dir\s*\(|\bdirs::cache_dir\s*\(|\bDiscoverCache::in_dir\s*\('''
-include = ["crates/**/*.rs"]
+include = ["crates/**/*.rs", "client/crates/**/*.rs"]
 exclude = [
   "crates/core/src/store/paths.rs",
   "crates/core/src/store/discover_cache/**",
   "crates/cli/src/sessions.rs",
+  # RealConfig::from_env, the app's one resolution of the user's cache dir.
+  "client/crates/ccm-core/src/real/config.rs",
+  # The cache's own tests in the client's adapter, each in its temp dir.
+  "client/crates/ccm-core/tests/offline/store/discover.rs",
 ]
 message = """
-Resolve a cache dir through paths::default_cache_dir in the CLI's sessions.rs, or take one from the caller (the Rune
-app's RealConfig.cache_dir). Tests use DiscoverCache::in_memory() or a temp dir, never the user's own cache.
+Resolve a cache dir through paths::default_cache_dir in the CLI's sessions.rs or the Rune app's RealConfig::from_env,
+or take one from the caller (RealConfig.cache_dir, DiscoverCache::from_dir). Tests use DiscoverCache::in_memory() or a
+temp dir, never the user's own cache.
 """
 
 # Rust client (client/): these scan tests too, since a #[cfg(test)] module can't be excluded by glob.
@@ -116,21 +117,26 @@ state change or Backend command it stands for, or leave the handler off so the e
 
 [[rule]]
 id = "rust-test-gpu-slot"
-pattern = '\bGpu::(?:new|try_new|test_headless)\b|\bcapture::render(?:_within)?\b'
+pattern = '\bGpu::(?:new|try_new|test_headless)\b|\bcapture::render(?:_within)?\b|\.render_runtime_to_offscreen\b'
 include = ["client/crates/*/tests/**/*.rs"]
+# The slot bound to a name earlier in the same fn: `let _ = gpu_slot::take()` drops it at once.
+guard = '\blet\s+_?[A-Za-z]\w*\s*=\s*(?:\w+::)*gpu_slot::take\(\)'
+guard_since = '\bfn\s+\w+'
 message = """
 A test that draws on the GPU holds one of this Mac's GPU slots while it draws (let _slot = gpu_slot::take(), from
 ccm-ui/tests/shared/gpu_slot.rs): sibling worktrees' suites run at once, and without the cap macOS resets the GPU and
-kills innocent runs. Take the slot around the draw, then add the file to [allow] rust-test-gpu-slot in checks.toml.
+kills innocent runs. Bind the slot in the fn that draws, above the draw (a two-line helper like capture.rs's on_a_slot
+is enough); `let _ = gpu_slot::take()` drops it before the draw.
 """
 
 [[rule]]
 id = "rust-test-held-append"
-pattern = '\bOpenOptions::new\(\)\s*\.append\(true\)'
+# Either builder, with any options set before the append.
+pattern = '\b(?:OpenOptions::new|File::options)\(\)(?:\s*\.\w+\([^()]*\))*\s*\.append\(true\)'
 include = ["client/crates/*/tests/**/*.rs"]
 message = """
-Append to a session file in a test through the helper that closes it (crate::test_app::append in ccm-ui, append in
-ccm-core's tests/offline/store.rs), as the Claude CLI does. macOS reports no write through a handle still open, so a
+Append to a session file in a test through the helper that closes it (append in ccm-core/tests/shared/append.rs, which
+ccm-core's tests/offline/store.rs and ccm-ui's tests/support/mod.rs re-export), as the Claude CLI does. macOS reports no write through a handle still open, so a
 live tail never wakes for one, and a test that holds it open passes only when the tail's first read happens to come
 after the write (kb macos/fsevents-open-file-writes).
 """

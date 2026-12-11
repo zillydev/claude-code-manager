@@ -53,9 +53,25 @@ class Rule:
     exclude: list[str]
     message: str
     raw: bool = False
+    # A hit is excused when `guard` matches between it and the nearest line above matching `guard_since`.
+    guard: re.Pattern[str] | None = None
+    guard_since: re.Pattern[str] | None = None
 
     def applies(self, path: str) -> bool:
         return matches(path, self.include) and not matches(path, self.exclude)
+
+    def guarded(self, lines: list[str], n: int, start: int) -> bool:
+        """Whether the hit at column `start` of lines[n] is excused by its guard."""
+        if self.guard is None or self.guard_since is None:
+            return False
+        if self.guard.search(lines[n][:start]):
+            return True
+        for line in reversed(lines[:n]):
+            if self.guard.search(line):
+                return True
+            if self.guard_since.search(line):
+                return False
+        return False
 
 
 @dataclass
@@ -86,18 +102,26 @@ def load_rules(data: dict[str, Any]) -> list[Rule]:
         missing = [k for k in ("id", "pattern", "include", "message") if k not in r]
         if missing:
             raise ConfigError(f"{CONFIG}: rule {i + 1} has no {', '.join(missing)}")
-        try:
-            pattern = re.compile(r["pattern"])
-        except re.error as e:
-            raise ConfigError(f"{CONFIG}: rule {r['id']}: bad pattern: {e}") from e
+        if ("guard" in r) != ("guard_since" in r):
+            raise ConfigError(f"{CONFIG}: rule {r['id']}: guard and guard_since go together")
+        compiled: dict[str, re.Pattern[str]] = {}
+        for key in ("pattern", "guard", "guard_since"):
+            if key not in r:
+                continue
+            try:
+                compiled[key] = re.compile(r[key])
+            except re.error as e:
+                raise ConfigError(f"{CONFIG}: rule {r['id']}: bad {key}: {e}") from e
         rules.append(
             Rule(
                 r["id"],
-                pattern,
+                compiled["pattern"],
                 list(r["include"]),
                 list(r.get("exclude", [])),
                 r["message"].strip(),
                 raw=bool(r.get("raw", False)),
+                guard=compiled.get("guard"),
+                guard_since=compiled.get("guard_since"),
             )
         )
     return rules
@@ -433,11 +457,11 @@ def counts_for(
         stripped = code_lines(lines, lang, path)
         for rule in applicable:
             target_lines = lines if rule.raw else stripped
-            hits = [
-                (n, raw.strip())
-                for n, (raw, code) in enumerate(zip(lines, target_lines, strict=True), 1)
-                if code.strip() and rule.pattern.search(code)
-            ]
+            hits = []
+            for i, (raw, code) in enumerate(zip(lines, target_lines, strict=True)):
+                m = rule.pattern.search(code) if code.strip() else None
+                if m and not rule.guarded(target_lines, i, m.start()):
+                    hits.append((i + 1, raw.strip()))
             if hits:
                 result[rule.id][path] = hits
     return result

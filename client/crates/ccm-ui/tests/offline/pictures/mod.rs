@@ -165,9 +165,16 @@ fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
     write_png(&path, pw, ph, &rgba).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
+/// The device every worker draws with, made on a slot. Each `picture` takes its own: one held across the workers would
+/// leave a waiter blocked on this process's own slot once every slot is busy.
+fn device() -> Gpu {
+    let _slot = gpu_slot::take();
+    Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"))
+}
+
 #[test]
 fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
-    let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"));
+    let gpu = device();
     let variants = |case: &'static Case| if case.sidebar { vec![false, true] } else { vec![false] };
     let each = |sizes: &'static [(f32, f32)]| {
         move |case: &'static Case| {

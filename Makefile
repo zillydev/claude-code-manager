@@ -81,16 +81,21 @@ test-live:
 
 # The perf gates one test at a time, since load moves p90; never --workspace with --ignored, which runs the live tests.
 # The memory gate gets its own process, so the other gates' allocator high-water mark is not its baseline.
+PERF_GATES := scroll::a_fast_scroll_down_a_two_thousand_turn_session_stays_under_8ms_p90 \
+	stream::streaming_deltas_land_the_frame_they_arrive_within_the_p90_gates \
+	find::global_find_answers_under_50ms_p90 \
+	find::in_session_find_searches_under_50ms_and_steps_under_10ms_p90
 PERF_MEMORY := memory::a_second_window_and_five_open_close_cycles_keep_phys_footprint_bounded
 PERF_FOOTPRINT := footprint::a_long_session_walk_keeps_its_phys_footprint_bounded
-# $(call ran,COMMAND,TEST): libtest exits 0 on `running 0 tests`, so a renamed gate fails here rather than passing unrun.
+# $(call ran,COMMAND,TESTS): libtest exits 0 on `running 0 tests` and skips an un-ignored test under --ignored, so a
+# renamed gate or a dropped #[ignore] fails here rather than passing unrun.
 ran = out=$$($(1) 2>&1); status=$$?; printf '%s\n' "$$out"; [ $$status -eq 0 ] || exit $$status; \
-	case "$$out" in *'test $(2) ... ok'*) ;; *) echo 'perf: $(2) did not run; update its name here' >&2; exit 1;; esac
+	for t in $(2); do case "$$out" in *"test $$t ... ok"*) ;; *) echo "perf: $$t did not run; update its name here" >&2; exit 1;; esac; done
 perf:
 	@+$(HEAVY)
 _perf:
 	cd client && cargo test -p ccm-ui --test perf --locked --no-run
-	cd client && cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY)
+	@$(call ran,cd client && cargo test -p ccm-ui --test perf --locked -- --ignored --test-threads=1 --show-output --skip $(PERF_MEMORY),$(PERF_GATES))
 	@$(call ran,cd client && cargo test -p ccm-ui --test perf --locked -- --ignored --exact $(PERF_MEMORY) --show-output,$(PERF_MEMORY))
 	@$(call ran,client/scripts/app-tests.sh $(PERF_FOOTPRINT) -- --ignored --exact --show-output,$(PERF_FOOTPRINT))
 

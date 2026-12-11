@@ -10,7 +10,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# The Rune client draws on the GPU and drives real CLIs, so its gates run locally (`make test-client`).
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -29,11 +28,49 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # client/ is its own workspace on the channel client/rust-toolchain.toml pins (the one its Rune rev builds on);
+      # rustup installs that file's channel and components when given no toolchain.
+      - name: Client toolchain
+        working-directory: client
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client -> target
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # The client's GPU-drawn suites (ccm-ui's offline and perf targets, ccm-app's headless runs) and its live tests
+      # stay local (`make test-client`, `make perf`, `make test-live`); these need no GPU and no installed CLI.
+      - name: Client fmt
+        working-directory: client
+        run: cargo fmt --check
+      - name: Client clippy
+        working-directory: client
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Client domain and core tests
+        working-directory: client
+        run: cargo test -p ccm-domain -p ccm-core --locked
+      - name: Client unit tests
+        working-directory: client
+        run: cargo test -p ccm-ui -p ccm-app --lib --bins --locked
+      # Every locked package for every target, in both workspaces: a host build leaves the other platforms' crates
+      # (futures-macro, …) unfetched, and check_structure_test.sh relocks offline, its query-in-ui case with the root
+      # workspace's crates.
+      - name: Fetch both workspaces
+        run: cargo fetch --locked && (cd client && cargo fetch --locked)
+      - name: Client structure gates
+        run: client/scripts/check-structure.sh
+      - name: Client script tests
+        run: |
+          for t in check_structure_test app_tests_test live_tests_test bundle_app_test install_app_test; do
+            bash "client/scripts/tests/$t.sh" </dev/null
+          done

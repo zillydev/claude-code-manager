@@ -3,10 +3,12 @@
 # suites never share the cores and push each other's timing gates over budget; a second caller waits its turn.
 #
 # The lock is the directory $CCM_HEAVY_LOCK (default /tmp/ccm-heavy-test.lock), made with an atomic
-# mkdir; inside it, holder.<pid> names the shell holding it (pid, its ps start time, checkout, label, start). A holder
-# whose pid is gone (or was recycled), or a lock that names no holder for GRACE_S, is reclaimed under the lock's reap mutex
-# (mkdir <lock>/reap), so two waiters never both reclaim it and a lock taken in between is never removed. Under
-# CCM_HEAVY_LOCK_HELD=<the live holder's pid> (exported to CMD) a nested call runs straight through.
+# mkdir; inside it, holder.<pid> names the shell holding it (pid, its ps start time, checkout, label, start) and, before
+# CMD starts, CMD's process group (group, gstart). A holder whose pid is gone (or was recycled) while its group has no
+# process left, or a lock that names no holder for GRACE_S, is reclaimed under the lock's reap mutex (mkdir <lock>/reap),
+# so two waiters never both reclaim it and a lock taken in between is never removed; a holder killed outright (SIGKILL)
+# keeps the lock until the last process of CMD ends. Under CCM_HEAVY_LOCK_HELD=<the holder's pid> (exported to CMD) a
+# nested call from a live holder, or from inside its group, runs straight through.
 set -u
 
 LOCK="${CCM_HEAVY_LOCK:-/tmp/ccm-heavy-test.lock}"
@@ -51,10 +53,24 @@ holder_file() {
 	printf '%s\n' "$found"
 }
 field() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1; }
+# holder-file: whether the command group it records still has a process. A leader still alive with another start time
+# is a recycled pid leading a group of its own; a dead leader's pid is never reused while its group has members. With
+# either start time unknown (ps failed), a live group counts as held.
+group_alive() {
+	local g now was
+	g="$(field group "$1")"
+	[ -n "$g" ] && kill -0 -- -"$g" 2>/dev/null || return 1
+	now="$(pstart "$g")"
+	was="$(field gstart "$1")"
+	[ -z "$now" ] || [ -z "$was" ] || [ "$now" = "$was" ]
+}
 
 held="${CCM_HEAVY_LOCK_HELD:-}"
-if [ -n "$held" ] && [ -f "$LOCK/holder.$held" ] && alive "$held" "$LOCK/holder.$held"; then
-	exec "$@"
+if [ -n "$held" ] && [ -f "$LOCK/holder.$held" ]; then
+	if alive "$held" "$LOCK/holder.$held" ||
+		[ "$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')" = "$(field group "$LOCK/holder.$held")" ]; then
+		exec "$@"
+	fi
 fi
 
 me=""
@@ -113,13 +129,15 @@ reclaim() {
 
 nameless_inode=""
 nameless_since=0
-# Whether the current lock dir is stale: its holder is dead, or it has named none for GRACE_S.
+# Whether the current lock dir is stale: its holder and the command group it records are dead, or it has named none for
+# GRACE_S.
 stale() {
 	local f
 	f="$(holder_file)"
 	if [ -n "$f" ]; then
 		nameless_inode=""
 		alive "${f##*/holder.}" "$f" && return 1
+		group_alive "$f" && return 1
 		return 0
 	fi
 	local now ino
@@ -184,7 +202,8 @@ spawning=1
 # bash's fresh subshell swallows a signal that lands before its `trap -`, so nothing is forwarded until it has reported
 # in on fd 9 (or died). It then waits on fd 8 for `go`, or for the name of a signal that came during the spawn, which it
 # exits on: one forwarded while it execs CMD can be lost (seen under fork-heavy load), so the spawn's own never is. Both
-# pipes are closed again before CMD starts.
+# pipes are closed again before CMD starts. The holder file records the group before `go`, so CMD never runs unrecorded;
+# a subshell whose holder dies before `go` ($$ is the holder's pid there) exits instead of holding the lock forever.
 if ! { mkfifo "$LOCK/spawned" "$LOCK/verdict" && exec 9<>"$LOCK/spawned" 8<>"$LOCK/verdict" && rm "$LOCK/spawned" "$LOCK/verdict"; }; then
 	echo "test-lock: cannot make the spawn pipes in $LOCK" >&2
 	exit 1
@@ -193,7 +212,7 @@ set -m
 (
 	trap - HUP INT QUIT TERM
 	echo >&9
-	read -r verdict <&8 || verdict=TERM
+	until read -r -t "$POLL_S" verdict <&8; do kill -0 $$ 2>/dev/null || exit 1; done
 	[ "$verdict" = go ] || exit $((128 + $(kill -l "$verdict")))
 	exec "$@" 8>&- 9>&-
 ) &
@@ -201,6 +220,11 @@ child=$!
 set +m
 until read -r -t "$POLL_S" -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
 exec 9>&-
+{
+	cat "$LOCK/holder.$$"
+	echo "group=$child"
+	echo "gstart=$(pstart "$child")"
+} >"$LOCK/.holder.$$" && mv "$LOCK/.holder.$$" "$LOCK/holder.$$"
 echo "${pending:-go}" >&8
 exec 8>&-
 forwarding=1

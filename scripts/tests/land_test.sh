@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # scripts/land.sh against a scratch repo with a bare origin and a stub `proj` that logs its calls, so no real todo store
-# or hook is touched.
+# or hook is touched. Two landers at once (one held in its commit hook) never both merge, a ^C during the commit hook
+# leaves main as it was, a branch main moved past is refused until it is rebased, and a lock its lander left behind is
+# reported, not taken.
 set -euo pipefail
 
 LAND_SRC="$(cd "$(dirname "$0")/.." && pwd)/land.sh"
@@ -10,8 +12,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
   GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
+# A lander a test holds in its hook is let go and waited for first, so a failed test leaves no process behind.
 cleanup() {
   local d
+  if [[ -n "${GO:-}" ]]; then
+    touch "$GO"
+    wait
+  fi
   for d in "${TMPS[@]+"${TMPS[@]}"}"; do rm -rf "$d"; done
 }
 
@@ -212,6 +219,7 @@ a_conflicting_squash_leaves_everything_in_place() {
   printf 'one\nbranch side\n' >"$WT/a.txt"
   commit "$WT" "branch edits a"
   refuses 1 "$REPO" "$BR" "Land it"
+  [[ "$OUT" == *"main has moved"* ]] || fail "refused for another reason: $OUT"
   [[ -d "$WT" ]] || fail "worktree removed"
   git -C "$REPO" show-ref -q --verify "refs/heads/$BR" || fail "branch deleted"
   [[ ! -e "$REPO/.git/SQUASH_MSG" ]] || fail "squash message left behind"
@@ -239,6 +247,103 @@ a_failed_commit_hook_leaves_main_as_it_was() {
   echo "ok a_failed_commit_hook_leaves_main_as_it_was"
 }
 
+no_lock() { [[ ! -e "$REPO/.git/land.lock" ]] || fail "the land lock outlived its lander: $(cat "$REPO/.git/land.lock/holder" 2>/dev/null)"; }
+
+a_branch_main_moved_past_is_refused_until_rebased() {
+  fixture
+  echo other >"$REPO/c.txt"
+  commit "$REPO" "main moves on"
+  # The squash would merge cleanly, but nothing verified main's c.txt beside the branch's b.txt.
+  git -C "$REPO" merge-tree --write-tree main "refs/heads/$BR" >/dev/null || fail "the fixture's squash conflicts"
+  refuses 1 "$REPO" "$BR" "Land it"
+  [[ "$OUT" == *"main has moved since $BR was rebased"* ]] || fail "refused for another reason: $OUT"
+  no_lock
+  git -C "$WT" rebase -q main
+  land_in "$REPO" "$BR" "Land it"
+  [[ "$RC" == 0 ]] || fail "exit $RC once rebased: $OUT"
+  [[ "$(cat "$REPO/c.txt")" == other && "$(cat "$REPO/b.txt")" == $'new\nmore' ]] || fail "main lost a side"
+  no_lock
+  echo "ok a_branch_main_moved_past_is_refused_until_rebased"
+}
+
+two_landers_never_both_merge() {
+  fixture
+  local other="$REPO/worktrees/fix/other" base holder
+  base="$(git -C "$REPO" rev-parse HEAD)"
+  git -C "$REPO" worktree add -q -b fix/other "$other" main
+  echo other >"$other/c.txt"
+  commit "$other" "add c"
+  # The first lander waits in its commit hook, holding main, until the test lets it go.
+  printf '#!/bin/sh\ntouch "%s/in-hook"\nuntil [ -e "%s/go" ]; do sleep 0.05; done\n' "$ROOT" "$ROOT" >"$ROOT/hooks/pre-commit"
+  chmod +x "$ROOT/hooks/pre-commit"
+  GO="$ROOT/go"
+  (cd "$REPO" && "$BASH" "$LAND" "$BR" "Land first" >"$ROOT/first.out" 2>&1; echo $? >"$ROOT/first.rc") &
+  local first=$! i
+  for i in $(seq 200); do [[ -e "$ROOT/in-hook" ]] && break; sleep 0.05; done
+  [[ -e "$ROOT/in-hook" ]] || fail "the first lander never reached its commit: $(cat "$ROOT/first.out")"
+  holder="$(cat "$REPO/.git/land.lock/holder")"
+  [[ "$holder" == *" $BR" ]] || fail "the lock names $holder, not the first lander's $BR"
+  refuses 1 "$REPO" fix/other "Land second"
+  [[ "$OUT" == *"another land.sh holds main ($holder,"* ]] || fail "refused for another reason: $OUT"
+  touch "$GO"
+  wait "$first"
+  [[ "$(cat "$ROOT/first.rc")" == 0 ]] || fail "the first lander failed: $(cat "$ROOT/first.out")"
+  no_lock
+  # Its main is not the one fix/other was verified on.
+  refuses 1 "$REPO" fix/other "Land second"
+  [[ "$OUT" == *"main has moved"* ]] || fail "refused for another reason: $OUT"
+  git -C "$other" rebase -q main
+  land_in "$REPO" fix/other "Land second"
+  [[ "$RC" == 0 ]] || fail "exit $RC once rebased: $OUT"
+  [[ "$(git -C "$REPO" log --format=%s "$base..main" | tr '\n' '|')" == "Land second|Land first|" ]] ||
+    fail "main is not one squash per lander: $(git -C "$REPO" log --oneline "$base..main")"
+  no_lock
+  echo "ok two_landers_never_both_merge"
+}
+
+# ^C mid-hook reaches land.sh, git and the hook alike (one process group, as a terminal's foreground job), and leaves
+# main, the branch and its worktree as they were, with no squash staged and no lock.
+an_interrupt_during_the_commit_hook_leaves_main_as_it_was() {
+  fixture
+  local before lander rc=0 i
+  printf '#!/bin/sh\ntouch "%s/in-hook"\nuntil [ -e "%s/go" ]; do sleep 0.05; done\n' "$ROOT" "$ROOT" >"$ROOT/hooks/pre-commit"
+  chmod +x "$ROOT/hooks/pre-commit"
+  GO="$ROOT/go"
+  before="$(state)"
+  # Its own process group, with INT at its default (bash ignores it in a script's background jobs).
+  (cd "$REPO" && trap - INT && exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$BASH" "$LAND" "$BR" "Land it" \
+    >"$ROOT/land.out" 2>&1) &
+  lander=$!
+  for i in $(seq 200); do [[ -e "$ROOT/in-hook" ]] && break; sleep 0.05; done
+  [[ -e "$ROOT/in-hook" ]] || fail "the lander never reached its commit hook: $(cat "$ROOT/land.out")"
+  [[ -n "$(git -C "$REPO" diff --cached --name-only)" ]] || fail "no squash staged while the hook runs"
+  kill -INT -- -"$lander"
+  wait "$lander" || rc=$?
+  [[ "$rc" != 0 ]] || fail "an interrupted land exited 0: $(cat "$ROOT/land.out")"
+  [[ "$(state)" == "$before" ]] || fail "an interrupted land changed main: $(git -C "$REPO" status --short) $(cat "$ROOT/land.out")"
+  [[ ! -e "$REPO/.git/SQUASH_MSG" ]] || fail "squash message left behind"
+  no_lock
+  [[ ! -s "$LOG" ]] || fail "proj ran: $(cat "$LOG")"
+  echo "ok an_interrupt_during_the_commit_hook_leaves_main_as_it_was"
+}
+
+a_lock_a_gone_lander_left_is_reported_not_taken() {
+  fixture
+  local dead
+  sh -c 'exit 0' &
+  dead=$!
+  wait "$dead"
+  mkdir "$REPO/.git/land.lock"
+  echo "$dead fix/old" >"$REPO/.git/land.lock/holder"
+  refuses 1 "$REPO" "$BR" "Land it"
+  [[ "$OUT" == *"a land that is gone ($dead fix/old) left $REPO/.git/land.lock"* ]] || fail "refused for another reason: $OUT"
+  [[ -d "$REPO/.git/land.lock" ]] || fail "a refused lander removed another's lock"
+  rm -rf "$REPO/.git/land.lock"
+  land_in "$REPO" "$BR" "Land it"
+  [[ "$RC" == 0 ]] || fail "exit $RC once the lock is gone: $OUT"
+  echo "ok a_lock_a_gone_lander_left_is_reported_not_taken"
+}
+
 bad_arguments_print_usage() {
   fixture
   refuses 2 "$REPO"
@@ -255,7 +360,10 @@ bad_arguments_print_usage() {
 for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_todo_done_warns_and_keeps_the_merge \
   many_remaining_worktrees_land_without_warning a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
   only_the_main_checkout_on_main_may_land a_missing_or_mismatched_worktree_is_refused a_locked_worktree_is_refused \
-  a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was bad_arguments_print_usage; do
+  a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was \
+  a_branch_main_moved_past_is_refused_until_rebased two_landers_never_both_merge a_lock_a_gone_lander_left_is_reported_not_taken \
+  an_interrupt_during_the_commit_hook_leaves_main_as_it_was \
+  bad_arguments_print_usage; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

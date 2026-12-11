@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # client/scripts/tests/check_structure_test.sh: check-structure.sh on scratch copies of client/ (manifests, sources,
 # Cargo.lock and scripts; never target/). The unmutated copy passes, and each mutation fails with its own message
-# and only the checks it touches: rune reaching ccm-core, the shared
-# crates/core reached past ccm-core (directly or through crates/query), an extra domain dependency, a crate root
-# without the lint attribute, rune's debug assertions turned off (as a table or a dotted key), a profile edit
-# against the pin, and a profile or rustflags in a cargo config (client/'s own, a dotted key, or a crate's).
+# and only the checks it touches: rune reaching ccm-core (also as an optional dependency behind a feature), the shared
+# crates/core reached past ccm-core (directly or through crates/query) or ccm-core's edge leading to a copy of it, an
+# extra domain dependency (optional too), a crate root without the lint attribute, a crate not inheriting the
+# workspace lints or a workspace lint below deny (beside a look-alike key in another table), rune's debug assertions
+# turned off (as a table or a dotted key), a profile edit against the pin, and a profile or rustflags in a cargo config
+# (client/'s own, a dotted key, or a crate's).
 set -Eeuo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -17,9 +19,12 @@ trap 'echo "check_structure_test: line $LINENO exited $?" >&2' ERR
 [[ -f "$CLIENT/Cargo.lock" ]] || fail "client/Cargo.lock is missing: run cargo once in client/ so the cargo tree checks resolve"
 # cargo tree and cargo metadata build nothing; offline keeps every case off the network.
 export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$TMP/target"
-# A relock reads every locked package, including ones no build on this target downloads.
+# A relock reads every locked package, including ones no build on this target downloads, and the cases that reach past
+# ccm-core (crates/query) relock with the root workspace's crates too.
 (cd "$CLIENT" && cargo fetch --locked >/dev/null 2>&1) ||
   fail "client/Cargo.lock names crates missing from cargo's cache: run \`cargo fetch --locked\` in client/ once online"
+(cd "$REPO" && cargo fetch --locked >/dev/null 2>&1) ||
+  fail "Cargo.lock names crates missing from cargo's cache: run \`cargo fetch --locked\` in the repo root once online"
 
 LINT_ATTR='#![deny(clippy::unwrap_used, clippy::expect_used)]'
 SHARED_CORE_DEP="claude-code-manager-core = { path = \"$REPO/crates/core\" }"
@@ -40,9 +45,11 @@ relock() { cargo metadata --format-version 1 --offline >/dev/null; }
 check() { "$1/client/scripts/check-structure.sh" 2>&1; }
 
 # The scratch client sits elsewhere, so ../crates/core becomes the repo's own copy by absolute path; path
-# dependencies carry no source in Cargo.lock, so the lock still matches.
+# dependencies carry no source in Cargo.lock, so the lock still matches. The scratch's own ../crates links to the
+# repo's, so the checkout's crates/core is that same folder by canonical path.
 base="$TMP/base"
 mkdir -p "$base/client"
+ln -s "$REPO/crates" "$base/crates"
 rsync -a --exclude /target --exclude /build "$CLIENT/" "$base/client/"
 for manifest in "$base/client/Cargo.toml" "$base"/client/crates/*/Cargo.toml; do
   sed -E "s#path *= *\"(\.\./)+crates/core\"#path = \"$REPO/crates/core\"#" "$manifest" >"$manifest.new"
@@ -98,6 +105,38 @@ domain_dep() {
   add_line crates/ccm-domain/Cargo.toml '[dependencies]' 'libc = "0.2"'
   relock
 }
+# Off in every default build: only a build that turns the feature on links them.
+optional_rune_in_core() {
+  add_line crates/ccm-core/Cargo.toml '[dependencies]' 'rune = { workspace = true, optional = true }'
+  add_line crates/ccm-core/Cargo.toml '[features]' 'ui = ["dep:rune"]'
+  relock
+}
+optional_domain_dep() {
+  add_line crates/ccm-domain/Cargo.toml '[dependencies]' 'libc = { version = "0.2", optional = true }'
+  relock
+}
+# The same package, a copy of it outside this checkout.
+stray_shared_core() {
+  rsync -a --exclude /target "$REPO/crates/core/" ../fork-core/
+  sed -E "s#^claude-code-manager-core = \{ path = \"[^\"]*\" \}#claude-code-manager-core = { path = \"$PWD/../fork-core\" }#" Cargo.toml >Cargo.toml.new
+  mv Cargo.toml.new Cargo.toml
+  grep -Fq fork-core Cargo.toml || fail "stray-shared-core: the workspace's claude-code-manager-core line moved; update the sed"
+  relock
+}
+# Each keeps the old grep happy: a [lints] header and a `workspace = true` or `unwrap_used = "deny"` line, in another
+# table. ccm-app's dotted `lints.workspace = true` still inherits.
+lints_not_inherited() {
+  sed 's/^workspace = true$//' crates/ccm-ui/Cargo.toml >crates/ccm-ui/Cargo.toml.new
+  printf '\n[package.metadata.ccm]\nworkspace = true\n' >>crates/ccm-ui/Cargo.toml.new
+  mv crates/ccm-ui/Cargo.toml.new crates/ccm-ui/Cargo.toml
+  { echo 'lints.workspace = true'; sed '/^\[lints\]$/d; /^workspace = true$/d' crates/ccm-app/Cargo.toml; } >crates/ccm-app/Cargo.toml.new
+  mv crates/ccm-app/Cargo.toml.new crates/ccm-app/Cargo.toml
+}
+workspace_lint_warn() {
+  sed 's/^unwrap_used = "deny"$/unwrap_used = "warn"/' Cargo.toml >Cargo.toml.new
+  printf '\n[workspace.metadata.ccm]\nunwrap_used = "deny"\n' >>Cargo.toml.new
+  mv Cargo.toml.new Cargo.toml
+}
 lint_attr() {
   { grep -vFx -- "$LINT_ATTR" crates/ccm-ui/src/lib.rs || true; } >crates/ccm-ui/src/lib.rs.new
   mv crates/ccm-ui/src/lib.rs.new crates/ccm-ui/src/lib.rs
@@ -130,6 +169,11 @@ cases=(
   "shared-core-in-ui 1 shared_core_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-core (normal,"
   "query-in-ui 1 query_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-query (normal,"
   "domain-dep 1 domain_dep|ccm-domain depends on more than std|    libc"
+  "optional-rune-in-core 2 optional_rune_in_core|ccm-core depends on rune"
+  "optional-domain-dep 1 optional_domain_dep|ccm-domain depends on more than std|    libc"
+  "stray-shared-core 1 stray_shared_core|ccm-core's claude-code-manager-core must be this checkout's $REPO/crates/core|fork-core|!only ccm-core may leave client/"
+  "lints-not-inherited 1 lints_not_inherited|crates/ccm-ui/Cargo.toml must inherit the workspace lints|!crates/ccm-app/Cargo.toml"
+  "workspace-lint-warn 1 workspace_lint_warn|must set unwrap_used to \"deny\"|!must set expect_used"
   "lint-attr 1 lint_attr|crates/ccm-ui/src/lib.rs must carry the crate-level deny"
   "rune-debug-assertions-off 2 rune_debug_assertions_off|turns off debug assertions for rune|profile.dev.package.rune.debug-assertions = false"
   "dotted-debug-assertions-off 2 dotted_debug_assertions_off|turns off debug assertions for rune|profile.test.package.rune.debug-assertions = false"

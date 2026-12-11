@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ccm_core::real::live_log::SHUT_DOWN;
 
-use crate::support::{Job, PASSED, Replay, Seed, Who, bare_of, claim, render_all, script, spawn};
+use crate::support::{Job, PASSED, REQUIRE_HEADLESS_ENV, Replay, Seed, Who, bare_of, claim, render_all, script, spawn};
 
 /// `inbox/login`'s host held mid-turn once the busy scripts send it a prompt; in the idle seed nothing plays for it, so
 /// its host never starts.
@@ -153,4 +153,20 @@ fn a_live_run_refuses_folders_that_lead_into_the_users_own() {
             assert!(written.is_empty(), "{name}: the refused run wrote {written:?}");
         }
     }
+}
+
+/// A test run whose flags Rune does not parse (`--snapshot` for `--snap`) asks for no headless run, so only app-tests.sh's
+/// marker stops it: it exits 2 at main's first line, before the backend or AppKit, naming the marker.
+#[test]
+fn a_malformed_test_flag_is_refused_before_a_window_opens() {
+    let dir = claim("malformed-flag");
+    // A test that clears the run's environment keeps the marker too: spawn applies it after the test's settings.
+    let out = spawn(&dir, |command| {
+        command.env_clear().args(["--snapshot", "/dev/null"]);
+    });
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(&format!("{REQUIRE_HEADLESS_ENV}=1 is set")), "{stderr}");
+    let written: Vec<_> = std::fs::read_dir(dir.join("home")).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    assert!(written.is_empty(), "the refused run wrote {written:?}");
 }

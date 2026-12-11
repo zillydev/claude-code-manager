@@ -9,6 +9,8 @@
 pub mod fixtures;
 pub mod replay;
 pub mod screenshots;
+#[path = "../../../ccm-core/tests/shared/append.rs"]
+mod shared_append;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +32,7 @@ use rune::{App, Env, Runtime};
 
 pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages};
 pub use replay::{For, Replay};
+pub use shared_append::append;
 
 /// Bounds every wait: only a stuck backend or view reaches it.
 pub const NEVER: Duration = Duration::from_secs(20);
@@ -668,13 +671,6 @@ pub fn session_file(root: &Path, id: &str) -> PathBuf {
     found.unwrap_or_else(|| panic!("no file for {id} under {}", projects.display()))
 }
 
-/// Appends `text` to session file `file` and closes it, as Claude Code writes its `.jsonl`: macOS reports no write
-/// through a handle still open, so a live tail would never wake for it (kb `macos/fsevents-open-file-writes`).
-pub fn append(file: &Path, text: &str) {
-    let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    std::io::Write::write_all(&mut out, text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-}
-
 /// Moves session `id`'s file under `root` to the folder `cwd` (made on disk), as if it had been run there: a second
 /// checkout of a project, say. For `Seed::copy`'s `prepare`.
 pub fn relocate(root: &Path, id: &str, cwd: &Path) {
@@ -762,7 +758,7 @@ fn init_shared(include_long: bool) -> SharedLayout {
     let cache_dir = root.join("cache");
     {
         let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))), codex: None };
-        let store = SessionStore::new(roots, DiscoverCache::in_dir(&cache_dir));
+        let store = SessionStore::new(roots, DiscoverCache::from_dir(Some(cache_dir.clone())));
         store.discover().unwrap_or_else(|e| panic!("warming shared discovery cache: {e}"));
     }
     let cache_db = cache_dir.join("discover-cache.db");

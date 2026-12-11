@@ -4,7 +4,9 @@ as TOML so a dotted key (profile.dev.debug-assertions = false) or an inline tabl
   profile-inputs  every input that decides a test build's Rune tooling, one line each, for the profile pin
   rune-tooling    each place dev or test builds turn rune's debug assertions off without its "tooling" feature
   configs         each cargo config that applies to a build in client/ and sets a profile or rustflags
-  path-deps       each workspace member's path dependency outside client/ (cargo metadata JSON on stdin)
+  path-deps       each workspace member's path dependency outside client/, by its canonical path (cargo metadata JSON
+                  on stdin)
+  lints           each workspace lint below deny of unwrap_used and expect_used, and each crate not inheriting them
 """
 
 import json
@@ -115,12 +117,31 @@ def path_deps(client):
         for dep in package["dependencies"]:
             path = dep.get("path")
             if path and not Path(path).resolve().is_relative_to(client):
-                print(f"{package['name']} {dep['name']} {dep.get('kind') or 'normal'} {path}")
+                print(f"{package['name']} {dep['name']} {dep.get('kind') or 'normal'} {Path(path).resolve()}")
+
+
+def lints(client):
+    clippy = load(client / "Cargo.toml").get("workspace", {}).get("lints", {}).get("clippy", {})
+    for lint in ("unwrap_used", "expect_used"):
+        level = clippy.get(lint)
+        if isinstance(level, dict):
+            level = level.get("level")
+        if level not in ("deny", "forbid"):
+            print(f"workspace {lint}")
+    for manifest in manifests(client)[1:]:
+        if load(manifest).get("lints", {}).get("workspace") is not True:
+            print(f"crate {manifest.relative_to(client)}")
 
 
 def main():
     client = Path(sys.argv[1]).resolve()
-    commands = {"profile-inputs": profile_inputs, "rune-tooling": rune_tooling, "configs": configs, "path-deps": path_deps}
+    commands = {
+        "profile-inputs": profile_inputs,
+        "rune-tooling": rune_tooling,
+        "configs": configs,
+        "path-deps": path_deps,
+        "lints": lints,
+    }
     commands[sys.argv[2]](client)
 
 

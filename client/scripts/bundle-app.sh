@@ -3,8 +3,9 @@
 # Manager.app, bundle id dev.zilly.claude-code-manager, with client/assets/AppIcon.icns and both the
 # claude-code-manager:// and ccm:// schemes. It refuses build-flag overrides, checks the quit path (orderly_exit,
 # on_quit's backend shutdown and the CLIs' process-group teardown) and that the release binary refuses every headless
-# run, ad-hoc signs and verifies the bundle, and never launches it: `open` it by hand. --dry-run prints the bundle's
-# identity and builds nothing. BUNDLE_DIR (default client/build) is where the .app goes.
+# run, ad-hoc signs and verifies the bundle in a staging copy before it replaces the last one, and never launches it:
+# `open` it by hand. --dry-run prints the bundle's identity and builds nothing. BUNDLE_DIR (default client/build) is
+# where the .app goes: never an Applications folder (install-app.sh alone writes those), and never over another bundle.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -28,12 +29,45 @@ for arg in "$@"; do
     *) echo "usage: $0 [--dry-run]" >&2; exit 3 ;;
   esac
 done
-app="${BUNDLE_DIR:-$CLIENT/build}/$APP_NAME.app"
-
 fail() {
   echo "bundle-app: $*" >&2
   exit 1
 }
+
+# A path's canonical form, though its last parts may not exist yet.
+canonical() {
+  local dir="$1" rest="" base
+  while [[ ! -d "$dir" ]]; do
+    rest="/$(basename "$dir")$rest"
+    dir="$(dirname "$dir")"
+  done
+  base="$(cd "$dir" && pwd -P)"
+  if [[ -z "$rest" ]]; then echo "$base"; else echo "${base%/}$rest"; fi
+}
+# The Applications folder DIR is or lies in, compared by file identity (-ef) on DIR's existing folders: a link, the Data
+# volume's firmlink (/System/Volumes/Data/Applications) or another case (/applications) names the same folder.
+applications_of() {
+  local dir="$1" apps
+  while :; do
+    for apps in /Applications /System/Applications ${HOME:+"$HOME/Applications"}; do
+      if [[ -d "$dir" && -d "$apps" && "$dir" -ef "$apps" ]]; then
+        echo "$apps"
+        return 0
+      fi
+    done
+    [[ "$dir" != / ]] || return 1
+    dir="$(dirname "$dir")"
+  done
+}
+out_dir="$(canonical "${BUNDLE_DIR:-$CLIENT/build}")"
+if apps="$(applications_of "$out_dir")"; then
+  fail "BUNDLE_DIR ($out_dir) is in $apps, where installed apps live; build into client/build and install with make install"
+fi
+app="$out_dir/$APP_NAME.app"
+if [[ -e "$app" ]]; then
+  found="$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+  [[ "$found" == "$BUNDLE_ID" ]] || fail "$app is another bundle (${found:-no bundle id}), not $BUNDLE_ID; move it or pick another BUNDLE_DIR"
+fi
 
 if [[ -n "$dry_run" ]]; then
   printf 'app=%s\nbundle_id=%s\nexecutable=%s\nschemes=%s\n' "$app" "$BUNDLE_ID" "$EXECUTABLE" "${SCHEMES[*]}"
@@ -70,9 +104,16 @@ set -e
   fail "the process-group teardown tests did not all run and pass (exit $status; rename them here if they moved):
 $(tail -20 <<<"$teardown")"
 
-cargo build -p ccm-app --release --locked
-target="${CARGO_TARGET_DIR:-$CLIENT/target}"
-bin="$target/release/ccm-app"
+# The executable cargo itself reports building, wherever a target dir or config puts it.
+artifacts="$(cargo build -p ccm-app --release --locked --message-format=json-render-diagnostics)" || fail "the release build failed (above)"
+bin="$(python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line) if line.startswith("{") else {}
+    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "ccm-app" and "bin" in m["target"]["kind"]:
+        print(m.get("executable") or "")
+' <<<"$artifacts" | tail -1)"
+[[ -n "$bin" && -f "$bin" && -x "$bin" ]] || fail "cargo reported no ccm-app executable (got '${bin:-nothing}')"
 
 # A release Rune compiles its headless tooling out, so the binary must refuse a test run at main's first line, before
 # it touches AppKit. It is run only once it is seen to carry the refusal, and under a deadline.
@@ -91,12 +132,21 @@ build="$(git -C "$CLIENT" rev-list --count HEAD)"
 commit="$(git -C "$CLIENT" rev-parse --short HEAD)"
 [[ -z "$(git -C "$CLIENT" status --porcelain -- .)" ]] || commit="$commit-dirty"
 
-rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/$EXECUTABLE"
-cp "$ICON" "$app/Contents/Resources/AppIcon.icns"
+# Built and verified beside the last bundle, which it replaces only once it verifies; whatever ends the run between the
+# two moves, the last bundle goes back in place rather than with the staging copies.
+mkdir -p "$out_dir"
+stage="$out_dir/.$APP_NAME.app.staging.$$"
+previous="$out_dir/.$APP_NAME.app.previous.$$"
+cleanup() {
+  if [[ ! -e "$app" && -e "$previous" ]]; then mv "$previous" "$app"; fi
+  rm -rf "$stage" "$previous"
+}
+trap cleanup EXIT
+mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
+cp "$bin" "$stage/Contents/MacOS/$EXECUTABLE"
+cp "$ICON" "$stage/Contents/Resources/AppIcon.icns"
 schemes="$(printf '<string>%s</string>' "${SCHEMES[@]}")"
-cat >"$app/Contents/Info.plist" <<PLIST
+cat >"$stage/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -124,12 +174,19 @@ cat >"$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-plutil -lint -s "$app/Contents/Info.plist" || fail "Info.plist does not parse"
+plutil -lint -s "$stage/Contents/Info.plist" || fail "Info.plist does not parse"
 
-codesign --force --sign - "$app"
-codesign --verify --strict --verbose=2 "$app"
-signed="$(codesign -d --verbose=2 "$app" 2>&1 | sed -n 's/^Identifier=//p')"
+codesign --force --sign - "$stage" || fail "signing the bundle failed"
+codesign --verify --strict --verbose=2 "$stage" || fail "the signed bundle does not verify"
+signed="$(codesign -d --verbose=2 "$stage" 2>&1 | sed -n 's/^Identifier=//p')"
 [[ "$signed" == "$BUNDLE_ID" ]] || fail "signed as '$signed', not $BUNDLE_ID"
+
+# A ^C or TERM between the two moves would leave no bundle at $app, so both run with INT and TERM ignored.
+trap '' INT TERM
+if [[ -e "$app" ]]; then mv "$app" "$previous"; fi
+mv "$stage" "$app" || fail "could not move the new bundle into place; the last one is back"
+trap - INT TERM
+rm -rf "$previous"
 
 echo "bundle-app: built $app ($version, build $build, $commit), signed ad hoc as $BUNDLE_ID"
 echo "bundle-app: open it with: open '$app'"

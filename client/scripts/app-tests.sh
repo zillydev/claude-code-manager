@@ -2,8 +2,8 @@
 # client/scripts/app-tests.sh [TEST NAME FILTER...] [-- TEST HARNESS ARGS...]: the only way to run
 # ccm-app's binary tests. It refuses a build-flag override and any cargo option, runs the
 # structure gates (Rune's headless tooling and the pinned profiles), then runs the bin's tooling test
-# and, only once it passed, the binary tests. Both cargo commands build alike, so a build that would
-# open windows fails before any process is spawned.
+# and, only once it passed, the binary tests under CCM_REQUIRE_HEADLESS=1. Both cargo commands build alike, so a build
+# that would open windows fails before any process is spawned.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -54,5 +54,7 @@ if [[ "$out" != *"test result: ok. 1 passed;"* ]]; then
   echo "app-tests: tests::rune_tooling_is_compiled_in did not run; restore it in ccm-app/src/main.rs before any binary test spawns ccm-app" >&2
   exit 1
 fi
-# support::spawn refuses to start ccm-app without it, so a bare `cargo test -p ccm-app` fails instead of skipping these checks.
-CCM_APP_TESTS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}
+# support::spawn refuses to start ccm-app without CCM_APP_TESTS, so a bare `cargo test -p ccm-app` fails instead of
+# skipping these checks; support::bare hands every run CCM_REQUIRE_HEADLESS, on which ccm-app refuses to start unless
+# Rune sees the run as headless, so a malformed test flag never opens a window.
+CCM_APP_TESTS=1 CCM_REQUIRE_HEADLESS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}

@@ -2,14 +2,18 @@
 # test-lock.sh on a throwaway lock path: a second holder waits (naming the first) and runs after it, the command's
 # exit status comes back, a dead or recycled holder pid and a nameless lock are reclaimed with exactly one waiter in at
 # a time while a failing ps never frees a live lock, TERM, INT, HUP and QUIT stop the whole command (one sent during the
-# spawn too) and release the lock after its last process, an unmakeable lock path fails, a nested call under the
-# holder runs straight through, and the Makefile's heavy client targets run their bodies only through it.
+# spawn too) and release the lock after its last process, a holder killed outright keeps the lock until its command
+# ends (a nested call inside that command still running straight through), an unmakeable lock path fails, a nested
+# call under the holder runs straight through, and the Makefile's heavy client targets run their bodies only through it.
 set -euo pipefail
 
 LOCK_SH="$(cd "$(dirname "$0")/../.." && pwd -P)/scripts/test-lock.sh"
 TMP="$(mktemp -d)"
+# Also the command group of a holder the test killed outright, which no job of this shell leads.
+orphans=""
 cleanup() {
 	jobs -p | xargs kill 2>/dev/null || true
+	for g in $orphans; do kill -- -"$g" 2>/dev/null || true; done
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -190,6 +194,47 @@ wait "$p" || true
 [ -e "$TMP/last" ] || fail "TERM released the lock before the command's last process ended"
 gone "$(cat "$TMP/orphan")" || fail "TERM did not reach a process the command's shell left behind"
 [ ! -e "$LOCK" ] || fail "TERM to an orphaning command left the lock behind"
+
+# A holder killed outright (no trap runs) while its command still runs: the command's group keeps the lock past the grace,
+# so B runs only after A's command ends, and a nested call from inside that command still runs straight through.
+log="$TMP/killed.log"
+spawn sh -c "echo \$\$ >'$TMP/a.pid'; echo A-in >>'$log'; until [ -e '$TMP/a-go' ]; do sleep 0.05; done; '$LOCK_SH' sh -c 'echo A-nested >>\"$log\"'; echo A-out >>'$log'"
+a=$!
+until_true "A to hold the lock" holder_is "$a"
+until_true "A's command to start" grep -qs A-in "$log"
+# A's command leads its own group (test-lock.sh spawns it under set -m).
+orphans="$(cat "$TMP/a.pid")"
+[ "$(ps -o pgid= -p "$orphans" | tr -d ' ')" = "$orphans" ] || fail "A's command does not lead its own group"
+grep -q '^group=' "$LOCK/holder.$a" || fail "A's holder file records no command group: $(cat "$LOCK/holder.$a")"
+kill -KILL "$a"
+wait "$a" 2>/dev/null || true
+spawn sh -c "echo B-in >>'$log'" 2>/dev/null
+b=$!
+sleep 1.5
+grep -q B-in "$log" && fail "B ran while the killed holder's command still ran: $(cat "$log")"
+touch "$TMP/a-go"
+until_true "B after A's command" gone "$b"
+wait "$b" || fail "B failed after the killed holder's command ended"
+[ "$(tr '\n' ' ' <"$log")" = "A-in A-nested A-out B-in " ] || fail "order after a killed holder: $(cat "$log")"
+[ ! -e "$LOCK" ] || fail "the lock outlived B"
+
+# A dead holder whose recorded group is live but whose group start time went unrecorded (ps failed then) still holds:
+# the waiter runs only once that group ends.
+perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' sleep 300 &
+g=$!
+orphans="$orphans $g"
+mkdir "$LOCK"
+dead="$(dead_pid)"
+printf 'pid=%s\npstart=Thu Jan 1 00:00:00 1970\ngroup=%s\ngstart=\n' "$dead" "$g" >"$LOCK/holder.$dead"
+spawn sh -c "echo ran >'$TMP/unstamped'"
+p=$!
+sleep 1.5
+[ ! -e "$TMP/unstamped" ] || fail "a live group with no recorded start time was taken for a recycled one"
+kill -- -"$g"
+until_true "the waiter after the unstamped group" gone "$p"
+wait "$p" || fail "the waiter failed after the unstamped group ended"
+[ -e "$TMP/unstamped" ] || fail "the waiter did not run once the group ended"
+[ ! -e "$LOCK" ] || fail "the lock outlived the waiter after the unstamped group"
 
 # A lock path mkdir cannot make fails with mkdir's reason instead of spinning.
 CCM_HEAVY_LOCK="$TMP/no/such/dir/lock" spawn true 2>"$TMP/nolock.err"

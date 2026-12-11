@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # client/scripts/check-structure.sh: the client gates a line pattern can't express. The rune-free boundary of
-# ccm-domain and ccm-core, the domain's dependency allowlist, crates/core reached only through
-# ccm-core, the unwrap/expect lint wiring, Rune's headless tooling staying compiled into dev and test builds,
-# and the build profiles, build flags and Rune features staying exactly as reviewed.
+# ccm-domain and ccm-core and the domain's dependency allowlist (with every optional feature on), crates/core reached
+# only through ccm-core and only at ../crates/core, the unwrap/expect lint wiring, Rune's headless tooling staying
+# compiled into dev and test builds, and the build profiles, build flags and Rune features staying exactly as reviewed.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -26,12 +26,12 @@ fail() {
   failures=$((failures + 1))
 }
 
-# Normal, build and dev edges on every target: a dev-dependency on rune would put UI tests in the core's suite,
-# and those belong in ccm-ui.
+# Normal, build and dev edges on every target with every feature on: a dev-dependency on rune would put UI tests in
+# the core's suite, and an optional one behind a feature reaches any build that turns the feature on.
 check_boundary() {
   local crate tree found
   for crate in $RUNE_FREE; do
-    if ! tree="$(cd "$CLIENT" && cargo tree -p "$crate" -e normal,build,dev --target all --prefix none --format '{p}' --locked)"; then
+    if ! tree="$(cd "$CLIENT" && cargo tree -p "$crate" -e normal,build,dev --target all --all-features --prefix none --format '{p}' --locked)"; then
       fail "cargo tree -p $crate failed (its error is above), so the rune boundary is unchecked"
       continue
     fi
@@ -44,7 +44,7 @@ check_boundary() {
 
 check_domain_deps() {
   local tree name extra=()
-  if ! tree="$(cd "$CLIENT" && cargo tree -p ccm-domain -e normal --depth 1 --target all --prefix none --format '{p}' --locked)"; then
+  if ! tree="$(cd "$CLIENT" && cargo tree -p ccm-domain -e normal --depth 1 --target all --all-features --prefix none --format '{p}' --locked)"; then
     fail "cargo tree -p ccm-domain failed (its error is above), so the domain's dependencies are unchecked"
     return
   fi
@@ -58,24 +58,33 @@ check_domain_deps() {
   fi
 }
 
-# crates/core is the store the CLI and the Tauri app share; behind ccm-core's Backend the UI never sees its types,
-# so a store change touches one adapter instead of every view. Any path out of client/ (crates/query too) reaches it.
+# crates/core is the store the CLI and the app share; behind ccm-core's Backend the UI never sees its types, so a
+# store change touches one adapter instead of every view. Any path out of client/ (crates/query too) reaches it, and
+# ccm-core's edge must be this checkout's own crates/core (by canonical path), not a copy elsewhere.
 check_shared_core() {
-  local metadata edges owner dep kind path others=() owned=0
-  if ! metadata="$(cd "$CLIENT" && cargo metadata --format-version 1 --no-deps --locked)" ||
-    ! edges="$(python3 -I "$FACTS" "$CLIENT" path-deps <<<"$metadata")"; then
+  local metadata edges owner dep kind path others=() strays=() owned=0 home
+  home="$(cd "$CLIENT/../crates/core" 2>/dev/null && pwd -P || true)"
+  metadata="$(cd "$CLIENT" && cargo metadata --format-version 1 --no-deps --locked)" &&
+    edges="$(python3 -I "$FACTS" "$CLIENT" path-deps <<<"$metadata")" || {
     fail "reading the workspace's path dependencies failed (the error is above), so the reach into $SHARED_CORE is unchecked"
     return
-  fi
+  }
   while read -r owner dep kind path; do
     [[ -n "$owner" ]] || continue
     if [[ "$owner" == "$SHARED_CORE_OWNER" && "$dep" == "$SHARED_CORE" ]]; then
-      [[ "$kind" == "normal" ]] && owned=1
+      if [[ -z "$home" || "$path" != "$home" ]]; then
+        strays+=("$kind: $path")
+      elif [[ "$kind" == "normal" ]]; then
+        owned=1
+      fi
     else
       others+=("$owner -> $dep ($kind, $path)")
     fi
   done <<<"$edges"
-  if [[ "$owned" -eq 0 ]]; then
+  if [[ "${#strays[@]}" -gt 0 ]]; then
+    fail "$SHARED_CORE_OWNER's $SHARED_CORE must be this checkout's ${home:-../crates/core (missing)}, the store the CLI shares" \
+      "${strays[@]}"
+  elif [[ "$owned" -eq 0 ]]; then
     fail "$SHARED_CORE_OWNER must depend on $SHARED_CORE (../crates/core): it is the client's one adapter over the shared store"
   fi
   if [[ "${#others[@]}" -gt 0 ]]; then
@@ -86,16 +95,21 @@ check_shared_core() {
 
 # Workspace lints are what clippy enforces on every target; the crate-root attribute keeps the deny in place if a
 # crate drops `[lints] workspace = true`.
+# Both read as TOML, so a dotted key counts and a `workspace = true` in another table does not.
 check_lints() {
-  local manifest="$CLIENT/Cargo.toml" crate root roots
-  if ! grep -Eq '^unwrap_used *= *"(deny|forbid)"' "$manifest" || ! grep -Eq '^expect_used *= *"(deny|forbid)"' "$manifest"; then
-    fail "client/Cargo.toml's [workspace.lints.clippy] must set unwrap_used and expect_used to \"deny\""
+  local facts kind what crate root roots
+  if ! facts="$(python3 -I "$FACTS" "$CLIENT" lints)"; then
+    fail "reading the manifests' lints failed (the error is above), so the unwrap/expect wiring is unchecked"
+    facts=""
   fi
+  while read -r kind what; do
+    case "$kind" in
+      workspace) fail "client/Cargo.toml's [workspace.lints.clippy] must set $what to \"deny\"" ;;
+      crate) fail "$what must inherit the workspace lints: add [lints] with workspace = true" ;;
+    esac
+  done <<<"$facts"
   for crate in "$CLIENT"/crates/*/; do
     crate="${crate%/}"
-    if ! grep -Eq '^\[lints\]' "$crate/Cargo.toml" || ! grep -Eq '^workspace *= *true' "$crate/Cargo.toml"; then
-      fail "${crate#"$CLIENT"/}/Cargo.toml must inherit the workspace lints: add [lints] with workspace = true"
-    fi
     roots=0
     for root in "$crate/src/lib.rs" "$crate/src/main.rs"; do
       [[ -f "$root" ]] || continue

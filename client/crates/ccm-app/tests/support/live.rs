@@ -17,7 +17,7 @@ use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
 use super::live_sandbox::{self, Sandbox};
-use super::{APP_TESTS_ENV, BIN, Elements, bare, claim, gpu_slot, parse_tree, script};
+use super::{APP_TESTS_ENV, BIN, Elements, bare, claim, gpu_slot, mark, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
 pub const RUN: &str = "@RUN@";
@@ -127,6 +127,7 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
         .stderr(Stdio::piped());
     let _slot = gpu_slot::take();
     let started = Instant::now();
+    mark(&mut command);
     let mut child = command.spawn().unwrap_or_else(|e| panic!("{}: {BIN}: {e}", job.name));
     let pid = i32::try_from(child.id()).unwrap_or_else(|e| panic!("{}: pid {}: {e}", job.name, child.id()));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else { panic!("{}: no stdout or stderr", job.name) };

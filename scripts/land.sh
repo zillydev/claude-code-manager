@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Land worktrees/<branch> on main as one squash commit, then remove the worktree and branch and close its todos.
-# Run from the main checkout only after the user said "merge". Never pushes.
+# Run from the main checkout only after the user said "merge". Never pushes. The branch must already hold main (rebased
+# and verified on it), and one land at a time holds the repo's land lock (<git common dir>/land.lock) from its first
+# check through its cleanup, so two landers never both pass the checks and merge onto main.
 set -euo pipefail
 
 PROJ="${PROJ:-proj}"
@@ -40,6 +42,34 @@ cd "$TOP"
 [[ "$(real "$(git rev-parse --path-format=absolute --git-dir)")" == "$(real "$(git rev-parse --path-format=absolute --git-common-dir)")" ]] ||
   die "run from the main checkout, not the linked worktree $TOP"
 [[ "$(git symbolic-ref --short -q HEAD || true)" == main ]] || die "the main checkout is not on main"
+
+# mkdir is atomic: the one lander that makes it holds main until it exits. A holder killed outright leaves it behind.
+LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/land.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder="$(cat "$LOCK/holder" 2>/dev/null || true)"
+  pid="${holder%% *}"
+  if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+    die "a land that is gone (${holder:-no holder}) left $LOCK; remove it if no land.sh runs, then run this again"
+  fi
+  die "another land.sh holds main (${holder:-no holder yet}, $LOCK); run this again once it finishes"
+fi
+# From the squash until its commit lands, any exit (a refusal, a failed hook, ^C or TERM mid-hook) resets main to where it
+# was; main was clean, so the reset drops only the squash and whatever a hook staged. The lock goes last.
+main_before=""
+landed=""
+on_exit() {
+  if [[ -n "$main_before" && -z "$landed" ]]; then
+    git reset -q --hard "$main_before"
+    rm -f "$(git rev-parse --path-format=absolute --git-dir)/SQUASH_MSG"
+  fi
+  rm -rf "$LOCK"
+}
+trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+echo "$$ $BRANCH" >"$LOCK/holder"
+
 [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die "the main checkout has uncommitted or untracked changes"
 
 WT="$TOP/worktrees/$BRANCH"
@@ -57,31 +87,19 @@ WT="$(real "$WT")"
 [[ ! -e "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)/locked" ]] ||
   die "worktrees/$BRANCH is locked; unlock it with 'git worktree unlock worktrees/$BRANCH' first"
 [[ "$(git rev-list --count "main..refs/heads/$BRANCH")" -gt 0 ]] || die "$BRANCH has no commits that main lacks"
-
-# merge-tree computes the squash result without touching the index, so conflicts and no-op merges stop here.
-if ! MERGED="$(git merge-tree --write-tree --no-messages main "refs/heads/$BRANCH")"; then
-  die "$BRANCH does not merge cleanly into main; rebase it on main in its worktree first"
-fi
-MERGED="${MERGED%%$'\n'*}"
-[[ "$MERGED" != "$(git rev-parse 'main^{tree}')" ]] || die "squashing $BRANCH into main changes nothing"
-
-# main was clean before the squash, so a hard reset only drops the squash (and anything a failing hook staged).
-undo_squash() {
-  git reset -q --hard HEAD
-  rm -f "$(git rev-parse --path-format=absolute --git-dir)/SQUASH_MSG"
-}
-if ! git merge --squash -q "refs/heads/$BRANCH" >/dev/null; then
-  undo_squash
-  die "squash-merging $BRANCH failed; main is unchanged"
-fi
-if git diff --cached --quiet; then
-  undo_squash
+# Its gates ran on the branch as it stands, so main must be in it: a squash onto a main that moved since lands a tree
+# nothing verified.
+git merge-base --is-ancestor main "refs/heads/$BRANCH" ||
+  die "main has moved since $BRANCH was rebased; rebase it on main in its worktree, rerun its gates, then land it"
+# With main in the branch, the squash's result is the branch's own tree.
+[[ "$(git rev-parse "refs/heads/$BRANCH^{tree}")" != "$(git rev-parse 'main^{tree}')" ]] ||
   die "squashing $BRANCH into main changes nothing"
-fi
-if ! git commit -q -m "$MSG"; then
-  undo_squash
-  die "the commit failed (see the hook output above); main is unchanged"
-fi
+
+main_before="$(git rev-parse HEAD)"
+git merge --squash -q "refs/heads/$BRANCH" >/dev/null || die "squash-merging $BRANCH failed; main is unchanged"
+if git diff --cached --quiet; then die "squashing $BRANCH into main changes nothing"; fi
+git commit -q -m "$MSG" || die "the commit failed (see the hook output above); main is unchanged"
+landed=1
 echo "landed $BRANCH on main as $(git log -1 --format='%h %s')"
 
 git worktree remove "$WT" || die "committed, but could not remove worktrees/$BRANCH; remove it and delete $BRANCH by hand"

@@ -10,6 +10,8 @@ mod fidelity;
 mod mutate;
 mod replay;
 mod search;
+#[path = "../shared/append.rs"]
+mod shared_append;
 mod tail;
 mod transcript;
 
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 use ccm_core::store::{DiscoverCache, Roots, SessionFile, Store};
 use ccm_domain::SessionRow;
 use serde_json::{Value, json};
+
+pub use shared_append::append;
 
 /// The rich Claude session: a tool call and its result, a rewound branch, merged and queued prompts, a compaction
 /// with its summary, a `!` command.
@@ -43,12 +47,6 @@ pub fn write_session(root: &Path, project: &str, id: &str, contents: &str) -> Pa
     let path = dir.join(format!("{id}.jsonl"));
     std::fs::write(&path, contents).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     path
-}
-
-pub fn append(path: &Path, text: &str) {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    file.write_all(text.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
 /// One `.jsonl` line, newline included.

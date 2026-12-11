@@ -89,8 +89,38 @@ the_stubs_catch_a_target_that_runs() {
   echo "ok the_stubs_catch_a_target_that_runs"
 }
 
+# Every `#[ignore = "perf…"]` test in ccm-ui's perf target is a gate _perf names, and _perf fails when any named gate
+# printed no `test <name> ... ok` (renamed, or run as a plain test once its #[ignore] is gone), though cargo exits 0.
+every_perf_gate_is_named_and_must_pass() {
+  make_fixture
+  local gates name recipe
+  gates="$(awk '/^#\[ignore = "perf/ { want = 1; next } want && match($0, /fn [a-z0-9_]+/) {
+    m = FILENAME; sub(/.*\//, "", m); sub(/\.rs$/, "", m); print m "::" substr($0, RSTART + 3, RLENGTH - 3); want = 0 }' \
+    "$REPO"/client/crates/ccm-ui/tests/perf/*.rs)"
+  [[ "$(wc -l <<<"$gates")" -ge 5 ]] || fail "found only these perf gates; update the parse: $gates"
+  recipe="$(cd "$D" && make -n _perf 2>&1)"
+  for name in $gates; do
+    [[ "$recipe" == *"$name"* ]] || fail "make _perf does not name the perf gate $name; add it to PERF_GATES in the Makefile"
+  done
+  # cargo and app-tests.sh print each gate's ok line from $D/ok.
+  printf '#!/bin/sh\ncat "%s/ok"\n' "$D" >"$D/bin/cargo"
+  cp "$D/bin/cargo" "$D/client/scripts/app-tests.sh"
+  { for name in $gates; do echo "test $name ... ok"; done; echo "test footprint::a_long_session_walk_keeps_its_phys_footprint_bounded ... ok"; } >"$D/ok"
+  run_make -s _perf
+  [[ "$RC" == 0 ]] || fail "make _perf failed with every gate passing: $OUT"
+  for name in $gates; do
+    grep -vFx "test $name ... ok" "$D/ok" >"$D/ok.less"
+    cp "$D/ok" "$D/ok.all"
+    mv "$D/ok.less" "$D/ok"
+    run_make -s _perf
+    [[ "$RC" != 0 && "$OUT" == *"perf: $name did not run"* ]] || fail "make _perf passed with $name unrun (exit $RC): $OUT"
+    mv "$D/ok.all" "$D/ok"
+  done
+  echo "ok every_perf_gate_is_named_and_must_pass"
+}
+
 for t in bare_make_and_make_p_list_targets_and_start_nothing every_phony_target_is_in_help \
-  the_stubs_catch_a_target_that_runs; do
+  the_stubs_catch_a_target_that_runs every_perf_gate_is_named_and_must_pass; do
   (T="$t"; trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

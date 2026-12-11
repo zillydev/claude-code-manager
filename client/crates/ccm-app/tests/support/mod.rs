@@ -173,6 +173,9 @@ pub fn read_back<const N: usize>(name: &str, store: Store, fixtures: [&str; N]) 
 
 /// Set only by `client/scripts/app-tests.sh`, once its structure gates and the tooling test passed.
 pub const APP_TESTS_ENV: &str = "CCM_APP_TESTS";
+/// Set by `client/scripts/app-tests.sh` too, and handed to every run (`bare`): ccm-app then refuses to start unless Rune
+/// sees the run as headless, whatever its flags.
+pub const REQUIRE_HEADLESS_ENV: &str = "CCM_REQUIRE_HEADLESS";
 
 pub struct Run {
     pub png: Vec<u8>,
@@ -259,6 +262,8 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         // Codex's store, read only: an empty one of the run's own, never `~/.codex`.
         .env("CODEX_HOME", &codex);
     set(&mut command);
+    // After the test's own settings, so an env_clear() there cannot strip it.
+    mark(&mut command);
     let _slot = gpu_slot::take();
     command.output().unwrap_or_else(|e| panic!("{BIN}: {e}"))
 }
@@ -268,9 +273,20 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
 /// the tests (`CLAUDE_CODE_MANAGER_CONFIG_DIR`, `CCM_AGY_ROOT`, `XDG_CONFIG_HOME`) never leads a run out of its folder.
 pub const PASSED: [&str; 7] = ["PATH", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME", "RUST_BACKTRACE"];
 
-/// The binary with an empty environment but `PASSED`.
+/// The binary with an empty environment but `PASSED` and app-tests.sh's `REQUIRE_HEADLESS_ENV` (`mark`).
 pub fn bare() -> Command {
-    bare_of(Path::new(BIN))
+    let mut command = bare_of(Path::new(BIN));
+    mark(&mut command);
+    command
+}
+
+/// Hands `command` app-tests.sh's `REQUIRE_HEADLESS_ENV`; each launch applies it again last, after everything else it set.
+pub fn mark(command: &mut Command) {
+    assert!(
+        std::env::var(REQUIRE_HEADLESS_ENV).is_ok_and(|v| v == "1"),
+        "run client/scripts/app-tests.sh: it marks every binary run {REQUIRE_HEADLESS_ENV}=1, so none opens a window"
+    );
+    command.env(REQUIRE_HEADLESS_ENV, "1");
 }
 
 /// `program` with an empty environment but `PASSED`.
