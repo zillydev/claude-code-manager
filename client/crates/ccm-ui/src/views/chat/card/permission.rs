@@ -8,13 +8,13 @@ use ccm_domain::machines::request::CardState;
 use rune::{El, Span, col, rich, row, text};
 use serde_json::Value;
 
-use super::{number, option_row, row_ctx};
+use super::{number, option_row, row_ctx, words};
 use crate::chat::card::{DENY_HINT, SUBAGENT, permission_title, row_hint, two_way};
 use crate::state::State;
 use crate::state::chat::reveal::card_option;
 use crate::tokens::transcript::{LEFT_RULE, scroll_box};
 use crate::tokens::typography::MEDIUM;
-use crate::tokens::{Theme, radii, size};
+use crate::tokens::{Theme, radii};
 use crate::transcript::cards::{DiffFile, Input, LineKind, Names, card as tool_card};
 use crate::views::parts::hard_scrolling;
 use crate::views::transcript::cards::whole_input;
@@ -97,8 +97,9 @@ fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o:
         let says = rich(all, vec![Span::new(0, title.len()).weight(MEDIUM)]);
         says.key("card-warning").w_full().pt(t.space.xxs).wrap_anywhere().font(t.font.t.meta).color(p.warning)
     });
-    let words = col().key("words").shrink().min_w(size::ZERO).child(label).children(warning);
-    option_row(card_option(i), state.highlight == i, row_hint(card, state, i), Some(i), t).child(number(Some(i + 1), t)).child(words)
+    option_row(card_option(i), state.highlight == i, row_hint(card, state, i), Some(i), t)
+        .child(number(Some(i + 1), t))
+        .child(words(label, warning))
 }
 
 /// A file tool's path, relative to the session's folder when under it (`shownPath`); Codex's patch names its file `path`.

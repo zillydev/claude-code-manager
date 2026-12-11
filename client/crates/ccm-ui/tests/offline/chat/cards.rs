@@ -8,12 +8,20 @@
 use ccm_ui::State;
 use rune::{Key, Runtime};
 
-use super::{ANSWER, HOSTED, PROMPT, enter, hosting, on_wire, past_dwell, queue_key};
-use crate::support::{Seed, TestApp, click, focused, frames, type_text};
+use ccm_ui::state::chat::reveal::{CARD_OWN, card_option};
+
+use super::{ANSWER, HOSTED, PROMPT, enter, on_wire, past_dwell, queue_key, show};
+use crate::support::{Replay, SCALE, Seed, TestApp, click, focused, frames, gpu_slot, rect, rect_in, settle, snap_path, type_text};
 
 /// `trace`'s card waiting in `HOSTED`'s pane, its first prompt sent from the box.
 fn at_card(seed: Seed, trace: &str) -> TestApp {
-    let mut app = hosting(seed, trace);
+    playing_to_card(seed, Replay::new(trace))
+}
+
+/// `at_card` with `HOSTED`'s host playing `play`.
+fn playing_to_card(seed: Seed, play: Replay) -> TestApp {
+    let mut app = seed.replay(HOSTED, play).start();
+    show(&mut app, HOSTED);
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
     app.until_host(HOSTED, ccm_domain::SessionState::AwaitingInput);
@@ -127,4 +135,68 @@ fn a_card_shown_again_anywhere_restarts_its_dwell_in_every_window() {
         assert_eq!(on_wire(&mut app, HOSTED, ANSWER), 1, "{again}: past it, the Enter answers");
         drop(other);
     }
+}
+
+/// What `Replay::edit` gives the recorded question's first option: a description several lines long at any pane width.
+const LONG_ABOUT: &str = "Keep scripts/fake-claude (128 KB) only as the recording tools' offline stand-in. Delete fake_claude_test.sh, \
+     which tests it against crates/app/src/chat/testdata, and point fidelity_test.sh at the lane's own copy so nothing else \
+     moves. claude-tap keeps running the real claude in the lane, record keeps its end-to-end checks, and sdk-wire --check \
+     keeps reading the stand-in's VERSION file without a change to the scripts.";
+
+/// Each row's texts take the room the row leaves them, never their own one-line width: a long description wraps inside
+/// its row and the row is as tall as its lines, and a short one's column still reaches the row's padding, on the
+/// question card (an option with a long description, one with a short one, the own answer) and the permission card.
+#[test]
+fn a_rows_texts_fill_its_room_and_a_long_description_wraps_inside_it() {
+    for size in [crate::support::NARROW, ccm_ui::tokens::WINDOW] {
+        let play = Replay::new("claude-wire/question").edit("Go with tea.", LONG_ABOUT);
+        let mut app = playing_to_card(Seed::new().size(size), play);
+        settle(&mut app.rt);
+        for row in [card_option(0), card_option(1), CARD_OWN.to_owned()] {
+            fills_its_row(&app.rt, &row, size);
+        }
+        let about = found(&app.rt, &card_option(0), "about");
+        let line = about.text_style.map_or(0.0, |s| s.line_height);
+        let words = rect_in(&app.rt, &card_option(0), "words");
+        assert!(about.rect[3] >= 3.0 * line, "{size:?}: the long description wraps onto lines of {line} pt: {:?}", about.rect);
+        assert!(about.rect[0] + about.rect[2] <= words[0] + words[2] + 0.5, "{size:?}: it stays inside its column: {:?}", about.rect);
+        snap(&mut app.rt, size, &format!("chat-question-long-about-{}x{}", size.0, size.1));
+    }
+    let mut app = at_card(Seed::new(), "claude-wire/perm-bash");
+    settle(&mut app.rt);
+    for row in [card_option(0), card_option(1)] {
+        fills_its_row(&app.rt, &row, ccm_ui::tokens::WINDOW);
+    }
+}
+
+/// `row`'s texts reach its right padding and the row is its texts' height and its own padding.
+fn fills_its_row(rt: &Runtime<State>, row: &str, size: (f32, f32)) {
+    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+    let [rx, _, rw, rh] = rect(rt, row);
+    let [wx, _, ww, wh] = rect_in(rt, row, "words");
+    let room = rx + rw - t.space.sm;
+    assert!((wx + ww - room).abs() < 0.5, "{size:?} {row}: its texts end at {} and its room at {room}", wx + ww);
+    assert!((rh - wh - 2.0 * t.space.xs).abs() < 1.0, "{size:?} {row}: {rh} pt tall around {wh} pt of texts");
+}
+
+/// The live element keyed `child` under `scope`.
+fn found(rt: &Runtime<State>, scope: &str, child: &str) -> rune::ElementInfo {
+    let all = rt.elements();
+    let Some(outer) = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting) else { panic!("no {scope:?}") };
+    let inside = format!("{}/", outer.path);
+    let hit = all.into_iter().find(|e| e.path.starts_with(&inside) && e.key.as_deref() == Some(child) && !e.exiting);
+    hit.unwrap_or_else(|| panic!("no {child:?} under {scope:?}"))
+}
+
+/// The window drawn offscreen and written as `name` under `CCM_WRITE_SNAPS=1` (`support::snap_path`).
+fn snap(rt: &mut Runtime<State>, (w, h): (f32, f32), name: &str) {
+    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
+    let Some(path) = snap_path(name) else { return };
+    let _slot = gpu_slot::take();
+    let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("a picture needs a GPU adapter"));
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
+    let target = Offscreen::new(&gpu.device, pw, ph);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+    write_png(&path, pw, ph, &target.read(&gpu.device)).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }

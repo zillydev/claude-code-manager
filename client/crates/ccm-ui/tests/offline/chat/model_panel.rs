@@ -11,8 +11,9 @@ use ccm_domain::backend::composer::{Pick, default_key, session_key};
 use rune::{Key, Mods};
 
 use super::{HOSTED, enter, on_wire, show, text_of};
-use crate::support::{Replay, Seed, TestApp, elements, press, settle, type_text};
+use crate::support::{Replay, Seed, TestApp, click, cursor_over, elements, press, settle, type_text};
 use crate::test_app::NOW_MS;
+use ccm_ui::state::chat::reveal::model_row;
 
 const MODE: &str = "set_permission_mode";
 
@@ -163,4 +164,31 @@ fn a_pick_stored_with_a_mode_replays_its_model_and_effort_but_never_the_mode() {
     let started = (applied.model.as_deref(), applied.effort.as_deref(), applied.mode.as_deref());
     assert_eq!(started, (Some("sonnet"), Some("low"), None), "the host started on the pick's model and effort, no mode");
     assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "and none went down its wire");
+}
+
+/// The pointer resting on a row lights it without moving the keyboard's highlight, so ⌥P opened under a resting cursor
+/// and Enter still pick the row ↑/↓ chose; a press on a row picks that row.
+#[test]
+fn hovering_a_row_leaves_the_enter_target_and_a_press_picks_the_pressed_row() {
+    let active = |app: &TestApp| app.rt.state.chat.model.as_ref().and_then(|m| m.active);
+    let label = |app: &TestApp, i: usize| elements(&app.rt).text_in(&model_row(i), "label").map(str::to_owned).unwrap_or_default();
+    let mut app = hosted(Seed::new());
+    option_p(&mut app);
+    key(&mut app, Key::Down);
+    let Some(chosen) = active(&app) else { panic!("↓ highlights a row") };
+    let other = if chosen == 0 { 1 } else { chosen - 1 };
+    let (want, hovered) = (label(&app, chosen), label(&app, other));
+    cursor_over(&mut app.rt, &model_row(other));
+    settle(&mut app.rt);
+    assert_eq!(active(&app), Some(chosen), "hovering {hovered:?} keeps the highlight on {want:?}");
+    key(&mut app, Key::Enter);
+    assert!(!open(&app), "Enter picks and closes");
+    let chip = app.rt.state.chat_chip(false);
+    assert!(chip.starts_with(&want), "Enter picks the highlighted {want:?}, not the hovered {hovered:?}: {chip}");
+    option_p(&mut app);
+    click(&mut app.rt, &model_row(other));
+    settle(&mut app.rt);
+    assert!(!open(&app), "a press picks and closes");
+    let chip = app.rt.state.chat_chip(false);
+    assert!(chip.starts_with(&hovered), "the press picks the pressed {hovered:?}: {chip}");
 }

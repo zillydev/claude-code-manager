@@ -99,6 +99,12 @@ fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &T
     }
 }
 
+/// A row's texts after its number and mark: the room left in the row, never its texts' one-line width, so a long
+/// description wraps inside the row rather than running past it.
+fn words(label: El, under: Option<El>) -> El {
+    col().key("words").grow(size::FILL).shrink().min_w(size::ZERO).child(label).children(under)
+}
+
 /// The rows the card's keys step through (`flex-col gap-1`).
 fn options(rows: impl Iterator<Item = El>, t: &Theme) -> El {
     col().key("card-options").w_full().gap(t.space.xs).children(rows)

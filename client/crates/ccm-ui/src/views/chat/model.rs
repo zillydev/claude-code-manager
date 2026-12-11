@@ -40,7 +40,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let visible = visible_count(&rows, menu.more);
     let mut list: Vec<El> = rows.iter().take(visible).enumerate().map(|(i, r)| model_row(&menu, ticked, i, r, t)).collect();
     if visible < rows.len() {
-        list.push(more(menu.active == Some(visible), visible, rows.len() - visible, t));
+        list.push(more(menu.active == Some(visible), rows.len() - visible, t));
     }
     let label = ticked.and_then(|at| rows.get(at)).map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
     let efforts = ticked.and_then(|at| rows.get(at)).map(|r| r.efforts.as_slice()).unwrap_or_default();
@@ -105,16 +105,15 @@ fn model_row(menu: &Menu, ticked: Option<usize>, i: usize, r: &ModelRow, t: &The
         .px(t.space.md)
         .gap(t.space.sm)
         .center_y()
-        .on_hover(move |s: &mut State| s.model_action(MenuAction::Highlight(i)))
         .on_press(move |s: &mut State| s.model_action(MenuAction::Pick(i)))
         .child(tick)
         .child(row().key("digit").w(t.space.md).justify_end().child(digit))
         .child(text(r.label.clone()).key("label").font(t.font.detail).color(p.text))
         .child(about.font(t.font.detail).color(p.muted_on(active)));
-    if active { line.fill(p.highlight) } else { line }
+    if active { line.fill(p.highlight) } else { line.hover_fill(p.hover) }
 }
 
-fn more(active: bool, at: usize, hidden: usize, t: &Theme) -> El {
+fn more(active: bool, hidden: usize, t: &Theme) -> El {
     let line = row()
         .key(MODEL_MORE)
         .role("menuitem")
@@ -123,10 +122,9 @@ fn more(active: bool, at: usize, hidden: usize, t: &Theme) -> El {
         .pl(t.model_more_pad())
         .pr(t.space.md)
         .center_y()
-        .on_hover(move |s: &mut State| s.model_action(MenuAction::Highlight(at)))
         .on_press(|s: &mut State| s.model_action(MenuAction::More))
         .child(text(more_label(hidden)).font(t.font.detail).color(t.p.muted_on(active)));
-    if active { line.fill(t.p.highlight) } else { line }
+    if active { line.fill(t.p.highlight) } else { line.hover_fill(t.p.hover) }
 }
 
 /// A key hint at a row's right.

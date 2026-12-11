@@ -10,7 +10,7 @@ use ccm_domain::backend::request::{Question, RequestCard};
 use ccm_domain::machines::request::{CardKey, CardState};
 use rune::{El, Icon, Span, col, el, rich, row, text};
 
-use super::{number, option_row};
+use super::{number, option_row, words};
 use crate::chat::card::{OWN_ROW, kept_row, row_hint, shown_answer};
 use crate::state::State;
 use crate::state::chat::reveal::{CARD_OWN, card_option};
@@ -88,8 +88,10 @@ fn option(
     let weight = if picked { vec![Span::new(0, o.label.len()).weight(MEDIUM)] } else { Vec::new() };
     let label = rich(o.label.clone(), weight).key("label").w_full().wrap_anywhere().font(t.font.t.bubble).color(p.text);
     let about = o.description.as_ref().map(|d| text(d.clone()).key("about").w_full().wrap_anywhere().font(t.font.t.meta).color(p.muted));
-    let words = col().key("words").shrink().min_w(size::ZERO).child(label).children(about);
-    option_row(card_option(i), s.highlight == i, row_hint(card, s, i), Some(i), t).child(number(Some(i + 1), t)).child(mark).child(words)
+    option_row(card_option(i), s.highlight == i, row_hint(card, s, i), Some(i), t)
+        .child(number(Some(i + 1), t))
+        .child(mark)
+        .child(words(label, about))
 }
 
 /// The own answer: what Enter with text in the box gives the part, or the answer kept for it as the card moved on.
@@ -108,8 +110,11 @@ fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
         }
         None => (text(OWN_ROW), None),
     };
-    let says = says.key("label").shrink().min_w(size::ZERO).wrap_anywhere().font(t.font.t.bubble).color(p.muted);
-    option_row(CARD_OWN.into(), s.highlight == n, row_hint(card, s, n), press, t).child(number(None, t)).child(mark).child(says)
+    let says = says.key("label").w_full().wrap_anywhere().font(t.font.t.bubble).color(p.muted);
+    option_row(CARD_OWN.into(), s.highlight == n, row_hint(card, s, n), press, t)
+        .child(number(None, t))
+        .child(mark)
+        .child(words(says, None))
 }
 
 /// The highlighted option's preview (`mt-2 rounded border-l-2 bg-tool-result-bg px-3 py-2`), scrolling on its own past
