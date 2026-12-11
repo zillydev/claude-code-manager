@@ -3,13 +3,14 @@
 //! `<codex>/session_index.jsonl`. The SQLite databases and `history.jsonl` beside them are never opened.
 //!
 //! Finding rollouts and telling a session from a spawned agent lives in `index`; reading one rollout into the
-//! reader's `Doc` and the facts its rows need in `read`; the app's rows in `discover`; the app's transcript, find and
-//! previews in `transcript`.
+//! reader's `Doc` and the facts its rows need in `read`, with the answers to secret questions redacted by `secret`; the
+//! app's rows in `discover`; the app's transcript, find and previews in `transcript`.
 
 pub(crate) mod discover;
 mod index;
 mod meta;
 mod read;
+mod secret;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use uuid::Uuid;
 pub use index::{index, spawn_calls, titles, Index, Rollout};
 pub use meta::{head_meta, AgentMeta, HistoryBase, Meta};
 pub use read::{read, read_until, CallInfo, Completion, Reading, TurnInfo, Usage};
+pub use secret::REDACTED;
 
 /// `<codex>/sessions`, where rollouts are filed by local date.
 pub fn sessions_dir(root: &Path) -> PathBuf {
@@ -56,6 +58,8 @@ fn file_path(s: &str) -> String {
 
 #[cfg(test)]
 mod app_tests;
+#[cfg(test)]
+mod secret_tests;
 #[cfg(test)]
 mod tests;
 

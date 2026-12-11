@@ -13,6 +13,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A secret answer to a Codex question stays hidden after it is sent.** Codex writes the answer in clear in its session file; the transcript, `ccm session read` and `ccm session find`/`ccm sessions find` show it as `[redacted]`, while answers to ordinary questions in the same call read as given. When the secret answer cannot be picked out of what Codex wrote, the whole reply is hidden.
 - **Deleting a Claude Code session says where it really goes.** The confirm no longer promises the macOS Trash and a restore the app doesn't offer: it names `~/.claude/.trash/claude-code-manager/`, where the file is moved.
 - **The message box no longer sends you to a Terminal tab the app doesn't have.** A command, `/fast` or `!` shell command the box can't run now says to run `claude` (or `agy`, `codex`) in your own terminal instead.
 - **Image paths a reply names relative to the session's folder show their thumbnails.** Inline code such as `screenshots/run.png` and links such as `[shot](./shots/a.png)` draw the picture under the paragraph, as an absolute path already did; an example path with no file behind it stays plain text.

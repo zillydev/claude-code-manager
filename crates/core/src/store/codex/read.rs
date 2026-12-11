@@ -13,6 +13,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
 use super::meta::{meta_of, Meta};
+use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
 use crate::store::Provider;
@@ -446,6 +447,7 @@ impl Builder {
             Some(v) => v.to_string(),
             None => String::new(),
         };
+        let text = redact(&c.input, text);
         if c.name == "spawn_agent" {
             let task = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("task_name")?.as_str().map(str::to_string));
             if let Some(task) = task {
