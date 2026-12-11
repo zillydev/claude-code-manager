@@ -1,9 +1,9 @@
 //! The Manager's own files in its config dir: `config.json` (settings), `session-meta.json` (tags, aliases, notes,
-//! bookmarks), `returned.json` (prompts a CLI never read), the session status file (published for other tools),
-//! `composer.json` (drafts and model picks), `pending.json` (prompts written ahead of their CLI) and `chat-info.json`
-//! (each provider's models and commands); plus opening a folder in Zed. Every store
-//! takes an explicit path (from `ConfigDir`), never the process env, so tests run against temp dirs only. Every write
-//! goes through `file::write_atomic` under the file's lock.
+//! bookmarks), `returned.json` (prompts a CLI never read) with `returned-prompts.json` (the ids handed back), the session
+//! status file (published for other tools), `composer.json` (drafts and model picks), `pending.json` (prompts written
+//! ahead of their CLI) and `chat-info.json` (each provider's models and commands); plus opening a folder in Zed. Every
+//! store takes an explicit path (from `ConfigDir`), never the process env, so tests run against temp dirs only. Every
+//! write goes through `file::write_atomic` under the file's lock.
 
 mod composer;
 mod config;
@@ -93,7 +93,7 @@ impl ConfigDir {
         self.0.join("chat-info.json")
     }
 
-    /// The same cache as the Rune bundle named it, read only while `chat_info_json` does not exist yet.
+    /// The same cache as the Rune bundle named it, read until the first save to `chat_info_json` removes it.
     pub fn rune_chat_info_json(&self) -> PathBuf {
         self.0.join("chat-info.rune.json")
     }

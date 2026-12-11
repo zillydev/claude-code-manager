@@ -1,6 +1,6 @@
 //! `chat-info.json`: each provider's info survives a restart; a malformed cache reads as empty and the next save heals it;
 //! `chat-info.rune.json` is read while `chat-info.json` is missing, malformed (the Tauri app's per-root cache) or holds no
-//! provider, and saves go to `chat-info.json`.
+//! provider, and the first save to `chat-info.json` removes it, so it is never read again.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ fn infos_round_trip_and_a_broken_cache_reads_empty() {
 }
 
 #[test]
-fn the_rune_named_cache_is_read_until_chat_info_json_exists_and_saves_go_to_chat_info_json() {
+fn the_rune_named_cache_is_read_until_the_first_save_to_chat_info_json_removes_it() {
     let dir = temp();
     let config = ConfigDir::new(dir.path());
     let (path, rune) = (config.chat_info_json(), config.rune_chat_info_json());
@@ -44,24 +44,13 @@ fn the_rune_named_cache_is_read_until_chat_info_json_exists_and_saves_go_to_chat
     assert!(!path.exists(), "a load writes nothing");
 
     store.save(&BTreeMap::from([(Provider::Claude, info("2.1.340"))])).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        names_in(dir.path()),
-        ["chat-info.json", "chat-info.rune.json"],
-        "the save lands in chat-info.json, the old file left as it was"
-    );
-    assert_eq!(InfoStore::new(&rune).load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&info("2.1.300")));
-    assert_eq!(
-        store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude),
-        Some(&info("2.1.340")),
-        "chat-info.json wins once it exists"
-    );
+    assert_eq!(names_in(dir.path()), ["chat-info.json"], "the save lands in chat-info.json and the old file goes");
+    assert_eq!(store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&info("2.1.340")));
 
-    write(&path, "nope");
-    assert_eq!(
-        store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude),
-        Some(&info("2.1.300")),
-        "a malformed one reads the old"
-    );
+    for broken in ["nope", "{}"] {
+        write(&path, broken);
+        assert!(store.load().unwrap_or_else(|e| panic!("{e}")).is_empty(), "{broken:?} after the move never brings 2.1.300 back");
+    }
 }
 
 #[test]
@@ -85,6 +74,7 @@ fn a_tauri_chat_info_json_beside_the_rune_cache_reads_the_rune_cache_until_the_n
     store.save(&BTreeMap::from([(Provider::Claude, next.clone())])).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(InfoStore::new(&path).load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&next), "the save replaces it");
     assert_eq!(store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&next));
+    assert_eq!(names_in(dir.path()), ["chat-info.json"]);
 }
 
 #[test]

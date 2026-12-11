@@ -1,6 +1,7 @@
 //! `returned.json`: keep appends per session, take hands the texts back once and removes the file when it is empty, a
 //! malformed file is set aside before a keep replaces it, and two takers never both get one session's texts. The ids of
-//! prompts handed back live beside it, leaving the shared file's shape as the Tauri app reads it.
+//! prompts handed back live beside it in `returned-prompts.json`, read from `returned-prompts.rune.json` until the first
+//! write removes that.
 
 use ccm_core::persist::ReturnedStore;
 use ccm_domain::backend::chat::PromptId;
@@ -103,8 +104,8 @@ fn handed_back_ids_are_noted_once_each_kept_until_forgotten_and_kept_out_of_the_
     give("s1", &["p1", "p2"]);
     give("s1", &["p2", "p3"]);
     give("s2", &["q1"]);
-    assert!(!store.path().exists(), "returned.json keeps texts only, as the Tauri app reads it");
-    assert_eq!(names_in(dir.path()), ["returned-prompts.rune.json"]);
+    assert!(!store.path().exists(), "returned.json keeps texts only");
+    assert_eq!(names_in(dir.path()), ["returned-prompts.json"]);
     let noted = |s: &str| store.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
     let forget = |s: &str, t: &[&str]| store.forget_given_back(&sid(s), &ids(t)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(noted("s1"), ids(&["p1", "p2", "p3"]));
@@ -135,4 +136,50 @@ fn a_returned_file_from_before_ids_were_noted_still_loads() {
     write(store.path(), r#"{"s1": ["one"]}"#);
     assert!(store.given_back(&sid("s1")).unwrap_or_else(|e| panic!("{e}")).is_empty());
     assert_eq!(take(&store, "s1"), texts(&["one"]));
+}
+
+fn noted(store: &ReturnedStore, s: &str) -> Vec<PromptId> {
+    store.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn the_rune_named_ids_are_read_until_the_first_write_moves_them_for_good() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    let (path, rune) = (dir.path().join("returned-prompts.json"), dir.path().join("returned-prompts.rune.json"));
+    write(&rune, r#"{"s1": ["p1"], "s2": ["q1"]}"#);
+    assert_eq!(noted(&store, "s1"), ids(&["p1"]), "the Rune-named file carries over");
+    assert_eq!(names_in(dir.path()), ["returned-prompts.rune.json"], "a read writes nothing");
+
+    store.give_back([(sid("s1"), ids(&["p2"]))]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(names_in(dir.path()), ["returned-prompts.json"], "the write lands in returned-prompts.json and the old file goes");
+    assert_eq!((noted(&store, "s1"), noted(&store, "s2")), (ids(&["p1", "p2"]), ids(&["q1"])));
+
+    for broken in ["nope", "{}"] {
+        write(&path, broken);
+        assert!(noted(&store, "s2").is_empty(), "{broken:?} after the move never brings the old ids back");
+    }
+}
+
+#[test]
+fn forgetting_the_last_rune_named_id_leaves_no_file_to_bring_it_back() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    write(&dir.path().join("returned-prompts.rune.json"), r#"{"s1": ["p1"]}"#);
+    store.forget_given_back(&sid("s1"), &ids(&["p1"])).unwrap_or_else(|e| panic!("{e}"));
+    assert!(names_in(dir.path()).is_empty(), "{:?}", names_in(dir.path()));
+    assert!(noted(&store, "s1").is_empty());
+}
+
+#[test]
+fn a_malformed_rune_named_file_is_set_aside_before_a_write_replaces_it() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    write(&dir.path().join("returned-prompts.rune.json"), "not json");
+    assert!(noted(&store, "s1").is_empty());
+    store.give_back([(sid("s1"), ids(&["p1"]))]).unwrap_or_else(|e| panic!("{e}"));
+    let names = names_in(dir.path());
+    assert!(names.iter().any(|n| n.starts_with("returned-prompts.rune.json.") && n.ends_with(".broken")), "{names:?}");
+    assert!(!names.contains(&"returned-prompts.rune.json".to_owned()), "{names:?}");
+    assert_eq!(noted(&store, "s1"), ids(&["p1"]));
 }

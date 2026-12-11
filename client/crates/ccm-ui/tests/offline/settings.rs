@@ -1,7 +1,6 @@
 //! Settings (⌘,): opened and closed by ⌘, wherever focus is, closed by Escape after a picker or field takes its own;
 //! every control saves the whole document at once; the dialog fits a small window and scrolls; About names the build.
 
-use ccm_core::Command;
 use ccm_domain::backend::settings::Config;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
@@ -97,8 +96,9 @@ fn every_control_saves_the_whole_document() {
     pick(&mut app, "settings-default-project", "core", |c| c.ui.default_project = "name:core".into());
     pick(&mut app, "settings-default-project", "None", |c| c.ui.default_project.clear());
     saves(&mut app, "setting-skip-permissions", |c| c.sessions.even_more_dangerously_skip_permissions = true);
-    saves(&mut app, "setting-capture-chats", |c| c.sessions.capture_chats = true);
-    assert!(!elements(&app.rt).has("setting-chat-pane"), "the chat pane is always on here, so Settings offers no switch for it");
+    for retired in ["setting-chat-pane", "setting-capture-chats"] {
+        assert!(!elements(&app.rt).has(retired), "{retired}: Settings offers no switch that nothing at runtime reads");
+    }
     saves(&mut app, "agy-mode-plan", |c| c.sessions.agy.execution_mode = "plan".into());
     saves(&mut app, "setting-agy-auto-approve", |c| c.sessions.agy.auto_approve = false);
     saves(&mut app, "setting-agy-sandbox", |c| c.sessions.agy.sandbox = true);
@@ -111,17 +111,6 @@ fn every_control_saves_the_whole_document() {
     enter(&mut app.rt);
     saved_as(&mut app, "the trimmed path on Return", &want);
     saves(&mut app, "agy-binary-reset", |c| c.sessions.agy.binary_path.clear());
-}
-
-#[test]
-fn capture_is_offered_whatever_the_shared_chat_pane_setting_says() {
-    let mut app = opened(ROOMY);
-    let mut stored = app.rt.state.config().clone();
-    stored.sessions.chat_pane_enabled = false;
-    app.rt.state.shared().send(Command::SaveSettings(stored));
-    app.pump_until("the Tauri app's switch, off in the shared file", |rt| !rt.state.config().sessions.chat_pane_enabled);
-    saves(&mut app, "setting-capture-chats", |c| c.sessions.capture_chats = true);
-    assert!(!stored_settings(&app).sessions.chat_pane_enabled, "and left as the Tauri app set it");
 }
 
 #[test]

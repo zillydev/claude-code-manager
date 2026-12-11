@@ -1,6 +1,7 @@
-//! The first frame at both window sizes, and pointer and key walks through the real binary on the store fixtures.
+//! The first frame at both window sizes, and pointer and key walks through the real binary on the store fixtures; every
+//! script waits out the first listing and is run by some test.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta};
 use serde_json::Value;
@@ -201,4 +202,38 @@ fn every_script_waits_out_the_first_listing_before_its_first_row() {
             first["key"]
         );
     }
+}
+
+/// Every `.rs` file under `dir`, recursively.
+fn sources(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap_or_else(|e| panic!("{}: {e}", dir.display())).path();
+        if path.is_dir() {
+            found.extend(sources(&path));
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// A script only `every_script_waits_out_the_first_listing_before_its_first_row` reads is a walk nothing checks: each
+/// one is named, quoted, by the test (or support code) that runs it.
+#[test]
+fn every_script_is_run_by_a_test() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let code: String =
+        sources(&tests).iter().map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).collect();
+    let dir = script("");
+    let mut unrun: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap_or_else(|e| panic!("{}: {e}", dir.display())).file_name().to_string_lossy().into_owned())
+        .filter(|name| !code.contains(&format!("\"{name}\"")))
+        .collect();
+    unrun.sort();
+    assert!(
+        unrun.is_empty(),
+        "{unrun:?} in tests/scripts: no test runs them, so run each from a Job (Job::walk, walk_tall, shot) that asserts on its result, or delete it"
+    );
 }

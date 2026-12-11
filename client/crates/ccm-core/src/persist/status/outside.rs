@@ -1,6 +1,6 @@
-//! Sessions no host here runs, read out by core's status machine (`session::status::verdict`) as the Tauri app reads
-//! them: an unfinished turn in the file runs while it is fresh, unless the outside process holding the session (Agy's
-//! lock) says otherwise or a host here stopped running the session after it.
+//! Sessions no host here runs, read out by core's status machine (`session::status::verdict`): an unfinished turn in the
+//! file runs while it is fresh, unless the outside process holding the session (Agy's lock) says otherwise or a host
+//! here stopped running the session after it.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +56,6 @@ impl Outside {
             exited_at: self.exited.get(&row.id).copied().map(secs),
             viewed: viewed_ms.map(secs),
             external,
-            ..machine::SessionState::default()
         };
         verdict(&state, secs(now_ms))
     }

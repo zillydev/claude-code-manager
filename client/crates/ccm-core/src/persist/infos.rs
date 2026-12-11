@@ -1,7 +1,7 @@
 //! `chat-info.json`: what each provider's CLI last said of itself (models, commands, modes), a host's report or a probe's answer, so a
 //! session that was never hosted lists them right after a restart. A cache: a file that does not parse reads as empty and the next save
 //! replaces it. While the file is missing, malformed (the Tauri app's per-root cache under the same name) or holds no provider, a store
-//! with a fallback reads that file instead; saves always go to the store's own path.
+//! with a fallback reads that file instead; saves go to the store's own path and remove the fallback, so it is never read again.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -27,7 +27,7 @@ impl InfoStore {
         InfoStore { path, fallback: None, lock }
     }
 
-    /// The store at `path`, reading `fallback` until `path` holds a provider's info.
+    /// The store at `path`, reading `fallback` until `path` holds a provider's info or the first save removes it.
     pub fn with_fallback(path: impl Into<PathBuf>, fallback: impl Into<PathBuf>) -> InfoStore {
         InfoStore { fallback: Some(fallback.into()), ..InfoStore::new(path) }
     }
@@ -60,6 +60,7 @@ impl InfoStore {
 
     pub fn save(&self, infos: &BTreeMap<Provider, ChatInfo>) -> io::Result<()> {
         let _held = file::hold(&self.lock);
-        file::write_json(&self.path, infos)
+        file::write_json(&self.path, infos)?;
+        self.fallback.as_deref().map_or(Ok(()), file::remove_if_present)
     }
 }

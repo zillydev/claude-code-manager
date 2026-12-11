@@ -1,6 +1,6 @@
-//! Settings → Sessions: how the app starts Claude Code (the protected permission prompts, keeping what chat sessions
-//! send and receive), and for Antigravity and Codex the flags and binary every CLI it starts gets, with the program
-//! that binary setting resolves to (or why none would run).
+//! Settings → Sessions: how the app starts Claude Code (the protected permission prompts), and for Antigravity and
+//! Codex the flags and binary every CLI it starts gets, with the program that binary setting resolves to (or why none
+//! would run).
 
 use ccm_domain::Provider;
 use ccm_domain::backend::settings::{CodexConfig, Config};
@@ -19,8 +19,6 @@ const AGY_MODES: &Options = &[("default", "Saved"), ("auto", "Auto"), ("accept-e
 const SKIP_HINT: &str = "Starts Claude Code with CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1, so in bypass permissions mode \
                          it no longer stops to ask about commands it cannot rule out as dangerous, such as some rm commands. \
                          Applies to sessions started after the change.";
-const CAPTURE_HINT: &str = "Keeps everything chat sessions send and receive (prompts, replies, tool input and output) in the config \
-                            folder's captures, from each session's next start.";
 const AGY_HINT: &str = "--mode, --dangerously-skip-permissions and --sandbox. Saved leaves the mode to the one chosen in agy's own \
                         /config. Plan mode still waits for you to review its plan. Applies to sessions started after the change.";
 
@@ -140,13 +138,6 @@ pub(super) fn section(s: &State, t: &Theme) -> El {
         |c| c.sessions.even_more_dangerously_skip_permissions ^= true,
         t,
     );
-    let capture = checkbox(
-        "setting-capture-chats",
-        "Keep what chat sessions send and receive",
-        sessions.capture_chats,
-        |c| c.sessions.capture_chats ^= true,
-        t,
-    );
     let mode = choice(
         "agy-mode",
         "Execution mode",
@@ -159,8 +150,6 @@ pub(super) fn section(s: &State, t: &Theme) -> El {
         .child(subheading("Claude Code", t))
         .child(skip)
         .child(hint("skip-permissions-hint", SKIP_HINT, Tone::Muted, t))
-        .child(capture)
-        .child(hint("capture-chats-hint", CAPTURE_HINT, Tone::Muted, t))
         .child(subheading("Antigravity (agy)", t))
         .child(labelled("Execution mode", mode, t))
         .children(Flags::agy(config).controls(s, t))

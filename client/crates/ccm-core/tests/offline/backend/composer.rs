@@ -120,7 +120,7 @@ fn a_session_never_hosted_answers_the_info_cached_by_an_earlier_run() {
 }
 
 #[test]
-fn the_backend_reads_the_rune_named_info_cache_and_saves_the_next_one_as_chat_info_json() {
+fn the_backend_reads_the_rune_named_info_cache_until_its_first_save_to_chat_info_json_removes_it() {
     let cached = r#"{"claude": {"provider": "claude", "version": "2.1.300", "models": [], "commands":
         [{"name": "compact", "description": "Compact", "argument_hint": null}], "modes": [], "account": null}}"#;
     let mut rig = Rig::with(|dirs, _| std::fs::write(dirs.config.join("chat-info.rune.json"), cached).unwrap_or_else(|e| panic!("{e}")));
@@ -136,8 +136,7 @@ fn the_backend_reads_the_rune_named_info_cache_and_saves_the_next_one_as_chat_in
     rig.chat_until(&s, "the turn's end", ended);
     let infos = std::fs::read_to_string(rig.dirs().config.join("chat-info.json")).unwrap_or_else(|e| panic!("chat-info.json: {e}"));
     assert!(infos.contains("2.1.332"), "the host's report goes to chat-info.json: {infos}");
-    let old = std::fs::read_to_string(rig.dirs().config.join("chat-info.rune.json")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(old, cached, "chat-info.rune.json is left as it was");
+    assert!(!rig.dirs().config.join("chat-info.rune.json").exists(), "the save removed chat-info.rune.json, so it is never read again");
 }
 
 #[test]

@@ -214,7 +214,7 @@ fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() 
     assert_eq!(deletes[0]["params"], json!({"threadId": COMMANDS, "queuedSubmissionId": "sub-crashed"}));
     // The host forgets what it made sure of as its exit is heard, before the windows hear it.
     rig.chat_until(&s, "the host's exit", |e| matches!(e, ChatEvent::Exit { .. }));
-    let left = rig.dirs().config.join("returned-prompts.rune.json");
+    let left = rig.dirs().config.join("returned-prompts.json");
     assert!(!left.exists(), "the host took the row off, so nothing is noted any more");
 }
 
@@ -237,7 +237,7 @@ fn a_host_that_ends_before_the_queue_is_listed_leaves_the_handed_back_prompts_fo
     rig.sessions_until("the Codex row", |rows| rows.iter().any(|r| r.id.as_str() == COMMANDS));
     let s = sid(COMMANDS);
     rig.window(super::MAIN);
-    let left = rig.dirs().config.join("returned-prompts.rune.json");
+    let left = rig.dirs().config.join("returned-prompts.json");
 
     rig.prompt(&s, "carry on");
     rig.chat_until(&s, "the host that died before the list", |e| matches!(e, ChatEvent::Exit { .. }));

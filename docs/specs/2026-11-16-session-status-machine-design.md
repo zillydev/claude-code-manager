@@ -10,15 +10,15 @@
 
 Every session in the sidebar carries a status dot: green and pulsing while Claude is working, accent-coloured when it is the user's turn and they haven't seen it yet, none otherwise. The Open tab, the close guard and `session-status.json` use the same three states: `running`, `unread`, `idle`.
 
-That status is decided by one piece of logic that has been patched case by case at least nine times. This design replaces the patches with one explicit state machine in `crates/core`, `session::status`: an enum-typed state, one `step(state, &input) -> state`, and one `verdict(&state, now)` that every consumer reads, backend and frontend alike. Property tests feed it random input sequences and check the invariants the patches were each restoring.
+That status is decided by one piece of logic that has been patched case by case at least nine times. This design replaces the patches with one explicit state machine in `crates/core`, `session::status`: an enum-typed state, one `step(state, &input) -> state`, and one `verdict(&state, now)` that every consumer reads. Property tests feed it random input sequences and check the invariants the patches were each restoring.
 
 Terms:
 
-*   **Input:** one signal about one session: a line of its session file, a report Claude prints into ccm's terminal, something ccm's terminal saw, or the user viewing it.
+*   **Input:** one signal about one session: a line of its session file, ccm ceasing to run it, the user viewing it, or what a process outside ccm says it is doing.
 *   **Region:** the part of the state one source owns. Regions never read each other while stepping.
 *   **Verdict:** the state read out at a moment: a `Status` (`Empty`, `Running`, `Stalled`, `YourTurn { since, unread }`) and the `Indicator` it shows (`running`, `unread`, `idle`).
 *   **Claude's-move line:** `Prompt`, `ToolResult`, `Continues`, `Sidechain`. **Turn-ending line:** `Reply`, `Question`, `Interrupt`, `ApiError`.
-*   **Hosted:** ccm is running the session's `claude` in one of its terminals.
+*   **Hosted:** ccm runs the session's CLI. A hosted session's status is its host driver's run state; the machine decides every other session's.
 
 ## The Problem
 
@@ -46,12 +46,12 @@ The same rules live in three places that have already drifted: `sessionStatus.ts
 
 | Input | Source | Fed by |
 |---|---|---|
-| `Line { at, line }` | session file, classified by `Line::of(&Event)` | core: `parse::last_activity`, `summary::summarize` |
-| `Report { at, state }` | `OSC 7501` from ccm's PTY | app: PTY reader via `program_status::apply` |
-| `Spawned`, `Output`, `InterruptKey`, `Exited` | ccm's PTY | app: `terminal.rs` (spawn, busy meter, Esc/Ctrl-C, teardown) |
-| `Viewed { at }` | the user | frontend `set_last_viewed`, merged by maximum |
+| `Line { at, line }` | session file, classified by `Line::of(&Event)` | core: `parse::last_activity`, `summary::summarize`; ccm-core's activity probe |
+| `Exited { at }` | ccm stopped running the session (its CLI exited or its host was torn down) | ccm-core: `real/watch.rs` exit times |
+| `Viewed { at }` | the user | ccm-core: the windows' view times, merged by maximum |
+| `External { at, state }` | a process outside ccm holding the session (Agy's lock and recorded run state); `None` where the files can't say (Claude Code) | ccm-core's activity probe |
 
-Because regions never read each other, the state after a run of inputs depends only on each source's own order (property `sources_interleave_freely`). That is what lets the app keep each region where its source lives, the terminal registers on the PTY handle, and assemble a `SessionState` each tick without replaying events.
+Because regions never read each other, the state after a run of inputs depends only on each source's own order (property `sources_interleave_freely`). That is what lets the caller keep each region where its source lives and assemble a `SessionState` on each read without replaying events (`persist/status/outside.rs`).
 
 ### Regions
 
@@ -70,18 +70,10 @@ stateDiagram-v2
             UsersMove --> UsersMove : turn-ending line (re-dated)
         }
         --
-        state "ccm's terminal" as Terminal {
-            [*] --> NotHosted
-            NotHosted --> Hosted : Spawned
-            NotHosted --> Gone : Exited
-            Hosted --> Gone : Exited
-            Gone --> Hosted : Spawned
-            state Hosted {
-                [*] --> NoReport
-                NoReport --> Reported : Report working, blocked, done, idle, error
-                Reported --> Reported : Report (another state)
-                Reported --> NoReport : Report clear
-            }
+        state "Exit" as Exit {
+            [*] --> NeverRun
+            NeverRun --> ExitedAt : Exited
+            ExitedAt --> ExitedAt : Exited (re-dated)
         }
         --
         state "View" as View {
@@ -89,27 +81,33 @@ stateDiagram-v2
             NeverViewed --> ViewedAt : Viewed
             ViewedAt --> ViewedAt : Viewed (keeps the latest)
         }
+        --
+        state "Outside process" as External {
+            [*] --> CantSay
+            CantSay --> Held : External running or parked
+            Held --> Free : External free
+            Free --> Held : External running or parked
+        }
     }
 ```
 
 What each region records beside its state:
 
 *   **File:** `at`, the newest turn line's time.
-*   **ccm's terminal:** while hosted, `started_at`, `busy_at` (set by `Output`), `interrupt_at` (set by `InterruptKey`) and the report with its own `since`; once gone, `exited_at`. A `Report` while not hosted is ignored: the report lives on the PTY.
+*   **Exit:** `exited_at`, when ccm last stopped running the session.
 *   **View:** the latest time the user has seen; never moves back.
+*   **Outside process:** `Running`, `IdleParked { since }` or `Free`; `None` where the provider's files can't say.
 
 ### Read-out
 
-This is `verdict`, in order. The first source in force decides whether Claude is working (steps 3–5).
+This is `verdict`, in order. The first source in force decides whether Claude is working (steps 2–3).
 
 | # | Step | Rule |
 |---|---|---|
-| 1 | Turn | `(at, users_move)` = the file's newest turn. File empty but hosted: `(started_at, true)`. File empty, not hosted: **Empty**. |
-| 2 | Esc | Hosted, Claude's move, and `interrupt_at > at`: `(interrupt_at, true)`. Esc before the first token writes no marker. |
-| 3 | Report | Hosted with a report: `working` → **Running**; `blocked`, `done`, `error` → waiting since the report's `since`; `idle` → no claim. |
-| 4 | Terminal | Hosted, Claude's move: output within 10 s → **Running**; otherwise waiting since `busy_at` (a question the file records only once answered). |
-| 5 | Backstop | Not hosted, Claude's move, `now - at < 180 s` and `at` newer than any exit → **Running**. |
-| 6 | Out | Not running, and the user's move or a dated wait → **YourTurn** `{ since: wait or at, unread: viewed && since > viewed }`; otherwise **Stalled**. `seen_at`, the view that makes the session read: `max(at, since)` for YourTurn, `at` otherwise (0 for Empty). |
+| 1 | Turn | `(at, users_move)` = the file's newest turn. File empty: an outside process working → `(now, false)`, parked → `(since, true)`, neither → **Empty**; such a time is not published as a turn. |
+| 2 | Outside | `Running` → **Running** on Claude's move, no backstop; `IdleParked { since }` → waiting since `since` on Claude's move; `Free` → not running. |
+| 3 | Backstop | No outside word, Claude's move, `now - at < 180 s` and `at` newer than any exit → **Running**. |
+| 4 | Out | Not running, and the user's move or a dated wait → **YourTurn** `{ since: wait or at, unread: viewed && since > viewed }`; otherwise **Stalled**. `seen_at`, the view that makes the session read: `max(at, since)` for YourTurn, `at` otherwise (0 for Empty). |
 
 `Indicator`: `Running` → `running`; `YourTurn { unread: true }` → `unread`; everything else → `idle`.
 
@@ -117,27 +115,24 @@ This is `verdict`, in order. The first source in force decides whether Claude is
 
 The same machine seen from the sidebar. Guards are abbreviated; the read-out above is exact. Every arrow is a row of the test `the_statechart_arrows`.
 
-*   **alive** means: hosted, Claude printed output within 10 s; not hosted, the line is under 180 s old and newer than the terminal's exit.
+*   **alive** means: the line is under 180 s old and newer than ccm's last exit for the session, with no outside process saying otherwise.
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> Empty
-    Empty --> YourTurn : Spawned
     Empty --> YourTurn : turn-ending line
+    Empty --> YourTurn : outside process parked
     Empty --> Running : claude's-move line [alive]
+    Empty --> Running : outside process working
     Running --> YourTurn : turn-ending line
-    Running --> YourTurn : Esc in ccm's terminal
-    Running --> YourTurn : report blocked, done or error
-    Running --> YourTurn : 10 s without output [hosted, no report]
-    Running --> Stalled : 180 s without a sign of life [not hosted]
-    Running --> Stalled : report idle
-    Running --> Stalled : terminal Exited
+    Running --> YourTurn : outside process parked
+    Running --> Stalled : 180 s without a sign of life
+    Running --> Stalled : Exited
+    Running --> Stalled : outside process gone
     YourTurn --> Running : claude's-move line [alive]
-    YourTurn --> Running : report working
-    YourTurn --> Stalled : terminal Exited [Claude's move]
     Stalled --> Running : claude's-move line [alive]
-    Stalled --> Running : report working
+    Stalled --> Running : outside process working
     Stalled --> YourTurn : turn-ending line
     state YourTurn {
         [*] --> Unread : since after the last view
@@ -151,23 +146,23 @@ stateDiagram-v2
 
 ## Invariants
 
-Each is a `proptest` property over random timelines of up to 40 inputs (gaps from 0 s, so same-second ties occur, to 400 s, past every timer), checked after every input and at several later times.
+Each is a `proptest` property over random timelines of up to 40 inputs (gaps from 0 s, so same-second ties occur, to 400 s, past the backstop), checked after every input and at several later times.
 
 | Property | What it holds |
 |---|---|
-| `exactly_one_status` | One `Status` at a time; the indicator is that status's; `Empty` exactly when the file is empty and not hosted; `unread` exactly when `since` is after the view. |
+| `exactly_one_status` | One `Status` at a time; the indicator is that status's; `Empty` exactly when the file is empty and no outside process holds the session; `unread` exactly when `since` is after the view. |
 | `never_opened_is_never_unread` | A session never opened in ccm never shows unread. |
 | `marking_read_always_works` | Viewing up to `seen_at` makes any session read, and changes nothing but the read flag. |
-| `a_turn_ending_line_ends_the_turn` | After a reply, question, interrupt or API error, with no report, the session is the user's from that line. |
-| `an_esc_ends_the_turn` | An Esc in ccm's terminal while Claude has the move, with no report, makes it the user's turn from the keystroke. |
-| `running_needs_a_sign_of_life` | Not hosted: never running 180 s after the newest input. Hosted with no report: never running 10 s after the last output. |
-| `an_exited_terminal_is_not_running` | After ccm's terminal for the session exits, it is not running until a newer line. |
+| `a_turn_ending_line_ends_the_turn` | After a reply, question, interrupt or API error, the session is the user's from that line. |
+| `running_needs_a_sign_of_life` | Unless an outside process says it is working, never running 180 s after the newest input. |
+| `an_exited_host_is_not_running` | After ccm stops running the session, it is not running until a newer line or an outside process working. |
+| `a_session_nothing_holds_is_not_running` | A session no outside process holds is never running, however fresh its last line. |
 | `sources_interleave_freely` | Reordering inputs across sources, keeping each source's order, gives the same state. |
 | `the_tail_probe_and_the_full_parse_agree` | On random session files, `last_activity` (64 KB tail) and `summarize` (full parse) report the same turn, and both equal the machine's file region. |
 
-Plain regression tests, one per commit in the table above except `9fb7b3d` (its hook phase is gone), are built from each commit's real case (the same JSON lines and numbers).
+Plain regression tests, one per commit in the table above except those about ccm's own terminal (`ff46908`, `9fb7b3d` and the Esc half of `45c1976`, whose sources went with the Tauri app), are built from each commit's real case (the same JSON lines and numbers).
 
-**Same-second ties** are a policy, not a property: an Esc must be strictly newer than the file to end the turn. The properties above assert only strictly ordered cases where the sources disagree.
+**Same-second ties** are a policy, not a property: a line must be strictly newer than ccm's exit to count as alive. The properties above assert only strictly ordered cases where the sources disagree.
 
 ## Behaviour changes
 
@@ -175,7 +170,7 @@ Everything else is unchanged; the published file's schema and rules stay as docu
 
 **Bugs the properties expose**, each fixed in its own commit:
 
-1.  **A session whose terminal exits mid-turn keeps "running" for up to 3 minutes.** Closing a terminal tab (or the window) while Claude works kills `claude`, but the session falls back to the not-hosted backstop: its last line is seconds old, so it reads as running until 180 s pass, in the sidebar and in `session-status.json`. Found by `an_exited_terminal_is_not_running` (minimal case: a prompt line, then `Exited` in the same second). Fix: the terminal region remembers `exited_at`; not-hosted evidence must be newer than it.
+1.  **A session whose terminal exits mid-turn keeps "running" for up to 3 minutes.** Closing a terminal tab (or the window) while Claude works kills `claude`, but the session falls back to the not-hosted backstop: its last line is seconds old, so it reads as running until 180 s pass, in the sidebar and in `session-status.json`. Found by `an_exited_host_is_not_running` (minimal case: a prompt line, then `Exited` in the same second). Fix: the state remembers `exited_at`; file evidence must be newer than it.
 2.  **The tail probe and the full parse disagree on a turn line without a timestamp.** `summarize` took the turn owner from it, `last_activity` skipped it. No such line occurs in the local corpus (0 of 694,837 turn lines), so nothing visible changes. Fix: a turn line needs a timestamp to be an input.
 
 **The sidebar follows the published rules.** The TS and Rust derivations disagreed; the sidebar adopts the published file's rules, in a separate commit before the frontend switches to the backend's verdict:
@@ -186,26 +181,20 @@ Everything else is unchanged; the published file's schema and rules stay as docu
 ## Where it runs
 
 *   **Core.** `Line::of` is the only classifier of session-file lines; `Event::awaits_user` and `Event::is_activity_turn` delegate to it. `parse::last_activity` and `summary::summarize` fold lines into the file region.
-*   **Poller (app, every 3 s).** Scans files touched in the last 60 s, snapshots each terminal (`Hosted`: `started_at`, `busy_at`, `interrupt_at`, the report folded by `Report::step` on the PTY thread) and recent exits, and builds a `SessionState` per session it has a row for. It then mints a row for every other session whose verdict is not idle, so every non-idle session has a row. Each row carries its `Verdict`.
-*   **`set_last_viewed`.** Merges the window's view times (maximum per session), recomputes every row's verdict at once from the cached discovery and broadcasts, so a session just read never flashes unread until the next tick. The poller stores its rows only once stamped, so this never reads them half-built.
-*   **Published file.** `status_file::desired_state` maps rows' verdicts to `running` / `unread` / `idle`, with the same inclusion rules as before.
-*   **Frontend.** Reads `indicator` and `seen_at` from each activity row: the sidebar dot, the Open tab's working flag, the close guard and the seen mark. A session with no row is idle. `deriveStatus` and its inputs (`busy`, `busyAt`, `hook`, `interruptAt`, `program`) leave the frontend; `showsUnread` (the open session in a focused window shows no dot) stays, as it is about what is on screen, not about the session.
+*   **ccm-core (`persist/status/outside.rs`).** For every session no host runs, `Outside::verdict` assembles a `SessionState` from the activity probe (newest turn, awaiting input, Agy's holder), the exits `real/watch.rs` recorded and the user's last view, and reads its verdict. The catalog shows it as the row's state; the published `session-status.json` maps it to `running` / `unread` / `idle`. A hosted session takes its host driver's run state instead.
 
 ## Files
 
-*   **New:** `crates/core/src/session/status.rs`; `crates/core/tests/session_status.rs`.
-*   **Core:** `session/event.rs` (`awaits_user`, `is_activity_turn` delegate), `session/parse.rs`, `session/summary.rs`, `Cargo.toml` (`proptest` dev-dependency).
-*   **App:** `activity.rs` (stamp states, mint rows, verdicts), `commands.rs` (`SessionActivity`, `set_last_viewed`), `shared.rs` (stamped and derived rows), `lib.rs` (poller), `program_status.rs` (`apply` through `Report::step`), `terminal.rs` (exit times), `status_file.rs` (verdicts).
-*   **Frontend:** `lib/sessionStatus.ts` (keeps `showsUnread`), `hooks/useActivity.ts`, `lib/closeGuard.ts`, `lib/openSessions.ts`, `components/Sidebar.tsx`, `App.tsx`, and their tests.
+*   `crates/core/src/session/status.rs`; `crates/core/tests/session_status.rs`.
+*   Core: `session/event.rs` (`awaits_user`, `is_activity_turn` delegate), `session/parse.rs`, `session/summary.rs`.
+*   ccm-core: `persist/status/outside.rs`, `persist/status.rs`, `real/poller.rs`, `real/watch.rs`, `real/catalog.rs`.
 
 ## Testing
 
-*   `cargo test` (core: regression tests, statechart arrows, properties; app: status file, activity, terminal), `bash scripts/tests/guided_test.sh`, `npm --prefix crates/app/frontend test`, `npx tsc --noEmit`.
-*   The agent copy on a sandbox `CLAUDE_CONFIG_DIR` with hand-written sessions: a running session, a finished unseen one, viewing clears unread (`scripts/proofs/session-status.sh`).
+*   `make test`: core's regression tests, statechart arrows and properties; ccm-core's status-file and catalog tests.
 
 ## Non-goals
 
-*   Changing the busy meter or the `OSC 7501` parser.
 *   Changing which sessions appear in `session-status.json` or its schema.
 *   Changing the same-second tie policy.
 *   A new state shown to the user. `Stalled` and `Empty` show as idle, as they do today.

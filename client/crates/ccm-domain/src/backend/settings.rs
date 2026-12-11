@@ -1,8 +1,8 @@
-//! The settings document (`<config>/config.json`, camelCase, the Tauri app's format): every field defaults, unknown
-//! keys are dropped on save, values out of range are clamped on load. Both apps share the file, so every key the Tauri
-//! app still reads is kept here, used or not.
+//! The settings document (`<config>/config.json`, camelCase): every field defaults, unknown and retired keys
+//! (`sessions.captureChats`, `ui.defaultTab`, …) are dropped on save, values out of range are clamped on load.
 
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::session::Provider;
 
@@ -68,11 +68,24 @@ pub struct UiConfig {
     pub reading_column: String,
     pub sidebar_width: u32,
     pub sidebar_collapsed: bool,
-    /// The Tauri app's launch tab, `manager` or `terminal`; this app has no terminal tab and only carries it.
-    pub default_tab: String,
     /// `""`, `name:<label>` or `dir:<cwd>`.
     pub default_project: String,
+    #[serde(deserialize_with = "known_or_default")]
     pub default_new_provider: Provider,
+}
+
+/// A provider this build does not know (a newer build's) reads as the default, so it costs only its own field.
+fn known_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<Provider, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Named {
+        Known(Provider),
+        Unknown(IgnoredAny),
+    }
+    Ok(match Named::deserialize(d)? {
+        Named::Known(provider) => provider,
+        Named::Unknown(_) => Provider::default(),
+    })
 }
 
 impl Default for UiConfig {
@@ -81,7 +94,6 @@ impl Default for UiConfig {
             reading_column: "centred".to_owned(),
             sidebar_width: 320,
             sidebar_collapsed: false,
-            default_tab: "manager".to_owned(),
             default_project: String::new(),
             default_new_provider: Provider::Claude,
         }
@@ -112,8 +124,6 @@ pub struct Integrations {
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionsConfig {
     pub even_more_dangerously_skip_permissions: bool,
-    pub capture_chats: bool,
-    pub chat_pane_enabled: bool,
     pub agy: AgyConfig,
     pub codex: CodexConfig,
 }

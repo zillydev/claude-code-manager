@@ -1,10 +1,12 @@
 //! `ConfigDir` resolution and `config.json`: defaults written only for a missing file, a malformed or unreadable file
-//! left alone, legacy `ui.compact` migrated, numbers clamped, unknown keys dropped, last writer wins.
+//! left alone, legacy `ui.compact` migrated, numbers clamped, unknown and retired keys dropped, an unknown provider
+//! costing only its own field, last writer wins.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ccm_core::persist::{ConfigDir, ConfigStore};
+use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
 use serde_json::json;
 
@@ -97,14 +99,22 @@ fn legacy_compact_moves_a_default_mode_to_conversation_and_is_never_written_back
 fn retired_keys_are_dropped_on_save_and_partial_objects_default_field_by_field() {
     let dir = temp();
     let store = ConfigStore::new(dir.path().join("config.json"));
-    write(store.path(), r#"{"integrations":{"preciseStatus":true},"ui":{"defaultTab":"terminal"},"sessions":{"agy":{"sandbox":true}}}"#);
+    let legacy = json!({
+        "integrations": {"preciseStatus": true},
+        "ui": {"defaultTab": "terminal", "sidebarWidth": 400},
+        "sessions": {"captureChats": true, "chatPaneEnabled": false, "agy": {"sandbox": true}},
+    });
+    write(store.path(), &legacy.to_string());
     let config = store.load();
+    assert_eq!(config.ui.sidebar_width, 400, "a file with retired keys still loads");
     assert!(config.sessions.agy.sandbox);
     assert!(config.sessions.agy.auto_approve, "a partial agy object keeps autoApprove's default");
     store.save(config).unwrap_or_else(|e| panic!("save: {e}"));
     let saved: serde_json::Value = serde_json::from_str(&read(store.path())).unwrap_or_else(|e| panic!("parse: {e}"));
     assert_eq!(saved["integrations"], json!({"publishStatus": false}), "a retired key is dropped");
-    assert_eq!(saved["ui"]["defaultTab"], json!("terminal"), "the Tauri app's launch tab survives a save from this one");
+    for (object, key) in [("ui", "defaultTab"), ("sessions", "captureChats"), ("sessions", "chatPaneEnabled")] {
+        assert!(saved[object].get(key).is_none(), "{object}.{key} is retired and dropped on save: {saved}");
+    }
     assert_eq!(saved["sessions"]["agy"]["autoApprove"], json!(true));
     let codex = json!({"autoApprove": true, "sandbox": false, "binaryPath": ""});
     assert_eq!(saved["sessions"]["codex"], codex, "a file from before Codex's block takes its defaults");
@@ -123,4 +133,21 @@ fn the_last_writer_wins_and_a_save_is_clamped() {
     assert_eq!(stored.typography.font_size, 18);
     assert_eq!(a.load(), stored, "the second whole document replaced the first");
     assert_eq!(stored.theme, "github-dark");
+}
+
+#[test]
+fn an_unknown_provider_defaults_only_its_own_field() {
+    let dir = temp();
+    let store = ConfigStore::new(dir.path().join("config.json"));
+    for unknown in [json!("gemini"), json!(7), json!(null)] {
+        let doc =
+            json!({"theme": "light", "ui": {"sidebarWidth": 400, "defaultNewProvider": unknown}, "sessions": {"codex": {"sandbox": true}}});
+        write(store.path(), &doc.to_string());
+        let config = store.load();
+        assert_eq!(config.ui.default_new_provider, Provider::Claude, "{unknown} reads as the default provider");
+        let kept = (config.theme.as_str(), config.ui.sidebar_width, config.sessions.codex.sandbox);
+        assert_eq!(kept, ("light", 400, true), "{unknown} keeps every other setting");
+    }
+    write(store.path(), r#"{"ui":{"defaultNewProvider":"codex"}}"#);
+    assert_eq!(store.load().ui.default_new_provider, Provider::Codex, "a known provider still reads as itself");
 }

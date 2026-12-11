@@ -108,6 +108,14 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{name}.{suffix}"))
 }
 
+/// Removes `path`; one already gone is no error.
+pub(super) fn remove_if_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Copies a file that does not parse to `<file>.<epochsecs>.broken`, so what the user had survives the write that
 /// replaces it.
 pub(super) fn set_aside(path: &Path) -> io::Result<PathBuf> {

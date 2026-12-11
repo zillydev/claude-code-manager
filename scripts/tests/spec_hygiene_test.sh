@@ -28,7 +28,7 @@ GRANDFATHERED='239 2026-05-23-claude-code-manager-tui-design.md
 249 2026-11-10-appearance-modes-design.md
 251 2026-11-11-fork-ticks-brief.md
 746 2026-11-15-fork-ticks-design.md
-211 2026-11-16-session-status-machine-design.md
+200 2026-11-16-session-status-machine-design.md
 177 2026-11-22-session-reader-design.md
 490 2026-11-24-agy-cli-support-design.md
 307 2026-11-24-cross-session-queries-design.md
