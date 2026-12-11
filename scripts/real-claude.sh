@@ -8,6 +8,8 @@ CHECKOUT="$(cd "$(dirname "$0")/.." && pwd)"
 LANE_SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/claude"
 LANE_HOLDER="${LANE_SANDBOX%/*}/holder"
 LANE_LOGIN="CLAUDE_CONFIG_DIR=$LANE_SANDBOX claude auth login"
+LANE_APART=("$LANE_SANDBOX")
+LANE_GUARDED=(.claude)
 
 log() { printf '\033[1;33m[real-claude]\033[0m %s\n' "$*" >&2; }
 

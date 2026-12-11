@@ -12,6 +12,9 @@ LANE_SANDBOX="${XDG_CONFIG_HOME:-$HOME/.config}/claude-code-manager/agents/agy-h
 LANE_HOLDER="${LANE_SANDBOX%/*}/agy-holder"
 LANE_LOGIN="$CHECKOUT/scripts/real-agy.sh login"
 ROOT="$LANE_SANDBOX/.gemini/antigravity-cli"
+# The home and the root inside it, which a link of its own could point into the real ~/.gemini.
+LANE_APART=("$LANE_SANDBOX" "$ROOT")
+LANE_GUARDED=(.gemini .claude)
 
 log() { printf '\033[1;36m[real-agy]\033[0m %s\n' "$*" >&2; }
 
@@ -30,6 +33,7 @@ sandbox_agy() {
 
 # The user signs this home in once, in their own terminal: agy shows a Google sign-in link and takes the code back.
 login() {
+  sandbox_apart
   mkdir -p "$LANE_SANDBOX/workspace"
   cd "$LANE_SANDBOX/workspace"
   log "signing in agy under $LANE_SANDBOX; exit agy (/exit) once it is signed in"
@@ -61,6 +65,7 @@ os.replace(path + ".tmp", path)' "$ROOT/settings.json"
 
 # Sessions go; the sign-in, settings and onboarding stay.
 reset() {
+  sandbox_apart
   not_held_elsewhere
   local p
   for p in conversations brain annotations implicit presence persistent_terminals scratch history.jsonl \
@@ -76,6 +81,7 @@ reset() {
 status() {
   echo "path=$LANE_SANDBOX"
   echo "holder=$(lane_holder)"
+  sandbox_apart
   if ! command -v agy >/dev/null; then echo "login=unknown (no agy on PATH)"
   elif [[ ! -d "$ROOT" ]]; then echo "login=no"
   elif logged_in; then echo "login=yes"

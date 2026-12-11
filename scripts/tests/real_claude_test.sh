@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
-# scripts/real-claude.sh against a fixture HOME and a stub `claude`.
+# scripts/real-claude.sh against a fixture HOME and a stub `claude`, under this bash and again under /bin/bash (macOS's
+# 3.2) where it differs, each run in a process group of its own that it must leave empty: a process left behind would
+# hold this output open.
 set -euo pipefail
+
+if [[ -z "${REAL_CLAUDE_TEST_INNER:-}" ]]; then
+  shells=("$BASH")
+  if [[ -x /bin/bash && "$(/bin/bash -c 'echo "$BASH_VERSION"')" != "$BASH_VERSION" ]]; then shells+=(/bin/bash); fi
+  for sh in "${shells[@]}"; do
+    REAL_CLAUDE_TEST_INNER=1 perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$sh" "$0" &
+    run=$!
+    trap 'kill -- "-$run" 2>/dev/null; exit 1' INT TERM HUP
+    rc=0
+    wait "$run" || rc=$?
+    left=""
+    for _ in $(seq 40); do left="$(pgrep -g "$run" || true)"; [[ -n "$left" ]] || break; sleep 0.05; done
+    [[ -z "$left" ]] || ps -o pid=,ppid=,command= -p "$(echo "$left" | paste -sd, -)" >&2 || true
+    kill -- "-$run" 2>/dev/null || true
+    [[ $rc == 0 ]] || { echo "real_claude_test: failed under $sh (above)" >&2; exit 1; }
+    [[ -z "$left" ]] || { echo "real_claude_test: under $sh the tests left the processes above running" >&2; exit 1; }
+  done
+  exit 0
+fi
 
 SCRIPTS="$(cd "$(dirname "$0")/.." && pwd)"
 LANE="$SCRIPTS/real-claude.sh"
@@ -16,7 +37,7 @@ BASE_PATH="$PATH"
 
 cleanup() {
   local d p
-  for p in "${SLEEPERS[@]+"${SLEEPERS[@]}"}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${SLEEPERS[@]+"${SLEEPERS[@]}"}"; do kill "$p" 2>/dev/null && wait "$p" 2>/dev/null || true; done
   for d in "${TMPS[@]+"${TMPS[@]}"}"; do rm -rf "$d"; done
 }
 
@@ -157,9 +178,12 @@ a_dead_holders_lock_is_broken_at_once() {
 
 a_live_holders_lock_waits() {
   fixture
-  exec 8< <(bash -c 'source "$1"; lock "$2"; echo held; sleep 600' _ "$SCRIPTS/sandbox-lib.sh" "$HOLDER.lock")
+  # exec, so $! is the process holding the lock under every bash (3.2 runs a last command as a child it cannot kill).
+  bash -c 'source "$1"; lock "$2"; : >"$3"; exec sleep 600' _ "$SCRIPTS/sandbox-lib.sh" "$HOLDER.lock" "$HOME/held" \
+    </dev/null >/dev/null 2>&1 &
   SLEEPERS+=($!)
-  read -r _ <&8
+  for _ in $(seq 200); do [[ -e "$HOME/held" ]] && break; sleep 0.05; done
+  [[ -e "$HOME/held" ]] || fail "the holder never took the lock"
   sleeper
   local start rc=0
   start=$SECONDS

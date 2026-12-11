@@ -1,6 +1,7 @@
 # Sourced by scripts/real-claude.sh and scripts/real-agy.sh: a lane is a sandbox the user logged in once, held by one
 # worktree at a time. The sourcing script sets CHECKOUT, LANE_SANDBOX, LANE_HOLDER (the claim file), LANE_LOGIN (how
-# the user logs it in) and log().
+# the user logs it in), LANE_APART (the paths the lane writes under), LANE_GUARDED (the real home folders those paths
+# stay apart from) and log().
 
 # shellcheck source=scripts/sandbox-lib.sh
 source "$CHECKOUT/scripts/sandbox-lib.sh"
@@ -36,27 +37,39 @@ not_held_elsewhere() {
   fi
 }
 
-# Directory $1, links resolved, is neither the real ~/.claude nor inside or around it, for the account's home and $HOME
-# alike, by scripts/claude-tap's notion of one directory (inode, case, firmlinks).
-apart_from_real_claude() {
+# Each path before `--`, links resolved, is neither a real home folder named after `--` (.claude, .gemini) nor inside or
+# around it, for the account's home and $HOME alike, by scripts/claude-tap's notion of one directory (inode, case,
+# firmlinks). Prints the first "path<TAB>~/folder" that is not, and exits 3.
+apart_from_real() {
   python3 -I -c 'import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("claude_tap", sys.argv[1])
 tap = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_tap", loader))
 loader.exec_module(tap)
-given = os.path.realpath(sys.argv[2])
-for home in {tap.real_home(), os.environ.get("HOME") or tap.real_home()}:
-    real = os.path.realpath(os.path.join(home, ".claude"))
-    if tap.identity(real) in map(tap.identity, tap.lineage(given)) or \
-            tap.identity(given) in map(tap.identity, tap.lineage(real)):
-        sys.exit(1)' "$CHECKOUT/scripts/claude-tap" "$1"
+sep = sys.argv.index("--")
+homes = {tap.real_home(), os.environ.get("HOME") or tap.real_home()}
+for path in sys.argv[2:sep]:
+    given = os.path.realpath(path)
+    around = set(map(tap.identity, tap.lineage(given)))
+    for name in sys.argv[sep + 1:]:
+        for home in homes:
+            real = os.path.realpath(os.path.join(home, name))
+            if tap.identity(real) in around or tap.identity(given) in map(tap.identity, tap.lineage(real)):
+                print(f"{path}\t~/{name}")
+                sys.exit(3)' "$CHECKOUT/scripts/claude-tap" "$@"
 }
 
-# Refuses (exit 1) a sandbox linked to, into or around the real ~/.claude, a dangling link too, before anything writes
-# into it, deletes from it or runs claude on it.
+# Refuses (exit 1) a lane whose LANE_APART paths are linked to, into or around a real LANE_GUARDED home folder, a
+# dangling link too, before anything writes into the lane, deletes from it or runs its CLI on it.
 sandbox_apart() {
-  apart_from_real_claude "$LANE_SANDBOX" && return 0
-  log "the sandbox $LANE_SANDBOX is, is inside or contains the real ~/.claude (links resolved): make it its own directory"
+  local hit rc=0
+  hit="$(apart_from_real "${LANE_APART[@]}" -- "${LANE_GUARDED[@]}")" || rc=$?
+  [[ $rc == 0 ]] && return 0
+  if [[ $rc == 3 ]]; then
+    log "${hit%%$'\t'*} is, is inside or contains the real ${hit#*$'\t'} (links resolved): make $LANE_SANDBOX its own directory"
+  else
+    log "could not check $LANE_SANDBOX against the real home folders ${LANE_GUARDED[*]}: refusing"
+  fi
   exit 1
 }
 

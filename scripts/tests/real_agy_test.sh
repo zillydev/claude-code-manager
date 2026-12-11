@@ -92,8 +92,60 @@ login_runs_agy_under_the_home_without_other_credentials() {
   echo "ok login_runs_agy_under_the_home_without_other_credentials"
 }
 
+# The fixture HOME's .gemini stands in for the real ~/.gemini; the agy home is replaced by a link to it, into it (also
+# dangling), to HOME, to a folder holding it but no ~/.claude (the real .gemini itself a link there), or by a home of
+# its own whose .gemini links to it, and every command that writes, deletes or runs agy there refuses and leaves it
+# as it was.
+refuses_a_home_linked_to_the_real_gemini() {
+  local target real rc out
+  for target in root inside dangling home parent nested; do
+    fixture
+    real="$HOME/.gemini"
+    if [[ $target == parent ]]; then
+      real="$HOME/store/.gemini"
+      mkdir -p "$real"
+      ln -s "$real" "$HOME/.gemini"
+    fi
+    mkdir -p "$real/antigravity-cli/conversations" "$real/antigravity-cli/brain/y"
+    echo '{"model": "Gemini 4 Neon (High)"}' >"$real/antigravity-cli/settings.json"
+    echo token >"$real/antigravity-cli/stub-token"
+    : >"$real/antigravity-cli/conversations/y.db"
+    : >"$real/antigravity-cli/history.jsonl"
+    rm -rf "$AH"
+    case "$target" in
+      root) ln -s "$real" "$AH" ;;
+      inside) mkdir -p "$real/lane" && ln -s "$real/lane" "$AH" ;;
+      dangling) ln -s "$real/not-yet" "$AH" ;;
+      home) ln -s "$HOME" "$AH" ;;
+      parent) ln -s "$HOME/store" "$AH" ;;
+      nested) mkdir -p "$AH" && ln -s "$real" "$AH/.gemini" ;;
+    esac
+    rc=0
+    out="$("$LANE" claim --pid $$ 2>&1)" || rc=$?
+    [[ $rc == 1 && "$out" == *"contains the real ~/.gemini"* ]] || fail "$target: claim exit $rc: $out"
+    [[ ! -e "$HOME/.config/claude-code-manager/agents/agy-holder" ]] || fail "$target: claimed"
+    rc=0
+    out="$("$LANE" status 2>&1)" || rc=$?
+    [[ $rc == 1 && "$out" != *login=* ]] || fail "$target: status exit $rc: $out"
+    rc=0
+    "$LANE" reset 2>/dev/null || rc=$?
+    [[ $rc == 1 ]] || fail "$target: reset exit $rc"
+    rc=0
+    out="$("$LANE" login 2>&1)" || rc=$?
+    [[ $rc == 1 && "$out" != *home=* ]] || fail "$target: login exit $rc: $out"
+    [[ "$(cat "$real/antigravity-cli/settings.json")" == '{"model": "Gemini 4 Neon (High)"}' ]] ||
+      fail "$target: wrote the real settings.json"
+    [[ -e "$real/antigravity-cli/conversations/y.db" && -d "$real/antigravity-cli/brain/y" &&
+      -e "$real/antigravity-cli/history.jsonl" ]] || fail "$target: deleted from the real root: $(ls -A "$real/antigravity-cli")"
+    [[ ! -e "$real/not-yet" && ! -e "$real/workspace" && ! -e "$HOME/workspace" && ! -e "$HOME/store/workspace" ]] ||
+      fail "$target: made folders around the real root"
+  done
+  echo "ok refuses_a_home_linked_to_the_real_gemini"
+}
+
 for t in path_and_root_follow_xdg_then_home status_reads_the_sign_in claim_holds_its_own_lane \
-  reset_empties_sessions_and_keeps_the_sign_in login_runs_agy_under_the_home_without_other_credentials; do
+  reset_empties_sessions_and_keeps_the_sign_in login_runs_agy_under_the_home_without_other_credentials \
+  refuses_a_home_linked_to_the_real_gemini; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"
