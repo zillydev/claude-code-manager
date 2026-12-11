@@ -52,7 +52,7 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
     let notices = notice::notices(s, t).map(|n| n.on_layout_tx(laid(DockPart::Notices)));
     let room = dock_h.map(|d| t.card_room(d, notices.is_some().then(|| s.notices_h())));
     let (card, tray) = (card::card(s, (h > size::ZERO).then(|| t.request_max_h(h)), room, t), queue::tray(s, t));
-    // The queue tray gives up its rows before the box its lines (Tauri's shrink-[10] over the box's 1); a card and the
+    // The queue tray gives up its rows before the box its lines; a card and the
     // box both give way down to their floors, Rune having no shrink weights to make the card go first.
     let box_floor = (card.is_some() || tray.is_none()).then(|| {
         let others = [notices.is_some().then(|| s.notices_h()), card.is_some().then(|| s.card_floor())];

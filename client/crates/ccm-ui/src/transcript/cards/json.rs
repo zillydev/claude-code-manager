@@ -1,4 +1,4 @@
-//! Reading a call's JSON input the way the Tauri app's card helpers do: a field counts only as a non-empty string, a
+//! Reading a call's JSON input for its card: a field counts only as a non-empty string, a
 //! CLI's two spellings of one field are tried in turn, and a body or result shown as JSON is pretty-printed with two
 //! spaces, as `JSON.stringify(v, null, 2)` writes it.
 

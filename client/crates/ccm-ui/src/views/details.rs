@@ -72,7 +72,7 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
         let length = stats.duration_secs.map_or_else(|| "—".to_owned(), format_duration);
         lines.push(("duration", pair("details-duration", length, &format!("{} events", stats.messages), t)));
     }
-    // The labels' column is as wide as the widest label shown (`auto` in the Tauri grid).
+    // The labels' column is as wide as the widest label shown.
     let label_w = lines.iter().map(|(label, _)| measure(label, &[], t.font.control, None).0).fold(size::ZERO, |w, l| w.max(l));
     let lines = lines.into_iter().map(|(label, value)| fact(label, value, label_w, t));
     let panel = col().key("details-facts").w_full().px(t.space.lg).py(t.space.md).gap(t.space.xs).children(lines);
@@ -104,8 +104,8 @@ fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
     row().w_full().flex_wrap().gap(t.space.md).child(figure).child(text(what.to_owned()).font(t.font.control).color(t.p.muted))
 }
 
-/// One line of the popover: its dim label, right-aligned in a column `label_w` wide, on the first baseline of its value
-/// (the Tauri grid's `items-baseline`), so a mono value, a wrapped one or the id centred on its `copy` all line up.
+/// One line of the popover: its dim label, right-aligned in a column `label_w` wide, on the first baseline of its value,
+/// so a mono value, a wrapped one or the id centred on its `copy` all line up.
 fn fact(label: &str, value: El, label_w: f32, t: &Theme) -> El {
     let says = text(label.to_owned()).key("label").font(t.font.control).color(t.p.muted);
     let column = row().key("label-column").w(label_w).justify_end().child(says);

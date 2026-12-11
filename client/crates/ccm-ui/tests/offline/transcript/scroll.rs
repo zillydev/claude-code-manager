@@ -147,7 +147,7 @@ fn a_window_that_showed_no_transcript_yet_lands_a_tall_turn_from_its_top() {
 }
 
 /// The transcript's scroll bar shows at rest whenever the turns overflow, whatever the system's "Show scroll bars"
-/// (Tauri's `CustomScrollbar`, drawn so it never disappears), so a reader who opens a long session sees where they are.
+/// (the app draws its own), so a reader who opens a long session sees where they are.
 #[test]
 fn the_scroll_bar_shows_at_rest_over_a_long_session() {
     let app = long();

@@ -1,4 +1,4 @@
-//! Global find's results, as the Tauri app's GlobalFind draws them: the count, then each hit as a bordered card (its
+//! Global find's results: the count, then each hit as a bordered card (its
 //! role in the role's colour, "· Oct 20, 07:19 PM", ×N at the right when the message holds the term more than once,
 //! and its snippet of up to three excerpts with every match filled) under a "# name … mark project" header wherever
 //! the session changes, and Load more past a full page. A card's click opens its session at the message; the opened

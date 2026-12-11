@@ -1,5 +1,5 @@
 //! The git branch a folder is on, for the start screen: read from `.git/HEAD` rather than by running git (a worktree's
-//! `.git` file points at its own git dir), as the Tauri app's `folder_branch` reads it.
+//! `.git` file points at its own git dir).
 
 use std::path::Path;
 

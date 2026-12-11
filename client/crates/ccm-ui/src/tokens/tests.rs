@@ -109,7 +109,7 @@ fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface(
         for fill in [p.accent_emphasis, p.danger_emphasis] {
             assert!(contrast(p.on_accent, fill) >= 4.5, "dark: {dark}: {:.2}", contrast(p.on_accent, fill));
         }
-        // Tauri's surface-hover steps away from the surface toward the text, in either appearance.
+        // The hover fill steps away from the surface toward the text, in either appearance.
         let toward_text = (p.hover.luminance() > p.surface.luminance()) == dark;
         assert!(toward_text && contrast(p.hover, p.surface) >= 1.05, "dark: {dark}: {:.3}", contrast(p.hover, p.surface));
     }
@@ -176,7 +176,7 @@ fn the_sidebar_and_header_bands_sit_on_the_surface_apart_from_the_canvas() {
 }
 
 #[test]
-fn a_terminal_run_takes_its_theme_slot_and_inverse_and_dim_follow_the_tauri_app() {
+fn a_terminal_run_takes_its_theme_slot_and_inverse_swaps_and_dim_fades() {
     use ccm_domain::ansi::{Ink, Run, Style};
     let p = palette(true);
     let run = |style: Style| p.term_span(&Run { start: 0, end: 1, style }, p.muted);

@@ -1,4 +1,4 @@
-//! Rename, inline as Tauri's `SessionRow` does it: the row's name turns into a field holding the alias, else the CLI's
+//! Rename, inline in the session row: the row's name turns into a field holding the alias, else the CLI's
 //! auto-generated title, selected to type over. Return saves it as the alias (empty clears it); Escape, or focus leaving
 //! the field, cancels. The write goes through `MetaCommand::SetAlias`, applied to the shared catalog as it is sent.
 

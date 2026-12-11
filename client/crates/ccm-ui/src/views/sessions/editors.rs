@@ -46,7 +46,7 @@ fn actions(cancel_key: &str, main: El, t: &Theme) -> El {
     row().w_full().gap(t.space.sm).center_y().child(el().grow(size::FILL)).child(cancel).child(main)
 }
 
-/// The row's name as a field (Tauri's inline alias input, `text-sm px-1.5 py-1` edged in the accent): Return saves,
+/// The row's name as a field (`text-sm px-1.5 py-1`, edged in the accent): Return saves,
 /// Escape or leaving it cancels.
 pub(super) fn rename_field(s: &State, t: &Theme) -> El {
     parts::input(&s.renaming.draft, t.font.item, "rename-field", "Name", "Alias (leave empty to clear)", t)

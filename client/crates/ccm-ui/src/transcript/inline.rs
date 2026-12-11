@@ -1,5 +1,4 @@
-//! Markdown drawn on one line, as the Tauri app's `prose` does for a narration (`[&_p]:inline`) and a collapsed `∴`
-//! (`line-clamp-1`): the inline text and styles rune-kit parses, without its block layout.
+//! Markdown drawn on one line, for a narration and a collapsed `∴`: the inline text and styles rune-kit parses, without its block layout.
 
 use rune_kit::markdown::{Block, Inline, Style, parse};
 

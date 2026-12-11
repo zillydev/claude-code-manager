@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ccm_domain::backend::chat::ImageAttachment;
 
-/// The largest image attached: the Tauri app's cap on an image it reads for the transcript (`crates/core` `image_file`).
+/// The largest image attached: the cap the transcript reads an image file under (`crates/core` `image_file::MAX_IMAGE_BYTES`).
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 
 /// The extensions read as images, for a drop and the open panel.

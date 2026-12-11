@@ -1,4 +1,4 @@
-//! A drawn menu's headers and rules, as Tauri's `filterRows.test.ts` checks `headerAt` and `leavesSection`.
+//! A drawn menu's headers and rules: which row draws a section's header (`header_at`) and which a rule (`rule_at`).
 
 use super::{MenuItem, Pick, header_at, rule_at};
 

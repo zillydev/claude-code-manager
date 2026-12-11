@@ -1,6 +1,6 @@
 //! What the reader opened, closed or lifted against the mode's defaults: a ∴ line, a tool call's parts, a task's or
 //! peer message's body, a clamped body's "show all". Keyed by the turn's row key, the block and the part, so a delta
-//! that grows the turn keeps them; a mode switch drops them all, as the Tauri app's `modeSeq` does.
+//! that grows the turn keeps them; a mode switch drops them all, so each mode opens on its own defaults.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -31,7 +31,7 @@ pub const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
 pub const CHROME: Chrome = Chrome { full_size_content: false, ..Chrome::DEFAULT };
 
 pub mod radii {
-    /// Tailwind's `rounded`, as the Tauri app rounds its buttons, fields and menus.
+    /// Tailwind's `rounded`: buttons, fields and menus.
     pub const CONTROL: f32 = 4.0;
     /// Tailwind's `rounded-md`: a find result's card and Load more.
     pub const MEDIUM: f32 = 6.0;
@@ -62,7 +62,7 @@ pub mod size {
     /// A tool button's square (the sidebar toggle, a dialog's close) and its glyph.
     pub const TOOL: f32 = 24.0;
     pub const TOOL_ICON: f32 = 14.0;
-    /// A provider's mark beside a session row's or the header's project, as the Tauri app's 12-point `ProviderIcon`.
+    /// A provider's mark beside a session row's or the header's project.
     pub const PROVIDER_SMALL: f32 = 12.0;
     pub const META_ICON: f32 = 12.0;
     /// A session row's status dot (`h-1.5`) and the open row's accent edge (`border-l-[3px]`).
@@ -125,7 +125,7 @@ pub mod size {
     pub const SCROLL_FADE: f32 = 24.0;
 }
 
-/// Widths the Tauri app sets in rems, in ems of the body size (`Theme::em`).
+/// Widths in ems of the body size (`Theme::em`), named by their Tailwind classes.
 pub mod ems {
     /// A dialog (`max-w-sm`) and Settings (`max-w-md`).
     pub const DIALOG: f32 = 24.0;
@@ -175,7 +175,7 @@ pub const SHORT_TEXT_CHARS: usize = 5;
 /// How many sessions the delete confirm names before "and N more".
 pub const CONFIRM_NAMED: usize = 8;
 
-/// Settings' centred reading column, in ems of the body size (the Tauri app's 56 rem).
+/// Settings' centred reading column, in ems of the body size.
 const READING_EMS: f32 = 56.0;
 
 /// Comfortable heights, which the compact density scales.
@@ -218,7 +218,7 @@ pub fn color_scheme(theme: &str) -> ColorScheme {
 }
 
 impl Theme {
-    /// `ems` of the body size: a width the Tauri app gives in rems at its root size.
+    /// `ems` of the body size, so a width scales with the font size.
     pub fn em(&self, ems: f32) -> f32 {
         ems * self.font.body.size
     }

@@ -1,7 +1,6 @@
-//! Tables in a Markdown document: where a long token in a cell may break, so its column narrows as Tauri's
-//! `word-break: break-word` lets it, and where each top-level block's source lies, so a table wider than the column
-//! can scroll on its own under a bar, and a block's image thumbnails can draw under it, while the blocks around keep
-//! their spacing.
+//! Tables in a Markdown document: where a long token in a cell may break, so its column can narrow past it, and where
+//! each top-level block's source lies, so a table wider than the column can scroll on its own under a bar, and a block's
+//! image thumbnails can draw under it, while the blocks around keep their spacing.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};

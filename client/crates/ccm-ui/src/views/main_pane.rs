@@ -21,7 +21,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
     .flatten()
     .collect();
     if !notices.is_empty() {
-        // Tauri's `mx-4 mt-2` on each notice, so the first one's border clears the window's top edge.
+        // Each notice inset `mx-4 mt-2`, so the first one's border clears the window's top edge.
         pane = pane.child(col().key("notices").w_full().px(t.space.lg).pt(t.space.sm).gap(t.space.sm).children(notices));
     }
     match (s.active(), s.fresh_session()) {
@@ -49,8 +49,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
     }
 }
 
-/// The transcript over the dock, in the pane below the header that the dock's caps are shares of (Tauri's
-/// `container-type:size` box).
+/// The transcript over the dock, in the pane below the header that the dock's caps are shares of.
 fn below_header(transcript: El, s: &State, t: &Theme) -> El {
     chat_body(t).child(transcript).children(chat::dock(s, t))
 }

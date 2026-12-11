@@ -1,5 +1,4 @@
-//! The Tauri tables of `chatKeys.test.ts`, `queueKeys.test.ts`, `requestKeys.test.ts`, `dockMenu.test.ts` and
-//! `QueueTray`'s row keys, input → expected.
+//! The chat pane's key tables, input → expected: the box, a waiting card, the dock's menus and the queue tray's rows.
 
 use ccm_domain::Provider;
 use ccm_domain::machines::focus::escape::{KeyFocus, StopChord};

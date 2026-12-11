@@ -1,4 +1,4 @@
-//! The host's activity clock, as Tauri's tracker tests (`activity.rs`) time a turn: when it began, how it ended and for
+//! The host's activity clock over a turn: when it began, how it ended and for
 //! how long, what a local command, an idle and an exit leave, and detached work counted with the background tasks.
 
 use crate::backend::chat::{Activity, ChatEvent, HostExit, PromptId, PromptStage, RunState, TurnEnd, TurnOutcome};

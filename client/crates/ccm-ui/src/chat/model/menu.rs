@@ -65,7 +65,7 @@ pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow], shown: &Shown) -> Opt
     if p.option_letter() == Some('p') {
         return Some(held(MenuAction::Close { handled: true }));
     }
-    // Shift may ride along on the arrows and digits, as the Tauri menu reads them, and turns Tab back; U takes it bare.
+    // Shift may ride along on the arrows and digits and turns Tab back; U takes it bare.
     let plain = !(m.cmd || m.alt || m.ctrl || m.logo);
     let bare = plain && !m.shift;
     if p.ev.key == Key::Tab && plain {

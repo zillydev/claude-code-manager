@@ -217,7 +217,7 @@ fn summaries(on: Value) -> Value {
 }
 
 /// Headless Claude streams thinking as empty deltas unless asked for summaries, so a user whose settings want them
-/// has the display set ahead of the first prompt, budget untouched, as the Tauri host does.
+/// has the display set ahead of the first prompt, budget untouched.
 #[test]
 fn a_prompt_waits_for_the_first_settings_and_follows_the_display_they_ask_for() {
     let display = json!({ "subtype": "set_max_thinking_tokens", "thinking_display": "summarized" });

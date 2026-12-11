@@ -1,4 +1,4 @@
-//! Terminal output as styled runs, as the Tauri app's `lib/ansi.ts` reads it: SGR styling kept, every other escape
+//! Terminal output as styled runs: SGR styling kept, every other escape
 //! (CSI, OSC, the two-byte ones) dropped, and a line a carriage return redrew keeps only its last drawing. One
 //! derivation for the views that colour it and for find, so the drawn text and its offsets agree.
 

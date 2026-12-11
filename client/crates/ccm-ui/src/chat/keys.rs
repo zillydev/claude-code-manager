@@ -1,5 +1,4 @@
-//! What a key means in the chat pane, layer by layer, after the Tauri app's `lib/chatKeys.ts`, `queueKeys.ts`,
-//! `requestKeys.ts`, `dockMenu.ts` and `QueueTray.tsx`. A key in the box goes, first match wins: an open menu (`slash`,
+//! What a key means in the chat pane, layer by layer. A key in the box goes, first match wins: an open menu (`slash`,
 //! `model`, then `Held` swallowing the repeats of the key that closed one), the waiting card (`request_key`, then the
 //! request lock's `composer_enter`), the queue (`queue_key`), the box itself (`composer_key`), then the pane
 //! (`pane_key`). Every layer leaves a key alone while an IME composition is open.
@@ -59,8 +58,7 @@ impl<'a> Press<'a> {
         &self.ev.key == key
     }
 
-    /// The letter the key types under the layout with no modifier, else the typed one: what ⌃C and ⌃J match, as the
-    /// Tauri app's `e.key` does.
+    /// The letter the key types under the layout with no modifier, else the typed one: what ⌃C and ⌃J match.
     pub fn letter(&self) -> Option<char> {
         if let Some(base) = self.base
             && matches!(self.ev.key, Key::Text(_) | Key::Command(_))
@@ -100,7 +98,7 @@ impl<'a> Press<'a> {
         }
     }
 
-    /// The P, T or O key held with ⌥ and neither ⌘ nor ⌃ (Shift allowed): by position, as the Tauri app's `e.code`,
+    /// The P, T or O key held with ⌥ and neither ⌘ nor ⌃ (Shift allowed): by position,
     /// since ⌥P types `π`; a key with no position (a script's) by its letter.
     fn option_key(&self) -> Option<char> {
         const KEYS: [(PhysicalKeyCode, char); 3] =

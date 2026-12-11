@@ -1,5 +1,5 @@
-//! The session Details popover's figures: models with their efforts, token totals and the session's length, worded as
-//! the Tauri app words them.
+//! The session Details popover's figures: models with their efforts, token totals and the session's length, each
+//! worded for display.
 
 use crate::backend::transcript::{ModelUsage, TurnStats};
 use crate::session::Provider;

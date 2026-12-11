@@ -1,4 +1,4 @@
-//! The Tauri app's GitHub Dark and Light themes (its `THEMES` in `frontend/src/lib/config.ts`), by role, and `Tone`:
+//! The GitHub Dark and Light themes, by role, and `Tone`:
 //! how views name a text colour by meaning. Every colour the views draw comes from here.
 
 use std::sync::LazyLock;
@@ -43,7 +43,7 @@ pub struct Palette {
     pub text_selection: Color,
     /// Selected text in the composer box (the accent at 35%).
     pub composer_selection: Color,
-    /// Tauri's surface-hover: a control or row under the pointer, and the selected sidebar tab.
+    /// A control or row under the pointer, and the selected sidebar tab.
     pub hover: Color,
     /// The row a menu's keys are on (the model panel, `+ New`'s folders): a step past `hover`, so the keyboard's place
     /// reads against a popup's raised ground; `highlight_muted` keeps a dim line on it at AA contrast.
@@ -54,8 +54,7 @@ pub struct Palette {
     pub scroll_thumb_hover: Color,
     pub danger: Color,
     pub warning: Color,
-    /// A CLI mid-turn: the running dot and the Open tab's badge, Tailwind's green-500 in both appearances as the Tauri
-    /// app draws them.
+    /// A CLI mid-turn: the running dot and the Open tab's badge, Tailwind's green-500 in both appearances.
     pub working: Color,
     /// Text on a `working` fill: dark, as white on the bright green reads at barely 2:1.
     pub on_working: Color,
@@ -64,11 +63,11 @@ pub struct Palette {
     /// Transcript roles: who wrote a message.
     pub user: Color,
     pub assistant: Color,
-    /// Under a find hit's matched text: the system tone at 35%, as the Tauri app mixes it.
+    /// Under a find hit's matched text: the system tone at 35%.
     pub match_bg: Color,
     /// Tag chips whose stored colour does not parse, picked by the tag's name.
     pub tags: [Color; 8],
-    /// A tool's name and chevron, a tool input's rule, `$` and a `!` command (Tauri's `--color-tool`).
+    /// A tool's name and chevron, a tool input's rule, `$` and a `!` command.
     pub tool: Color,
     /// A tool body's fill: the canvas in GitHub Dark, the hover grey in Light (`--color-tool-result-bg`).
     pub tool_body: Color,
@@ -90,7 +89,7 @@ pub struct Palette {
     /// The small shadow under a jump button (`shadow-md`) and the lightbox image's (`shadow-2xl`).
     pub shadow_small: Color,
     pub shadow_deep: Color,
-    /// Highlighted code (Tauri's `--syn-*`, highlight.js classes mapped in `index.css`).
+    /// Highlighted code's colours, by token kind.
     pub syn: Syntax,
     /// The 16 ANSI colours in SGR order (black … bright white), as `lib/terminalTheme.ts` pushes them.
     pub ansi: [Color; 16],
@@ -140,7 +139,7 @@ impl Palette {
         }
     }
 
-    /// A find card's role label, as the Tauri app colours it: the user's in `user`, anyone else's in `assistant`.
+    /// A find card's role label: the user's in `user`, anyone else's in `assistant`.
     pub fn role(&self, role: &str) -> Color {
         if role == "user" { self.user } else { self.assistant }
     }
@@ -184,7 +183,7 @@ impl Palette {
     }
 }
 
-/// The Tauri app's `TagChip`: its colour at `1f` under the name and `66` round it.
+/// A tag chip: its colour at 12% under the name and 40% round it.
 const TAG_FILL_ALPHA: f32 = 0.12;
 const TAG_BORDER_ALPHA: f32 = 0.4;
 /// How far a tag's ink moves in OKLab lightness per try, and at most how many tries (the whole range).

@@ -1,4 +1,4 @@
-//! Settings' controls, styled as the Tauri app's Settings draws them: a labelled row, a segmented choice, a row of
+//! Settings' controls: a labelled row, a segmented choice, a row of
 //! tiles, checkboxes, the font size stepper, a picker that opens a drawn menu, and a text field saved on Return or
 //! blur. Each press saves the whole document at once.
 

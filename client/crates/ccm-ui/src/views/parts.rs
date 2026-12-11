@@ -58,7 +58,7 @@ pub(super) fn dot(status: Status, edge: f32, t: &Theme) -> El {
     }
 }
 
-/// The capsule of tag `name` (stored colour `stored`) as the Tauri app's `TagChip`: tinted in its colour and ringed in
+/// The capsule of tag `name` (stored colour `stored`): tinted in its colour and ringed in
 /// it, its name in `font.caption` going in, and in the tag editor the × after it.
 pub(super) fn chip_shell(key: String, name: &str, stored: &str, t: &Theme) -> El {
     let c = t.p.tag(stored, name);
@@ -203,8 +203,8 @@ pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
     hard_scrolling(viewport, t).scroll_edge_fade(size::SCROLL_FADE)
 }
 
-/// A vertical scroll viewport whose edges cut content off unfaded, as the Tauri app's chat dock clips its card, queue
-/// and menus (a fade would veil a squeezed card's one row), with the classic scroll bar (`::-webkit-scrollbar`) in a
+/// A vertical scroll viewport whose edges cut content off unfaded, for the chat dock's card, queue
+/// and menus (a fade would veil a squeezed card's one row), with the classic scroll bar in a
 /// gutter the area keeps at its right, so the thumb never covers a row, a word or a button.
 #[track_caller]
 pub(super) fn hard_scrolling(viewport: El, t: &Theme) -> El {
@@ -220,14 +220,14 @@ pub(super) fn padded_scrolling(viewport: El, t: &Theme) -> El {
 }
 
 /// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
-/// edges and the transcript's scroll bar over its rows' right, as the Tauri app's `CustomScrollbar` draws it: shown
+/// edges and the transcript's scroll bar over its rows' right: shown
 /// whenever the content overflows, so the reader always sees where they are.
 #[track_caller]
 pub(super) fn transcript_scrolling(viewport: El, spec: ScrollSpec, t: &Theme) -> El {
     viewport.scroll(spec).scroll_bar_styled(bars::transcript(t))
 }
 
-/// A session's provider mark in `tone`, small and monochrome as the Tauri app's `ProviderIcon` beside a project.
+/// A session's provider mark in `tone`, small and monochrome beside a project.
 pub(super) fn mono_provider(provider: Provider, tone: Tone, t: &Theme) -> El {
     provider_glyph(provider, size::PROVIDER_SMALL, tone, t)
 }
@@ -238,7 +238,7 @@ pub(super) fn provider_glyph(provider: Provider, edge: f32, tone: Tone, t: &Them
     glyph(mark, edge).color(t.p.tone(tone)).key("provider").label(name)
 }
 
-/// A one-pixel rule across its parent, in the border colour as the Tauri app draws its `border-b`s.
+/// A one-pixel rule across its parent, in the border colour.
 pub(super) fn hairline(t: &Theme) -> El {
     el().w_full().h(size::BORDER).fill(t.p.border)
 }

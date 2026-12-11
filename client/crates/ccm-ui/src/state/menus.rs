@@ -85,13 +85,13 @@ impl Menu {
         if self == Menu::Mode { Align::End } else { Align::Start }
     }
 
-    /// The filter row's menus, which span the row under it as Tauri's `fullWidth` Dropdown does, so a long name never
+    /// The filter row's menus, which span the row under it, so a long name never
     /// carries one past the sidebar.
     pub fn spans_row(self) -> bool {
         matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::NewSession)
     }
 
-    /// The menus Tauri lists in a `MenuList`, which caps the list's height before it scrolls (`max-h-64`).
+    /// The menus whose list stops growing at `ems::MENU_LIST` (`max-h-64`) and scrolls past it.
     pub fn capped(self) -> bool {
         !matches!(self, Menu::NewSession | Menu::Mode)
     }
@@ -257,7 +257,7 @@ impl State {
         }
     }
 
-    /// The tag filter's items for `query`, as Tauri's `tagItems`: the picked tags pinned (archived or not, so a picked
+    /// The tag filter's items for `query`: the picked tags pinned (archived or not, so a picked
     /// archived one stays reachable), a rule, the active tags, then the archived ones under their own header while shown.
     fn tag_items(&self, query: &str) -> Vec<MenuItem> {
         let on = &self.filters.tags;

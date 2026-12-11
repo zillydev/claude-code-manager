@@ -1,5 +1,5 @@
 //! `chat-info.json`: each provider's info survives a restart; a malformed cache reads as empty and the next save heals it;
-//! `chat-info.rune.json` is read while `chat-info.json` is missing, malformed (the Tauri app's per-root cache) or holds no
+//! `chat-info.rune.json` is read while `chat-info.json` is missing, malformed (an older per-root cache) or holds no
 //! provider, and the first save to `chat-info.json` removes it, so it is never read again.
 
 use std::collections::BTreeMap;
@@ -54,16 +54,16 @@ fn the_rune_named_cache_is_read_until_the_first_save_to_chat_info_json_removes_i
 }
 
 #[test]
-fn a_tauri_chat_info_json_beside_the_rune_cache_reads_the_rune_cache_until_the_next_save_replaces_it() {
+fn a_per_root_chat_info_json_beside_the_rune_cache_reads_the_rune_cache_until_the_next_save_replaces_it() {
     let dir = temp();
     let config = ConfigDir::new(dir.path());
     let (path, rune) = (config.chat_info_json(), config.rune_chat_info_json());
     let info = ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), ..ChatInfo::default() };
     InfoStore::new(&rune).save(&BTreeMap::from([(Provider::Claude, info.clone())])).unwrap_or_else(|e| panic!("{e}"));
-    // The Tauri app's cache: one entry per Claude config root, not per provider.
-    let tauri = r#"{"/Users/me/.claude": {"models": [{"value": "opus", "displayName": "Opus"}], "commands": [], "version": "2.1.300"}}"#;
+    // The older cache shape: one entry per Claude config root, not per provider.
+    let per_root = r#"{"/Users/me/.claude": {"models": [{"value": "opus", "displayName": "Opus"}], "commands": [], "version": "2.1.300"}}"#;
     let store = InfoStore::with_fallback(&path, &rune);
-    for (shape, text) in [("the Tauri app's per-root cache", tauri), ("a cache of no provider", "{}")] {
+    for (shape, text) in [("a per-root cache", per_root), ("a cache of no provider", "{}")] {
         write(&path, text);
         let loaded = store.load().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(loaded.get(&Provider::Claude), Some(&info), "{shape} in chat-info.json reads chat-info.rune.json");

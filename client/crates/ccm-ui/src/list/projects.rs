@@ -1,4 +1,4 @@
-//! The project selector, as Tauri's `projectGroups`, `matchProjectGroups`, `menuGroups` and `pinSelected` build it:
+//! The project selector:
 //! projects by name, split into their folders under the name only where folders share it; the selected one pinned on
 //! top; type-to-filter by name, or by folder once the query holds `/`; and the one folder a pick names, which the Open
 //! in Zed button and a new session use.
@@ -64,7 +64,7 @@ pub struct ProjectGroup {
     pub cwds: Vec<String>,
 }
 
-/// Every project among `rows` by name, case-insensitively (Tauri's `localeCompare`, near enough), a row without a
+/// Every project among `rows` by name, case-insensitively, a row without a
 /// folder adding none.
 pub fn groups(rows: &[SessionRow]) -> Vec<ProjectGroup> {
     let mut by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();

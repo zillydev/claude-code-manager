@@ -1,7 +1,6 @@
-//! The chat pane's design values, from the Tauri app's `ComposerDock`, `Composer`, `ActivityRow`, `QueueTray`, the
-//! request cards, `SlashMenu`, `ModelMenu` and `NewSessionScreen`: the dock and its share of the pane, the composer box,
-//! its one button, the activity row, the queue tray, the menus over the box, the start screen, and the durations its
-//! clocks keep. Rems are ems of the body size (`Theme::em`); spacing comes from the density's `Space`.
+//! The chat pane's design values: the dock and its share of the pane, the composer box, its one button, the activity
+//! row, the queue tray, the request cards, the menus over the box, the start screen, and the durations its clocks keep.
+//! Rems are ems of the body size (`Theme::em`); spacing comes from the density's `Space`.
 
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ pub const COMPOSER_RADIUS: f32 = 12.0;
 /// The box's lines: one at rest, growing to `COMPOSER_MAX_EMS` (or `COMPOSER_MAX_SHARE` of the pane) before it scrolls,
 /// and never squeezed under `COMPOSER_FLOOR_LINES` by a tall card.
 pub const COMPOSER_MIN_LINES: usize = 1;
-/// Lines the box grows to before it scrolls (Tauri's 15.5 rem cap at the body's line height).
+/// Lines the box grows to before it scrolls (`COMPOSER_MAX_EMS` at the body's line height).
 pub const COMPOSER_MAX_LINES: usize = 10;
 pub const COMPOSER_MAX_EMS: f32 = 15.5;
 pub const COMPOSER_MAX_SHARE: f32 = 0.4;

@@ -31,7 +31,7 @@ pub fn markdown(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Foun
     render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, thumbs: None, streaming: false }, cx)
 }
 
-/// `markdown` with inline code always code (the Tauri app's `PlainMarkdown`): tool bodies, task reports and peer
+/// `markdown` with inline code always code: tool bodies, task reports and peer
 /// messages, whose drawn text is their source's alone.
 pub fn plain(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
     render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, thumbs: None, streaming: false }, cx)

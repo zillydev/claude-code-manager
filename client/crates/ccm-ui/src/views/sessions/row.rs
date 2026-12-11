@@ -1,4 +1,4 @@
-//! A session's row as the Tauri app's `SessionRow` draws it, over a hairline, padded `pl-4 pr-3 py-2`: the status dot
+//! A session's row over a hairline, padded `pl-4 pr-3 py-2`: the status dot
 //! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
 //! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out); `mt-0.5` lower the context size, the git branch in the soft accent, the
@@ -59,7 +59,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         .child(content)
         .child(hairline(t))
         .child(more(s, r, t));
-    // The tint stays under the pointer, as the Tauri app's inline fill wins over its hover.
+    // An open or picked row keeps its tint under the pointer rather than taking the hover fill.
     match (open, picked) {
         (true, _) => row_el.fill(t.p.selection),
         (false, true) => row_el.fill(t.p.picked),
@@ -67,7 +67,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     }
 }
 
-/// The row while its name is edited, as Tauri's `SessionRow` draws its inline alias input: the status gutter, then
+/// The row while its name is edited: the status gutter, then
 /// the field across the row's padding in place of its lines; no press and no ⋯ while it is up.
 fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, picked): (bool, bool), t: &Theme) -> El {
     let rail = el().w(size::ROW_RAIL).self_stretch();

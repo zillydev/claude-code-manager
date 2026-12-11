@@ -1,4 +1,4 @@
-//! Colours the transcript mixes from the palette, as the Tauri app's `color-mix(in srgb, X N%, transparent)` does: diff line tints, chip
+//! Colours the transcript mixes from the palette, each a palette colour at some share over transparent: diff line tints, chip
 //! borders, an answer's picked row, the Insight callout's rules, the mark lane's and find
 //! ruler's ticks by role, and terminal output's styled runs.
 

@@ -13,9 +13,9 @@ pub struct Fonts {
     pub body: TextStyle,
     /// Secondary lines: a row's latest prompt, its project.
     pub small: TextStyle,
-    /// The sidebar's controls and field text: Tailwind's `text-xs` under the Tauri app's root size.
+    /// The sidebar's controls and field text: Tailwind's `text-xs`.
     pub control: TextStyle,
-    /// Column headers, counts and footers: the Tauri app's `text-[10px]` at its 14-point root, scaled with the size.
+    /// Column headers, counts and footers: `text-[10px]` at a 14-point body, scaled with the size.
     pub caption: TextStyle,
     /// The Open tab's count badge: `text-[9px]`, semibold.
     pub badge: TextStyle,
@@ -39,7 +39,7 @@ pub struct Fonts {
     pub mono_small: TextStyle,
     /// Code among `text-xs` text: the Details popover's id, folder and branch.
     pub mono_control: TextStyle,
-    /// The transcript's own styles, at the Tauri app's sizes and line heights.
+    /// The transcript's own sizes and line heights.
     pub t: TranscriptFonts,
 }
 
@@ -115,14 +115,14 @@ impl Density {
 }
 
 const COMFORTABLE: f32 = 1.0;
-/// Tailwind's `--spacing` under the Tauri app's compact density.
+/// Tailwind's `--spacing` under the compact density.
 const COMPACT: f32 = 0.75;
 const REGULAR: f32 = 400.0;
 pub const MEDIUM: f32 = 500.0;
 pub const SEMIBOLD: f32 = 600.0;
 /// Styles step from the body size by these points.
 const SMALLER: f32 = 2.0;
-/// Styles sized in ems of the body size, as the Tauri app's rem-relative and pixel sizes are at its 14-point root.
+/// Styles sized in ems of the body size, so Tailwind's rem and pixel sizes at a 14-point body keep their ratios.
 const ITEM_EM: f32 = 0.875;
 const CONTROL_EM: f32 = 0.75;
 const DETAIL_EM: f32 = 11.0 / 14.0;
@@ -144,7 +144,7 @@ pub fn fonts(t: &Typography) -> Fonts {
     let style = |points: f32, weight: f32| TextStyle::new(points, weight).family(ui);
     let code = |points: f32| TextStyle::new(points, REGULAR).family(mono);
     let caption = size * CAPTION_EM;
-    // Each on the line Tailwind gives it at the Tauri app's 14-point root: `text-sm` 17.5, `text-xs` 14, and the
+    // Each on the line Tailwind gives it at a 14-point body: `text-sm` 17.5, `text-xs` 14, and the
     // pixel sizes (`text-[11px]`, `text-[10px]`) the body's 1.5.
     let (item, xs, detail) = (size * ITEM_EM, size * CONTROL_EM, size * DETAIL_EM);
     let sm = |weight: f32| style(item, weight).lh(item * LEADING_SM);
@@ -171,7 +171,7 @@ pub fn fonts(t: &Typography) -> Fonts {
     }
 }
 
-/// Line heights as the Tauri app's Tailwind classes set them, in ems of their own size.
+/// Line heights as Tailwind's classes set them, in ems of their own size.
 const LEADING_XS: f32 = 4.0 / 3.0;
 const LEADING_SM: f32 = 10.0 / 7.0;
 const LEADING_PROSE: f32 = 12.0 / 7.0;

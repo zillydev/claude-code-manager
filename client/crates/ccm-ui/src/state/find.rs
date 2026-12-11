@@ -84,7 +84,7 @@ impl FindState {
         self.focused
     }
 
-    /// Whether the legend shows, as the Tauri app's: while the field has focus, between words (mid-word the popup at
+    /// Whether the legend shows: while the field has focus, between words (mid-word the popup at
     /// the caret offers the operators), until Return runs the query.
     pub fn shows_legend(&self) -> bool {
         self.focused && !self.ran && self.query.text.chars().last().is_none_or(char::is_whitespace)

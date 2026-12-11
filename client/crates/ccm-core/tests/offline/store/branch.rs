@@ -1,5 +1,5 @@
 //! `store::branch_of`: a folder's branch from `.git/HEAD`, from a subfolder, through a worktree's `.git` file (absolute
-//! and relative), a detached HEAD's short sha, and none outside a repository (the Tauri app's `folder_branch` cases).
+//! and relative), a detached HEAD's short sha, and none outside a repository.
 
 use std::path::Path;
 

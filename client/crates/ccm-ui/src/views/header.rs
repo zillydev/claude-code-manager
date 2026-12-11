@@ -1,4 +1,4 @@
-//! The main pane's header bar on the surface, as the Tauri app's `TranscriptHeader` draws it: the provider's mark, the
+//! The main pane's header bar on the surface: the provider's mark, the
 //! project in the accent, the session's name and its latest prompt (when that says more) on one line, then at the right
 //! `⑂ Tree` (when the session has a fork or copy family), the appearance mode's menu (⇧⌘D steps through the modes) and
 //! the Details button, whose popover is `details`. A right-click on it opens the session's actions. While a regenerated

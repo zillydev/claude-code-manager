@@ -95,7 +95,7 @@ impl Tracker {
     }
 }
 
-/// Why an `api_retry` retries, by the status that failed (Tauri's `RetryCause::from_status`).
+/// Why an `api_retry` retries, by the status that failed.
 fn retry_cause(status: Option<u64>) -> &'static str {
     match status {
         None => "unreachable",

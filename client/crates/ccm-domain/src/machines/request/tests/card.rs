@@ -201,7 +201,7 @@ fn an_interaction_takes_only_its_options() {
 }
 
 #[test]
-fn the_early_draft_and_failure_lines_say_tauris_words_with_the_askers_name() {
+fn the_early_draft_and_failure_lines_name_the_asker() {
     assert_eq!(
         early_draft_line(&claude_perm("p", false)),
         "Claude asked for permission while you were typing. Enter again denies the call with your text, or Shift+Tab to choose on the card and keep it."

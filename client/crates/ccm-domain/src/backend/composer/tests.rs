@@ -1,4 +1,4 @@
-//! The composer document's edits, its sweep and its wire shape, with Tauri's `drafts.test.ts` move cases.
+//! The composer document's edits, its sweep and its wire shape, and where a draft moves between keys.
 
 use super::*;
 
@@ -41,7 +41,7 @@ fn a_draft_is_stamped_when_it_changes_and_an_empty_one_is_removed() {
 }
 
 #[test]
-fn a_draft_moves_only_into_an_empty_box_as_tauri_moves_it() {
+fn a_draft_moves_only_into_an_empty_box() {
     let carried = ComposerDoc::default().edited(set("new:/w", "carried"), 1).edited(moved("new:/w", "s1"), 2);
     assert_eq!((carried.draft("new:/w"), carried.draft("s1")), ("", "carried"));
     let second = carried.edited(set("new:/w", "second"), 3);

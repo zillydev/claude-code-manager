@@ -182,7 +182,7 @@ pub struct DiffFile {
 impl DiffFile {
     fn new(path: Option<&str>, old: &str, new: &str) -> DiffFile {
         let (old, new) = (whole_lines(old), whole_lines(new));
-        // Context as long as the longer text keeps every unchanged line, as the Tauri card shows them.
+        // Context as long as the longer text keeps every unchanged line in the card.
         let context = old.lines().count().max(new.lines().count()) + 1;
         let context = u32::try_from(context).unwrap_or(u32::MAX);
         let file = FileDiff::from_texts_with_context(path.unwrap_or_default(), &old, &new, context);
@@ -327,7 +327,7 @@ pub fn changes(c: &FileChanges) -> Changes {
     Changes { files: c.files.iter().map(file_view).collect(), more: c.more }
 }
 
-/// The file's hunks as a patch (`\ No newline` notes left out, as the Tauri card leaves them).
+/// The file's hunks as a patch (`\ No newline` notes left out).
 fn file_view(f: &FileChange) -> FileView {
     let path = f.path.trim_start_matches('/');
     let old = if f.created { "/dev/null".to_owned() } else { format!("a/{path}") };

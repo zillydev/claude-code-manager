@@ -1,6 +1,6 @@
 //! The composer's data that outlives a window (`<config>/composer.json`): each session's unsent draft and model pick,
 //! the start screen's draft per folder and its pick per folder and provider tab, and each provider's default pick. Writes go per key and the last writer wins,
-//! so two windows editing different sessions never clobber each other (Tauri kept one storage key per draft).
+//! so two windows editing different sessions never clobber each other.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::{Provider, SessionId};
 
-/// Drafts and picks untouched this long are dropped when the file is loaded (Tauri's `MAX_AGE_MS`).
+/// Drafts and picks untouched this long are dropped when the file is loaded.
 pub const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 const NEW_PREFIX: &str = "new:";

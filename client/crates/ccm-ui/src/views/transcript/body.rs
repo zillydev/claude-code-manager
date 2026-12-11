@@ -16,13 +16,13 @@ use crate::tokens::transcript::{fade_h, scroll_box};
 use crate::tokens::{Tone, radii, size};
 use crate::views::parts::{button, transcript_scrolling};
 
-/// A tool or peer body's box keyed `key`: the tool body's fill and the Tauri app's `px-3 py-2`; the caller rules its
+/// A tool or peer body's box keyed `key`: the tool body's fill and `px-3 py-2` padding; the caller rules its
 /// left edge.
 pub fn tool_box(key: &str, inner: El, cx: &RowCtx) -> El {
     col().key(key).w_full().px(cx.c.bubble_x).py(cx.c.bubble_y).radius(radii::CONTROL).fill(cx.t.p.tool_body).child(inner)
 }
 
-/// A body text the reader can select, wrapping anywhere as the Tauri app's `wrap-anywhere` does.
+/// A body text the reader can select, wrapping anywhere, so a long path or token never widens its box.
 pub fn says(s: impl Into<String>, font: TextStyle, cx: &RowCtx) -> El {
     selectable(text(s.into()).wrap_anywhere().font(font), cx)
 }

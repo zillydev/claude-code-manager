@@ -1,6 +1,6 @@
 //! `chat-info.json`: what each provider's CLI last said of itself (models, commands, modes), a host's report or a probe's answer, so a
 //! session that was never hosted lists them right after a restart. A cache: a file that does not parse reads as empty and the next save
-//! replaces it. While the file is missing, malformed (the Tauri app's per-root cache under the same name) or holds no provider, a store
+//! replaces it. While the file is missing, malformed (an older cache keyed per Claude config root) or holds no provider, a store
 //! with a fallback reads that file instead; saves go to the store's own path and remove the fallback, so it is never read again.
 
 use std::collections::BTreeMap;

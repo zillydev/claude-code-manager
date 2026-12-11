@@ -44,7 +44,7 @@ pub fn segments(turn: &Turn, mode: &Mode, parts: Option<&TurnParts>, tools: bool
                 put(None, Field::Output, 0, text, BODY);
             }
         }
-        // A `!` command's output is not searched, as in the Tauri app.
+        // A `!` command's output is not searched, only the command.
         TurnKind::Bash { command, .. } if !command.trim().is_empty() => put(None, Field::Command, 0, plain(command), &[]),
         TurnKind::System { text } => put(None, Field::System, 0, plain(text.trim()), &[]),
         TurnKind::TaskNotification { text, summary, .. } => {

@@ -3,7 +3,7 @@
 
 use rune::Icon;
 
-/// Send: an up arrow at the heavier stroke the Tauri button draws.
+/// Send: an up arrow at the heavier 2.25 stroke.
 pub static ARROW_UP_BOLD: Icon = stroked_icon!("arrow-up-bold", "2.25", r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#);
 /// Stop: a filled square.
 pub static SQUARE_FILLED: Icon = line_icon!("square-filled", r#"<rect width="18" height="18" x="3" y="3" rx="2" fill="currentColor"/>"#);

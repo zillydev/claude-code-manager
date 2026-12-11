@@ -50,7 +50,7 @@ impl DeepLink {
             .ok_or(DeepLinkError::Foreign)?;
         let (route, arg) = rest.split_once('/').unwrap_or((rest, ""));
         // A link pasted through some apps gains trailing slashes, and ids are stored as lowercase UUIDs, so an
-        // uppercase link must still find its session (the Tauri parser normalized both).
+        // uppercase link must still find its session.
         let arg = arg.trim_end_matches('/');
         match route {
             "session" if arg.is_empty() => Err(DeepLinkError::MissingId),

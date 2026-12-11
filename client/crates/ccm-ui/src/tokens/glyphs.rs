@@ -7,7 +7,7 @@ use rune::Icon;
 
 use super::palette::Palette;
 
-/// A Lucide glyph drawn at `$stroke`: 2 for most, 1.75 where the Tauri app draws lighter, 2.25 in the mark lane and
+/// A Lucide glyph drawn at `$stroke`: 2 for most, 1.75 for the sidebar's lighter glyphs, 2.25 in the mark lane and
 /// 2.75 for a picked answer's mark.
 macro_rules! stroked_icon {
     ($name:literal, $stroke:literal, $body:literal) => {
@@ -30,7 +30,7 @@ macro_rules! line_icon {
     };
 }
 
-/// The sidebar's tab and tool glyphs, drawn at Lucide's lighter 1.75 stroke as the Tauri app draws them.
+/// The sidebar's tab and tool glyphs, drawn at Lucide's lighter 1.75 stroke.
 macro_rules! thin_icon {
     ($name:literal, $body:literal) => {
         stroked_icon!($name, "1.75", $body)

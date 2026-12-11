@@ -5,7 +5,7 @@ use rune_kit::ScrollBarStyle;
 
 use super::Theme;
 
-/// The Tauri app's `::-webkit-scrollbar { width: 8px }`: a classic bar its rounded thumb fills, in a gutter beside the
+/// An 8-point classic scroll bar its rounded thumb fills, in a gutter beside the
 /// content rather than over it (`parts::hard_scrolling` leaves the room).
 pub const CLASSIC_W: f32 = 8.0;
 

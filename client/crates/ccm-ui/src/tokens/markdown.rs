@@ -1,5 +1,5 @@
-//! The transcript's Markdown looks, built from the theme as the Tauri app's `prose prose-sm` and `index.css` overrides
-//! draw them, and the `Kit` a `DiffView` draws its tints from. Prose margins are in ems of the body (the typography
+//! The transcript's Markdown looks, built from the theme on Tailwind Typography's `prose-sm` scale,
+//! and the `Kit` a `DiffView` draws its tints from. Prose margins are in ems of the body (the typography
 //! plugin's), so they scale with the font size; every colour comes from the palette.
 
 use std::cell::RefCell;
@@ -292,13 +292,13 @@ pub fn syntax(t: &Theme) -> SyntaxTheme {
 }
 
 /// The `Kit` a tool card's `DiffView` draws with: the tool body's fill, the palette's text, and the palette's added and
-/// deleted hues. One hue draws a side's wash, bar and line numbers, so it stays Tauri's marker colour (a hue whose wash
-/// matched Tauri's line tint would fall outside sRGB and turn the bar and numbers maroon).
+/// deleted hues. One hue draws a side's wash, bar and line numbers, so it stays the palette's own hue (a hue picked so its
+/// wash matched the line tint would fall outside sRGB and turn the bar and numbers maroon).
 pub fn diff_kit(t: &Theme) -> Kit {
     let p = t.p;
     let mut kit = Kit::neutral(p.dark);
     let c = &mut kit.c;
-    // The file header is on the box's own fill: the Tauri heading is a line in the box, not a band.
+    // The file header is on the box's own fill, a line in the box rather than a band.
     (c.bg_base, c.layer_01, c.text_base, c.text_muted, c.text_faint) = (p.tool_body, p.tool_body, p.text, p.muted, p.dim);
     (c.border_muted, c.border_weak, c.border_base) = (p.border, p.border, p.border);
     (c.success.icon, c.success.fg, c.danger.icon, c.danger.fg) = (p.assistant, p.assistant, p.danger, p.danger);

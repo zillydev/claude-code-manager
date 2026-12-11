@@ -1,7 +1,7 @@
 //! A drawn menu under its trigger, or spanning the filter row under it for the sidebar's menus: a search field for the
 //! menus that filter as you type, the items (a check on picked ones, a swatch on a tag, the highlighted one filled; the
 //! mode menu stacks each description under its name; a header over each section, a rule under the pinned pick and past
-//! a section) in a list that scrolls past `max-h-64` as Tauri's `MenuList` does, and the tag menu's archived toggle.
+//! a section) in a list that scrolls past `max-h-64`, and the tag menu's archived toggle.
 //! The surface is a focusable modal: a press outside closes it and its own key preview works ↑/↓/Return; presses inside
 //! keep the field focused.
 

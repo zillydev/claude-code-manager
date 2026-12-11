@@ -1,5 +1,5 @@
 //! The chat tokens' rules: the dock lines up with the reading column, the box and cards keep the transcript its share,
-//! the menus never shrink past four rows, and the chat colours match the Tauri app's in both appearances.
+//! the menus never shrink past four rows, and the chat colours keep their mixes in both appearances.
 
 use ccm_domain::backend::settings::Config;
 
@@ -61,7 +61,7 @@ fn the_start_screens_title_is_text_lg() {
 }
 
 #[test]
-fn chat_colours_follow_the_tauri_app() {
+fn chat_selection_scrim_and_hover_colours_keep_their_mixes() {
     for dark in [true, false] {
         let p = palette(dark);
         let sel = p.composer_selection;

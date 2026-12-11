@@ -3,7 +3,7 @@
 //! the very top; a browser's scroll anchoring (`overflow-anchor`) holds only off the top, so a session that rises to
 //! the head of a list read from its top shows there rather than pushing the list down. A session this window comes to
 //! show (a new one once the list holds it, one opened from a badge, a bookmark or Find) is scrolled just into view the
-//! first frame the Sessions tab lists it, as the Tauri sidebar keeps its active row in view.
+//! first frame the Sessions tab lists it, so the active row is never off screen.
 
 use ccm_domain::SessionId;
 use rune::{Live, Tx};

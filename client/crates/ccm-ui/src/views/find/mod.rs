@@ -52,13 +52,12 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
         .child(glyph(&CLOSE, size::FIELD_TOOL_ICON).color(t.p.muted));
         boxed_field = boxed_field.child(clear);
     }
-    // The focused field's box draws in the accent, as the Tauri app's `focus:border-[var(--color-accent)]`.
     let boxed_field = if s.find.focused() { boxed(boxed_field, t).border(size::BORDER, t.p.accent) } else { boxed(boxed_field, t) };
     let mut head = col().key("find-head").w_full().padding(t.space.sm).gap(t.space.sm).child(boxed_field);
     if s.find.shows_legend() {
         head = head.child(legend(t));
     }
-    // As in the Tauri app, suggestions at the caret take the pills' place while they show.
+    // Suggestions at the caret take the pills' place while they show.
     let suggesting = matches!(s.find_popup(), Some((Popup::List(_), _)));
     let said = pills(&s.find.query.text);
     if !said.is_empty() && !suggesting {

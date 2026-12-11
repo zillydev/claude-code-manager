@@ -1,5 +1,5 @@
 //! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes and bookmarks
-//! (`<config>/session-meta.json`, the Tauri app's format). Writes are a 3-way merge against the caller's `base`, so two
+//! (`<config>/session-meta.json`). Writes are a 3-way merge against the caller's `base`, so two
 //! windows editing at once both land.
 
 use std::collections::BTreeMap;

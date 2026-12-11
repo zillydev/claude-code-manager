@@ -1,5 +1,5 @@
 //! The transcript's measures: its spacing on Phase 3A's scale (one Tailwind unit ≈ 4 pt, scaled by the density), and
-//! the Tauri measures with no 3A step, kept at their Tauri point values: the user bubble's share of the column, the
+//! the measures off that scale, in points: the user bubble's share of the column, the
 //! fixed boxes a body scrolls inside, the mark lane, the find ruler, the jump buttons and the images.
 
 use std::time::Duration;
@@ -9,7 +9,7 @@ use super::{Space, Theme};
 /// The user bubble's and `!` box's widest, as a share of the reading column (`max-w-[75%]`).
 pub const BUBBLE_MAX: f32 = 0.75;
 
-/// The mark lane beside the scroll (fixed px in the Tauri app): its strip, a tick's square, a bookmarked fork's dot and a
+/// The mark lane beside the scroll, in fixed points: its strip, a tick's square, a bookmarked fork's dot and a
 /// tick's icon (ticks merge closer than the domain's `MIN_GAP_PX`).
 pub const LANE_W: f32 = 12.0;
 pub const LANE_TICK: f32 = 10.0;

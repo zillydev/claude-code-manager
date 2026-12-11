@@ -109,7 +109,7 @@ fn details_shows_the_transcripts_figures_and_the_note_in_its_band() {
         "right-3 in from the header edge: {px} {pw} {hx} {hw}"
     );
     let [lx, ..] = rect(&app.rt, "mark-lane");
-    assert!(px + pw > lx, "over the mark lane, as Tauri's covers it");
+    assert!(px + pw > lx, "over the mark lane");
     assert!(rect(&app.rt, "details")[1] >= hy + hh, "under the header");
     let stats = app.rt.state.transcript().map(|t| t.stats.clone()).unwrap_or_default();
     let tree = elements(&app.rt);

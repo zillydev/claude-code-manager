@@ -1,5 +1,5 @@
 //! The card model against `ccm-core/tests/fixtures/transcripts/cards-{claude,agy}.json`: a Claude and an Agy transcript
-//! that between them call every tool the transcript draws a card for, each reading as the Tauri app's card does.
+//! that between them call every tool the transcript draws a card for.
 
 mod agy;
 mod claude;

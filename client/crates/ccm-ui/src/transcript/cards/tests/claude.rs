@@ -66,7 +66,7 @@ fn reads_searches_and_mcp_calls_read_as_json_over_terminal_text() {
     let open = nth(&cards, "Grep", 1);
     assert_eq!(open.output, None, "a call with no result");
     let todo = nth(&cards, "TodoWrite", 0);
-    assert!(json(&todo).contains("\"todos\""), "TodoWrite reads as JSON, as the Tauri app draws it");
+    assert!(json(&todo).contains("\"todos\""), "TodoWrite reads as JSON");
     assert!(json(&nth(&cards, "ExitPlanMode", 0)).contains("\"plan\""));
 }
 

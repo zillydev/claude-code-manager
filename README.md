@@ -15,7 +15,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 **Search**
 - **In-session find** (⌘F) — a Zed-style bar with case / whole-word / regex toggles, an optional pass over collapsed tool calls and results, match highlighting in place, and an overview ruler marking every hit in the scroll gutter.
-- **Global find** (⌘⇧F) — Discord-style search across every session with operators: `in:` `from:` `before:` `after:` `tag:` `tool:` `has:link` `is:bookmarked` `session:`. Results are newest-first cards with highlighted excerpts; clicking one opens that session at that message.
+- **Global find** (⌘⇧F) — Discord-style search across every session with operators: `in:` `from:` `before:` `after:` `tag:` `tool:` `has:link` `is:bookmarked` `session:` `provider:`. Results are newest-first cards with highlighted excerpts; clicking one opens that session at that message.
 - **Bookmarks** — flag any message, then browse or query them across sessions.
 
 **Branch (copy-on-edit, always)**
@@ -25,7 +25,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
 
 **Chat**
-- A composer under an open session drives its CLI headless (`claude -p` over stream-json, and the Antigravity and Codex CLIs the same way), one process per session app-wide, so you read a session and continue it in the same window: questions and permissions as cards, queued messages, Stop, the `/` menu, and the model and effort shown and switched.
+- A composer under an open session drives its CLI headless (`claude -p` over stream-json, `agy acp` and `codex app-server`), one process per session app-wide, so you read a session and continue it in the same window: questions and permissions as cards, queued messages, Stop, the `/` menu, and the model and effort shown and switched.
 
 **Lineage**
 - Fork/copy relationships are detected (including Claude's own background session copies) and shown as an explorable tree.
@@ -98,7 +98,7 @@ With **Publish session status** enabled (Settings → Integrations), ccm keeps `
 }
 ```
 
-`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `awaiting_input` is also `true` while its CLI waits on a question or a permission, which Claude Code writes to the session file only once it is answered. `window` is the macOS window id (the same integer yabai and similar tools use) of the window whose chat hosts that session, `null` otherwise; `hosted` says which. `provider` is the tool the session belongs to: `claude`, `agy` or `codex`. Only sessions that are running, unread, or hosted appear.
+`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than the last time you opened it), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `awaiting_input` is also `true` while its CLI waits on a question or a permission, which Claude Code writes to the session file only once it is answered. `window` is the macOS window id (the same integer yabai and similar tools use) of the session's host's home window, the one that last sent to it or answered it, `null` when the app hosts no CLI for it; `hosted` says which. `provider` is the tool the session belongs to: `claude`, `agy` or `codex`. Only sessions that are running, unread, or hosted appear.
 
 A **dev build writes `session-status.dev.json` instead**, so a dev build running next to the installed app leaves the real file — and whatever polls it — alone.
 

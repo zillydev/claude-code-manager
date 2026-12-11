@@ -1,6 +1,6 @@
 //! A prompt's or a reply's hover actions (`Turn.tsx` `TurnActions`): ⋯ opening Fork from here, Bookmark and Copy as
 //! image, how the last copy went (`image copied ✓`, `copy failed`), and `copy id`. Pinned out of the head's flow in a
-//! slot that keeps the strip's height at rest too, as Tauri's in-flow invisible buttons do, so hiding them moves
+//! slot that keeps the strip's height at rest too, so hiding them moves
 //! nothing and the head's gap sits under them; they draw at the row's live hover opacity, and an element at none takes
 //! no press. They show whole, and take keyboard focus, only while their menu is open, their fork or copy runs, or a
 //! copy's outcome or `copied ✓` shows.

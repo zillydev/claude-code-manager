@@ -1,8 +1,8 @@
 //! The transcript's rows, a pure function of the turns, the appearance mode, the reader's folds and find's reveal, and
 //! the marks: one row per turn the mode keeps and draws, each followed by its fork marker and fork origin rows. Each
 //! row carries what its builder needs and nothing it must look up: its time as drawn, whether it is bookmarked, which
-//! blocks draw, which parts are open or lifted, and the gap above it (block margins collapse in the Tauri app; Rune's
-//! rows take them as padding).
+//! blocks draw, which parts are open or lifted, and the gap above it (Rune collapses no margins, so a
+//! row takes the collapsed gap as padding).
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -390,7 +390,7 @@ pub(super) fn block_slots(mode: &Mode, b: usize, block: &Block, card: Option<&Ca
             slots.insert((Some(b), Part::Thinking), mode.thinking == Fold::Open);
         }
         Block::ToolCall { name, result, .. } => {
-            // The diffs knob opens an input that draws as a diff, as the Tauri card decides it.
+            // The diffs knob opens an input that draws as a diff, as the card decides it.
             let input_part = match card {
                 Some(c) if c.is_diff() => mode.diffs,
                 Some(_) => mode.tool_input,

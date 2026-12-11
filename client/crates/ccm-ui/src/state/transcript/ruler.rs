@@ -1,6 +1,7 @@
 //! Find's overview ruler: a mark per row holding a match, as far down the strip as the row sits in the transcript by
-//! the height cache, crowded marks thinned so none touches the one above (the active one keeping its place). Placed whenever the rows are built, as Tauri's `gutterMarks` runs when the matches, the active one
-//! or a reveal change, so rows measured on the scroll path never move it and never run the view.
+//! the height cache, crowded marks thinned so none touches the one above (the active one keeping its place). Placed
+//! whenever the rows are built (the matches, the active one or a reveal changed), so rows measured on the scroll path
+//! never move it and never run the view.
 
 use super::{RowKind, TranscriptView};
 use crate::tokens::size;

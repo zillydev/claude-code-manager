@@ -1,4 +1,4 @@
-//! The Open tab (⌘4), as the Tauri app's OpenSessionsPane draws it: "N open" with Close idle over a hairline, then a
+//! The Open tab (⌘4): "N open" with Close idle over a hairline, then a
 //! bordered card for every CLI the app runs, this window's first. A card says its session's name with its ✕, then its
 //! CLI's mark, project and whose window it runs in; a green dot shows beside the name while it runs a turn. A press
 //! opens the session here, or for another window's CLI shows it there and brings that window forward. "This window"
@@ -119,7 +119,7 @@ fn card(s: &State, h: &OpenHost, t: &Theme) -> El {
         (Some(_), false) => "other window",
         (None, false) => "no window",
     });
-    // Another window's name reads as a link to it, as the Tauri app underlines it.
+    // Another window's name is underlined as a link to that window.
     let spans = if h.home.is_some() && !h.here { vec![Span::new(from, whose.len()).underline(t.p.muted)] } else { Vec::new() };
     let facts = facts.child(rich(whose, spans).key("window").font(t.font.caption).color(t.p.muted));
     let (to_show, home) = (host.session.clone(), h.home.clone());

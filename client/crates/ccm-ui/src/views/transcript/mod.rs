@@ -123,7 +123,7 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
     }
     let Some((row, turn)) = tv.row(at).and_then(|r| Some((r, tv.turns().get(r.turn)?))) else { return col() };
     // The memo keys the root it wraps, so the builder's own root keeps its key one level down; the column clips what
-    // runs past it sideways (a list nested deeper than the column is wide), as the Tauri scroller's `overflow-x-hidden`.
+    // runs past it sideways (a list nested deeper than the column is wide).
     // The head's actions read the window's menus and copies beyond the row, so they join the memo's version.
     let extension = tv.extension(&row.key);
     let version = (cx.version(row), actions::chrome(s, &row.key), extension.map(|e| e.rev));

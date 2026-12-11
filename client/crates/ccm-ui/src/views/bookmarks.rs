@@ -1,4 +1,4 @@
-//! The Bookmarks tab (⌘2), as the Tauri app's BookmarkBrowser draws it under an Open-style header ("N bookmarks in M
+//! The Bookmarks tab (⌘2), under an Open-style header ("N bookmarks in M
 //! sessions" over a hairline): each listed session's name with its mark, project and bookmark count, then a bordered
 //! card per bookmark with the ⚑, a one-line preview and its time. A click opens the session at that message here; the
 //! pane stays, and the opened card and a card under the pointer or keyboard focus draw their border in the accent.

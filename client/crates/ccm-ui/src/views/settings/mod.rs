@@ -1,4 +1,4 @@
-//! Settings (⌘,): a scrim and a centred dialog whose body scrolls, in the Tauri app's sections: Theme, Typography,
+//! Settings (⌘,): a scrim and a centred dialog whose body scrolls, in sections: Theme, Typography,
 //! Behavior, Sessions, Integrations and About. Every change saves at once and restyles every window; Escape, ⌘, and
 //! the ✕ close it. As `Settings.tsx`'s `overflow-auto p-4` card, the body's right padding sits inside its scroll, so
 //! the scroll bar runs down the card's own right edge, clear of every control.

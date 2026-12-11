@@ -1,4 +1,4 @@
-//! The read-only pills under the find field: how the query parses, one pill per narrowing in the Tauri app's order
+//! The read-only pills under the find field: how the query parses, one pill per narrowing in this order
 //! (`in:`, `session:`, `provider:`, `from:`, the dates, each tag, bookmarked, `tool:`, `has:link`) and the free text
 //! last, in quotes. Dates are parsed and shown at one offset, so a pill reads back the minute that was typed.
 
@@ -45,7 +45,7 @@ pub fn pills(input: &str) -> Vec<String> {
     out
 }
 
-/// What the Tauri app calls each CLI in full.
+/// Each CLI's full name.
 fn full_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",

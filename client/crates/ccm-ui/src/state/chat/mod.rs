@@ -148,7 +148,7 @@ impl State {
     }
 
     /// The CLI the shown view chats with: a start screen's tab, else the session's; none on a rewound branch, which no
-    /// turn extends (Tauri's `chatOffered`).
+    /// turn extends.
     pub fn chat_provider(&self) -> Option<Provider> {
         if self.transcript.branched() {
             return None;

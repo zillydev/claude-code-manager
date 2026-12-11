@@ -19,7 +19,7 @@ fn rows_go_by_alias_then_title_and_show_the_prompt_only_when_it_differs() {
     assert_eq!(tree.text_in(&login, "prompt"), None, "which is its prompt, so it is not said twice");
     assert_eq!(tree.text_in(&login, "updated"), Some("12h"), "the backend's clock is past midnight, the turn the noon before");
     let tokens_text = tree.text_in(&login, "tokens").unwrap_or_default();
-    assert!(tokens_text.ends_with("k tok"), "floored as Tauri's compactTokens: {tokens_text}");
+    assert!(tokens_text.ends_with("k tok"), "floored to whole thousands: {tokens_text}");
     assert_eq!(tree.text_in(&login, "project"), Some("web-app"), "the project heads the row");
 }
 
@@ -325,7 +325,7 @@ fn a_long_list_mounts_only_the_rows_that_show() {
 /// `mt-0.5` under the head; the ⋯ pinned `pr-1.5` over the row's right edge, hidden until the row is hovered, so the
 /// time runs to the row's own padding rather than stopping short of a button that takes its width.
 #[test]
-fn a_rows_lines_keep_tauris_padding_and_the_hover_more_button_takes_no_width() {
+fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     let mut app = inbox().start();
     let rt = &mut app.rt;
     let Some(id) = rt.state.visible().next().map(|r| r.id.clone()) else { panic!("no row") };

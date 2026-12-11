@@ -230,7 +230,7 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
 
 /// The root whose children are the shell and the surfaces stacked over it on purpose.
 const STACK: &str = "app-root";
-/// Elements that float over a pane's content on purpose, as the Tauri app's do.
+/// Elements that float over a pane's content on purpose.
 const FLOATS: [&str; 2] = ["transcript-jump", "find-ruler"];
 /// A session row's ⋯ (`more:<id>`), which a hover reveals over the row's right edge without taking width from it.
 const ROW_MORE: &str = "more:";
@@ -333,12 +333,12 @@ fn collapse(tree: &Tree, out: &mut Vec<String>) {
 /// Keys of the rows whose content must stay inside them: session rows, the header, and the transcript's turn, fork
 /// chip and origin rows.
 const ROWS: [&str; 4] = ["session:", "turn:", "forks:", "origin:"];
-/// The column each transcript row's body sits in, which clips sideways as the Tauri scroller does; its clip is the
+/// The column each transcript row's body sits in, which clips sideways; its clip is the
 /// last resort, not a licence, so the check looks through it.
 const BODY: &str = "body:";
 /// Blocks (`b{n}`, rune-kit's Markdown keys) nested deeper than this, lists and quotes inside each other, may run past
-/// the row: each level's marker or rule keeps its width, so Markdown nested deeper than the column is wide overflows,
-/// and Tauri's scroller clips it the same way.
+/// the row: each level's marker or rule keeps its width, so Markdown nested deeper than the column is wide overflows
+/// and the row's column clips it.
 pub const DEEP_NESTING: usize = 16;
 
 fn deeply_nested(path: &str) -> bool {
