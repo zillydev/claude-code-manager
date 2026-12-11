@@ -1,6 +1,7 @@
 //! The sans-IO half of `AgyDriver`: `start`, `on_line` and `input` turn ACP lines and the host's `DriverInput`s into
 //! `ChatEvent`s and the lines to write, with no process, clock or thread. A turn is running while any `session/prompt`
 //! RPC is in flight: a steer adds a second one, `session/cancel` only asks, and the turn ends when the last one replies.
+//! A steer waits as agy's (`Queued`) until agy writes its user step: `Reconciled` reads that step and takes it in.
 
 mod ask;
 mod update;
@@ -36,11 +37,23 @@ enum Pending {
     SetConfig(&'static str),
 }
 
-/// The running turn: every prompt it took (the first, then steers) and the text it answered.
+/// The running turn: every prompt sent into it (the first, then steers), each by its `session/prompt` id, and the text
+/// it answered.
 #[derive(Debug, Default)]
 struct Turn {
-    prompts: Vec<PromptId>,
+    prompts: Vec<(u64, PromptId)>,
     text: String,
+}
+
+impl Turn {
+    fn ids(&self) -> Vec<PromptId> {
+        self.prompts.iter().map(|(_, p)| p.clone()).collect()
+    }
+
+    /// A steer is in it: agy answers a steer only at a later model call than the one running when it was sent.
+    fn steered(&self) -> bool {
+        self.prompts.len() > 1
+    }
 }
 
 pub struct Translator {
@@ -332,9 +345,12 @@ impl Translator {
         self.in_flight.push(id);
         let took_over = self.continuation.step(AgyWire::PromptSent);
         let turn = self.turn.get_or_insert_with(Turn::default);
-        turn.prompts.push(prompt.clone());
+        turn.prompts.push((id, prompt.clone()));
         if steer {
-            out.events.push(stage(prompt, PromptStage::Steered));
+            // The earlier RPC's `end_turn` only hands the turn over: agy streams the rest of its reply and takes the steer
+            // in at its next model call, so until its user step is read it is agy's, and agy gives none back.
+            self.steer_sent(out);
+            out.events.push(stage(prompt, PromptStage::Queued));
         } else {
             // The turn takes over from any detached stretch: its updates are the turn's, in the turn's own message.
             self.end_message(out);

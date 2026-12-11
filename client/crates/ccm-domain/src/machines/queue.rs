@@ -90,6 +90,9 @@ pub enum Stage {
     Queued,
     /// The CLI took it: started its turn, joined the running one, or steered it.
     Taken,
+    /// Agy let it go untaken as its turn ended (a steer it never took in): it returns to the box once the turn is idle,
+    /// with the turn's other such prompts in send order, as one hand-back.
+    Returning,
 }
 
 /// A prompt the session sent that is not yet answered.
@@ -103,6 +106,8 @@ pub struct Pending {
     pub behind: bool,
     /// When the CLI took it, epoch ms: at its write when it starts a turn, else at its `Started`. A put-back clears it.
     pub taken_ms: Option<u64>,
+    /// A steer took it into the running turn: it is the turn's for good, never put back.
+    pub steered: bool,
     /// A withdraw is in flight, so a second one sends nothing.
     pub withdrawing: bool,
 }

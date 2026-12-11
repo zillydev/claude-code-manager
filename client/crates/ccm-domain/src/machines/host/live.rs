@@ -261,6 +261,8 @@ impl LiveTurn {
                 self.prompts.remove(at);
                 return;
             }
+            // A steer is the turn's for good: a late `Queued` never puts it back in the queue.
+            PromptStage::Queued if self.prompts[at].stage == PromptStage::Steered => return,
             PromptStage::Started | PromptStage::Steered if self.prompts[at].taken.is_none() => {
                 let (order, turn) = (self.next_order(), self.turn);
                 let p = &mut self.prompts[at];

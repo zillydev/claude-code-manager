@@ -1,6 +1,7 @@
 //! The queue tray over the activity row: a dashed card per prompt waiting behind the running turn, oldest first,
 //! `Queued` (or `Sending…`) over its text, clamped to two lines until a press opens it, and its ghost buttons: Send now
-//! on the first row while no card waits, Edit, Withdraw. Each row is a focus stop Shift+Tab reaches, whose keys are the
+//! on the first row while no card waits, Edit, Withdraw. An Agy steer agy holds reads `Steering…` with no buttons: it
+//! is agy's, which gives none back. Each row is a focus stop Shift+Tab reaches, whose keys are the
 //! queue layer's (`chat::keys::row_key`).
 
 use ccm_domain::machines::focus::escape::KeyFocus;
@@ -29,7 +30,11 @@ pub(super) fn tray(s: &State, t: &Theme) -> Option<El> {
 fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
     let p = t.p;
     let open = s.chat.queue_open.contains(&q.prompt);
-    let label = if q.sending { "Sending…" } else { "Queued" };
+    let label = match (q.sending, q.steering) {
+        (true, _) => "Sending…",
+        (false, true) => "Steering…",
+        (false, false) => "Queued",
+    };
     let says = text(q.text.clone()).key("queued-text").w_full().wrap_anywhere().font(t.font.t.bubble).color(p.text);
     let says = if open { says } else { says.max_lines(QUEUE_CLAMP_LINES) };
     let toggled = q.prompt.clone();
@@ -53,7 +58,7 @@ fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
     let preview: String = q.text.chars().take(QUEUE_LABEL_CHARS).collect();
     let row_ = row()
         .key(queue_row(&q.prompt))
-        .label(format!("Queued message: {preview}"))
+        .label(format!("{} message: {preview}", if q.steering { "Steering" } else { "Queued" }))
         .w_full()
         .items_start()
         .gap(t.space.sm)
@@ -69,7 +74,7 @@ fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
         .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Dock, focused))
         .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.queue_row_press(&keyed, ev, tx))
         .child(body)
-        .children((!q.sending).then_some(actions));
+        .children((!q.sending && !q.steering).then_some(actions));
     if q.taking { row_.opacity(opacity::DISABLED_SOFT) } else { row_ }
 }
 

@@ -231,6 +231,29 @@ fn a_steered_prompt_is_its_own_line_even_before_the_reply_streams() {
     assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('P', strs(&["b"]))]);
 }
 
+/// An Agy steer agy holds is a queue row while the reply it steered streams on, and joins the turn where agy takes it
+/// in: below every block streamed before, above its own reply.
+#[test]
+fn an_agy_steer_waits_as_a_queue_row_and_draws_where_it_is_taken_in() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), false);
+    live.apply(&stage("a", PromptStage::Started));
+    live.apply(&ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![pid("a")], settles_each: false });
+    live.apply(&ChatEvent::BlockStart { message_id: "m".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
+    live.apply(&ChatEvent::Delta { message_id: "m".into(), index: 0, text: "1 2".into() });
+    live.sent(pid("b"), "b".into(), true);
+    live.apply(&stage("b", PromptStage::Queued));
+    live.apply(&ChatEvent::Delta { message_id: "m".into(), index: 0, text: " 3".into() });
+    live.apply(&ChatEvent::BlockStop { message_id: "m".into(), index: 0 });
+    assert!(!live.prompts()[1].is_taken(), "a queue row, not the transcript's");
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["1 2 3"]))]);
+    live.apply(&stage("b", PromptStage::Steered));
+    live.apply(&stage("b", PromptStage::Queued));
+    assert!(live.prompts()[1].is_taken() && live.prompts()[1].stage == PromptStage::Steered, "a late `Queued` never puts a steer back");
+    block(&mut live, "m", 1, "steered", None);
+    assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('R', strs(&["1 2 3"])), ('P', strs(&["b"])), ('R', strs(&["steered"]))]);
+}
+
 #[test]
 fn a_reply_after_a_live_prompt_starts_a_turn_rather_than_continuing_the_settled_one() {
     let mut live = LiveTurn::new();

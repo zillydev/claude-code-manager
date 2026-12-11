@@ -6,6 +6,7 @@
 //! session file. Sending, streaming, stopping and resuming a real CLI are `make test-client-live`'s. Each host's stdin
 //! is logged, so a case counts what the CLI was sent: its answers and its prompts.
 
+mod agy_steer;
 mod cards;
 pub mod codex;
 pub mod codex_queue;

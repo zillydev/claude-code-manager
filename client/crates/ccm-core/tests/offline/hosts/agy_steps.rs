@@ -290,28 +290,6 @@ fn a_prompt_sent_as_a_turn_ends_is_named_and_classified_with_its_own_turn() {
 }
 
 #[test]
-fn a_steer_agy_folded_into_its_turn_shares_its_step_and_never_takes_the_next_turns() {
-    let (factory, started) = Factory::new();
-    let mut h = Harness::new(factory);
-    let (s, db, first, host) = running(&mut h, &started);
-    step(&db, 1, 14, 3);
-    let steer = h.send(&s, MAIN, "steer");
-    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Steered });
-    step(&db, 2, 15, 3);
-    for event in [ended(), ChatEvent::Run { run: RunState::Idle }] {
-        host.say(event);
-    }
-    let third = h.send(&s, MAIN, "third");
-    host.say(ChatEvent::Prompt { prompt: third.clone(), stage: PromptStage::Started });
-    step(&db, 3, 14, 3);
-    step(&db, 4, 15, 3);
-    host.say(ended());
-    let events = h.chats(&s);
-    let named = |p: &PromptId| named(&events, p);
-    assert_eq!([named(&first), named(&steer), named(&third)], [vec![uuid(&s, 1)], vec![uuid(&s, 1)], vec![uuid(&s, 3)]], "{events:#?}");
-}
-
-#[test]
 fn a_refusal_reads_its_reset_time_and_text_from_the_error_step() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);

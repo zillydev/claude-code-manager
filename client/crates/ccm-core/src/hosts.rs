@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use ccm_domain::backend::chat::{ChatEvent, ChatInfo, RunState};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatInfo, RunState};
 use ccm_domain::machines::focus::{GuardScope, Router};
 use ccm_domain::machines::host::HostRegistry;
 use ccm_domain::session::{Provider, SessionId, SessionRow};
@@ -156,10 +156,16 @@ impl Hosts {
     pub fn handle(&self, command: Command) -> Option<Command> {
         match command {
             Command::NewSession { cwd, ask } => self.step(|s| s.new_session(cwd, ask)),
-            Command::Chat { session, window, command } => self.step(|s| {
-                let session = s.current(&session);
-                s.chat(&session, &window, command)
-            }),
+            Command::Chat { session, window, command } => {
+                // A Close hands back what the CLI never took: what its file already holds is settled first.
+                if matches!(command, ChatCommand::Close { .. }) {
+                    self.before_disk_delta(&session);
+                }
+                self.step(|s| {
+                    let session = s.current(&session);
+                    s.chat(&session, &window, command)
+                })
+            }
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
             Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),
             Command::WindowClosed { key } => self.step(|s| s.window_closed(&key)),
@@ -237,7 +243,11 @@ impl Hosts {
     /// what the file now shows (`ChatDriver::sync_before_disk_delta`) first. The driver runs off the lock, since its
     /// sink takes it.
     pub fn before_disk_delta(&self, session: &SessionId) {
-        let driver = self.inner.lock().sessions.get(session).and_then(|s| s.driver.clone().or_else(|| s.closing.clone().map(|c| c.1)));
+        let driver = {
+            let state = self.inner.lock();
+            let session = state.forwards.get(session).unwrap_or(session);
+            state.sessions.get(session).and_then(|s| s.driver.clone().or_else(|| s.closing.clone().map(|c| c.1)))
+        };
         if let Some(driver) = driver {
             driver.sync_before_disk_delta();
         }
@@ -247,6 +257,11 @@ impl Hosts {
     /// `TakeReturned` gives it back), and waits up to `timing::EXIT_AFTER_FLUSH` for every CLI to end, those an earlier
     /// Close is still ending included. A second call finds nothing to do.
     pub fn shutdown(&self) {
+        // Quitting hands back what each CLI never took: what its file already holds is settled first, off the lock.
+        let running: Vec<Arc<dyn ChatDriver>> = self.inner.lock().sessions.values().filter_map(|s| s.driver.clone()).collect();
+        for driver in running {
+            driver.sync_before_disk_delta();
+        }
         let drivers = self.step(|s| s.quit());
         let deadline = Instant::now() + timing::EXIT_AFTER_FLUSH;
         for driver in drivers {

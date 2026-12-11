@@ -9,7 +9,7 @@ use ccm_domain::backend::chat::{
 use ccm_domain::machines::host::AgyWire;
 use serde_json::Value;
 
-use super::{Output, Translator, failure, raw_input, rpc, stage};
+use super::{Output, Translator, Turn, failure, raw_input, refused, rpc, stage};
 use crate::util::str_at;
 
 /// The live message: agy names none, so each turn (or stretch of detached work) is one message of numbered blocks.
@@ -25,6 +25,8 @@ pub(super) struct Stream {
     done: HashSet<String>,
     /// Tool blocks left open until a later update brings their input: (tool id, message, index).
     unstopped: Vec<(String, String, u32)>,
+    /// The model call that streamed last ended (`usage_update`) and nothing streamed since.
+    call_ended: bool,
 }
 
 impl Translator {
@@ -35,6 +37,7 @@ impl Translator {
                 let Some(text) = update.get("content").filter(|c| str_at(c, "type") == Some("text")).and_then(|c| str_at(c, "text")) else {
                     return;
                 };
+                self.stream.call_ended = false;
                 let block = if kind == "agent_message_chunk" { BlockKind::Text } else { BlockKind::Thinking };
                 self.detach_if_idle(out, now_ms);
                 let index = self.open_block(out, block, now_ms);
@@ -48,6 +51,7 @@ impl Translator {
             }
             "tool_call" | "tool_call_update" => {
                 let Some(id) = str_at(update, "toolCallId").map(str::to_string) else { return };
+                self.stream.call_ended = false;
                 self.detach_if_idle(out, now_ms);
                 if !self.stream.tools.contains(&id) {
                     self.start_tool(out, &id, update, now_ms);
@@ -67,7 +71,12 @@ impl Translator {
                     self.end_message(out);
                     out.events.push(ended);
                     self.activity(out, None, now_ms);
-                } else if self.turn.is_some() {
+                } else if let Some(turn) = &self.turn {
+                    // A model call ended: a steer's reply comes from a later one, so it opens a block below the steer.
+                    self.stream.call_ended = true;
+                    if turn.steered() {
+                        self.close_block(out);
+                    }
                     let label = self.label();
                     self.activity(out, label, now_ms);
                 }
@@ -103,6 +112,14 @@ impl Translator {
         }
     }
 
+    /// A steer went into the running turn: when the model call that streamed last already ended, its reply comes from a
+    /// later one, so the block it left open closes now.
+    pub(super) fn steer_sent(&mut self, out: &mut Output) {
+        if self.stream.call_ended {
+            self.close_block(out);
+        }
+    }
+
     /// Work reported with no prompt RPC in flight outlived its turn (a background command, a subagent).
     pub(super) fn detach_if_idle(&mut self, out: &mut Output, now_ms: i64) {
         if !self.live() {
@@ -130,7 +147,7 @@ impl Translator {
         self.stream.count += 1;
         let id = format!("agy-{}-{}", self.session.as_deref().unwrap_or("new"), self.stream.count);
         self.stream.message = Some(id.clone());
-        let prompts = self.turn.as_ref().map(|t| t.prompts.clone()).unwrap_or_default();
+        let prompts = self.turn.as_ref().map(Turn::ids).unwrap_or_default();
         let (model, effort) = (self.settings.model.clone(), self.settings.effort.clone());
         out.events.push(ChatEvent::StreamStart { message_id: id.clone(), model, effort, prompts, settles_each: false });
         id
@@ -203,15 +220,25 @@ impl Translator {
     }
 
     /// A `session/prompt` replied. Only the last one in flight ends the turn: a steered-over prompt replies
-    /// `end_turn` at once while the turn goes on under the newer one.
+    /// `end_turn` at once while the turn goes on under the newer one. A steer agy refused (a card waits) never joined it.
     pub(super) fn prompt_replied(&mut self, out: &mut Output, id: u64, outcome: Result<Value, rpc::RpcError>) {
         self.in_flight.retain(|i| *i != id);
         self.continuation.step(AgyWire::PromptReplied);
+        if let (Err(err), Some(turn)) = (&outcome, self.turn.as_mut())
+            && let Some(at) = turn.prompts.iter().skip(1).position(|(rpc, _)| *rpc == id)
+            && !self.in_flight.is_empty()
+        {
+            let (_, prompt) = turn.prompts.remove(at + 1);
+            out.events.push(refused("steer", err));
+            out.events.push(stage(prompt, PromptStage::Cancelled));
+            return;
+        }
         if !self.in_flight.is_empty() {
             return;
         }
         self.end_message(out);
         let turn = self.turn.take().unwrap_or_default();
+        let prompts = turn.ids();
         // agy withdrew the turn's own cards with its prompt; a detached card still holds background work.
         let (detached, withdrawn) = std::mem::take(&mut self.asks).into_iter().partition(|a| a.detached);
         self.asks = detached;
@@ -221,7 +248,7 @@ impl Translator {
         let reason = outcome.as_ref().ok().and_then(|r| str_at(r, "stopReason")).unwrap_or("end_turn").to_string();
         let (ok, interrupted) = match (&outcome, reason.as_str()) {
             (Err(err), _) => {
-                out.events.push(failure("server_error", err.to_string(), turn.prompts.clone(), None));
+                out.events.push(failure("server_error", err.to_string(), prompts.clone(), None));
                 (false, false)
             }
             (Ok(_), "cancelled") => (true, true),
@@ -230,13 +257,13 @@ impl Translator {
                 out.events.push(failure(
                     TurnFailure::QUOTA_EXHAUSTED,
                     "agy refused the turn: the model's quota is exhausted".into(),
-                    turn.prompts.clone(),
+                    prompts.clone(),
                     Some(&reason),
                 ));
                 (false, false)
             }
             (Ok(_), "max_tokens" | "max_turn_requests") => {
-                out.events.push(failure("max_tokens", format!("the turn stopped: {reason}"), turn.prompts.clone(), Some(&reason)));
+                out.events.push(failure("max_tokens", format!("the turn stopped: {reason}"), prompts.clone(), Some(&reason)));
                 (false, false)
             }
             (Ok(_), _) => (true, false),
@@ -244,7 +271,7 @@ impl Translator {
         let text = (!turn.text.is_empty()).then_some(turn.text);
         out.events.push(ChatEvent::TurnEnded { ok, interrupted, local: false, text });
         let settled = if interrupted { PromptStage::Cancelled } else { PromptStage::Completed };
-        out.events.extend(turn.prompts.into_iter().map(|p| stage(p, settled)));
+        out.events.extend(prompts.into_iter().map(|p| stage(p, settled)));
         out.events.push(ChatEvent::Run { run: RunState::Idle });
         self.activity(out, None, 0);
     }

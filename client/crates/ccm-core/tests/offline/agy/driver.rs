@@ -23,10 +23,26 @@ fn turn_ends(run: &Run) -> usize {
     run.count(|e| matches!(e, ChatEvent::TurnEnded { .. }))
 }
 
+/// A database at `at` holding a user step per `words`, from idx 0, for a replay's `--append`.
+fn user_steps(at: &std::path::Path, words: &[&str]) -> String {
+    let db = rusqlite::Connection::open(at).unwrap_or_else(|e| panic!("{e}"));
+    let schema = "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, error_details blob, step_payload blob)";
+    db.execute(schema, []).unwrap_or_else(|e| panic!("{e}"));
+    for (idx, words) in words.iter().enumerate() {
+        let payload = crate::field(19, &crate::field(2, words.as_bytes()));
+        let insert = "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?1, 14, 3, ?2)";
+        db.execute(insert, rusqlite::params![idx, payload]).unwrap_or_else(|e| panic!("{e}"));
+    }
+    crate::cli::path(at)
+}
+
 /// `acp-session` from its first prompt to its last: a reply, a permission, a steer and a Stop, each through the driver.
+/// The steer's user step lands as agy writes one, once the reply it steered ends (its `usage_update`).
 #[test]
 fn the_recorded_session_plays_turn_by_turn_through_the_driver() {
-    let mut run = Run::start();
+    let rows = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let steps = user_steps(&rows.path().join("steer.db"), &["count to 60", "steer"]);
+    let mut run = Run::replay("acp-session", &["--append", &steps, "--before", "\"used\":10370"]);
     // Sent before the session is open: held, then written once `session/new` answers.
     run.prompt("p1", "reply ok", false);
     let ended = run.turn_ended();
@@ -57,10 +73,16 @@ fn the_recorded_session_plays_turn_by_turn_through_the_driver() {
     run.until("Started p4", stage("p4", PromptStage::Started));
     run.until("half a reply", delta);
     run.prompt("p5", "steer", true);
+    run.until("Queued p5", stage("p5", PromptStage::Queued));
     run.until("Completed p5", stage("p5", PromptStage::Completed));
     assert_eq!(turn_ends(&run), 4, "the steer joins p4's turn: {:#?}", run.seen);
     assert_eq!((run.count(stage("p5", PromptStage::Steered)), run.count(stage("p4", PromptStage::Completed))), (1, 1));
     assert!(run.text().ends_with("steered"), "{}", run.text());
+    // The rest of the steered reply streams above the steer; its own reply opens a block below it.
+    let steered = run.position("Steered p5", stage("p5", PromptStage::Steered));
+    let said = |text: &'static str| move |e: &ChatEvent| matches!(e, ChatEvent::Delta { text: t, .. } if t.contains(text));
+    assert!(run.position("the steered reply's rest", said("Fruit")) < steered);
+    assert!(steered < run.position("the steer's reply", said("\n\nsteered")));
 
     run.prompt("p6", "count to 300", false);
     run.until("Started p6", stage("p6", PromptStage::Started));

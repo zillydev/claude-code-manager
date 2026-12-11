@@ -4,11 +4,17 @@
 //! upstream errors as `end_turn`, and a `refusal`'s reset time is only in its error step). `Reconciled` wraps the wire
 //! driver, so its sink only ever hears `PromptSettled`, `Settled`, `Failure` and `TurnEnded` already reconciled.
 //!
+//! A steer is agy's (`Queued`) from its send until agy writes it as a user step: agy streams the rest of the running
+//! reply first, so the steer is taken in (`Steered`, then named) only when a read finds a user step written after it
+//! that says exactly what it said (agy may write two steers' steps in either order), between the reply's blocks and its
+//! own. One no step ever held goes back to the box when its turn ends (`Cancelled`), after a last read: it is never
+//! named by another prompt's step. A user step no prompt of a turn took is dropped when the turn ends.
+//!
 //! Locks: `emit` is held from a read until the sink heard what it settled (the sink takes the hosts' lock), so a
 //! `sync_before_disk_delta` returns only once every settle read so far was heard. `state` is held only to compute;
 //! `input`, called under the hosts' lock, takes it alone and never `emit`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +23,7 @@ use ccm_domain::machines::host::{LiveBlock, LiveTurn, classify_agy_turn};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
 
-use super::steps;
+use super::steps::{self, Said};
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec, Sink};
 use crate::util::{lock, now_ms};
 
@@ -65,10 +71,20 @@ impl ChatDriver for Reconciled {
     }
 
     fn input(&self, input: DriverInput) -> Result<(), DriverError> {
-        if matches!(input, DriverInput::Prompt { .. }) {
-            lock(&self.shared.state).written();
+        let Some(prompt) = (match &input {
+            DriverInput::Prompt { prompt, text, images, .. } => {
+                lock(&self.shared.state).written(prompt, Said { words: steps::words(text), images: images.len() });
+                Some(prompt.clone())
+            }
+            _ => None,
+        }) else {
+            return self.wire.input(input);
+        };
+        let written = self.wire.input(input);
+        if written.is_err() {
+            lock(&self.shared.state).sent.remove(&prompt);
         }
-        self.wire.input(input)
+        written
     }
 
     fn close(&self) {
@@ -100,8 +116,12 @@ struct Steps {
     read: Option<i64>,
     /// Prompts the CLI took that no user step names yet, oldest first.
     unnamed: VecDeque<PromptId>,
-    /// User steps no prompt took yet, `(idx, uuid)`, oldest first.
-    users: VecDeque<(i64, String)>,
+    /// User steps no prompt took yet, `(idx, uuid, what it says)`, oldest first.
+    users: VecDeque<(i64, String, Said)>,
+    /// Prompts written that the CLI has not spoken of yet: what they say, and the newest step read before they went.
+    sent: HashMap<PromptId, (Said, Option<i64>)>,
+    /// Steers agy holds and has written no user step for yet, oldest first.
+    steers: Vec<Steer>,
     /// The turn the CLI runs, from its first prompt's `Started` to its `TurnEnded`.
     turn: Option<AgyTurn>,
     /// The newest answering step since the running turn or detached stretch began: what its end settles the rest on.
@@ -120,8 +140,23 @@ struct AgyTurn {
     /// The newest step before the turn's first prompt was written.
     baseline: Option<i64>,
     prompts: Vec<PromptId>,
-    /// The newest user step a prompt of this turn took: a steer agy folded into it shares it.
-    last_user: Option<String>,
+}
+
+/// A steer sent into the running turn that agy has not written as a user step yet.
+#[derive(Clone, Debug)]
+struct Steer {
+    prompt: PromptId,
+    said: Said,
+    /// The newest step read before it was written: its user step comes after.
+    after: Option<i64>,
+}
+
+impl Steer {
+    /// Whether the user step `idx` saying `said` is this steer's: the same words, or for images alone, as many images.
+    fn written_as(&self, idx: i64, said: &Said) -> bool {
+        let same = said.words == self.said.words && (!said.words.is_empty() || (said.images > 0 && said.images == self.said.images));
+        self.after.is_none_or(|after| idx > after) && same
+    }
 }
 
 /// What an event (or a sync ahead of a disk delta) asks of the steps: nothing, a read, or a read that ends the turn or
@@ -146,6 +181,8 @@ impl Steps {
             read: None,
             unnamed: VecDeque::new(),
             users: VecDeque::new(),
+            sent: HashMap::new(),
+            steers: Vec::new(),
             turn: None,
             answer: None,
             held: BTreeMap::new(),
@@ -158,17 +195,17 @@ impl Steps {
         steps::conversation_db(&self.root, self.session.as_str())
     }
 
-    /// A prompt is about to be written: the host's first takes the step baseline, so every later step is this host's.
-    fn written(&mut self) {
-        if self.begun {
-            return;
+    /// `prompt` is about to be written: the host's first takes the step baseline, so every later step is this host's.
+    fn written(&mut self, prompt: &PromptId, said: Said) {
+        if !self.begun {
+            let db = self.db();
+            // A fresh conversation has no database yet: every step it gets is this host's.
+            match if db.is_file() { steps::baseline(&db) } else { Ok(None) } {
+                Ok(read) => (self.begun, self.read) = (true, read),
+                Err(err) => eprintln!("ccm-core: reading agy's step baseline for {}: {err}", self.session),
+            }
         }
-        let db = self.db();
-        // A fresh conversation has no database yet: every step it gets is this host's.
-        match if db.is_file() { steps::baseline(&db) } else { Ok(None) } {
-            Ok(read) => (self.begun, self.read) = (true, read),
-            Err(err) => eprintln!("ccm-core: reading agy's step baseline for {}: {err}", self.session),
-        }
+        self.sent.insert(prompt.clone(), (said, self.read));
     }
 
     /// A disk delta is about to go: the user steps agy wrote since the last read name their prompts now, and a
@@ -176,7 +213,7 @@ impl Steps {
     fn sync(&mut self) -> Vec<ChatEvent> {
         let mut out = Vec::new();
         let unsettled = self.live.blocks().iter().any(|b| b.uuid.is_none());
-        if self.begun && (!self.unnamed.is_empty() || unsettled) {
+        if self.begun && (!self.unnamed.is_empty() || !self.steers.is_empty() || unsettled) {
             self.read(Read::Some, &mut out);
         }
         out
@@ -186,6 +223,18 @@ impl Steps {
     /// hold first, so neither draws twice once the file shows them; a turn's failure waits for its steps.
     fn event(&mut self, mut event: ChatEvent) -> Vec<ChatEvent> {
         let mut out = Vec::new();
+        if let Some(prompt) = self.unwritten_steer(&event, &mut out) {
+            event = ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled };
+        }
+        if let ChatEvent::Prompt { prompt, stage: PromptStage::Queued } = &event {
+            if let Some((said, after)) = self.sent.remove(prompt) {
+                self.steers.push(Steer { prompt: prompt.clone(), said, after });
+            }
+            // The steer is agy's before any read takes it in: a window never hears it queued after it was steered.
+            self.out(&mut out, event);
+            self.read(Read::Some, &mut out);
+            return out;
+        }
         let read = match &event {
             ChatEvent::Info { info } => {
                 if let Some(to) = &info.session {
@@ -193,13 +242,11 @@ impl Steps {
                 }
                 Read::No
             }
-            ChatEvent::Prompt { prompt, stage: stage @ (PromptStage::Started | PromptStage::Steered) } => {
-                if *stage == PromptStage::Started || self.turn.is_none() {
-                    let baseline = self.users.front().map(|(idx, _)| idx - 1).or(self.read);
-                    self.turn = Some(AgyTurn { baseline, prompts: Vec::new(), last_user: None });
-                    (self.answer, self.failure) = (None, None);
-                }
-                self.turn.iter_mut().for_each(|t| t.prompts.push(prompt.clone()));
+            ChatEvent::Prompt { prompt, stage: PromptStage::Started } => {
+                self.sent.remove(prompt);
+                let baseline = self.users.front().map(|(idx, ..)| idx - 1).or(self.read);
+                self.turn = Some(AgyTurn { baseline, prompts: vec![prompt.clone()] });
+                (self.answer, self.failure) = (None, None);
                 self.unnamed.push_back(prompt.clone());
                 Read::Some
             }
@@ -218,6 +265,10 @@ impl Steps {
         if read != Read::No {
             self.read(read, &mut out);
         }
+        if matches!(event, ChatEvent::TurnEnded { .. } | ChatEvent::Exit { .. }) {
+            // A user step the ended turn's prompts never took is no later prompt's.
+            self.users.clear();
+        }
         let failure = match &mut event {
             ChatEvent::TurnEnded { ok, interrupted, .. } => {
                 let failure = self.turn_ended(*interrupted);
@@ -226,6 +277,8 @@ impl Steps {
                 failure
             }
             ChatEvent::Exit { .. } => {
+                // The hosts hand every prompt the CLI never took back to the box.
+                (self.steers, self.sent) = (Vec::new(), HashMap::new());
                 // Nothing follows an exit: what the CLI said of the turn goes out first.
                 if let Some(failure) = self.failure.take() {
                     self.out(&mut out, ChatEvent::Failure { failure });
@@ -241,6 +294,19 @@ impl Steps {
         out
     }
 
+    /// The steer a prompt's end names when agy never wrote it as a user step, as a last read finds: it never joined the
+    /// conversation.
+    fn unwritten_steer(&mut self, event: &ChatEvent, out: &mut Vec<ChatEvent>) -> Option<PromptId> {
+        let ChatEvent::Prompt { prompt, stage: PromptStage::Completed | PromptStage::Cancelled } = event else { return None };
+        self.sent.remove(prompt);
+        if !self.steers.iter().any(|s| s.prompt == *prompt) {
+            return None;
+        }
+        self.read(Read::Some, out);
+        let at = self.steers.iter().position(|s| s.prompt == *prompt)?;
+        Some(self.steers.remove(at).prompt)
+    }
+
     /// Queues `event` for the sink and folds it as the hosts will: their fold starts over once the file holds the turn.
     fn out(&mut self, out: &mut Vec<ChatEvent>, event: ChatEvent) {
         self.live.apply(&event);
@@ -250,10 +316,9 @@ impl Steps {
         out.push(event);
     }
 
-    /// Reads the steps agy added: user steps name the prompts it took, in order, and each finished planner step settles
-    /// the live blocks it holds (`settle_held`), whenever the read comes. At the end of a turn or detached stretch every
-    /// live block left settles on its newest answering step, and a turn's prompt with no user step of its own (a steer
-    /// agy folded in) shares the turn's.
+    /// Reads the steps agy added: user steps name the prompts it took, in order, a steer by its own step (`Steer`),
+    /// and each finished planner step settles the live blocks it holds (`settle_held`), whenever the read comes. At the
+    /// end of a turn or detached stretch every live block left settles on its newest answering step.
     fn read(&mut self, read: Read, out: &mut Vec<ChatEvent>) {
         let ending = read == Read::Ending;
         let Ok(cid) = uuid::Uuid::parse_str(self.session.as_str()) else { return };
@@ -262,9 +327,9 @@ impl Steps {
         }
         // From the oldest planner row agy was still writing, else the newest row read.
         let from = self.unfinished.first().map_or(self.read, |&idx| Some(idx - 1).min(self.read));
-        let rows = self.steps_after(from);
+        let rows = self.rows_after(from);
         let uuid_of = |s: &AgyStep| agy_step_uuid(cid, u64::try_from(s.idx).unwrap_or_default()).to_string();
-        for row in rows {
+        for steps::Row { step: row, said } in rows {
             let again = self.read.is_some_and(|read| row.idx <= read);
             if again && !self.unfinished.contains(&row.idx) {
                 continue;
@@ -274,7 +339,7 @@ impl Steps {
                 !matches!(row.step_type, AgyStep::USER_INPUT | AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE);
             self.read = self.read.max(Some(row.idx));
             if row.step_type == AgyStep::USER_INPUT {
-                self.users.push_back((row.idx, uuid_of(&row)));
+                self.users.push_back((row.idx, uuid_of(&row), said.unwrap_or_default()));
             } else if answers && !again {
                 self.answer = Some(uuid_of(&row));
             }
@@ -292,16 +357,11 @@ impl Steps {
         }
         let mut settles = Vec::new();
         let named = self.users.len().min(self.unnamed.len());
-        for ((_, uuid), prompt) in self.users.drain(..named).zip(self.unnamed.drain(..named)) {
-            self.turn.iter_mut().filter(|t| t.prompts.contains(&prompt)).for_each(|t| t.last_user = Some(uuid.clone()));
+        for ((_, uuid, _), prompt) in self.users.drain(..named).zip(self.unnamed.drain(..named)) {
             settles.push(ChatEvent::PromptSettled { prompt, uuid });
         }
+        self.take_in_steers(&mut settles);
         if let Some(turn) = self.turn.as_ref().filter(|_| ending) {
-            for prompt in turn.prompts.iter().filter(|p| self.unnamed.contains(p)) {
-                if let Some(uuid) = &turn.last_user {
-                    settles.push(ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: uuid.clone() });
-                }
-            }
             // A prompt of an ended turn with no user step never gets one: the next turn's is not its.
             self.unnamed.retain(|p| !turn.prompts.contains(p));
         }
@@ -325,6 +385,24 @@ impl Steps {
         }
     }
 
+    /// Takes each steer in whose user step was read: it joins the turn here, after every block streamed before its step
+    /// was found, and is named by that step.
+    fn take_in_steers(&mut self, settles: &mut Vec<ChatEvent>) {
+        if self.steers.is_empty() {
+            return;
+        }
+        for (idx, uuid, said) in std::mem::take(&mut self.users) {
+            let Some(at) = self.steers.iter().position(|s| s.written_as(idx, &said)) else {
+                self.users.push_back((idx, uuid, said));
+                continue;
+            };
+            let prompt = self.steers.remove(at).prompt;
+            self.turn.iter_mut().for_each(|t| t.prompts.push(prompt.clone()));
+            settles.push(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Steered });
+            settles.push(ChatEvent::PromptSettled { prompt, uuid });
+        }
+    }
+
     /// The turn's prompt RPC replied: the failure its last step shows, read with the stop reason the CLI's own failure
     /// stands for, else what the CLI reported. A stopped turn failed at nothing.
     fn turn_ended(&mut self, interrupted: bool) -> Option<TurnFailure> {
@@ -332,7 +410,7 @@ impl Steps {
         if interrupted || !self.begun {
             return reported;
         }
-        let rows = self.steps_after(turn.baseline);
+        let rows: Vec<AgyStep> = self.rows_after(turn.baseline).into_iter().map(|r| r.step).collect();
         let stop = if reported.as_ref().is_some_and(|f| f.kind == TurnFailure::QUOTA_EXHAUSTED) { "refusal" } else { "end_turn" };
         let Some(mut failure) = classify_agy_turn(turn.baseline.unwrap_or(-1), &rows, stop, now_ms()) else { return reported };
         failure.prompts = reported.map(|r| r.prompts).filter(|p| !p.is_empty()).unwrap_or(turn.prompts);
@@ -340,12 +418,12 @@ impl Steps {
     }
 
     /// The rows after `baseline`; a database agy has not created yet holds none.
-    fn steps_after(&self, baseline: Option<i64>) -> Vec<AgyStep> {
+    fn rows_after(&self, baseline: Option<i64>) -> Vec<steps::Row> {
         let db = self.db();
         if !db.is_file() {
             return Vec::new();
         }
-        steps::steps_after(&db, baseline).unwrap_or_else(|err| {
+        steps::rows_after(&db, baseline).unwrap_or_else(|err| {
             eprintln!("ccm-core: reading agy's steps for {}: {err}", self.session);
             Vec::new()
         })

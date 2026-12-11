@@ -83,12 +83,96 @@ fn a_steer_needs_agy_1_5_and_replies_can_come_in_any_order() {
     let mut t = opened("1.5.0");
     input(&mut t, prompt("p1", "hi"));
     let steer = input(&mut t, prompt("p2", "more"));
-    assert_eq!(steer.events, [ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Steered }]);
+    assert_eq!(
+        steer.events,
+        [ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Queued }],
+        "agy holds a steer until its next model call: only its user step takes it in (reconcile)"
+    );
     // The newer prompt answers first here; the turn ends only with the last reply.
     let first = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})), 0);
     assert!(!first.events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { .. })));
     let last = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
     assert_eq!(last.events.iter().filter(|e| matches!(e, ChatEvent::TurnEnded { ok: true, .. })).count(), 1);
+}
+
+fn chunk(text: &str) -> String {
+    update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+}
+
+/// The stream's text blocks as `(index, text)`, in order.
+fn texts(events: &[ChatEvent]) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for e in events {
+        match e {
+            ChatEvent::BlockStart { index, .. } => out.push((*index, String::new())),
+            ChatEvent::Delta { index, text, .. } => {
+                if let Some(b) = out.iter_mut().find(|(i, _)| i == index) {
+                    b.1.push_str(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// As agy 1.5.27 does: the steered-over RPC hands over at once, the rest of the reply streams, its model call ends with
+/// `usage_update`, and only then is the steer answered, in a block of its own.
+#[test]
+fn a_steers_reply_opens_a_block_after_the_reply_it_steered_ends() {
+    let mut t = opened("1.5.27");
+    input(&mut t, prompt("p1", "count"));
+    let mut events = t.on_line(&chunk("1\n2\n"), 0).events;
+    input(&mut t, prompt("p2", "stop counting"));
+    for l in [
+        line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})),
+        chunk("3\n4"),
+        update(json!({"sessionUpdate": "usage_update", "used": 9776, "size": 1048576})),
+        chunk("\n\nsteered"),
+    ] {
+        events.extend(t.on_line(&l, 0).events);
+    }
+    assert!(t.in_turn(), "the handoff reply is no turn's end");
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Prompt { .. } | ChatEvent::TurnEnded { .. })), "{events:#?}");
+    assert_eq!(texts(&events), [(0, "1\n2\n3\n4".to_owned()), (1, "\n\nsteered".to_owned())]);
+    let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})), 0);
+    let completed = |p: &str| ChatEvent::Prompt { prompt: PromptId(p.into()), stage: PromptStage::Completed };
+    assert!(end.events.contains(&completed("p1")) && end.events.contains(&completed("p2")), "{:#?}", end.events);
+
+    // A steer sent right after a model call ended (nothing streamed since) still gets a block of its own.
+    let mut t = opened("1.5.27");
+    input(&mut t, prompt("p1", "count"));
+    let mut events = t.on_line(&chunk("1\n2"), 0).events;
+    events.extend(t.on_line(&update(json!({"sessionUpdate": "usage_update", "used": 9776, "size": 1048576})), 0).events);
+    events.extend(input(&mut t, prompt("p2", "stop counting")).events);
+    events.extend(t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0).events);
+    events.extend(t.on_line(&chunk("steered"), 0).events);
+    assert_eq!(texts(&events), [(0, "1\n2".to_owned()), (1, "steered".to_owned())]);
+
+    // With no steer, a model call's end leaves the block open.
+    let mut t = opened("1.5.27");
+    input(&mut t, prompt("p1", "count"));
+    let mut events = t.on_line(&chunk("1"), 0).events;
+    events.extend(t.on_line(&update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})), 0).events);
+    events.extend(t.on_line(&chunk("2"), 0).events);
+    assert_eq!(texts(&events), [(0, "12".to_owned())]);
+}
+
+/// agy refuses a steer while the turn waits on a card (-32603 "Can't add this prompt …"): it goes back, and the turn
+/// runs on under its own prompt.
+#[test]
+fn a_steer_agy_refuses_goes_back_and_leaves_the_turn_running() {
+    let mut t = opened("1.5.27");
+    input(&mut t, prompt("p1", "sleep"));
+    input(&mut t, prompt("p2", "also"));
+    let refused = "Can't add this prompt to session s-1: the running prompt is waiting for a permission or question answer";
+    let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32603, "message": refused}})), 0);
+    assert!(out.events.contains(&ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Cancelled }));
+    assert!(out.events.iter().any(|e| matches!(e, ChatEvent::Refused { reason, .. } if reason.contains("Can't add this prompt"))));
+    assert!(t.in_turn() && !out.events.iter().any(|e| matches!(e, ChatEvent::TurnEnded { .. } | ChatEvent::Failure { .. })));
+    let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
+    let stages: Vec<&ChatEvent> = end.events.iter().filter(|e| matches!(e, ChatEvent::Prompt { .. })).collect();
+    assert_eq!(stages, [&ChatEvent::Prompt { prompt: PromptId("p1".into()), stage: PromptStage::Completed }]);
 }
 
 #[test]

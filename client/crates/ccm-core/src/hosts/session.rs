@@ -127,7 +127,7 @@ impl Session {
 
     /// `cached` is the provider's info, answered when the session has none of its own.
     pub(super) fn snapshot(&self, phase: HostPhase, cached: Option<&ChatInfo>) -> ChatSnapshot {
-        let prompts: Vec<_> = self.queue.prompts().iter().map(|p| (p.id.clone(), p.text.clone(), stage(p.stage))).collect();
+        let prompts: Vec<_> = self.queue.prompts().iter().filter_map(|p| Some((p.id.clone(), p.text.clone(), stage(p.stage)?))).collect();
         let mut stream = stream(&self.live);
         let names = self.named.iter().filter(|(id, _)| prompts.iter().any(|(p, _, _)| p == id));
         stream.extend(names.map(|(prompt, uuid)| ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: uuid.clone() }));
@@ -148,11 +148,13 @@ impl Session {
     }
 }
 
-fn stage(stage: Stage) -> PromptStage {
+/// A prompt's stage as a snapshot lists it; none for one on its way back to the box.
+fn stage(stage: Stage) -> Option<PromptStage> {
     match stage {
-        Stage::Held | Stage::Sending => PromptStage::Sending,
-        Stage::Queued => PromptStage::Queued,
-        Stage::Taken => PromptStage::Started,
+        Stage::Held | Stage::Sending => Some(PromptStage::Sending),
+        Stage::Queued => Some(PromptStage::Queued),
+        Stage::Taken => Some(PromptStage::Started),
+        Stage::Returning => None,
     }
 }
 

@@ -20,13 +20,15 @@ use crate::state::{State, display_name};
 use crate::tokens::Theme;
 use crate::tokens::chat::RECENT_SESSIONS;
 
-/// A queue tray's row: the prompt, its text, whether the CLI is taking it now, and whether a window asked for it back
-/// (Edit, Withdraw or ↑) and waits for the host's answer.
+/// A queue tray's row: the prompt, its text, whether the CLI is taking it now, whether it is an Agy steer agy holds
+/// until its next model call (agy gives none back), and whether a window asked for it back (Edit, Withdraw or ↑) and
+/// waits for the host's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     pub prompt: PromptId,
     pub text: String,
     pub sending: bool,
+    pub steering: bool,
     pub taking: bool,
 }
 
@@ -117,11 +119,13 @@ impl State {
     /// The queue tray's rows, oldest first.
     pub fn chat_queued(&self) -> Vec<Queued> {
         let Some(chat) = self.chat() else { return Vec::new() };
+        let agy = self.chat_provider() == Some(Provider::Agy);
         chat.queued()
             .map(|p| Queued {
                 prompt: p.prompt.clone(),
                 text: p.text.clone(),
                 sending: p.stage == PromptStage::Sending,
+                steering: agy && p.stage == PromptStage::Queued,
                 taking: chat.taking.contains(&p.prompt),
             })
             .collect()

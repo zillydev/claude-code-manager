@@ -3,6 +3,7 @@
 //! for the event itself, bounded by a deadline a passing run never reaches.
 
 mod agy;
+mod agy_steer;
 mod agy_steps;
 mod background;
 mod disk_sync;

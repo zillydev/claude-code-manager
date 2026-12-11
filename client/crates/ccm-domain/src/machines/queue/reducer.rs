@@ -96,7 +96,16 @@ impl Queue {
             QueueInput::Submit { prompt, text, images } => {
                 self.draft.clear();
                 self.recall = None;
-                let pending = Pending { id: prompt, text, images, stage: Stage::Held, behind: false, taken_ms: None, withdrawing: false };
+                let pending = Pending {
+                    id: prompt,
+                    text,
+                    images,
+                    stage: Stage::Held,
+                    behind: false,
+                    taken_ms: None,
+                    steered: false,
+                    withdrawing: false,
+                };
                 self.prompts.push(pending);
             }
             QueueInput::SendNow => self.send_now(None, &mut out),
@@ -123,8 +132,11 @@ impl Queue {
                 self.running = false;
                 self.turn.clear();
                 self.turn_ended = false;
-                // Idle means no turn: nothing taken can be put back any more.
+                // Idle means no turn: nothing taken can be put back any more, and what Agy let go goes back together.
+                let (returning, rest) = std::mem::take(&mut self.prompts).into_iter().partition(|p| p.stage == Stage::Returning);
+                self.prompts = rest;
                 self.prompts.retain(|p| p.stage != Stage::Taken);
+                self.give_back(returning, out);
             }
             ChatEvent::Run { .. } => self.running = true,
             ChatEvent::Prompt { prompt, stage } => self.stage(&prompt, stage, now_ms, out),
@@ -160,6 +172,8 @@ impl Queue {
         let Some(at) = self.prompts.iter().position(|p| &p.id == id && p.stage != Stage::Held) else { return };
         match stage {
             PromptStage::Sending => {}
+            // A steer is the turn's for good: a `Queued` heard after it (a host's late word) never puts it back.
+            PromptStage::Queued if self.prompts[at].steered => {}
             PromptStage::Queued => {
                 let p = &mut self.prompts[at];
                 if p.stage == Stage::Taken {
@@ -176,6 +190,7 @@ impl Queue {
             PromptStage::Started | PromptStage::Steered => {
                 let p = &mut self.prompts[at];
                 p.stage = Stage::Taken;
+                p.steered |= stage == PromptStage::Steered;
                 p.withdrawing = false;
                 p.taken_ms.get_or_insert(now_ms);
                 self.running = true;
@@ -184,6 +199,11 @@ impl Queue {
             }
             PromptStage::Completed => {
                 self.prompts.remove(at);
+                self.disarm(id);
+            }
+            // Agy names each prompt of an ended turn on its own: those it never took go back together once it is idle.
+            PromptStage::Cancelled if self.caps.provider == Provider::Agy && self.turn_ended && self.prompts[at].stage != Stage::Taken => {
+                self.prompts[at].stage = Stage::Returning;
                 self.disarm(id);
             }
             PromptStage::Cancelled => {
@@ -240,7 +260,7 @@ impl Queue {
             Stage::Held => true,
             // Claude queues every prompt it reads; one sent idle is its next turn, not a queue row to take back.
             Stage::Queued => self.caps.provider != Provider::Agy && p.behind && !p.withdrawing,
-            Stage::Sending | Stage::Taken => false,
+            Stage::Sending | Stage::Taken | Stage::Returning => false,
         }
     }
 

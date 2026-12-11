@@ -126,6 +126,21 @@ pub fn step(db: &rusqlite::Connection, idx: i64, step_type: i64, status: i64) {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// A user step holding `words`, as agy writes one for each prompt it takes (`step_payload` 19 → 2).
+pub fn user(db: &rusqlite::Connection, idx: i64, words: &str) {
+    let payload = crate::field(19, &crate::field(2, words.as_bytes()));
+    db.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?1, 14, 3, ?2)", rusqlite::params![idx, payload])
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A user step of `images` images and no text, as agy writes an image-only prompt (19 → 9 per image, no 2).
+pub fn images_only(db: &rusqlite::Connection, idx: i64, images: usize) {
+    let image = crate::field(9, &crate::field(1, b"image/png"));
+    let payload = crate::field(19, &image.repeat(images));
+    db.execute("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?1, 14, 3, ?2)", rusqlite::params![idx, payload])
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
 /// A finished planner row holding `blocks`, its payload as agy writes it: 20 holds 3 the thinking, 1 the text and 7[]
 /// the calls, each by its id (1).
 pub fn planner(db: &rusqlite::Connection, idx: i64, blocks: &[StepBlock]) {
@@ -216,10 +231,11 @@ fn a_steer_is_named_by_its_own_user_step_and_a_crash_still_names_what_ran() {
     host.say(ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
     let steer = h.send(&s, MAIN, "steer");
-    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Steered });
-    for (idx, step_type) in [(1, 14), (2, 15), (3, 14), (4, 15)] {
-        step(&db, idx, step_type, 3);
-    }
+    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Queued });
+    user(&db, 1, "first");
+    step(&db, 2, 15, 3);
+    user(&db, 3, "steer");
+    step(&db, 4, 15, 3);
     host.say(ended());
     let cid = uuid::Uuid::parse_str(s.as_str()).unwrap_or_else(|e| panic!("{e}"));
     let named = |prompt: &ccm_domain::backend::chat::PromptId, idx| ChatEvent::PromptSettled {
@@ -228,6 +244,8 @@ fn a_steer_is_named_by_its_own_user_step_and_a_crash_still_names_what_ran() {
     };
     let events = h.chats(&s);
     assert!(events.contains(&named(&first, 1)) && events.contains(&named(&steer, 3)), "{events:#?}");
+    let steered = events.iter().position(|e| *e == ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Steered });
+    assert!(steered.is_some() && steered < events.iter().position(|e| *e == named(&steer, 3)), "taken in, then named: {events:#?}");
 
     let next_prompt = h.send(&s, MAIN, "cut short");
     host.say(ChatEvent::Prompt { prompt: next_prompt.clone(), stage: PromptStage::Started });

@@ -172,6 +172,75 @@ fn agy_steers_from_1_5_0_and_holds_before() {
     assert_eq!(event(&mut old, turn_ended()), vec![write("c", false)]);
 }
 
+/// A steer is agy's from its send: nothing takes it back while agy holds it, and one agy never took in (`Cancelled`
+/// before `Steered`) returns to the box.
+#[test]
+fn an_agy_steer_agy_holds_is_never_withdrawable_and_comes_back_if_never_taken_in() {
+    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    assert_eq!(submit(&mut q, "b"), vec![write("b", true)], "written mid-turn at once");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert!(q.withdrawable().is_empty());
+    assert!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 3).is_empty(), "no withdraw reaches agy");
+    stage(&mut q, "b", PromptStage::Steered);
+    assert!(q.withdrawable().is_empty());
+
+    submit(&mut q, "c");
+    stage(&mut q, "c", PromptStage::Queued);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Cancelled);
+    stage(&mut q, "b", PromptStage::Cancelled);
+    assert!(stage(&mut q, "c", PromptStage::Cancelled).is_empty(), "back with the rest of its turn's, once idle");
+    assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["c"])], "only the steer agy never took");
+}
+
+/// A `Queued` heard after a prompt's `Steered` (the reconciler took the steer in on the read its queuing ran) never puts
+/// it back: it is the turn's.
+#[test]
+fn a_steer_heard_queued_after_it_was_steered_stays_the_turns() {
+    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Steered);
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(q.prompts()[1].stage, Stage::Taken);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Completed);
+    assert!(event(&mut q, ChatEvent::Run { run: RunState::Idle }).is_empty());
+    assert!(q.prompts().is_empty(), "nothing of the turn is left waiting: {:?}", q.prompts());
+
+    // Claude still puts a started prompt back behind the turn.
+    let mut q = Queue::new(Capabilities::claude());
+    submit(&mut q, "a");
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Started);
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(q.prompts()[1].stage, Stage::Queued);
+}
+
+/// Agy names each prompt of an ended turn in its own event: two steers it never took go back as one hand-back, oldest
+/// first, ahead of the draft, never the later one first.
+#[test]
+fn agy_steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
+    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    for raw in ["first", "second"] {
+        submit(&mut q, raw);
+        stage(&mut q, raw, PromptStage::Queued);
+    }
+    q.apply(QueueInput::EditDraft { text: "typing".into() }, 3);
+    event(&mut q, ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
+    for raw in ["a", "first", "second"] {
+        assert!(stage(&mut q, raw, PromptStage::Cancelled).is_empty(), "{raw}");
+    }
+    assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["first", "second"])]);
+    assert_eq!(q.draft(), "text first\n\ntext second\n\ntyping");
+    assert!(q.prompts().is_empty());
+}
+
 #[test]
 fn agy_stop_writes_nothing_until_the_prompt_replies() {
     let mut q = Queue::new(Capabilities::agy(Some("1.5.0")));
