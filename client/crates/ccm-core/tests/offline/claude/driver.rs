@@ -15,7 +15,7 @@ use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::{Provider, SessionId};
 use serde_json::json;
 
-use crate::cli::{REPLAY, claude_trace, logged_until, path};
+use crate::cli::{REPLAY, claude_trace, logged, logged_until, path};
 use crate::{NEVER, ended};
 
 /// A fresh session's spec for a replay of `turn-reply` in `dir`: `config/` its `CLAUDE_CONFIG_DIR`, `work/` its folder.
@@ -212,6 +212,74 @@ fn a_denied_permission_fails_only_its_call() {
     let sent = answer_sent(&log, &card.id);
     assert_eq!(sent["behavior"], "deny", "{sent}");
     assert!(sent["message"].as_str().is_some_and(|m| m.ends_with("not in this folder")), "the user's reason reaches Claude: {sent}");
+}
+
+/// A replay of `trace` logging its stdin to `dir/stdin.jsonl`, with Settings' skip of even protected prompts `on`.
+fn skipping(trace: &str, dir: &Path, on: bool) -> (Host, PathBuf) {
+    let log = dir.join("stdin.jsonl");
+    let host = Host::replay_with(trace, &["--log".into(), path(&log)], |spec| spec.permissions.auto_approve = on);
+    (host, log)
+}
+
+/// A logged answer to a `can_use_tool` request.
+fn tool_answer(line: &serde_json::Value) -> bool {
+    line["type"] == "control_response" && line["response"]["response"]["behavior"].is_string()
+}
+
+fn waits(e: &ChatEvent) -> bool {
+    matches!(e, ChatEvent::Request { .. } | ChatEvent::Run { run: RunState::RequiresAction })
+}
+
+/// The recorded safety check (a removal under `/Volumes`, in bypass mode) is allowed with its input, as the user's
+/// Allow would be, before any card or waiting state reaches the sink.
+#[test]
+fn skipping_protected_prompts_allows_a_safety_check_with_no_card() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (mut host, log) = skipping("requests-guard", dir.path(), true);
+    host.send("rm", false);
+    let turn = host.until("the turn's end", ended);
+    assert!(!turn.iter().any(waits), "never a card or a waiting session: {turn:?}");
+    let lines = logged_until(&log, "the grant", tool_answer);
+    let sent = lines.iter().find(|l| tool_answer(l)).map(|l| l["response"]["response"].clone()).unwrap_or_default();
+    let input = json!({ "command": "rm -rf /Volumes/ccm-probe-missing", "description": "Remove the ccm-probe-missing path as instructed" });
+    assert_eq!(sent, json!({ "behavior": "allow", "updatedInput": input }));
+}
+
+/// Skipping protected prompts never answers a question: the card still waits for the user's pick.
+#[test]
+fn skipping_protected_prompts_still_asks_a_question() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (mut host, log) = skipping("question", dir.path(), true);
+    host.send("ask", false);
+    let events = host.until("the question", |e| matches!(e, ChatEvent::Request { .. }));
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Run { run: RunState::RequiresAction })), "the session waits: {events:?}");
+    let Some(ChatEvent::Request { card }) = events.last() else { panic!() };
+    assert!(matches!(&card.body, RequestBody::Questions { .. }), "{card:?}");
+    assert!(!logged(&log).iter().any(tool_answer), "nothing answered before the user");
+    let RequestBody::Questions { questions } = &card.body else { panic!() };
+    let pick = Answer { chosen: vec!["Tea".into()], typed: None };
+    host.input(DriverInput::Answer {
+        card: card.clone(),
+        answer: RequestAnswer::Answers { answers: vec![(questions[0].key.clone(), pick)] },
+    });
+    host.until("the turn's end", ended);
+    assert_eq!(answer_sent(&log, &card.id)["updatedInput"]["answers"], json!({ "Tea or coffee?": "Tea" }));
+}
+
+/// With the setting off, the same safety check is a Permission card the user answers.
+#[test]
+fn without_skipping_a_safety_check_waits_on_its_card() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (mut host, log) = skipping("requests-guard", dir.path(), false);
+    host.send("rm", false);
+    let events = host.until("the permission", |e| matches!(e, ChatEvent::Request { .. }));
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Run { run: RunState::RequiresAction })), "the session waits: {events:?}");
+    let Some(ChatEvent::Request { card }) = events.last() else { panic!() };
+    assert!(matches!(&card.body, RequestBody::Permission(p) if p.tool == "Bash"), "{card:?}");
+    assert!(!logged(&log).iter().any(tool_answer), "nothing answered before the user");
+    host.input(DriverInput::Answer { card: card.clone(), answer: RequestAnswer::Permit { option: "allow".into(), reason: None } });
+    host.until("the turn's end", ended);
+    assert_eq!(answer_sent(&log, &card.id)["behavior"], "allow");
 }
 
 #[test]

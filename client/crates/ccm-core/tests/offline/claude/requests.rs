@@ -1,9 +1,10 @@
 //! Questions and permissions: the cards built from Claude's `can_use_tool`, the answers written back (as the recorded
-//! sessions wrote them), the requests answered without the user, and answers matched by id.
+//! sessions wrote them), the requests answered without the user (with Settings' skip of protected prompts, the tool
+//! permissions bypass mode still asks), and answers matched by id.
 
 use ccm_core::claude::Translator;
 use ccm_core::driver::{DriverError, DriverInput};
-use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::backend::chat::{ChatEvent, RunState};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard};
 use ccm_domain::machines::request::{
     AnswerPayload, RawClaudePermission, RawOption, RawQuestion, RawToolInput, claude_permission, claude_question, payload,
@@ -291,4 +292,159 @@ fn a_question_dismissed_with_a_stop_ends_the_turn() {
     let line = parsed(&line.unwrap_or_else(|e| panic!("{e}"))[0]);
     let body = json!({ "behavior": "deny", "message": "The user dismissed the question without answering.", "interrupt": true });
     assert_eq!(line["response"]["response"], body);
+}
+
+/// A translator past its init burst whose Claude runs in `mode` (as a turn's `init` says), skipping protected prompts
+/// when `skip`.
+fn in_mode(skip: bool, mode: &str) -> Translator {
+    let mut t = Translator::new(&recording("question").session(), None);
+    if skip {
+        t = t.skips_protected_prompts();
+    }
+    t.start();
+    fed(&mut t, json!({ "type": "system", "subtype": "init", "permissionMode": mode }));
+    t
+}
+
+fn can_use_tool(tool: &str, input: Value) -> Value {
+    json!({ "subtype": "can_use_tool", "tool_name": tool, "input": input })
+}
+
+#[test]
+fn skipping_protected_prompts_grants_only_tool_permissions_in_bypass_mode() {
+    let rm = json!({ "command": "rm -rf \"$(cat list)\"", "description": "Remove the listed paths" });
+    let check = json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": rm, "decision_reason_type": "safetyCheck",
+        "decision_reason": "Claude Code can't rule out a dangerous removal", "classifier_approvable": false });
+    let mut t = in_mode(true, "bypassPermissions");
+    let (events, replies) = fed(&mut t, ask("g1", check));
+    assert!(events.is_empty(), "no card: {events:?}");
+    let allow = json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": "g1", "response": { "behavior": "allow", "updatedInput": rm } } });
+    assert_eq!(replies, [allow], "the user's Allow, input and all");
+    let (events, replies) = fed(&mut t, ask("g2", json!({ "subtype": "can_use_tool", "tool_name": "Edit" })));
+    assert!(events.is_empty() && replies[0]["response"]["response"] == json!({ "behavior": "allow", "updatedInput": {} }));
+    let echo = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "g1" } });
+    assert!(fed(&mut t, echo).0.is_empty(), "a grant's echo settles no card");
+
+    let questions = json!({ "questions": [{ "question": "Q?", "options": [{ "label": "A" }] }] });
+    let interactive = [
+        can_use_tool("AskUserQuestion", questions),
+        can_use_tool("AskUserQuestion", json!({ "questions": "unparsed" })),
+        can_use_tool("ExitPlanMode", json!({ "plan": "1. do it" })),
+        can_use_tool("EnterPlanMode", json!({})),
+        json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": {}, "requires_user_interaction": true }),
+    ];
+    for (i, request) in interactive.into_iter().enumerate() {
+        let (events, replies) = fed(&mut t, ask(&format!("u{i}"), request.clone()));
+        assert!(replies.is_empty() && matches!(events.as_slice(), [ChatEvent::Request { .. }]), "{request}: {events:?} {replies:?}");
+    }
+    let elicit = json!({ "subtype": "elicitation", "mcp_server_name": "s", "message": "Sign in?" });
+    let (events, replies) = fed(&mut t, ask("e1", elicit));
+    assert!(
+        events.is_empty() && replies[0]["response"]["response"]["action"] == "decline",
+        "an elicitation is still declined: {replies:?}"
+    );
+
+    for (mut t, why) in [
+        (in_mode(false, "bypassPermissions"), "the setting is off"),
+        (in_mode(true, "default"), "default mode asks by the user's choice"),
+        (in_mode(true, "plan"), "plan mode asks by the user's choice"),
+    ] {
+        let (events, replies) = fed(&mut t, ask("p1", can_use_tool("Bash", json!({ "command": "rm -rf x" }))));
+        assert!(replies.is_empty() && matches!(events.as_slice(), [ChatEvent::Request { .. }]), "{why}: {events:?}");
+    }
+}
+
+/// A user's own `permissions.ask` rule outranks the skip: it still asks in bypass mode. A safety check Claude starts
+/// on deny is still the skip's to grant.
+#[test]
+fn skipping_protected_prompts_never_grants_an_ask_rule() {
+    let rm = json!({ "command": "rm -rf build" });
+    let mut t = in_mode(true, "bypassPermissions");
+    let ruled = [
+        json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": rm, "decision_reason_type": "rule" }),
+        json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": rm, "matched_ask_rule": "Bash(rm:*)" }),
+    ];
+    for (i, request) in ruled.into_iter().enumerate() {
+        let (events, replies) = fed(&mut t, ask(&format!("r{i}"), request.clone()));
+        assert!(replies.is_empty() && matches!(events.as_slice(), [ChatEvent::Request { .. }]), "{request}: {events:?} {replies:?}");
+    }
+    let check = json!({ "subtype": "can_use_tool", "tool_name": "Bash", "input": rm, "decision_reason_type": "safetyCheck",
+        "default_to_no": true, "matched_ask_rule": "" });
+    let (events, replies) = fed(&mut t, ask("s1", check));
+    assert!(events.is_empty() && replies[0]["response"]["response"]["behavior"] == "allow", "{events:?} {replies:?}");
+}
+
+/// The id of the one control request `lines` hold.
+fn request_id(lines: &[String]) -> String {
+    let [line] = lines else { panic!("{lines:?}") };
+    parsed(line)["request_id"].as_str().unwrap_or_default().to_string()
+}
+
+/// `set_permission_mode`'s reply names the mode Claude took, which is the one the skip goes by, not the one asked.
+#[test]
+fn the_mode_claude_says_it_took_decides_a_grant() {
+    for (said, granted) in [(Some("default"), false), (Some("bypassPermissions"), true), (None, true)] {
+        let mut t = in_mode(true, "plan");
+        let id = request_id(&t.input(DriverInput::SetMode { mode: "bypassPermissions".into() }).unwrap_or_else(|e| panic!("{e}")));
+        let body = said.map_or_else(|| json!({}), |mode| json!({ "mode": mode }));
+        let answer = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": body } });
+        let (events, _) = fed(&mut t, answer);
+        let shown = events.iter().find_map(|e| if let ChatEvent::Settings(a) = e { a.mode.clone() } else { None });
+        assert_eq!(shown.as_deref(), Some(said.unwrap_or("bypassPermissions")), "{said:?}: {events:?}");
+        let (events, replies) = fed(&mut t, ask("p1", can_use_tool("Bash", json!({ "command": "rm -rf x" }))));
+        assert_eq!((events.is_empty(), replies.len()), (granted, usize::from(granted)), "{said:?}: {events:?}");
+    }
+}
+
+/// Claude's wait is held across the lines between it and its ask, flushed just before a card and dropped by a grant,
+/// a new run state, a withdrawal or the turn's end; a crash while it is held is still a crash mid-turn.
+#[test]
+fn a_held_wait_shows_only_with_its_card() {
+    let waiting = json!({ "type": "system", "subtype": "session_state_changed", "state": "requires_action" });
+    let running = json!({ "type": "system", "subtype": "session_state_changed", "state": "running" });
+    let delta = json!({ "type": "stream_event", "event": { "type": "message_stop" } });
+    let status = json!({ "type": "system", "subtype": "status", "status": null });
+    let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1 });
+    let cancel = json!({ "type": "control_cancel_request", "request_id": "gone" });
+    let rm = || ask("g1", can_use_tool("Bash", json!({ "command": "rm -rf x" })));
+    let questions = json!({ "questions": [{ "question": "Q?", "options": [{ "label": "A" }] }] });
+    let waits = |events: &[ChatEvent]| events.iter().any(|e| matches!(e, ChatEvent::Run { run: RunState::RequiresAction }));
+
+    for (name, after) in [
+        ("a grant", vec![delta.clone(), status.clone(), rm()]),
+        ("running", vec![delta.clone(), running.clone()]),
+        ("the turn's end", vec![status.clone(), result.clone()]),
+        ("a withdrawal", vec![cancel.clone()]),
+    ] {
+        let mut t = in_mode(true, "bypassPermissions");
+        let mut events = fed(&mut t, waiting.clone()).0;
+        for v in after {
+            events.extend(fed(&mut t, v).0);
+        }
+        events.extend(fed(&mut t, delta.clone()).0);
+        assert!(!waits(&events), "{name} drops the wait: {events:?}");
+        assert_ne!(t.run(), RunState::RequiresAction, "{name}");
+    }
+
+    let mut t = in_mode(true, "bypassPermissions");
+    let mut events = fed(&mut t, waiting.clone()).0;
+    for v in [delta.clone(), status.clone()] {
+        events.extend(fed(&mut t, v).0);
+    }
+    assert!(!waits(&events), "held across lines that ask nothing: {events:?}");
+    let (events, _) = fed(&mut t, ask("q1", can_use_tool("AskUserQuestion", questions)));
+    assert!(
+        matches!(events.as_slice(), [ChatEvent::Run { run: RunState::RequiresAction }, ChatEvent::Request { .. }, ..]),
+        "the wait goes just before the card: {events:?}"
+    );
+
+    let mut t = in_mode(true, "bypassPermissions");
+    fed(&mut t, json!({ "type": "system", "subtype": "session_state_changed", "state": "idle" }));
+    fed(&mut t, waiting.clone());
+    assert_ne!(t.run(), RunState::Idle, "an exit now is one during a turn (a background agent's ask after idle)");
+
+    let mut off = in_mode(false, "bypassPermissions");
+    let (events, _) = fed(&mut off, waiting);
+    assert!(matches!(events.as_slice(), [ChatEvent::Run { run: RunState::RequiresAction }, ..]), "reported at once: {events:?}");
 }

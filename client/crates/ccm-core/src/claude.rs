@@ -3,7 +3,7 @@
 //!
 //! - `wire`: the argv and every line ccm writes, pure.
 //! - `Translator`: sans-IO. `DriverInput`s become stdin lines; each stdout line becomes `ChatEvent`s plus the replies
-//!   Claude waits on (an elicitation's decline, an error for a request ccm cannot serve).
+//!   Claude waits on (an elicitation's decline, a protected permission's grant, an error for a request ccm cannot serve).
 //! - `hostless`: one short run answering control requests with no session, which `probe` (Claude's models, commands
 //!   and version before any session of it runs) and `retitle` (a fresh title for any provider's session) ask through.
 //! - `title`: the `ai-title` ccm asks Claude to write for an untitled session, which `claude -p` never writes itself.
@@ -32,5 +32,6 @@ pub use translator::{Fed, Translator};
 /// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.
 pub const ENV: &[(&str, &str)] = &[("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")];
 
-/// Settings → Sessions → Claude's bypass: set to `1`, bypass permissions mode skips even the prompts it would still ask.
+/// Settings → Sessions → Claude's bypass: set to `1`, bypass permissions mode skips even the prompts it would still ask,
+/// except under `--permission-prompt-tool stdio`, where the driver grants them (`Translator::skips_protected_prompts`).
 pub const SKIP_PERMISSIONS_ENV: &str = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";

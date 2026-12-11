@@ -82,8 +82,9 @@ impl Translator {
                     }
                 }
             }
+            // Claude names the mode it took, which need not be the one asked.
             (Own::SetMode(mode), None) => {
-                self.mode = Some(mode);
+                self.mode = Some(str_at(body, "mode").map_or(mode, str::to_string));
                 out.push(self.settings());
             }
             (Own::Withdraw, None) if body.get("cancelled").and_then(Value::as_bool) == Some(false) => {

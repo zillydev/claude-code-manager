@@ -12,13 +12,16 @@ use serde_json::Value;
 use super::activity::Tracker;
 use super::info;
 use super::outcome::{Outcome, text_blocks};
-use super::requests::Requests;
+use super::requests::{self, Requests};
 use super::stream::Stream;
 use super::title::Title;
 use super::wire;
 use crate::driver::{DriverError, DriverInput};
 use crate::util::str_at;
 use answers::Own;
+
+/// The permission mode in which Claude asks only the prompts it protects (a removal it cannot rule out as dangerous).
+const BYPASS: &str = "bypassPermissions";
 
 /// What one stdout line stood for.
 #[derive(Debug, Default, PartialEq)]
@@ -59,6 +62,11 @@ pub struct Translator {
     title: Title,
     /// The run was started with `--model`, so what its settings apply is the pick, never the CLI's default.
     model_flag: bool,
+    /// Settings → Sessions → skip even protected prompts: in bypass mode a tool permission is allowed with no card.
+    skips_protected: bool,
+    /// Claude's `requires_action`, held while ccm may grant the ask it announces: shown just before a card, dropped by
+    /// a grant, a later run state, a withdrawal or the turn's end.
+    waiting: bool,
 }
 
 impl Translator {
@@ -84,12 +92,21 @@ impl Translator {
             activity: Tracker::default(),
             title: Title::default(),
             model_flag: false,
+            skips_protected: false,
+            waiting: false,
         }
     }
 
     /// The run was started with `--model`.
     pub fn with_model_flag(mut self) -> Translator {
         self.model_flag = true;
+        self
+    }
+
+    /// Allows the tool permissions Claude asks in bypass permissions mode for the user, so no protected prompt blocks
+    /// a run; questions and plans still ask.
+    pub fn skips_protected_prompts(mut self) -> Translator {
+        self.skips_protected = true;
         self
     }
 
@@ -196,9 +213,10 @@ impl Translator {
         self.live
     }
 
-    /// The run state Claude last reported (`session_state_changed`, or `initialize`'s `session_state`).
+    /// The run state Claude last reported (`session_state_changed`, or `initialize`'s `session_state`), a held wait
+    /// included, so an exit during it is one during a turn.
     pub fn run(&self) -> RunState {
-        self.run
+        if self.waiting { RunState::RequiresAction } else { self.run }
     }
 
     /// The CLI is gone: settles every block whose line Claude already wrote, so nothing it wrote leaves with the exit.
@@ -224,6 +242,7 @@ impl Translator {
             "assistant" if main => self.assistant(&v, out),
             "user" if main => self.outcome.user(&v, out),
             "result" => {
+                self.waiting = false;
                 self.stream.end_turn(out);
                 self.outcome.result(&v, out);
                 let description = self.title.turn_ended(&v);
@@ -247,6 +266,7 @@ impl Translator {
             }
             "control_request" => self.control_request(&v, out, &mut fed.replies),
             "control_cancel_request" => {
+                self.waiting = false;
                 if let Some(id) = str_at(&v, "request_id") {
                     self.requests.withdrawn(id, out);
                 }
@@ -314,19 +334,44 @@ impl Translator {
 
     fn control_request(&mut self, v: &Value, out: &mut Vec<ChatEvent>, replies: &mut Vec<String>) {
         let Some(id) = str_at(v, "request_id") else { return };
-        match v.get("request").and_then(|r| str_at(r, "subtype")) {
-            Some("can_use_tool") => self.requests.ask(v, out, replies),
+        let held = std::mem::take(&mut self.waiting);
+        let request = v.get("request");
+        match request.and_then(|r| str_at(r, "subtype")) {
+            Some("can_use_tool") if self.granting() && request.is_some_and(requests::grantable) => requests::grant(v, replies),
+            Some("can_use_tool") => {
+                let at = out.len();
+                self.requests.ask(v, out, replies);
+                if held && out.len() > at {
+                    self.run = RunState::RequiresAction;
+                    out.insert(at, ChatEvent::Run { run: self.run });
+                }
+            }
             Some("elicitation") => replies.push(wire::decline(id)),
             // Claude waits on every request it sends, so one ccm cannot serve is refused rather than left.
             other => replies.push(wire::error(id, &format!("unsupported control request: {}", other.unwrap_or("(none)")))),
         }
     }
 
+    /// Opted in and in bypass mode: the tool permissions Claude asks now are ccm's to grant.
+    fn granting(&self) -> bool {
+        self.skips_protected && self.mode.as_deref() == Some(BYPASS)
+    }
+
     fn system(&mut self, v: &Value, out: &mut Vec<ChatEvent>, now_ms: i64) {
         let Some(subtype) = str_at(v, "subtype") else { return };
+        // `permissionMode` (each turn's `init`) is the mode Claude runs in, which a plan approved in a turn may change.
+        if let Some(mode) = str_at(v, "permissionMode") {
+            self.mode = Some(mode.to_string());
+        }
         match subtype {
             "session_state_changed" => {
                 if let Some(run) = v.get("state").and_then(run_state) {
+                    // Claude says it waits before the ask it waits on: one ccm grants never shows the session waiting.
+                    self.waiting = false;
+                    if run == RunState::RequiresAction && self.granting() {
+                        self.waiting = true;
+                        return;
+                    }
                     self.run = run;
                     out.push(ChatEvent::Run { run });
                 }

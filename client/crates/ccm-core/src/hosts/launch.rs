@@ -34,8 +34,9 @@ pub struct Launch {
     pub claude_root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` for the CLI, when it is not Claude's default (a sandbox).
     pub claude_config_dir: Option<PathBuf>,
-    /// Settings → Sessions → Claude's bypass: a Claude host starts with `SKIP_PERMISSIONS_ENV=1`. Off adds nothing, so
-    /// a value the app inherited stays.
+    /// Settings → Sessions → Claude's bypass: a Claude host starts with `SKIP_PERMISSIONS_ENV=1` and `auto_approve`,
+    /// granting the prompts bypass mode still asks over `--permission-prompt-tool stdio` (which voids the variable). Off
+    /// adds nothing, so a value the app inherited stays.
     pub claude_skip_permissions: bool,
     /// The `HOME` agy reads its store from (`<home>/.gemini/antigravity-cli`): a session resumes iff
     /// `conversations/<id>.db` exists there.
@@ -168,14 +169,14 @@ impl Launch {
             ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
             ..self.base(provider, session, cwd)?
         };
-        if provider == Provider::Claude && self.claude_skip_permissions {
-            spec.env.push((SKIP_PERMISSIONS_ENV.to_owned(), "1".to_owned()));
-        }
         spec.permissions = match provider {
-            Provider::Claude => Permissions::default(),
+            Provider::Claude => Permissions { auto_approve: self.claude_skip_permissions, sandbox: false },
             Provider::Agy => Permissions { auto_approve: self.agy_config.auto_approve, sandbox: self.agy_config.sandbox },
             Provider::Codex => Permissions { auto_approve: self.codex_config.auto_approve, sandbox: self.codex_config.sandbox },
         };
+        if provider == Provider::Claude && spec.permissions.auto_approve {
+            spec.env.push((SKIP_PERMISSIONS_ENV.to_owned(), "1".to_owned()));
+        }
         if provider == Provider::Agy {
             if spec.permissions.auto_approve {
                 spec.program_args.push("--dangerously-skip-permissions".into());

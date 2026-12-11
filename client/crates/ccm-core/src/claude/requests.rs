@@ -41,7 +41,7 @@ impl Requests {
         if self.pending.iter().any(|p| p.card.id == id) {
             return;
         }
-        let input = request.get("input").filter(|i| i.is_object()).cloned().unwrap_or_else(|| json!({}));
+        let input = input_of(request);
         let agent = str_at(request, "agent_id").map(str::to_string);
         let question = (tool == "AskUserQuestion").then(|| questions(&input)).flatten().and_then(|q| claude_question(id, q, agent));
         let card = question.unwrap_or_else(|| claude_permission(id, permission(tool, request), tool_input(&input), input.to_string()));
@@ -90,6 +90,27 @@ impl Requests {
         let at = self.pending.iter().position(|p| p.card.id == id)?;
         Some(self.pending.remove(at))
     }
+}
+
+/// Allows a `can_use_tool` request with no card, as the user's Allow would answer it; `grantable` says which may be.
+pub(super) fn grant(v: &Value, replies: &mut Vec<String>) {
+    if let (Some(id), Some(request)) = (str_at(v, "request_id"), v.get("request")) {
+        replies.push(wire::allow(id, input_of(request)));
+    }
+}
+
+/// Whether a `can_use_tool` request is a tool permission ccm may answer for the user: never a question, a plan, a
+/// tool Claude marks as needing the user, or one the user's own `permissions.ask` rule asks about.
+pub(super) fn grantable(request: &Value) -> bool {
+    const INTERACTIVE: [&str; 3] = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
+    str_at(request, "tool_name").is_some_and(|tool| !INTERACTIVE.contains(&tool))
+        && request.get("requires_user_interaction").and_then(Value::as_bool) != Some(true)
+        && str_at(request, "decision_reason_type") != Some("rule")
+        && str_at(request, "matched_ask_rule").is_none_or(str::is_empty)
+}
+
+fn input_of(request: &Value) -> Value {
+    request.get("input").filter(|i| i.is_object()).cloned().unwrap_or_else(|| json!({}))
 }
 
 fn answer_line(pending: &Pending, answer: &RequestAnswer) -> Result<String, DriverError> {

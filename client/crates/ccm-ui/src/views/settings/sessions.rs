@@ -16,9 +16,10 @@ use crate::tokens::{Theme, Tone, ems, radii, size};
 /// `sessions.agy.executionMode`: Saved leaves agy its own `/config` choice.
 const AGY_MODES: &Options = &[("default", "Saved"), ("auto", "Auto"), ("accept-edits", "Accept edits"), ("plan", "Plan")];
 
-const SKIP_HINT: &str = "Starts Claude Code with CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1, so in bypass permissions mode \
-                         it no longer stops to ask about commands it cannot rule out as dangerous, such as some rm commands. \
-                         Applies to sessions started after the change.";
+const SKIP_HINT: &str = "In bypass permissions mode, Claude Code still asks before tool calls it protects, such as a removal it \
+                         cannot rule out as dangerous. With this on, the app approves those prompts for it, so runs are never \
+                         blocked on them; questions and plan approvals still ask you. Applies to sessions started after the \
+                         change.";
 const AGY_HINT: &str = "--mode, --dangerously-skip-permissions and --sandbox. Saved leaves the mode to the one chosen in agy's own \
                         /config. Plan mode still waits for you to review its plan. Applies to sessions started after the change.";
 

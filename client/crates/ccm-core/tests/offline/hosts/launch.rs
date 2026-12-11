@@ -58,6 +58,7 @@ fn claude_s_bypass_setting_reaches_only_claude_hosts_and_holds_from_the_next_sta
     }
     let [claude_host, agy_host, codex_host] = [next(&started), next(&started), next(&started)];
     assert!(claude_host.spec.env.contains(&bypass), "{:?}", claude_host.spec.env);
+    assert!(claude_host.spec.permissions.auto_approve, "the driver grants what --permission-prompt-tool stdio still asks");
     for spec in [&agy_host.spec, &codex_host.spec] {
         assert!(!spec.env.iter().any(|(k, _)| k == SKIP_PERMISSIONS_ENV), "never another CLI's: {:?}", spec.env);
     }
@@ -67,6 +68,7 @@ fn claude_s_bypass_setting_reaches_only_claude_hosts_and_holds_from_the_next_sta
     h.send(&claude, MAIN, "again");
     let restarted = next(&started);
     assert!(!restarted.spec.env.iter().any(|(k, _)| k == SKIP_PERMISSIONS_ENV), "turned off: {:?}", restarted.spec.env);
+    assert!(!restarted.spec.permissions.auto_approve, "turned off");
 }
 
 #[test]

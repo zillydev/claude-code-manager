@@ -13,6 +13,7 @@ mod handshake;
 mod levels;
 #[path = "../shared/live_sandbox.rs"]
 mod live_sandbox;
+mod permissions;
 mod probe;
 mod retitle;
 mod rig;
@@ -73,6 +74,8 @@ live! {
     claude_turns_ultracode_on_and_off_with_no_model_turn => ultracode::round_trip();
     claude_streams_a_thinking_summary_at_the_chosen_effort => turns::thinking_at_effort();
     claude_runs_a_bash_call_live_and_keeps_it_once_settled => turns::shell_tool_call(Provider::Claude);
+    claude_asks_a_protected_removal_on_its_card => permissions::protected_removal_waits_on_its_card();
+    claude_grants_a_protected_removal_when_skipping_protected_prompts => permissions::protected_removal_granted_when_skipping();
     agy_runs_a_run_command_call_live_and_keeps_it_once_settled => turns::shell_tool_call(Provider::Agy);
     claude_background_sleep_keeps_the_session_running_past_idle => background::keeps_running_past_idle();
     claude_quit_mid_background_sleep_reaps_the_sleep => background::quit_reaps_a_sleeping_grandchild();

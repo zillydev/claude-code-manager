@@ -63,6 +63,9 @@ impl ClaudeDriver {
         if spec.model.as_deref().is_some_and(wire::safe_model) {
             translator = translator.with_model_flag();
         }
+        if spec.permissions.auto_approve {
+            translator = translator.skips_protected_prompts();
+        }
         if let Some(hint) = spec.title.as_ref().filter(|_| !title::titles_opted_out(&spec)) {
             translator = translator.titles_session(hint.first_prompt.clone());
         }
