@@ -8,8 +8,9 @@
 //!
 //! The queue outlives the process: the rows this connection added are taken off before the CLI ends (the host returns
 //! their prompts to the box), and on a resumed thread the rows naming a prompt the host handed back since
-//! (`DriverSpec::returned`, a CLI or the app that crashed) are taken off too. Every other row, another client's, stays
-//! and runs as Codex starts it. A CLI
+//! (`DriverSpec::returned`, a CLI or the app that crashed) are taken off too, once every page is listed: a page's cursor
+//! counts rows, so a delete before the next page would move rows past it. Every other row, another client's, stays and
+//! runs as Codex starts it. A CLI
 //! with no `thread/queue/*` says so in `ChatInfo::mid_turn`, and the host holds what is sent mid-turn until the turn
 //! ends.
 
@@ -59,8 +60,8 @@ pub(super) struct Queued {
     starting: bool,
     /// The CLI has no `thread/queue/*`.
     pub(super) missing: bool,
-    /// The handed-back prompts the pages of a resumed thread's queue listed so far name.
-    taking: Vec<PromptId>,
+    /// The rows naming a handed-back prompt that the pages of a resumed thread's queue listed so far, with their ids.
+    taking: Vec<(PromptId, String)>,
     /// The prompts of ours Codex showed as a `userMessage` lately, newest last, each with the item id once complete: a
     /// steer's reply can come after its prompt is shown, even after its turn ended.
     shown: VecDeque<(String, Option<String>)>,
@@ -397,9 +398,9 @@ impl Translator {
     }
 
     /// A `thread/queue/list` page answered, the first right after the thread opened: a CLI with no queue says so; on a
-    /// resumed thread, the rows naming a prompt the host handed back are taken off, page by page, and once the last
-    /// page is read a handed-back prompt no row names is sure never to run. A listing that fails for now settles
-    /// nothing, so the host tells the next start the same prompts.
+    /// resumed thread, the rows naming a prompt the host handed back are gathered page by page and taken off once the
+    /// last page is read, when a handed-back prompt no row names is sure never to run. A listing that fails for now
+    /// settles nothing, so the host tells the next start the same prompts.
     pub(super) fn queue_listed(&mut self, out: &mut Output, outcome: Result<Value, RpcError>) {
         let result = match outcome {
             Ok(result) => result,
@@ -417,9 +418,7 @@ impl Translator {
                 continue;
             };
             let Some(client) = client.filter(|c| self.spec.returned.iter().any(|p| p.0 == *c)) else { continue };
-            let prompt = PromptId(client.to_owned());
-            self.queued.taking.push(prompt.clone());
-            self.unqueue(out, &thread, id, prompt, Unqueue::Drop);
+            self.queued.taking.push((PromptId(client.to_owned()), id.to_owned()));
         }
         match result.get("nextCursor").and_then(Value::as_str) {
             Some(cursor) => {
@@ -428,7 +427,10 @@ impl Translator {
             // What the queue does not hold can never run; the rest is made sure of once its row is off.
             None => {
                 let taking = std::mem::take(&mut self.queued.taking);
-                self.returned_left.retain(|p| taking.contains(p));
+                self.returned_left.retain(|p| taking.iter().any(|(t, _)| t == p));
+                for (prompt, submission) in taking {
+                    self.unqueue(out, &thread, &submission, prompt, Unqueue::Drop);
+                }
             }
         }
     }

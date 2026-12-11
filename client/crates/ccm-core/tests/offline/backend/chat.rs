@@ -3,7 +3,7 @@
 //! a delete refused while a turn runs, the quit ending every CLI's group while handing back the prompt it never read, and
 //! a listed Agy session whose database went refused instead of carried on as a new conversation.
 
-use ccm_core::persist::ReturnedStore;
+use ccm_core::persist::{ComposerStore, PendingStore, ReturnedStore};
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::{BUSY, agy_store};
 use ccm_domain::backend::chat::{ChatEvent, PromptStage};
@@ -263,6 +263,29 @@ fn a_closed_windows_unread_prompt_is_kept_on_disk() {
     assert!(wait_group_gone(pgid, NEVER));
     let kept = ReturnedStore::new(rig.dirs().config.join("returned.json")).take(&s).unwrap_or_else(|e| panic!("returned: {e}"));
     assert_eq!(kept, ["kept for later"]);
+}
+
+/// A quit killed after it kept a queued prompt on disk and before `pending.json` dropped it: the next start's recovery
+/// finds the prompt in both and hands it back once.
+#[test]
+fn a_quit_killed_before_its_pending_prompt_was_dropped_hands_it_back_once() {
+    let mut rig = Rig::replaying("interrupt-queued");
+    rig.window(MAIN);
+    let s = rig.new_session(Provider::Claude);
+    rig.prompt(&s, "sleep");
+    rig.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
+    let queued = rig.prompt(&s, "kept by the quit");
+    rig.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
+    rig.backend.shutdown();
+
+    let config = rig.dirs().config.clone();
+    let pending = serde_json::json!({s.as_str(): [{"prompt": queued.0, "text": "kept by the quit", "pid": 999_999_999}]});
+    std::fs::write(config.join("pending.json"), pending.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let returned = ReturnedStore::new(config.join("returned.json"));
+    let composer = ComposerStore::new(config.join("composer.json"));
+    let recovered = PendingStore::new(config.join("pending.json")).recover(&returned, &composer, 0);
+    assert_eq!(recovered.unwrap_or_else(|e| panic!("{e}")), 1);
+    assert_eq!(returned.take(&s).unwrap_or_else(|e| panic!("{e}")), ["kept by the quit"], "once, not once per write");
 }
 
 #[test]

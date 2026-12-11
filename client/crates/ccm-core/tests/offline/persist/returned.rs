@@ -1,5 +1,6 @@
-//! `returned.json`: keep appends per session, take hands the texts back once and removes the file when it is empty, a
-//! malformed file is set aside before a keep replaces it, and two takers never both get one session's texts. The ids of
+//! `returned.json`: keep appends per session (a text under its prompt's id once), take hands the texts back once and
+//! removes the file when it is empty, a malformed file is set aside before a keep replaces it, and two takers never both
+//! get one session's texts. The ids of
 //! prompts handed back live beside it in `returned-prompts.json`, read from `returned-prompts.rune.json` until the first
 //! write removes that.
 
@@ -35,7 +36,8 @@ fn keep_then_take_returns_the_texts_in_order_once_and_appends_across_keeps() {
 fn sessions_are_kept_apart_and_the_file_goes_with_the_last_one() {
     let dir = temp();
     let store = ReturnedStore::new(dir.path().join("returned.json"));
-    store.keep_all([(sid("s1"), texts(&["a"])), (sid("s2"), texts(&["b"])), (sid("s3"), Vec::new())]).unwrap_or_else(|e| panic!("{e}"));
+    let plain = |t: &[&str]| texts(t).into_iter().map(|t| (None, t)).collect();
+    store.keep_all([(sid("s1"), plain(&["a"])), (sid("s2"), plain(&["b"])), (sid("s3"), Vec::new())]).unwrap_or_else(|e| panic!("{e}"));
     let on_disk: serde_json::Value = serde_json::from_str(&read(store.path())).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(on_disk, serde_json::json!({"s1": ["a"], "s2": ["b"]}));
     assert_eq!(take(&store, "s2"), texts(&["b"]));
@@ -120,13 +122,29 @@ fn handed_back_ids_are_noted_once_each_kept_until_forgotten_and_kept_out_of_the_
 }
 
 #[test]
-fn a_session_notes_its_newest_handed_back_ids_only() {
+fn a_session_notes_every_handed_back_id_until_a_host_forgets_them() {
     let dir = temp();
     let store = ReturnedStore::new(dir.path().join("returned.json"));
-    let many: Vec<String> = (0..70).map(|i| format!("p{i}")).collect();
-    store.give_back([(sid("s"), many.iter().map(|p| PromptId(p.clone())).collect())]).unwrap_or_else(|e| panic!("{e}"));
-    let kept = store.given_back(&sid("s")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!((kept.len(), kept.first().map(|p| p.0.as_str())), (64, Some("p6")));
+    let many: Vec<PromptId> = (0..200).map(|i| PromptId(format!("p{i}"))).collect();
+    store.give_back([(sid("s"), many.clone())]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(noted(&store, "s"), many, "none is dropped while its row may still be queued");
+    store.forget_given_back(&sid("s"), &many).unwrap_or_else(|e| panic!("{e}"));
+    assert!(names_in(dir.path()).is_empty(), "the file goes once a host made sure of them all");
+}
+
+#[test]
+fn a_text_kept_under_its_prompt_is_kept_once_beside_plain_texts() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    keep(&store, "s1", &["plain"]);
+    let named = |t: &[(&str, &str)]| t.iter().map(|(id, text)| (Some(PromptId((*id).to_owned())), (*text).to_owned())).collect();
+    let keep_named = |t: &[(&str, &str)]| store.keep_all([(sid("s1"), named(t))]).unwrap_or_else(|e| panic!("{e}"));
+    keep_named(&[("p1", "named")]);
+    keep_named(&[("p1", "named"), ("p2", "another")]);
+    let on_disk: serde_json::Value = serde_json::from_str(&read(store.path())).unwrap_or_else(|e| panic!("{e}"));
+    let expected = serde_json::json!({"s1": ["plain", {"prompt": "p1", "text": "named"}, {"prompt": "p2", "text": "another"}]});
+    assert_eq!(on_disk, expected);
+    assert_eq!(take(&store, "s1"), texts(&["plain", "named", "another"]));
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! `returned.json`: texts of prompts Claude never read, kept per session when hosts are torn down with no window to
-//! take them back (`{"<session>": ["text", …]}`), and handed to the session's composer when it is next shown. The ids
+//! take them back (`{"<session>": ["text", …]}`), and handed to the session's composer when it is next shown. A text
+//! whose prompt is known names it (`{"prompt": "<id>", "text": "…"}`), so a crash recovery finding the prompt still
+//! pending, or run again, keeps it once. The ids
 //! of every prompt handed back to a box live beside it in `<stem>-prompts.json` (`{"<session>": ["<prompt id>", …]}`)
 //! until a host of the session has made sure its CLI never runs them on its own (Codex, whose queue outlives its
 //! process); a host that ends before it could leaves them for the next. While `<stem>-prompts.json` does not exist, the
@@ -12,14 +14,47 @@ use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::chat::PromptId;
 use ccm_domain::session::SessionId;
+use serde::{Deserialize, Serialize};
 
 use super::file::{self, OnDisk};
 
-type Kept = BTreeMap<String, Vec<String>>;
-type Given = BTreeMap<String, Vec<PromptId>>;
+/// A kept text, under its prompt's id where the keeper knew it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum KeptText {
+    Prompt { prompt: PromptId, text: String },
+    Text(String),
+}
 
-/// How many handed-back ids a session keeps until its next host takes them, newest last.
-const GIVEN_PER_SESSION: usize = 64;
+impl From<(Option<PromptId>, String)> for KeptText {
+    fn from((prompt, text): (Option<PromptId>, String)) -> KeptText {
+        match prompt {
+            Some(prompt) => KeptText::Prompt { prompt, text },
+            None => KeptText::Text(text),
+        }
+    }
+}
+
+impl KeptText {
+    fn prompt(&self) -> Option<&PromptId> {
+        match self {
+            KeptText::Prompt { prompt, .. } => Some(prompt),
+            KeptText::Text(_) => None,
+        }
+    }
+
+    fn into_text(self) -> String {
+        match self {
+            KeptText::Prompt { text, .. } | KeptText::Text(text) => text,
+        }
+    }
+}
+
+type Kept = BTreeMap<String, Vec<KeptText>>;
+
+/// One session's texts to keep, each under its prompt's id where it is known.
+pub type Unread = (SessionId, Vec<(Option<PromptId>, String)>);
+type Given = BTreeMap<String, Vec<PromptId>>;
 
 /// The returned-prompts file at one path. Every store on the path shares one lock, so two windows taking one
 /// session's texts at once hand them to one of them.
@@ -47,22 +82,27 @@ impl ReturnedStore {
         &self.path
     }
 
-    /// Appends `texts` after any already kept for `session`; nothing to keep writes nothing.
+    /// Appends `texts`, whose prompts are unknown, after any already kept for `session`; nothing to keep writes nothing.
     pub fn keep(&self, session: &SessionId, texts: Vec<String>) -> io::Result<()> {
-        self.keep_all([(session.clone(), texts)])
+        self.keep_all([(session.clone(), texts.into_iter().map(|text| (None, text)).collect())])
     }
 
-    /// `keep` for every torn-down host at once, in one write.
-    pub fn keep_all(&self, unread: impl IntoIterator<Item = (SessionId, Vec<String>)>) -> io::Result<()> {
+    /// `keep` for every torn-down host at once, in one write, each text under its prompt's id where it is known; a
+    /// prompt already kept for its session is kept once.
+    pub fn keep_all(&self, unread: impl IntoIterator<Item = Unread>) -> io::Result<()> {
         let _held = file::hold(&self.lock);
         let (mut kept, malformed) = self.read()?;
         let mut changed = false;
         for (session, texts) in unread {
-            if !texts.is_empty() {
-                kept.entry(session.into()).or_default().extend(texts);
-                changed = true;
+            let session = kept.entry(session.into()).or_default();
+            for text in texts.into_iter().map(KeptText::from) {
+                if text.prompt().is_none_or(|p| !session.iter().any(|k| k.prompt() == Some(p))) {
+                    session.push(text);
+                    changed = true;
+                }
             }
         }
+        kept.retain(|_, texts| !texts.is_empty());
         if !changed {
             return Ok(());
         }
@@ -82,10 +122,11 @@ impl ReturnedStore {
         } else {
             file::write_json(&self.path, &kept)?;
         }
-        Ok(texts)
+        Ok(texts.into_iter().map(KeptText::into_text).collect())
     }
 
-    /// Notes the ids of prompts handed back to a box, after any already noted for each session.
+    /// Notes the ids of prompts handed back to a box, after any already noted for each session. However many there are,
+    /// each stays until `forget_given_back`: a Codex row whose id was dropped would run after its text went back.
     pub fn give_back(&self, given: impl IntoIterator<Item = (SessionId, Vec<PromptId>)>) -> io::Result<()> {
         let _held = file::hold(&self.lock);
         let (mut noted, broken) = self.noted()?;
@@ -98,8 +139,6 @@ impl ReturnedStore {
                     changed = true;
                 }
             }
-            let over = ids.len().saturating_sub(GIVEN_PER_SESSION);
-            ids.drain(..over);
         }
         if !changed {
             return Ok(());
@@ -134,28 +173,51 @@ impl ReturnedStore {
         self.store_noted(&noted)
     }
 
+    /// Forgets every id noted for `sessions`, which were deleted: no host of theirs will settle them.
+    pub fn forget_sessions(&self, sessions: &[SessionId]) -> io::Result<()> {
+        let _held = file::hold(&self.lock);
+        let (mut noted, _) = self.noted()?;
+        let before = noted.len();
+        noted.retain(|id, _| !sessions.iter().any(|s| s.as_str() == id));
+        if noted.len() == before {
+            return Ok(());
+        }
+        self.store_noted(&noted)
+    }
+
     /// The noted ids, read from the Rune-named file while `<stem>-prompts.json` does not exist; and the file that did
-    /// not parse, if one did not (it notes nothing then, and is set aside before a write replaces it).
+    /// not parse, if one did not (it notes nothing then, and is set aside before a write replaces it). A Rune-named file
+    /// that cannot be read notes nothing: it only ever held ids of prompts already handed back.
     fn noted(&self) -> io::Result<(Given, Option<&Path>)> {
-        for path in [&self.given, &self.rune_given] {
-            match file::read_doc::<Given>(path)? {
-                OnDisk::Doc(noted) => return Ok((noted, None)),
-                OnDisk::Malformed => return Ok((Given::default(), Some(path))),
-                OnDisk::Missing => {}
+        match file::read_doc::<Given>(&self.given)? {
+            OnDisk::Doc(noted) => return Ok((noted, None)),
+            OnDisk::Malformed => return Ok((Given::default(), Some(&self.given))),
+            OnDisk::Missing => {}
+        }
+        match file::read_doc::<Given>(&self.rune_given) {
+            Ok(OnDisk::Doc(noted)) => Ok((noted, None)),
+            Ok(OnDisk::Malformed) => Ok((Given::default(), Some(&self.rune_given))),
+            Ok(OnDisk::Missing) => Ok((Given::default(), None)),
+            Err(err) => {
+                eprintln!("ccm-core: reading {}: {err}", self.rune_given.display());
+                Ok((Given::default(), None))
             }
         }
-        Ok((Given::default(), None))
     }
 
     /// Writes `noted` to `<stem>-prompts.json`, or removes it once nothing is noted, then removes the Rune-named file so
-    /// it is never read again.
+    /// it is never read again. That removal is best-effort: a Rune-named file left behind can only bring back ids of
+    /// prompts already handed back, and the next write tries again.
     fn store_noted(&self, noted: &Given) -> io::Result<()> {
         if noted.is_empty() {
             file::remove_if_present(&self.given)?;
         } else {
             file::write_json(&self.given, noted)?;
         }
-        file::remove_if_present(&self.rune_given)
+        if let Err(err) = file::remove_if_present(&self.rune_given) {
+            eprintln!("ccm-core: removing {}: {err}", self.rune_given.display());
+        }
+        Ok(())
     }
 
     /// What the file keeps, and whether it did not parse (it keeps nothing then, and is set aside before a keep

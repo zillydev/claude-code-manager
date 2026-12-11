@@ -116,12 +116,17 @@ fn delete_has_codex_archive_the_rollout_and_the_row_leaves() {
     let (mut rig, rollout) = archiving("one-shot-archive-0.175.0", |home, rollout| {
         format!("mkdir -p '{0}' && mv '{1}' '{0}/'", home.join("archived_sessions").display(), rollout.display())
     });
+    let returned = ccm_core::persist::ReturnedStore::new(rig.dirs().config.join("returned.json"));
+    let ids = |id: &str| vec![ccm_domain::backend::chat::PromptId(id.into())];
+    returned.give_back([(sid(COMMANDS), ids("handed-back")), (sid(PARENT), ids("elsewhere"))]).unwrap_or_else(|e| panic!("{e}"));
     let deleting = rig.mark();
     rig.send(Command::Delete { sessions: vec![sid(COMMANDS)] });
     let Event::Deleted { sessions, refused, .. } = rig.until("the delete", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
     assert_eq!((sessions, refused), (vec![sid(COMMANDS)], Vec::new()));
     let name = rollout.file_name().unwrap_or_default();
     assert!(rig.dirs().codex_root.join("archived_sessions").join(name).is_file(), "in Codex's archive, where it can be restored");
+    let noted = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((noted(COMMANDS), noted(PARENT)), (Vec::new(), ids("elsewhere")), "a deleted session's handed-back ids go with it");
     rig.rewind(deleting);
     rig.sessions_until("the list without it", |rows| !rows.iter().any(|r| r.id.as_str() == COMMANDS));
 }
@@ -136,14 +141,31 @@ fn a_thread_another_codex_holds_is_left_with_words_the_user_can_act_on() {
     assert!(rollout.is_file(), "the rollout stays");
 }
 
-/// A `codex app-server` at `at` answering by method: `thread` resumes with two rows queued, one naming `ours` and one
-/// another client's, and a delete is followed by a turn that starts and ends; every line it reads is kept as
-/// `codex_heard` reads it. With `die_once`, its first run exits as `thread/queue/list` arrives, before answering.
-fn queue_keeper(at: &Path, thread: &str, ours: &str, die_once: bool) -> PathBuf {
-    let rows = json!({"data": [
-        {"id": "sub-crashed", "clientUserMessageId": ours, "input": []},
-        {"id": "sub-elsewhere", "clientUserMessageId": "typed-in-the-tui", "input": []},
-    ], "nextCursor": null});
+/// The queue row `queue_keeper` lists for the `n`th prompt of ours.
+fn owned_row(n: usize) -> String {
+    format!("sub-crashed-{n}")
+}
+
+/// A `codex app-server` at `at` answering by method: `thread` resumes with a row queued for each of `ours` (`owned_row`)
+/// and one another client's, and the delete of the last of ours is followed by a turn that starts and ends; every line
+/// it reads is kept as `codex_heard` reads it. With `die_once`, its first run exits as `thread/queue/list` arrives,
+/// before answering.
+///
+/// The queue is a file of one row per line, listed as 0.175.0 does: 25 rows a page from the row the cursor counts to,
+/// so a delete between pages moves later rows up past the next cursor.
+fn queue_keeper(at: &Path, thread: &str, ours: &[String], die_once: bool) -> PathBuf {
+    let mut rows: Vec<serde_json::Value> =
+        ours.iter().enumerate().map(|(n, ours)| json!({"id": owned_row(n), "clientUserMessageId": ours, "input": []})).collect();
+    rows.push(json!({"id": "sub-elsewhere", "clientUserMessageId": "typed-in-the-tui", "input": []}));
+    let queue = format!("{}.queue", at.display());
+    let lines: String = rows.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(&queue, lines).unwrap_or_else(|e| panic!("{queue}: {e}"));
+    let page = format!(
+        r#"at=$(printf '%s' "$line" | sed -n 's/.*"cursor":"\([0-9]*\)".*/\1/p'); at=${{at:-0}}; total=$(wc -l < '{queue}' | tr -d ' '); data=$(sed -n "$((at + 1)),$((at + 25))p" '{queue}' | paste -sd, -); if [ $((at + 25)) -lt "$total" ]; then next="\"$((at + 25))\""; else next=null; fi; printf '%s\n' "{{\"id\":$id,\"result\":{{\"data\":[$data],\"nextCursor\":$next}}}}""#
+    );
+    let unqueue = format!(
+        r#"sub=$(printf '%s' "$line" | sed -n 's/.*"queuedSubmissionId":"\([^"]*\)".*/\1/p'); grep -vF "\"id\":\"$sub\"" '{queue}' > '{queue}.next'; mv '{queue}.next' '{queue}'"#
+    );
     let models = json!({"data": [{"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "hidden": false,
         "isDefault": true, "defaultReasoningEffort": "low", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}],
         "nextCursor": null});
@@ -151,6 +173,7 @@ fn queue_keeper(at: &Path, thread: &str, ours: &str, die_once: bool) -> PathBuf 
     // Single-quoted for sh: none of these lines holds a `'`.
     let answer = |result: serde_json::Value| format!("printf '%s\\n' '{{\"id\":'\"$id\"',\"result\":{result}}}'");
     let say = |method: &str, params: serde_json::Value| format!("printf '%s\\n' '{}'", json!({"method": method, "params": params}));
+    let last = owned_row(ours.len().saturating_sub(1));
     let arms = [
         ("initialize", answer(json!({"userAgent": "ccm/0.175.0 (Mac OS 27; arm64)"}))),
         ("model/list", answer(models)),
@@ -158,12 +181,16 @@ fn queue_keeper(at: &Path, thread: &str, ours: &str, die_once: bool) -> PathBuf 
         ("thread/queue/list", {
             let died = format!("{}.died", at.display());
             let die = if die_once { format!("[ -e '{died}' ] || {{ : > '{died}'; exit 1; }}; ") } else { String::new() };
-            format!("{die}{}", answer(rows))
+            format!("{die}{page}")
         }),
         (
             "thread/queue/delete",
-            [answer(json!({"deleted": true})), say("turn/started", turn("inProgress")), say("turn/completed", turn("completed"))]
-                .join("; "),
+            format!(
+                "{unqueue}; {}; if printf '%s' \"$line\" | grep -qF '\"{last}\"'; then {}; {}; fi",
+                answer(json!({"deleted": true})),
+                say("turn/started", turn("inProgress")),
+                say("turn/completed", turn("completed"))
+            ),
         ),
         ("turn/start", answer(json!({"turn": {"id": "turn-1", "status": "inProgress", "items": []}}))),
         ("*", answer(json!({}))),
@@ -183,9 +210,9 @@ done",
     script(at, &body)
 }
 
-#[test]
-fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() {
-    let ours = "5e55a000-0000-4000-8000-00000000c0de";
+/// A backend starting after an app crash that left `ours` (prompt id, text) pending on `COMMANDS`, whose Codex queued
+/// them (`queue_keeper`), with the main window open; and the stand-in.
+fn crashed_with_queued(ours: &[(String, String)], die_once: bool) -> (Rig, PathBuf) {
     let codex = std::cell::RefCell::new(PathBuf::new());
     let mut rig = Rig::with(|dirs, _| {
         let rollout = place(&rollouts("commands", &[COMMANDS])[0], "commands", &dirs.codex_root);
@@ -193,14 +220,27 @@ fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() 
         let text = std::fs::read_to_string(&rollout).unwrap_or_else(|e| panic!("{e}"));
         let work = dirs.work.display().to_string();
         std::fs::write(&rollout, text.replace("/Users/dev/my/Dev/Personal/claude-manager", &work)).unwrap_or_else(|e| panic!("{e}"));
-        let pending = json!({COMMANDS: [{"prompt": ours, "text": "queued when it crashed", "pid": 999_999_999}]});
-        std::fs::write(dirs.config.join("pending.json"), pending.to_string()).unwrap_or_else(|e| panic!("{e}"));
-        *codex.borrow_mut() = queue_keeper(&dirs.bin.join("codex"), COMMANDS, ours, false);
+        let entries: Vec<serde_json::Value> =
+            ours.iter().map(|(prompt, text)| json!({"prompt": prompt, "text": text, "pid": 999_999_999})).collect();
+        std::fs::write(dirs.config.join("pending.json"), json!({COMMANDS: entries}).to_string()).unwrap_or_else(|e| panic!("{e}"));
+        let ids: Vec<String> = ours.iter().map(|(prompt, _)| prompt.clone()).collect();
+        *codex.borrow_mut() = queue_keeper(&dirs.bin.join("codex"), COMMANDS, &ids, die_once);
     });
     rig.send(Command::LoadSessions);
     rig.sessions_until("the Codex row", |rows| rows.iter().any(|r| r.id.as_str() == COMMANDS));
-    let s = sid(COMMANDS);
     rig.window(super::MAIN);
+    (rig, codex.into_inner())
+}
+
+fn one_crashed(ours: &str) -> Vec<(String, String)> {
+    vec![(ours.to_owned(), "queued when it crashed".to_owned())]
+}
+
+#[test]
+fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() {
+    let ours = "5e55a000-0000-4000-8000-00000000c0de";
+    let (mut rig, codex) = crashed_with_queued(&one_crashed(ours), false);
+    let s = sid(COMMANDS);
     rig.chat(&s, ChatCommand::TakeReturned);
     let back = rig.chat_until(&s, "the returned prompt", |e| matches!(e, ChatEvent::Returned { .. }));
     assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == ["queued when it crashed"]), "{back:?}");
@@ -208,10 +248,10 @@ fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() 
     rig.prompt(&s, "carry on");
     rig.chat_until(&s, "the turn the stand-in ends once it took the row off", |e| matches!(e, ChatEvent::TurnEnded { .. }));
     rig.backend.shutdown();
-    let heard = codex_heard(&codex.borrow());
+    let heard = codex_heard(&codex);
     let deletes: Vec<&serde_json::Value> = heard.iter().filter(|l| l["method"] == "thread/queue/delete").collect();
     assert_eq!(deletes.len(), 1, "another client's row stays queued: {deletes:?}");
-    assert_eq!(deletes[0]["params"], json!({"threadId": COMMANDS, "queuedSubmissionId": "sub-crashed"}));
+    assert_eq!(deletes[0]["params"], json!({"threadId": COMMANDS, "queuedSubmissionId": owned_row(0)}));
     // The host forgets what it made sure of as its exit is heard, before the windows hear it.
     rig.chat_until(&s, "the host's exit", |e| matches!(e, ChatEvent::Exit { .. }));
     let left = rig.dirs().config.join("returned-prompts.json");
@@ -223,20 +263,8 @@ fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() 
 #[test]
 fn a_host_that_ends_before_the_queue_is_listed_leaves_the_handed_back_prompts_for_the_next() {
     let ours = "5e55a000-0000-4000-8000-00000000d1ed";
-    let codex = std::cell::RefCell::new(PathBuf::new());
-    let mut rig = Rig::with(|dirs, _| {
-        let rollout = place(&rollouts("commands", &[COMMANDS])[0], "commands", &dirs.codex_root);
-        let text = std::fs::read_to_string(&rollout).unwrap_or_else(|e| panic!("{e}"));
-        let work = dirs.work.display().to_string();
-        std::fs::write(&rollout, text.replace("/Users/dev/my/Dev/Personal/claude-manager", &work)).unwrap_or_else(|e| panic!("{e}"));
-        let pending = json!({COMMANDS: [{"prompt": ours, "text": "queued when it crashed", "pid": 999_999_999}]});
-        std::fs::write(dirs.config.join("pending.json"), pending.to_string()).unwrap_or_else(|e| panic!("{e}"));
-        *codex.borrow_mut() = queue_keeper(&dirs.bin.join("codex"), COMMANDS, ours, true);
-    });
-    rig.send(Command::LoadSessions);
-    rig.sessions_until("the Codex row", |rows| rows.iter().any(|r| r.id.as_str() == COMMANDS));
+    let (mut rig, codex) = crashed_with_queued(&one_crashed(ours), true);
     let s = sid(COMMANDS);
-    rig.window(super::MAIN);
     let left = rig.dirs().config.join("returned-prompts.json");
 
     rig.prompt(&s, "carry on");
@@ -246,10 +274,34 @@ fn a_host_that_ends_before_the_queue_is_listed_leaves_the_handed_back_prompts_fo
     rig.prompt(&s, "carry on again");
     rig.chat_until(&s, "the turn the stand-in ends once it took the row off", |e| matches!(e, ChatEvent::TurnEnded { .. }));
     rig.backend.shutdown();
-    let heard = codex_heard(&codex.borrow());
+    let heard = codex_heard(&codex);
     let deletes: Vec<&serde_json::Value> = heard.iter().filter(|l| l["method"] == "thread/queue/delete").collect();
     assert_eq!(deletes.len(), 1, "the second host takes the row off: {deletes:?}");
-    assert_eq!(deletes[0]["params"], json!({"threadId": COMMANDS, "queuedSubmissionId": "sub-crashed"}));
+    assert_eq!(deletes[0]["params"], json!({"threadId": COMMANDS, "queuedSubmissionId": owned_row(0)}));
+}
+
+/// However many prompts the box got back, the next host takes every one of their rows off, and another client's stays.
+#[test]
+fn after_a_crash_with_65_queued_prompts_the_next_host_takes_off_all_their_rows_and_only_theirs() {
+    let ours: Vec<(String, String)> =
+        (0..65).map(|n| (format!("5e55a000-0000-4000-8000-0000000{n:05}"), format!("queued {n} when it crashed"))).collect();
+    let (mut rig, codex) = crashed_with_queued(&ours, false);
+    let s = sid(COMMANDS);
+    rig.chat(&s, ChatCommand::TakeReturned);
+    let back = rig.chat_until(&s, "the returned prompts", |e| matches!(e, ChatEvent::Returned { .. }));
+    let texts: Vec<String> = ours.iter().map(|(_, text)| text.clone()).collect();
+    assert!(matches!(&back.event, ChatEvent::Returned { texts: got, .. } if *got == texts), "{back:?}");
+
+    rig.prompt(&s, "carry on");
+    rig.chat_until(&s, "the turn the stand-in ends once it took the last row off", |e| matches!(e, ChatEvent::TurnEnded { .. }));
+    rig.backend.shutdown();
+    let heard = codex_heard(&codex);
+    let deleted: Vec<&str> =
+        heard.iter().filter(|l| l["method"] == "thread/queue/delete").filter_map(|l| l["params"]["queuedSubmissionId"].as_str()).collect();
+    let owned: Vec<String> = (0..ours.len()).map(owned_row).collect();
+    assert_eq!(deleted, owned, "every row of ours comes off, once, and another client's stays queued");
+    rig.chat_until(&s, "the host's exit", |e| matches!(e, ChatEvent::Exit { .. }));
+    assert!(!rig.dirs().config.join("returned-prompts.json").exists(), "nothing is noted once every row is off");
 }
 
 /// Which of `Lineage` and the answer `answers` names comes first.
@@ -313,7 +365,7 @@ fn a_send_to_a_session_whose_rollout_left_starts_no_new_thread() {
         let work = dirs.work.display().to_string();
         std::fs::write(&placed, text.replace("/Users/dev/my/Dev/Personal/claude-manager", &work)).unwrap_or_else(|e| panic!("{e}"));
         *rollout.borrow_mut() = placed;
-        *codex.borrow_mut() = queue_keeper(&dirs.bin.join("codex"), COMMANDS, "none", false);
+        *codex.borrow_mut() = queue_keeper(&dirs.bin.join("codex"), COMMANDS, &[], false);
     });
     rig.send(Command::LoadSessions);
     rig.sessions_until("the Codex row", |rows| rows.iter().any(|r| r.id.as_str() == COMMANDS));

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use ccm_domain::backend::chat::{ChatInfo, PromptId};
 use ccm_domain::session::{Provider, SessionId};
 
-use crate::persist::{InfoStore, PendingStore, ReturnedStore};
+use crate::persist::{InfoStore, PendingStore, ReturnedStore, Unread};
 use crate::util::lock;
 
 /// Epoch milliseconds, as the backend reads them.
@@ -27,8 +27,8 @@ pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 /// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`), and the ids of
 /// every prompt handed back to a box until a host of the session has made sure its CLI never runs them.
 pub trait ReturnedPrompts: Send + Sync {
-    /// Appends each session's texts after any already kept.
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()>;
+    /// Appends each session's texts after any already kept, each under its prompt's id where it is known (kept once).
+    fn keep(&self, unread: Vec<Unread>) -> io::Result<()>;
     /// Removes and returns what is kept for `session`, oldest first.
     fn take(&self, session: &SessionId) -> io::Result<Vec<String>>;
     /// Notes each session's prompts as handed back to a box.
@@ -106,7 +106,7 @@ impl InfoCache for MemoryInfos {
 }
 
 impl ReturnedPrompts for ReturnedStore {
-    fn keep(&self, unread: Vec<(SessionId, Vec<String>)>) -> io::Result<()> {
+    fn keep(&self, unread: Vec<Unread>) -> io::Result<()> {
         self.keep_all(unread)
     }
 

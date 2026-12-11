@@ -17,7 +17,7 @@ use ccm_domain::backend::composer::{ComposerCommand, folder_key};
 use ccm_domain::machines::queue::return_to_box;
 
 use super::file::{self, OnDisk};
-use super::{ComposerStore, ReturnedStore};
+use super::{ComposerStore, ReturnedStore, Unread};
 use crate::process::{process_alive, process_started};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,25 +96,27 @@ impl PendingStore {
             .collect())
     }
 
-    /// At startup: the prompts of processes that are gone go into `returned` (a new session's into its folder's draft
-    /// in `composer`) with their ids noted as given back, kept first and dropped here after, so a crash between the two hands a prompt back twice rather
-    /// than never. The number moved.
+    /// At startup: the prompts of processes that are gone go into `returned` with their ids noted as given back (a new
+    /// session's into its folder's draft in `composer`, unnoted: no CLI ever held it), and leave `pending.json` last. Each write keeps what an
+    /// earlier one cut short already holds (kept texts name their prompts, the noted ids are a set, a draft already
+    /// topped with a folder's texts is left), so a recovery cut short at any write and run again hands each prompt back
+    /// exactly once. The number moved.
     pub fn recover(&self, returned: &ReturnedStore, composer: &ComposerStore, now_ms: i64) -> io::Result<usize> {
         let _held = file::hold(&self.lock);
         let _across = file::hold_across(&self.path);
         let (mut pending, malformed) = self.load()?;
-        let mut orphans: Vec<(SessionId, Vec<String>)> = Vec::new();
+        let mut orphans: Vec<Unread> = Vec::new();
         let mut given: Vec<(SessionId, Vec<PromptId>)> = Vec::new();
         let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (id, entries) in &mut pending {
             let (live, dead): (Vec<Entry>, Vec<Entry>) = std::mem::take(entries).into_iter().partition(alive);
             *entries = live;
             let mut texts = Vec::new();
-            let ids: Vec<PromptId> = dead.iter().map(|e| e.prompt.clone()).collect();
+            let ids: Vec<PromptId> = dead.iter().filter(|e| e.folder.is_none()).map(|e| e.prompt.clone()).collect();
             for e in dead {
                 match e.folder {
                     Some(folder) => folders.entry(folder).or_default().push(e.text),
-                    None => texts.push(e.text),
+                    None => texts.push((Some(e.prompt), e.text)),
                 }
             }
             if let Ok(session) = SessionId::new(id.clone()) {
@@ -134,8 +136,10 @@ impl PendingStore {
         returned.give_back(given)?;
         for (folder, texts) in folders {
             let key = folder_key(&folder);
-            let text = return_to_box(composer.load(now_ms)?.doc.draft(&key), &texts);
-            composer.apply(ComposerCommand::SetDraft { key, text }, now_ms)?;
+            let draft = composer.load(now_ms)?.doc.draft(&key).to_owned();
+            if !on_top(&draft, &texts) {
+                composer.apply(ComposerCommand::SetDraft { key, text: return_to_box(&draft, &texts) }, now_ms)?;
+            }
         }
         if malformed {
             file::set_aside(&self.path)?;
@@ -180,6 +184,13 @@ impl PendingStore {
             OnDisk::Malformed => (Pending::new(), true),
         })
     }
+}
+
+/// Whether `draft` already starts with `texts` as `return_to_box` puts them there: a recovery cut short after writing
+/// the draft left them on top.
+fn on_top(draft: &str, texts: &[String]) -> bool {
+    let top = return_to_box("", texts);
+    top.is_empty() || draft.strip_prefix(top.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"))
 }
 
 /// Whether the writer of an entry still runs. Recovery runs before this process writes any, so one naming this pid

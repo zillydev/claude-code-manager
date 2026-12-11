@@ -6,7 +6,7 @@ use ccm_core::persist::{ComposerStore, PendingStore, ReturnedStore};
 use ccm_domain::backend::chat::PromptId;
 use ccm_domain::backend::composer::folder_key;
 
-use super::{names_in, read, temp, write};
+use super::{make_unreadable, names_in, read, temp, write};
 use crate::sid;
 
 fn p(id: &str) -> PromptId {
@@ -20,10 +20,14 @@ fn pend(store: &PendingStore, session: &str, added: &[(&str, &str)], removed: &[
 }
 
 /// `store`'s recovery at a restart, into `returned.json` and `composer.json` beside it.
-fn recover(store: &PendingStore) -> usize {
+fn try_recover(store: &PendingStore) -> std::io::Result<usize> {
     let dir = store.path().parent().unwrap_or_else(|| panic!("no dir"));
     let (returned, composer) = (ReturnedStore::new(dir.join("returned.json")), ComposerStore::new(dir.join("composer.json")));
-    store.recover(&returned, &composer, 0).unwrap_or_else(|e| panic!("{e}"))
+    store.recover(&returned, &composer, 0)
+}
+
+fn recover(store: &PendingStore) -> usize {
+    try_recover(store).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -116,6 +120,8 @@ fn a_crashed_new_sessions_prompts_go_to_its_folders_start_screen() {
     assert_eq!(doc.draft(&folder_key("/work")), "the first prompt\n\nhalf typed");
     let returned = ReturnedStore::new(dir.path().join("returned.json"));
     assert!(returned.take(&sid("minted")).unwrap_or_else(|e| panic!("{e}")).is_empty(), "never under an id no list shows");
+    assert!(returned.given_back(&sid("minted")).unwrap_or_else(|e| panic!("{e}")).is_empty(), "nor noted: no CLI holds it");
+    assert!(!dir.path().join("returned-prompts.json").exists(), "{:?}", names_in(dir.path()));
 }
 
 #[test]
@@ -149,4 +155,80 @@ fn a_malformed_file_is_set_aside() {
     assert!(names_in(dir.path()).iter().any(|n| n.starts_with("pending.json.") && n.ends_with(".broken")));
     pend(&store, "s1", &[("p1", "after")], &[]);
     assert_eq!(store.read().unwrap_or_else(|e| panic!("{e}"))[&sid("s1")].len(), 1);
+}
+
+/// What a run that crashed left pending: two prompts of a listed session and a new session's in `/work`, whose start
+/// screen holds a half-typed draft; beside a live run's prompt (pid 1), so recovery rewrites `pending.json`.
+fn crashed_run(dir: &std::path::Path) -> PendingStore {
+    let crashed = r#"{
+        "s1": [{"prompt": "p1", "text": "first", "pid": 999999999}, {"prompt": "p2", "text": "second", "pid": 999999999}],
+        "minted": [{"prompt": "p3", "text": "the new one", "pid": 999999999, "folder": "/work"}],
+        "live": [{"prompt": "p4", "text": "still sending", "pid": 1}]
+    }"#;
+    write(&dir.join("pending.json"), crashed);
+    let composer = ComposerStore::new(dir.join("composer.json"));
+    let half = ccm_domain::backend::ComposerCommand::SetDraft { key: folder_key("/work"), text: "half typed".into() };
+    composer.apply(half, 0).unwrap_or_else(|e| panic!("{e}"));
+    PendingStore::new(dir.join("pending.json"))
+}
+
+/// Every prompt `crashed_run`'s crashed run left is back exactly once, and only the live run's is pending.
+fn assert_back_once(dir: &std::path::Path, cut: &str) {
+    let returned = ReturnedStore::new(dir.join("returned.json"));
+    assert_eq!(returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["first", "second"], "cut before {cut}");
+    let given = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((given("s1"), given("minted")), (vec![p("p1"), p("p2")], Vec::new()), "cut before {cut}");
+    let doc = ComposerStore::new(dir.join("composer.json")).load(0).unwrap_or_else(|e| panic!("{e}")).doc;
+    assert_eq!(doc.draft(&folder_key("/work")), "the new one\n\nhalf typed", "cut before {cut}");
+    let left = PendingStore::new(dir.join("pending.json")).read().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(left.keys().collect::<Vec<_>>(), [&sid("live")], "cut before {cut}");
+}
+
+/// The files recovery writes, in order. A directory where a file's write-ahead temp goes fails that write the way a
+/// crash right before it would leave things: every earlier write done, none after.
+const RECOVERY_WRITES: [&str; 4] = ["returned.json", "returned-prompts.json", "composer.json", "pending.json"];
+
+#[test]
+fn a_recovery_cut_short_before_any_write_and_run_again_hands_each_prompt_back_exactly_once() {
+    for cut in RECOVERY_WRITES {
+        let dir = temp();
+        let store = crashed_run(dir.path());
+        let blocked = dir.path().join(format!("{cut}.{}.tmp", std::process::id()));
+        std::fs::create_dir(&blocked).unwrap_or_else(|e| panic!("{e}"));
+        assert!(try_recover(&store).is_err(), "the write of {cut} failed");
+        std::fs::remove_dir(&blocked).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(recover(&store), 3, "the next start recovers what is still pending (cut before {cut})");
+        assert_eq!(recover(&store), 0, "and the one after finds nothing (cut before {cut})");
+        assert_back_once(dir.path(), cut);
+    }
+}
+
+#[test]
+fn a_legacy_ids_file_that_will_not_go_holds_up_no_recovery() {
+    let dir = temp();
+    let store = crashed_run(dir.path());
+    write(&dir.path().join("returned-prompts.json"), "{}");
+    // A directory under the legacy name: its unlink fails.
+    let legacy = dir.path().join("returned-prompts.rune.json");
+    std::fs::create_dir(&legacy).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(recover(&store), 3);
+    assert_back_once(dir.path(), "nothing");
+    assert!(legacy.is_dir(), "left for a later write to try again");
+}
+
+#[test]
+fn an_unreadable_legacy_ids_file_holds_up_no_recovery() {
+    for unreadable in ["a file this process may not read", "a directory"] {
+        let dir = temp();
+        let store = crashed_run(dir.path());
+        let legacy = dir.path().join("returned-prompts.rune.json");
+        if unreadable == "a directory" {
+            std::fs::create_dir(&legacy).unwrap_or_else(|e| panic!("{e}"));
+        } else {
+            write(&legacy, r#"{"s0": ["old"]}"#);
+            make_unreadable(&legacy);
+        }
+        assert_eq!(try_recover(&store).unwrap_or_else(|e| panic!("{unreadable}: {e}")), 3, "{unreadable}");
+        assert_back_once(dir.path(), unreadable);
+    }
 }

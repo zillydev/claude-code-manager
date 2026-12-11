@@ -14,6 +14,7 @@ use ccm_domain::session::{Provider, SessionId};
 
 use super::{Inner, State};
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec};
+use crate::persist::Unread;
 use crate::util::now_ms;
 
 pub(super) struct Step<'a> {
@@ -23,7 +24,7 @@ pub(super) struct Step<'a> {
     closing: Vec<Arc<dyn ChatDriver>>,
     /// The CLIs to ask what they offer once the lock is released.
     pub(super) probing: Vec<(Provider, DriverSpec)>,
-    keep: Vec<(SessionId, Vec<String>)>,
+    keep: Vec<Unread>,
     /// Prompts handed back to a box this pass, noted once it ends.
     pub(super) given_back: Vec<(SessionId, Vec<PromptId>)>,
     /// Handed-back prompts an ended host made sure of, forgotten once the pass ends.
@@ -274,7 +275,10 @@ impl<'a> Step<'a> {
         if open && !self.st.quitting {
             self.note(session, ChatEvent::Returned { texts, prompts });
         } else {
-            self.keep.push((session.clone(), texts));
+            // Named one for one where both are known; a lock hands back texts alone.
+            let ids: Vec<Option<PromptId>> =
+                if prompts.len() == texts.len() { prompts.into_iter().map(Some).collect() } else { vec![None; texts.len()] };
+            self.keep.push((session.clone(), ids.into_iter().zip(texts).collect()));
         }
     }
 

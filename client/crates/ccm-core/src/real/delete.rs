@@ -72,8 +72,12 @@ impl Shared {
         });
     }
 
-    /// Answers the delete with one `Event::Deleted`, then lists the sessions again.
-    fn deleted(&self, deleted: Deleted) {
+    /// Answers the delete with one `Event::Deleted`, then lists the sessions again. The deleted sessions' handed-back
+    /// prompt ids go first.
+    fn deleted(&self, mut deleted: Deleted) {
+        if let Err(error) = self.returned.forget_sessions(&deleted.sessions) {
+            deleted.warnings.push(format!("the deleted sessions' handed-back prompts stay noted: {error}"));
+        }
         self.push([Event::Deleted { sessions: deleted.sessions, refused: deleted.refused, warnings: deleted.warnings }]);
         self.refresh(false);
     }

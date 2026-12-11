@@ -25,7 +25,7 @@ pub use infos::InfoStore;
 pub use merge::{merged, normalized};
 pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, aliased, edited, next_palette_color};
 pub use pending::PendingStore;
-pub use returned::ReturnedStore;
+pub use returned::{ReturnedStore, Unread};
 pub use status::{Holder, HostedSession, Outside, Probed, Published, STATUS_VERSION, StatusInputs, StatusPublisher, status_doc};
 pub use zed::{Opener, RecordingOpener, ZedOpener, open_in_zed, zed_cli};
 

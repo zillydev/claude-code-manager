@@ -1,6 +1,7 @@
 //! `ChildGroup`: a CLI's whole process group ends on terminate, on drop, when the CLI exits by itself and when the app
-//! dies without running any teardown (the lifeline closes). Children here are short `sh` scripts; nothing waits on a
-//! clock except the group's own exit.
+//! dies without running any teardown (the lifeline closes), down to a real SIGKILL of a separate app process whose
+//! pending prompt the next start then hands back once. Children here are short `sh` scripts; nothing waits on a clock
+//! except the group's own exit.
 
 use std::process::Command;
 use std::sync::mpsc;
@@ -125,4 +126,95 @@ fn a_dying_app_kills_a_cli_that_ignores_sigterm_after_the_grace() {
     assert!(severed.elapsed() >= ccm_core::timing::WATCHDOG_GRACE, "it had the grace first: {:?}", severed.elapsed());
     assert_group_gone(pgid);
     std::mem::forget(spawned.group);
+}
+
+/// Set on the copy of this binary that plays the app in `a_killed_app_takes_its_cli_group_with_it_and_the_next_start_returns_its_prompt_once`:
+/// the sandbox its config dir is.
+const KILLED_APP_SANDBOX: &str = "CCM_TEST_KILLED_APP_SANDBOX";
+/// What the app copy prints once its prompt is written ahead and its CLI runs, after libtest's `test <name> ... `: then
+/// the pgid, the CLI's pid, the tool's.
+const KILLED_APP_READY: &str = "killed-app-ready";
+
+/// The app half of the binary-kill test, which runs it as another process (`--ignored --exact`); a no-op anywhere else.
+/// It writes a prompt ahead as a send does, starts a CLI that left a tool running in its group, says the pids, and waits
+/// to be killed. Should the test go first, its stdin closes and it returns, its CLI's watchdog ending the group.
+#[test]
+#[ignore = "the app half of the binary-kill test, which runs it"]
+fn killed_app() {
+    use std::io::BufRead;
+    let Some(sandbox) = std::env::var_os(KILLED_APP_SANDBOX) else { return };
+    let pending = ccm_core::persist::PendingStore::new(std::path::Path::new(&sandbox).join("pending.json"));
+    let prompt = (ccm_domain::backend::chat::PromptId("p1".into()), "sent as it died".to_owned());
+    pending.update(&crate::sid("s1"), &[prompt], None, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "sleep 600 & echo $!; wait"]);
+    let (mut spawned, _) = spawn(command);
+    let mut tool = String::new();
+    std::io::BufReader::new(&mut spawned.stdout).read_line(&mut tool).unwrap_or_else(|e| panic!("tool: {e}"));
+    println!("{KILLED_APP_READY} {} {} {}", spawned.group.pgid(), spawned.group.pid(), tool.trim());
+    std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new()).ok();
+}
+
+/// The app copy, killed and reaped however the test ends, and the CLI group it said it runs, killed too until the test
+/// saw it gone (a pgid is never signalled after, when another group may have it).
+struct KilledApp {
+    app: std::process::Child,
+    group: Option<i32>,
+}
+
+impl Drop for KilledApp {
+    fn drop(&mut self) {
+        self.app.kill().ok();
+        self.app.wait().ok();
+        if let Some(pgid) = self.group {
+            // SAFETY: kill(2) with a negative pid signals a process group; it reads no memory of ours.
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[test]
+fn a_killed_app_takes_its_cli_group_with_it_and_the_next_start_returns_its_prompt_once() {
+    use std::io::BufRead;
+    let sandbox = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
+    let app = Command::new(exe)
+        .args(["--exact", "process::killed_app", "--ignored", "--nocapture", "--test-threads=1"])
+        .env(KILLED_APP_SANDBOX, sandbox.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("the app copy: {e}"));
+    let mut app = KilledApp { app, group: None };
+    let out = std::io::BufReader::new(app.app.stdout.take().unwrap_or_else(|| panic!("no stdout")));
+    let (said, ready) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pids = out.lines().map_while(Result::ok).find_map(|l| l.split_once(KILLED_APP_READY).map(|(_, pids)| pids.to_owned()));
+        said.send(pids).ok();
+    });
+    let ready = ready.recv_timeout(NEVER).ok().flatten().unwrap_or_else(|| panic!("the app copy never said its CLI runs"));
+    let pids: Vec<i32> = ready.split_whitespace().map(|p| p.parse().unwrap()).collect();
+    let [pgid, cli, tool] = pids[..] else { panic!("{pids:?}") };
+    app.group = Some(pgid);
+    assert!(group_alive(pgid) && ccm_core::process::process_alive(tool), "the CLI and its tool run");
+
+    app.app.kill().unwrap_or_else(|e| panic!("SIGKILL: {e}"));
+    app.app.wait().unwrap_or_else(|e| panic!("{e}"));
+    assert_group_gone(pgid);
+    // launchd adopts and reaps them: one can still answer as a zombie just after the group reads as gone.
+    for (what, pid) in [("watchdog", pgid), ("CLI", cli), ("tool", tool)] {
+        let reaped = ccm_core::timing::poll_until(NEVER, || !ccm_core::process::process_alive(pid));
+        assert!(reaped, "the {what} ({pid}) outlived the app");
+    }
+    app.group = None;
+
+    let dir = sandbox.path();
+    let pending = ccm_core::persist::PendingStore::new(dir.join("pending.json"));
+    let returned = ccm_core::persist::ReturnedStore::new(dir.join("returned.json"));
+    let composer = ccm_core::persist::ComposerStore::new(dir.join("composer.json"));
+    assert_eq!(pending.recover(&returned, &composer, 0).unwrap_or_else(|e| panic!("{e}")), 1, "the next start hands it back");
+    assert_eq!(pending.recover(&returned, &composer, 0).unwrap_or_else(|e| panic!("{e}")), 0, "and the one after finds nothing");
+    assert_eq!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["sent as it died"]);
+    assert!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")).is_empty(), "once");
 }
