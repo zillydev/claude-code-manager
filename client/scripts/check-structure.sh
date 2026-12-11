@@ -31,7 +31,7 @@ fail() {
 check_boundary() {
   local crate tree found
   for crate in $RUNE_FREE; do
-    if ! tree="$(cd "$CLIENT" && cargo tree -p "$crate" -e normal,build,dev --target all --all-features --prefix none --format '{p}' --locked)"; then
+    if ! tree="$(cd "$CLIENT" && cargo tree --color never -p "$crate" -e normal,build,dev --target all --all-features --prefix none --format '{p}' --locked)"; then
       fail "cargo tree -p $crate failed (its error is above), so the rune boundary is unchecked"
       continue
     fi
@@ -44,7 +44,7 @@ check_boundary() {
 
 check_domain_deps() {
   local tree name extra=()
-  if ! tree="$(cd "$CLIENT" && cargo tree -p ccm-domain -e normal --depth 1 --target all --all-features --prefix none --format '{p}' --locked)"; then
+  if ! tree="$(cd "$CLIENT" && cargo tree --color never -p ccm-domain -e normal --depth 1 --target all --all-features --prefix none --format '{p}' --locked)"; then
     fail "cargo tree -p ccm-domain failed (its error is above), so the domain's dependencies are unchecked"
     return
   fi
@@ -64,7 +64,7 @@ check_domain_deps() {
 check_shared_core() {
   local metadata edges owner dep kind path others=() strays=() owned=0 home
   home="$(cd "$CLIENT/../crates/core" 2>/dev/null && pwd -P || true)"
-  metadata="$(cd "$CLIENT" && cargo metadata --format-version 1 --no-deps --locked)" &&
+  metadata="$(cd "$CLIENT" && cargo metadata --color never --format-version 1 --no-deps --locked)" &&
     edges="$(python3 -I "$FACTS" "$CLIENT" path-deps <<<"$metadata")" || {
     fail "reading the workspace's path dependencies failed (the error is above), so the reach into $SHARED_CORE is unchecked"
     return
@@ -140,8 +140,8 @@ profile_inputs() {
   python3 -I "$FACTS" "$CLIENT" profile-inputs
   local crate
   for crate in rune rune-kit rune-notify; do
-    # Absolute paths are dropped so every checkout hashes alike.
-    (cd "$CLIENT" && cargo tree -e features -i "$crate" --locked --offline --prefix none) | sed "s#$CLIENT#<client>#g"
+    # Absolute paths and color (CI sets CARGO_TERM_COLOR=always) are dropped so every checkout and run hashes alike.
+    (cd "$CLIENT" && cargo tree --color never -e features -i "$crate" --locked --offline --prefix none) | sed "s#$CLIENT#<client>#g"
   done
 }
 

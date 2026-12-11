@@ -64,7 +64,7 @@ held_by() { printf '%s\n%s\n%s\n' "$1" "$2" "$(started "$2")" >"$HOLDER"; }
 worktree() {
   local dir="$HOME/wt-$1"
   mkdir -p "$dir/scripts"
-  cp "$LANE" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/lane-lib.sh" "$dir/scripts/"
+  cp "$LANE" "$SCRIPTS/sandbox-lib.sh" "$SCRIPTS/lane-lib.sh" "$SCRIPTS/claude-tap" "$dir/scripts/"
   printf '%s\n' "$dir"
 }
 
@@ -215,6 +215,42 @@ status_reads_the_login_and_prints_no_account() {
   echo "ok status_reads_the_login_and_prints_no_account"
 }
 
+# The fixture HOME's .claude stands in for the real ~/.claude; the agents' sandbox is replaced by a link to it, into it
+# or around it (also dangling, into a folder claude would create), and every command that writes, deletes or runs
+# claude there refuses and leaves it as it was.
+refuses_a_sandbox_linked_to_the_real_root() {
+  local real target rc out
+  for target in root inside parent dangling; do
+    fixture
+    real="$HOME/.claude"
+    mkdir -p "$real/projects/-y"
+    echo '{"model": "opus"}' >"$real/settings.json"
+    echo '{}' >"$real/projects/-y/s.jsonl"
+    echo '{"stub-in":1}' >"$real/.claude.json"
+    rm -rf "$SB"
+    case "$target" in
+      root) ln -s "$real" "$SB" ;;
+      inside) mkdir -p "$real/lane" && ln -s "$real/lane" "$SB" ;;
+      parent) ln -s "$HOME" "$SB" ;;
+      dangling) ln -s "$real/not-yet" "$SB" ;;
+    esac
+    sleeper
+    rc=0
+    out="$("$LANE" claim --pid "$SLEEPER" 2>&1)" || rc=$?
+    [[ $rc == 1 && "$out" == *"contains the real ~/.claude"* ]] || fail "$target: claim exit $rc: $out"
+    [[ ! -e "$HOLDER" ]] || fail "$target: claimed"
+    rc=0
+    out="$("$LANE" status 2>&1)" || rc=$?
+    [[ $rc == 1 && "$out" != *login=* ]] || fail "$target: status exit $rc: $out"
+    rc=0
+    "$LANE" reset 2>/dev/null || rc=$?
+    [[ $rc == 1 ]] || fail "$target: reset exit $rc"
+    [[ "$(cat "$real/settings.json")" == '{"model": "opus"}' ]] || fail "$target: wrote the real settings.json"
+    [[ -e "$real/projects/-y/s.jsonl" && ! -e "$real/not-yet" ]] || fail "$target: touched the real root: $(ls -A "$real")"
+  done
+  echo "ok refuses_a_sandbox_linked_to_the_real_root"
+}
+
 claim_needs_the_sandbox() {
   fixture
   rm -rf "$SB"
@@ -226,7 +262,8 @@ claim_needs_the_sandbox() {
 for t in path_follows_xdg_then_home claim_names_the_worktree_and_sets_haiku claim_refuses_a_live_holder \
   claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
   a_dead_holders_lock_is_broken_at_once a_live_holders_lock_waits release_idle_keeps_a_running_claimer release_only_by_the_holder \
-  reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account claim_needs_the_sandbox; do
+  reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account \
+  refuses_a_sandbox_linked_to_the_real_root claim_needs_the_sandbox; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

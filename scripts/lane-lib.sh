@@ -36,9 +36,34 @@ not_held_elsewhere() {
   fi
 }
 
+# Directory $1, links resolved, is neither the real ~/.claude nor inside or around it, for the account's home and $HOME
+# alike, by scripts/claude-tap's notion of one directory (inode, case, firmlinks).
+apart_from_real_claude() {
+  python3 -I -c 'import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("claude_tap", sys.argv[1])
+tap = importlib.util.module_from_spec(importlib.util.spec_from_loader("claude_tap", loader))
+loader.exec_module(tap)
+given = os.path.realpath(sys.argv[2])
+for home in {tap.real_home(), os.environ.get("HOME") or tap.real_home()}:
+    real = os.path.realpath(os.path.join(home, ".claude"))
+    if tap.identity(real) in map(tap.identity, tap.lineage(given)) or \
+            tap.identity(given) in map(tap.identity, tap.lineage(real)):
+        sys.exit(1)' "$CHECKOUT/scripts/claude-tap" "$1"
+}
+
+# Refuses (exit 1) a sandbox linked to, into or around the real ~/.claude, a dangling link too, before anything writes
+# into it, deletes from it or runs claude on it.
+sandbox_apart() {
+  apart_from_real_claude "$LANE_SANDBOX" && return 0
+  log "the sandbox $LANE_SANDBOX is, is inside or contains the real ~/.claude (links resolved): make it its own directory"
+  exit 1
+}
+
 lane_claim() {
   local pid="$PPID" tmp
   if [[ "${1:-}" == --pid ]]; then pid="${2:?--pid needs a process id}"; fi
+  sandbox_apart
   [[ -d "$LANE_SANDBOX" ]] || { log "no sandbox at $LANE_SANDBOX: the user logs it in once ($LANE_LOGIN)"; exit 1; }
   lock "$LANE_HOLDER.lock"
   not_held_elsewhere

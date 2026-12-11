@@ -21,6 +21,7 @@ claim() {
 
 # Sessions go; the login (.claude.json, the Keychain item) stays.
 reset() {
+  sandbox_apart
   not_held_elsewhere
   rm -rf "$LANE_SANDBOX/projects"
   mkdir -p "$LANE_SANDBOX/projects"
@@ -30,6 +31,7 @@ reset() {
 status() {
   echo "path=$LANE_SANDBOX"
   echo "holder=$(lane_holder)"
+  sandbox_apart
   if ! command -v claude >/dev/null; then echo "login=unknown (no claude on PATH)"
   elif logged_in "$LANE_SANDBOX"; then echo "login=yes"
   else echo "login=no"; fi

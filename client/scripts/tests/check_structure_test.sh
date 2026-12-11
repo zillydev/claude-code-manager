@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # client/scripts/tests/check_structure_test.sh: check-structure.sh on scratch copies of client/ (manifests, sources,
-# Cargo.lock and scripts; never target/). The unmutated copy passes, and each mutation fails with its own message
-# and only the checks it touches: rune reaching ccm-core (also as an optional dependency behind a feature), the shared
-# crates/core reached past ccm-core (directly or through crates/query) or ccm-core's edge leading to a copy of it, an
-# extra domain dependency (optional too), a crate root without the lint attribute, a crate not inheriting the
-# workspace lints or a workspace lint below deny (beside a look-alike key in another table), rune's debug assertions
-# turned off (as a table or a dotted key), a profile edit against the pin, and a profile or rustflags in a cargo config
-# (client/'s own, a dotted key, or a crate's).
+# Cargo.lock and scripts; never target/). The unmutated copy passes, with cargo's color forced on too, and each
+# mutation fails with its own message and only the checks it touches: rune reaching ccm-core (also as an optional
+# dependency behind a feature), the shared crates/core reached past ccm-core (directly or through crates/query) or
+# ccm-core's edge leading to a copy of it, an extra domain dependency (optional too), a crate root without the lint
+# attribute, a crate not inheriting the workspace lints or a workspace lint below deny (beside a look-alike key in
+# another table), rune's debug assertions turned off (as a table or a dotted key), a profile edit against the pin, and
+# a profile or rustflags in a cargo config (client/'s own, a dotted key, or a crate's).
 set -Eeuo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -55,13 +55,19 @@ for manifest in "$base/client/Cargo.toml" "$base"/client/crates/*/Cargo.toml; do
   sed -E "s#path *= *\"(\.\./)+crates/core\"#path = \"$REPO/crates/core\"#" "$manifest" >"$manifest.new"
   mv "$manifest.new" "$manifest"
 done
-# The pin is re-taken from the copy, so the cases measure their own mutation whatever client/'s pin says now.
-if ! out="$(check "$base")"; then
+# The pin is re-taken from the copy, so the cases measure their own mutation whatever client/'s pin says now. It is
+# taken uncolored, so the forced-color run below can't re-pin its own colored output.
+if ! out="$(CARGO_TERM_COLOR=never check "$base")"; then
   pin="$(sed -n 's/^ *now: \([0-9a-f]\{64\}\)$/\1/p' <<<"$out")"
   [[ -n "$pin" ]] || fail "the unmutated copy fails before any mutation; fix client/ first:"$'\n'"$out"
   echo "$pin  pinned by check_structure_test.sh" >"$base/client/scripts/profiles.sha256"
-  out="$(check "$base")" || fail "the unmutated copy fails for more than its profile pin; fix client/ first:"$'\n'"$out"
+  out="$(CARGO_TERM_COLOR=never check "$base")" ||
+    fail "the unmutated copy fails for more than its profile pin; fix client/ first:"$'\n'"$out"
 fi
+# GitHub Actions sets CARGO_TERM_COLOR=always, and cargo tree colors its output under it.
+out="$(CARGO_TERM_COLOR=always check "$base")" ||
+  fail "the unmutated copy fails under CARGO_TERM_COLOR=always, as on CI; pass --color never to every cargo tree and cargo metadata in check-structure.sh:"$'\n'"$out"
+echo "check_structure_test: the unmutated copy passes under CARGO_TERM_COLOR=always"
 
 # NAME COUNT MUTATION WANT...: a fresh copy, mutated in its client/ by MUTATION, fails exactly COUNT checks, with
 # every WANT in the output and no !WANT. Each case's own directory also proves the pin hashes no absolute path.

@@ -5,7 +5,13 @@
 # spawn too) and release the lock after its last process, a holder killed outright keeps the lock until its command
 # ends (a nested call inside that command still running straight through), an unmakeable lock path fails, a nested
 # call under the holder runs straight through, and the Makefile's heavy client targets run their bodies only through it.
+# test-lock.sh runs under this test's own bash, and a run under another bash runs again under /bin/bash (macOS's 3.2).
 set -euo pipefail
+
+if [ -z "${TEST_LOCK_TEST_INNER:-}" ] && [ -x /bin/bash ] &&
+	[ "$(/bin/bash -c 'echo "$BASH_VERSION"')" != "$BASH_VERSION" ]; then
+	TEST_LOCK_TEST_INNER=1 /bin/bash "$0" "$@" || { echo "test_lock_test: failed under /bin/bash (above)" >&2; exit 1; }
+fi
 
 LOCK_SH="$(cd "$(dirname "$0")/../.." && pwd -P)/scripts/test-lock.sh"
 TMP="$(mktemp -d)"
@@ -35,8 +41,8 @@ until_true() {
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 holder_is() { [ -f "$LOCK/holder.$1" ]; }
-# Runs test-lock.sh in the background with INT and QUIT at their defaults (bash ignores both in its background jobs).
-spawn() { ( trap - INT QUIT; exec "$LOCK_SH" "$@" ) & }
+# Runs test-lock.sh as this script's background job, which starts with INT and QUIT ignored for it to undo.
+spawn() { "$BASH" "$LOCK_SH" "$@" & }
 dead_pid() { sh -c 'exit 0' & local p=$!; wait "$p"; echo "$p"; }
 
 # Mutual exclusion: B waits, names A's pid, checkout and label, and runs only after A ends.
@@ -57,7 +63,7 @@ wait "$a" "$b"
 
 # Exit status comes back and the lock is released.
 set +e
-"$LOCK_SH" sh -c 'exit 7'
+"$BASH" "$LOCK_SH" sh -c 'exit 7'
 status=$?
 set -e
 [ "$status" = 7 ] || fail "exit status $status, not 7"
@@ -82,8 +88,8 @@ done
 
 # A dead holder's pid recycled as a waiter (here by exec, keeping its start time too) is no holder, for that waiter or
 # for another one.
-bash -c 'mkdir "$1"; printf "pid=%s\npstart=%s\n" $$ "$(LC_ALL=C ps -o lstart= -p $$ | tr -s " ")" >"$1/holder.$$"; exec "$2" true' \
-	_ "$LOCK" "$LOCK_SH" &
+bash -c 'mkdir "$1"; printf "pid=%s\npstart=%s\n" $$ "$(LC_ALL=C ps -o lstart= -p $$ | tr -s " ")" >"$1/holder.$$"; exec "$3" "$2" true' \
+	_ "$LOCK" "$LOCK_SH" "$BASH" &
 p=$!
 spawn true 2>/dev/null
 q=$!
@@ -109,7 +115,7 @@ wait "$a" "$b"
 # A lock naming no holder is reclaimed after the grace, not before.
 mkdir "$LOCK"
 start=$(date +%s)
-"$LOCK_SH" true
+"$BASH" "$LOCK_SH" true
 [ $(($(date +%s) - start)) -ge 1 ] || fail "a nameless lock was reclaimed inside its grace"
 
 # Three waiters on one stale lock, held by a live pid that is no test-lock.sh: a ps shim answers the question about
@@ -174,7 +180,7 @@ for at in 'spawning=1' 'child=$!'; do
 		|| fail "test-lock.sh has no line '$at' to signal at"
 	for _ in 1 2 3 4 5; do
 		set +e
-		bash "$TMP/spawn-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
+		"$BASH" "$TMP/spawn-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
 		status=$?
 		set -e
 		[ "$status" = 129 ] && [ ! -e "$TMP/spawn-ran" ] || fail "HUP at '$at': exit status $status, and the command ran on"
@@ -198,7 +204,7 @@ gone "$(cat "$TMP/orphan")" || fail "TERM did not reach a process the command's 
 # A holder killed outright (no trap runs) while its command still runs: the command's group keeps the lock past the grace,
 # so B runs only after A's command ends, and a nested call from inside that command still runs straight through.
 log="$TMP/killed.log"
-spawn sh -c "echo \$\$ >'$TMP/a.pid'; echo A-in >>'$log'; until [ -e '$TMP/a-go' ]; do sleep 0.05; done; '$LOCK_SH' sh -c 'echo A-nested >>\"$log\"'; echo A-out >>'$log'"
+spawn sh -c "echo \$\$ >'$TMP/a.pid'; echo A-in >>'$log'; until [ -e '$TMP/a-go' ]; do sleep 0.05; done; '$BASH' '$LOCK_SH' sh -c 'echo A-nested >>\"$log\"'; echo A-out >>'$log'"
 a=$!
 until_true "A to hold the lock" holder_is "$a"
 until_true "A's command to start" grep -qs A-in "$log"
@@ -249,12 +255,12 @@ if [ "$status" != 1 ] || ! grep -q 'cannot make the lock' "$TMP/nolock.err"; the
 fi
 
 # A nested call under the holder runs straight through; a stale CCM_HEAVY_LOCK_HELD takes the lock as usual.
-spawn sh -c "'$LOCK_SH' --label inner sh -c 'echo inner >\"$TMP/nested\"'"
+spawn sh -c "'$BASH' '$LOCK_SH' --label inner sh -c 'echo inner >\"$TMP/nested\"'"
 p=$!
 until_true "the nested call" gone "$p"
 wait "$p" || fail "the nested call failed"
 [ "$(cat "$TMP/nested")" = inner ] || fail "the nested call did not run"
-CCM_HEAVY_LOCK_HELD="$(dead_pid)" "$LOCK_SH" sh -c "test -f '$LOCK/holder.'\$CCM_HEAVY_LOCK_HELD" \
+CCM_HEAVY_LOCK_HELD="$(dead_pid)" "$BASH" "$LOCK_SH" sh -c "test -f '$LOCK/holder.'\$CCM_HEAVY_LOCK_HELD" \
 	|| fail "a stale CCM_HEAVY_LOCK_HELD skipped the lock"
 
 # The timed target (make perf, or its alias perf-client) runs its _perf body only through test-lock.sh, labelled

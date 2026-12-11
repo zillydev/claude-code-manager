@@ -11,9 +11,22 @@
 # nested call from a live holder, or from inside its group, runs straight through.
 set -u
 
+# A non-interactive shell's background job starts with INT and QUIT ignored, and no shell can trap a signal ignored on
+# entry (under bash 3.2 not even after its subshell's `trap -`), so this restarts once, in its own bash, with both reset.
+if [ -z "${CCM_HEAVY_LOCK_SIGDFL:-}" ]; then
+	CCM_HEAVY_LOCK_SIGDFL=1 exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "test-lock: $ARGV[0]: $!\n"' \
+		"$BASH" "$0" "$@"
+fi
+unset CCM_HEAVY_LOCK_SIGDFL
+
 LOCK="${CCM_HEAVY_LOCK:-/tmp/ccm-heavy-test.lock}"
 # The poll interval is the requirement here: a waiter checks the holder this often.
 POLL_S="${CCM_HEAVY_LOCK_POLL_S:-2}"
+# The spawn handshake's `read -t` bound: bash 3.2 takes whole seconds only, so POLL_S rounded up, at least 1. A read
+# returns as soon as its line comes; the bound only paces the check that the other side is alive.
+READ_S="${POLL_S%%.*}"
+case "$POLL_S" in *.*[1-9]*) READ_S=$((${READ_S:-0} + 1)) ;; esac
+[ "${READ_S:-0}" -ge 1 ] || READ_S=1
 # How often the waiting message repeats while the same holder keeps the lock.
 NOTE_EVERY_S=60
 # A lock dir with no readable holder file this long (a holder killed between mkdir and its write) is stale.
@@ -212,13 +225,13 @@ set -m
 (
 	trap - HUP INT QUIT TERM
 	echo >&9
-	until read -r -t "$POLL_S" verdict <&8; do kill -0 $$ 2>/dev/null || exit 1; done
+	until read -r -t "$READ_S" verdict <&8; do kill -0 $$ 2>/dev/null || exit 1; done
 	[ "$verdict" = go ] || exit $((128 + $(kill -l "$verdict")))
 	exec "$@" 8>&- 9>&-
 ) &
 child=$!
 set +m
-until read -r -t "$POLL_S" -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
+until read -r -t "$READ_S" -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
 exec 9>&-
 {
 	cat "$LOCK/holder.$$"
