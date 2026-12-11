@@ -1,8 +1,8 @@
-//! What a file-editing call changes (`toolDiff.ts`), whichever CLI's tool made it: one replacement, a whole file
-//! written, or several hunks; and the files a shell command changed (`fileChanges.ts`). Each is rune-kit's diff, the
-//! one the card's `DiffView` draws: an edit's two texts diffed once with every unchanged line kept, a shell change's
-//! hunks as Claude Code gave them. The card keeps the unified patch the view reads and the rows that patch lays out,
-//! so the box's height, the part's line count and find's text are the drawn rows.
+//! What a file-editing call changes, whichever CLI's tool made it: one replacement, a whole file written, or several
+//! hunks; and the files a shell command changed. Each is rune-kit's diff, the one the card's `DiffView` draws: an
+//! edit's two texts diffed once with every unchanged line kept, a shell change's hunks as Claude Code gave them. The
+//! card keeps the unified patch the view reads and the rows that patch lays out, so the box's height, the part's line
+//! count and find's text are the drawn rows.
 
 use std::ops::Range;
 

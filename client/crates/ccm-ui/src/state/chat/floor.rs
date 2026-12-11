@@ -1,7 +1,6 @@
 //! The dock's floors in a short pane: the waiting card keeps its head, its keys line and its rows down to the first
-//! option (`RequestFrame`'s `onFloor`) while the rows between scroll, and the box its lines in what is left. A column's
-//! own minimum is its whole content and these heights are known only once laid out, so the dock measures them and the
-//! next view floors it.
+//! option while the rows between scroll, and the box its lines in what is left. A column's own minimum is its whole
+//! content and these heights are known only once laid out, so the dock measures them and the next view floors it.
 
 use rune::Tx;
 

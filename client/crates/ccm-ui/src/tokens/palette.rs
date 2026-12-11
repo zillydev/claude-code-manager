@@ -91,7 +91,7 @@ pub struct Palette {
     pub shadow_deep: Color,
     /// Highlighted code's colours, by token kind.
     pub syn: Syntax,
-    /// The 16 ANSI colours in SGR order (black … bright white), as `lib/terminalTheme.ts` pushes them.
+    /// The 16 ANSI colours in SGR order (black … bright white), indexed by an SGR colour number.
     pub ansi: [Color; 16],
 }
 
@@ -347,7 +347,7 @@ pub fn palette(dark: bool) -> &'static Palette {
     if dark { &DARK } else { &LIGHT }
 }
 
-/// An agent team's colours (`PeerMessage.tsx`), the same in both appearances, by the name a teammate's config gives.
+/// An agent team's colours, the same in both appearances, by the name a teammate's config gives.
 const TEAM: [(&str, &str); 8] = [
     ("red", "#f85149"),
     ("blue", "#58a6ff"),

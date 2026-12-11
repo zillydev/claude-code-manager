@@ -1,9 +1,9 @@
-//! The in-session find bar (⌘F, `FindBar.tsx`): its query, the match-number field, the toggles (case, whole word,
-//! regex, tool calls), and what drives the search over the open transcript. Typing searches once the typing pauses;
-//! Enter or ⌘G before then searches at once instead of stepping; a query and toggles no different from the last search's
-//! keep the active match. Each step scrolls the active match to the middle of the transcript (and of the box it sits
-//! in). A global-find hit opens the bar on the query's free text, at the hit's turn. The toggles live with the window,
-//! not across sessions or launches.
+//! The in-session find bar (⌘F): its query, the match-number field, the toggles (case, whole word, regex, tool calls),
+//! and what drives the search over the open transcript. Typing searches once the typing pauses; Enter or ⌘G before then
+//! searches at once instead of stepping; a query and toggles no different from the last search's keep the active match.
+//! Each step scrolls the active match to the middle of the transcript (and of the box it sits in). A global-find hit
+//! opens the bar on the query's free text, at the hit's turn. The toggles live with the window, not across sessions or
+//! launches.
 
 use std::time::Duration;
 

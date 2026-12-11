@@ -1,6 +1,7 @@
-//! The ⌥P panel's keys and highlight (`model.ts` `menuKey`, `reduceMenu`): ↑/↓ highlight a row (and More), a number,
-//! Enter or a click puts the session on that model and closes, ←/→ step its effort, U flips Claude's ultracode, Tab
-//! and ⇧Tab show a start screen's next and previous provider, ⌘↵ saves the session's choice as the default for new sessions and closes. What a change writes and sends is `apply`'s.
+//! The ⌥P panel's keys and highlight (`menu_key`, `reduce`): ↑/↓ highlight a row (and More), a number, Enter or a click
+//! puts the session on that model and closes, ←/→ step its effort, U flips Claude's ultracode, Tab and ⇧Tab show a
+//! start screen's next and previous provider, ⌘↵ saves the session's choice as the default for new sessions and closes.
+//! What a change writes and sends is `apply`'s.
 
 use rune::{Key, PhysicalKeyCode};
 

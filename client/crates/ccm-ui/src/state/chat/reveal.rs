@@ -1,5 +1,5 @@
-//! The highlighted row of the waiting card and of an open menu stays in view as the keys move it (`RequestFrame`'s and
-//! `MenuList`'s `scrollIntoView({ block: "nearest" })`): a key that moves one scrolls it into its own scroller.
+//! The highlighted row of the waiting card and of an open menu stays in view as the keys move it, by the least scroll
+//! that shows it: a key that moves one scrolls it into its own scroller.
 
 use ccm_domain::backend::request::RequestBody;
 use rune::Tx;

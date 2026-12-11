@@ -23,8 +23,8 @@ pub struct Styles {
     pub muted: Doc,
     /// A tool's or task's prose body and a peer message's (`PROSE_BOX`).
     pub prose_box: Doc,
-    /// A question option's preview (`PlainMarkdown` in `text-xs`, no `prose` class): its code blocks plain mono text,
-    /// never a framed box inside the preview's own.
+    /// A question option's preview, in the small face: its code blocks plain mono text, never a framed box inside the
+    /// preview's own.
     pub preview: Doc,
     /// A hash of the theme these were built for: a row's memo version holds it, so a theme change rebuilds rows.
     pub theme_rev: u64,
@@ -66,7 +66,7 @@ impl Margins {
     fn apply(&self, style: MarkdownStyle) -> MarkdownStyle {
         let [[pt, pb], [ct, cb], [lt, lb], [qt, qb], [rt, rb], [tt, tb]] =
             [self.para, self.code, self.list, self.quote, self.rule, self.table];
-        // An image alone in its paragraph is the paragraph's block (`PathImage`'s `my-2` collapses into its margins).
+        // An image alone in its paragraph is the paragraph's block, so its margins are the paragraph's.
         let style = style.paragraph_margin(pt, pb).image_margin(pt, pb).code_margin(ct, cb).list_margin(lt, lb);
         let style = style.quote_margin(qt, qb).rule_margin(rt, rb);
         (1u8..).zip(self.heading).fold(style.table_margin(tt, tb), |s, (level, [top, bottom])| s.heading_margin(level, top, bottom))

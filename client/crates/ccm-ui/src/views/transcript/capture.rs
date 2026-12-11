@@ -1,8 +1,8 @@
-//! Copy as image's picture (`lib/messageImage.ts`): the turn rebuilt by the same row builders in a headless runtime of
-//! its own, on the transcript's background with `CAPTURE_PAD` round it and none of its hover chrome, its diffs drawn
-//! from states of its own over the same hunks. The card's laid-out height (not the runtime's content height) sizes
-//! the picture, drawn at `transcript::capture_scale` and encoded as a PNG for the clipboard. Everything it reads is a
-//! `Job` sent from the window, so it runs on a worker thread: the app hands `render` to `Shared` as its `Draw`.
+//! Copy as image's picture: the turn rebuilt by the same row builders in a headless runtime of its own, on the
+//! transcript's background with `CAPTURE_PAD` round it and none of its hover chrome, its diffs drawn from states of its
+//! own over the same hunks. The card's laid-out height (not the runtime's content height) sizes the picture, drawn at
+//! `transcript::capture_scale` and encoded as a PNG for the clipboard. Everything it reads is a `Job` sent from the
+//! window, so it runs on a worker thread: the app hands `render` to `Shared` as its `Draw`.
 
 use std::collections::HashMap;
 use std::rc::Rc;

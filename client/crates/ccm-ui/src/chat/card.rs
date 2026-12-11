@@ -1,6 +1,6 @@
-//! A waiting card's words around the box (`lib/requestCard.ts` `answering`, `waitingLine`, `keysLine`): the button
-//! and placeholder while it waits, the refusal for ⌃Enter, and the keys line under it. The card's moves and the early
-//! draft and send-failure lines are `machines::request`'s; who asks is its `asker`.
+//! A waiting card's words around the box (`answering`, `waiting_line`, `keys_line`): the button and placeholder while
+//! it waits, the refusal for ⌃Enter, and the keys line under it. The card's moves and the early draft and send-failure
+//! lines are `machines::request`'s; who asks is its `asker`.
 
 use ccm_domain::backend::request::{Permission, PermissionKind, Question, RequestBody, RequestCard};
 use ccm_domain::machines::request::{CardState, asker, no_words_line, takes_box_text};

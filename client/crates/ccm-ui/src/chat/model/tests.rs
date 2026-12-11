@@ -1,5 +1,5 @@
-//! `model.test.ts`'s chip, rows, effort steps and panel keys, with what a live change writes and sends and what ⌘↵
-//! saves, for Claude's recorded model list, Agy's collapsed one and Codex's `model/list`.
+//! The model chip, the panel's rows, effort steps and keys, with what a live change writes and sends and what ⌘↵ saves,
+//! for Claude's recorded model list, Agy's collapsed one and Codex's `model/list`.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Applied, CLAUDE_EFFORTS, ChatCommand, ChatInfo, ModelChoice};

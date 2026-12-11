@@ -1,8 +1,8 @@
-//! The in-session find bar between the header and the transcript (`FindBar.tsx`): the query field (its border in the
-//! accent while focused), the case, whole-word and regex toggles, the tool-calls toggle, ‹ and › (dim and inert with
-//! no match), the count (`n/N` with `n` a field to type a match number into, `0/0`, or `Invalid regex` with the
-//! engine's reason), ↗ to search every session for the query, and ✕. No button takes focus from the field, so Escape
-//! there still closes the bar.
+//! The in-session find bar between the header and the transcript: the query field (its border in the accent while
+//! focused), the case, whole-word and regex toggles, the tool-calls toggle, ‹ and › (dim and inert with no match), the
+//! count (`n/N` with `n` a field to type a match number into, `0/0`, or `Invalid regex` with the engine's reason), ↗ to
+//! search every session for the query, and ✕. No button takes focus from the field, so Escape there still closes the
+//! bar.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Align, El, Icon, Key, KeyEvent, Tx, el, row, text, text_input};

@@ -1,4 +1,5 @@
-//! `requestCard.test.ts`'s `answering` table and `keysLine`'s strings, with Antigravity named for its cards.
+//! What `answering`, `waiting_line` and `keys_line` say for each card, its focus and the box's text, with Antigravity
+//! named for its cards.
 
 use ccm_domain::backend::request::{
     Permission, PermissionKind, PermissionOption, Question, QuestionOption, RequestBody, RequestCard, RequestSource,

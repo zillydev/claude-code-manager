@@ -1,6 +1,6 @@
-//! The composer box (`Composer.tsx`): a rounded card on the surface whose border lightens while focus is inside it,
-//! the pasted or dropped images' chips over a growing field, then the toolbar: the model chip (⌥P's menu), the
-//! paperclip, the context figure and the one button. Every control beside the field keeps the caret where it is.
+//! The composer box: a rounded card on the surface whose border lightens while focus is inside it, the pasted or
+//! dropped images' chips over a growing field, then the toolbar: the model chip (⌥P's menu), the paperclip, the context
+//! figure and the one button. Every control beside the field keeps the caret where it is.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};

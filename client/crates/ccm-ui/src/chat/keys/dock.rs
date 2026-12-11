@@ -1,12 +1,12 @@
-//! Keys on the dock's other stops: a focused queue row (`rowKey`), a card Shift+Tab focused (`focusedCardKey`), and
-//! the held key that closed the dock's menu (`dockMenu.held`).
+//! Keys on the dock's other stops: a focused queue row (`row_key`), a card Shift+Tab focused (`card_focus_key`), and
+//! the held key that closed the dock's menu (`Held`).
 
 use ccm_domain::machines::request::CardKey;
 use rune::Key;
 
 use super::{KeyId, Press, one_char};
 
-/// A focused queue row's keys (`rowKey`).
+/// A focused queue row's keys (`row_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKey {
     Previous,
@@ -46,7 +46,7 @@ pub fn row_key(p: &Press, request: bool) -> Option<RowKey> {
     (p.printable().is_some_and(|c| c != ' ') && p.option_key().is_none()).then_some(RowKey::Box)
 }
 
-/// A card's keys once Shift+Tab focused it (`focusedCardKey`).
+/// A card's keys once Shift+Tab focused it (`card_focus_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardFocusKey {
     /// Tab: back to the box.
@@ -91,7 +91,7 @@ pub fn card_focus_key(p: &Press, on_control: bool) -> Option<CardFocusKey> {
     p.printable().map(|_| CardFocusKey::Box)
 }
 
-/// The key that closed the dock's menu, so its held repeats do nothing once the menu is gone (`dockMenu.held`).
+/// The key that closed the dock's menu, so its held repeats do nothing once the menu is gone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held(Option<KeyId>);
 

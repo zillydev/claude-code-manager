@@ -1,7 +1,7 @@
-//! Images in the transcript (`InlineImage.tsx`): a column of thumbnails under a prompt, in a tool's result or under a
-//! reply's prose, each at its own ratio and size up to its height cap, narrowed to the column's width, and never under
-//! the 28-point target, bordered and rounded; a press shows it in the lightbox. One still decoding holds a placeholder's
-//! room; one that failed shows the missing-image mark.
+//! Images in the transcript: a column of thumbnails under a prompt, in a tool's result or under a reply's prose, each
+//! at its own ratio and size up to its height cap, narrowed to the column's width, and never under the 28-point target,
+//! bordered and rounded; a press shows it in the lightbox. One still decoding holds a placeholder's room; one that
+//! failed shows the missing-image mark.
 
 use rune::{El, SurfaceFit, col, el};
 

@@ -1,7 +1,7 @@
-//! A permission card (`PermissionCard.tsx`): `Allow <Tool>?` with the tool in its colour, who asked and why, the file
-//! it touches and its input as the transcript draws it, then its options: Claude's Allow and Deny (Deny saying the box
-//! can say what to do instead, as only Claude's deny carries words), or Codex's and Agy's own, an always-allow carrying
-//! Agy's security warning in the warning tone.
+//! A permission card: `Allow <Tool>?` with the tool in its colour, who asked and why, the file it touches and its input
+//! as the transcript draws it, then its options: Claude's Allow and Deny (Deny saying the box can say what to do
+//! instead, as only Claude's deny carries words), or Codex's and Agy's own, an always-allow carrying Agy's security
+//! warning in the warning tone.
 
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestCard};
 use ccm_domain::machines::request::CardState;
@@ -102,7 +102,7 @@ fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o:
         .child(words(label, warning))
 }
 
-/// A file tool's path, relative to the session's folder when under it (`shownPath`); Codex's patch names its file `path`.
+/// A file tool's path, relative to the session's folder when under it; Codex's patch names its file `path`.
 fn shown_path(tool: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
     let keys: &[&str] = if tool == "apply_patch" { &["path"] } else { &["file_path", "notebook_path"] };
     let raw = keys.iter().filter_map(|k| input.get(*k)?.as_str()).find(|p| !p.is_empty())?;

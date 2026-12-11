@@ -93,7 +93,7 @@ pub fn stamp(at: LocalDateTime) -> String {
     format!("{month} {}, {}", at.day, clock(at))
 }
 
-/// A turn's time as the transcript shows it, `07:19 PM` (`toLocaleTimeString` with two-digit hour and minute).
+/// A turn's time as the transcript shows it, `07:19 PM`: a 12-hour clock with two-digit hour and minute.
 pub fn clock(at: LocalDateTime) -> String {
     let (hour, half) = match at.hour {
         0 => (12, "AM"),

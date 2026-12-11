@@ -62,7 +62,7 @@ pub fn diff_view<S: 'static>(
             _ => None,
         })
         .code_font(t.font.t.mono_body)
-        // Folded lines as a count in the interface face at the code's size, with no hunk header (`FileChanges.tsx`).
+        // Folded lines as a count in the interface face at the code's size, with no hunk header.
         .fold_row(FoldRow::LineInfo)
         .syntax_theme(syntax(&t))
         .file_header(move |_: &S, f, _| if f == 0 { head.clone() } else { rune::el() })

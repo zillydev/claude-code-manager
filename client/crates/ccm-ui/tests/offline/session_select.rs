@@ -96,7 +96,7 @@ fn bulk_delete_confirms_where_each_cli_goes_then_deletes_and_reports_what_was_re
     click(&mut app.rt, "bulk-delete");
     let tree = elements(&app.rt);
     assert_eq!(tree.text("delete-title"), Some("Delete 3 sessions?"));
-    assert!(tree.has("delete-trash") && tree.has("delete-permanent"), "Claude's go to the Trash, Agy's for good");
+    assert!(tree.has("delete-trash") && tree.has("delete-permanent"), "Claude's go to the app's trash, Agy's for good");
     assert!(tree.has(&format!("deleting:{agy}")));
     escape(&mut app.rt);
     assert!(!elements(&app.rt).has("delete-dialog"), "Escape closes the confirm");

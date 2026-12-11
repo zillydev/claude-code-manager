@@ -1,7 +1,7 @@
-//! Names for the ids a session's tool calls pass around, read from the calls that minted them (`sessionNames.ts`): a
-//! background task's id (an agent, a shell command, a workflow) names what it runs, and a created task's number its
-//! subject. A later call's card reads them (`TaskStop`'s header, `SendMessage`'s `→` chip) through a `Lookup`, which
-//! keeps each name it read so the card is read again only when one of those changes.
+//! Names for the ids a session's tool calls pass around, read from the calls that minted them: a background task's id
+//! (an agent, a shell command, a workflow) names what it runs, and a created task's number its subject. A later call's
+//! card reads them (`TaskStop`'s header, `SendMessage`'s `→` chip) through a `Lookup`, which keeps each name it read so
+//! the card is read again only when one of those changes.
 
 use std::collections::BTreeMap;
 

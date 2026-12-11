@@ -1,7 +1,7 @@
-//! The lineage tree over the window (`LineageTree.tsx`), opened from the header's Tree button for the open session:
-//! the backend's family tree once it answers (the list's own reading of it until then), each node named as the list
-//! names it, a fork by its fork label, and each branch point's preview asked for. A node's press opens that session in
-//! this window; a branch point's opens the parent at it.
+//! The lineage tree over the window, opened from the header's Tree button for the open session: the backend's family
+//! tree once it answers (the list's own reading of it until then), each node named as the list names it, a fork by its
+//! fork label, and each branch point's preview asked for. A node's press opens that session in this window; a branch
+//! point's opens the parent at it.
 
 use std::collections::BTreeMap;
 

@@ -1,6 +1,6 @@
-//! An answered question on the user's side (`AskAnswer.tsx`): a bubble at the right, a section per question (its
-//! header in small capitals, the question, every option with the picked ones filled in the accent, a picked option's
-//! preview under it, a typed answer), or the outcome when none was answered. Find's matches paint on each row.
+//! An answered question on the user's side: a bubble at the right, a section per question (its header in small
+//! capitals, the question, every option with the picked ones filled in the accent, a picked option's preview under it,
+//! a typed answer), or the outcome when none was answered. Find's matches paint on each row.
 
 use std::collections::HashMap;
 use std::ops::Range;

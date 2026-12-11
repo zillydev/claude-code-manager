@@ -1,6 +1,6 @@
-//! The activity row over the box (`ActivityRow.tsx`): its mark, what the turn is doing in the text colour (dim once it
-//! ended), its figures after ` · `, and the turn's clock at the right. The row keeps its height empty or not, so the box
-//! never jumps; a 1 Hz wake (`State::flush_chat`) moves its clocks.
+//! The activity row over the box: its mark, what the turn is doing in the text colour (dim once it ended), its figures
+//! after ` · `, and the turn's clock at the right. The row keeps its height empty or not, so the box never jumps; a 1
+//! Hz wake (`State::flush_chat`) moves its clocks.
 
 use ccm_domain::backend::chat::TurnOutcome;
 use rune::{El, el, row, text};

@@ -1,8 +1,8 @@
-//! A tool call as its card draws it, pure of Rune's elements (`toolKinds.ts` and its helpers): the header (the tool's name, a
-//! summary, a status chip, chips, the files a shell command changed), the input's body (Markdown prose, a checklist, a
-//! diff, a shell snippet, a question, or JSON) and the result's (one line, Markdown prose, or terminal text). The
-//! first body kind that reads a call wins, in that order. An answered question is no
-//! card at all but the user's answer. Find searches `Card::segments`, the very text each part draws.
+//! A tool call as its card draws it, pure of Rune's elements: the header (the tool's name, a summary, a status chip,
+//! chips, the files a shell command changed), the input's body (Markdown prose, a checklist, a diff, a shell snippet, a
+//! question, or JSON) and the result's (one line, Markdown prose, or terminal text). The first body kind that reads a
+//! call wins, in that order. An answered question is no card at all but the user's answer. Find searches
+//! `Card::segments`, the very text each part draws.
 
 mod agents;
 mod ask;

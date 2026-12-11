@@ -1,7 +1,7 @@
-//! The `/` menu over the box (`SlashMenu.tsx`) and the argument hint after the caret. The menu hangs a gap above the
-//! box from its left edge, as wide as the box up to 32 em, and never takes focus: the box keeps the caret and its keys
-//! (`chat::slash::menu`), a press on a row runs it, the pointer moves the highlight. Each row is the command in mono and
-//! the accent, the alias that matched, its description and where it comes from.
+//! The `/` menu over the box and the argument hint after the caret. The menu hangs a gap above the box from its left
+//! edge, as wide as the box up to 32 em, and never takes focus: the box keeps the caret and its keys
+//! (`chat::slash::menu`), a press on a row runs it, the pointer moves the highlight. Each row is the command in mono
+//! and the accent, the alias that matched, its description and where it comes from.
 
 use rune::{Align, Cx, El, Side, col, el, row, text};
 

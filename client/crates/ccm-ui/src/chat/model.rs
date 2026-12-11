@@ -1,8 +1,8 @@
-//! The model chip and the ⌥P panel's words (`lib/model.ts`, `ModelChip.tsx`): one row per model, the session's
-//! model's efforts on one strip, Claude's ultracode where its CLI offers it. The chip names what answers next by the
-//! model's resolved name: the host's settings, else the pick a send replays (the session's, else the provider's
-//! default, `ComposerDoc::pick_for`), at the picked level, else the level the model runs at unpicked (Codex's). The rows are in `rows`, the panel's keys in `menu`, what a change writes and
-//! sends in `apply`.
+//! The model chip and the ⌥P panel's words: one row per model, the session's model's efforts on one strip, Claude's
+//! ultracode where its CLI offers it. The chip names what answers next by the model's resolved name: the host's
+//! settings, else the pick a send replays (the session's, else the provider's default, `ComposerDoc::pick_for`), at the
+//! picked level, else the level the model runs at unpicked (Codex's). The rows are in `rows`, the panel's keys in
+//! `menu`, what a change writes and sends in `apply`.
 
 mod apply;
 mod menu;

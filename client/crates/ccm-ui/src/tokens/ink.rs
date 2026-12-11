@@ -11,9 +11,9 @@ use super::size;
 
 use super::palette::Palette;
 
-/// A status chip's border (`ToolCall.tsx`, `TurnBlocks.tsx`).
+/// A status chip's border, on a tool card or a turn's blocks.
 const CHIP_BORDER_ALPHA: f32 = 0.45;
-/// An answered question's picked row (`AskAnswer.tsx`) and a question body's picked line (`AskBody`).
+/// An answered question's picked row and a question body's picked line.
 const PICKED_ALPHA: f32 = 0.14;
 const ASK_LINE_ALPHA: f32 = 0.12;
 /// The ★ Insight callout's rules.
@@ -93,8 +93,8 @@ impl Palette {
         self.ansi.get(index).copied().unwrap_or(self.text)
     }
 
-    /// A terminal run's span over text drawn in `base` (`AnsiText.tsx`): inverse swaps the colours (a default
-    /// foreground becomes `base`, a default background the tool body's), and dim fades both.
+    /// A terminal run's span over text drawn in `base`: inverse swaps the colours (a default foreground becomes `base`,
+    /// a default background the tool body's), and dim fades both.
     pub fn term_span(&self, run: &Run, base: Color) -> Span {
         let s = run.style;
         let ink = |i: Ink| match i {

@@ -9,8 +9,8 @@ use super::Theme;
 /// content rather than over it (`parts::hard_scrolling` leaves the room).
 pub const CLASSIC_W: f32 = 8.0;
 
-/// The transcript's thumb (`CustomScrollbar.tsx`): `w-2` wide, 2 in from the edge, its track `inset-y-2` from the
-/// scroll's ends, and never shorter than 32.
+/// The transcript's thumb: its width, its gap from the scroll's edge, its track's inset from the scroll's ends, and the
+/// length it never goes under.
 pub const THUMB_W: f32 = 7.0;
 pub const THUMB_EDGE: f32 = 2.0;
 pub const THUMB_INSET: f32 = 7.0;

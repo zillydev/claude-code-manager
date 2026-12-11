@@ -38,7 +38,7 @@ fn rows_carry_three_tag_chips_then_a_count_archived_ones_included_and_the_note_m
     assert_eq!(tree.label_in(&app.row("inbox/login"), "note"), None);
 }
 
-/// `SessionRow.tsx`'s third line: `compactTokens`, then the branch in the accent at `opacity-70`.
+/// A row's third line: the context size, then the branch in the soft accent.
 #[test]
 fn the_git_branch_follows_the_context_size_in_the_soft_accent_and_only_when_known() {
     let app = Seed::new().size(TALL).start();
@@ -321,9 +321,9 @@ fn a_long_list_mounts_only_the_rows_that_show() {
     assert!(later.contains(&oldest), "the end of the list mounted: {later:?}");
 }
 
-/// `SessionRow.tsx`'s rhythm: the lines padded `pl-4` past the rail (the status gutter), `pr-3` and `py-2`, the name
-/// `mt-0.5` under the head; the ⋯ pinned `pr-1.5` over the row's right edge, hidden until the row is hovered, so the
-/// time runs to the row's own padding rather than stopping short of a button that takes its width.
+/// A row's rhythm: its lines padded `space.lg` past the rail (the status gutter), `space.md` at the right and
+/// `space.sm` down; the ⋯ pinned `space.xs + space.xxs` from the row's right edge, hidden until the row is hovered, so
+/// the time runs to the row's own padding rather than stopping short of a button that takes its width.
 #[test]
 fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     let mut app = inbox().start();
@@ -334,16 +334,16 @@ fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     let [rx, ry, rw, _] = crate::support::rect(rt, &key);
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
     let [ux, uy, uw, _] = rect_in(rt, &key, "updated");
-    assert!(near(ux + uw, rx + rw - t.space.md), "the time ends `pr-3` from the row's edge: {} in {rx}+{rw}", ux + uw);
+    assert!(near(ux + uw, rx + rw - t.space.md), "the time ends `space.md` from the row's edge: {} in {rx}+{rw}", ux + uw);
     let [tx, ..] = rect_in(rt, &key, "title");
-    assert!(near(tx, rx + ccm_ui::tokens::size::ROW_RAIL + t.space.lg), "the name starts `pl-4` past the rail: {tx}");
-    assert!(near(uy, ry + t.space.sm), "the head starts `py-2` down: {uy} in a row at {ry}");
+    assert!(near(tx, rx + ccm_ui::tokens::size::ROW_RAIL + t.space.lg), "the name starts `space.lg` past the rail: {tx}");
+    assert!(near(uy, ry + t.space.sm), "the head starts `space.sm` down: {uy} in a row at {ry}");
     let more = |rt: &Runtime<State>| {
         let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(&format!("more:{id}")));
         found.map(|e| (e.rect, e.opacity)).unwrap_or_else(|| panic!("no ⋯"))
     };
     let ([mx, _, mw, _], hidden) = more(rt);
-    assert!(near(mx + mw, rx + rw - t.space.xs - t.space.xxs), "the ⋯ sits `pr-1.5` from the row's edge: {}", mx + mw);
+    assert!(near(mx + mw, rx + rw - t.space.xs - t.space.xxs), "the ⋯ sits `space.xs + space.xxs` from the row's edge: {}", mx + mw);
     assert_eq!(hidden, 0.0, "the ⋯ hides at rest");
     let Some((x, y)) = rt.find(&key) else { panic!("no {key}") };
     rt.pointer_move(x, y);

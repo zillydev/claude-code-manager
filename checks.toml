@@ -153,6 +153,18 @@ value. Name the color in ccm-ui's tokens palette, for both appearances, and use 
 """
 
 [[rule]]
+id = "rust-deleted-frontend-citation"
+# Comments only (raw, anchored on `//`), so settings.rs's assertion that a string never says Tauri passes.
+pattern = '''//.*(?:\bTauri\b|\.tsx\b|\.test\.ts\b|\blib/\w+\.ts\b|\bcrates/app/)'''
+raw = true
+include = ["client/crates/**/*.rs"]
+message = """
+The Tauri app and its React frontend are gone, so a comment citing them (Tauri, Composer.tsx, lib/model.ts,
+slash.test.ts, crates/app/...) points at nothing a reader can open. State the behavior and its reason directly, or
+name the Rust item that owns it (a fn, a const, a test).
+"""
+
+[[rule]]
 id = "rust-ui-pointer-cursor"
 pattern = '\bCursor::Pointer\b'
 include = ["client/crates/ccm-ui/src/**/*.rs"]

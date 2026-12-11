@@ -1,10 +1,10 @@
-//! The mark lane beside the scroll (`MarkLane.tsx`): a mark per forked, bookmarked or fork-origin message, placed as
-//! far down the lane as its row sits by the height cache, merged into counted ticks where they crowd; none on a branch
-//! view (I8). Ticks are placed again when the rows are built, the strip resizes or a row's measured height moves; each
-//! tick draws at a live offset, so a move that keeps the same merges never runs the view (the scroll path measures). ⌘]/⌘[ step
-//! through the drawn marks by `marks::step_target`, wrapping, and carry on from the last step while the view has not
-//! moved since it landed. Where the view is, for that, is its first row and where that row draws: the list's offsets
-//! and the cache's tops both shift as rows above are measured while nothing on screen moves.
+//! The mark lane beside the scroll: a mark per forked, bookmarked or fork-origin message, placed as far down the lane
+//! as its row sits by the height cache, merged into counted ticks where they crowd; none on a branch view (I8). Ticks
+//! are placed again when the rows are built, the strip resizes or a row's measured height moves; each tick draws at a
+//! live offset, so a move that keeps the same merges never runs the view (the scroll path measures). ⌘]/⌘[ step through
+//! the drawn marks by `marks::step_target`, wrapping, and carry on from the last step while the view has not moved
+//! since it landed. Where the view is, for that, is its first row and where that row draws: the list's offsets and the
+//! cache's tops both shift as rows above are measured while nothing on screen moves.
 
 use ccm_domain::appearance::Mode;
 use ccm_domain::marks::{LastStep, MIN_GAP_PX, STILL_PX, StepDir, mark_title, merge_ticks, step_target, turn_snippet};

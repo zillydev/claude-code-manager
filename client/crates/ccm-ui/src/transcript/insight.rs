@@ -1,6 +1,6 @@
-//! A reply's `★ Insight` callouts, split out of its Markdown as `MarkdownBlock.tsx` does (`lib/insights.ts`): a line
-//! that is only `` `★ Insight …` `` opens one, and a line that is only `` `─…` `` closes it; between them is the
-//! callout's own Markdown.
+//! A reply's `★ Insight` callouts, split out of its Markdown so the prose view draws them apart: a line that is only ``
+//! `★ Insight …` `` opens one, and a line that is only `` `─…` `` closes it; between them is the callout's own
+//! Markdown.
 
 /// A piece of a reply's text.
 #[derive(Clone, Debug, PartialEq, Eq)]

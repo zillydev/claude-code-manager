@@ -1,7 +1,7 @@
-//! The chat dock under the transcript (`ComposerDock.tsx`): a column centred to the reading column plus its padding,
-//! so its content lines up with the turns, never scrolling. Top to bottom: the notices, the waiting card, the queue
-//! tray, the activity row (always its height) and the composer box; over it hang the menus and the keys sheet. A new
-//! session's start screen holds the same dock between its folder's facts and its recent sessions until the first send.
+//! The chat dock under the transcript: a column centred to the reading column plus its padding, so its content lines up
+//! with the turns, never scrolling. Top to bottom: the notices, the waiting card, the queue tray, the activity row
+//! (always its height) and the composer box; over it hang the menus and the keys sheet. A new session's start screen
+//! holds the same dock between its folder's facts and its recent sessions until the first send.
 
 mod activity;
 mod card;

@@ -1,6 +1,6 @@
-//! The activity row above the box (`lib/activity.ts` `rowLine`): what the turn is doing, its clocks and how the last
-//! one ended, from the host's `Activity` and the time passed in. The row re-renders once a second only while a clock
-//! shows (`RowLine::next_tick_ms`).
+//! The activity row above the box (`row_line`): what the turn is doing, its clocks and how the last one ended, from the
+//! host's `Activity` and the time passed in. The row re-renders once a second only while a clock shows
+//! (`RowLine::next_tick_ms`).
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnOutcome};

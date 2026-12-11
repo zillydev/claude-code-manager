@@ -1,6 +1,5 @@
-//! A turn's actions menu (`ContextMenu.tsx`, the ⋯ `Dropdown`): at a right-click's point (a zero-size element mounted
-//! there first) or under the head's ⋯. It flips and clamps inside the window; a press, a wheel or Escape outside
-//! closes it. A turn with no actions says so.
+//! A turn's actions menu: at a right-click's point (a zero-size element mounted there first) or under the head's ⋯. It
+//! flips and clamps inside the window; a press, a wheel or Escape outside closes it. A turn with no actions says so.
 
 use rune::{Align, El, Side, col, el, row, text};
 

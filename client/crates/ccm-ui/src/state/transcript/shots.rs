@@ -1,8 +1,7 @@
-//! The image files a reply names, as its row draws them (`PathImage.tsx`): each Markdown image's picture, or that it
-//! is still being read, or why it cannot be; and thumbnails of the image paths its prose names (inline code, links,
-//! plain text), a relative one in the session's folder, that could be read (nothing for one that cannot, so an example
-//! path draws as text alone). A file is read once app-wide (`catalog::Picture`) unless a tool already returned it as a
-//! saved screenshot.
+//! The image files a reply names, as its row draws them: each Markdown image's picture, or that it is still being read,
+//! or why it cannot be; and thumbnails of the image paths its prose names (inline code, links, plain text), a relative
+//! one in the session's folder, that could be read (nothing for one that cannot, so an example path draws as text
+//! alone). A file is read once app-wide (`catalog::Picture`) unless a tool already returned it as a saved screenshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

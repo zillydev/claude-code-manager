@@ -1,7 +1,6 @@
-//! Skill and the task tools (Claude's `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList`, `TaskOutput`, `TaskStop`; Agy's
-//! `manage_task`, `schedule`, `update_steps`), as `taskCalls.ts` reads them: what each asks as a line of Markdown, the
-//! one line its result reads as, and the row a task's call takes (named by subject or by what it runs, its status and
-//! id).
+//! Skill and the task tools (Claude's `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList`, `TaskOutput`, `TaskStop`;
+//! Agy's `manage_task`, `schedule`, `update_steps`): what each asks as a line of Markdown, the one line its result
+//! reads as, and the row a task's call takes (named by subject or by what it runs, its status and id).
 
 use serde_json::Value;
 

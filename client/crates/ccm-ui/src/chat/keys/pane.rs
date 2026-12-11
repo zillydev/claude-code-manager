@@ -1,4 +1,4 @@
-//! The pane's own keys (`paneKey`): Esc and the stop chords for the resolver, the menus and lines ⌥P/⌥T/⌥O name,
+//! The pane's own keys (`pane_key`): Esc and the stop chords for the resolver, the menus and lines ⌥P/⌥T/⌥O name,
 //! paging from the box, Shift+Tab to the card or the queue, and keys that send focus to the box.
 
 use ccm_domain::machines::focus::escape::{KeyFocus, StopChord};
@@ -6,7 +6,7 @@ use rune::Key;
 
 use super::Press;
 
-/// The pane's keys (`paneKey`).
+/// The pane's keys (`pane_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneKey {
     /// Bare Esc: the window's Escape stack (`focus::escape::resolve`).

@@ -1,6 +1,6 @@
-//! The composer's one action button (`Composer.tsx` `buttonRole`), its placeholder and the toolbar's context figure.
-//! The role is read when the press starts (`pressed`), so a press that began on Stop stops even if a keystroke turned
-//! the button into Queue before it ended.
+//! The composer's one action button (its `role`), its placeholder and the toolbar's context figure. The role is read
+//! when the press starts (`pressed`), so a press that began on Stop stops even if a keystroke turned the button into
+//! Queue before it ended.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostPhase, RunState};

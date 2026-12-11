@@ -26,7 +26,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         }
         rows.push(item_row(menu, at, item, at == s.menu.cursor, t));
     }
-    // Unfaded, as `MenuList` clips: a fade would veil most of a capped list's first or last row.
+    // Clipped, not faded: a fade would veil most of a capped list's first or last row.
     let list = hard_scrolling(col().key("menu-items").w_full().shrink().min_h(size::ZERO).children(rows), t);
     let list = if menu.capped() { list.max_h(t.em(ems::MENU_LIST)) } else { list };
     let anchor = if menu.spans_row() { FILTER_ROW } else { menu.anchor() };

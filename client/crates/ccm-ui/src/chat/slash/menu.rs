@@ -1,5 +1,5 @@
-//! The `/` menu's keys while it is open (`SlashMenu.tsx` `onKey`): ↑/↓ move the highlight, Enter runs the highlighted
-//! row, Tab completes one. A key the menu does not take goes on to the box with the menu still open.
+//! The `/` menu's keys while it is open (`slash_key`): ↑/↓ move the highlight, Enter runs the highlighted row, Tab
+//! completes one. A key the menu does not take goes on to the box with the menu still open.
 
 use rune::Key;
 

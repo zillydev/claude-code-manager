@@ -1,8 +1,8 @@
-//! The open session's Details popover under the header's Details button (`TranscriptHeader.tsx`'s `StatsPanel`): each
-//! fact on a line under its dim label, only when it is known (its CLI, its id with `copy` always, its file and folder cut
-//! in their middle, branch, the CLI's version, the session it was forked from, models with their efforts, context size,
-//! lifetime tokens, and its length and event count from the transcript's stats), then the session's note in a band of
-//! its own. A press outside or Escape closes it.
+//! The open session's Details popover under the header's Details button: each fact on a line under its dim label, only
+//! when it is known (its CLI, its id with `copy` always, its file and folder cut in their middle, branch, the CLI's
+//! version, the session it was forked from, models with their efforts, context size, lifetime tokens, and its length
+//! and event count from the transcript's stats), then the session's note in a band of its own. A press outside or
+//! Escape closes it.
 
 use ccm_domain::details::{compact_tokens, effort_summary, format_duration, lifetime, short_model};
 use rune::text::measure;

@@ -1,7 +1,6 @@
-//! Find's overview ruler over the scroll's right edge while the bar has matches (`Transcript.tsx`'s ruler): the marks
-//! `TranscriptView::ruler` places, the active match's row wider in the find colour, the rest small in the system
-//! colour, each ringed in the canvas colour so it reads over the scroll thumb. A press on a mark makes that row's first
-//! match the active one.
+//! Find's overview ruler over the scroll's right edge while the bar has matches: the marks `TranscriptView::ruler`
+//! places, the active match's row wider in the find colour, the rest small in the system colour, each ringed in the
+//! canvas colour so it reads over the scroll thumb. A press on a mark makes that row's first match the active one.
 
 use rune::{El, col, el};
 

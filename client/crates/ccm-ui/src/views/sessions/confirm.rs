@@ -1,6 +1,6 @@
-//! The delete confirm: a scrim and a card naming the sessions and where each goes (Claude Code's to the Trash, Codex's
-//! to Codex's archive, Antigravity's for good, which an Agy-only delete's button says too), with Cancel and Delete.
-//! Escape, Cancel and a press outside dismiss it.
+//! The delete confirm: a scrim and a card naming the sessions and where each goes (Claude Code's to the app's trash under
+//! `~/.claude`, Codex's to Codex's archive, Antigravity's for good, which an Agy-only delete's button says too), with
+//! Cancel and Delete. Escape, Cancel and a press outside dismiss it.
 
 use ccm_domain::{Provider, SessionId};
 use rune::{El, col, el, row, text};
@@ -36,8 +36,10 @@ pub(in crate::views) fn confirm(s: &State, sessions: &[SessionId], t: &Theme) ->
 /// Where `provider`'s sessions go, as the confirm says it: its key and line.
 fn consequence(provider: Provider, one: bool) -> (&'static str, &'static str) {
     match (provider, one) {
-        (Provider::Claude, true) => ("delete-trash", "It moves to the Trash, where you can restore it."),
-        (Provider::Claude, false) => ("delete-trash", "Claude Code sessions move to the Trash, where you can restore them."),
+        (Provider::Claude, true) => ("delete-trash", "Its file moves to ~/.claude/.trash/claude-code-manager/, not the macOS Trash."),
+        (Provider::Claude, false) => {
+            ("delete-trash", "Claude Code sessions' files move to ~/.claude/.trash/claude-code-manager/, not the macOS Trash.")
+        }
         (Provider::Agy, true) => {
             ("delete-permanent", "Antigravity keeps no trash: this session is deleted permanently and cannot be restored.")
         }

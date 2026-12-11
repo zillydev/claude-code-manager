@@ -1,9 +1,9 @@
-//! Markdown in a turn: a reply's text with its `★ Insight` callouts drawn apart (`MarkdownBlock.tsx`), inline code that
-//! names a file drawn as a link, and links routed through the window. Every Markdown leaves its own selection group,
-//! so one drag crosses rows (rune-kit's `selectable` makes each document a group of its own). Code wraps; a table
-//! fills its width, its cells' long paths break, and a top-level table whose narrowest columns are still wider than
-//! the column is split out to scroll sideways above a bar shown at rest; a reply's thumbnails of the image paths its
-//! prose names draw under the top-level block naming them; and the blocks around either are spaced as before.
+//! Markdown in a turn: a reply's text with its `★ Insight` callouts drawn apart, inline code that names a file drawn as
+//! a link, and links routed through the window. Every Markdown leaves its own selection group, so one drag crosses rows
+//! (rune-kit's `selectable` makes each document a group of its own). Code wraps; a table fills its width, its cells'
+//! long paths break, and a top-level table whose narrowest columns are still wider than the column is split out to
+//! scroll sideways above a bar shown at rest; a reply's thumbnails of the image paths its prose names draw under the
+//! top-level block naming them; and the blocks around either are spaced as before.
 
 use std::ops::Range;
 

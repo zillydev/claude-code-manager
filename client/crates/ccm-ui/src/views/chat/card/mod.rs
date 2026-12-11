@@ -1,7 +1,7 @@
-//! The waiting card over the queue tray (`QuestionCard.tsx`'s `RequestFrame`, `PermissionCard.tsx`): on the surface,
-//! its border in the accent while Shift+Tab gives it the keys, its head and its keys line fixed and its rows scrolling
-//! between them, dimmed while its answer is on its way. A press on a row acts as its key would and leaves the keyboard
-//! where it was; the lock's dwell and single flight are the state's (`state::chat::cards`).
+//! The waiting card over the queue tray, a question's or a permission's: on the surface, its border in the accent while
+//! Shift+Tab gives it the keys, its head and its keys line fixed and its rows scrolling between them, dimmed while its
+//! answer is on its way. A press on a row acts as its key would and leaves the keyboard where it was; the lock's dwell
+//! and single flight are the state's (`state::chat::cards`).
 
 mod permission;
 mod question;
@@ -69,8 +69,8 @@ fn row_ctx(s: &State, t: &Theme) -> Rc<RowCtx> {
     Rc::new(RowCtx::new(t, s.mode(), None, s.transcript_view().tables()))
 }
 
-/// A row the card's keys choose and, with `press`, a press too (`OptionRow`): the highlighted one on the hover fill inside
-/// a hairline in the accent, a pressable one filled under the pointer; its texts share their first baseline.
+/// A row the card's keys choose and, with `press`, a press too: the highlighted one on the hover fill inside a hairline
+/// in the accent, a pressable one filled under the pointer; its texts share their first baseline.
 fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &Theme) -> El {
     let key_is_first = key == card_option(0);
     let r = row()

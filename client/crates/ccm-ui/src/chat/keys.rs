@@ -16,7 +16,7 @@ pub use sheet::{KEYS_TITLE, pane_keys};
 
 /// Said for ⌥T and ⌥O, which chat cannot honour.
 pub const THINKING_LINE: &str = "These models always think: lower the effort instead (⌥P).";
-pub const FAST_LINE: &str = "Fast mode works only in the Terminal tab.";
+pub const FAST_LINE: &str = "Fast mode works only in the claude CLI: run claude in a terminal and type /fast there.";
 
 /// A key as the chat layers read it: the event, where the key sits (`Tx::physical_key`) and what it types bare
 /// (`Tx::key_base`), so ⌥P is P whatever the layout makes it type, whether it is an auto-repeat (`Tx::key_repeat`), and
@@ -142,7 +142,7 @@ fn one_char(t: &str) -> Option<char> {
     chars.next().filter(|_| chars.next().is_none())
 }
 
-/// The box's own keys (`composerKey`).
+/// The box's own keys (`composer_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxKey {
     Send,
@@ -181,7 +181,7 @@ pub fn composer_key(p: &Press, before_caret: &str) -> Option<BoxKey> {
     }
 }
 
-/// The queue's keys in the box (`queueKey`).
+/// The queue's keys in the box (`queue_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueKey {
     /// Every queued prompt back into the box, oldest first, before its text.
@@ -222,7 +222,7 @@ pub fn queue_key(p: &Press, box_empty: bool, cx: QueueCtx) -> Option<QueueKey> {
     }
 }
 
-/// The box's keys while a card waits (`requestKey`); `None` while a menu is open.
+/// The box's keys while a card waits (`request_key`); `None` while a menu is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestKey {
     /// To the request lock's `composer_enter`: a blank box is the card's Enter, text is its answer (or deny reason).

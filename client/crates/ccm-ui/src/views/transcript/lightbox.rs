@@ -1,6 +1,5 @@
-//! A transcript image over the whole window (`InlineImage.tsx`'s lightbox): the window dimmed dark, the image centred
-//! at its own size up to nine tenths of the window each way, rounded and shadowed. A press on the dark around it or
-//! Escape closes it.
+//! A transcript image over the whole window: the window dimmed dark, the image centred at its own size up to nine
+//! tenths of the window each way, rounded and shadowed. A press on the dark around it or Escape closes it.
 
 use rune::{El, SurfaceFit, Tx, col, el};
 

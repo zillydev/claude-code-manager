@@ -1,7 +1,6 @@
-//! A turn's actions (`Turn.tsx` `TurnActions`, `Transcript.tsx`'s context menu): Fork from here, Bookmark or Remove
-//! bookmark, and Copy as image, under the ⋯ on a prompt's or a reply's head or at a right-click on any turn (one that
-//! is neither says `No actions`); and the head's `copy id`. The menu captures its row at the press and every item
-//! reads only that.
+//! A turn's actions: Fork from here, Bookmark or Remove bookmark, and Copy as image, under the ⋯ on a prompt's or a
+//! reply's head or at a right-click on any turn (one that is neither says `No actions`); and the head's `copy id`. The
+//! menu captures its row at the press and every item reads only that.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::MetaCommand;

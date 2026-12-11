@@ -1,7 +1,7 @@
-//! The image files a reply names (`PathImage.tsx`): a Markdown image of a local file draws its picture up to
-//! `max-h-64` with its path to copy under it, a loading box while the file is read, or why it cannot show; the image
-//! paths its paragraphs and list items name (inline code, `file://` links, plain text) draw small thumbnails, only when
-//! they read, under the top-level block that first names each, each opening in the lightbox.
+//! The image files a reply names: a Markdown image of a local file draws its picture up to `THUMB_MAX_H` with its path
+//! to copy under it, a loading box while the file is read, or why it cannot show; the image paths its paragraphs and
+//! list items name (inline code, `file://` links, plain text) draw small thumbnails, only when they read, under the
+//! top-level block that first names each, each opening in the lightbox.
 
 use std::cell::RefCell;
 

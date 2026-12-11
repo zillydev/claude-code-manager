@@ -1,5 +1,5 @@
-//! `slash.test.ts` and `SlashMenu.test.tsx`'s tables, over the command list Claude Code 2.1.332 recorded
-//! (`ccm-core/tests/fixtures/claude-wire/slash-commands.jsonl`).
+//! The menu's rows, ranking, highlights and completion, and the send verdict, over the command list Claude Code 2.1.332
+//! recorded (`ccm-core/tests/fixtures/claude-wire/slash-commands.jsonl`).
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatInfo, SlashCommand};
@@ -286,22 +286,23 @@ fn the_verdict_sends_plain_text_and_listed_commands() {
 fn the_verdict_refuses_with_the_line_that_says_why() {
     let o = own();
     let line = |text: &str, l: Option<&CommandList>| refused(text, l).map(|r| (r.text, r.send_anyway));
-    let fast = Some(("Fast mode works only in the Terminal tab.".to_string(), false));
+    let fast = Some(("Fast mode works only in the claude CLI: run claude in a terminal and type /fast there.".to_string(), false));
     for text in ["/fast", "/fast on", " /fast off"] {
         assert_eq!(line(text, Some(&o)), fast);
         assert_eq!(line(text, None), fast);
     }
-    let shell = Some(("Shell commands run only in the terminal: use the Terminal tab.".to_string(), false));
+    let shell = Some(("Shell commands don't run from here: run them in your own terminal.".to_string(), false));
     assert_eq!(line("!ls", None), shell);
     assert_eq!(line(" !git status", Some(&o)), shell);
     let clear = Some(("/clear isn't available here: use + New to start a new session.".to_string(), false));
     for text in ["/clear", "/clear foo", "/reset", "/new"] {
         assert_eq!(line(text, None), clear, "{text}");
     }
-    assert_eq!(line("/help", None), Some(("/help works only in the Terminal tab.".into(), false)));
-    assert_eq!(line("/resume abc", Some(&o)), Some(("/resume works only in the Terminal tab.".into(), false)));
-    assert_eq!(line("/mcp", None), Some(("/mcp works only in the Terminal tab.".into(), false)));
-    let nope = Some(("Claude doesn't list /nope here. It may work in the Terminal tab.".to_string(), true));
+    let cli_only = |name: &str| Some((format!("/{name} works only in the claude CLI: run claude in a terminal and type it there."), false));
+    assert_eq!(line("/help", None), cli_only("help"));
+    assert_eq!(line("/resume abc", Some(&o)), cli_only("resume"));
+    assert_eq!(line("/mcp", None), cli_only("mcp"));
+    let nope = Some(("Claude doesn't list /nope here. It may work if you run claude in a terminal.".to_string(), true));
     assert_eq!(line("/nope", Some(&o)), nope);
     assert!(line("/clearly", Some(&o)).is_some_and(|(_, anyway)| anyway));
 }
@@ -316,7 +317,7 @@ fn antigravity_meets_only_its_own_refusals() {
     let agy_list = ChatInfo { provider: Provider::Agy, ..ChatInfo::default() };
     let l = list(Some(&agy_list), true);
     let Verdict::Refuse(unlisted) = verdict("/nope", l.as_ref(), Provider::Agy) else { panic!("refused") };
-    assert_eq!(unlisted.text, "Antigravity doesn't list /nope here. It may work in the Terminal tab.");
+    assert_eq!(unlisted.text, "Antigravity doesn't list /nope here. It may work if you run agy in a terminal.");
 }
 
 #[test]

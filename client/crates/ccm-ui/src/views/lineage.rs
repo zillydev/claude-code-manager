@@ -1,8 +1,8 @@
-//! Lineage in the main pane: the tree overlay (`LineageTree.tsx` on `Modal.tsx`) and the copy banner above the header
-//! (`LineageBanner.tsx`). The tree is a card over the window dimmed at half strength: `Session lineage` and its ×, then
-//! the family depth-first, each node indented by its depth under the edge that joins it to its parent (`◀ origin`,
-//! `⑂ forked at “…”`, `⧉ copied · N shared`) and naming its session with its provider and project; this session's node
-//! is marked `● you` and does nothing. A press on the dim, ×, Escape or a node closes it.
+//! Lineage in the main pane: the tree overlay and the copy banner above the header. The tree is a card over the window
+//! dimmed at half strength: `Session lineage` and its ×, then the family depth-first, each node indented by its depth
+//! under the edge that joins it to its parent (`◀ origin`, `⑂ forked at “…”`, `⧉ copied · N shared`) and naming its
+//! session with its provider and project; this session's node is marked `● you` and does nothing. A press on the dim,
+//! ×, Escape or a node closes it.
 
 use ccm_domain::SessionId;
 use ccm_domain::lineage::LineageEdge;

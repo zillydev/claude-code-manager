@@ -1,6 +1,6 @@
-//! A question call (Claude's `AskUserQuestion`, Agy's `ask_question`) as `askQuestion.ts` reads it: the user's answer
-//! when the result records one (the answer bubble on the user's side), else the question card's lines, the picked
-//! options marked by colour only so the drawn text never moves.
+//! A question call (Claude's `AskUserQuestion`, Agy's `ask_question`) as its card reads it: the user's answer when the
+//! result records one (the answer bubble on the user's side), else the question card's lines, the picked options marked
+//! by colour only so the drawn text never moves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;

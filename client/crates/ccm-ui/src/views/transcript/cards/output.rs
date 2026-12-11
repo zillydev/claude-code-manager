@@ -1,6 +1,5 @@
-//! A card's result body (`ToolCall.tsx`'s `RESULT_BODIES`): one dim line, a report as Markdown in the prose box, or
-//! terminal text in its colours (red when the call failed) with the images the tool returned under it; and
-//! `(no result)` for a call that never got one.
+//! A card's result body: one dim line, a report as Markdown in the prose box, or terminal text in its colours (red when
+//! the call failed) with the images the tool returned under it; and `(no result)` for a call that never got one.
 
 use rune::{El, col, text};
 

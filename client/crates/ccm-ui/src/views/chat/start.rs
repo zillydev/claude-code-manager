@@ -1,6 +1,6 @@
-//! A new session's start screen (`NewSessionScreen.tsx`): the pane split in two halves around the dock, so the box
-//! sits in the middle; over it `New session in <project>` with the folder and its git branch, under it the folder's
-//! latest sessions, each opening on a press. The first send moves the box to the bottom under the live transcript.
+//! A new session's start screen: the pane split in two halves around the dock, so the box sits in the middle; over it
+//! `New session in <project>` with the folder and its git branch, under it the folder's latest sessions, each opening
+//! on a press. The first send moves the box to the bottom under the live transcript.
 
 use ccm_domain::SessionId;
 use rune::{El, col, row, text};

@@ -1,6 +1,6 @@
-//! The `/` menu and the send verdict (`lib/slash.ts`, `SlashMenu.tsx`): the CLI's command list as rows, what the
-//! menu offers, how a query ranks and highlights them, Tab's completion and the argument hint, and whether a text
-//! goes to the CLI or is refused with the line that says why. The open menu's keys are in `menu`.
+//! The `/` menu and the send verdict: the CLI's command list as rows, what the menu offers, how a query ranks and
+//! highlights them, Tab's completion and the argument hint, and whether a text goes to the CLI or is refused with the
+//! line that says why. The open menu's keys are in `menu`.
 
 mod menu;
 
@@ -8,6 +8,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::chat::ChatInfo;
 
 use super::NEW_BUTTON;
+use super::keys::FAST_LINE;
 
 pub use menu::{SlashKey, slash_key};
 
@@ -187,9 +188,9 @@ fn refused_name(name: &str, provider: Provider) -> Option<Refusal> {
         return None;
     }
     if TERMINAL_ONLY.contains(&name) {
-        return Some(Refusal::line(format!("/{name} works only in the Terminal tab.")));
+        return Some(Refusal::line(format!("/{name} works only in the claude CLI: run claude in a terminal and type it there.")));
     }
-    (name == "fast").then(|| Refusal::line("Fast mode works only in the Terminal tab.".into()))
+    (name == "fast").then(|| Refusal::line(FAST_LINE.into()))
 }
 
 /// The rows the menu offers: no internal `__` names, nothing the box refuses.
@@ -317,7 +318,7 @@ pub fn listed(text: &str, list: Option<&CommandList>) -> bool {
 pub fn verdict(text: &str, list: Option<&CommandList>, provider: Provider) -> Verdict {
     let t = text.trim_start();
     if t.starts_with('!') {
-        return Verdict::Refuse(Refusal::line("Shell commands run only in the terminal: use the Terminal tab.".into()));
+        return Verdict::Refuse(Refusal::line("Shell commands don't run from here: run them in your own terminal.".into()));
     }
     let Some(name) = first_word(t).map(|w| &w[1..]) else { return Verdict::Send };
     if let Some(refusal) = refused_name(&name.to_lowercase(), provider) {
@@ -325,7 +326,7 @@ pub fn verdict(text: &str, list: Option<&CommandList>, provider: Provider) -> Ve
     }
     match list {
         Some(l) if l.own && !listed(t, list) => Verdict::Refuse(Refusal {
-            text: format!("{} doesn't list /{name} here. It may work in the Terminal tab.", provider.who()),
+            text: format!("{} doesn't list /{name} here. It may work if you run {} in a terminal.", provider.who(), provider.as_str()),
             send_anyway: true,
         }),
         _ => Verdict::Send,

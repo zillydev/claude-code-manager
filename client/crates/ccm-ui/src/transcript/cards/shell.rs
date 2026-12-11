@@ -1,5 +1,5 @@
-//! A shell call (Claude's `Bash`, Agy's `run_command`, Codex's `exec_command`) as the snippet it is (`bashBody.ts`): its
-//! description and settings as `#` notes, then the script a line at a time.
+//! A shell call (Claude's `Bash`, Agy's `run_command`, Codex's `exec_command`) as the snippet it is: its description
+//! and settings as `#` notes, then the script a line at a time.
 
 use serde_json::Value;
 

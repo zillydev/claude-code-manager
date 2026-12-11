@@ -1,6 +1,6 @@
-//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`, Codex's `spawn_agent`), the messages sent between
-//! sessions, and workflows (`agentCall.ts`, `workflowCall.ts`): the brief as Markdown, the chips saying how the agent
-//! runs, and the one line a launch or a receipt reads as.
+//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`, Codex's `spawn_agent`), the
+//! messages sent between sessions, and workflows: the brief as Markdown, the chips saying how the agent runs, and the
+//! one line a launch or a receipt reads as.
 
 use serde_json::Value;
 

@@ -1,5 +1,5 @@
-//! The ⌘/ sheet (`KeysList.tsx`): on a faint tint over the window, a card up to 32 em wide titled `Keys in a chat
-//! session`, a row per key: the keys in mono, what they do dim beside them. Esc, ⌘/ or a press outside closes it.
+//! The ⌘/ sheet: on a faint tint over the window, a card up to 32 em wide titled `Keys in a chat session`, a row per
+//! key: the keys in mono, what they do dim beside them. Esc, ⌘/ or a press outside closes it.
 
 use rune::{El, Tx, col, row, text};
 

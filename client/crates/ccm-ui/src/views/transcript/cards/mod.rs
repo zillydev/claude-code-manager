@@ -1,7 +1,6 @@
-//! A tool call in a reply (`ToolCall.tsx`): its header line, and once any part is open, under the card's indent, each
-//! part's body or, for a part the mode keeps closed, a row saying what it holds (`input · 12 lines`). A press on the
-//! header opens every part, or closes them all; a part's row opens that part. An answered question draws as the user's
-//! answer instead.
+//! A tool call in a reply: its header line, and once any part is open, under the card's indent, each part's body or,
+//! for a part the mode keeps closed, a row saying what it holds (`input · 12 lines`). A press on the header opens every
+//! part, or closes them all; a part's row opens that part. An answered question draws as the user's answer instead.
 //!
 //! Diffs draw through `Embed`, which builds a `DiffView` over the state that holds it; the rest is a pure function of
 //! the row and its context.

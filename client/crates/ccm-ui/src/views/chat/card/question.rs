@@ -1,7 +1,7 @@
-//! A question card (`QuestionCard.tsx`): Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its
-//! elicitation form (`qN`, its `qN_other` the write-in). The head is the part's header chip, `‹ n of N ›` when there are
-//! several, and the question; the rows its options (a circle, or a square to tick, a check once picked, each with its
-//! description), then the own answer the box types; under them the highlighted option's preview.
+//! A question card: Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its elicitation form
+//! (`qN`, its `qN_other` the write-in). The head is the part's header chip, `‹ n of N ›` when there are several, and
+//! the question; the rows its options (a circle, or a square to tick, a check once picked, each with its description),
+//! then the own answer the box types; under them the highlighted option's preview.
 
 use std::rc::Rc;
 
@@ -117,8 +117,8 @@ fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
         .child(words(says, None))
 }
 
-/// The highlighted option's preview (`mt-2 rounded border-l-2 bg-tool-result-bg px-3 py-2`), scrolling on its own past
-/// `SCROLL_PX.toolInput` (`BodyBox` with `scrollPx`).
+/// The highlighted option's preview, ruled at its left on the tool body's fill, scrolling on its own past
+/// `SCROLL_PX.tool_input`.
 fn shown_preview(md: &str, cx: &RowCtx, t: &Theme) -> El {
     let ruled = col()
         .key("card-preview")

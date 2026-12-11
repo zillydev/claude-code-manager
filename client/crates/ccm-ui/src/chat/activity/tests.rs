@@ -1,4 +1,4 @@
-//! `activity.test.ts`'s clock format and `rowLine` table, over the host's `Activity`.
+//! The activity row's clock format and the line `row_line` reads for each step, retry and end of the host's `Activity`.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnEnd, TurnOutcome};

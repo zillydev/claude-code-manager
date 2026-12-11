@@ -1,5 +1,5 @@
-//! `chatErrors.test.ts`'s notices and `ErrorNotice.test.tsx`'s Edit, with Antigravity's kinds. Local time is UTC
-//! here, so a date written below is the local one.
+//! The notices for each failure and exit, and Edit putting the prompts back, with Antigravity's kinds. Local time is
+//! UTC here, so a date written below is the local one.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostExit, PromptId, TurnFailure};

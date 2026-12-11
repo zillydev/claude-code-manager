@@ -1,5 +1,5 @@
-//! The notice over the box when a turn failed or the CLI ended (`lib/chatErrors.ts` `errorNotice`), in plain words
-//! naming who answers, with what the user can do about it. A usage limit's notice changes tense when it resets.
+//! The notice over the box when a turn failed or the CLI ended (`turn_notice`, `exit_notice`), in plain words naming
+//! who answers, with what the user can do about it. A usage limit's notice changes tense when it resets.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostExit, TurnFailure};

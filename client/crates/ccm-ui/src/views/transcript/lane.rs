@@ -1,7 +1,7 @@
-//! The mark lane over the scroll's right edge, just left of its bar (`MarkLane.tsx`): a tick per mark, ⑂ in the
-//! accent for forks (a green dot when also bookmarked), ⚑ in green for a bookmark, ⮌ dim for where this fork began,
-//! crowded marks one accent tick with their count, dashed when the mode hides every message it stands for. A press
-//! jumps to its message. The lane dims while the find bar is open.
+//! The mark lane over the scroll's right edge, just left of its bar: a tick per mark, ⑂ in the accent for forks (a
+//! green dot when also bookmarked), ⚑ in green for a bookmark, ⮌ dim for where this fork began, crowded marks one
+//! accent tick with their count, dashed when the mode hides every message it stands for. A press jumps to its message.
+//! The lane dims while the find bar is open.
 
 use rune::{El, Icon, Tx, col, el, row, text};
 

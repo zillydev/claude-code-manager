@@ -1,6 +1,6 @@
-//! A mode switch keeps the reader's place (`useTranscriptScroll.ts`): scrolled up, the row at the top of the view stays
-//! where it is while the rows around it open or close; at the bottom, the view stays at the bottom; and a jump the mode
-//! missed lands once a mode draws its message.
+//! A mode switch keeps the reader's place: scrolled up, the row at the top of the view stays where it is while the rows
+//! around it open or close; at the bottom, the view stays at the bottom; and a jump the mode missed lands once a mode
+//! draws its message.
 
 use ccm_ui::State;
 use rune::Runtime;
@@ -56,9 +56,9 @@ fn a_mode_switch_at_the_bottom_stays_at_the_bottom() {
     assert!(at_bottom(rt));
 }
 
-/// A jump the mode missed looks again when the mode changes (`useTranscriptJump.ts`): a mode that draws the message
-/// lands on it and the banner goes, rather than naming a mode that draws it. `claude-subagent-badges`' task
-/// notification, bookmarked, is the message Conversation hides.
+/// A jump the mode missed looks again when the mode changes: a mode that draws the message lands on it and the banner
+/// goes, rather than naming a mode that draws it. `claude-subagent-badges`' task notification, bookmarked, is the
+/// message Conversation hides.
 #[test]
 fn a_jump_the_mode_missed_lands_once_another_mode_draws_its_message() {
     let mut app = opened(Seed::new(), "claude-subagent-badges");

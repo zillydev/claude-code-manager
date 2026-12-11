@@ -175,7 +175,7 @@ fn deleting_a_claude_session_asks_lightly_and_moves_just_it_to_the_trash() {
     click(&mut app.rt, "action-delete");
     let tree = elements(&app.rt);
     assert_eq!(tree.text("delete-title"), Some("Delete 1 session?"));
-    assert_eq!(tree.text("delete-trash"), Some("It moves to the Trash, where you can restore it."));
+    assert_eq!(tree.text("delete-trash"), Some("Its file moves to ~/.claude/.trash/claude-code-manager/, not the macOS Trash."));
     assert!(!tree.has("delete-permanent"));
     assert_eq!(tree.texts_under("delete-confirm"), ["Delete"]);
     click(&mut app.rt, "delete-confirm");

@@ -1,6 +1,5 @@
-//! A card's header line (`ToolCall.tsx`'s button row): `▸ Name: summary`, then a task's status chip, the chips saying
-//! how it runs or whom it messages, and at the right edge the files a shell command changed; a press opens or closes
-//! every part.
+//! A card's header line: `▸ Name: summary`, then a task's status chip, the chips saying how it runs or whom it
+//! messages, and at the right edge the files a shell command changed; a press opens or closes every part.
 
 use rune::{El, Span, rich, row, text};
 

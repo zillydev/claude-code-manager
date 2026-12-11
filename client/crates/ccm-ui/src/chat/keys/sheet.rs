@@ -1,4 +1,4 @@
-//! The ⌘/ sheet's rows (`lib/chatKeys.ts` `PANE_KEYS`), naming who answers.
+//! The ⌘/ sheet's rows (`pane_keys`), naming who answers.
 
 use ccm_domain::Provider;
 

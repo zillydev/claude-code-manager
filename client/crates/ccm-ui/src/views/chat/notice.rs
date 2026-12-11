@@ -1,6 +1,6 @@
-//! The notices over the box (`atoms/Notice.tsx`, `ErrorNotice.tsx`): unboxed lines in their tone, wrapping, each
-//! followed by its buttons (the first action filled, the rest bordered); under a failure's words, what the CLI said,
-//! dim, its whole text on hover, the buttons centred beside both. The line under a refused send or key sits here too.
+//! The notices over the box: unboxed lines in their tone, wrapping, each followed by its buttons (the first action
+//! filled, the rest bordered); under a failure's words, what the CLI said, dim, its whole text on hover, the buttons
+//! centred beside both. The line under a refused send or key sits here too.
 
 use rune::{El, Tx, col, row, text};
 

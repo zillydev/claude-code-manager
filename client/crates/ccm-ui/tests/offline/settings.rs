@@ -203,8 +203,8 @@ fn the_scroll_bar_runs_down_the_cards_edge_clear_of_every_text_and_control() {
 }
 
 /// The body's scroll bar shows at rest while it overflows and runs down the card's own right edge, in a gutter of its
-/// own: no text or control reaches under it, at the top of the body or scrolled to its end, as `Settings.tsx`'s
-/// `overflow-auto p-4` keeps its padding inside the scroll.
+/// own: no text or control reaches under it, at the top of the body or scrolled to its end, since the body keeps its
+/// padding inside the scroll.
 fn bar_clear(rt: &Runtime<State>, when: &str) {
     let all = rt.elements();
     let in_body = |path: &str, part: &str| path.contains(&format!("settings-body-scroll-area/{part}"));

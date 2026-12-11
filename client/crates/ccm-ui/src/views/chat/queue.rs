@@ -1,7 +1,7 @@
-//! The queue tray over the activity row (`QueueTray.tsx`): a dashed card per prompt waiting behind the running turn,
-//! oldest first, `Queued` (or `Sending…`) over its text, clamped to two lines until a press opens it, and its ghost
-//! buttons: Send now on the first row while no card waits, Edit, Withdraw. Each row is a focus stop Shift+Tab reaches,
-//! whose keys are the queue layer's (`chat::keys::row_key`).
+//! The queue tray over the activity row: a dashed card per prompt waiting behind the running turn, oldest first,
+//! `Queued` (or `Sending…`) over its text, clamped to two lines until a press opens it, and its ghost buttons: Send now
+//! on the first row while no card waits, Edit, Withdraw. Each row is a focus stop Shift+Tab reaches, whose keys are the
+//! queue layer's (`chat::keys::row_key`).
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, KeyEvent, Tx, col, row, text};

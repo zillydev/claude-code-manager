@@ -1,8 +1,9 @@
-//! The model panel over its chip (`ModelMenu.tsx`, ⌥P or the chip), so it opens over the toolbar however tall the box:
-//! on a start screen the three provider tabs (Tab and ⇧Tab switch), then a numbered row per model (its name, what it is for, the session's ticked), "More models" past the first five; the
-//! session's model's efforts, Claude's ultracode where offered, and the footer naming what new sessions start on with
-//! "Save as default". A narrow panel drops the part names' column and the key hints. Every press applies at once. Like the `/` menu it never takes focus: the box routes its keys
-//! (`chat::model::menu`).
+//! The model panel over its chip (⌥P or the chip), so it opens over the toolbar however tall the box: on a start screen
+//! the three provider tabs (Tab and ⇧Tab switch), then a numbered row per model (its name, what it is for, the
+//! session's ticked), "More models" past the first five; the session's model's efforts, Claude's ultracode where
+//! offered, and the footer naming what new sessions start on with "Save as default". A narrow panel drops the part
+//! names' column and the key hints. Every press applies at once. Like the `/` menu it never takes focus: the box routes
+//! its keys (`chat::model::menu`).
 
 use ccm_domain::Provider;
 use rune::{Cx, El, col, el, row, text};

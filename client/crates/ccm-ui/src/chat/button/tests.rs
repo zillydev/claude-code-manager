@@ -1,4 +1,5 @@
-//! `Composer.test.tsx`'s button table and `dock.test.ts`'s context figure, with Agy's Steer.
+//! The composer button's role, glyph and placeholder for each turn, box and waiting card, with Agy's Steer, and the
+//! toolbar's context figure.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostPhase, RunState};

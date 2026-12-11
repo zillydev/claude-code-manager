@@ -133,7 +133,7 @@ fn read(turn: &Turn, names: &Names, images: &mut Images) -> TurnParts {
     parts
 }
 
-/// A subagent is known by its Agent call's description (`PeerMessage.tsx`), as SendMessage's chip names it.
+/// A subagent is known by its Agent call's description, as SendMessage's chip names it.
 fn sender(turn: &Turn, names: &Names) -> Option<String> {
     let TurnKind::PeerMessage { kind: PeerKind::Subagent, from, .. } = &turn.kind else { return None };
     names.background.get(from).cloned()

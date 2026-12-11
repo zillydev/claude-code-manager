@@ -1,8 +1,8 @@
 //! The unified host & turn lifecycle, for both CLIs:
 //!
-//! - [`HostRegistry`]: one host per session app-wide. Windows claim a session's host (spawn lazily on the first send,
-//!   reuse their own, busy when another window owns it, wait while the old one is torn down), every spawn gets a new
-//!   generation, and the registry numbers each host's events and authors its `ChatEvent::Phase`s.
+//! - [`HostRegistry`]: one host per session app-wide. Any window claims a session's host (spawn lazily on the first send,
+//!   reuse the running one, wait while the old one is torn down), every spawn gets a new generation, and the registry
+//!   numbers each host's events and authors its `ChatEvent::Phase`s.
 //! - [`Floors`]: a window's filter over those envelopes, so an event at or below its snapshot, or of an older
 //!   generation, never applies.
 //! - [`LiveTurn`]: a window's fold of the live stream (blocks, taken prompts, command outputs) and its 1-to-1 join with the settled

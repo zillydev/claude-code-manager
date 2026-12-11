@@ -139,7 +139,7 @@ fn a_card_shown_again_anywhere_restarts_its_dwell_in_every_window() {
 
 /// What `Replay::edit` gives the recorded question's first option: a description several lines long at any pane width.
 const LONG_ABOUT: &str = "Keep scripts/fake-claude (128 KB) only as the recording tools' offline stand-in. Delete fake_claude_test.sh, \
-     which tests it against crates/app/src/chat/testdata, and point fidelity_test.sh at the lane's own copy so nothing else \
+     which tests it against the recorded wire fixtures, and point fidelity_test.sh at the lane's own copy so nothing else \
      moves. claude-tap keeps running the real claude in the lane, record keeps its end-to-end checks, and sdk-wire --check \
      keeps reading the stand-in's VERSION file without a change to the scripts.";
 

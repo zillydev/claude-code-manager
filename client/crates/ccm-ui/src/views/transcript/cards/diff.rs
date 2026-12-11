@@ -1,9 +1,9 @@
 //! Diffs in cards, through rune-kit's `DiffView`: an edit's input, and each file a shell command changed under its
-//! card's changes part (`FileChanges.tsx`). `DiffView` scrolls itself, so its box is always a definite height: its
-//! rows' whole height, capped by the mode (the 300-point box, a clamp's lines, or none), never auto-height. Its file
-//! header carries the heading (`Updated path +1 −1`), where find's matches paint; line numbers are its own.
-//! `DiffView` paints no ranges in its lines, so find marks the active match's line by selecting it (the window's
-//! state does) and scrolls it to the middle.
+//! card's changes part. `DiffView` scrolls itself, so its box is always a definite height: its rows' whole height,
+//! capped by the mode (the 300-point box, a clamp's lines, or none), never auto-height. Its file header carries the
+//! heading (`Updated path +1 −1`), where find's matches paint; line numbers are its own. `DiffView` paints no ranges in
+//! its lines, so find marks the active match's line by selecting it (the window's state does) and scrolls it to the
+//! middle.
 
 use ccm_domain::appearance::Height;
 use rune::{El, Span, col, el, rich, row, text};

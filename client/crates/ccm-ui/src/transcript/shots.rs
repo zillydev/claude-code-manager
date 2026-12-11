@@ -1,6 +1,6 @@
-//! Image files a reply names (`lib/imagePaths.ts`): a Markdown image's local source; an image path in a paragraph's or
-//! list item's own inline code or link (absolute, `~/`, or relative to the session's folder), or its plain text
-//! (absolute or `~/` only); and the screenshots a tool returned beside the path it saved them to.
+//! Image files a reply names: a Markdown image's local source; an image path in a paragraph's or list item's own inline
+//! code or link (absolute, `~/`, or relative to the session's folder), or its plain text (absolute or `~/` only); and
+//! the screenshots a tool returned beside the path it saved them to.
 
 use std::collections::HashMap;
 

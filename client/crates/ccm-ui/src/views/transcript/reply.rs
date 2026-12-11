@@ -1,6 +1,5 @@
-//! A reply, full width at the left (`Turn.tsx` assistant): `model effort time ⚑` and its hover actions over its
-//! blocks, indented: Markdown text, `∴` lines that open to the whole summary, Claude's narration with its `· summary`,
-//! and tool calls.
+//! A reply, full width at the left: `model effort time ⚑` and its hover actions over its blocks, indented: Markdown
+//! text, `∴` lines that open to the whole summary, Claude's narration with its `· summary`, and tool calls.
 
 use ccm_domain::backend::transcript::Block;
 use ccm_domain::details::short_model;

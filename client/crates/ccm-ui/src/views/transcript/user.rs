@@ -1,6 +1,6 @@
-//! The reader's side of the page, at the right: a prompt's bubble (`Turn.tsx` user), a slash command with what it
-//! printed under `⎿` at the left, and a `!` shell command's box with its stdout and stderr. A bubble shrinks to its
-//! text and wraps at three quarters of the column.
+//! The reader's side of the page, at the right: a prompt's bubble, a slash command with what it printed under `⎿` at
+//! the left, and a `!` shell command's box with its stdout and stderr. A bubble shrinks to its text and wraps at three
+//! quarters of the column.
 
 use ccm_domain::ansi;
 use ccm_domain::appearance::{SCROLL_PX, line_count};

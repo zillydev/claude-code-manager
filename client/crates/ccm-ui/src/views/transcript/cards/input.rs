@@ -1,6 +1,6 @@
-//! A card's input body (`ToolCall.tsx`'s `INPUT_BODIES`): Markdown prose or a checklist in the prose box, a diff, a
-//! shell snippet (dim italic `#` notes over the script highlighted as bash), a question card (picks in the accent,
-//! colour only), or JSON; each in a box ruled in the tool colour, as tall as the mode lets it.
+//! A card's input body: Markdown prose or a checklist in the prose box, a diff, a shell snippet (dim italic `#` notes
+//! over the script highlighted as bash), a question card (picks in the accent, colour only), or JSON; each in a box
+//! ruled in the tool colour, as tall as the mode lets it.
 
 use rune::{El, Span, rich, text};
 use rune_kit::syntax::Highlighter;

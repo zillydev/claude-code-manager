@@ -242,6 +242,26 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_client_comments_cite_no_deleted_frontend_file(self) -> None:
+        self.use_repo_rule("rust-deleted-frontend-citation")
+        # Split, so this file's own strings cite nothing to a reader of it.
+        tsx, tauri = "Composer" + ".tsx", "Tau" + "ri"
+        offenders = {
+            "client/crates/ccm-ui/src/a.rs": f"//! The box (`{tsx}`).\n",
+            "client/crates/ccm-ui/src/b.rs": f"let x = 1; // as {tauri} did\n",
+            "client/crates/ccm-ui/tests/c.rs": "/// `slash.test" + ".ts`'s table and `lib/model" + ".ts`.\n",
+            "client/crates/ccm-core/src/d.rs": "// see crates/" + "app/src/chat\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        self.assert_hits(self.run_check(), *(f"{p}:1" for p in offenders))
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("client/crates/ccm-ui/tests/offline/settings.rs", f'assert!(!t.contains("{tauri}"));\n')
+        self.write("client/crates/ccm-core/src/claude/wire.rs", "// The Agent SDK's sdk.d" + ".ts types.\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_the_client_resolves_no_cache_dir_but_through_its_config(self) -> None:
         self.use_repo_rule("cache-dir")
         offenders = {
