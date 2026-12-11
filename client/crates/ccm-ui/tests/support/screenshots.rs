@@ -194,7 +194,7 @@ fn image(w: u32, h: u32, tint: usize) -> serde_json::Value {
 
 /// A `w`×`h` PNG: a checkerboard of 40-pixel squares, so a stretched thumbnail shows as oblong cells,
 /// inside a 6-pixel frame, so a cropped one shows as a missing edge; tinted by `tint`.
-fn png(w: u32, h: u32, tint: usize) -> Vec<u8> {
+pub fn png(w: u32, h: u32, tint: usize) -> Vec<u8> {
     const TINTS: [[u8; 3]; 6] = [[66, 133, 244], [52, 168, 83], [251, 188, 5], [171, 71, 188], [0, 172, 193], [255, 112, 67]];
     let [r, g, b] = TINTS[tint % TINTS.len()];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);

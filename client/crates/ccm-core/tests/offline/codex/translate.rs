@@ -291,3 +291,63 @@ fn a_model_list_that_fails_on_a_later_page_reports_no_models() {
     let info = info.unwrap_or_else(|| panic!("the thread is announced: {:?}", open.events));
     assert!(info.models.is_empty(), "a partial list would replace the cached catalog: {:?}", info.models);
 }
+
+#[test]
+fn command_results_replace_deltas_by_id_even_in_reverse_completion_order() {
+    let mut open = Open::new(spec());
+    open.running();
+    open.take();
+    let item = |id: &str, text: Value, code: i32| {
+        json!({"threadId":THREAD,"turnId":TURN,"item":{
+        "type":"commandExecution","id":id,"command":"ls","aggregatedOutput":text,"exitCode":code}})
+    };
+    let mut live = ccm_domain::machines::host::LiveTurn::new();
+    for id in ["one", "two"] {
+        open.hear("item/started", item(id, Value::Null, 0));
+        open.hear("item/commandExecution/outputDelta", json!({"threadId":THREAD,"turnId":TURN,"itemId":id,"delta":id}));
+    }
+    for event in open.take() {
+        live.apply(&event);
+    }
+    let results = |live: &ccm_domain::machines::host::LiveTurn| {
+        live.blocks().iter().filter_map(|b| b.result.as_ref()).map(|r| (r.text.clone(), r.is_error)).collect::<Vec<_>>()
+    };
+    assert_eq!(results(&live), [("one".into(), false), ("two".into(), false)]);
+    open.hear("item/completed", item("two", Value::Null, 1));
+    open.hear("item/completed", item("one", json!("one!"), 0));
+    open.hear("item/completed", item("one", json!("duplicate"), 0));
+    open.hear("item/commandExecution/outputDelta", json!({"threadId":THREAD,"turnId":TURN,"itemId":"one","delta":"late"}));
+    open.hear("item/completed", item("empty", json!(""), 0));
+    for event in open.take() {
+        live.apply(&event);
+    }
+    assert_eq!(results(&live), [("one!".into(), false), ("two".into(), true), ("Exit code 0 · no output".into(), false)]);
+}
+
+#[test]
+fn completed_tools_carry_their_payload_and_keep_secret_answers_private() {
+    let mut open = Open::new(spec());
+    open.running();
+    open.take();
+    for item in [
+        json!({"type":"mcpToolCall","id":"m","result":{"structuredContent":{"count":3}}}),
+        json!({"type":"mcpToolCall","id":"err","error":{"message":"offline"}}),
+        json!({"type":"webSearch","id":"w","results":[{"title":"Book","url":"example","snippet":"page"}]}),
+        json!({"type":"dynamicToolCall","id":"d","tool":"read","contentItems":[{"type":"inputText","text":"hello"}]}),
+        json!({"type":"dynamicToolCall","id":"s","tool":"ask","arguments":{"questions":[{"isSecret":true}]},"contentItems":[{"type":"inputText","text":"hidden"}]}),
+    ] {
+        open.hear("item/completed", json!({"threadId":THREAD,"turnId":TURN,"item":item}));
+    }
+    let results = open
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::ToolOutput { result } => Some((result.text.as_str(), result.is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        [(r#"{"count":3}"#, false), ("offline", true), ("Book\nexample\npage", false), ("hello", false), ("[redacted]", false)]
+    );
+}

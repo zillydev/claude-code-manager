@@ -105,7 +105,7 @@ Invariant (the queue machine's, with a Codex case in its property test): a promp
 
 1. `sessions.codex`, the Settings block, the resolved binary and `model/list`: the third tab, the panel, the chip, the footer and ⌘↵.
 2. Fork and delete as one-shot calls.
-3. The driver: `thread/start` and `thread/resume`, `turn/start`, streamed items retired one by one as the rollout carries each `item.id`, `turn/interrupt`, the permission and question cards, token usage, one failure per failed turn.
+3. The driver: `thread/start` and `thread/resume`, `turn/start`, [streamed tool results](2026-12-12-codex-tool-results.md) and other items retired one by one as the rollout carries each `item.id`, `turn/interrupt`, the permission and question cards, token usage, one failure per failed turn.
 4. Queue and steer.
 
 **Verified live on 0.175.0 before the step relying on each:** `turn/start` takes `effort: "ultra"` and the rollout's `turn_context` records it; archiving a thread another process has loaded is refused, while archiving through the owner (which hears `thread/archived`) or after it exits succeeds; the queue does not drain after an interrupt; `thread/queue/start` starts the named (else oldest) row as a new turn on an idle thread and is refused `thread already has an active or pending turn` while one runs.

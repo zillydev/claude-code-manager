@@ -5,20 +5,24 @@
 //! answer cannot carry), its question card and a secret one typed into, and a prompt on Codex's queue in the
 //! tray while a turn runs.
 
+use base64::Engine;
+use serde_json::json;
+
 use super::Case;
 use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, settle};
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 13] = [
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
+    Case { name: "codex-result-image", seed: recorded_image, setup: viewed_image, shows: &["result-images"], sidebar: false },
     Case { name: "codex-transcript", seed: codex, setup: |app, _| open(app, "codex-mixed"), shows: &["composer"], sidebar: false },
     Case {
         name: "chat-codex-streaming",
         seed: streaming,
         setup: streamed,
-        shows: &["composer", "activity-mark", "chat-action"],
+        shows: &["composer", "activity-mark", "chat-action", "output-box", "result"],
         sidebar: false,
     },
     Case { name: "codex-fork", seed: codex, setup: fork, shows: &["fork-marker"], sidebar: false },
@@ -112,6 +116,9 @@ fn streamed(app: &mut TestApp, _: (f32, f32)) {
     crate::chat::codex::first_send(app, crate::chat::codex::TOOLS_PROMPT);
     app.hold("ended");
     app.pump_until("every call live", |rt| crate::chat::codex::live_tools(rt).len() == 4);
+    crate::support::press_labelled(&mut app.rt, "Show the exec_command call");
+    settle(&mut app.rt);
+    crate::support::press_labelled(&mut app.rt, "Show the exec_command call");
     settle(&mut app.rt);
 }
 
@@ -178,5 +185,36 @@ fn delete_confirm(app: &mut TestApp, _: (f32, f32)) {
         click_with(&mut app.rt, &row, CMD);
     }
     click(&mut app.rt, "bulk-delete");
+    settle(&mut app.rt);
+}
+
+/// A session ending at the image view. Its original file is gone, but the wrapper recorded a PNG.
+fn recorded_image() -> Seed {
+    Seed::new().copy(|root, ids| {
+        lay_out_codex(root, ids);
+        let mut files = Vec::new();
+        collect_jsonl(&root.join("codex/sessions"), &mut files);
+        let path = files.iter().find(|p| p.to_string_lossy().contains(&ids["codex-mixed"])).unwrap();
+        let raw = std::fs::read_to_string(path).unwrap();
+        let mut lines: Vec<_> = raw.lines().take_while(|l| !l.contains("ImageView")).map(str::to_owned).collect();
+        let view = raw.lines().find(|l| l.contains("ImageView")).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(view).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(crate::test_app::screenshots::png(320, 160, 0));
+        record["type"] = json!("response_item");
+        record["payload"] = json!({"type":"custom_tool_call","name":"exec","call_id":"wrapper"});
+        lines.push(record.to_string());
+        lines.push(view.to_owned());
+        record["payload"] = json!({"type":"custom_tool_call_output","call_id":"wrapper","output":[
+            {"type":"input_image","image_url":format!("data:image/png;base64,{data}")}]});
+        lines.push(record.to_string());
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    })
+}
+
+fn viewed_image(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "codex-mixed");
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    crate::support::press_labelled(&mut app.rt, "Show the view_image call");
     settle(&mut app.rt);
 }

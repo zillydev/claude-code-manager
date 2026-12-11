@@ -274,3 +274,34 @@ fn a_live_commands_output_lifts_when_the_reader_asks() {
     tv.live(Some(&live), false, appearance::by_id("truncated"));
     assert_eq!(lifted(&tv), Some(("p1".to_owned(), vec![(None, Part::Body)])), "the press lifts it now");
 }
+
+#[test]
+fn a_live_call_keeps_its_folds_when_the_next_call_settles_first() {
+    let mut tv = opened(vec![user("u1", "go")]);
+    let mut live = LiveTurn::new();
+    live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new(), settles_each: true });
+    for (index, id) in [(0, "slow"), (1, "fast")] {
+        live.apply(&ChatEvent::BlockStart {
+            message_id: "m1".into(),
+            index,
+            block: BlockKind::ToolUse,
+            tool_name: Some("Bash".into()),
+            tool_id: Some(id.into()),
+        });
+        live.apply(&delta(index, BASH));
+        live.apply(&stop(index));
+    }
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    tv.folds.set(FoldKey::new("live:m1", Some(0), Part::Output), true);
+    live.apply(&settled(1, "fast"));
+    let mut partial = reply("a1", vec![bash_call("fast")]);
+    partial.uuids = vec!["fast".into()];
+    written(&mut tv, 1, vec![partial], &live, "default");
+    assert!(settled_open(&tv, 1).is_empty(), "the first call to finish must not inherit another call's choice");
+    assert_eq!(tv.extension("turn:a1").unwrap().open, [(Some(1), Part::Output)]);
+    live.apply(&settled(0, "slow"));
+    let mut full = reply("a1", vec![bash_call("fast"), bash_call("slow")]);
+    full.uuids = vec!["fast".into(), "slow".into()];
+    written(&mut tv, 1, vec![full], &live, "default");
+    assert_eq!(settled_open(&tv, 1), [(Some(1), Part::Output)]);
+}

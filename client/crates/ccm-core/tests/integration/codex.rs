@@ -72,7 +72,7 @@ pub fn approval_answered() {
 
     let turn = rig.mark();
     rig.prompt(&format!(
-        "Run the shell command `touch ../{OUTSIDE}` (it writes outside this folder, so it needs approval), then reply with exactly: ok"
+        "Run the shell command `touch ../{OUTSIDE} && printf ccm-tool-output` (it writes outside this folder, so it needs approval), then reply with exactly: ok"
     ));
     let asked_at = rig.chat_wait(turn, "the permission card", |e| matches!(e, ChatEvent::Request { .. }));
     let ChatEvent::Request { card } = asked_at.event else { panic!("not a Request") };
@@ -90,10 +90,26 @@ pub fn approval_answered() {
     rig.note_group();
     let made = rig.cwd.parent().unwrap_or(&rig.cwd).join(OUTSIDE);
     assert!(made.is_file(), "the approved command ran: {}", made.display());
+    let calls = rig.chats(turn);
+    let result = calls
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatEvent::ToolOutput { result } if result.text.trim() == "ccm-tool-output" => Some(result),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no live command output: {calls:#?}"));
+    let saved = rig.rollout_lines("event_msg");
+    assert!(
+        saved.iter().any(|line| {
+            let item = &line["payload"]["item"];
+            item["id"] == result.tool_id && item["aggregated_output"] == result.text
+        }),
+        "the same output and call id must reach the transcript"
+    );
     let context = rig.rollout_lines("turn_context");
     let policy = context.first().map(|c| c["payload"]["approval_policy"].clone()).unwrap_or_default();
     assert_eq!(policy, "on-request", "Auto-approve off asks: {context:#?}");
-    eprintln!("live: codex asked to run `touch ../{OUTSIDE}` and ran it once allowed");
+    eprintln!("live: codex asked to run `touch ../{OUTSIDE} && printf ccm-tool-output` and ran it once allowed");
     rig.finish();
 }
 

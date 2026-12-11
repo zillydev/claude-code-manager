@@ -53,7 +53,38 @@ pub struct Folds {
     lowered: BTreeSet<FoldKey>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct CallFold {
+    part: Part,
+    open: Option<bool>,
+    lifted: bool,
+}
+
 impl Folds {
+    pub(super) fn take_call(&mut self, row: &str, block: usize) -> Vec<CallFold> {
+        [Part::Input, Part::Output, Part::Changes]
+            .into_iter()
+            .filter_map(|part| {
+                let key = FoldKey::new(row, Some(block), part);
+                let open = self.open.remove(&key);
+                let lifted = self.lifted.remove(&key);
+                (open.is_some() || lifted).then_some(CallFold { part, open, lifted })
+            })
+            .collect()
+    }
+
+    pub(super) fn put_call(&mut self, row: &str, block: usize, choices: Vec<CallFold>) {
+        for choice in choices {
+            let key = FoldKey::new(row, Some(block), choice.part);
+            if let Some(open) = choice.open {
+                self.open.insert(key.clone(), open);
+            }
+            if choice.lifted {
+                self.lifted.insert(key);
+            }
+        }
+    }
+
     /// Whether `key` draws open: find's reveal first, then the reader's choice, then the mode's `default`.
     pub fn is_open(&self, key: &FoldKey, default: bool) -> bool {
         self.revealed.contains(key) || self.open.get(key).copied().unwrap_or(default)

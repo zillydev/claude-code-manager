@@ -22,9 +22,9 @@ The model's raw calls are `exec` (a JavaScript script that fans out to inner too
 
 | Codex record | `tool` | `op` | Input | Result, `is_error` |
 |---|---|---|---|---|
-| item `CommandExecution` | `exec_command` | `shell` | `cmd` (the `zsh -lc` string), `cwd` | `aggregated_output`; error when `status = failed`; `meta.exit_code`; duration from `item.duration` |
-| item `FileChange`, per changed path | `apply_patch` | `write` for `add`, else `edit` | `path`, `unified_diff` | stdout and stderr; error when `status = failed` |
-| item `ImageView` | `view_image` | `read` | `path` | one image, no text |
+| item `CommandExecution` | `exec_command` | `shell` | `cmd` (the `zsh -lc` string), `cwd` | `aggregated_output`, errors include a failed or declined status and a nonzero `meta.exit_code`, duration from `item.duration` |
+| item `FileChange`, per changed path | `apply_patch` | `write` for `add`, else `edit` | `path`, `unified_diff` | stdout and stderr, error when failed or declined |
+| item `ImageView` | `view_image` | `read` | `path` | one image, with [recorded previews](2026-12-12-codex-tool-results.md) in the app |
 | item `Extension`, kind `web.search` | `web__run` | NULL | `action`, `query` | `results` text |
 | raw call `collaboration.spawn_agent` | `spawn_agent` | `agent` | `task_name` | the child's final answer when the parent received one, else the call's output |
 | raw call `collaboration.wait_agent` | `wait_agent` | NULL | `timeout_ms` | the call's output |

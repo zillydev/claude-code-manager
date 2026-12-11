@@ -17,12 +17,13 @@ use std::sync::Arc;
 use ccm_core::store::tool_summary;
 use ccm_domain::appearance::Mode;
 use ccm_domain::backend::chat::BlockKind;
-use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
+use ccm_domain::backend::transcript::{Block, ToolResult, Turn, TurnKind};
 use ccm_domain::machines::host::{LiveBlock, LiveTurn, ViewItem};
 
+use super::folds::CallFold;
 use super::parts::CardRef;
 use super::rows::{Gap, Row, RowKind, Slot, block_slots, chosen, drawn_blocks};
-use super::{Part, TranscriptView};
+use super::{Images, Part, Thumb, TranscriptView};
 use crate::transcript::cards::{Names, card};
 
 /// A live row's content.
@@ -50,6 +51,8 @@ pub struct LivePiece {
     pub text: String,
     pub tool: Option<String>,
     pub tool_id: Option<String>,
+    pub thumbs: Vec<Thumb>,
+    settles_each: bool,
     /// The model writing it and the effort it answers at, which the reply's head names.
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -60,7 +63,17 @@ pub struct LivePiece {
 impl LivePiece {
     fn of(b: &LiveBlock) -> LivePiece {
         let (tool, tool_id, model, effort) = (b.tool_name.clone(), b.tool_id.clone(), b.model.clone(), b.effort.clone());
-        LivePiece { kind: b.kind, text: b.text.clone(), tool, tool_id, model, effort, done: b.done }
+        LivePiece {
+            kind: b.kind,
+            text: b.text.clone(),
+            tool,
+            tool_id,
+            model,
+            effort,
+            thumbs: Vec::new(),
+            settles_each: b.settles_each,
+            done: b.done,
+        }
     }
 
     /// The block as the transcript holds it once settled: thinking with no text is real thinking, which no mode draws.
@@ -90,39 +103,60 @@ pub fn drawn(mode: &Mode, pieces: &[LivePiece]) -> (Vec<Block>, Vec<usize>) {
 type Slots = (BTreeMap<Slot, bool>, Vec<(usize, CardRef)>);
 
 /// The `Slots` of `pieces` (a turn's blocks from `base` on) as `mode` draws them, or `None` when it draws none.
-fn slots(mode: &Mode, base: usize, pieces: &[LivePiece], cards: &mut Cards) -> Option<Slots> {
+fn slots(mode: &Mode, base: usize, pieces: &mut [LivePiece], live: &[&LiveBlock], cards: &mut Cards) -> Option<Slots> {
     let (blocks, at) = drawn(mode, pieces);
     let (mut slots, mut read) = (BTreeMap::new(), Vec::new());
     for (at, block) in at.iter().filter_map(|&at| Some((at, blocks.get(at)?))) {
-        block_slots(mode, base + at, block, None, &mut slots);
         if let Block::ToolCall { id, name, input_json, summary, .. } = block {
-            read.push((base + at, cards.read(id, name, input_json, summary)));
+            let result = live.get(at).and_then(|b| b.result.clone());
+            let (card, thumbs) = cards.read(id, name, input_json, summary, result);
+            if let Some(piece) = pieces.get_mut(at) {
+                piece.thumbs = thumbs;
+            }
+            block_slots(mode, base + at, block, Some(&card), &mut slots);
+            read.push((base + at, card));
+        } else {
+            block_slots(mode, base + at, block, None, &mut slots);
         }
     }
     (!at.is_empty()).then_some((slots, read))
 }
 
 /// A live call's card by its tool id, with the name, input and summary it was read from.
-type Read = HashMap<String, ([String; 3], CardRef)>;
+#[derive(Clone, Debug)]
+struct Cached {
+    from: [String; 3],
+    result: Option<Arc<ToolResult>>,
+    card: CardRef,
+    images: Vec<u64>,
+}
+type Read = HashMap<String, Cached>;
 
 /// The tail's cards as it is built, under the session's names as the settled cards read them: each read again only when
 /// what it reads from moved, since rows compare cards by identity and a call that stopped streaming must leave its
 /// row's revision alone while the blocks after it stream.
 struct Cards<'n> {
     names: &'n Names,
+    images: &'n mut Images,
     was: Read,
     now: Read,
 }
 
 impl Cards<'_> {
-    fn read(&mut self, id: &str, name: &str, input: &str, summary: &str) -> CardRef {
+    fn read(&mut self, id: &str, name: &str, input: &str, summary: &str, result: Option<Arc<ToolResult>>) -> (CardRef, Vec<Thumb>) {
         let from = [name, input, summary].map(str::to_owned);
-        let card = match self.was.remove(id) {
-            Some((was, c)) if was == from && self.names.still(&c.names) => c,
-            _ => CardRef(Arc::new(card(name, input, summary, None, self.names))),
+        let cached = match self.was.remove(id) {
+            Some(c) if c.from == from && c.result == result && self.names.still(&c.card.names) => c,
+            _ => {
+                let card = CardRef(Arc::new(card(name, input, summary, result.as_deref(), self.names)));
+                let images = result.iter().flat_map(|r| &r.images).map(|a| self.images.request(a)).collect();
+                Cached { from, result, card, images }
+            }
         };
-        self.now.insert(id.to_owned(), (from, card.clone()));
-        card
+        let thumbs = cached.images.iter().map(|id| self.images.thumb(*id)).collect();
+        let card = cached.card.clone();
+        self.now.insert(id.to_owned(), cached);
+        (card, thumbs)
     }
 }
 
@@ -148,6 +182,7 @@ pub struct Tail {
     messages: Vec<Option<String>>,
     pub(super) extends: Option<Extension>,
     cards: Read,
+    choices: HashMap<String, Vec<CallFold>>,
 }
 
 /// A row's key and content before revisions: the tail being built.
@@ -192,8 +227,8 @@ impl TranscriptView {
     /// turn; true when what it draws changed.
     pub(in crate::state) fn live(&mut self, live: Option<&LiveTurn>, stopped: bool, mode: &Mode) -> bool {
         let was = std::mem::take(&mut self.tail.cards);
-        let mut cache = Cards { names: self.parts.names(), was, now: HashMap::new() };
-        let turns = self.turns();
+        let mut cache = Cards { names: self.parts.names(), images: &mut self.images, was, now: HashMap::new() };
+        let turns = self.transcript.as_ref().map_or(&[][..], |t| &t.turns);
         let items = live.map(|l| l.view(turns)).unwrap_or_default();
         let last = turns.len().checked_sub(1);
         let last_row = last.and_then(|last| self.rows.iter().rfind(|r| r.turn == last && is_turn(r)));
@@ -205,7 +240,7 @@ impl TranscriptView {
             match item {
                 ViewItem::Turn(_) => {}
                 ViewItem::Reply { continues, blocks } => {
-                    let pieces: Vec<LivePiece> = blocks.iter().map(|b| LivePiece::of(b)).collect();
+                    let mut pieces: Vec<LivePiece> = blocks.iter().map(|b| LivePiece::of(b)).collect();
                     let held = last.filter(|_| *continues);
                     let base = match held.and_then(|t| turns.get(t)).map(|t| &t.kind) {
                         Some(TurnKind::Assistant { blocks, .. }) => blocks.len(),
@@ -213,14 +248,14 @@ impl TranscriptView {
                     };
                     if let Some(r) = last_row.filter(|_| held.is_some()) {
                         continued = true;
-                        extends = slots(mode, base, &pieces, &mut cache).map(|(slots, cards)| {
+                        extends = slots(mode, base, &mut pieces, blocks, &mut cache).map(|(slots, cards)| {
                             let (key, id) = (r.key.clone(), r.id.clone());
                             (Extension { key, id, base, blocks: pieces, cards, ..Extension::default() }, slots)
                         });
                         continue;
                     }
                     ends_in_reply = true;
-                    let Some((slots, cards)) = slots(mode, base, &pieces, &mut cache) else { continue };
+                    let Some((slots, cards)) = slots(mode, base, &mut pieces, blocks, &mut cache) else { continue };
                     let message = blocks.first().map(|b| b.message_id.clone());
                     // Continuing a turn that draws no row, it is already the row that turn will draw, so nothing remounts.
                     let id = held.and_then(|t| self.keys.get(t).cloned()).or_else(|| blocks.first().and_then(|b| b.uuid.clone()));
@@ -260,6 +295,14 @@ impl TranscriptView {
         }
         let cards = cache.now;
         self.hand_over(&built);
+        for b in &built {
+            if let LiveRow::Reply { blocks, base, .. } = &b.row {
+                self.restore_calls(&b.id, *base, blocks);
+            }
+        }
+        if let Some((ext, _)) = &extends {
+            self.restore_calls(&ext.id, ext.base, &ext.blocks);
+        }
         for b in &mut built {
             match &mut b.row {
                 LiveRow::Reply { open, lifted, .. } => (*open, *lifted) = chosen(&b.id, &b.slots, &self.folds),
@@ -308,9 +351,54 @@ impl TranscriptView {
         !same
     }
 
+    fn restore_calls(&mut self, row: &str, base: usize, pieces: &[LivePiece]) {
+        if self.tail.choices.is_empty() {
+            return;
+        }
+        for (at, piece) in pieces.iter().enumerate() {
+            if let Some(choices) = piece.tool_id.as_ref().and_then(|id| self.tail.choices.remove(id)) {
+                self.folds.put_call(row, base + at, choices);
+            }
+        }
+    }
+
     /// A live reply the file now holds: the reader's folds on it move to its settled turn, before its row is built.
     pub(super) fn carry_folds(&mut self) {
         let turns = self.transcript.as_ref().map_or(&[][..], |t| &t.turns);
+        // Parallel calls settle in completion order. Remove all old positions before assigning any new ones.
+        let replies = self
+            .tail
+            .rows
+            .iter()
+            .filter_map(|r| match &r.kind {
+                RowKind::Live(LiveRow::Reply { blocks, base, .. }) => Some((&r.id, *base, blocks)),
+                _ => None,
+            })
+            .chain(self.tail.extends.iter().map(|e| (&e.id, e.base, &e.blocks)));
+        for (row, base, pieces) in replies {
+            for (at, piece) in pieces.iter().enumerate().filter(|(_, p)| p.settles_each) {
+                if let Some(id) = &piece.tool_id {
+                    let choices = self.folds.take_call(row, base + at);
+                    if !choices.is_empty() {
+                        self.tail.choices.insert(id.clone(), choices);
+                    }
+                }
+            }
+        }
+        for (row, turn) in self.keys.iter().zip(turns).rev() {
+            if self.tail.choices.is_empty() {
+                break;
+            }
+            if let TurnKind::Assistant { blocks, .. } = &turn.kind {
+                for (at, block) in blocks.iter().enumerate() {
+                    if let Block::ToolCall { id, .. } = block
+                        && let Some(choices) = self.tail.choices.remove(id)
+                    {
+                        self.folds.put_call(row, at, choices);
+                    }
+                }
+            }
+        }
         for (row, message) in self.tail.rows.iter().zip(&self.tail.messages) {
             if let Some(id) = message.as_deref().and_then(|m| holding(turns, m)).and_then(|at| self.keys.get(at)) {
                 self.folds.rename(&row.id, id);

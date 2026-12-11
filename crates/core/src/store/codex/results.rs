@@ -1,0 +1,143 @@
+//! Result fields shared by app-server items and saved rollout items.
+
+use base64::Engine;
+use serde_json::Value;
+
+use super::secret;
+use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
+use crate::session::render::RenderedImage;
+
+pub fn exit_code(item: &Value) -> Option<i64> {
+    item.get("exitCode")
+        .or_else(|| item.get("exit_code"))
+        .and_then(Value::as_i64)
+}
+
+pub fn failed(item: &Value) -> bool {
+    matches!(
+        item["status"].as_str(),
+        Some("failed" | "declined" | "cancelled" | "canceled")
+    ) || exit_code(item).is_some_and(|n| n != 0)
+        || !item["error"].is_null()
+        || item["success"] == false
+        || item["result"]["isError"] == true
+        || item["result"]["is_error"] == true
+}
+
+pub fn text(item: &Value, streamed: &str) -> String {
+    secret::redact(&item["arguments"], output(item, streamed))
+}
+
+fn output(item: &Value, streamed: &str) -> String {
+    let error = item["error"]["message"]
+        .as_str()
+        .or_else(|| item["error"].as_str())
+        .unwrap_or_default();
+    let output = match item["type"].as_str().unwrap_or_default() {
+        "CommandExecution" | "commandExecution" => item["aggregatedOutput"]
+            .as_str()
+            .or_else(|| item["aggregated_output"].as_str())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(streamed)
+            .to_owned(),
+        "FileChange" | "fileChange" => [item["stdout"].as_str(), item["stderr"].as_str()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "Extension" | "webSearch" => search_results(item.get("results")),
+        "mcpToolCall" | "McpToolCall" | "dynamicToolCall" => {
+            let result = &item["result"];
+            let text = content(item)
+                .filter(|p| matches!(p["type"].as_str(), Some("text" | "inputText")))
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            result
+                .get("structuredContent")
+                .or_else(|| result.get("structured_content"))
+                .filter(|v| text.is_empty() && !v.is_null())
+                .map_or(text, Value::to_string)
+        }
+        "collabAgentToolCall" => item["agentsStates"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, agent)| agent["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    if !error.is_empty() && !output.contains(error) {
+        return if output.is_empty() {
+            error.to_owned()
+        } else {
+            format!("{output}\n{error}")
+        };
+    }
+    output
+}
+
+/// Keep completion labels out of the command output exposed to CLI readers and queries.
+pub fn display(text: String, failed: bool, exit_code: Option<i64>, has_images: bool) -> String {
+    if !text.trim().is_empty() || has_images { return text; }
+    if let Some(code) = exit_code { return format!("Exit code {code} · no output"); }
+    if failed { "Tool failed · no output".to_owned() } else { "Completed · no output".to_owned() }
+}
+
+fn content(item: &Value) -> impl Iterator<Item = &Value> {
+    item.pointer("/result/content")
+        .or_else(|| item.get("contentItems"))
+        .or_else(|| item.get("output"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+pub fn images(item: &Value) -> Vec<RenderedImage> {
+    if secret::has_secret(&item["arguments"]) {
+        return Vec::new();
+    }
+    content(item)
+        .filter_map(|p| {
+            let (media, data) = match p["type"].as_str()? {
+                "image" => (
+                    p["mimeType"].as_str().or_else(|| p["mime_type"].as_str())?,
+                    p["data"].as_str()?,
+                ),
+                "input_image" | "inputImage" => p["image_url"]
+                    .as_str()
+                    .or_else(|| p["imageUrl"].as_str())?
+                    .strip_prefix("data:")?
+                    .split_once(";base64,")?,
+                _ => return None,
+            };
+            if data.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+                return None;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            image_from_bytes(media, &bytes, MAX_IMAGE_BYTES).ok()
+        })
+        .collect()
+}
+
+fn search_results(results: Option<&Value>) -> String {
+    let each = results
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let f = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+            [f("title"), f("url"), f("snippet")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+    each.filter(|b| !b.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}

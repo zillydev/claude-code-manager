@@ -11,7 +11,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::meta::meta_of;
-use super::read::{read, read_until, Reading};
+use super::previews::Previews;
+use super::results;
+use super::read::{read_with_previews, Reading};
 use super::{archived_dir, home_of, index, rollout_id, HistoryBase};
 use crate::image_file::read_image_file;
 use crate::session::reader::tool::call_summary;
@@ -24,15 +26,16 @@ use crate::store::{turn_find, BranchSnippet, Hits, MessageFilters, MessagePrevie
 /// A fork's parent's own parent, and so on, is read at most this far up.
 const MAX_ANCESTORS: usize = 8;
 
-/// The rollout at `path`, with a fork's history above its own turns. `load_images` reads the files `view_image`
+/// The rollout at `path`, with a fork's history above its own turns. `load_images` reads recorded previews or the files `view_image`
 /// calls looked at; find and previews leave it off.
 pub fn open(path: &Path, project_label: String, load_images: bool) -> Result<RenderedSession> {
-    let reading = read(path)?;
+    let mut previews = load_images.then(Previews::default);
+    let reading = read_with_previews(path, u64::MAX, previews.as_mut())?;
     let mut turns = Vec::new();
     if let Some(base) = &reading.meta.history_base {
         history(home_of(path).as_deref(), base, load_images, 0, &mut turns);
     }
-    let own = turns_of(&reading, load_images);
+    let own = turns_of(&reading, previews);
     let event_count = own.len();
     turns.extend(own);
     let doc = &reading.doc;
@@ -62,13 +65,14 @@ fn history(home: Option<&Path>, base: &HistoryBase, load_images: bool, depth: us
     let Some(path) = home.and_then(|h| find_rollout(h, &base.thread)) else {
         return false;
     };
-    let Ok(parent) = read_until(&path, base.end_ordinal) else {
+    let mut previews = load_images.then(Previews::default);
+    let Ok(parent) = read_with_previews(&path, base.end_ordinal, previews.as_mut()) else {
         return false;
     };
     if let Some(up) = parent.meta.history_base.as_ref().filter(|_| depth < MAX_ANCESTORS) {
         history(home, up, load_images, depth + 1, out);
     }
-    out.extend(turns_of(&parent, load_images));
+    out.extend(turns_of(&parent, previews));
     true
 }
 
@@ -82,7 +86,7 @@ pub fn find_rollout(home: &Path, id: &str) -> Option<PathBuf> {
     archived.flatten().map(|e| e.path()).find(|p| rollout_id(p).is_some_and(|u| u.to_string() == id))
 }
 
-fn turns_of(r: &Reading, load_images: bool) -> Vec<RenderedTurn> {
+fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
     let mut out = Vec::with_capacity(r.doc.turns.len());
     for (i, (t, info)) in r.doc.turns.iter().zip(&r.turns).enumerate() {
         // A second reply part in one Codex turn has no id of its own: its first item names it.
@@ -93,7 +97,7 @@ fn turns_of(r: &Reading, load_images: bool) -> Vec<RenderedTurn> {
                 timestamp: t.ts,
                 model: info.model.clone(),
                 effort: info.effort.clone(),
-                blocks: t.parts.iter().filter_map(|p| block(p, load_images)).collect(),
+                blocks: t.parts.iter().filter_map(|p| block(p, r, previews.as_mut())).collect(),
                 edit_uuid: uuid.clone(),
                 // `thread/fork`'s `lastTurnId`, on the reply ending a Codex turn that ended; empty offers no fork.
                 fork_uuid: if info.forks_here { info.codex_turn.clone() } else { String::new() },
@@ -133,24 +137,31 @@ fn texts(parts: &[Part]) -> String {
     texts.join("\n")
 }
 
-fn block(part: &Part, load_images: bool) -> Option<RenderedBlock> {
+fn block(part: &Part, reading: &Reading, previews: Option<&mut Previews>) -> Option<RenderedBlock> {
     Some(match part {
         Part::Text(text) => RenderedBlock::Text { text: text.clone() },
         Part::Note(text) => RenderedBlock::ThinkingSummary { text: text.clone() },
         Part::Call(c) => {
-            let images = match (c.name.as_str(), load_images) {
-                ("view_image", true) => {
-                    c.input.get("path").and_then(|p| p.as_str()).and_then(|p| read_image_file(p).ok()).into_iter().collect()
+            let viewing = previews.is_some() && c.name == "view_image";
+            let code = reading.calls.get(&c.id).and_then(|info| info.exit_code);
+            let images = previews.and_then(|p| p.by_id.remove(&c.id)).unwrap_or_else(|| {
+                if viewing {
+                    c.input.get("path").and_then(|v| v.as_str()).and_then(|p| read_image_file(p).ok()).into_iter().collect()
+                } else {
+                    Vec::new()
                 }
-                _ => Vec::new(),
-            };
+            });
             RenderedBlock::ToolCall {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 input_summary: call_summary(&c.name, &c.input),
                 input_full: c.input.clone(),
                 result: c.result.as_ref().map(|r| ToolCallResult {
-                    text: r.text.clone(),
+                    text: if viewing && images.is_empty() && r.text.is_empty() {
+                        "Image unavailable".into()
+                    } else {
+                        results::display(r.text.clone(), r.is_error, code, !images.is_empty() || r.images > 0)
+                    },
                     is_error: r.is_error,
                     images,
                     file_changes: None,

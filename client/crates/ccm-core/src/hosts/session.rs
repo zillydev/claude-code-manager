@@ -183,6 +183,9 @@ fn stream(live: &LiveTurn) -> Vec<ChatEvent> {
         if b.done {
             out.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
         }
+        if let Some(result) = &b.result {
+            out.push(ChatEvent::ToolOutput { result: (**result).clone() });
+        }
         if let Some(uuid) = &b.uuid {
             out.push(ChatEvent::Settled { message_id, index, uuid: uuid.clone() });
         }
@@ -197,6 +200,31 @@ mod tests {
     use ccm_domain::machines::request::LockInput;
 
     use super::*;
+
+    #[test]
+    fn a_window_attaching_after_input_stop_sees_one_complete_result() {
+        use ccm_domain::backend::chat::BlockKind;
+        use ccm_domain::backend::transcript::ToolResult;
+        let mut session = Session::new(Provider::Codex, PathBuf::from("/work"));
+        for event in [
+            ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![], settles_each: true },
+            ChatEvent::BlockStart {
+                message_id: "m".into(),
+                index: 0,
+                block: BlockKind::ToolUse,
+                tool_id: Some("cmd".into()),
+                tool_name: Some("exec_command".into()),
+            },
+            ChatEvent::BlockStop { message_id: "m".into(), index: 0 },
+            ChatEvent::ToolOutputDelta { tool_id: "cmd".into(), text: "partial".into() },
+            ChatEvent::ToolOutput { result: ToolResult::text("cmd", "complete", true) },
+            ChatEvent::Settled { message_id: "m".into(), index: 0, uuid: "cmd".into() },
+        ] {
+            session.live.apply(&event);
+        }
+        let restored = LiveTurn::from_snapshot(&session.snapshot(HostPhase::Live, None));
+        assert_eq!(restored.blocks(), session.live.blocks(), "reattaching must replay the final output with the call");
+    }
 
     fn card() -> RequestCard {
         let allow = PermissionOption { id: "allow".into(), label: "Allow".into(), kind: PermissionKind::AllowOnce, warning: None };

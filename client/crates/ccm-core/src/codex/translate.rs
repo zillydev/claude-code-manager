@@ -98,6 +98,7 @@ pub struct Translator {
     announced: bool,
     turn: Option<Turn>,
     stream: Stream,
+    pub(super) preview: fn(&str) -> Option<ImageAttachment>,
     /// The cards Codex waits on, oldest first.
     asks: Vec<OpenAsk>,
     /// Each file change of any thread (a subagent's too) from its start to its end: its approval names it only by id.
@@ -127,6 +128,7 @@ impl Translator {
             announced: false,
             turn: None,
             stream: Stream::default(),
+            preview: |_| None,
             asks: Vec::new(),
             changes: HashMap::new(),
             queued: queue::Queued::default(),
@@ -318,6 +320,7 @@ impl Translator {
             }
             "item/started"
             | "item/completed"
+            | "item/commandExecution/outputDelta"
             | "item/agentMessage/delta"
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/summaryPartAdded" => self.item_event(out, method, params, now_ms),

@@ -303,3 +303,45 @@ fn find_reads_a_fork_s_inherited_turns_and_a_bookmark_on_one() {
     assert_eq!(bookmarked.iter().map(|h| h.uuid).collect::<Vec<_>>(), [Some(inherited)], "a bookmark on an inherited turn");
     assert!(search(None, "zzz-in-neither-file").is_empty());
 }
+
+#[test]
+fn image_views_use_their_own_wrappers_previews_even_after_the_files_disappear() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
+    let line = |kind, payload| testkit::codex_line(&json!("2026-12-12T00:00:00Z"), 1, kind, payload);
+    let start = |id| line("response_item", json!({"type":"custom_tool_call","name":"exec","call_id":id}));
+    let view = |id| line("event_msg", json!({"type":"item_completed","turn_id":"t","item":{"type":"ImageView","id":id,"path":"gone.png"}}));
+    let end = |id| line("response_item", json!({"type":"custom_tool_call_output","call_id":id,"output":[
+        {"type":"input_text","text":"two previews"},
+        {"type":"input_image","image_url":"data:image/png;base64,YQ=="},
+        {"type":"input_image","image_url":"data:image/png;base64,Yg=="}]}));
+    let lines = [
+        line("event_msg", json!({"type":"task_started","turn_id":"t"})),
+        start("a"), view("first"), view("second"), end("a"),
+        start("b"), view("unmatched"), end("b"),
+        start("c"), start("d"), view("ambiguous"), view("also-ambiguous"), end("c"), end("d"),
+        line("response_item", json!({"type":"function_call","name":"capture","call_id":"direct","arguments":"{}"})),
+        end("direct"),
+    ];
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    for with_images in [true, false] {
+        let session = open(&path, "test".into(), with_images).unwrap();
+        let RenderedTurn::Assistant { blocks, .. } = &session.turns[0] else { panic!("no reply") };
+        assert_eq!(blocks.len(), 6);
+        for block in blocks {
+            let RenderedBlock::ToolCall { id, result: Some(r), .. } = block else { panic!("missing call") };
+            if id == "direct" {
+                assert_eq!(r.images.len(), if with_images { 2 } else { 0 });
+                assert_eq!(r.text, "two previews");
+                continue;
+            }
+            let expected = match (id.as_str(), with_images) {
+                ("first", true) => Some("YQ=="),
+                ("second", true) => Some("Yg=="),
+                _ => None,
+            };
+            assert_eq!(r.images.first().map(|i| i.data.as_str()), expected, "{id}");
+            assert_eq!(r.text == "Image unavailable", with_images && expected.is_none());
+        }
+    }
+}

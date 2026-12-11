@@ -273,7 +273,16 @@ pub enum ChatEvent {
         index: u32,
         uuid: String,
     },
-    /// A tool call finished (its result is in the file).
+    /// Output after the call's input has stopped streaming.
+    ToolOutputDelta {
+        tool_id: String,
+        text: String,
+    },
+    /// A complete result replaces all deltas for this call.
+    ToolOutput {
+        result: super::transcript::ToolResult,
+    },
+    /// A tool call finished.
     ToolDone {
         tool_id: String,
         is_error: bool,

@@ -9,7 +9,9 @@
 pub(crate) mod discover;
 mod index;
 mod meta;
+mod previews;
 mod read;
+pub mod results;
 mod secret;
 pub mod transcript;
 

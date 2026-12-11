@@ -19,6 +19,10 @@ pub(super) fn redact(input: &Value, output: String) -> String {
 }
 
 /// Anything but an absent, `null` or `false` flag counts as secret.
+pub(super) fn has_secret(input: &Value) -> bool {
+    input.get("questions").and_then(Value::as_array).into_iter().flatten().any(is_secret)
+}
+
 fn is_secret(question: &Value) -> bool {
     [question.get("isSecret"), question.get("is_secret")].into_iter().flatten().any(|v| !matches!(v, Value::Null | Value::Bool(false)))
 }

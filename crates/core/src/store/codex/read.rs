@@ -13,6 +13,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
 use super::meta::{meta_of, Meta};
+use super::previews::Previews;
+use super::results;
 use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
@@ -110,6 +112,10 @@ pub fn read(path: &Path) -> Result<Reading> {
 
 /// The rollout's lines below ordinal `end`: a fork's history in its parent.
 pub fn read_until(path: &Path, end: u64) -> Result<Reading> {
+    read_with_previews(path, end, None)
+}
+
+pub(super) fn read_with_previews(path: &Path, end: u64, mut previews: Option<&mut Previews>) -> Result<Reading> {
     let id = rollout_id(path).ok_or_else(|| anyhow!("{} is not a Codex rollout (rollout-<time>-<uuid>.jsonl)", path.display()))?;
     let bytes = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     let mut meta: Option<Meta> = None;
@@ -136,6 +142,10 @@ pub fn read_until(path: &Path, end: u64) -> Result<Reading> {
         }
         let at = line.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
         b.last_at = at.or(b.last_at);
+        if let Some(images) = &mut previews {
+            let input = payload["call_id"].as_str().and_then(|id| b.pending.get(id)).map(|c| &c.input);
+            images.observe(kind, payload, input);
+        }
         b.line(kind, payload, at);
     }
     let mut meta = meta.unwrap_or_default();
@@ -335,7 +345,7 @@ impl Builder {
     fn item(&mut self, turn: &str, item: &Value, at: Option<DateTime<Utc>>) {
         let s = |k: &str| item.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let id = s("id");
-        let failed = s("status") == "failed";
+        let failed = results::failed(item);
         let done = item.get("completed_at_ms").and_then(Value::as_i64).and_then(|ms| Utc.timestamp_millis_opt(ms).single()).or(at);
         let started = item.get("started_at_ms").and_then(Value::as_i64).and_then(|ms| Utc.timestamp_millis_opt(ms).single());
         let call = |id: String, name: &str, input: Value, text: String, images: usize| Call {
@@ -378,38 +388,37 @@ impl Builder {
                     let n = |k: &str| d.get(k).and_then(Value::as_i64).unwrap_or(0);
                     chrono::Duration::milliseconds(n("secs") * 1000 + n("nanos") / 1_000_000)
                 });
-                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: item.get("exit_code").and_then(Value::as_i64) };
-                let (i, _) = self.call(turn, at, call(id.clone(), "exec_command", input, s("aggregated_output"), 0), info);
+                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: results::exit_code(item) };
+                let (i, _) = self.call(turn, at, call(id.clone(), "exec_command", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
             "FileChange" => {
-                let out: Vec<String> = [s("stdout"), s("stderr")].into_iter().filter(|t| !t.trim().is_empty()).collect();
+                let out = results::text(item, "");
                 let changes = item.get("changes").and_then(Value::as_object).cloned().unwrap_or_default();
                 for (k, (path, change)) in changes.iter().enumerate() {
                     let field = |f: &str| change.get(f).and_then(Value::as_str).unwrap_or_default();
                     let diff = [field("unified_diff"), field("content")].into_iter().find(|d| !d.is_empty()).unwrap_or_default();
                     let input = json!({ "path": path, "kind": field("type"), "unified_diff": diff });
                     let info = CallInfo { started, completed: done, exit_code: None };
-                    let (i, _) = self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.join("\n"), 0), info);
+                    let (i, _) = self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.clone(), 0), info);
                     self.carry(i, &id);
                 }
             }
             "ImageView" => {
                 let info = CallInfo { started, completed: done, exit_code: None };
                 let input = json!({ "path": file_path(&s("path")) });
-                let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, String::new(), 1), info);
+                let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, results::text(item, ""), 1), info);
                 self.carry(i, &id);
             }
             "Extension" if s("kind") == "web.search" => {
                 let input = json!({ "action": item.get("action").cloned().unwrap_or(Value::Null), "query": s("query") });
                 let info = CallInfo { started, completed: done, exit_code: None };
-                let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, search_results(item.get("results")), 0), info);
+                let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
             // A tool a script called through `exec` is on disk only as this item; a raw call of the same id draws itself.
             "McpToolCall" if !self.pending.contains_key(&id) && !self.placed.contains_key(&id) => {
-                let content = item.pointer("/result/content");
-                let text = item.pointer("/error/message").and_then(Value::as_str).map_or_else(|| texts(content, "text"), str::to_string);
+                let text = results::text(item, "");
                 let input = item.get("arguments").cloned().unwrap_or(Value::Null);
                 let info = CallInfo { started, completed: done, exit_code: None };
                 let (i, _) = self.call(turn, at, call(id.clone(), &format!("mcp__{}__{}", s("server"), s("tool")), input, text, 0), info);
@@ -566,13 +575,4 @@ fn user_parts(content: Option<&Value>) -> Vec<Part> {
         }
     }
     std::iter::once(Part::Text(text.join("\n"))).chain(std::iter::repeat_n(Part::Image, images)).collect()
-}
-
-/// A web search's results, one block each: title, address, snippet.
-fn search_results(results: Option<&Value>) -> String {
-    let each = results.and_then(Value::as_array).into_iter().flatten().map(|r| {
-        let f = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
-        [f("title"), f("url"), f("snippet")].into_iter().flatten().collect::<Vec<_>>().join("\n")
-    });
-    each.filter(|b| !b.is_empty()).collect::<Vec<_>>().join("\n\n")
 }

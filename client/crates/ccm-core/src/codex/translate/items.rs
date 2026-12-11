@@ -11,7 +11,9 @@
 
 use std::collections::HashMap;
 
-use ccm_domain::backend::chat::{BlockKind, ChatEvent};
+use ccm_domain::backend::chat::{BlockKind, ChatEvent, ImageAttachment};
+use ccm_domain::backend::transcript::ToolResult;
+use claude_code_manager_core::store::codex::results;
 use serde_json::{Value, json};
 
 use super::{Output, Translator};
@@ -38,6 +40,7 @@ struct Item {
     /// A later summary part began: its first text starts on a new line, as the rollout joins the parts.
     newline: bool,
     stopped: bool,
+    completed: bool,
     /// The calls' tool ids, by block, for `ToolDone`.
     tools: Vec<String>,
 }
@@ -62,6 +65,13 @@ impl Translator {
         match method {
             "item/started" => self.item_started(out, &turn, item, now_ms),
             "item/completed" => self.item_completed(out, &turn, item, now_ms),
+            "item/commandExecution/outputDelta" => {
+                let (Some(id), Some(delta)) = (str_at(params, "itemId"), str_at(params, "delta")) else { return };
+                if let Some(call) = self.stream.items.get_mut(id).filter(|c| !c.completed && !delta.is_empty()) {
+                    call.text.push_str(delta);
+                    out.events.push(ChatEvent::ToolOutputDelta { tool_id: id.to_owned(), text: delta.to_owned() });
+                }
+            }
             "item/agentMessage/delta" => {
                 let (Some(id), Some(delta)) = (str_at(params, "itemId"), str_at(params, "delta")) else { return };
                 self.text(out, &turn, id, BlockKind::Text, delta, now_ms);
@@ -135,11 +145,26 @@ impl Translator {
                     }
                     self.open_calls(out, turn, &id, calls, now_ms);
                 }
-                let failed =
-                    matches!(str_at(item, "status"), Some("failed" | "declined")) || item.get("error").is_some_and(|e| !e.is_null());
-                let tools = self.stream.items.get(&id).map(|i| i.tools.clone()).unwrap_or_default();
-                out.events.extend(tools.into_iter().map(|tool_id| ChatEvent::ToolDone { tool_id, is_error: failed }));
-                settles_by_id(kind)
+                let Some(call) = self.stream.items.get_mut(&id).filter(|c| !c.completed) else { return };
+                call.completed = true;
+                let failed = results::failed(item);
+                let streamed = std::mem::take(&mut call.text);
+                let mut text = results::text(item, &streamed);
+                let images: Vec<_> = if kind == "imageView" && !failed {
+                    let preview = str_at(item, "path").and_then(|p| (self.preview)(&file_path(p)));
+                    text = if preview.is_some() { String::new() } else { "Image unavailable".to_owned() };
+                    preview.into_iter().collect()
+                } else {
+                    results::images(item).into_iter().map(|i| ImageAttachment { media_type: i.media_type, base64: i.data }).collect()
+                };
+                let text = results::display(text, failed, results::exit_code(item), !images.is_empty());
+                for tool_id in &call.tools {
+                    let mut result = ToolResult::text(tool_id, &text, failed);
+                    result.images.clone_from(&images);
+                    out.events.push(ChatEvent::ToolOutput { result });
+                    out.events.push(ChatEvent::ToolDone { tool_id: tool_id.clone(), is_error: failed });
+                }
+                true
             }
         };
         self.stop_item(out, &id);
@@ -271,14 +296,6 @@ impl Translator {
         self.stream.next_index += 1;
         index
     }
-}
-
-/// Whether the rollout's transcript draws an item of `kind` as a row carrying its id.
-fn settles_by_id(kind: &str) -> bool {
-    matches!(
-        kind,
-        "commandExecution" | "fileChange" | "imageView" | "webSearch" | "mcpToolCall" | "collabAgentToolCall" | "subAgentActivity"
-    )
 }
 
 /// An item's calls as (tool id, name, input), as the rollout's transcript draws them; none for an item that is no call.

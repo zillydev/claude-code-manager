@@ -77,6 +77,13 @@ fn a_codex_first_send_follows_its_thread_streams_under_a_composer_and_hands_each
     assert!(!tree.has("read-only-banner"));
     assert_eq!(app.rt.state.chat_provider(), Some(Provider::Codex));
 
+    crate::support::press_labelled(&mut app.rt, "Show the exec_command call");
+    settle(&mut app.rt);
+    crate::support::press_labelled(&mut app.rt, "Show the exec_command call");
+    settle(&mut app.rt);
+    let live = elements(&app.rt);
+    let results = live.texts_under("main");
+    assert_eq!(results.iter().filter(|t| t.contains("alpha")).count(), 1, "show the live output under its call: {results:?}");
     app.release("ended");
     app.pump_until("the turn on disk and nothing live", |rt| {
         rt.state.chat().is_some_and(|c| c.live.blocks().is_empty() && c.live.prompts().is_empty())
@@ -85,6 +92,7 @@ fn a_codex_first_send_follows_its_thread_streams_under_a_composer_and_hands_each
     settle(&mut app.rt);
     let tree = elements(&app.rt);
     let texts = tree.texts_under("main");
+    assert_eq!(texts.iter().filter(|t| t.contains("alpha")).count(), 1, "keep the expanded output through handoff: {texts:?}");
     assert_eq!(texts.iter().filter(|t| **t == "done").count(), 1, "the answer once: {texts:?}");
     assert_eq!(texts.iter().filter(|t| **t == TOOLS_PROMPT).count(), 1, "the prompt once: {texts:?}");
 }
@@ -156,4 +164,35 @@ fn a_codex_question_is_a_card_whose_choice_reaches_codex_by_the_question_s_id() 
     let answered = ccm_core::timing::poll_until(crate::test_app::NEVER, || wire(&app).contains(want));
     assert!(answered, "the option's label under the question's id: {}", wire(&app));
     app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
+}
+
+#[test]
+fn a_live_image_opens_from_the_completed_call_even_if_the_file_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("result.png");
+    std::fs::write(&path, crate::test_app::screenshots::png(320, 160, 1)).unwrap();
+    let trace = "codex-wire/turn-tools-0.175.0";
+    let mut play = Replay::new(trace).hold("ended", "turn/completed");
+    let wire = std::fs::read_to_string(format!("{FIXTURES}/{trace}.jsonl")).unwrap();
+    for line in wire.lines().filter(|l| l.contains("tail -n 1 notes.txt") && l.contains("commandExecution")) {
+        let mut record: serde_json::Value = serde_json::from_str(line).unwrap();
+        let item = &mut record["msg"]["params"]["item"];
+        *item = serde_json::json!({"type":"imageView","id":item["id"],"path":path});
+        play = play.edit(line, &record.to_string());
+    }
+    let mut app = seed(play).start();
+    first_send(&mut app, TOOLS_PROMPT);
+    app.hold("ended");
+    app.pump_until("the live preview", |rt| {
+        rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.result.as_ref().is_some_and(|r| !r.images.is_empty())))
+    });
+    std::fs::remove_file(path).unwrap();
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    crate::support::press_labelled(&mut app.rt, "Show the view_image call");
+    settle(&mut app.rt);
+    crate::support::press_labelled(&mut app.rt, "Image 1, click to view");
+    let [.., w, h] = crate::support::rect(&app.rt, "lightbox-image");
+    assert!(w > 0.0 && (w / h - 2.0).abs() < 0.05, "open the live result at its recorded aspect ratio");
+    app.release("ended");
 }

@@ -62,7 +62,9 @@ fn settled(
     let (blocks, at) = drawn(cx.mode, pieces);
     let at = at.into_iter().map(|at| base + at).collect();
     let streaming = pieces.iter().enumerate().filter(|(_, p)| !p.done).map(|(n, _)| base + n).collect();
-    let tr = TurnRow { cards: cards.to_vec(), open: open.to_vec(), lifted: lifted.to_vec(), pending: true, streaming, ..turn_row(at) };
+    let thumbs = pieces.iter().enumerate().flat_map(|(at, piece)| piece.thumbs.iter().map(move |t| (Some(base + at), t.clone()))).collect();
+    let tr =
+        TurnRow { thumbs, cards: cards.to_vec(), open: open.to_vec(), lifted: lifted.to_vec(), pending: true, streaming, ..turn_row(at) };
     (blocks, tr)
 }
 

@@ -2,6 +2,8 @@
 //! with the order it reached the window in, which is the order the append-only session file will hold them.
 
 use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, PromptId, PromptStage};
+use crate::backend::transcript::ToolResult;
+use std::sync::Arc;
 
 /// One content block of the live turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,7 @@ pub struct LiveBlock {
     pub kind: BlockKind,
     /// Text, thinking, or a tool call's input JSON so far.
     pub text: String,
+    pub result: Option<Arc<ToolResult>>,
     pub tool_name: Option<String>,
     pub tool_id: Option<String>,
     pub model: Option<String>,
@@ -147,6 +150,7 @@ impl LiveTurn {
                     kind: *block,
                     text: String::new(),
                     tool_name: tool_name.clone(),
+                    result: None,
                     tool_id: tool_id.clone(),
                     model,
                     effort,
@@ -159,6 +163,17 @@ impl LiveTurn {
             ChatEvent::Delta { message_id, index, text } => {
                 if let Some(b) = self.block(message_id, *index).filter(|b| !b.done) {
                     b.text.push_str(text);
+                }
+            }
+            ChatEvent::ToolOutputDelta { tool_id, text } => {
+                if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.tool_id.as_ref() == Some(tool_id)) {
+                    let result = b.result.get_or_insert_with(|| Arc::new(ToolResult::text(tool_id, "", false)));
+                    Arc::make_mut(result).text.push_str(text);
+                }
+            }
+            ChatEvent::ToolOutput { result } => {
+                if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.tool_id.as_ref() == Some(&result.tool_id)) {
+                    b.result = Some(Arc::new(result.clone()));
                 }
             }
             ChatEvent::BlockStop { message_id, index } => {
