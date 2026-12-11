@@ -6,6 +6,8 @@
 //! thumbnail right under that list, above the paragraph after it (which names one again, drawn once), where a press
 //! opens it whole too, find still paints each run's matches on their own words, and a reference link resolves; in a
 //! reply that also holds a wide table and an Insight callout, the table scrolls and each thumbnail keeps to its block.
+//! A reply naming those files relative to its session's folder draws them the same, and the example paths beside them
+//! that no file is at stay plain text with no broken-image box.
 
 use ccm_ui::State;
 use ccm_ui::state::catalog::Picture;
@@ -16,8 +18,8 @@ use super::find::{find, marks};
 use super::open;
 use crate::support::{NARROW, Seed, TestApp, click, press_labelled, rect, settle};
 use crate::test_app::screenshots::{
-    BARE_SHOT, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC, NAME, PROMPT_SHOTS, RESULT_SHOT,
-    with_image_links, with_screenshots,
+    BARE_SHOT, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC, NAME, PROMPT_SHOTS, RELATIVE,
+    RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOT, with_image_links, with_relative_images, with_screenshots,
 };
 
 /// The frame's border, on each side of the picture.
@@ -177,4 +179,43 @@ fn the_runs_thumbnails_split_a_reply_into_keep_find_marks_and_reference_links() 
         painted.iter().any(|(path, words)| path.contains("/run-1/") && words == "toolbar pinned"),
         "the closing paragraph's run paints its match at its own bytes: {painted:?}"
     );
+}
+
+/// The files a reply names by inline code (`shots/bare.png`) and by a `./` link, read in its session's folder, draw as
+/// thumbnails under the paragraph naming them, once each though the next paragraph names one as `./shots/bare.png`;
+/// the example paths it names that no file is at are looked for, found missing, and draw as text alone.
+#[test]
+fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
+    let mut app = with_relative_images(Seed::new()).start();
+    open(&mut app, RELATIVE);
+    read_named(&mut app);
+    let rt = &mut app.rt;
+    let pictures = &rt.state.data().pictures;
+    let read = |file: &str| pictures.iter().find(|(p, _)| p.ends_with(&format!("/work/{file}"))).map(|(_, pic)| pic);
+    for file in ["shots/bare.png", "shots/link shot.png"] {
+        assert!(matches!(read(file), Some(Picture::Read(_))), "{file} read in the session's folder: {:?}", pictures.keys());
+    }
+    for file in RELATIVE_MISSING {
+        assert!(matches!(read(file), Some(Picture::Missing(_))), "{file} looked for in the session's folder: {:?}", pictures.keys());
+    }
+    let strips = reply_strips(rt, RELATIVE_REPLY);
+    assert_eq!(strips.len(), 1, "one strip, under the paragraph that first names the files: {strips:?}");
+    scroll_to(rt, &strips[0].path);
+    let strip = &reply_strips(rt, RELATIVE_REPLY)[0];
+    let third = format!("{}/image-2", strip.path);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.path == third), "`./shots/bare.png` draws no second thumbnail");
+    let (reply, again) = (text_at(rt, RELATIVE_REPLY).rect, text_at(rt, RELATIVE_AGAIN).rect);
+    let [_, y, _, h] = strip.rect;
+    assert!(y >= reply[1] + reply[3] - 0.5 && y + h <= again[1] + 0.5, "the strip sits between the two paragraphs");
+    for (i, px) in [BARE_SHOT, LINK_SHOT].into_iter().enumerate() {
+        let [_, _, pw, ph] = at(rt, &format!("{}/image-{i}/#0", strip.path)).rect;
+        let ratio = px.0 as f32 / px.1 as f32;
+        assert!(ph <= INLINE_THUMB_MAX_H + 0.5 && ((pw / ph) - ratio).abs() / ratio < 0.01, "thumbnail {i}: {pw}×{ph}");
+    }
+    let live: Vec<ElementInfo> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+    let broken = live.iter().find(|e| e.path.ends_with("/path-chip") || e.text.as_deref().is_some_and(|t| t.contains("not found")));
+    assert!(broken.is_none(), "an example path draws no broken-image box: {broken:?}");
+    for words in [RELATIVE_MISSING[0], "the dark one"] {
+        assert!(live.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(words))), "the code and the link's label stay: {words}");
+    }
 }

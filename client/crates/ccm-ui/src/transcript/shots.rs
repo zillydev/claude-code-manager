@@ -1,6 +1,6 @@
-//! Image files a reply names (`lib/imagePaths.ts`): a Markdown image's local source; an absolute or `~/` image path in a
-//! paragraph's or list item's own inline code, `file://` link or plain text; and the screenshots a tool returned beside
-//! the path it saved them to.
+//! Image files a reply names (`lib/imagePaths.ts`): a Markdown image's local source; an image path in a paragraph's or
+//! list item's own inline code or link (absolute, `~/`, or relative to the session's folder), or its plain text
+//! (absolute or `~/` only); and the screenshots a tool returned beside the path it saved them to.
 
 use std::collections::HashMap;
 
@@ -8,7 +8,7 @@ use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::paths::unescape;
+use super::paths::{is_path, unescape};
 
 /// The file extensions a preview reads, as the backend's reader takes them.
 const EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "heic"];
@@ -16,8 +16,20 @@ const EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"
 /// claude-in-chrome's line beside the screenshot it returns.
 const SAVED: &str = "Screenshot saved to:";
 
+/// Whether `path`'s file name is a name, a `.` and an image extension.
 fn is_image(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
+/// An absolute path (not a URL's `//`) or a `~/` one.
+fn rooted(path: &str) -> bool {
+    (path.starts_with('/') && !path.starts_with("//")) || path.starts_with("~/")
+}
+
+/// A path that is neither rooted, another user's `~name`, nor a scheme's (`data:`, `c:`).
+fn relative(path: &str) -> bool {
+    !path.starts_with(['/', '~']) && !scheme(path)
 }
 
 /// The local file a Markdown image's `src` names (absolute or `~/…`, a relative one joined to `cwd`), or `None` for a
@@ -33,11 +45,17 @@ pub fn resolve(src: &str, cwd: Option<&str>) -> Option<String> {
     if !is_image(&path) {
         return None;
     }
-    if path.starts_with('/') || path.starts_with("~/") {
-        return Some(path);
+    local(&path, cwd)
+}
+
+/// The file an image path a reply names reads from: a rooted one as written, a relative one joined to `cwd` (`./`
+/// dropped), or `None` when there is no absolute `cwd` to join it to.
+pub fn local(path: &str, cwd: Option<&str>) -> Option<String> {
+    if rooted(path) {
+        return Some(path.to_owned());
     }
-    let cwd = cwd?.trim_end_matches('/');
-    Some(format!("{cwd}/{}", path.strip_prefix("./").unwrap_or(&path)))
+    let cwd = cwd.map(str::trim).filter(|c| c.starts_with('/'))?.trim_end_matches('/');
+    Some(format!("{cwd}/{}", path.strip_prefix("./").unwrap_or(path)))
 }
 
 /// Whether `src` starts with a URL scheme (`https:`, `data:`, `c:`…).
@@ -46,18 +64,26 @@ fn scheme(src: &str) -> bool {
     head.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && head.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
 }
 
-/// Inline code that is an absolute or `~/` image path, trimmed.
+/// Inline code that is an image path, trimmed: absolute or `~/`, or relative as a file link takes it (`paths::is_path`:
+/// no spaces, not a URL).
 pub fn code_path(code: &str) -> Option<&str> {
     let p = code.trim();
-    let rooted = (p.starts_with('/') && !p.starts_with("//")) || p.starts_with("~/");
-    (rooted && !p.contains('\n') && is_image(p)).then_some(p)
+    let named = (rooted(p) && !p.contains('\n')) || (is_path(p) && relative(p));
+    (named && is_image(p)).then_some(p)
 }
 
-/// A `file://` link's href naming an absolute or `~/` image, percent-decoded and without its `#fragment`.
+/// A link's href naming a local image, percent-decoded and without its `#fragment`: a `file://` one's absolute or `~/`
+/// path, or a bare absolute, `~/` or relative path.
 pub fn link_path(href: &str) -> Option<String> {
-    let rest = href.trim().strip_prefix("file://")?;
-    let raw = rest.split_once('#').map_or(rest, |(path, _)| path);
-    code_path(&unescape(raw)).map(str::to_owned)
+    let href = href.trim();
+    let href = href.split_once('#').map_or(href, |(path, _)| path);
+    let path = match href.strip_prefix("file://") {
+        Some(rest) => Some(unescape(rest)).filter(|p| rooted(p))?,
+        None if href.starts_with("//") || scheme(href) => return None,
+        None => unescape(href),
+    };
+    let named = rooted(&path) || relative(&path);
+    (named && !path.contains('\n') && is_image(&path)).then_some(path)
 }
 
 /// The bare absolute or `~/` image paths in plain text, in order (`TEXT_IMAGE_RE`): each starts the text or follows a

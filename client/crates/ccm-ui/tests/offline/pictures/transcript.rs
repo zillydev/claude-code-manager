@@ -3,13 +3,16 @@
 //! the nested quotes and lists, the unbroken token and long link, the code block, the RTL prompt, the empty-looking line
 //! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, the
 //! generated screenshots session at its prompt's images and at its tool result's, the thumbnails of the image files a
-//! reply names by `file://` link and bare path, and a reply's Mermaid flowchart.
+//! reply names by `file://` link and bare path, and by paths relative to its session's folder beside example paths no
+//! file is at, and a reply's Mermaid flowchart.
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, settle};
-use crate::test_app::screenshots::{LINKS, LINKS_REPLY, NAME, PROMPT, with_image_links, with_screenshots};
+use crate::test_app::screenshots::{
+    LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, with_image_links, with_relative_images, with_screenshots,
+};
 
-pub const CASES: [Case; 19] = [
+pub const CASES: [Case; 20] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -43,6 +46,13 @@ pub const CASES: [Case; 19] = [
         name: "transcript-image-links",
         seed: || with_image_links(Seed::new()),
         setup: |app, _| image_links(app),
+        shows: &["inline-images"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-relative-images",
+        seed: || with_relative_images(Seed::new()),
+        setup: |app, _| relative_images(app),
         shows: &["inline-images"],
         sidebar: false,
     },
@@ -95,6 +105,13 @@ fn image_links(app: &mut TestApp) {
     open(app, LINKS);
     crate::transcript::images::read_named(app);
     to_text(app, LINKS_REPLY);
+}
+
+/// The relative-images session, the files its reply names read and decoded, scrolled to the reply.
+fn relative_images(app: &mut TestApp) {
+    open(app, RELATIVE);
+    crate::transcript::images::read_named(app);
+    to_text(app, RELATIVE_REPLY);
 }
 
 fn long(app: &mut TestApp, _: (f32, f32)) {

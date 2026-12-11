@@ -1,8 +1,8 @@
 //! A Claude session carrying screenshots inline, as a pasted or captured one lands in the session file: a prompt with
 //! a wide strip, a short wide crop, a tall portrait, a square, an icon-sized image and a sliver of a portrait, and a
 //! tool result with another wide strip. And one whose reply names PNG files on disk the way an agent writes them, a
-//! `file://` link in a paragraph and a bare path in a list item. Built at test time, since a captured screenshot is
-//! megabytes of base64.
+//! `file://` link in a paragraph and a bare path in a list item; and one naming them relative to its folder, beside
+//! example paths no file is at. Built at test time, since a captured screenshot is megabytes of base64.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -47,6 +47,17 @@ pub const BARE_SHOT: (u32, u32) = (300, 420);
 
 const LINKS_ID: &str = "7d3f5b20-61c4-4e8a-b0a9-2c4d6e8f1a35";
 
+/// The relative-images session's name among the fixtures' ids, and its reply's two paragraphs' openings: the first
+/// names the bare file in inline code and links the other by a `./` path, then names `RELATIVE_MISSING`; the second
+/// names the bare file again as `./shots/bare.png`.
+pub const RELATIVE: &str = "relative-images";
+pub const RELATIVE_REPLY: &str = "Fixed the settings pane";
+pub const RELATIVE_AGAIN: &str = "The narrow one again";
+/// The example paths its reply names, in inline code and by a link, that no file is at.
+pub const RELATIVE_MISSING: [&str; 2] = ["screenshots/next-run.png", "screenshots/dark.png"];
+
+const RELATIVE_ID: &str = "3b9e1c47-8f2a-4d6b-a1c3-5e7f9b2d4a68";
+
 /// Lays the session out under `dir` as `fixtures::lay_out` lays out a fixture; its id.
 pub fn image_session(dir: &Path) -> String {
     static RAW: OnceLock<String> = OnceLock::new();
@@ -65,13 +76,46 @@ pub fn with_image_links(seed: Seed) -> Seed {
     seed.copy(|root, ids| _ = ids.insert(LINKS.into(), links_session(root)))
 }
 
-fn links_session(dir: &Path) -> String {
+/// `seed` on a copy of the fixtures that holds the relative-images session and the two files it names in its folder.
+pub fn with_relative_images(seed: Seed) -> Seed {
+    seed.copy(|root, ids| _ = ids.insert(RELATIVE.into(), relative_session(root)))
+}
+
+/// Writes the two PNG files the image sessions name under `dir`'s `work/shots/`; that folder.
+fn shot_files(dir: &Path) -> std::path::PathBuf {
     let shots = dir.join("work/shots");
     std::fs::create_dir_all(&shots).unwrap_or_else(|e| panic!("{}: {e}", shots.display()));
     for (name, (w, h), tint) in [("link shot.png", LINK_SHOT, 1), ("bare.png", BARE_SHOT, 3)] {
         let at = shots.join(name);
         std::fs::write(&at, png(w, h, tint)).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
     }
+    shots
+}
+
+fn relative_session(dir: &Path) -> String {
+    shot_files(dir);
+    let [next, dark] = RELATIVE_MISSING;
+    let text = format!(
+        "{RELATIVE_REPLY}: the narrow one is `shots/bare.png`, the wide one [link shot.png](./shots/link%20shot.png). \
+The next run will write `{next}` and [the dark one]({dark}).\n\n{RELATIVE_AGAIN} as `./shots/bare.png`."
+    );
+    let raw = [
+        line(RELATIVE_ID, 1, None, json!({ "type": "user", "message": { "role": "user", "content": "Where are the shots?" } })),
+        line(
+            RELATIVE_ID,
+            2,
+            Some(1),
+            json!({ "type": "assistant", "message": { "id": "msg_rel", "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } }),
+        ),
+    ]
+    .join("\n")
+        + "\n";
+    write_session(RELATIVE_ID, "/work", None, &raw, dir);
+    RELATIVE_ID.to_owned()
+}
+
+fn links_session(dir: &Path) -> String {
+    let shots = shot_files(dir);
     let shots = shots.display();
     let text = format!(
         "{LINKS_REPLY} after the fix, wide and narrow:\n\n- The wide one: [link shot.png](file://{shots}/link%20shot.png#L1).\n\

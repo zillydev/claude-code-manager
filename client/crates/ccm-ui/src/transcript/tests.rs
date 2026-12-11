@@ -229,7 +229,7 @@ fn a_reply_names_its_local_images_and_the_image_paths_in_its_prose_code() {
         assert_eq!(resolve(remote, None), None, "{remote}");
     }
     assert_eq!(code_path(" /tmp/x.gif "), Some("/tmp/x.gif"));
-    assert_eq!([code_path("docs/x.png"), code_path("//x.png"), code_path("/tmp/x.rs")], [None, None, None]);
+    assert_eq!([code_path("//x.png"), code_path("/tmp/x.rs"), code_path("/tmp/.png")], [None, None, None]);
     let src = "![a](/s/a.png) and `/s/b.png`, `/s/b.png` again\n\n- item `~/c.png`\n\n# `/s/heading.png`\n\n```\n/s/fence.png\n```\n\n\
 | `/s/cell.png` |\n|---|\n| x |\n\n> `/s/quoted.png`";
     let n = named(src);
@@ -243,9 +243,43 @@ fn a_file_link_names_its_image_decoded_and_without_its_fragment() {
     assert_eq!(link_path("file:///tmp/shot.png").as_deref(), Some("/tmp/shot.png"));
     assert_eq!(link_path(" file:///tmp/a%20b.PNG#L1 ").as_deref(), Some("/tmp/a b.PNG"));
     assert_eq!(link_path("file://~/shots/c.webp").as_deref(), Some("~/shots/c.webp"));
-    for not in ["file:///repo/README.md#L10", "https://example.com/a.png", "file://relative.png", "file:////host/a.png", "/tmp/a.png"] {
+    assert_eq!(link_path("/tmp/a.png").as_deref(), Some("/tmp/a.png"), "a bare absolute href, as a file link opens it");
+    let not = ["file:///repo/README.md#L10", "https://example.com/a.png", "file://relative.png", "file:////host/a.png", "//cdn/a.png"];
+    for not in not.into_iter().chain(["data:image/png;base64,AA.png", "#frag.png", "mailto:a@b.png", "~bob/a.png", "shots/"]) {
         assert_eq!(link_path(not), None, "{not}");
     }
+}
+
+#[test]
+fn relative_image_paths_in_code_and_links_are_named_and_never_in_plain_text() {
+    use super::shots::{code_path, link_path, named};
+    for rel in ["screenshots/a.png", "./a.png", "a.PNG", "../up/a.webp", "screenshots/...png", "docs/x.png"] {
+        assert_eq!(code_path(rel), Some(rel), "{rel}");
+    }
+    let not = ["shots/a b.png", "~bob/a.png", "-a.png", "c:a.png", "https://x.dev/a.png", "shots/.png", ".png", "shots/a.rs"];
+    for not in not.into_iter().chain(["a\nb.png", "//a.png", "shots/"]) {
+        assert_eq!(code_path(not), None, "{not}");
+    }
+    assert_eq!(link_path("./shots/b.png#L1").as_deref(), Some("./shots/b.png"));
+    assert_eq!(link_path("shots/link%20shot.png").as_deref(), Some("shots/link shot.png"), "a link's href may hold an escaped space");
+    let src = "See `screenshots/a.png`, [b](./shots/b.png) and [c][c]; screenshots/plain.png stays text.\n\n\
+- `../up/d.gif`\n\n```\nshots/fence.png\n```\n\n[c]: shots/c.jpg";
+    assert_eq!(named(src).inline, ["screenshots/a.png", "./shots/b.png", "shots/c.jpg", "../up/d.gif"]);
+}
+
+#[test]
+fn an_image_path_reads_from_its_own_file_or_one_in_an_absolute_session_folder() {
+    use super::shots::{local, resolve};
+    assert_eq!(local("/tmp/a.png", None).as_deref(), Some("/tmp/a.png"));
+    assert_eq!(local("~/a.png", None).as_deref(), Some("~/a.png"));
+    assert_eq!(local("shots/a.png", Some("/w/app")).as_deref(), Some("/w/app/shots/a.png"));
+    assert_eq!(local("./a.png", Some(" /w/app/ ")).as_deref(), Some("/w/app/a.png"));
+    assert_eq!(local("a.png", Some("/")).as_deref(), Some("/a.png"));
+    assert_eq!(local("../up/a.png", Some("/w/app")).as_deref(), Some("/w/app/../up/a.png"), "the reader resolves `..` as the OS does");
+    for cwd in [None, Some(""), Some("w/app"), Some("~/app")] {
+        assert_eq!(local("shots/a.png", cwd), None, "no absolute folder to join a relative path to: {cwd:?}");
+    }
+    assert_eq!(resolve("shots/a.png", Some("relative/cwd")), None, "a Markdown image's source keeps to the same rule");
 }
 
 #[test]

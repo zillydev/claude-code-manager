@@ -1,7 +1,8 @@
 //! The image files a reply names, as its row draws them (`PathImage.tsx`): each Markdown image's picture, or that it
-//! is still being read, or why it cannot be; and thumbnails of the image paths its prose names (inline code, `file://`
-//! links, plain text) that could be read (nothing for one that cannot). A path is read once app-wide (`catalog::Picture`) unless a tool already returned
-//! it as a saved screenshot.
+//! is still being read, or why it cannot be; and thumbnails of the image paths its prose names (inline code, links,
+//! plain text), a relative one in the session's folder, that could be read (nothing for one that cannot, so an example
+//! path draws as text alone). A file is read once app-wide (`catalog::Picture`) unless a tool already returned it as a
+//! saved screenshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -10,7 +11,7 @@ use ccm_domain::backend::transcript::Turn;
 
 use super::images::{Images, Pic, Thumb};
 use crate::state::catalog::Picture;
-use crate::transcript::shots::{Named, resolve, saved};
+use crate::transcript::shots::{Named, local, resolve, saved};
 
 /// A Markdown image as its document draws it, by the local file its source names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -79,8 +80,15 @@ impl Pictures {
             };
             out.images.push((src.clone(), shot));
         }
-        out.inline =
-            named.inline.iter().filter_map(|p| Some((p.clone(), self.thumb(p, reads, images).ok().filter(|t| !t.failed)?))).collect();
+        let mut files = Vec::new();
+        for written in &named.inline {
+            // One thumbnail per file, however the block spells it (`shots/a.png`, `./shots/a.png`, `/w/shots/a.png`).
+            let Some(file) = local(written, reads.cwd).filter(|f| !files.contains(f)) else { continue };
+            if let Some(thumb) = self.thumb(&file, reads, images).ok().filter(|t| !t.failed) {
+                out.inline.push((written.clone(), thumb));
+                files.push(file);
+            }
+        }
         if !out.images.is_empty() {
             out.blank = Some(images.blank());
         }

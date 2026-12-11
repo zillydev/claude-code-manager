@@ -51,23 +51,30 @@ fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
 }
 
 fn rebuild(tv: &mut TranscriptView, mode: &str, bookmarks: &[String]) {
-    rebuild_with(tv, mode, bookmarks, None, false);
+    rebuild_with(tv, mode, bookmarks, None, false, None);
 }
 
 fn rebuild_finding(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>) {
-    rebuild_with(tv, mode, bookmarks, find, false);
+    rebuild_with(tv, mode, bookmarks, find, false, None);
 }
 
 /// `rebuild`, with a turn running in the session when `running`.
 fn rebuild_running(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], running: bool) {
-    rebuild_with(tv, mode, bookmarks, None, running);
+    rebuild_with(tv, mode, bookmarks, None, running, None);
 }
 
-fn rebuild_with(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>, running: bool) {
+/// `rebuild` in session folder `cwd`, with every option; the image files it asks to read.
+fn rebuild_with(
+    tv: &mut TranscriptView,
+    mode: &str,
+    bookmarks: &[String],
+    find: Option<super::Query<'_>>,
+    running: bool,
+    cwd: Option<&str>,
+) -> std::collections::BTreeSet<String> {
     let chip = |s: &SessionId, _: RefKind| Some(format!("fork {}", &s.as_str()[..4]));
     let clock = |at: Option<i64>| at.map_or_else(|| "--:--".to_owned(), |ms| ms.to_string());
     let pictures = std::collections::BTreeMap::new();
-    let cwd = None;
     let sources = Sources {
         mode: appearance::by_id(mode),
         derived: &[],
@@ -80,7 +87,7 @@ fn rebuild_with(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find:
         pictures: &pictures,
         running,
     };
-    tv.rebuild(&sources);
+    tv.rebuild(&sources)
 }
 
 fn opened(turns: Vec<Turn>) -> TranscriptView {
@@ -549,4 +556,18 @@ fn only_the_newest_positions_are_remembered() {
     assert!(m.get(&sid(1)).is_some() && m.get(&sid(super::memory::CAP as u32)).is_some());
     m.save(&sid(1), None);
     assert_eq!(m.get(&sid(1)), None);
+}
+
+#[test]
+fn a_replys_relative_image_paths_are_read_in_the_sessions_folder_and_skipped_without_one() {
+    let said = "Saved `screenshots/a.png`, [b](./shots/b.png), `../up/c.gif` and `/abs/d.png`; screenshots/plain.png is text.";
+    let turns = || vec![user("u1", "Shots?"), reply("a1", vec![text(said)])];
+    let wanted = |cwd: Option<&str>| {
+        let mut tv = opened(turns());
+        rebuild_with(&mut tv, "default", &[], None, false, cwd).into_iter().collect::<Vec<_>>()
+    };
+    let read = ["/abs/d.png", "/w/app/../up/c.gif", "/w/app/screenshots/a.png", "/w/app/shots/b.png"];
+    assert_eq!(wanted(Some("/w/app")), read, "each relative path joined to the folder, the absolute one as written");
+    assert_eq!(wanted(None), ["/abs/d.png"], "no folder: the relative paths are never read, so nothing draws for them");
+    assert_eq!(wanted(Some("w/app")), ["/abs/d.png"], "a relative folder is no folder");
 }
