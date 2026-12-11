@@ -53,6 +53,23 @@ pub fn current_path(events: &[Event], leaf: Uuid) -> Vec<&Event> {
     path
 }
 
+/// A line a turn starts at: a prompt (a queued one included), a local command or a reply's line. Every other line
+/// either answers a call or shows in no turn (hooks, context, bookkeeping).
+pub fn starts_turn(e: &Event) -> bool {
+    match e {
+        Event::Assistant(_) => true,
+        Event::User(_) => !e.is_tool_results_only(),
+        Event::System(s) => s.subtype.as_deref() == Some("local_command"),
+        Event::Attachment(_) => is_queued_prompt(e),
+        _ => false,
+    }
+}
+
+/// A prompt typed while Claude worked, which Claude Code writes only as a `queued_command` attachment.
+pub fn is_queued_prompt(e: &Event) -> bool {
+    matches!(e, Event::Attachment(a) if a.attachment.get("type").and_then(|t| t.as_str()) == Some("queued_command"))
+}
+
 /// `path` and the lines of its parallel calls that sit beside it, in file order.
 /// `members` are the lines `path` was drawn from, in file order: a whole tree,
 /// or a live tail's batch, whose lines may hang off lines drawn before it and

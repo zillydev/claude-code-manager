@@ -5,6 +5,7 @@
 
 mod branch;
 pub mod codex;
+mod cold_open;
 mod discover;
 mod fidelity;
 mod mutate;

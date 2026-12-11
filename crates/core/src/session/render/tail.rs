@@ -7,21 +7,24 @@ use uuid::Uuid;
 
 use super::{
     collect_tool_results, is_message, push_turn, render_turns_with_results, starts_compaction, starts_tree, RenderedSession,
-    RenderedTurn,
+    RenderedTurn, SessionStats,
 };
 use crate::session::event::Event;
 use crate::session::Session;
 
 /// Where the tail stands after the turns it has sent: the user and assistant turns since the last divider (`None`
 /// before any tree), whether the last one was an assistant turn, which an incoming one continues, and the API message
-/// that turn ended on, whose parallel calls an incoming batch may carry on, and the lines [`held`] for a line not read
-/// yet, which the batch that brings it walks the path through.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// that turn ended on, whose parallel calls an incoming batch may carry on, the lines [`held`] for a line not read
+/// yet, which the batch that brings it walks the path through, the drawn lines a batch may hang off, and the stats of
+/// the active path drawn.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TailSeam {
     pub since_compaction: Option<usize>,
     pub last_assistant: bool,
     pub last_message: Option<String>,
     pub held: HeldLines,
+    pub tip: Vec<Uuid>,
+    pub stats: SessionStats,
 }
 
 /// The lines a [`TailSeam`] carries, equal when their uuids are.
@@ -55,7 +58,7 @@ fn held(members: &[Event]) -> HashSet<Uuid> {
     let here: HashSet<Uuid> = members.iter().filter_map(Event::uuid).collect();
     let mut held = HashSet::new();
     for e in members {
-        let context = matches!(e, Event::Attachment(a) if a.attachment.get("type").and_then(|t| t.as_str()) != Some("queued_command"));
+        let context = matches!(e, Event::Attachment(_)) && !crate::session::tree::is_queued_prompt(e);
         if let (true, Some(u), Some(parent)) = (context, e.uuid(), e.parent_uuid()) {
             if !here.contains(&parent) || held.contains(&parent) {
                 held.insert(u);
@@ -68,7 +71,11 @@ fn held(members: &[Event]) -> HashSet<Uuid> {
 /// Turns for lines just appended to a shown file; a null-parent line starts a tree, and a compaction's gets a divider.
 /// An assistant turn first in the batch continues the shown one when `seam` says it was an assistant turn, as the
 /// window's `appendTurns` merges it, so it is not counted again.
-pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedTurn> {
+///
+/// `None` when the batch's path hangs off a line before the newest turn drawn (a rewind, `--resume-session-at`, or a
+/// line the view never drew): a turn already shown left the path, and only a render of the whole file draws it as it
+/// now stands. `seam` is spent then.
+pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Option<Vec<RenderedTurn>> {
     let mut bounds: Vec<usize> = vec![0];
     bounds.extend((1..appended.len()).filter(|&i| starts_tree(&appended[i])));
     bounds.push(appended.len());
@@ -95,11 +102,33 @@ pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedT
         let held = held(&piece);
         carried = piece.iter().filter(|e| e.uuid().is_some_and(|u| held.contains(&u))).cloned().collect();
         let piece = &*piece;
+        // A new tree is the active path's start, where a whole render's stats start.
+        if own.first().is_some_and(starts_tree) {
+            seam.stats = SessionStats::default();
+        }
         let Some(leaf) = appended_leaf(piece, from, &held) else { continue };
         // Results come from the whole piece: a parallel call's result is a sibling off the path.
         let all: Vec<&Event> = piece.iter().collect();
+        let chain = crate::session::tree::current_path(piece, leaf);
+        // The first line this batch adds to the path, past the lines carried from before, and the line it hangs off.
+        let first = chain.iter().find(|e| !piece[..from].iter().any(|c| c.uuid() == e.uuid()));
+        let hangs_off = first.and_then(|e| e.parent_uuid());
+        // A held line of this batch hangs off a line still to come, not one drawn before.
+        let ahead = first.and_then(|e| e.uuid()).is_some_and(|u| held.contains(&u));
+        if !ahead && hangs_off.is_some_and(|p| !seam.tip.contains(&p)) {
+            return None;
+        }
         let drawn = if k == 0 { seam.last_message.as_deref() } else { None };
-        let path = crate::session::tree::with_parallel_calls(&all, crate::session::tree::current_path(piece, leaf), drawn);
+        let path = crate::session::tree::with_parallel_calls(&all, chain, drawn);
+        // A head on the message drawn last (a parallel call read in a later batch) carries that turn on.
+        let head = newest_head(&path)
+            .filter(|&h| !matches!(path[h], Event::Assistant(a) if a.message.id.is_some() && a.message.id.as_deref() == drawn));
+        if head.is_some() || hangs_off.is_none() {
+            seam.tip.clear();
+        }
+        seam.tip.extend(path[head.unwrap_or(0)..].iter().filter_map(|e| e.uuid()));
+        with_context(&mut seam.tip, &all);
+        seam.stats.fold(&path);
         let mut n = 0;
         for t in render_turns_with_results(&path, k == last, &collect_tool_results(&all)) {
             let continues = matches!(t, RenderedTurn::Assistant { .. })
@@ -119,12 +148,13 @@ pub fn render_appended(appended: &[Event], seam: &mut TailSeam) -> Vec<RenderedT
         seam.last_message = last_message(t);
     }
     seam.held = HeldLines::latest(carried);
-    turns
+    Some(turns)
 }
 
 /// The `TailSeam` that [`render_appended`] starts from once `session` has rendered as `rendered`.
 pub fn tail_seam(session: &Session, rendered: &RenderedSession) -> TailSeam {
     let held = held(&session.events);
+    let leaf = appended_leaf(&session.events, 0, &held);
     TailSeam {
         since_compaction: session.events.iter().any(|e| e.uuid().is_some()).then(|| {
             rendered
@@ -138,7 +168,76 @@ pub fn tail_seam(session: &Session, rendered: &RenderedSession) -> TailSeam {
         last_assistant: matches!(rendered.turns.last(), Some(RenderedTurn::Assistant { .. })),
         last_message: rendered.turns.last().and_then(last_message),
         held: HeldLines::latest(session.events.iter().filter(|e| e.uuid().is_some_and(|u| held.contains(&u))).cloned().collect()),
+        tip: drawn_tip(&session.events, leaf),
+        stats: path_stats(&session.events, leaf, rendered),
     }
+}
+
+/// The stats of the path to `leaf`, which the seam's tip carries on: the render's, unless the file's last line is a
+/// context line written ahead of its parent (a `task_reminder`), whose own tree the render took them from.
+fn path_stats(events: &[Event], leaf: Option<Uuid>, rendered: &RenderedSession) -> SessionStats {
+    match leaf {
+        Some(leaf) if Some(leaf) != crate::session::tree::resolve_leaf(events) => {
+            let all: Vec<&Event> = events.iter().collect();
+            super::compute_stats(&crate::session::tree::with_parallel_calls(&all, crate::session::tree::current_path(events, leaf), None))
+        }
+        _ => rendered.stats.clone(),
+    }
+}
+
+/// The lines a render of `events` to `leaf` drew from its newest turn's [head](newest_head) on, the parallel calls'
+/// lines beside them included. `leaf` is the tip a batch of the whole file would draw to, never a held line.
+fn drawn_tip(events: &[Event], leaf: Option<Uuid>) -> Vec<Uuid> {
+    let Some(leaf) = leaf else { return Vec::new() };
+    let mut chain = crate::session::tree::current_path(events, leaf);
+    let chain = chain.split_off(newest_head(&chain).unwrap_or(0));
+    let Some(first) = chain.first().and_then(|e| e.uuid()) else { return Vec::new() };
+    let members: Vec<&Event> = events.iter().skip_while(|e| e.uuid() != Some(first)).collect();
+    let mut tip = crate::session::tree::with_parallel_calls(&members, chain, None).iter().filter_map(|e| e.uuid()).collect();
+    // Context written ahead of its parent comes before the head in the file.
+    with_context(&mut tip, &events.iter().collect::<Vec<_>>());
+    tip
+}
+
+/// `tip` grown by the lines of `members` hanging off it through lines no turn starts at: a context line written ahead
+/// of its parent joins the path once that lands, and a later batch may hang off it without cutting a drawn turn.
+fn with_context(tip: &mut Vec<Uuid>, members: &[&Event]) {
+    loop {
+        let before = tip.len();
+        for e in members.iter().filter(|e| !crate::session::tree::starts_turn(e)) {
+            if let (Some(u), Some(parent)) = (e.uuid(), e.parent_uuid()) {
+                if tip.contains(&parent) && !tip.contains(&u) {
+                    tip.push(u);
+                }
+            }
+        }
+        if tip.len() == before {
+            return;
+        }
+    }
+}
+
+/// Where the newest turn `path` draws begins: its last prompt or command, or the first line of its last API message.
+/// A later batch may hang off any line from there on, which a whole render keeps on the path or beside it; one hanging
+/// off a line before cuts a drawn turn away.
+fn newest_head(path: &[&Event]) -> Option<usize> {
+    let mut message = None;
+    let mut head = None;
+    for (i, e) in path.iter().enumerate().rev() {
+        match e {
+            Event::Assistant(a) => {
+                let id = a.message.id.as_deref();
+                if message.is_some_and(|m| m != id) {
+                    break;
+                }
+                message = Some(id);
+                head = Some(i);
+            }
+            _ if crate::session::tree::starts_turn(e) => return head.or(Some(i)),
+            _ => {}
+        }
+    }
+    head
 }
 
 /// The API message an assistant turn ends on.
@@ -151,14 +250,19 @@ fn last_message(t: &RenderedTurn) -> Option<String> {
 
 /// The tip of the path `piece` extends from among its lines after the `carried` ones: its last childless line that is
 /// not a pure tool result, since parallel calls' results are siblings off the path; with only results childless, the
-/// one with the longest path here. A [`held`] line is the tip only when nothing else is childless.
+/// one with the longest path here. A [`held`] line is the tip only when nothing else is childless, and a line older than
+/// the newest turn's first is a branch the session left, a reply still to come after a result notwithstanding.
 fn appended_leaf(piece: &[Event], carried: usize, held: &HashSet<Uuid>) -> Option<uuid::Uuid> {
     let parents: std::collections::HashSet<uuid::Uuid> =
         piece.iter().filter(|e| e.uuid().is_some()).filter_map(|e| e.parent_uuid()).collect();
-    let (free, held): (Vec<(uuid::Uuid, &Event)>, Vec<_>) = piece[carried..]
+    let own = &piece[carried..];
+    let newest = own.iter().rposition(crate::session::tree::starts_turn).unwrap_or(0);
+    let (free, held): (Vec<(uuid::Uuid, &Event)>, Vec<_>) = own
         .iter()
-        .filter_map(|e| e.uuid().map(|u| (u, e)))
-        .filter(|(u, _)| !parents.contains(u))
+        .enumerate()
+        .filter_map(|(i, e)| e.uuid().map(|u| (i, u, e)))
+        .filter(|(i, u, _)| !parents.contains(u) && (*i >= newest || held.contains(u)))
+        .map(|(_, u, e)| (u, e))
         .partition(|(u, _)| !held.contains(u));
     free.iter()
         .rev()
@@ -169,5 +273,5 @@ fn appended_leaf(piece: &[Event], carried: usize, held: &HashSet<Uuid>) -> Optio
             free.iter().max_by_key(|(u, _)| crate::session::tree::current_path(piece, *u).len()).map(|(u, _)| *u)
         })
         .or_else(|| held.last().map(|(u, _)| *u))
-        .or_else(|| crate::session::tree::resolve_leaf(&piece[carried..]))
+        .or_else(|| crate::session::tree::resolve_leaf(own))
 }

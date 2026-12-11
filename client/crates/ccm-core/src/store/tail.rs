@@ -1,17 +1,19 @@
 //! What an open transcript gained on disk since the last look, as one `TranscriptDelta` that leaves the view equal to a
 //! fresh render. Claude's tail parses only the bytes appended since (from `Session.bytes_read`, so a half-written line
-//! is read once whole); Agy settles steps in place and a Codex fork's history is read from its parent, so their tails
-//! re-render the session and compare turn by turn.
+//! is read once whole), and renders the file whole again when those no longer carry the view on: a rewind past its
+//! newest turn, or a file shorter than what was read. Agy settles steps in place and a Codex fork's history is read
+//! from its parent, so their tails re-render the session and compare turn by turn.
 
 use std::path::PathBuf;
 
 use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, Turn, TurnKind, TurnStats};
+use claude_code_manager_core::session::Session;
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::render::{
-    RenderedSession, SessionStats, TailSeam, extend_stats, render_appended, tool_result_updates,
+    RenderedSession, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
 };
 use claude_code_manager_core::session::summary::Naming;
-use claude_code_manager_core::store::{agy, codex};
+use claude_code_manager_core::store::{agy, codex, open_session};
 
 use super::{Generating, turns};
 
@@ -47,26 +49,44 @@ impl Tail {
 /// Claude's tail: where the render stopped reading, and the state core's incremental render carries between batches.
 #[derive(Debug, Clone)]
 pub struct ClaudeTail {
-    pub(super) path: PathBuf,
-    pub(super) offset: u64,
-    pub(super) naming: Naming,
-    pub(super) seam: TailSeam,
-    pub(super) stats: SessionStats,
-    pub(super) events: usize,
+    path: PathBuf,
+    project: String,
+    offset: u64,
+    naming: Naming,
+    seam: TailSeam,
+    events: usize,
     /// How many turns the view holds, and its last one, which the next batch may carry on.
-    pub(super) count: usize,
-    pub(super) last: Option<Turn>,
+    count: usize,
+    last: Option<Turn>,
 }
 
 impl ClaudeTail {
+    /// The tail that carries on from `session`, rendered as `rendered` and shown as `shown`.
+    pub(super) fn after(session: &Session, rendered: &RenderedSession, shown: &[Turn], project: String) -> ClaudeTail {
+        ClaudeTail {
+            path: session.file_path.clone(),
+            project,
+            offset: session.bytes_read,
+            naming: Naming::of(&session.events),
+            seam: tail_seam(session, rendered),
+            events: rendered.event_count,
+            count: shown.len(),
+            last: shown.last().cloned(),
+        }
+    }
+
     fn step(&mut self) -> Result<Option<TranscriptDelta>, String> {
-        let read = parse_tail(&self.path, self.offset).map_err(|e| format!("{e:#}"))?;
+        let Some(read) = parse_tail(&self.path, self.offset).map_err(|e| format!("{e:#}"))? else {
+            return self.reopen().map(Some);
+        };
         self.offset = read.bytes_read;
         let events = read.events;
         if events.is_empty() {
             return Ok(None);
         }
-        extend_stats(&mut self.stats, &events);
+        let Some(rendered) = render_appended(&events, &mut self.seam) else {
+            return self.reopen().map(Some);
+        };
         self.events += events.len();
         let before = self.naming.heading();
         self.naming.extend(&events);
@@ -79,7 +99,6 @@ impl ClaudeTail {
                 last.settle(r);
             });
         }
-        let rendered = render_appended(&events, &mut self.seam);
         let compact = turns::compact_summaries(&events);
         let (from, new) = self.extend(|work| {
             turns::fold_leading_results(work, &events);
@@ -91,8 +110,25 @@ impl ClaudeTail {
             results,
             title: heading.as_ref().map(|h| h.title.clone()),
             latest_prompt: heading.and_then(|h| h.latest_prompt),
-            stats: Some(turns::stats(&self.stats, self.events)),
+            stats: Some(turns::stats(&self.seam.stats, self.events)),
         }))
+    }
+
+    /// The file rendered whole, as a cold open draws it, once what it holds no longer carries the view on: every turn
+    /// is replaced, and the tail carries on from there.
+    fn reopen(&mut self) -> Result<TranscriptDelta, String> {
+        let session = open_session(self.path.clone(), self.project.clone()).map_err(|e| format!("{e:#}"))?;
+        let rendered = render_session(&session);
+        let shown = turns::map_all(&rendered.turns, &turns::compact_summaries(&session.events));
+        *self = ClaudeTail::after(&session, &rendered, &shown, std::mem::take(&mut self.project));
+        Ok(TranscriptDelta {
+            from: 0,
+            stats: Some(turns::stats(&rendered.stats, rendered.event_count)),
+            title: Some(rendered.title),
+            latest_prompt: rendered.latest_prompt,
+            turns: shown,
+            results: Vec::new(),
+        })
     }
 
     /// Appends through `add` behind the last shown turn, which the batch may carry on: the delta starts at that turn when

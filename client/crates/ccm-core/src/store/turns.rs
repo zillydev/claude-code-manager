@@ -9,10 +9,11 @@ use ccm_domain::backend::transcript::{
     Block, EffortUsage, FileChange, FileChanges, Hunk, ModelUsage, PeerKind, ToolResult, Turn, TurnKind, TurnStats,
 };
 use claude_code_manager_core::session::display;
-use claude_code_manager_core::session::event::{Event, MessageContent, UserBlock};
+use claude_code_manager_core::session::event::Event;
 use claude_code_manager_core::session::file_changes;
 use claude_code_manager_core::session::reader::call_summary;
 use claude_code_manager_core::session::render::{RenderedBlock, RenderedImage, RenderedTurn, SessionStats, ToolResultUpdate};
+use claude_code_manager_core::session::tree;
 
 /// The uuids of Claude's compaction summary lines among `events`.
 pub(super) fn compact_summaries(events: &[Event]) -> HashSet<String> {
@@ -76,24 +77,25 @@ pub(super) fn push(turns: &mut Vec<Turn>, t: &RenderedTurn, compact: &HashSet<St
 }
 
 /// Folds the lines at the head of a tail batch that only answer calls into `turns`' last reply, as a full render does:
-/// they join its uuids and carry its fork cut, which the batch's own render cannot do without the reply in it.
+/// they join its uuids and carry its fork cut, which the batch's own render cannot do without the reply in it. A result
+/// answers any of the reply's calls (parallel calls each hang their result off their own line), and a hook or context
+/// line between them shows in no turn.
 pub(super) fn fold_leading_results(turns: &mut [Turn], events: &[Event]) {
     let Some(last) = turns.last_mut().filter(|t| is_reply(t)) else { return };
     for e in events {
         let Some(uuid) = e.uuid() else { continue };
-        let follows = e.parent_uuid().is_some_and(|p| last.uuids.last() == Some(&p.to_string()));
-        if !follows || e.is_sidechain() || !answers_only(e) {
+        if e.is_sidechain() || tree::starts_turn(e) {
+            return;
+        }
+        if !e.is_tool_results_only() {
+            continue;
+        }
+        if !e.parent_uuid().is_some_and(|p| last.uuids.contains(&p.to_string())) {
             return;
         }
         last.uuids.push(uuid.to_string());
         last.fork_uuid = Some(uuid.to_string());
     }
-}
-
-/// A user line holding tool results and nothing else.
-fn answers_only(e: &Event) -> bool {
-    matches!(e, Event::User(u) if matches!(&u.message.content,
-        MessageContent::Blocks(b) if !b.is_empty() && b.iter().all(|b| matches!(b, UserBlock::ToolResult { .. }))))
 }
 
 /// A `!` command still on its one line, which its output line joins.

@@ -72,52 +72,49 @@ fn count_lines(file: &mut File) -> Result<usize> {
 }
 
 /// Parse new lines appended to a jsonl file since `from_offset`. Returns the
-/// new events, parse error count, and the new offset to record.
-pub fn parse_tail(path: &Path, from_offset: u64) -> Result<ParseOutcome> {
+/// new events, parse error count, and the new offset to record; `None` when the
+/// file is shorter than `from_offset` (truncated, or replaced under its path), so
+/// what it holds no longer continues what was read and only [`parse_file`] reads it.
+pub fn parse_tail(path: &Path, from_offset: u64) -> Result<Option<ParseOutcome>> {
     use std::io::SeekFrom;
 
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    if len <= from_offset {
-        return Ok(ParseOutcome {
+    if len < from_offset {
+        return Ok(None);
+    }
+    if len == from_offset {
+        return Ok(Some(ParseOutcome {
             events: Vec::new(),
             parse_errors: 0,
             bytes_read: from_offset,
-        });
+        }));
     }
     file.seek(SeekFrom::Start(from_offset))?;
-    let mut buf = String::new();
-    file.read_to_string(&mut buf)?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
 
+    // Only whole lines are read: a last one with no newline yet (cut anywhere, mid-character included) waits.
+    let consumed = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let mut events = Vec::new();
     let mut parse_errors = 0;
-
-    // Last (possibly partial) line — if it doesn't end with \n we treat the
-    // last fragment as incomplete and rewind the offset to just before it.
-    let mut consumed = 0usize;
-    let bytes = buf.as_bytes();
-    let mut start = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\n' {
-            let line = &buf[start..i];
-            consumed = i + 1;
-            start = i + 1;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Event>(trimmed) {
-                Ok(ev) => events.push(ev),
-                Err(_) => parse_errors += 1,
-            }
+    for line in buf[..consumed].split(|&b| b == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Event>(trimmed) {
+            Ok(ev) => events.push(ev),
+            Err(_) => parse_errors += 1,
         }
     }
 
-    Ok(ParseOutcome {
+    Ok(Some(ParseOutcome {
         events,
         parse_errors,
         bytes_read: from_offset + consumed as u64,
-    })
+    }))
 }
 
 /// The last real conversation turn's `(timestamp, awaiting_input)`, read from only
@@ -132,7 +129,7 @@ pub fn parse_tail(path: &Path, from_offset: u64) -> Result<ParseOutcome> {
 pub fn last_activity(path: &Path) -> Option<(DateTime<Utc>, bool)> {
     const TAIL_BYTES: u64 = 65_536;
     let len = std::fs::metadata(path).ok()?.len();
-    let outcome = parse_tail(path, len.saturating_sub(TAIL_BYTES)).ok()?;
+    let outcome = parse_tail(path, len.saturating_sub(TAIL_BYTES)).ok()??;
     let ev = outcome
         .events
         .iter()
@@ -181,7 +178,7 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&p.0).unwrap();
         writeln!(f, r#""user","content":"two"}}}}"#).unwrap();
         drop(f);
-        let tail = parse_tail(&p.0, opened.bytes_read).unwrap();
+        let tail = parse_tail(&p.0, opened.bytes_read).unwrap().unwrap();
         assert_eq!(tail.events.len(), 1, "the finished line arrives once, via the tail");
     }
 
@@ -199,7 +196,7 @@ mod tests {
         writeln!(f).unwrap();
         writeln!(f, r#"{{"type":"user","uuid":"00000000-0000-0000-0000-000000000002","message":{{"role":"user","content":"two"}}}}"#).unwrap();
         drop(f);
-        let tail = parse_tail(&p.0, opened.bytes_read).unwrap();
+        let tail = parse_tail(&p.0, opened.bytes_read).unwrap().unwrap();
         assert_eq!(tail.events.len(), 1, "the first line isn't sent again");
     }
 
@@ -232,8 +229,46 @@ mod tests {
         writeln!(f, r#"{{"type":"ai-title","aiTitle":"b","sessionId":"x"}}"#).unwrap();
         drop(f);
 
-        let out2 = parse_tail(&p.0, out1.bytes_read).unwrap();
+        let out2 = parse_tail(&p.0, out1.bytes_read).unwrap().unwrap();
         assert_eq!(out2.events.len(), 1);
+    }
+
+    #[test]
+    fn whole_lines_ahead_of_a_line_cut_mid_character_are_read() {
+        let p = tmp("mid-utf8");
+        let whole = r#"{"type":"user","uuid":"00000000-0000-0000-0000-000000000001","message":{"role":"user","content":"one 🙂"}}"#;
+        let next = r#"{"type":"user","uuid":"00000000-0000-0000-0000-000000000002","message":{"role":"user","content":"two 🙂"}}"#;
+        let cut = next.find('🙂').unwrap() + 2;
+        let mut f = File::create(&p.0).unwrap();
+        writeln!(f, "{whole}").unwrap();
+        f.write_all(&next.as_bytes()[..cut]).unwrap();
+        drop(f);
+
+        let tail = parse_tail(&p.0, 0).unwrap().unwrap();
+        assert_eq!((tail.events.len(), tail.bytes_read), (1, whole.len() as u64 + 1), "the whole line, before the cut one");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p.0).unwrap();
+        f.write_all(&next.as_bytes()[cut..]).unwrap();
+        writeln!(f).unwrap();
+        drop(f);
+        assert_eq!(parse_tail(&p.0, tail.bytes_read).unwrap().unwrap().events.len(), 1, "the cut line once it is whole");
+    }
+
+    #[test]
+    fn a_file_shorter_than_the_offset_read_is_not_tailed() {
+        let p = tmp("shrunk");
+        let line = |n: u8| format!(r#"{{"type":"user","uuid":"00000000-0000-0000-0000-0000000000{n:02x}","message":{{"role":"user","content":"m{n}"}}}}"#);
+        std::fs::write(&p.0, format!("{}\n{}\n{}\n", line(1), line(2), line(3))).unwrap();
+        let read = parse_file(&p.0).unwrap().bytes_read;
+        assert!(parse_tail(&p.0, read).unwrap().is_some_and(|t| t.events.is_empty() && t.bytes_read == read), "nothing new");
+
+        // Truncated in place, then replaced under its path by a shorter file whose lines the offset would skip.
+        std::fs::OpenOptions::new().write(true).open(&p.0).unwrap().set_len(read / 2).unwrap();
+        assert!(parse_tail(&p.0, read).unwrap().is_none(), "truncated");
+        let next = p.0.with_extension("next");
+        std::fs::write(&next, format!("{}\n{}\n", line(4), line(5))).unwrap();
+        std::fs::rename(&next, &p.0).unwrap();
+        assert!(parse_tail(&p.0, read).unwrap().is_none(), "replaced shorter");
+        assert_eq!(parse_file(&p.0).unwrap().events.len(), 2, "read whole, from its start");
     }
 
     #[test]

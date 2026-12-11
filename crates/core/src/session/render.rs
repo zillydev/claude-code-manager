@@ -340,13 +340,20 @@ impl RenderedImage {
 }
 
 /// Appends `t`, merging an assistant turn into an assistant turn just before it: the one rule for a reply. A command's
-/// output goes into its command's turn just before it.
+/// output goes into its command's turn just before it, and a `!` command's output into the `!` command still waiting.
 pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
     let t = match (turns.last_mut(), t) {
         (Some(RenderedTurn::Command { uuids, output: output @ None, .. }), RenderedTurn::CommandOutput { parent, text, uuids: u2, .. })
             if uuids.first() == Some(&parent) =>
         {
             *output = Some(text);
+            uuids.extend(u2);
+            return;
+        }
+        (Some(RenderedTurn::Bash { stdout, stderr, uuids, .. }), RenderedTurn::Bash { command: None, stdout: o, stderr: e, uuids: u2, .. })
+            if stdout.is_empty() && stderr.is_empty() && uuids.len() == 1 =>
+        {
+            (*stdout, *stderr) = (o, e);
             uuids.extend(u2);
             return;
         }
@@ -854,18 +861,10 @@ pub fn compute_stats(path: &[&Event]) -> SessionStats {
     stats
 }
 
-/// `stats` once `appended` — lines just written to the end of the file — has landed. Appends extend the
-/// active path, except a null-parent message, which is a new tree the stats restart at.
-pub fn extend_stats(stats: &mut SessionStats, appended: &[Event]) {
-    let restart = appended.iter().rposition(starts_tree);
-    if restart.is_some() {
-        *stats = SessionStats::empty();
+impl Default for SessionStats {
+    fn default() -> Self {
+        SessionStats::empty()
     }
-    let path: Vec<&Event> = appended[restart.unwrap_or(0)..]
-        .iter()
-        .filter(|e| e.uuid().is_some() && !e.is_sidechain())
-        .collect();
-    stats.fold(&path);
 }
 
 impl SessionStats {
@@ -966,7 +965,7 @@ impl SessionStats {
                 ModelUsage { model, turn_count, efforts }
             })
             .collect();
-        self.models.sort_by_key(|m| std::cmp::Reverse(m.turn_count));
+        self.models.sort_by(|a, b| b.turn_count.cmp(&a.turn_count).then_with(|| a.model.cmp(&b.model)));
     }
 }
 
@@ -1222,6 +1221,21 @@ mod render_tests {
             }
             other => panic!("expected a bash turn, got {other:?}"),
         }
+    }
+
+    /// A `!` command still running when the tail reads it (`gcloud auth login` waiting on a browser) gets its output in
+    /// a later batch, which the window joins into the waiting command as the whole render does.
+    #[test]
+    fn a_bang_command_s_output_read_in_a_later_batch_joins_it_at_every_split() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000011{n:02x}");
+        let lines = [
+            uev(&id(1), None, "log in"),
+            aev(&id(2), Some(&id(1)), "Run it yourself."),
+            uev(&id(3), Some(&id(2)), "<bash-input>gcloud auth login</bash-input>"),
+            uev(&id(4), Some(&id(3)), "<bash-stdout>Your browser has been opened</bash-stdout><bash-stderr></bash-stderr>"),
+            aev(&id(5), Some(&id(4)), "Logged in."),
+        ];
+        seams_hold("a bang command waiting on its output", &lines);
     }
 
     #[test]
@@ -1660,7 +1674,7 @@ mod render_tests {
         );
     }
 
-    fn sess(events: Vec<Event>) -> Session {
+    pub(super) fn sess(events: Vec<Event>) -> Session {
         let leaf = crate::session::tree::resolve_leaf(&events);
         Session {
             project_label: "p".into(),
@@ -1908,9 +1922,11 @@ mod render_tests {
         assert_eq!(text, "I'm switching to the repo now.");
     }
 
-    /// Where a tail stands after a batch that ended on a turn other than Claude's.
+    /// Where a tail stands after a batch that ended on a turn other than Claude's, having drawn the parallel calls (and
+    /// the line before them) the tests below hang their batches off.
     fn seam(since_compaction: Option<usize>) -> TailSeam {
-        TailSeam { since_compaction, ..TailSeam::default() }
+        let drawn = ["00000000-0000-0000-0000-0000000000c0", CALL_A, CALL_B, "00000000-0000-0000-0000-0000000000c1", CALL_C];
+        TailSeam { since_compaction, tip: drawn.iter().map(|u| Uuid::parse_str(u).unwrap()).collect(), ..TailSeam::default() }
     }
 
     fn attach(uuid: &str, parent: Option<&str>) -> Event {
@@ -1972,7 +1988,7 @@ mod render_tests {
             aev(text, Some(env), "Confirmed one thing"),
         ];
         let mut tree = seam(Some(5));
-        let turns = render_appended(&batch, &mut tree);
+        let turns = render_appended(&batch, &mut tree).unwrap();
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert!(matches!(&turns[..], [RenderedTurn::Assistant { .. }]));
         assert_eq!(tree.since_compaction, Some(6));
@@ -1989,7 +2005,7 @@ mod render_tests {
             aev(text, Some(&r[2]), "Possible finding"),
         ];
         let mut tree = seam(Some(2));
-        let turns = render_appended(&batch, &mut tree);
+        let turns = render_appended(&batch, &mut tree).unwrap();
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert_eq!(tree.since_compaction, Some(3));
     }
@@ -2003,7 +2019,7 @@ mod render_tests {
         );
         let mut tree = seam(Some(7));
         let turns =
-            render_appended(&[boundary(cb), uev(s, Some(cb), "summary"), aev(a, Some(s), "resumed")], &mut tree);
+            render_appended(&[boundary(cb), uev(s, Some(cb), "summary"), aev(a, Some(s), "resumed")], &mut tree).unwrap();
         assert!(matches!(turns.first(), Some(RenderedTurn::Compaction { messages_before: 7 })));
         assert_eq!(dividers(&turns), vec![7]);
         assert_eq!(tree.since_compaction, Some(2));
@@ -2013,7 +2029,7 @@ mod render_tests {
     fn appended_prompt_after_an_unanswered_interrupt_gets_no_divider() {
         let (u, a) = ("00000000-0000-0000-0000-0000000000d8", "00000000-0000-0000-0000-0000000000d9");
         let mut tree = seam(Some(1));
-        let turns = render_appended(&[uev(u, None, "asked again"), aev(a, Some(u), "answer")], &mut tree);
+        let turns = render_appended(&[uev(u, None, "asked again"), aev(a, Some(u), "answer")], &mut tree).unwrap();
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert_eq!(tree.since_compaction, Some(3));
     }
@@ -2028,7 +2044,7 @@ mod render_tests {
         );
         let mut tree = seam(Some(3));
         let batch = [aev(a, Some(CALL_A), "last words"), boundary(cb), uev(s, Some(cb), "summary"), aev(b, Some(s), "go")];
-        let turns = render_appended(&batch, &mut tree);
+        let turns = render_appended(&batch, &mut tree).unwrap();
         assert!(matches!(
             &turns[..],
             [
@@ -2045,7 +2061,7 @@ mod render_tests {
     fn first_tree_of_an_empty_file_gets_no_divider() {
         let (u, a) = ("00000000-0000-0000-0000-0000000000d6", "00000000-0000-0000-0000-0000000000d7");
         let mut tree = seam(None);
-        let turns = render_appended(&[uev(u, None, "hello"), aev(a, Some(u), "hi")], &mut tree);
+        let turns = render_appended(&[uev(u, None, "hello"), aev(a, Some(u), "hi")], &mut tree).unwrap();
         assert_eq!(dividers(&turns), Vec::<usize>::new());
         assert_eq!(turns.len(), 2);
         assert_eq!(tree.since_compaction, Some(2));
@@ -2060,7 +2076,7 @@ mod render_tests {
             atool(CALL_B, Some(CALL_A), "toolu_b"),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut seam(Some(0)));
+        let turns = render_appended(&batch, &mut seam(Some(0))).unwrap();
         assert_eq!(tool_calls(&turns), vec![("toolu_a".into(), true), ("toolu_b".into(), false)]);
 
         // The same when both calls' parent was written in an earlier batch.
@@ -2068,7 +2084,7 @@ mod render_tests {
             atool(CALL_B, Some(CALL_A), "toolu_b"),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut seam(Some(0)));
+        let turns = render_appended(&batch, &mut seam(Some(0))).unwrap();
         assert_eq!(tool_calls(&turns), vec![("toolu_b".into(), false)]);
     }
 
@@ -2082,7 +2098,7 @@ mod render_tests {
         );
         // A and B were written in an earlier batch, so each parent has one child here.
         let batch = vec![atool(CALL_C, Some(call_b), "toolu_c"), trev(ra, Some(CALL_A), "toolu_a", "out a", false)];
-        let turns = render_appended(&batch, &mut seam(Some(0)));
+        let turns = render_appended(&batch, &mut seam(Some(0))).unwrap();
         assert_eq!(tool_calls(&turns), vec![("toolu_c".into(), false)]);
 
         // Only results are childless: the one continuing an in-batch call still carries it.
@@ -2091,7 +2107,7 @@ mod render_tests {
             trev(rc, Some(CALL_C), "toolu_c", "out c", false),
             trev(ra, Some(CALL_A), "toolu_a", "out a", false),
         ];
-        let turns = render_appended(&batch, &mut seam(Some(0)));
+        let turns = render_appended(&batch, &mut seam(Some(0))).unwrap();
         assert_eq!(tool_calls(&turns), vec![("toolu_c".into(), true)]);
 
         // Two in-batch calls whose results land in reverse order.
@@ -2101,7 +2117,7 @@ mod render_tests {
             trev(rc, Some(CALL_C), "toolu_c", "out c", false),
             trev(rb, Some(call_b), "toolu_b", "out b", false),
         ];
-        let turns = render_appended(&batch, &mut seam(Some(0)));
+        let turns = render_appended(&batch, &mut seam(Some(0))).unwrap();
         assert_eq!(tool_calls(&turns), vec![("toolu_b".into(), true), ("toolu_c".into(), true)]);
     }
 
@@ -2303,14 +2319,14 @@ mod render_tests {
         ];
         let whole = render_session(&sess(lines.clone()));
         let mut seam = TailSeam::default();
-        let mut joined = render_appended(&lines[..3], &mut seam);
-        assert_eq!(seam, TailSeam { since_compaction: Some(2), last_assistant: true, last_message: None, ..TailSeam::default() });
-        for t in render_appended(&lines[3..], &mut seam) {
+        let mut joined = render_appended(&lines[..3], &mut seam).unwrap();
+        assert_eq!((seam.since_compaction, seam.last_assistant, seam.last_message.as_deref()), (Some(2), true, None));
+        for t in render_appended(&lines[3..], &mut seam).unwrap() {
             push_turn(&mut joined, t);
         }
         assert_eq!(dividers(&joined), dividers(&whole.turns));
         assert_eq!(dividers(&joined), vec![2]);
-        assert_eq!(seam, TailSeam { since_compaction: Some(1), last_assistant: false, last_message: None, ..TailSeam::default() });
+        assert_eq!((seam.since_compaction, seam.last_assistant, seam.last_message.as_deref()), (Some(1), false, None));
     }
 
     #[test]
@@ -2331,7 +2347,7 @@ mod render_tests {
         ];
         let all = ["toolu_a", "toolu_b", "toolu_c"].map(|t| (t.to_string(), true)).to_vec();
         assert_eq!(tool_calls(&render_session(&sess(lines.clone())).turns), all);
-        seams_hold("calls beside the path", &lines, false);
+        seams_hold("calls beside the path", &lines);
     }
 
     /// Claude Code writes some context attachments before the line they hang off: an agent's `instructions` names its
@@ -2376,19 +2392,7 @@ mod render_tests {
             let count = |kind: fn(&RenderedTurn) -> bool| whole.iter().filter(|t| kind(t)).count();
             assert_eq!(count(|t| matches!(t, RenderedTurn::User { .. })), users, "{name}: prompts");
             assert_eq!(count(|t| matches!(t, RenderedTurn::Assistant { .. })), 1, "{name}: replies");
-            seams_hold(name, &lines, false);
-            for at in 0..=lines.len() {
-                let first = sess(lines[..at].to_vec());
-                let opened = render_session(&first);
-                let mut seam = tail_seam(&first, &opened);
-                let mut got = opened.turns;
-                for t in render_appended(&lines[at..], &mut seam) {
-                    push_turn(&mut got, t);
-                }
-                let mut results = tool_result_updates(&lines[at..]);
-                results.sort_by(|a, b| a.tool_use_id.cmp(&b.tool_use_id));
-                assert_eq!(shown(&joined(&got, &[], &results)), shown(&whole), "{name}: opened at line {at}");
-            }
+            seams_hold(name, &lines);
         }
     }
 
@@ -2418,7 +2422,7 @@ mod render_tests {
         ];
         let all = ["toolu_a", "toolu_b", "toolu_c"].map(|t| (t.to_string(), true)).to_vec();
         assert_eq!(tool_calls(&render_session(&sess(lines.clone())).turns), all);
-        seams_hold("a call off a reminder written ahead", &lines, false);
+        seams_hold("a call off a reminder written ahead", &lines);
     }
 
     #[test]
@@ -2437,8 +2441,7 @@ mod render_tests {
             with_output(aev(&id(3), Some(&id(2)), "done"), 9_546),
         ];
         let whole = compute_stats(&lines.iter().collect::<Vec<_>>());
-        let mut tailed = compute_stats(&lines[..2].iter().collect::<Vec<_>>());
-        extend_stats(&mut tailed, &lines[2..]);
+        let tailed = super::stats_tests::tailed(&lines[..2], &[&lines[2..]]);
         for s in [whole, tailed] {
             assert_eq!((s.tokens.input, s.tokens.output), (10, 9_546), "one message, at its last line's usage");
         }
@@ -2473,10 +2476,16 @@ mod render_tests {
     /// The batches joined as the window joins them: `appendTurns` (`push_turn` at the seam) and the back-filled results.
     fn joined(first: &[RenderedTurn], second: &[RenderedTurn], results: &[ToolResultUpdate]) -> Vec<RenderedTurn> {
         let mut out = first.to_vec();
-        for t in second.iter().cloned() {
-            push_turn(&mut out, t);
+        join(&mut out, second.to_vec(), results);
+        out
+    }
+
+    /// `batch` joined onto the view `out`, and `results` settled on the calls it shows.
+    fn join(out: &mut Vec<RenderedTurn>, batch: Vec<RenderedTurn>, results: &[ToolResultUpdate]) {
+        for t in batch {
+            push_turn(out, t);
         }
-        for t in &mut out {
+        for t in out.iter_mut() {
             let RenderedTurn::Assistant { blocks, .. } = t else { continue };
             for b in blocks {
                 let RenderedBlock::ToolCall { id, result: result @ None, .. } = b else { continue };
@@ -2490,12 +2499,40 @@ mod render_tests {
                 }
             }
         }
-        out
     }
 
-    /// Every split of `events` into two tail batches joins to the whole render, and the whole render holds no two
-    /// assistant turns side by side. Returns the distinct splits for the frontend's table.
-    fn seams_hold(name: &str, events: &[Event], final_path_only: bool) -> Vec<serde_json::Value> {
+    /// Panics unless the tailed view `got` and its `stats` show what the whole render does.
+    fn same_as_whole(name: &str, how: &str, got: &[RenderedTurn], stats: &SessionStats, whole: &RenderedSession) {
+        let (a, b) = (shown(got), shown(&whole.turns));
+        if a != b {
+            let i = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)).unwrap_or(0);
+            let keys = |v: Option<&serde_json::Value>| {
+                v.and_then(|v| v.as_object()).map(|o| o.iter().map(|(k, v)| format!("{k}={:.80}", v.to_string())).collect::<Vec<_>>())
+            };
+            panic!(
+                "{name}: {how}: {} turns joined, {} whole; turn {i} joined {:?}\n whole {:?}",
+                a.len(),
+                b.len(),
+                keys(a.get(i)),
+                keys(b.get(i))
+            );
+        }
+        let keys: Vec<_> = got.iter().map(key).collect();
+        assert_eq!(keys, whole.turns.iter().map(key).collect::<Vec<_>>(), "{name}: keys, {how}");
+        assert_eq!(*stats, whole.stats, "{name}: stats, {how}");
+    }
+
+    fn sorted_results(events: &[Event]) -> Vec<ToolResultUpdate> {
+        let mut results = tool_result_updates(events);
+        results.sort_by(|a, b| a.tool_use_id.cmp(&b.tool_use_id));
+        results
+    }
+
+    /// The tail ends where the whole render of `events` does, turns and stats alike, however its reads split them: two
+    /// batches from an empty view, a view opened whole at any line with the rest read after, and one line a read. A
+    /// read asks for a whole render only once the view drew a turn the final path leaves (a rewind). Returns the
+    /// distinct two-batch splits for the frontend's table.
+    fn seams_hold(name: &str, events: &[Event]) -> Vec<serde_json::Value> {
         let whole = render_session(&sess(events.to_vec()));
         for w in whole.turns.windows(2) {
             assert!(
@@ -2503,47 +2540,62 @@ mod render_tests {
                 "{name}: two assistant turns side by side"
             );
         }
+        let drawn: std::collections::HashSet<uuid::Uuid> =
+            crate::session::tree::segments(events).iter().flatten().filter_map(|e| e.uuid()).collect();
+        let first_off = events
+            .iter()
+            .position(|e| crate::session::tree::starts_turn(e) && e.uuid().is_some_and(|u| !drawn.contains(&u)))
+            .unwrap_or(events.len());
+        let rewound = |name: &str, how: &str, read_to: usize| {
+            assert!(read_to > first_off, "{name}: {how} asks for a whole render, but no drawn turn left the path");
+        };
+
         let mut seen = std::collections::HashSet::new();
         let mut splits = Vec::new();
-        // A tail that read a prompt the file later rewound away keeps drawing it until a reopen: in a real session those
-        // splits are the tail's, not the reply rule's, so only splits whose first batch stays on the final path count.
-        let path: std::collections::HashSet<uuid::Uuid> = crate::session::tree::resolve_leaf(events)
-            .map(|leaf| crate::session::tree::current_path(events, leaf).iter().filter_map(|e| e.uuid()).collect())
-            .unwrap_or_default();
-        let rewound = |e: &Event| {
-            matches!(e, Event::User(_) | Event::Assistant(_))
-                && !e.is_tool_results_only()
-                && e.uuid().is_some_and(|u| !path.contains(&u))
-        };
-        let first_off = if final_path_only { events.iter().position(rewound).unwrap_or(events.len()) } else { events.len() };
-        for at in 0..=first_off {
+        for at in 0..=events.len() {
+            let how = format!("split at line {at}");
             let mut seam = TailSeam::default();
-            let first = render_appended(&events[..at], &mut seam);
-            let second = render_appended(&events[at..], &mut seam);
-            let mut results = tool_result_updates(&events[at..]);
-            results.sort_by(|a, b| a.tool_use_id.cmp(&b.tool_use_id));
+            let first = render_appended(&events[..at], &mut seam).unwrap_or_else(|| panic!("{name}: lines 0..{at} from an empty view"));
+            let Some(second) = render_appended(&events[at..], &mut seam) else {
+                rewound(name, &how, at);
+                continue;
+            };
+            let results = sorted_results(&events[at..]);
             let got = joined(&first, &second, &results);
-            let (a, b) = (shown(&got), shown(&whole.turns));
-            if a != b {
-                let i = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)).unwrap_or(0);
-                let keys = |v: Option<&serde_json::Value>| {
-                    v.and_then(|v| v.as_object()).map(|o| o.iter().map(|(k, v)| format!("{k}={:.80}", v.to_string())).collect::<Vec<_>>())
-                };
-                panic!(
-                    "{name}: split at line {at}: {} turns joined, {} whole; turn {i} joined {:?}\n whole {:?}",
-                    a.len(),
-                    b.len(),
-                    keys(a.get(i)),
-                    keys(b.get(i))
-                );
-            }
-            let keys: Vec<_> = got.iter().map(key).collect();
-            assert_eq!(keys, whole.turns.iter().map(key).collect::<Vec<_>>(), "{name}: keys, split at line {at}");
+            same_as_whole(name, &how, &got, &seam.stats, &whole);
             let split = serde_json::json!({ "first": first, "second": second, "results": results });
             if seen.insert(split.to_string()) {
                 splits.push(split);
             }
         }
+
+        for at in 0..=events.len() {
+            let how = format!("opened at line {at}");
+            let opened = sess(events[..at].to_vec());
+            let mut got = render_session(&opened).turns;
+            let mut seam = tail_seam(&opened, &render_session(&opened));
+            let Some(rest) = render_appended(&events[at..], &mut seam) else {
+                rewound(name, &how, at);
+                continue;
+            };
+            join(&mut got, rest, &sorted_results(&events[at..]));
+            same_as_whole(name, &how, &got, &seam.stats, &whole);
+        }
+
+        let (mut got, mut seam) = (Vec::new(), TailSeam::default());
+        for at in 0..events.len() {
+            match render_appended(&events[at..=at], &mut seam) {
+                Some(turns) => join(&mut got, turns, &sorted_results(&events[at..=at])),
+                None => {
+                    rewound(name, &format!("line {at} read alone"), at);
+                    let read = sess(events[..=at].to_vec());
+                    let rendered = render_session(&read);
+                    seam = tail_seam(&read, &rendered);
+                    got = rendered.turns;
+                }
+            }
+        }
+        same_as_whole(name, "one line a read", &got, &seam.stats, &whole);
         splits
     }
 
@@ -2630,8 +2682,8 @@ mod render_tests {
         let id = |n: u8| format!("00000000-0000-0000-0000-0000000008{n:02x}");
         let (cmd, out) = (id(1), id(2));
         let mut seam = TailSeam::default();
-        let mut turns = render_appended(&[sysev(&cmd, None, "/login")], &mut seam);
-        let second = render_appended(&[sysev(&out, Some(&cmd), "<local-command-stdout>/login isn't available in this environment.</local-command-stdout>")], &mut seam);
+        let mut turns = render_appended(&[sysev(&cmd, None, "/login")], &mut seam).unwrap();
+        let second = render_appended(&[sysev(&out, Some(&cmd), "<local-command-stdout>/login isn't available in this environment.</local-command-stdout>")], &mut seam).unwrap();
         assert!(matches!(&second[..], [RenderedTurn::CommandOutput { parent, .. }] if *parent == cmd), "{second:?}");
         for t in second {
             push_turn(&mut turns, t);
@@ -2651,7 +2703,7 @@ mod render_tests {
             if events.is_empty() {
                 continue;
             }
-            let splits = seams_hold(&name, &events, false);
+            let splits = seams_hold(&name, &events);
             table.insert(name, serde_json::json!({ "whole": render_session(&sess(events)).turns, "splits": splits }));
         }
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/testdata/turn-seams.json");
@@ -2664,6 +2716,49 @@ mod render_tests {
         }
     }
 
+    /// The real `--resume-session-at` rewind, whose third prompt hangs off the first exchange's reply: every split,
+    /// the branch switch included, ends where a whole render does.
+    #[test]
+    fn seams_hold_across_a_rewind() {
+        let path = wire_corpus::dir().join("../store/rewound-branch.jsonl");
+        seams_hold("rewound-branch", &file_lines(&std::fs::read_to_string(&path).unwrap()));
+    }
+
+    /// A prompt queued while a call ran (`queue-fold`, its `queued_command` attachment), then a rewind to that call's
+    /// result: the queued prompt leaves the path, and a view that drew it renders the file whole.
+    #[test]
+    fn seams_hold_across_a_rewind_past_a_queued_prompt() {
+        let recorded = recorded_file("queue-fold");
+        let queued = recorded
+            .iter()
+            .position(|e| matches!(e, Event::Attachment(a) if a.attachment["type"] == "queued_command"))
+            .expect("a queued prompt");
+        let result = recorded[..queued].iter().rposition(Event::is_tool_results_only).expect("the call's result");
+        let at = recorded[result].uuid().unwrap().to_string();
+        let (prompt, reply) = ("00000000-0000-0000-0000-0000000012a1", "00000000-0000-0000-0000-0000000012a2");
+        let mut events = recorded[..=queued].to_vec();
+        events.extend([uev(prompt, Some(&at), "Actually, never mind that."), aev(reply, Some(prompt), "Dropped it.")]);
+        assert!(!render_session(&sess(events.clone())).turns.iter().any(|t| t.uuids().contains(&recorded[queued].uuid().unwrap().to_string())));
+        seams_hold("queue-fold rewound past its queued prompt", &events);
+    }
+
+    /// A session that opens on hook context (its root line, then context off it) and re-sends its first prompt off that
+    /// context, as running `/model` before the first reply does: read a line at a time, the context line is carried
+    /// from read to read, and the re-sent prompt still leaves the first one behind.
+    #[test]
+    fn seams_hold_across_a_prompt_resent_off_context_carried_from_earlier_reads() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000013{n:02x}");
+        let lines = [
+            attach(&id(1), None),
+            attach(&id(2), Some(&id(1))),
+            uev(&id(3), Some(&id(2)), "deploy it"),
+            attach(&id(4), Some(&id(3))),
+            uev(&id(5), Some(&id(2)), "deploy it, on the new model"),
+            aev(&id(6), Some(&id(5)), "Deploying."),
+        ];
+        seams_hold("a prompt re-sent off carried context", &lines);
+    }
+
     /// The same over real sessions: `CM_CORPUS=<dir> cargo test -p claude-code-manager-core seams -- --ignored`.
     #[test]
     #[ignore]
@@ -2673,7 +2768,7 @@ mod render_tests {
         for e in std::fs::read_dir(&dir).unwrap() {
             let path = e.unwrap().path();
             if path.extension().is_some_and(|x| x == "jsonl") {
-                seams_hold(&path.display().to_string(), &file_lines(&std::fs::read_to_string(&path).unwrap()), true);
+                seams_hold(&path.display().to_string(), &file_lines(&std::fs::read_to_string(&path).unwrap()));
                 n += 1;
             }
         }
@@ -2688,7 +2783,7 @@ mod render_tests {
         let capture = std::env::var("CM_CAPTURE").expect("CM_CAPTURE names a capture file");
         let events = recorded_file(&capture);
         assert!(!events.is_empty(), "{capture}: no session-file lines");
-        seams_hold(&capture, &events, false);
+        seams_hold(&capture, &events);
         assert!(!render_session(&sess(events)).turns.is_empty(), "{capture}: no turns");
     }
 
@@ -2705,7 +2800,7 @@ mod render_tests {
             aev(a, Some(r), "done"),
         ];
         let json = |turns: &[RenderedTurn]| serde_json::to_value(turns).unwrap();
-        assert_eq!(json(&render_appended(&batch, &mut seam(Some(1)))), json(&render_session(&sess(batch)).turns));
+        assert_eq!(json(&render_appended(&batch, &mut seam(Some(1))).unwrap()), json(&render_session(&sess(batch)).turns));
     }
 }
 
@@ -2734,6 +2829,16 @@ mod stats_tests {
         events.iter().collect()
     }
 
+    /// The stats a live tail holds once a view opened on `opened` has read each of `batches`.
+    pub(super) fn tailed(opened: &[Event], batches: &[&[Event]]) -> SessionStats {
+        let session = super::render_tests::sess(opened.to_vec());
+        let mut seam = tail_seam(&session, &render_session(&session));
+        for batch in batches {
+            render_appended(batch, &mut seam).expect("each batch carries the view on");
+        }
+        seam.stats
+    }
+
     #[test]
     fn extending_with_appended_lines_matches_computing_over_the_whole_file() {
         let all = vec![
@@ -2742,8 +2847,7 @@ mod stats_tests {
             user(3, Some(2), "10:01:00"),
             assistant(4, 3, "10:01:30", 5, 50, 900),
         ];
-        let mut stats = compute_stats(&refs(&all[..2]));
-        extend_stats(&mut stats, &all[2..]);
+        let stats = tailed(&all[..2], &[&all[2..]]);
         assert_eq!(stats, compute_stats(&refs(&all)));
         assert_eq!((stats.context_tokens, stats.duration_secs), (1005, Some(90)));
     }
@@ -2768,8 +2872,7 @@ mod stats_tests {
         assert_eq!((whole.tokens.output, whole.tokens.input, whole.tokens.cache_creation), (250, 20, 200));
 
         // A message whose lines arrive in two tail reads is still one message.
-        let mut stats = compute_stats(&refs(&all[..3]));
-        extend_stats(&mut stats, &all[3..]);
+        let stats = tailed(&all[..3], &[&all[3..]]);
         assert_eq!(stats, whole);
     }
 
@@ -2778,8 +2881,7 @@ mod stats_tests {
         let before = vec![user(1, None, "10:00:00"), assistant(2, 1, "10:00:05", 10, 200, 0)];
         // An auto-compaction starts a fresh null-parent tree in the same file.
         let after = vec![user(9, None, "10:30:00"), assistant(10, 9, "10:30:20", 7, 70, 3000)];
-        let mut stats = compute_stats(&refs(&before));
-        extend_stats(&mut stats, &after);
+        let stats = tailed(&before, &[&after]);
         assert_eq!(stats, compute_stats(&refs(&after)));
     }
 
@@ -2809,17 +2911,14 @@ mod stats_tests {
         assert_eq!(whole.models[1].turn_count, 2);
         assert_eq!(efforts(&whole.models[1]), vec![("xhigh".into(), 1)]);
 
-        let mut stats = compute_stats(&refs(&all[..3]));
-        extend_stats(&mut stats, &all[3..5]);
-        extend_stats(&mut stats, &all[5..]);
+        let stats = tailed(&all[..3], &[&all[3..5], &all[5..]]);
         assert_eq!(stats, whole);
     }
 
     #[test]
     fn lines_outside_the_conversation_leave_the_stats_alone() {
         let before = vec![user(1, None, "10:00:00"), assistant(2, 1, "10:00:05", 10, 200, 0)];
-        let mut stats = compute_stats(&refs(&before));
-        extend_stats(&mut stats, &[line(r#"{"type":"ai-title","aiTitle":"Continue"}"#)]);
+        let stats = tailed(&before, &[&[line(r#"{"type":"ai-title","aiTitle":"Continue"}"#)]]);
         assert_eq!(stats, compute_stats(&refs(&before)));
     }
 }

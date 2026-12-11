@@ -7,9 +7,7 @@ use std::time::SystemTime;
 
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::{Provider, SessionId};
-use claude_code_manager_core::session::render::RenderedSession;
-use claude_code_manager_core::session::render::{render_session, tail_seam};
-use claude_code_manager_core::session::summary::Naming;
+use claude_code_manager_core::session::render::{RenderedSession, render_session};
 use claude_code_manager_core::session::tree;
 use claude_code_manager_core::store::{agy, codex, open_session};
 
@@ -109,18 +107,7 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
         stats: turns::stats(&rendered.stats, rendered.event_count),
         turns: shown,
     };
-    let tail = (!rewound).then(|| {
-        Tail::Claude(Box::new(ClaudeTail {
-            path: file.path.clone(),
-            offset: session.bytes_read,
-            naming: Naming::of(&session.events),
-            seam: tail_seam(&session, &rendered),
-            stats: rendered.stats.clone(),
-            events: rendered.event_count,
-            count: transcript.turns.len(),
-            last: transcript.turns.last().cloned(),
-        }))
-    });
+    let tail = (!rewound).then(|| Tail::Claude(Box::new(ClaudeTail::after(&session, &rendered, &transcript.turns, file.project.clone()))));
     Ok(Opened { transcript, tail })
 }
 
