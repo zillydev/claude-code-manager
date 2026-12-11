@@ -344,7 +344,7 @@ impl Data {
         if tab.is_some() || self.composer.picks.contains_key(&key) {
             self.compose(ComposerCommand::SetPick { key, pick: tab });
         }
-        for key in [Provider::Claude, Provider::Agy].map(|p| start_key(cwd, p)) {
+        for key in Provider::ALL.map(|p| start_key(cwd, p)) {
             if self.composer.picks.contains_key(&key) {
                 self.compose(ComposerCommand::SetPick { key, pick: None });
             }

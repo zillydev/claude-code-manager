@@ -19,7 +19,7 @@ pub use menu::{Menu, MenuAction, menu_key, reduce};
 pub use rows::{ModelRow, current_row, menu_rows, visible_count};
 
 /// The glyph each of `EFFORTS` draws with.
-const GLYPHS: [&str; 6] = ["○", "◐", "●", "◉", "◈", "❖"];
+const GLYPHS: [&str; EFFORTS.len()] = ["○", "◐", "●", "◉", "◈", "❖", "∞"];
 /// Rows the panel shows before "More models".
 pub const SHOWN_ROWS: usize = 5;
 /// Claude's row for whatever model the CLI runs a session on unpicked.

@@ -63,8 +63,9 @@ pub const DOCK_MENU_TOP_GAP: f32 = 8.0;
 
 /// The model panel's part names (Effort, Ultracode) take this column, so their controls line up.
 const MODEL_PART_EMS: f32 = 6.0;
-/// A model panel narrower than this drops that column and the key hints, so every effort level fits on its line.
+/// Room for the part column and key hints depends on both panel width and the number of buttons.
 const MODEL_PARTS_MIN_EMS: f32 = 30.0;
+const MODEL_PARTS_MAX_LEVELS: usize = 6;
 
 /// A key hint after a button's label.
 pub const KEY_HINT_OPACITY: f32 = 0.6;
@@ -205,9 +206,9 @@ impl Theme {
         self.em(MODEL_PART_EMS)
     }
 
-    /// Whether a model panel `w` wide is too narrow for its part column and key hints.
-    pub fn model_compact(&self, w: f32) -> bool {
-        w < self.em(MODEL_PARTS_MIN_EMS)
+    /// Whether the effort buttons need the space of the part column and key hints.
+    pub fn model_compact(&self, w: f32, levels: usize) -> bool {
+        w < self.em(MODEL_PARTS_MIN_EMS) || levels > MODEL_PARTS_MAX_LEVELS
     }
 
     /// A card option's glyph, centred on its label's first line (`items-baseline` with `translate-y-px`).

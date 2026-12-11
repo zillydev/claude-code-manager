@@ -43,10 +43,12 @@ fn argv_carries_a_safe_pick_and_drops_one_that_reads_as_a_flag() {
 }
 
 #[test]
-fn claude_takes_five_levels_and_never_codexs_ultra() {
+fn claude_takes_five_levels_and_rejects_codex_only_efforts() {
     assert_eq!(wire::EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
-    assert!(ccm_domain::backend::chat::EFFORTS.contains(&"ultra"), "the shared strip lists ultra for Codex");
-    assert!(!wire::safe_effort("ultra"));
+    for level in ["ultra", "persistent"] {
+        assert!(ccm_domain::backend::chat::EFFORTS.contains(&level), "the shared strip lists {level} for Codex");
+        assert!(!wire::safe_effort(level));
+    }
 }
 
 #[test]

@@ -18,21 +18,21 @@ Out of scope: `approvalPolicy` `untrusted` and `granular`, `sandbox` `read-only`
 ┌──────────────────────────────────────────────────────────────────┐
 │  ✳ Claude    ◆ Antigravity   [ ⬬ Codex ]                    Tab  │
 ├──────────────────────────────────────────────────────────────────┤
-│ ✓ 1  GPT-6.2-Sol     Fast, go-to model for coding and everyday…  │
-│   2  GPT-6.2-Astra   Our most capable model for complex coding…  │
+│ ✓ 1  GPT-6.3-Astra   Our most capable and intuitive model.       │
+│   2  GPT-6.2-Sol     Fast, go-to model for coding and everyday…  │
 │      More models (4)                                             │
 ├──────────────────────────────────────────────────────────────────┤
-│ Effort   [○ low]  ◐ medium  ● high  ◉ xhigh  ◈ max  ❖ ultra  ← → │
+│ ○ low  [◐ medium]  ● high  ◉ xhigh  ◈ max  ❖ ultra  ∞ persistent │
 ├──────────────────────────────────────────────────────────────────┤
-│ New sessions: ⬬ GPT-6.2-Sol · low            Save as default ⌘↵  │
+│ New sessions: ⬬ GPT-6.3-Astra · medium       Save as default ⌘↵  │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 - **Tabs:** three chips, as the two are drawn; Tab goes to the next tab and ⇧Tab to the one before, wrapping. All three always show; a tab whose CLI lists nothing says so (`no_models_line`).
 - **Rows:** `model/list`'s entries with `hidden` false, in the CLI's order: `displayName`, `description`, `supportedReasoningEfforts` as the row's efforts. Nothing collapses and nothing resolves (`resolved: None`). A session that ran on a model the list leaves out names it by its id.
-- **Effort:** `EFFORTS` is `low, medium, high, xhigh, max, ultra`; `ultra` draws `❖`. A level outside `EFFORTS` keeps the CLI's place and draws no glyph. Claude's own accepted levels are a separate list of five (`claude::wire`), so `ultra` is never sent to it.
-- **Default level:** `ModelChoice.default_effort` (`#[serde(default)]`) holds `defaultReasoningEffort`. With no pick, the strip shows that level chosen and the chip and footer name it.
-- **Width:** the strip stays one line. Six levels fit in the narrowest panel (the 640×420 window, whose main pane is `MAIN_MIN_W`) at 13 pt and 16 pt; `model_narrow` asserts the last level, not `max`, lies inside the panel.
+- **Effort** follows `low, medium, high, xhigh, max, ultra, persistent` in ascending order. Switching models keeps the highest supported effort at or below the pick. Unrecognized efforts keep their CLI order and draw no glyph. Claude accepts only its own five levels.
+- **Default level** comes from `defaultReasoningEffort` in `ModelChoice.default_effort`. The strip, chip and footer show it until a pick. Codex picks store the listed model with the effort so a different configured thread model cannot take that level. The most recently edited tab reopens with an unsent draft. Sending spends the folder's tab picks.
+- **Width** reserves the strip for buttons alone in a narrow panel or with more than six levels. Whole buttons wrap as needed. The 640×420 case at 16 pt checks the bounds of every button.
 - No ultracode row and no mode. `SetModel` and `SetEffort` reach a running host as the next `turn/start`'s `model` and `effort`.
 
 ## 3. Settings → Sessions
@@ -112,7 +112,7 @@ Invariant (the queue machine's, with a Codex case in its property test): a promp
 
 ## 7. Proof
 
-- **L1:** `EFFORTS` and its glyphs (`○◐●◉◈❖`), `fit` across five- and six-level models, the default level shown with no pick, Tab and ⇧Tab over three tabs, the queue machine's Codex cases and property.
+- **L1:** `EFFORTS` and its glyphs (`○◐●◉◈❖∞`), `fit` across models with five to seven levels, the default level shown with no pick, Tab and ⇧Tab over three tabs, the queue machine's Codex cases and property.
 - **L2 (offline):** Codex rows filter, open and find; a fork's transcript holds its parent's turns once; Delete archives a Codex row, and a thread held elsewhere stays with words saying so; the first send sends `SetProvider { Codex }`; recorded `app-server` sessions (`codex-wire/`, played by `ccm-replay`) play turns, a failure, an interrupt, approvals, a question, a queued prompt, a withdraw and a steer, and each live item hands over to its rollout row by id.
-- **L3 (pictures):** `chat-start-codex-tab` at every size, `chat-model-codex-narrow` (six levels, 16 pt, 640×420), `chat-model-codex`, `settings-sessions` with the Codex block, a sidebar with the three marks, `delete-confirm-codex`, a fork's marker.
-- **Live (`make test-client-live`, a sandbox `CODEX_HOME` signed in by a copy of the access token alone):** a new session through `SetProvider`, the models listed before the first send, a model at `ultra` applied, an approval answered, prompts steered and one queued and drained, a fork and an archive; the runner prints `codex --version`.
+- **L3 (pictures):** `chat-start-codex-tab` at every size, `chat-model-codex-narrow` (seven levels, 16 pt, 640×420), `chat-model-codex`, `settings-sessions` with the Codex block, a sidebar with the three marks, `delete-confirm-codex`, a fork's marker.
+- **Live (`make test-client-live`, a sandbox `CODEX_HOME` signed in by a copy of the access token alone):** a new session through `SetProvider`, the models listed before the first send, the selected model at `ultra` and `persistent` confirmed in the stream and on disk (GPT-6.3-Astra on 0.177.1), an approval answered, prompts steered and one queued and drained, a fork and an archive; the runner prints `codex --version`.

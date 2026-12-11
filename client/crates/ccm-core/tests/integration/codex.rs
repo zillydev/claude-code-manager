@@ -1,6 +1,6 @@
 //! Codex on the installed `codex app-server`, in a sandbox `CODEX_HOME` signed in by a copy of the user's access token
 //! alone (`live_sandbox`): a model and an effort picked before the first send are what the rollout's turn runs on
-//! (`ultra` included), an approval asked with Auto-approve off is answered from its card, a prompt sent mid-turn queues
+//! (`ultra` and `persistent` included), an approval asked with Auto-approve off is answered from its card, a prompt sent mid-turn queues
 //! and drains as a turn of its own while ⌃Enter steers the running turn with the rows queued ahead of it, and a finished
 //! reply forks into the thread Codex mints while Delete moves the parent to Codex's archive, and a new session is named
 //! by a hostless Claude into Codex's own `session_index.jsonl` without the user. Without a Codex sign-in (no `codex`,
@@ -31,7 +31,7 @@ fn version(rig: &mut Rig, from: usize) -> String {
     info.version.clone().unwrap_or_else(|| panic!("Codex's initialize names its version: {info:#?}"))
 }
 
-pub fn model_and_effort() {
+pub fn model_and_effort(level: &str) {
     let mut rig = Rig::new("codex model and effort", Provider::Codex);
     let from = rig.mark();
     let session = rig.session();
@@ -39,12 +39,12 @@ pub fn model_and_effort() {
     let at = rig.wait(from, "Codex's models", |e| matches!(e, Event::ProviderInfo { info } if info.provider == Provider::Codex));
     let Event::ProviderInfo { info } = rig.seen[at].clone() else { panic!("not a ProviderInfo") };
     assert!(info.models.iter().all(|m| m.default_effort.is_some()), "model/list names each default level: {:#?}", info.models);
-    let model = info.models.iter().find(|m| m.efforts.iter().any(|e| e == "ultra"));
-    let model = model.unwrap_or_else(|| panic!("a model offering ultra: {:#?}", info.models)).id.clone();
+    let model = info.models.iter().find(|m| m.efforts.iter().any(|e| e == level));
+    let model = model.unwrap_or_else(|| panic!("a model offering {level}: {:#?}", info.models)).id.clone();
 
     let turn = rig.mark();
     rig.chat(ChatCommand::SetModel { model: Some(model.clone()) });
-    rig.chat(ChatCommand::SetEffort { effort: Some("ultra".into()) });
+    rig.chat(ChatCommand::SetEffort { effort: Some(level.into()) });
     rig.prompt(OK);
     let end = rig.turn_end(turn);
     assert!(end.ok && !end.interrupted, "the turn failed: {:#?}", rig.chats(turn));
@@ -52,12 +52,12 @@ pub fn model_and_effort() {
     let codex = version(&mut rig, turn);
     let started = rig.chat_wait(turn, "the reply's head", |e| matches!(e, ChatEvent::StreamStart { .. }));
     let ChatEvent::StreamStart { model: ran, effort, .. } = started.event else { panic!("not a StreamStart") };
-    assert_eq!((ran.as_deref(), effort.as_deref()), (Some(model.as_str()), Some("ultra")), "the reply's head names the picks");
+    assert_eq!((ran.as_deref(), effort.as_deref()), (Some(model.as_str()), Some(level)), "the reply's head names the picks");
     let contexts = rig.rollout_lines("turn_context");
     let ran: Vec<(&str, &str)> =
         contexts.iter().map(|c| (c["payload"]["model"].as_str().unwrap_or(""), c["payload"]["effort"].as_str().unwrap_or(""))).collect();
-    assert_eq!(ran, [(model.as_str(), "ultra")], "the rollout's turn ran on the picks");
-    eprintln!("live: codex {codex} ran {model} at ultra");
+    assert_eq!(ran, [(model.as_str(), level)], "the rollout's turn ran on the picks");
+    eprintln!("live: codex {codex} ran {model} at {level}");
     rig.finish();
 }
 

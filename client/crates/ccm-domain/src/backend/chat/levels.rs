@@ -4,8 +4,8 @@
 use super::ModelChoice;
 
 /// Effort levels, lowest first: Claude's `effort`, agy's `thought_level` and Codex's `effort` alike. Claude takes the
-/// first five (`CLAUDE_EFFORTS`); only Codex lists `ultra`.
-pub const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+/// first five (`CLAUDE_EFFORTS`); only Codex lists `ultra` and `persistent`.
+pub const EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 /// The levels Claude's `--effort` and `effortLevel` take.
 pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

@@ -33,10 +33,14 @@ impl State {
         // The fold as it is now: a press earlier in this frame may have set it.
         let chosen = hosted.and(self.active.as_ref()).and_then(|id| self.shared.chat_now(id)).and_then(|c| c.chosen.clone());
         let default_model = self.chat_info().and_then(|i| i.default_model.clone());
-        let shown = match &chosen {
+        let mut shown = match &chosen {
             Some(pick) => model::chosen(pick),
             None => model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider)),
         };
+        // Codex's configured thread model can differ from model/list's default. Replay picks with the model offering the level.
+        if provider == Provider::Codex && shown.model.is_none() {
+            shown.model.clone_from(&default_model);
+        }
         Shown { default_model, ..shown }.normalized(provider, self.chat_models()).with_default_effort(self.chat_models())
     }
 

@@ -46,7 +46,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let label = ticked.and_then(|at| rows.get(at)).map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
     let efforts = ticked.and_then(|at| rows.get(at)).map(|r| r.efforts.as_slice()).unwrap_or_default();
     let rows = padded_scrolling(col().key("model-rows").w_full().children(list), t).w_full().shrink().min_h(size::ZERO);
-    let compact = t.model_compact(surface_w(MODEL_CHIP, s, cx, t));
+    let compact = t.model_compact(surface_w(MODEL_CHIP, s, cx, t), efforts.len());
     let toggle = shown.ultracode.filter(|_| provider == Provider::Claude).map(|on| ultracode_row(on, compact, t));
     let strip = strip(efforts, &label, &shown, compact, t);
     let settings = col().key("model-effort").w_full().border_sides(TOP_RULE, t.p.border).child(strip).children(toggle);
@@ -142,7 +142,7 @@ fn part(name: &str, t: &Theme) -> El {
 /// why there are none; `compact`, the levels alone.
 fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Theme) -> El {
     let p = t.p;
-    let line = row().key("model-strip").w_full().h(DOCK_MENU_ROW_H).px(t.space.md).gap(t.space.xs).center_y();
+    let line = row().key("model-strip").w_full().min_h(DOCK_MENU_ROW_H).px(t.space.md).gap(t.space.xs).center_y();
     if efforts.is_empty() {
         return line.child(text(no_effort_line(label)).key("strip-says").shrink().truncate().font(t.font.detail).color(p.muted));
     }
@@ -171,7 +171,7 @@ fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Them
         if chosen { chip.fill(p.highlight).border(size::BORDER, p.border) } else { chip }
     });
     if compact {
-        return line.children(levels);
+        return line.flex_wrap().py(t.space.xxs).children(levels);
     }
     line.child(part(EFFORT, t)).children(levels).child(el().grow(size::FILL)).child(hint("← →", t))
 }

@@ -2,7 +2,7 @@
 //! listed): the slash menu, a command's ghost after ⇥, the model panel from ⌥P with ultracode off and turned on, its
 //! footer after ⌘↵, an Antigravity session's panel (one row per model, its levels on the Effort strip), the panel over a
 //! tall draft, the keys sheet, and a new session's model panel and its tabs before any send, Codex's tab among them at
-//! every window size (`EVERY_SIZE`): its six levels on one line, `ultra` inside the panel however narrow.
+//! every window size (`EVERY_SIZE`): every effort inside the panel however narrow.
 
 use ccm_domain::Provider;
 use ccm_domain::SessionState::Idle;
@@ -12,7 +12,7 @@ use rune::{Key, Mods};
 use super::Case;
 use super::chat::{assert_narrow, replied};
 use crate::chat::model_chip::{cached_default, unpicked};
-use crate::chat::start_tabs::{both_cached, three_cached};
+use crate::chat::start_tabs::{ASTRA_EFFORTS, both_cached, three_cached};
 use crate::chat::{HOSTED, enter};
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
@@ -85,20 +85,20 @@ pub const CASES: [Case; 12] = [
     },
 ];
 
-/// Codex's tab on a start screen, at every window size: at medium in the default type, and at ultra in 13 pt type.
+/// Codex's tab on a start screen, at every window size: at high and at persistent.
 pub const EVERY_SIZE: [Case; 2] = [
     Case {
         name: "chat-start-codex-tab",
-        seed: three_cached,
-        setup: |app, _| codex_tab(app, "medium"),
-        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-ultra", "model-default"],
+        seed: || three_cached().settings(|c| c.typography.font_size = 16),
+        setup: |app, _| codex_tab(app, "high"),
+        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-persistent", "model-default"],
         sidebar: false,
     },
     Case {
         name: "chat-model-codex",
         seed: three_cached,
-        setup: |app, _| codex_tab(app, "ultra"),
-        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-ultra", "model-default", "chip-text"],
+        setup: |app, _| codex_tab(app, "persistent"),
+        shows: &["model-tab-codex", "model-row-0", "model-strip", "level-persistent", "model-default", "chip-text"],
         sidebar: false,
     },
 ];
@@ -155,8 +155,18 @@ fn model_claude(app: &mut TestApp, _: (f32, f32)) {
 pub(super) fn model_narrow(app: &mut TestApp, size: (f32, f32)) {
     model_claude(app, size);
     assert_narrow(app);
-    let ([x, _, w, _], [px, _, pw, _]) = (rect(&app.rt, "level-max"), rect(&app.rt, "model-menu"));
-    assert!(x >= px && x + w <= px + pw, "every effort level fits inside the panel: max at {x}+{w}, the panel {px}+{pw}");
+    assert_levels_fit(app, &["low", "medium", "high", "xhigh", "max"]);
+}
+
+fn assert_levels_fit(app: &TestApp, levels: &[&str]) {
+    let [px, py, pw, ph] = rect(&app.rt, "model-strip");
+    for name in levels {
+        let [x, y, w, h] = rect(&app.rt, &format!("level-{name}"));
+        assert!(
+            x >= px && x + w <= px + pw && y >= py && y + h <= py + ph,
+            "fit every effort button inside the strip: {name} at {x}+{w}, strip {px}+{pw}"
+        );
+    }
 }
 
 /// Fable at medium saved by ⌘↵, then ⌥P again: the footer names what new sessions start on.
@@ -226,8 +236,7 @@ pub(super) fn codex_tab(app: &mut TestApp, level: &str) {
     settle(&mut app.rt);
     assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
     assert!(app.rt.state.chat_chip(false).ends_with(level), "{}", app.rt.state.chat_chip(false));
-    let ([x, _, w, _], [px, _, pw, _]) = (rect(&app.rt, "level-ultra"), rect(&app.rt, "model-menu"));
-    assert!(x >= px && x + w <= px + pw, "every effort level fits inside the panel: ultra at {x}+{w}, the panel {px}+{pw}");
+    assert_levels_fit(app, &ASTRA_EFFORTS);
 }
 
 /// The Claude panel with ultracode turned on by U.

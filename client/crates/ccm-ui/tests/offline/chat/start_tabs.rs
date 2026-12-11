@@ -27,8 +27,10 @@ fn choice(id: &str, label: &str, resolved: Option<&str>, efforts: &[&str]) -> Mo
     }
 }
 
+pub const ASTRA_EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
 /// Each provider's cached models, as its CLI last listed them: Claude's aliases, Agy's one row per model, and Codex's
-/// `model/list` rows (codex-cli 0.175.0's current four) with their default levels.
+/// `model/list` rows (codex-cli 0.177.1) with their default levels.
 fn infos() -> [ChatInfo; 3] {
     let levels = ["low", "medium", "high", "xhigh", "max"];
     let claude = ChatInfo {
@@ -50,7 +52,7 @@ fn infos() -> [ChatInfo; 3] {
         default_model: Some("gemini-4-neon".into()),
         ..ChatInfo::default()
     };
-    let six = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    let six = &ASTRA_EFFORTS[..6];
     let codex = |id: &str, label: &str, about: &str, efforts: &[&str], default: &str| ModelChoice {
         description: Some(about.into()),
         default_effort: Some(default.into()),
@@ -58,14 +60,19 @@ fn infos() -> [ChatInfo; 3] {
     };
     let codex = ChatInfo {
         provider: Provider::Codex,
-        version: Some("0.175.0".into()),
+        version: Some("0.177.1".into()),
         models: vec![
-            codex("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, go-to model for coding and everyday work.", &six, "low"),
-            codex("gpt-6.2-astra", "GPT-6.2-Astra", "Our most capable model for complex coding and professional work.", &six, "low"),
-            codex("gpt-6.1-terra", "GPT-6.1 Terra", "Efficient model that excels at visual understanding and computer use.", &six, "low"),
+            codex("gpt-6.3-astra", "GPT-6.3-Astra", "Our most capable and intuitive model.", &ASTRA_EFFORTS, "medium"),
+            codex("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, go-to model for coding and everyday work.", six, "low"),
+            codex("gpt-6.2-astra", "GPT-6.2-Astra", "Previous generation model for complex coding and professional work.", six, "low"),
+            codex("gpt-6.1-terra", "GPT-6.1 Terra", "Efficient model that excels at visual understanding and computer use.", six, "low"),
+            codex("gpt-6.1-sol", "GPT-6.1-Sol", "Previous generation model for coding and everyday work.", six, "low"),
+            codex("gpt-6-astra", "GPT-6-Astra", "Previous generation model for complex coding and professional work.", six, "medium"),
+            codex("gpt-6-sol", "GPT-6-Sol", "Legacy model for coding and everyday work.", six, "medium"),
             codex("gpt-6-luna", "GPT-6-Luna", "Fast and affordable model for easier tasks.", &levels, "medium"),
+            codex("gpt-5.6-luna", "GPT-5.6-Luna", "Legacy fast model for simpler tasks.", &levels, "medium"),
         ],
-        default_model: Some("gpt-6.2-sol".into()),
+        default_model: Some("gpt-6.3-astra".into()),
         ..ChatInfo::default()
     };
     [claude, agy, codex]
@@ -240,7 +247,7 @@ fn a_first_send_whose_cli_cannot_run_leaves_the_tabs_to_choose_again() {
     assert_eq!(app.rt.state.start_tab(), None);
 }
 
-/// The Codex tab: its `model/list` rows, its model's six levels with the default one chosen while nothing is picked, a
+/// The Codex tab: its `model/list` rows, its model's seven levels with the default one chosen while nothing is picked, a
 /// level stored under the tab, and ⌘↵ making Codex, its model and level what new sessions start on.
 #[test]
 fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
@@ -253,22 +260,52 @@ fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
     key(&mut app.rt, Key::Tab);
     assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
     assert!(elements(&app.rt).has("model-tab-codex"));
-    assert_eq!(label(&app.rt, "model-row-0").as_deref(), Some("GPT-6.2-Sol"));
-    let levels: Vec<String> = ["low", "medium", "high", "xhigh", "max", "ultra"]
-        .iter()
-        .filter(|l| elements(&app.rt).has(&format!("level-{l}")))
-        .map(|l| (*l).to_owned())
-        .collect();
-    assert_eq!(levels.len(), 6, "six levels: {levels:?}");
-    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.2-Sol · low", "the model's default level, unpicked");
-    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)), None, "shown, never stored");
+    assert_eq!(label(&app.rt, "model-row-0").as_deref(), Some("GPT-6.3-Astra"));
+    for level in ASTRA_EFFORTS {
+        assert!(elements(&app.rt).has(&format!("level-{level}")), "show every effort Codex lists, including {level}");
+    }
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.3-Astra · medium", "the model's default level, unpicked");
+    let tab = start_key(&cwd, Provider::Codex);
+    assert_eq!(pick(&app.rt, &tab), None, "shown, never stored");
 
     key(&mut app.rt, Key::Right);
-    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)).and_then(|p| p.effort).as_deref(), Some("medium"), "→ from the default");
+    assert_eq!(pick(&app.rt, &tab).and_then(|p| p.effort).as_deref(), Some("high"), "→ from the default");
+    click(&mut app.rt, "level-ultra");
+    key(&mut app.rt, Key::Right);
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.3-Astra · persistent");
+    assert_eq!(model(pick(&app.rt, &tab)).as_deref(), Some("gpt-6.3-astra"), "replay the effort with the model that offers it");
     press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
     settle(&mut app.rt);
     app.pump_until("Codex as the default", |rt| rt.state.config().ui.default_new_provider == Provider::Codex);
     option_p(&mut app.rt);
-    assert_eq!(elements(&app.rt).text("default-text"), Some("GPT-6.2-Sol · medium"));
-    assert_eq!(app.rt.state.model_default(), (Provider::Codex, "GPT-6.2-Sol · medium".to_owned()));
+    assert_eq!(elements(&app.rt).text("default-text"), Some("GPT-6.3-Astra · persistent"));
+    assert_eq!(app.rt.state.model_default(), (Provider::Codex, "GPT-6.3-Astra · persistent".to_owned()));
+
+    click(&mut app.rt, "model-row-1");
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.2-Sol · ultra", "fit persistent to the destination model");
+    option_p(&mut app.rt);
+    assert!(!elements(&app.rt).has("level-persistent"));
+}
+
+#[test]
+fn an_unsent_astra_pick_reopens_on_codex_and_follows_the_first_send_to_its_thread() {
+    let mut app = three_cached().with_codex().replay_codex(Replay::new("codex-wire/turn-tools-0.175.0")).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    option_p(&mut app.rt);
+    shift_tab(&mut app.rt);
+    click(&mut app.rt, "level-persistent");
+    key(&mut app.rt, Key::Escape);
+    type_text(&mut app.rt, "hi");
+    show(&mut app, HOSTED);
+    start_in(&mut app, &cwd);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex), "restore the last pick across every provider tab");
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.3-Astra · persistent");
+    enter(&mut app.rt);
+    app.pump_until("Codex's first turn", |rt| rt.state.chat().is_some_and(|c| c.hosted() && c.settings.model.is_some()));
+    let applied = app.rt.state.chat().map(|c| c.settings.clone()).unwrap_or_default();
+    assert_eq!((applied.model.as_deref(), applied.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
+    assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)), None, "spend the Codex tab's pick on first send");
 }

@@ -21,7 +21,7 @@ pub struct ComposerDoc {
     pub version: u32,
     /// By key: a session id, or `new:<cwd>` for a new session's start screen.
     pub drafts: BTreeMap<String, Draft>,
-    /// By key: a session id, `new:<cwd>#claude` / `new:<cwd>#agy`, or `default:claude` / `default:agy`.
+    /// By key: a session id, `new:<cwd>#<provider>` or `default:<provider>`.
     pub picks: BTreeMap<String, Pick>,
 }
 
@@ -102,7 +102,7 @@ impl ComposerDoc {
     /// The provider whose start pick in `cwd` changed last, which a start screen there opens on.
     pub fn start_provider(&self, cwd: &str) -> Option<Provider> {
         let at = |p: Provider| Some((self.picks.get(&start_key(cwd, p))?.at_ms, p));
-        [Provider::Claude, Provider::Agy].into_iter().filter_map(at).max_by_key(|(at_ms, _)| *at_ms).map(|(_, p)| p)
+        Provider::ALL.into_iter().filter_map(at).max_by_key(|(at_ms, _)| *at_ms).map(|(_, p)| p)
     }
 
     /// What `command`, applied at `now_ms`, makes of this document; `Load` leaves it as it is.

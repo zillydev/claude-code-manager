@@ -52,7 +52,8 @@ live! {
     agy_runs_a_new_session_once_set_provider_names_it => unborn::chosen_at_send(Provider::Agy);
     codex_runs_a_new_session_once_set_provider_names_it => unborn::chosen_at_send(Provider::Codex);
     codex_names_a_new_session_through_claude_without_the_user => codex::auto_titled();
-    codex_runs_the_picked_model_at_ultra => codex::model_and_effort();
+    codex_runs_the_picked_model_at_ultra => codex::model_and_effort("ultra");
+    codex_runs_the_picked_model_at_persistent => codex::model_and_effort("persistent");
     codex_answers_an_approval_from_its_card => codex::approval_answered();
     codex_queues_and_steers_prompts_sent_mid_turn => codex::queue_and_steer();
     codex_forks_a_finished_reply_and_archives_its_parent => codex::fork_and_archive();
