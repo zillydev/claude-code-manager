@@ -80,6 +80,8 @@ pub enum Who<'a> {
     NewClaude,
     /// Every Agy session, a new one included: agy is started without its session id.
     NewAgy,
+    /// Every Codex session, a new one included: `codex app-server` is started without its thread's id.
+    Codex,
 }
 
 impl Seed<'static> {
@@ -126,6 +128,7 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
         Who::Fixture(name) => For::Session(id(name)),
         Who::NewClaude => For::AnyClaude,
         Who::NewAgy => For::Agy,
+        Who::Codex => For::Codex,
     };
     let plays: BTreeMap<For, Replay> = seed.plays.iter().map(|(name, play)| (who(name), play(dir))).collect();
     let cli = dir.join("cli");

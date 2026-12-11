@@ -6,8 +6,11 @@
 # auth.json with its refresh token emptied (the user's own untouched) reach both trees while the inherited
 # CLAUDE*/ANTHROPIC_*/CCM_AGY_*/CODEX_*/OPENAI_* variables do not, and the token is never printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
 # each tree must pass a test (a filter may match one) and the slowest stay under the budget, while a failed run keeps
-# its own exit code; a process group a test recorded that outlives the run fails it; and a TERM to the runner ends both
-# trees before it exits. Nothing real runs: no CLI, no model turn.
+# its own exit code; each provider's run and skipped tests are counted apart, and a provider the run targets that ran
+# none fails it, as does an integration test that printed no ccm-live-test line; a process group a test recorded that
+# outlives the run fails it, a failed one included; trees still running at the deadline (2× the budget) are ended,
+# with KILL when they ignore TERM; and a TERM to the runner ends both trees before it exits. Nothing real runs: no
+# CLI, no model turn.
 set -Eeuo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -49,21 +52,26 @@ seen='printf "%s\n" "$*" >"'"$TMP"'/args-$1"
     { cat "$CCM_LIVE_CODEX_AUTH"; echo; stat -f %Lp "$CCM_LIVE_CODEX_AUTH"; } >"'"$TMP"'/codex-$1"
   fi'
 # cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
-# exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length).
+# exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length), and with
+# STUB_RESIST as well, ignoring TERM (the sleep inherits that).
 cat >"$TMP/bin/cargo" <<STUB
 #!/usr/bin/env bash
 for a in "\$@"; do [[ "\$a" == --no-run ]] && exit 0; done
 set -- core "\$@"
 $seen
 if [[ -n "\${STUB_GROUP:-}" ]]; then echo "\$STUB_GROUP" >"\$CCM_LIVE_RUN/groups/stub"; fi
+if [[ -n "\${STUB_RESIST:-}" ]]; then trap '' TERM; sleep "\$STUB_RESIST.4"; fi
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.1"; fi
 cat "\$STUB_CORE_LOG"
 exit "\${STUB_CORE_RC:-0}"
 STUB
+# app-tests.sh: as the integration run, its group STUB_APP_GROUP (a walk that failed after its CLI went live).
 cat >"$TMP/client/scripts/app-tests.sh" <<STUB
 #!/usr/bin/env bash
 set -- app "\$@"
 $seen
+if [[ -n "\${STUB_APP_GROUP:-}" ]]; then echo "\$STUB_APP_GROUP" >"\$CCM_LIVE_RUN/groups/walk"; fi
+if [[ -n "\${STUB_RESIST:-}" ]]; then trap '' TERM; sleep "\$STUB_RESIST.4"; fi
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.2"; fi
 cat "\$STUB_APP_LOG"
 exit "\${STUB_APP_RC:-0}"
@@ -88,11 +96,26 @@ result() {
   echo "running $(($1 + $2)) tests"
   echo "test result: $verdict. $1 passed; $2 failed; 0 ignored; 0 measured; 1 filtered out${3:+; finished in $3s}"
 }
+# tally CORE_PASSED: the ccm-live-test lines of that many integration tests, CODEX (ran or skipped) for the first,
+# Agy's the second, Claude's the rest; with UNTALLIED, the last prints none.
+tally() {
+  local i n="$1"
+  if [[ -n "${UNTALLIED:-}" ]]; then n=$((n - 1)); fi
+  for ((i = 0; i < n; i++)); do
+    case $i in
+      0) echo "ccm-live-test: $CODEX codex codex_t$i${CODEX_WHY:-}" ;;
+      1) echo "test agy_t$i ... ccm-live-test: ran agy agy_t$i" ;;
+      *) echo "ccm-live-test: ran claude claude_t$i" ;;
+    esac
+  done
+}
 # canned CORE_PASSED APP_PASSED SECS [APP_FAILED]: the integration target's log, and ccm-app's as app-tests.sh prints
-# it (the tooling test, the bin's and the offline target's empty runs, then the live target).
+# it (the tooling test, the bin's and the offline target's empty runs, then the live target, whose one test walks
+# each provider).
 canned() {
   {
     echo "     Running tests/integration/main.rs (target/debug/deps/integration-51f344a0d812ffb7)"
+    tally "$1"
     result "$1" 0 "$3"
   } >"$TMP/core.log"
   {
@@ -103,9 +126,14 @@ canned() {
     echo "     Running tests/offline/main.rs (target/debug/deps/offline-51f344a0d812ffb7)"
     result 0 0 "${3:+0.00}"
     echo "     Running tests/live/main.rs (target/debug/deps/live-33266d130431af63)"
+    if [[ "$2" -gt 0 ]]; then
+      printf 'ccm-live-test: ran %s live-%s\n' claude claude agy agy
+      echo "ccm-live-test: $CODEX codex live-codex${CODEX_WHY:-}"
+    fi
     result "$2" "${4:-0}" "$3"
   } >"$TMP/app.log"
 }
+CODEX=ran
 
 # Runs live-tests.sh with the inherited variables a Claude Code session carries; its output lands in $out.
 live() {
@@ -114,7 +142,7 @@ live() {
   env -u XDG_CONFIG_HOME TMPDIR="$HOME_DIR/Library/tmp" "$@" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" CLAUDECODE=1 \
     ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere CCM_AGY_ROOT=/elsewhere CODEX_HOME=/elsewhere OPENAI_API_KEY=k \
     CCM_LIVE_CODEX_AUTH=/elsewhere/auth.json PATH="$TMP/bin:$PATH" \
-    bash "$TMP/client/scripts/live-tests.sh" --budget 45 ${FILTER:-} >"$TMP/out" 2>&1 </dev/null || rc=$?
+    bash "$TMP/client/scripts/live-tests.sh" --budget "${BUDGET:-45}" ${FILTER:-} >"$TMP/out" 2>&1 </dev/null || rc=$?
   out="$(cat "$TMP/out")"
   return "$rc"
 }
@@ -141,11 +169,12 @@ user_temp="$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
 [[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the run wrote into the inherited TMPDIR: $(ls -A "$HOME_DIR/Library/tmp")"
 says "the slowest tree finished in 44.99s (budget 45s)"
 says "passed: 18 integration, 1 live"
+says "claude 17 ran, 0 skipped; agy 2 ran, 0 skipped; codex 2 ran, 0 skipped"
 says "claude claude 9.9"
 says "agy agy 9.9"
 says "codex codex-cli 9.9"
 ran_tests
-[[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
+[[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --nocapture" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
 [[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture" ]] || fail "cargo got $(cat "$TMP/args-core")"
 for tree in core app; do
   want="$(printf 'token=%s\nauth=%s\nfile_store=1\ncodex_auth=set' "$TOKEN" "$AUTH")"
@@ -158,12 +187,30 @@ for tree in core app; do
 done
 [[ "$(cat "$CODEX_AUTH")" == "$CODEX_SIGNED_IN" ]] || fail "the user's own Codex sign-in changed: $(cat "$CODEX_AUTH")"
 
-# No Codex sign-in: the Codex tests skip, the others run.
+# No Codex sign-in: the Codex tests skip, the others run, and the skips are counted apart from the runs.
 rm "$CODEX_AUTH"
+CODEX=skipped CODEX_WHY=": no Codex sign-in" canned 18 1 12.00
 expect_exit 0
 says "the Codex tests skip"
+says "codex 0 ran, 2 skipped"
 [[ "$(sed -n 4p "$TMP/env-core")" == "codex_auth=" && ! -e "$TMP/codex-core" ]] || fail "a Codex sign-in reached a tree: $(cat "$TMP/env-core")"
+
+# A filter naming Codex with no Codex sign-in ran no Codex test: that fails, never passing on its skips.
+FILTER=codex expect_exit 1
+says "codex ran no test (2 skipped) though the run targets it: codex"
 signed_in
+
+# Signed in, a run whose Codex tests all skipped fails, though every test passed.
+expect_exit 1
+says "codex ran no test (2 skipped) though the run targets it: (no filter)"
+canned 18 1 12.00
+FILTER=codex_ expect_exit 0
+says "codex 2 ran, 0 skipped"
+
+# An integration test declared outside live! prints no ccm-live-test line, so its provider is unknown.
+UNTALLIED=1 canned 18 1 12.00
+expect_exit 1
+says "18 integration tests passed but 17 printed a ccm-live-test line: declare each with live!"
 
 canned 18 1 45.00
 expect_exit 1
@@ -184,7 +231,7 @@ says "a tree passed no test"
 # A filter goes to both trees, and may match only one of them.
 canned 1 0 3.10
 FILTER=background expect_exit 0
-[[ "$(cat "$TMP/args-app")" == "app background -- --ignored --show-output" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
+[[ "$(cat "$TMP/args-app")" == "app background -- --ignored --nocapture" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
 [[ "$(cat "$TMP/args-core")" == *"--ignored --nocapture background" ]] || fail "cargo got $(cat "$TMP/args-core")"
 
 # A walk that panics keeps cargo's exit code and is not described as a filter that matched nothing or a slow run.
@@ -197,7 +244,11 @@ expect_exit 101 STUB_CORE_RC=101
 
 # A process group a test ran that is still alive once both trees end: this test's own.
 canned 18 1 12.00
-expect_exit 1 STUB_GROUP="$(ps -o pgid= -p $$ | tr -d ' ')"
+own_group="$(ps -o pgid= -p $$ | tr -d ' ')"
+expect_exit 1 STUB_GROUP="$own_group"
+says "processes outlived the tests"
+# A walk that failed after its CLI went live noted the group as it ran: still checked, the walk's exit code kept.
+expect_exit 101 STUB_APP_GROUP="$own_group" STUB_APP_RC=101
 says "processes outlived the tests"
 
 # A user temp dir inside the user's own folders stops the run before anything is written or run.
@@ -205,6 +256,32 @@ expect_exit 2 STUB_TEMP="$HOME_DIR/Library/tmp"
 says "is under $HOME_DIR/Library, the user's own"
 ran_no_tests
 [[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the refused run wrote into ~/Library: $(ls -A "$HOME_DIR/Library/tmp")"
+
+# Trees that still run at the deadline, 2× the budget, are ended, with KILL when they ignore TERM, and the run fails.
+hang="$((300 + $$ % 100))"
+start=$SECONDS
+rc=0
+BUDGET=1 live STUB_RESIST="$hang" &
+tester=$!
+for _ in $(seq 150); do
+  if ! kill -0 "$tester" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+if kill -0 "$tester" 2>/dev/null; then
+  pkill -KILL -f "sleep $hang\.4" || true
+  wait "$tester" || true
+  fail "the runner still waits 15 s into a 2 s deadline: it waited on its trees, not the clock: $(cat "$TMP/out")"
+fi
+wait "$tester" || rc=$?
+out="$(cat "$TMP/out")"
+[[ "$rc" == 1 ]] || fail "a run past its deadline exited $rc, not 1: $out"
+says "the trees still ran 2s after they started (2× the 1s budget); ended them"
+left="$(pgrep -lf "sleep $hang\.4" || true)"
+if [[ -n "$left" ]]; then
+  pkill -KILL -f "sleep $hang\.4" || true
+  fail "a tree that ignores TERM outlived the deadline: $left"
+fi
+[[ $((SECONDS - start)) -lt 12 ]] || fail "the deadline took $((SECONDS - start)) s to end a 2 s run"
 
 # A TERM to the runner ends both trees' process groups and waits for them before it exits.
 canned 18 1 12.00

@@ -1,9 +1,14 @@
-//! The live smoke (`make test-client-live`): the real binary on the installed claude and agy, on the test's own sandbox
-//! (`--live`). A Claude walk and an Agy walk run at once: a new session in a folder inside the sandbox, a reply, a
-//! follow-up, a Stop once the third reply streams, then a quit while idle; the Claude session's row names the title
-//! Claude wrote for it. As soon as the Claude walk ends a second run forks its session from the first reply and finds
-//! the run's token across both providers; once both walks are over a third forks the Agy session the same way. Each run
-//! is checked on disk through `Store` and for orphans.
+//! The live smoke (`make test-client-live`): the real binary on the installed claude, agy and codex, on the test's own
+//! sandbox (`--live`). A walk per CLI runs at once, each tallied (`live_sandbox::tally`; Codex's skips without a Codex
+//! sign-in). The Claude and Agy walks: a new session in a folder inside the sandbox, a reply, a follow-up, a Stop once
+//! the third reply streams, then a quit while idle; the Claude session's row names the title Claude wrote for it. As soon
+//! as the Claude walk ends a second run forks its session from the first reply and finds the run's token across the
+//! providers, every hit saying it, and jumps to the first hit, whose session (by the id Details shows) holds it on disk;
+//! once both walks are over a third forks the Agy session the same way. The Codex walk: `+ New → Codex` with Auto-approve
+//! off asks to write outside its folder, which the card allows, and the thread id Codex mints replaces the session's own
+//! once wherever the session is named (`minted_once`); the draft it leaves is sent by a second run, which opens the
+//! thread by its deep link with two windows open, as a turn of the reopened thread. Each run is checked on disk through
+//! `Store` and for orphans.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -14,10 +19,10 @@ use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 
 use crate::support::live::{
-    Backend, CWD, FIRST, LAST, LiveJob, LiveRun, RUN, SESSION, find_count, hit_sessions, last_row, no_orphans, reply_row, shut_down_once,
-    spawn_live,
+    Action, Backend, COMPOSER, CWD, FIRST, LAST, LiveJob, RUN, SESSION, STATUS, again, codex_settings, find_count, hit_cards, hit_sessions,
+    last_row, minted_once, no_orphans, reply_row, run_token, shut_down_once, spawn_live,
 };
-use crate::support::live_sandbox::Sandbox;
+use crate::support::live_sandbox::{Sandbox, tally};
 
 const SLOW: &str = "Count slowly from 1 to 500, one number per line.";
 /// Tall enough that every session header global find lists, and a stopped count, is laid out without scrolling.
@@ -33,32 +38,44 @@ struct Walked {
 
 #[test]
 #[ignore = "real model turns: make test-client-live"]
-fn walk_new_reply_follow_up_stop_then_fork_and_find() {
+fn walk_each_cli_then_fork_find_and_reopen() {
     let sandbox = Sandbox::new();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    let run = format!("live{:08x}", std::process::id() ^ nanos);
+    let run = run_token(std::process::id() ^ nanos);
     let claude_dir = sandbox.workdir(Provider::Claude, &run);
     let agy_dir = sandbox.workdir(Provider::Agy, &run);
+    let codex_dir = sandbox.workdir(Provider::Codex, &run);
     let (sandbox, run) = (&sandbox, run.as_str());
     std::thread::scope(|scope| {
+        let codex = scope.spawn(|| tally(Provider::Codex, "live-codex", || codex_walk(sandbox, run, &codex_dir)));
         let (done, claude_done) = mpsc::channel();
         let claude = scope.spawn(move || {
-            let walked = walk(sandbox, run, Provider::Claude, &claude_dir);
-            let _ = done.send(());
-            let sessions = fork_and_find(sandbox, run, &walked);
-            // The Agy walk may still be on its first prompt: the Claude session and its fork are certain.
-            assert!(sessions >= 2, "find listed {sessions} sessions holding {run}, not the Claude session and its fork");
+            tally(Provider::Claude, "live-claude", || {
+                let walked = walk(sandbox, run, Provider::Claude, &claude_dir);
+                let _ = done.send(());
+                let sessions = fork_and_find(sandbox, run, &walked);
+                // The other walks may still be on their first prompt: the Claude session and its fork are certain.
+                assert!(sessions >= 2, "find listed {sessions} sessions holding {run}, not the Claude session and its fork");
+            })
         });
-        let agy = scope.spawn(|| walk(sandbox, run, Provider::Agy, &agy_dir));
-        let agy = agy.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        let agy = scope.spawn(|| tally(Provider::Agy, "live-agy", || walk(sandbox, run, Provider::Agy, &agy_dir)));
+        let agy = joined(agy).unwrap_or_else(|| panic!("only Codex's walk skips"));
         if claude_done.recv().is_err() {
-            claude.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            joined(claude);
             panic!("the Claude walk ended without its session");
         }
-        let sessions = fork_and_find(sandbox, run, &agy);
-        assert!(sessions >= 3, "find listed {sessions} sessions holding {run}: the Claude and Agy sessions and the Agy fork at least");
-        claude.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        tally(Provider::Agy, "live-fork-find-agy", || {
+            let sessions = fork_and_find(sandbox, run, &agy);
+            assert!(sessions >= 3, "find listed {sessions} sessions holding {run}: the Claude and Agy sessions and the Agy fork at least");
+        });
+        joined(claude);
+        joined(codex);
     });
+}
+
+/// A walk's outcome, its panic carried on into the test's.
+fn joined<T>(walk: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    walk.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 /// The new-session walk for `provider` in `cwd`: its marks all passed, `on_quit` ran, nothing outlived it, its session
@@ -67,13 +84,21 @@ fn walk(sandbox: &Sandbox, run: &str, provider: Provider, cwd: &Path) -> Walked 
     let (name, script) = match provider {
         Provider::Claude => ("live-claude", "live-claude.json"),
         Provider::Agy => ("live-agy", "live-agy.json"),
-        Provider::Codex => unreachable!("this walk runs Claude and Agy; Codex's live tests are ccm-core's"),
+        Provider::Codex => unreachable!("this walk runs Claude and Agy; Codex's is codex_walk"),
     };
     let tokens = [(RUN, run.to_owned()), (CWD, cwd.display().to_string())];
-    let job =
-        LiveJob { name, script, at: "end", backend: Backend::Live(sandbox), size: None, tokens: &tokens, actions: &[], unwaited: &[] };
+    let job = LiveJob {
+        name,
+        script,
+        at: "end",
+        backend: Backend::Live(sandbox),
+        size: None,
+        tokens: &tokens,
+        actions: &[],
+        config: &[],
+        unwaited: &[],
+    };
     let live = spawn_live(&job);
-    report(&live);
     live.reached(&["start", "created", "asked", "replied", "asked-again", "followed", "writing", "stopped", "idle", "end"]);
     shut_down_once(&live);
     no_orphans(&live, &[cwd.to_path_buf()]);
@@ -93,13 +118,13 @@ fn walk(sandbox: &Sandbox, run: &str, provider: Provider, cwd: &Path) -> Walked 
     Walked { provider, session, transcript, cwd: cwd.to_path_buf() }
 }
 
-/// Forks `source` from its first reply and finds `run` globally: the fork is beside its source, and the number of
-/// sessions find lists comes back.
+/// Forks `source` from its first reply and finds `run` globally: the fork is beside its source, every hit says `run`,
+/// the first hit opens a session holding it on disk, and the number of sessions find lists comes back.
 fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
     let name = match source.provider {
         Provider::Claude => "live-fork-find-claude",
         Provider::Agy => "live-fork-find-agy",
-        Provider::Codex => unreachable!("this walk runs Claude and Agy; Codex's live tests are ccm-core's"),
+        Provider::Codex => unreachable!("this walk forks Claude and Agy sessions"),
     };
     let tokens = [
         (RUN, run.to_owned()),
@@ -115,11 +140,11 @@ fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
         size: Some(TALL),
         tokens: &tokens,
         actions: &[],
+        config: &[],
         unwaited: &[],
     };
     let live = spawn_live(&job);
-    report(&live);
-    live.reached(&["start", "shown", "opened", "forked", "searching", "found", "end"]);
+    live.reached(&["start", "shown", "opened", "forked", "searching", "found", "jumped", "details", "end"]);
     shut_down_once(&live);
     no_orphans(&live, std::slice::from_ref(&source.cwd));
     let forks = live.forked();
@@ -137,12 +162,74 @@ fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
     }
     let hits = find_count(&live.tree);
     assert!(hits >= 3, "{name}: find counted {hits} hits for {run}: {:?}", live.tree.text("find-count"));
+    let cards = hit_cards(&live.tree);
+    assert!(!cards.is_empty() && cards.iter().all(|c| c.contains(run)), "{name}: every hit says {run}: {cards:?}");
+    let target = live.tree.text("details-session").unwrap_or_else(|| panic!("{name}: Details names no session"));
+    assert!(holds(&opened(sandbox, target), run), "{name}: the first hit opened {target}, which holds no {run} on disk");
+    println!("{name}: the first hit opened {target}");
     hit_sessions(&live.tree)
 }
 
-fn report(live: &LiveRun) {
-    let marks: Vec<String> = live.marks.iter().map(|(m, at)| format!("{m} {at:.1}s")).collect();
-    println!("{}: {}", live.name, marks.join(", "));
+/// `+ New → Codex` in `cwd` on `codex_settings`: the session asks to write outside `cwd`, the card allows it and the
+/// reply comes; the one rekey to Codex's thread id reaches the sidebar, Details, the status file and the draft left in
+/// the box (`minted_once`); then `reopen` sends that draft, on the `composer.json` this run left.
+fn codex_walk(sandbox: &Sandbox, run: &str, cwd: &Path) {
+    let name = "live-codex";
+    let tokens = [(RUN, run.to_owned()), (CWD, cwd.display().to_string())];
+    let actions = [("drafted", Action::Read(STATUS)), ("end", Action::Read(COMPOSER))];
+    let settings = codex_settings();
+    let job = LiveJob {
+        name,
+        script: "live-codex.json",
+        at: "end",
+        backend: Backend::Live(sandbox),
+        size: None,
+        tokens: &tokens,
+        actions: &actions,
+        config: &[settings],
+        unwaited: &[],
+    };
+    let live = spawn_live(&job);
+    live.reached(&["start", "created", "asked", "approval", "replied", "drafted", "details", "end"]);
+    shut_down_once(&live);
+    no_orphans(&live, &[cwd.to_path_buf()]);
+    let (made, thread) = minted_once(&live, &again(run));
+    let outside = sandbox.root.join(format!("outside-{run}.txt"));
+    assert!(outside.is_file(), "{name}: the allowed command wrote {}", outside.display());
+    let transcript = opened(sandbox, &thread);
+    let ok = format!("ok {run}");
+    assert!(answered(&transcript, &ok, &ok), "{name}: {ok:?} asked and answered in {transcript:#?}");
+    println!("{name}: codex minted {thread} for {made}");
+    reopen(sandbox, run, (&thread, &transcript), live.read(COMPOSER), cwd);
+}
+
+/// Opens Codex thread `thread` (holding `transcript`) by its deep link with a second window open and sends the draft
+/// `codex_walk` left in `composer`, which the reopened thread answers under the same id.
+fn reopen(sandbox: &Sandbox, run: &str, (thread, transcript): (&str, &Transcript), composer: &str, cwd: &Path) {
+    let name = "live-codex-reopen";
+    let tokens = [(RUN, run.to_owned()), (SESSION, thread.to_owned()), (LAST, last_row(transcript))];
+    let left = [(COMPOSER, composer.to_owned())];
+    let job = LiveJob {
+        name,
+        script: "live-codex-reopen.json",
+        at: "end",
+        backend: Backend::Live(sandbox),
+        size: None,
+        tokens: &tokens,
+        actions: &[],
+        config: &left,
+        unwaited: &[],
+    };
+    let live = spawn_live(&job);
+    live.reached(&["start", "opened", "asked", "replied", "listed", "end"]);
+    shut_down_once(&live);
+    no_orphans(&live, &[cwd.to_path_buf()]);
+    let open = live.tree.label("open-head").unwrap_or_default();
+    assert!(open.ends_with("2 windows"), "{name}: the link opened with two windows: {open:?}");
+    assert!(live.rekeys().is_empty() && live.forked().is_empty(), "{name}: the reopened thread keeps {thread}: {:?}", live.stderr);
+    let again = again(run);
+    let reopened = opened(sandbox, thread);
+    assert!(answered(&reopened, &again, "again"), "{name}: the draft {again:?} sent and answered in {reopened:#?}");
 }
 
 /// The session's file in the sandbox: Claude's one `projects/*/<id>.jsonl` (its folder is whatever Claude made of the cwd,
@@ -163,7 +250,7 @@ fn stored(sandbox: &Sandbox, provider: Provider, id: &str) -> PathBuf {
             assert!(size > 0, "{} is a non-empty file", file.display());
             file
         }
-        Provider::Codex => unreachable!("this walk runs Claude and Agy; Codex's live tests are ccm-core's"),
+        Provider::Codex => unreachable!("a Codex thread is read through `opened` alone"),
     }
 }
 
@@ -176,7 +263,7 @@ fn ai_title(file: &Path) -> Option<String> {
 
 /// Session `id` as discovery lists it and the store renders it, read from the sandbox alone.
 fn opened(sandbox: &Sandbox, id: &str) -> Transcript {
-    let roots = Roots { claude: Some(sandbox.claude.clone()), agy: Some(sandbox.agy_store()), codex: None };
+    let roots = Roots { claude: Some(sandbox.claude.clone()), agy: Some(sandbox.agy_store()), codex: Some(sandbox.codex_root()) };
     let store = Store::new(roots, DiscoverCache::in_memory());
     let rows = store.discover().unwrap_or_else(|e| panic!("discovering the sandbox: {e}")).rows;
     let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("discovery lists no {id} in the sandbox"));
@@ -189,6 +276,15 @@ fn answered(transcript: &Transcript, prompt: &str, reply: &str) -> bool {
         return false;
     };
     replies_after(transcript, asked).any(|text| text.to_lowercase().contains(reply))
+}
+
+/// Whether a prompt or a reply says `token`.
+fn holds(transcript: &Transcript, token: &str) -> bool {
+    let prompts = transcript.turns.iter().filter_map(|t| match &t.kind {
+        TurnKind::User { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    prompts.chain(replies_after(transcript, 0)).any(|text| text.contains(token))
 }
 
 fn replies_after(transcript: &Transcript, at: usize) -> impl Iterator<Item = &str> {

@@ -11,7 +11,7 @@ help:
 	  lint 'scripts/check against the ratchet, then clippy on the shared crates' \
 	  test "make lint, the shared crates' and scripts' tests, then make test-client" \
 	  test-client "the app's scripts/check, fmt, clippy, offline tests and script tests" \
-	  test-live "the app's live tests on the installed claude and agy, each in its own sandbox (real model turns)" \
+	  test-live "the app's live tests on the installed claude, agy and codex, each in its own sandbox (real model turns)" \
 	  perf "the app's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
 	  install 'make app, then install it into /Applications (your own terminal only)' \
@@ -73,7 +73,7 @@ test-client:
 	bash client/scripts/tests/install_app_test.sh </dev/null
 
 # The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
-# claude and agy at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
+# claude, agy and codex at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
 # `finished in` must stay under the budget. Real model turns, so never part of `test`.
 LIVE_BUDGET_S := 45
 test-live:

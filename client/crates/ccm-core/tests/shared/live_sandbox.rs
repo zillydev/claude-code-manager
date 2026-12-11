@@ -4,7 +4,7 @@
 //! handed one down, a copy of `$CCM_LIVE_CODEX_AUTH` (Codex's `auth.json` with an empty refresh token). Nothing a test
 //! runs reads or writes another test's folders or the user's own `~/.claude`, `~/.gemini` and `~/.codex`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
 //! `ccm-core`'s integration tests and `ccm-app`'s live walks, with `record`, where both note what `live-tests.sh` checks
-//! for orphans.
+//! for orphans, and `tally`, which prints the line `live-tests.sh` counts each provider's run and skipped tests by.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ pub const AGY_AUTH_ENV: &str = "CCM_LIVE_AGY_AUTH";
 pub const RUN_ENV: &str = "CCM_LIVE_RUN";
 pub const CODEX_AUTH_ENV: &str = "CCM_LIVE_CODEX_AUTH";
 const RUNNER: &str = "run client/scripts/live-tests.sh (make test-client-live)";
+/// Starts the line `tally` prints: `ccm-live-test: ran <provider> <name>` or `ccm-live-test: skipped <provider> <name>: <why>`.
+pub const TALLY: &str = "ccm-live-test:";
 
 /// Codex's settings in every sandbox, never the user's (whose `notify` and MCP servers would run on every turn): the
 /// default level `low`, the sign-in read from `auth.json`, and no temp folder writable under `workspace-write`, so a
@@ -137,18 +139,36 @@ fn codex_auth(run: &Path) -> Option<PathBuf> {
 
 /// `$CCM_LIVE_RUN`, where `live-tests.sh` reads what to check once every test is done: a run that could not record
 /// it never starts.
-fn run_dir() -> PathBuf {
+pub fn run_dir() -> PathBuf {
     let run = std::env::var_os(RUN_ENV).map(PathBuf::from).filter(|p| p.is_dir());
     run.unwrap_or_else(|| panic!("{RUN_ENV} names no folder: {RUNNER}"))
+}
+
+/// Runs `body` as `provider`'s live test or walk `name`, then prints `ccm-live-test: ran`; a Codex one with no Codex
+/// sign-in handed down prints `ccm-live-test: skipped` instead of running, so `live-tests.sh` never counts it as run.
+pub fn tally<T>(provider: Provider, name: &str, body: impl FnOnce() -> T) -> Option<T> {
+    let provider_name = provider.as_str();
+    if provider == Provider::Codex && std::env::var_os(CODEX_AUTH_ENV).is_none_or(|v| v.is_empty()) {
+        eprintln!("{TALLY} skipped {provider_name} {name}: the runner found no codex on PATH or no Codex sign-in in ~/.codex");
+        return None;
+    }
+    let done = body();
+    eprintln!("{TALLY} ran {provider_name} {name}");
+    Some(done)
 }
 
 /// Notes `lines` in a new file of its own under `$CCM_LIVE_RUN/<kind>/` (`groups`: process groups; `sessions`: ids),
 /// so tests running at once never write one file.
 pub fn record(kind: &str, lines: &[String]) {
+    record_in(&run_dir(), kind, lines);
+}
+
+/// `record` under the run folder `run`.
+pub fn record_in(run: &Path, kind: &str, lines: &[String]) {
     if lines.is_empty() {
         return;
     }
-    let dir = run_dir().join(kind);
+    let dir = run.join(kind);
     std::fs::create_dir_all(&dir).unwrap();
     let mut file = tempfile::Builder::new().prefix("record-").tempfile_in(&dir).unwrap();
     file.write_all(lines.iter().map(|line| format!("{line}\n")).collect::<String>().as_bytes()).unwrap();

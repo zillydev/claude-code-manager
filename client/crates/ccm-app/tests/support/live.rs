@@ -1,9 +1,10 @@
 //! The live walks' streaming spawn: a `--realtime` run of the binary whose stdout is read line by line, so the harness acts at each
-//! `rune-mark NAME T` as the script passes it, and the checks every live walk ends with: `on_quit` ran once and nothing
-//! the run started outlived it. Waiting is reading lines, a child's exit or `ccm_core::timing`; nothing sleeps.
+//! `rune-mark NAME T` as the script passes it, and whose stderr is too, so a live run notes each process group and session a
+//! `ccm-live:` line names for `live-tests.sh` as the line arrives, a walk that fails included; and the checks every live
+//! walk ends with: `on_quit` ran once and nothing the run started outlived it. Waiting is reading lines, a child's exit or `ccm_core::timing`; nothing sleeps.
 //! Live scripts wait on keys, never on time, so no mark is held to the script's clock.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -13,6 +14,9 @@ pub use ccm_core::real::live_log::{
     FORKED as LIVE_FORKED, GROUP as LIVE_GROUP, REKEYED as LIVE_REKEYED, SESSION as LIVE_SESSION, SHUT_DOWN as LIVE_SHUT_DOWN,
 };
 use ccm_core::timing::{HOST_END, poll_until};
+use ccm_domain::backend::composer::ComposerDoc;
+use ccm_domain::backend::settings::Config;
+use ccm_domain::backend::status::StatusDoc;
 use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
 
@@ -30,12 +34,19 @@ pub const FIRST: &str = "@FIRST@";
 /// That session's last prompt or reply's row key, drawn once its transcript is in while the list sits at its bottom.
 pub const LAST: &str = "@LAST@";
 const TOKENS: [&str; 5] = [RUN, CWD, SESSION, FIRST, LAST];
+/// The status file a run publishes with `integrations.publishStatus` on: a dev build's, which a test run is.
+pub const STATUS: &str = "session-status.dev.json";
+pub const COMPOSER: &str = "composer.json";
+/// The folder name of a live run's settings under `RUNE_DIRS_ROOT`: ccm-app's `live::LIVE_ID`.
+const LIVE_ID: &str = "claude-code-manager.live";
 
 /// What the harness does when the script passes a mark.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     /// The running binary's `phys_footprint`, as Activity Monitor's Memory column shows it.
     Footprint,
+    /// A file in the run's settings folder, read while the run goes on: the status file is gone once it quits.
+    Read(&'static str),
 }
 
 /// The backend a run drives: the real one on a test's sandbox (the live walks), or on store fixtures laid out in the
@@ -56,6 +67,9 @@ pub struct LiveJob<'a> {
     pub size: Option<&'a str>,
     pub tokens: &'a [(&'a str, String)],
     pub actions: &'a [(&'a str, Action)],
+    /// `(file, text)` laid in the run's settings folder before it starts: `config.json`, or what an earlier run left
+    /// (`Read`), as the app finds its folder again when it restarts.
+    pub config: &'a [(&'a str, String)],
     /// Keys whose marks print without waiting for them: a replayed turn can end within one frame, so no frame
     /// draws it running (`activity-line`).
     pub unwaited: &'a [&'a str],
@@ -67,6 +81,8 @@ pub struct LiveRun {
     pub marks: Vec<(String, f64)>,
     /// `(mark, bytes)` for each `Footprint` action.
     pub footprints: Vec<(String, u64)>,
+    /// `(file, text)` for each `Read` action.
+    pub reads: Vec<(String, String)>,
     pub stderr: Vec<String>,
     pub tree: Elements,
 }
@@ -85,11 +101,12 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     if let Some(left) = TOKENS.iter().find(|t| text.contains(**t)) {
         panic!("{}: {left} is left in {}; pass it in LiveJob::tokens", job.name, job.script);
     }
+    typed_in_time(job.name, &text);
     let text = if job.unwaited.is_empty() { text } else { unwait(&text, job.unwaited) };
     std::fs::write(&walk, text).unwrap_or_else(|e| panic!("{}: {e}", walk.display()));
     std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
     let mut command = bare();
-    match job.backend {
+    let config = match job.backend {
         Backend::Live(sandbox) => {
             // The sandbox's sign-in: a per-test config dir cannot reach the Keychain.
             if let Some(token) = std::env::var_os(live_sandbox::TOKEN_ENV) {
@@ -101,13 +118,19 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
                 .env("CCM_AGY_HOME", &sandbox.agy_home)
                 .env("CODEX_HOME", sandbox.codex_root())
                 .env_remove("CCM_AGY_ROOT");
+            rune::dirs::AppDirs::rooted(&root, LIVE_ID).config().to_path_buf()
         }
         Backend::Fixtures(seed) => {
             let home = dir.join("home");
             std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{}: {e}", home.display()));
             super::lay(&seed, &dir, &mut command);
             command.env("HOME", &home);
+            dir.join("config")
         }
+    };
+    for (file, text) in job.config {
+        std::fs::create_dir_all(&config).unwrap_or_else(|e| panic!("{}: {e}", config.display()));
+        std::fs::write(config.join(file), text).unwrap_or_else(|e| panic!("{}: {file}: {e}", config.display()));
     }
     command.args(["--realtime", "--theme", "dark", "--at"]).arg(format!("mark:{}", job.at));
     if let Some(size) = job.size {
@@ -131,9 +154,13 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     let mut child = command.spawn().unwrap_or_else(|e| panic!("{}: {BIN}: {e}", job.name));
     let pid = i32::try_from(child.id()).unwrap_or_else(|e| panic!("{}: pid {}: {e}", job.name, child.id()));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else { panic!("{}: no stdout or stderr", job.name) };
-    let (mut marks, mut footprints, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut marks, mut footprints, mut reads, mut failed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let noted = match job.backend {
+        Backend::Live(_) => Some(live_sandbox::run_dir()),
+        Backend::Fixtures(_) => None,
+    };
     let stderr = std::thread::scope(|scope| {
-        let errors = scope.spawn(move || BufReader::new(stderr).lines().map_while(Result::ok).collect::<Vec<String>>());
+        let errors = scope.spawn(move || read_stderr(stderr, noted.as_deref()));
         let mut origin = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let wall = started.elapsed().as_secs_f64();
@@ -147,9 +174,16 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
                         Some(bytes) => footprints.push((mark.to_owned(), bytes)),
                         None => failed.push(format!("no phys_footprint for pid {pid} at {mark}")),
                     },
+                    Action::Read(file) => match std::fs::read_to_string(config.join(file)) {
+                        Ok(text) => reads.push(((*file).to_owned(), text)),
+                        Err(e) => failed.push(format!("no {file} at {mark}: {e}")),
+                    },
                 }
             }
-            marks.push((mark.to_owned(), wall - origin.unwrap_or(0.0)));
+            let at = wall - origin.unwrap_or(0.0);
+            // As it passes, so a run ended mid-walk (live-tests.sh's deadline) still shows how far it got.
+            println!("{}: {mark} {at:.1}s", job.name);
+            marks.push((mark.to_owned(), at));
         }
         errors.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
     });
@@ -158,11 +192,50 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
     assert!(status.success(), "{} failed ({status}) after marks {marks:?}:\n{said}", job.name);
     assert!(failed.is_empty(), "{} (marks {marks:?}): {failed:?}\n{said}", job.name);
     let raw = std::fs::read_to_string(&tree).unwrap_or_else(|e| panic!("{}: {e}", tree.display()));
-    let run = LiveRun { name: job.name.to_owned(), marks, footprints, stderr, tree: parse_tree(&raw) };
-    if let Backend::Live(_) = job.backend {
-        run.record();
+    LiveRun { name: job.name.to_owned(), marks, footprints, reads, stderr, tree: parse_tree(&raw) }
+}
+
+/// `stderr`'s lines, read to its end; with `run` (`$CCM_LIVE_RUN`), each line's process group and sessions (`named`) are
+/// noted there as it arrives.
+pub fn read_stderr(stderr: impl Read, run: Option<&Path>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        if let Some(run) = run {
+            let (group, sessions) = named(&line);
+            live_sandbox::record_in(run, "groups", &group.iter().map(i32::to_string).collect::<Vec<_>>());
+            live_sandbox::record_in(run, "sessions", &sessions.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        }
+        lines.push(line);
     }
-    run
+    lines
+}
+
+/// The process group and the session ids a `ccm-live:` line names: `session <id>`, `rekeyed <from> <to>`, `forked <id>`
+/// and `group <pgid> <id>`.
+fn named(line: &str) -> (Option<i32>, Vec<&str>) {
+    let words = |prefix: &str| line.strip_prefix(prefix)?.strip_prefix(' ').map(|rest| rest.split_whitespace().collect::<Vec<_>>());
+    if let Some(words) = words(LIVE_GROUP) {
+        return (words.first().and_then(|pgid| pgid.parse().ok()), words.into_iter().skip(1).collect());
+    }
+    let ids = [LIVE_SESSION, LIVE_REKEYED, LIVE_FORKED].into_iter().find_map(words);
+    (None, ids.unwrap_or_default())
+}
+
+/// Fails when a `type` event of `script` (its tokens replaced) still types at the next event's time: an Enter there would
+/// send the text cut short and leave the rest in the box.
+fn typed_in_time(name: &str, script: &str) {
+    let events: Vec<serde_json::Value> = serde_json::from_str(script).unwrap_or_else(|e| panic!("{name}: script: {e}"));
+    for (typed, next) in events.iter().zip(events.iter().skip(1)).filter(|(e, _)| e["type"] == "type") {
+        let (at, every, next_at) = (typed["t"].as_f64(), typed["every"].as_f64().unwrap_or(0.0), next["t"].as_f64());
+        let chars = typed["text"].as_str().map_or(0, |t| t.chars().count()) as f64;
+        if let (Some(at), Some(next_at)) = (at, next_at) {
+            let done = at + chars * every;
+            assert!(
+                done < next_at,
+                "{name}: typing from t {at} ends at t {done:.3}, past the next event at t {next_at}: start that event later"
+            );
+        }
+    }
 }
 
 /// `script` with every mark keyed one of `keys` unkeyed, so it prints without waiting.
@@ -201,10 +274,25 @@ impl LiveRun {
         self.stderr.iter().filter_map(|l| l.strip_prefix(&prefix)).map(|rest| rest.split_whitespace().collect()).collect()
     }
 
-    /// The session this run made, under the id its CLI settled on: an Agy session is renamed by its first send.
+    /// The session this run made, under the id its CLI settled on: an Agy or Codex session is renamed by its first send.
     pub fn session(&self) -> Option<String> {
-        let rekeyed = self.said(LIVE_REKEYED).into_iter().rev().find_map(|w| w.get(1).map(|to| (*to).to_owned()));
-        rekeyed.or_else(|| self.said(LIVE_SESSION).into_iter().find_map(|w| w.first().map(|id| (*id).to_owned())))
+        self.rekeys().pop().map(|(_, to)| to).or_else(|| self.created())
+    }
+
+    /// The id the run's new session was made under.
+    pub fn created(&self) -> Option<String> {
+        self.said(LIVE_SESSION).into_iter().find_map(|w| w.first().map(|id| (*id).to_owned()))
+    }
+
+    /// Every rekey, `(from, to)`, in order.
+    pub fn rekeys(&self) -> Vec<(String, String)> {
+        self.said(LIVE_REKEYED).into_iter().filter_map(|w| Some(((*w.first()?).to_owned(), (*w.get(1)?).to_owned()))).collect()
+    }
+
+    /// What a `Read` action read of `file`.
+    pub fn read(&self, file: &str) -> &str {
+        let read = self.reads.iter().find(|(f, _)| f == file).map(|(_, text)| text.as_str());
+        read.unwrap_or_else(|| panic!("{}: no Read of {file}: {:?}", self.name, self.reads))
     }
 
     /// The sessions this run's forks made.
@@ -212,16 +300,9 @@ impl LiveRun {
         self.said(LIVE_FORKED).into_iter().filter_map(|w| w.first().map(|id| (*id).to_owned())).collect()
     }
 
-    /// Every session id a `ccm-live:` line names: `session <id>`, `rekeyed <from> <to>`, `forked <id>` and
-    /// `group <pgid> <id>`.
+    /// Every session id a `ccm-live:` line names.
     fn sessions_named(&self) -> Vec<String> {
-        let ids = |prefix: &str, skip: usize| self.said(prefix).into_iter().flat_map(move |w| w.into_iter().skip(skip));
-        let mut ids: Vec<String> = ids(LIVE_SESSION, 0)
-            .chain(ids(LIVE_REKEYED, 0))
-            .chain(ids(LIVE_FORKED, 0))
-            .chain(ids(LIVE_GROUP, 1))
-            .map(str::to_owned)
-            .collect();
+        let mut ids: Vec<String> = self.stderr.iter().flat_map(|l| named(l).1).map(str::to_owned).collect();
         ids.sort();
         ids.dedup();
         ids
@@ -229,14 +310,52 @@ impl LiveRun {
 
     /// The process groups the run's CLIs led.
     fn groups(&self) -> Vec<i32> {
-        self.said(LIVE_GROUP).into_iter().filter_map(|w| w.first()?.parse().ok()).collect()
+        self.stderr.iter().filter_map(|l| named(l).0).collect()
     }
+}
 
-    /// Notes the run's groups and sessions where `live-tests.sh` checks, once every test is done, that none outlived it.
-    fn record(&self) {
-        live_sandbox::record("groups", &self.groups().iter().map(i32::to_string).collect::<Vec<_>>());
-        live_sandbox::record("sessions", &self.sessions_named());
-    }
+/// A run's token, which its prompts and the global find carry: a dry run's `run_token(0)` is as long as a live run's, so
+/// a script's typing takes as long in both (`typed_in_time`).
+pub fn run_token(seed: u32) -> String {
+    format!("live{seed:08x}")
+}
+
+/// The Codex walk's `config.json`: Auto-approve off in Codex's sandbox, so a write outside the session's folder asks,
+/// and the status file published.
+pub fn codex_settings() -> (&'static str, String) {
+    let mut settings = Config::default();
+    settings.sessions.codex.auto_approve = false;
+    settings.sessions.codex.sandbox = true;
+    settings.integrations.publish_status = true;
+    ("config.json", serde_json::to_string(&settings).unwrap_or_else(|e| panic!("settings: {e}")))
+}
+
+/// The draft the Codex walk leaves in the box, which its reopening run sends.
+pub fn again(run: &str) -> String {
+    format!("Reply with exactly: again {run}")
+}
+
+/// The one rekey a new Codex session's first send makes, from the id the run made it under to the thread id Codex
+/// minted, `(provisional, minted)`; everything that names the session follows it: the sidebar lists the minted id
+/// alone, Details (opened by the walk) names it, and the published status and `composer.json`, holding `draft` under
+/// it, never name the provisional id.
+pub fn minted_once(run: &LiveRun, draft: &str) -> (String, String) {
+    let name = &run.name;
+    let made = run.created().unwrap_or_else(|| panic!("{name}: no ccm-live: session line:\n{}", run.stderr.join("\n")));
+    let rekeys = run.rekeys();
+    let [(from, minted)] = rekeys.as_slice() else { panic!("{name}: one rekey, not {rekeys:?}") };
+    assert!(from == &made && minted != &made, "{name}: the rekey {from} -> {minted} moves the session made as {made}");
+    let (row, gone) = (format!("session:{minted}"), format!("session:{made}"));
+    assert!(run.tree.has(&row) && !run.tree.has(&gone), "{name}: the sidebar lists {minted} alone: {:?}", run.tree.session_rows());
+    assert_eq!(run.tree.text("details-session"), Some(minted.as_str()), "{name}: the selection follows the rekey");
+    let status: StatusDoc = serde_json::from_str(run.read(STATUS)).unwrap_or_else(|e| panic!("{name}: {STATUS}: {e}"));
+    let published: Vec<&String> = status.sessions.keys().collect();
+    assert!(published.contains(&minted) && !published.contains(&&made), "{name}: {STATUS} names {minted} alone: {published:?}");
+    let composer: ComposerDoc = serde_json::from_str(run.read(COMPOSER)).unwrap_or_else(|e| panic!("{name}: {COMPOSER}: {e}"));
+    assert_eq!(composer.drafts.get(minted).map(|d| d.text.as_str()), Some(draft), "{name}: the draft is kept under {minted}");
+    let stale: Vec<&String> = composer.drafts.keys().chain(composer.picks.keys()).filter(|k| k.contains(&made)).collect();
+    assert!(stale.is_empty(), "{name}: {COMPOSER} still names {made}: {stale:?}");
+    (made, minted.clone())
 }
 
 /// Fails unless `on_quit` ran exactly once: the walk's `quit_request` went through while nothing ran.
@@ -331,4 +450,10 @@ pub fn find_count(tree: &Elements) -> usize {
 /// How many session headers global find's results draw.
 pub fn hit_sessions(tree: &Elements) -> usize {
     tree.0.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("hit-session:"))).count()
+}
+
+/// What each of global find's hit cards says (`role: snippet`), in tree order.
+pub fn hit_cards(tree: &Elements) -> Vec<&str> {
+    let cards = tree.0.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("hit:")));
+    cards.filter_map(|e| e.label.as_deref()).collect()
 }

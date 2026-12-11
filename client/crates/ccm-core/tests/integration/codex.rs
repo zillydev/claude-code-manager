@@ -4,7 +4,7 @@
 //! and drains as a turn of its own while ⌃Enter steers the running turn with the rows queued ahead of it, and a finished
 //! reply forks into the thread Codex mints while Delete moves the parent to Codex's archive, and a new session is named
 //! by a hostless Claude into Codex's own `session_index.jsonl` without the user. Without a Codex sign-in (no `codex`,
-//! or none in `~/.codex`) each test says so and passes.
+//! or none in `~/.codex`) `live_sandbox::tally` skips each test and says so.
 
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{PermissionKind, RequestAnswer, RequestBody};
@@ -12,18 +12,8 @@ use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::transcript::Turn;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
-use crate::live_sandbox::CODEX_AUTH_ENV;
 use crate::rig::Rig;
 use crate::scenarios::{OK, answered, asked};
-
-/// Whether the runner handed down a Codex sign-in; without one, `test` says why it skips.
-pub fn ready(test: &str) -> bool {
-    let signed = std::env::var_os(CODEX_AUTH_ENV).is_some_and(|v| !v.is_empty());
-    if !signed {
-        eprintln!("live: {test} skipped: the runner found no codex on PATH or no Codex sign-in in ~/.codex");
-    }
-    signed
-}
 
 /// A prompt that keeps its turn running for a few seconds on a shell call, so mid-turn sends land inside it.
 const LONG: &str = "Run the shell command `sleep 8`, then reply with exactly: slept";

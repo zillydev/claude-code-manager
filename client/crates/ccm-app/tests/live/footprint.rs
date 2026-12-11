@@ -24,6 +24,7 @@ fn a_long_session_walk_keeps_its_phys_footprint_bounded() {
         size: Some(TALL),
         tokens: &tokens,
         actions: &actions,
+        config: &[],
         unwaited: &[],
     };
     let run = spawn_live(&job);

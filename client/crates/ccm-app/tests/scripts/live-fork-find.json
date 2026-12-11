@@ -23,6 +23,10 @@
   {"t": 2.3, "type": "key", "name": "Enter"},
   {"t": 2.3, "type": "mark", "name": "searching"},
   {"t": 2.4, "type": "mark", "name": "found", "key": "hit-session:0", "wait_s": 30},
-  {"t": 2.5, "quit_request": true},
-  {"t": 2.7, "type": "mark", "name": "end"}
+  {"t": 2.5, "type": "tap", "key": "hit:0", "wait_s": 5},
+  {"t": 2.7, "type": "mark", "name": "jumped", "key": "find-bar-total", "wait_s": 10},
+  {"t": 2.8, "type": "tap", "key": "header-details", "wait_s": 5},
+  {"t": 3.0, "type": "mark", "name": "details", "key": "details-session", "wait_s": 5},
+  {"t": 3.1, "quit_request": true},
+  {"t": 3.3, "type": "mark", "name": "end"}
 ]

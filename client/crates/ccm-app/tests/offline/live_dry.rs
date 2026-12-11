@@ -1,21 +1,26 @@
 //! The live walks' scripts dry-run on the store fixtures through the same realtime spawn, so a key one waits on or
 //! presses that no view draws fails here, offline, before a live walk spends a model turn on it. The fork-and-find walk
-//! forks a fixture session; each new-session walk starts a session whose CLI `ccm-replay` plays, appending what the real
-//! CLI writes as its turns run (Claude's session lines, agy's conversation database rows), so the new session lists as
-//! a live one does.
+//! forks a fixture session and jumps to its first hit; each new-session walk starts a session whose CLI `ccm-replay`
+//! plays, appending what the real CLI writes as its turns run (Claude's session lines, agy's conversation database rows,
+//! Codex's rollout), so the new session lists as a live one does, and the Codex one is held to `minted_once` as the live
+//! one is; the Codex reopening walk deep-links a fixture session holding a draft and sends it. A live run's stderr
+//! reader notes the groups and sessions its lines name as each arrives.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ccm_core::testkit::AgyStep;
+use ccm_domain::backend::composer::{ComposerDoc, Draft};
 use serde_json::{Value, json};
 
 use crate::support::agy::{Trace, Turn, answering};
 use crate::support::fixtures::{FIXTURES, iso};
 use crate::support::live::{
-    Backend, CWD, FIRST, LAST, LiveJob, RUN, SESSION, find_count, hit_sessions, last_row, reply_row, shut_down_once, spawn_live,
+    Action, Backend, COMPOSER, CWD, FIRST, LAST, LIVE_GROUP, LIVE_REKEYED, LiveJob, RUN, SESSION, STATUS, again, codex_settings,
+    find_count, hit_cards, hit_sessions, last_row, minted_once, read_stderr, reply_row, run_token, shut_down_once, spawn_live,
 };
-use crate::support::{Replay, Seed, Store, TALL, Who, read_back};
+use crate::support::{NEVER, Replay, Seed, Store, TALL, Who, claim, read_back};
 
 /// The session the fork-and-find walk forks: `claude-edit-diff`, whose replies say `sum_two`.
 const FORKED: &str = "claude-edit-diff";
@@ -23,6 +28,10 @@ const FORKED: &str = "claude-edit-diff";
 const WALK_DIR: &str = "walk";
 /// What a Claude CLI prints when its turn ends.
 const RESULT: &str = "\"type\":\"result\"";
+/// The session the Codex reopening walk deep-links, whose `composer.json` holds the walk's draft, and the reply its CLI
+/// plays.
+const REOPENED: &str = "inbox/notes";
+const REOPEN: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture(REOPENED), reply)]);
 
 #[test]
 fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fixtures() {
@@ -36,12 +45,16 @@ fn the_live_fork_and_find_walk_resolves_its_keys_on_the_fixtures() {
         size: Some(TALL),
         tokens: &tokens,
         actions: &[],
+        config: &[],
         unwaited: &[],
     };
     let run = spawn_live(&job);
-    run.reached(&["start", "shown", "opened", "forked", "searching", "found", "end"]);
+    run.reached(&["start", "shown", "opened", "forked", "searching", "found", "jumped", "details", "end"]);
     assert!(find_count(&run.tree) >= 1, "find counted its hits: {:?}", run.tree.text("find-count"));
     assert!(hit_sessions(&run.tree) >= 1, "find drew a session's header");
+    let cards = hit_cards(&run.tree);
+    assert!(!cards.is_empty() && cards.iter().all(|c| c.contains("sum_two")), "every hit says sum_two: {cards:?}");
+    assert!(run.tree.text("details-session").is_some_and(|s| !s.is_empty()), "Details names the session the first hit opened");
     shut_down_once(&run);
 }
 
@@ -58,7 +71,7 @@ fn the_live_agy_walk_lists_its_new_session_and_resolves_its_keys_on_a_replay() {
 /// `script`, a new-session walk in `~/walk`, on the fixtures with `play` for its CLI: it passes every mark, and the
 /// session it made lists and stays in the pane through its follow-up and the Stop.
 fn new_session_walk(name: &str, script: &str, play: (Who<'static>, fn(&Path) -> Replay)) {
-    let tokens = [(RUN, "dry".to_owned()), (CWD, format!("~/{WALK_DIR}"))];
+    let tokens = [(RUN, run_token(0)), (CWD, format!("~/{WALK_DIR}"))];
     let plays = [play];
     let job = LiveJob {
         name,
@@ -68,6 +81,7 @@ fn new_session_walk(name: &str, script: &str, play: (Who<'static>, fn(&Path) -> 
         size: None,
         tokens: &tokens,
         actions: &[],
+        config: &[],
         // A replayed turn can end within one frame, so no frame draws it running.
         unwaited: &["activity-line"],
     };
@@ -77,6 +91,67 @@ fn new_session_walk(name: &str, script: &str, play: (Who<'static>, fn(&Path) -> 
     assert!(run.tree.has(&format!("session:{session}")), "the new session lists: {:?}", run.tree.session_rows());
     assert!(run.tree.has("session-header"), "the pane still shows it after its follow-up and the Stop");
     shut_down_once(&run);
+}
+
+#[test]
+fn the_live_codex_walk_rekeys_its_new_session_once_and_resolves_its_keys_on_a_replay() {
+    let tokens = [(RUN, run_token(0)), (CWD, format!("~/{WALK_DIR}"))];
+    let actions = [("drafted", Action::Read(STATUS)), ("end", Action::Read(COMPOSER))];
+    let settings = codex_settings();
+    let job = LiveJob {
+        name: "dry-new-codex",
+        script: "live-codex.json",
+        at: "end",
+        backend: Backend::Fixtures(Seed::FIXTURES.plays(&[(Who::Codex, new_codex)])),
+        size: None,
+        tokens: &tokens,
+        actions: &actions,
+        config: &[settings],
+        unwaited: &["activity-line"],
+    };
+    let run = spawn_live(&job);
+    run.reached(&["start", "created", "asked", "approval", "replied", "drafted", "details", "end"]);
+    minted_once(&run, &again(&run_token(0)));
+    shut_down_once(&run);
+}
+
+#[test]
+fn the_live_codex_reopen_walk_opens_its_link_beside_a_second_window_and_sends_the_draft_on_a_replay() {
+    let [(id, transcript)] = read_back("dry-reopen-store", Store::Fixtures, [REOPENED]);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut left = ComposerDoc::default();
+    left.drafts.insert(id.clone(), Draft { text: again(&run_token(0)), at_ms: now });
+    let left = [(COMPOSER, serde_json::to_string(&left).unwrap())];
+    let tokens = [(RUN, run_token(0)), (SESSION, id), (LAST, last_row(&transcript))];
+    let job = LiveJob {
+        name: "dry-codex-reopen",
+        script: "live-codex-reopen.json",
+        at: "end",
+        backend: Backend::Fixtures(REOPEN),
+        size: None,
+        tokens: &tokens,
+        actions: &[],
+        config: &left,
+        unwaited: &["activity-line"],
+    };
+    let run = spawn_live(&job);
+    run.reached(&["start", "opened", "asked", "replied", "listed", "end"]);
+    let open = run.tree.label("open-head").unwrap_or_default();
+    assert!(open.ends_with("2 windows"), "the link opened with two windows: {open:?}");
+    assert!(run.rekeys().is_empty(), "a reopened session keeps its id: {:?}", run.rekeys());
+    shut_down_once(&run);
+}
+
+/// Any Codex session's CLI in the run at `dir`: `ask-command`, a new thread whose turn asks to run a command outside
+/// its folder and replies once allowed, its rollout appended before the turn ends, so discovery lists the thread.
+fn new_codex(dir: &Path) -> Replay {
+    walk_dir(dir);
+    let rollout = format!("{FIXTURES}/codex-wire/ask-command-0.175.0.rollout.jsonl");
+    Replay::new("codex-wire/ask-command-0.175.0").flags(&["--append", &rollout, "--before", "turn/completed"])
+}
+
+fn reply(_: &Path) -> Replay {
+    Replay::new("claude-wire/turn-reply")
 }
 
 /// The walk's folder in the run at `dir`, made: `~/walk` under the run's HOME.
@@ -194,4 +269,35 @@ fn new_agy(dir: &Path) -> Replay {
         .collect();
     let appends: Vec<(&[AgyStep], String)> = steps.iter().zip(&turns).map(|(s, t)| (s.as_slice(), answering(t))).collect();
     trace.play(dir, &walk_dir(dir), &appends)
+}
+
+/// A live run notes a CLI's process group and its session in the run's folder as the `ccm-live:` line naming them arrives,
+/// while the run goes on: a walk that then fails, or that `live-tests.sh` kills at its deadline, still leaves them for
+/// its orphan check.
+#[test]
+fn a_live_run_notes_each_group_and_session_as_its_line_arrives() {
+    let run = claim("live-noted-early");
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let noted = |kind: &str| -> Vec<String> {
+        let files = std::fs::read_dir(run.join(kind)).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+        let mut lines: Vec<String> = files
+            .iter()
+            .flat_map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>())
+            .collect();
+        lines.sort();
+        lines
+    };
+    let ((seen, groups, sessions), said) = std::thread::scope(|scope| {
+        let reading = scope.spawn(|| read_stderr(reader, Some(&run)));
+        writeln!(writer, "{LIVE_GROUP} 4242 provisional").unwrap();
+        writeln!(writer, "{LIVE_REKEYED} provisional minted").unwrap();
+        let seen = ccm_core::timing::poll_until(NEVER, || noted("groups") == ["4242"] && noted("sessions").len() == 3);
+        let then = (seen, noted("groups"), noted("sessions"));
+        // Closed before asserting: a reader still waiting on an open pipe would hold the scope forever.
+        drop(writer);
+        (then, reading.join().unwrap())
+    });
+    assert!(seen, "noted only {groups:?} and {sessions:?} while the run went on: record each line as it arrives");
+    assert_eq!(noted("sessions"), ["minted", "provisional", "provisional"], "each line's sessions");
+    assert_eq!(said.len(), 2, "every line kept: {said:?}");
 }
