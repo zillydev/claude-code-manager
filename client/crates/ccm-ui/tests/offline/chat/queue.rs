@@ -84,7 +84,7 @@ fn keys_on_a_row_still_sending_leave_it_be() {
 }
 
 /// The uuid of Claude's `queued` line for the first follow-up in `queue-withdraw`.
-const FOLLOW_UPS_QUEUED: &str = "31046699-ef1a-4493-9fdc-4afcd0158db2";
+const FOLLOW_UPS_QUEUED: &str = "d385835f-77ab-40bc-b250-763089627321";
 
 /// Sent after the CLI has the first prompt and before it says the turn runs (the row reads Running, the box's run is
 /// idle), each follow-up waits in the tray as it is sent, and stays there as Claude queues it.

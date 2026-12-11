@@ -1,0 +1,24 @@
+{
+  "description": "One turn whose reply is Markdown with a mermaid fence",
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "prompt",
+      "text": "Reply with exactly the Markdown below, from its first word \"How\" to its last word \"way.\", keeping the mermaid fence, and nothing else. Do not add any delimiters or commentary.\n\nHow a message reaches a session:\n\n```mermaid\nflowchart TD\n    A[Prompt typed] --> B{Session running?}\n    B -->|Yes| C[Queue the message]\n    B -->|No| D[Start claude]\n    D --> E[Stream the reply]\n    C --> E\n    E --> F[(Session file)]\n```\n\nThe reply lands in the session file either way."
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    }
+  ]
+}

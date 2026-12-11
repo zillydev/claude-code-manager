@@ -8,8 +8,10 @@ recording in the corpus holds).
 
 --record is the canary for a CLI upgrade: it records each scenario (a corpus name or a scenario's path; default
 CANARY) with scripts/record into a scratch dir, never the corpus, so the installed `claude` runs in the lane with real
-model turns, or --claude any stand-in on a sandbox of its own. Each fresh capture then goes through both consumers,
-and its stdout envelopes (type, system and result subtypes, requests Claude sends) are set beside sdk-wire.txt and the
+model turns, or --claude any stand-in on a sandbox of its own. Each capture must be one (not empty, every line a JSON
+object, a meta line first). A chat host's then goes through both consumers; a hostless run's, a title's, which has
+no session file or turn for them, must answer every generate_session_title once, with a null title exactly when its
+initialize answer says it is signed out. Each fresh capture's stdout envelopes (type, system and result subtypes, requests Claude sends) are set beside sdk-wire.txt and the
 corpus's capture of the same scenario: an envelope neither has seen fails; envelopes and top-level fields the corpus's
 capture had and this one lacks, and fields new to it, are listed. Exits 1 naming each capture that failed.
 """
@@ -110,9 +112,73 @@ def changes(fresh, name):
     return new, other
 
 
+def rows(capture):
+    """The capture's rows, or why it is no capture: empty, a line that is not a JSON object, or no meta line first
+    naming the claude that wrote it."""
+    try:
+        with open(capture, encoding="utf-8") as f:
+            found = [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError) as e:
+        return None, f"not a capture: {e}"
+    if not found:
+        return None, "an empty capture"
+    if not all(isinstance(r, dict) for r in found):
+        return None, "a line that is not a JSON object"
+    if not (found[0].get("meta") or {}).get("claude"):
+        return None, "no meta line naming its claude first"
+    return found, None
+
+
+def hosted(found):
+    """Whether the capture is a chat host's (a session id on its command line)."""
+    args = found[0]["meta"].get("args") or []
+    return "--session-id" in args or "--resume" in args
+
+
+def hostless_holds(found):
+    """What a hostless title run (no session file, no turn for the consumers) breaks of its own invariants: every
+    generate_session_title answered once with a title, null exactly when the initialize answer says no sign-in."""
+    said = [json.loads(r["stdout"]) for r in found if "stdout" in r]
+    asked = [json.loads(r["stdin"]) for r in found if "stdin" in r]
+    account = next((((m.get("response") or {}).get("response") or {}).get("account") for m in said
+                    if ((m.get("response") or {}).get("response") or {}).get("account") is not None), None)
+    if account is None:
+        return ["no initialize answer naming the account"]
+    signed_out = account.get("tokenSource") == "none"
+    problems = []
+    titles = [m for m in asked if (m.get("request") or {}).get("subtype") == "generate_session_title"]
+    if not titles:
+        problems.append("no generate_session_title asked")
+    for ask in titles:
+        answers = [m for m in said if m.get("type") == "control_response"
+                   and (m.get("response") or {}).get("request_id") == ask.get("request_id")]
+        if len(answers) != 1 or "title" not in ((answers[0].get("response") or {}).get("response") or {}):
+            problems.append(f"{ask.get('request_id')}: {len(answers)} answers, not one with a title")
+            continue
+        title = answers[0]["response"]["response"]["title"]
+        if signed_out and title is not None:
+            problems.append(f"{ask.get('request_id')}: signed out, yet titled {title!r}")
+        if not signed_out and not (isinstance(title, str) and title):
+            problems.append(f"{ask.get('request_id')}: signed in, yet no title ({title!r})")
+    return problems
+
+
 def check(captures):
     failed = 0
     for capture in captures:
+        found, why = rows(capture)
+        if why:
+            say(f"{capture}: {why}")
+            failed += 1
+            continue
+        if not hosted(found):
+            problems = hostless_holds(found)
+            for problem in problems:
+                say(f"{capture}: {problem}")
+            failed += bool(problems)
+            if not problems:
+                print(f"wire-check: {capture}: a hostless title run, its answers hold")
+            continue
         refused = consume(capture)
         for name, said in refused:
             say(f"{capture}: the {name} refused it:\n{said}")

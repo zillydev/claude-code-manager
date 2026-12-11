@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 # The message types `claude` may print and the control requests either side may send, from the Agent SDK's sdk.d.ts
-# at the installed `claude`'s version, into client/crates/ccm-core/tests/fixtures/claude-wire/sdk-wire.txt.
-USAGE="usage: scripts/sdk-wire.sh [--claude VERSION] [--from PACKAGE_DIR] [--out PATH] | --check
+# at the installed `claude`'s version, into client/crates/ccm-core/tests/fixtures/claude-wire/sdk-wire.txt; and the
+# upgrade gate over the recordings beside it, as corpus.txt classes them (--check, --structure).
+USAGE="usage: scripts/sdk-wire.sh [--claude VERSION] [--from PACKAGE_DIR] [--out PATH] | --check | --structure
   (default)          npm pack the SDK matching \`claude --version\` (2.1.N is SDK 0.3.N; SDK_VERSION overrides)
-  --claude VERSION   the SDK matching that claude instead
+  --claude VERSION   the SDK matching that claude instead; with --check, check against that claude
   --from DIR         an unpacked package (package.json, sdk.d.ts) instead of npm
   --out PATH         write there instead of claude-wire/sdk-wire.txt
-  --check            fail unless sdk-wire.txt and every recording are for \`claude --version\`
+  --check            the upgrade gate: --structure, then fail unless sdk-wire.txt and every current recording are for
+                     \`claude --version\`; historical recordings are listed with the claude they were made on
+  --structure        offline, on any claude: fail unless corpus.txt classifies every recording as current (re-recorded
+                     on every upgrade, so it needs its recipe, scenarios/<name>.json) or historical (kept as recorded on
+                     an older claude for compatibility, so it needs a meta line naming that claude), and every current
+                     one exists with its recipe
+  --corpus DIR       check the recordings in DIR instead of claude-wire/
 Fails when a member of a listed union is not a string literal, or when the package is for another claude."
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/.." && pwd -P)"
-OUT="$CHECKOUT/client/crates/ccm-core/tests/fixtures/claude-wire/sdk-wire.txt"
+CORPUS="$CHECKOUT/client/crates/ccm-core/tests/fixtures/claude-wire"
+OUT="$CORPUS/sdk-wire.txt"
 CLAUDE_VER=""
 FROM=""
 CHECK=""
@@ -20,30 +28,95 @@ while [ $# -gt 0 ]; do
     --claude) CLAUDE_VER="$2"; shift 2 ;;
     --from) FROM="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
-    --check) CHECK=1; shift ;;
+    --corpus) CORPUS="$2"; shift 2 ;;
+    --check) CHECK=version; shift ;;
+    --structure) CHECK=structure; shift ;;
     -h|--help) echo "$USAGE"; exit 0 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
 done
 
 if [ -n "$CHECK" ]; then
-  python3 -I - "$CHECKOUT" "${CLAUDE_VER:-$(claude --version | awk '{print $1}')}" <<'PY'
-import glob, json, os, re, sys
+  if [ "$CHECK" = version ] && [ -z "$CLAUDE_VER" ]; then
+    CLAUDE_VER="$(claude --version | awk '{print $1}')" || true
+  fi
+  python3 -I - "$CHECK" "$CORPUS" "$CLAUDE_VER" <<'PY'
+import glob, json, os, sys
 
-checkout, installed = sys.argv[1:]
-if not installed:
-    sys.exit("claude-version: no claude on PATH")
-data = os.path.join(checkout, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
-found = {}
-header = open(os.path.join(data, "sdk-wire.txt")).readline()
-found["sdk-wire.txt"] = header.rsplit("claude ", 1)[-1].strip()
+mode, data, installed = sys.argv[1:]
+classes, problems = {}, []
+with open(os.path.join(data, "corpus.txt")) as f:
+    for n, line in enumerate(f, 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        kind, _, name = line.partition(" ")
+        name = name.strip()
+        if kind not in ("current", "historical") or not name or " " in name:
+            problems.append(f"corpus.txt:{n}: not `current NAME` or `historical NAME`: {line}")
+        elif name in classes:
+            problems.append(f"corpus.txt:{n}: {name} is classified twice")
+        else:
+            classes[name] = kind
+made = {}
 for path in sorted(glob.glob(os.path.join(data, "*.jsonl"))):
     with open(path) as f:
-        first = json.loads(f.readline() or "{}")
-    found[os.path.basename(path)] = (first.get("meta") or {}).get("claude")
+        try:
+            first = json.loads(f.readline() or "{}")
+        except ValueError:
+            first = {}
+    made[os.path.basename(path).removesuffix(".jsonl")] = (first.get("meta") or {}).get("claude") if isinstance(first, dict) else None
+for name in sorted(set(made) - set(classes)):
+    problems.append(f"{name}.jsonl is in no class: add `current {name}` (re-recorded on every upgrade, from its "
+                    f"recipe) or `historical {name}` (kept as recorded) to corpus.txt")
+def unreadable(path, lines):
+    """Why path is not JSON (each line of it when `lines`), or None."""
+    try:
+        with open(path) as f:
+            if lines:
+                for n, line in enumerate(f, 1):
+                    if line.strip() and not isinstance(json.loads(line), dict):
+                        return f"line {n} is not a JSON object"
+            else:
+                json.load(f)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+for name, kind in sorted(classes.items()):
+    recipe = os.path.join(data, "scenarios", name + ".json")
+    if name not in made:
+        problems.append(f"{kind} {name}: no {name}.jsonl" + (f" (scripts/record {name})" if kind == "current" else ""))
+    elif kind == "current" and not os.path.isfile(recipe):
+        problems.append(f"current {name}: no recipe (scenarios/{name}.json), so no upgrade can re-record it")
+    elif kind == "current" and (why := unreadable(os.path.join(data, name + ".jsonl"), True)):
+        problems.append(f"current {name}.jsonl: {why}")
+    elif kind == "current" and (why := unreadable(recipe, False)):
+        problems.append(f"current {name}: its recipe is not JSON: {why}")
+    elif not made[name]:
+        problems.append(f"{name}.jsonl: no meta line naming the claude it was recorded on")
+for p in problems:
+    print(f"claude-version: {p}")
+if problems:
+    sys.exit("claude-version: corpus.txt does not hold the corpus")
+current = sorted(n for n, k in classes.items() if k == "current")
+historical = sorted(n for n, k in classes.items() if k == "historical")
+if mode == "structure":
+    print(f"claude-version: {len(current)} current recordings, each with its recipe, and {len(historical)} historical")
+    sys.exit(0)
+if not installed:
+    sys.exit("claude-version: no claude on PATH")
+header = open(os.path.join(data, "sdk-wire.txt")).readline()
+found = {"sdk-wire.txt": header.rsplit("claude ", 1)[-1].strip()} | {n + ".jsonl": made[n] for n in current}
 off = {k: v for k, v in found.items() if v != installed}
 for k, v in off.items():
-    print(f"claude-version: {k}: {'claude ' + v if v else 'no meta line'}; installed: claude {installed}")
+    print(f"claude-version: {k}: claude {v}; installed: claude {installed}")
+older = {}
+for n in historical:
+    older.setdefault(made[n], []).append(n)
+for version, names in sorted(older.items()):
+    print(f"claude-version: historical, as recorded on claude {version}: {len(names)} recordings")
 todo = []
 if "sdk-wire.txt" in off:
     todo.append("run scripts/sdk-wire.sh")
@@ -53,7 +126,7 @@ if stale:
 if todo:
     todo.append("scripts/wire-check --record shows what the new claude changed")
     sys.exit("claude-version: " + "; ".join(todo))
-print(f"claude-version: sdk-wire.txt and {len(found) - 1} recordings are for claude {installed}")
+print(f"claude-version: sdk-wire.txt and the {len(current)} current recordings are for claude {installed}")
 PY
   exit
 fi

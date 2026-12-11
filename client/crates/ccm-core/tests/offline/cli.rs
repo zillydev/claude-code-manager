@@ -1,5 +1,6 @@
 //! `ccm-replay` as the CLI a driver, host or backend runs: a recorded trace's path, a FIFO hold and its release, a
-//! `/bin/sh` wrapper where only a program path can be given, and the stdin lines `--log` kept.
+//! `/bin/sh` wrapper where only a program path can be given, Codex's under `--strict` with its report, and the stdin
+//! lines `--log` kept.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -26,42 +27,81 @@ pub fn codex_trace(name: &str) -> String {
     format!("{}/tests/fixtures/codex-wire/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A `/bin/sh` `codex app-server` at `at` playing `trace` in order: each line the client wrote is read (its content
-/// unchecked) and kept in `<at>.stdin`, each line Codex wrote is printed, and it then waits for stdin's end. Its argv goes
-/// to `<at>.argv` and its `CODEX_HOME` to `<at>.home`.
-pub fn codex_stand_in(at: &Path, trace: &str) -> PathBuf {
-    codex_stand_in_acting(at, trace, &[], "")
-}
-
-/// `codex_stand_in` over `trace` with each recorded id in `swaps` replaced by the test's own, running the shell `act`
-/// right before it answers the client's call (the reply to request id 2), as Codex moves or writes a rollout then.
-pub fn codex_stand_in_acting(at: &Path, trace: &str, swaps: &[(&str, &str)], act: &str) -> PathBuf {
-    let mut text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
-    for (recorded, live) in swaps {
-        text = text.replace(recorded, live);
-    }
-    let mut body = format!("echo \"$@\" > '{0}.argv'\necho \"$CODEX_HOME\" > '{0}.home'\n", at.display());
-    for line in text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{trace}: {e}"))) {
-        match line["dir"].as_str() {
-            Some("out") => body.push_str(&format!("IFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> '{}.stdin'\n", at.display())),
-            _ => {
-                let msg = &line["msg"];
-                if msg["id"] == 2 && msg.get("method").is_none() {
-                    body.push_str(act);
-                    body.push('\n');
-                }
-                body.push_str(&format!("cat <<'LINE'\n{msg}\nLINE\n"));
-            }
-        }
-    }
-    body.push_str("cat > /dev/null");
+/// A `codex` at `at` that plays `trace` under `ccm-replay --strict`, run `n` (from 0) with `runs[n]`'s flags (the last
+/// for every later run). Each run claims `<at>.run.<n>/` with `mkdir`, which only one run can win, so two runs
+/// started at once never share a number; there it reports (`report`) and, once the replay exits, writes its exit
+/// status (`exit`). What every run reads goes to `<at>.stdin`, its argv to `<at>.argv` and its `CODEX_HOME` to
+/// `<at>.home`.
+pub fn codex_replay(at: &Path, trace: &str, runs: &[Vec<String>]) -> PathBuf {
+    let quoted = |flags: &[String]| -> String { flags.iter().map(|f| format!(" '{f}'")).collect() };
+    let last = runs.len().saturating_sub(1);
+    let cases: String = runs
+        .iter()
+        .enumerate()
+        .map(|(n, f)| format!("  {}) set --{} \"$@\" ;;\n", if n == last { "*".into() } else { n.to_string() }, quoted(f)))
+        .collect();
+    // The wrapper ignores the host's SIGTERM, as the strict replay does, so it outlives the replay to note its exit.
+    let body = format!(
+        "echo \"$@\" > '{at}.argv'\necho \"$CODEX_HOME\" > '{at}.home'\nn=0\n\
+         while ! mkdir \"{at}.run.$n\" 2>/dev/null; do n=$((n + 1)); done\n\
+         case $n in\n{cases}esac\ntrap '' TERM\n\
+         '{REPLAY}' '{trace}' --strict \"{at}.run.$n/report\" --log '{at}.stdin' \"$@\"\necho $? > \"{at}.run.$n/exit\"",
+        at = at.display()
+    );
     script(at, &body)
 }
 
-/// The lines a `codex_stand_in` at `at` read, as JSON.
+/// The lines a `codex_replay` at `at` read, as JSON.
 pub fn codex_heard(at: &Path) -> Vec<Value> {
-    let kept = std::fs::read_to_string(format!("{}.stdin", at.display())).unwrap_or_default();
-    kept.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+    logged(Path::new(&format!("{}.stdin", at.display())))
+}
+
+/// How run `n` of the `codex_replay` at `at` ended, once its replay exited: its report and exit status.
+pub fn codex_run(at: &Path, n: usize) -> (String, i32) {
+    let run = PathBuf::from(format!("{}.run.{n}", at.display()));
+    let mut status = None;
+    let ended = ccm_core::timing::poll_until(NEVER, || {
+        status = std::fs::read_to_string(run.join("exit")).ok().and_then(|s| s.trim().parse().ok());
+        status.is_some()
+    });
+    let report = std::fs::read_to_string(run.join("report")).unwrap_or_default();
+    match status {
+        Some(status) if ended => (report, status),
+        _ => panic!("Codex run {n} at {} never exited: {report}", at.display()),
+    }
+}
+
+/// Asserts the `codex_replay` at `at` ran `runs` times and each run, once exited, kept its contract and exited 0.
+/// A strict replay keeps its contract only once stdin closes, so this follows the host's close or the backend's
+/// shutdown.
+pub fn codex_kept(at: &Path, runs: usize) {
+    for n in 0..runs {
+        assert_eq!(codex_run(at, n), ("kept\n".to_owned(), 0), "Codex run {n} at {}", at.display());
+    }
+    let more = PathBuf::from(format!("{}.run.{runs}", at.display()));
+    assert!(!more.exists(), "Codex ran more than {runs} times at {}", at.display());
+}
+
+/// `trace` with each `(recorded, live)` made the test's own (a folder the trace names, an id it must hold), written
+/// to `to`; an edit that finds nothing fails the test.
+pub fn edited(trace: &str, swaps: &[(&str, &str)], to: &Path) -> String {
+    let mut text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    for (recorded, live) in swaps {
+        assert!(text.contains(recorded), "{trace} has no `{recorded}` to edit");
+        text = text.replace(recorded, live);
+    }
+    std::fs::write(to, text).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+    path(to)
+}
+
+/// The thread process `proc` of a Codex trace opened.
+pub fn codex_thread(trace: &str, proc: &str) -> String {
+    let text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    let records = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{e}")));
+    let mut opened = records
+        .filter(|r| r["proc"] == proc)
+        .filter_map(|r| r["msg"].pointer("/result/thread/id").and_then(Value::as_str).map(str::to_owned));
+    opened.next().unwrap_or_else(|| panic!("{trace}: process {proc} opened no thread"))
 }
 
 /// The output `agy models` gave on agy 1.5.23.

@@ -1,0 +1,105 @@
+{
+  "description": "Three prompts queued behind a long turn, the first two withdrawn (cancel_async_message) once Claude has queued all three, as the app withdraws only a queued row: only the third runs",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--dangerously-skip-permissions",
+    "--session-id",
+    "{sid}",
+    "--model",
+    "haiku"
+  ],
+  "initialize": {
+    "perTaskStopAffordance": true
+  },
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "prompt",
+      "id": "long",
+      "text": "Without using any tool, write the numbers from one to three hundred in English words, one per line."
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "running"
+      },
+      "send": "prompt",
+      "id": "docs",
+      "text": "Without using any tool, reply with exactly: docs."
+    },
+    {
+      "send": "prompt",
+      "id": "tests",
+      "text": "Without using any tool, reply with exactly: tests."
+    },
+    {
+      "send": "prompt",
+      "id": "notes",
+      "text": "Without using any tool, reply with exactly: notes."
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:docs}",
+        "state": "queued"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:tests}",
+        "state": "queued"
+      }
+    },
+    {
+      "wait": {
+        "type": "command_lifecycle",
+        "command_uuid": "{uuid:notes}",
+        "state": "queued"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "cancel_async_message",
+        "message_uuid": "{uuid:docs}"
+      }
+    },
+    {
+      "send": "request",
+      "request": {
+        "subtype": "cancel_async_message",
+        "message_uuid": "{uuid:tests}"
+      }
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "result"
+      }
+    },
+    {
+      "wait": {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "idle"
+      },
+      "optional": true,
+      "timeout": 30
+    }
+  ]
+}

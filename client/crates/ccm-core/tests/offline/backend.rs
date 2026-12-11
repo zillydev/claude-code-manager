@@ -101,7 +101,7 @@ impl Rig {
         let agy = format!("[ \"$1\" = models ] && exec cat '{}'\nexec '{REPLAY}' '{}' \"$@\"", agy_models(), agy_trace("acp-session"));
         let mut settings = Config::default();
         settings.sessions.agy.binary_path = script(&dirs.bin.join("agy"), &agy).display().to_string();
-        let codex = crate::cli::codex_stand_in(&dirs.bin.join("codex"), &crate::cli::codex_trace("model-list-0.175.0"));
+        let codex = crate::cli::codex_replay(&dirs.bin.join("codex"), &crate::cli::codex_trace("model-list-0.175.0"), &[Vec::new()]);
         settings.sessions.codex.binary_path = codex.display().to_string();
         ConfigStore::new(dirs.config.join("config.json")).save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
         let opener = Arc::new(RecordingOpener::new());

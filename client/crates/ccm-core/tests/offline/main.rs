@@ -13,6 +13,7 @@ mod hosts;
 mod persist;
 mod process;
 mod store;
+mod strict;
 
 use std::time::Duration;
 

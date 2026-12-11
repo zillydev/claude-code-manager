@@ -24,6 +24,8 @@ use crate::NEVER;
 use crate::cli::{REPLAY, agy_trace, path};
 
 const MINTED: &str = "00000000-0000-4000-8000-000000000001";
+/// The session agy 1.5.27 minted in `acp-resume-1.5.27` and its second process resumed.
+const RESUMED: &str = "b67c16a2-e01e-41c7-8e77-fa0112025440";
 
 /// A replay of `trace` under `home` with `flags`, logging its stdin to `home/stdin.jsonl`.
 fn replay_args(trace: &str, home: &Path, flags: &[&str]) -> Vec<String> {

@@ -7,8 +7,9 @@ the one corpus both the app's translator (ccm-core) and the shared crates' rende
   scripts/record <scenario> --claude PROG --sandbox DIR [--out PATH]
 
 Without --claude it runs the installed `claude` in the lane: it claims the agents' sandbox (scripts/real-claude.sh
-claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. --claude runs any claude-speaking
-program on a sandbox of your own instead.
+claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. A "signed_out" scenario runs it on a
+fresh, empty config dir instead, which must say it is signed out, so it needs no sign-in and spends nothing. --claude
+runs any claude-speaking program on a sandbox of your own instead.
 
 A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.json):
 
@@ -22,6 +23,7 @@ A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.j
    "timeout": 300        seconds each wait may take, and the program to end once its stdin closes
    "exit": 0             the exit status the program must end with; any other, or none in time, writes nothing
    "keep_init_lists": true   the initialize answer's lists whole (scripts/sanitize --keep-init-lists)
+   "signed_out": true    the installed claude on a fresh config dir with no sign-in, never the lane
    "steps": [...]}
 
 A step waits (if it has "wait") for the next stdout line whose dotted fields ("message.content.0.type") equal the
@@ -366,15 +368,27 @@ def main(argv):
     scenario = json.load(open(path))
     out = opts.get("--out") or os.path.join(DATA, name + ".jsonl")
 
-    lane = "--claude" not in opts
+    signed_out = scenario.get("signed_out") is True
+    if signed_out and "--claude" in opts:
+        die("a signed_out scenario runs the installed claude signed out: drop --claude")
+    # What the run gets beside the passed variables: a credential there would sign in any config dir.
+    credentials = sorted(k for k in HOST_ENV | scenario.get("env", {}) if TAP.SECRET.search(k))
+    if signed_out and credentials:
+        die(f"a signed_out scenario sets no credential, and this one sets {', '.join(credentials)}")
+    lane = "--claude" not in opts and not signed_out
     real_claude = os.path.join(CHECKOUT, "scripts", "real-claude.sh")
     if lane and not os.access(real_claude, os.X_OK):
         die("recording the real claude needs the lane (scripts/real-claude.sh), which this checkout lacks")
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(sig, lambda s, _f: sys.exit(128 + s))
-    claimed = False
+    claimed, empty = False, None
     try:
-        if lane:
+        if signed_out:
+            # A fresh, empty dir: claude-tap refuses any other, and asks `auth status` itself, under the very
+            # environment the run gets, before it runs claude on it.
+            program = shutil.which("claude") or die("no claude on PATH")
+            sandbox = empty = tempfile.mkdtemp(prefix="record-signed-out-")
+        elif lane:
             # Before anything touches it: `status` runs claude on it and `claim` writes its settings.json.
             sandbox = TAP.lane_sandbox()
             if not TAP.is_sandbox(sandbox):
@@ -398,6 +412,8 @@ def main(argv):
     finally:
         if claimed:
             subprocess.run([real_claude, "release"])
+        if empty:
+            shutil.rmtree(empty, ignore_errors=True)
 
 
 def record(scenario, name, program, sandbox, out):
@@ -414,6 +430,8 @@ def record(scenario, name, program, sandbox, out):
         env = {k: os.environ[k] for k in passed if k in os.environ}
         env |= HOST_ENV | scenario.get("env", {}) | {
             "CLAUDE_CONFIG_DIR": sandbox, "CM_TAP_BIN": program, "CM_TAP_OUT": capture, "CM_TAP_SCENARIO": name}
+        if scenario.get("signed_out") is True:
+            env["CM_TAP_SIGNED_OUT"] = "1"
         api = Api(scenario["api"]) if "api" in scenario else None
         if api:
             env["ANTHROPIC_BASE_URL"] = api.url

@@ -18,7 +18,7 @@ rusqlite.workspace = true
 # Plays a recorded CLI trace for tests (`tests/fixtures/*-wire/`); the app never runs it.
 [[bin]]
 name = "ccm-replay"
-path = "src/bin/ccm-replay.rs"
+path = "src/bin/ccm-replay/main.rs"
 test = false
 
 # `ccm_core::testkit`: store layouts for other crates' tests (ccm-app's dry walks), from the shared store's testkit.

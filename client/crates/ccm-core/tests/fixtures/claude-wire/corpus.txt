@@ -1,0 +1,58 @@
+# Each recording in this folder, in one class. `scripts/sdk-wire.sh --check` (make claude-version, the upgrade gate)
+# holds every current recording to the installed claude, re-recorded from its recipe (scenarios/<name>.json,
+# scripts/record <name>); a historical one stays as recorded on an older claude, so the client keeps reading what that
+# claude wrote. `--structure` (make test) holds every recording to a class and every current one to its recipe.
+
+current queue-withdraw
+current regenerate-title
+current regenerate-title-signed-out
+current turn-mermaid
+
+historical activity-hooks
+historical activity-turn
+historical api-retry
+historical ask-multi
+historical ask-parts
+historical background
+historical code
+historical control
+historical errors-continue
+historical errors-overloaded
+historical errors-rate-limit
+historical errors-server
+historical errors-too-long
+historical interrupt-permission
+historical interrupt-question
+historical interrupt-queue-model
+historical interrupt-queued
+historical local-commands
+historical md
+historical model-settings
+historical perm-bash
+historical perm-edit
+historical question
+historical queue-failed
+historical queue-fold
+historical queue-named-stop
+historical queue-requeue
+historical queue-send-now
+historical queue-send-now-all
+historical queue-stop
+historical requests-elicit
+historical requests-guard
+historical requests-guard-agent
+historical requests-guard-wait
+historical requests-preview
+historical slash-commands
+historical slash-terminal-only
+historical subagent
+historical thinking
+historical tool-bash
+historical tool-edit
+historical tool-read
+historical tool-write
+historical tools-parallel
+historical turn-interrupt-text
+historical turn-reply
+historical two-requests
+historical usage-warning

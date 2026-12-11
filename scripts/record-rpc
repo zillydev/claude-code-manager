@@ -1,0 +1,461 @@
+#!/usr/bin/env -S python3 -I
+"""Records a `codex app-server` or `agy acp` recipe from a sandboxed home into the wire corpus the app's tests replay
+(client/crates/ccm-core/tests/fixtures/codex-wire/ and agy-wire/), writing the lines the app itself writes, so
+`ccm-replay --strict` can hold the app to them.
+
+  scripts/record-rpc RECIPE [--out PATH]
+  scripts/record-rpc --list
+
+Each recipe (RECIPES below) drives one or more processes (`a`, `b`, ...) as the app's translator does: the same
+requests, params and ids, each sent once what the app waits for has arrived. The trace is one record a line,
+{"dir": "out" | "in", "proc": NAME, "msg": LINE}, in the order the lines were written and read.
+
+Codex runs on a throwaway CODEX_HOME (removed afterwards) signed in from a copy of ~/.codex/auth.json with an empty
+refresh token, beside a fresh config.toml (kb agents/codex-sandbox-home-auth.md); ~/.codex is only read. Its
+companions are written beside the trace when the recipe names them: a thread's rollout (`<name>.rollout.jsonl`, a
+second thread's `<name>.rollout-b.jsonl`) and session_index.jsonl (`<name>.index.jsonl`). agy runs in the agents' agy home (scripts/real-agy.sh claim, and
+release on every exit), never ~/.gemini.
+
+Paths become /sandbox/... (the Codex home /sandbox/codex-home, its work folder /sandbox/work, the agy home /sandbox), the
+host name sandbox-host, installation ids a fixed uuid and IANA time zones UTC; a trace naming the user, the home folder or the host name
+after that is refused and nothing is written. OUT is replaced by a rename only when the recipe ran to its end.
+"""
+
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+FIXTURES = os.path.join(CHECKOUT, "client", "crates", "ccm-core", "tests", "fixtures")
+TIMEOUT = 240
+# How long a process has, once its stdin closes, to exit and close its stdout.
+CLOSE_TIMEOUT = 30
+CLIENT = {"name": "claude-code-manager", "version": "0.0.1"}
+ZERO_UUID = "00000000-0000-4000-8000-000000000000"
+# An IANA time zone names a place.
+ZONE = re.compile(r"\b(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_+-]+(?:/[A-Za-z_]+)?")
+# The prompt ids the app's tests hand back after a crash, and another client's row beside them.
+OURS = "5e55a000-0000-4000-8000-00000000c0de"
+ELSEWHERE = "7e1e0000-0000-4000-8000-00000000e15e"
+SLOW = "Run the shell command `sleep 8` first, then reply in one short line listing every message I sent you."
+QUICK = "Without using any tool, reply with just: ok"
+
+
+def die(msg, code=1):
+    print(f"record-rpc: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+class Proc:
+    """One CLI process: every line written and read is recorded in order, read lines also queued for waits."""
+
+    def __init__(self, trace, name, argv, env, cwd, jsonrpc):
+        self.trace, self.name, self.jsonrpc = trace, name, jsonrpc
+        self.p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=open(os.path.join(trace.scratch, f"stderr-{name}"), "w"),
+                                  start_new_session=True)
+        self.next_id, self.seen, self.taken, self.lines = 0, [], set(), queue.Queue()
+        # The first stdout line that is not a JSON object: the CLI said something the wire has no place for.
+        self.bad = None
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for raw in self.p.stdout:
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                msg = None
+            if not isinstance(msg, dict):
+                self.bad = self.bad or raw[:200]
+                continue
+            self.trace.add("in", self.name, msg)
+            self.lines.put(msg)
+        self.lines.put(None)
+
+    def sound(self):
+        if self.bad is not None:
+            die(f"{self.name}: a stdout line that is no JSON object: {self.bad!r}")
+
+    def send(self, msg):
+        msg = {"jsonrpc": "2.0", **msg} if self.jsonrpc else msg
+        self.trace.add("out", self.name, msg)
+        self.p.stdin.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
+        self.p.stdin.flush()
+
+    def request(self, method, params):
+        self.next_id += 1
+        self.send({"id": self.next_id, "method": method, "params": params})
+        return self.next_id
+
+    def notify(self, method):
+        self.send({"method": method})
+
+    def wait(self, match, what, timeout=TIMEOUT):
+        """The first line read and not yet taken by another wait that `match` accepts."""
+        deadline = time.monotonic() + timeout
+        n = 0
+        while True:
+            self.sound()
+            for n in range(n, len(self.seen)):
+                if n not in self.taken and match(self.seen[n]):
+                    self.taken.add(n)
+                    return self.seen[n]
+            n = len(self.seen)
+            try:
+                msg = self.lines.get(timeout=max(deadline - time.monotonic(), 0))
+            except queue.Empty:
+                die(f"{self.name}: no {what} within {timeout} s")
+            if msg is None:
+                die(f"{self.name}: the process ended before {what}")
+            self.seen.append(msg)
+
+    def answer(self, rid):
+        """The result of request `rid`."""
+        found = self.wait(lambda m: m.get("id") == rid and "method" not in m, f"the answer to {rid}")
+        if "error" in found:
+            die(f"{self.name}: request {rid} refused: {found['error']}")
+        return found["result"]
+
+    def event(self, method, when=lambda p: True):
+        return self.wait(lambda m: m.get("method") == method and when(m.get("params") or {}), method)["params"]
+
+    def close(self):
+        """Closes stdin as the app's host does; within one deadline the process must exit 0 and its stdout close (no
+        child left holding it), every line it wrote being a JSON object."""
+        self.p.stdin.close()
+        deadline = time.monotonic() + CLOSE_TIMEOUT
+        try:
+            code = self.p.wait(timeout=CLOSE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            die(f"{self.name}: still running {CLOSE_TIMEOUT} s after its stdin closed")
+        while True:
+            try:
+                if self.lines.get(timeout=max(deadline - time.monotonic(), 0)) is None:
+                    break
+            except queue.Empty:
+                die(f"{self.name}: its stdout still open {CLOSE_TIMEOUT} s after its stdin closed")
+        self.sound()
+        if code != 0:
+            die(f"{self.name}: exited {code}")
+
+    def kill(self):
+        """SIGKILLs the process group, whether or not its leader is gone, so no child of it outlives the recording."""
+        try:
+            os.killpg(self.p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+class Trace:
+    def __init__(self, scratch):
+        self.scratch, self.records, self.lock = scratch, [], threading.Lock()
+
+    def add(self, direction, proc, msg):
+        with self.lock:
+            self.records.append({"dir": direction, "proc": proc, "msg": msg})
+
+
+# Codex ------------------------------------------------------------------------------------------------------------
+
+def codex_home(scratch):
+    """A CODEX_HOME signed in without a refresh token, and a config that runs nothing of the user's."""
+    real = os.path.expanduser("~/.codex/auth.json")
+    try:
+        auth = json.load(open(real))
+    except (OSError, ValueError):
+        die("no Codex sign-in to copy (~/.codex/auth.json): the user signs in once with `codex login`")
+    auth.setdefault("tokens", {})["refresh_token"] = ""
+    auth["last_refresh"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    home = os.path.join(scratch, "codex-home")
+    os.makedirs(home)
+    fd = os.open(os.path.join(home, "auth.json"), os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(auth, f)
+    with open(os.path.join(home, "config.toml"), "w") as f:
+        f.write('model = "gpt-6.2-sol"\nmodel_reasoning_effort = "low"\ncli_auth_credentials_store = "file"\n')
+    return home
+
+
+def codex(trace, name, home, work):
+    keep = ("PATH", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env |= {"CODEX_HOME": home, "HOME": os.path.join(trace.scratch, "home"), "TZ": "UTC"}
+    os.makedirs(env["HOME"], exist_ok=True)
+    return Proc(trace, name, ["codex", "app-server", "--stdio"], env, work, jsonrpc=False)
+
+
+POLICY = {"approvalPolicy": "never", "sandbox": "danger-full-access", "approvalsReviewer": "user"}
+
+
+def codex_open(p, open_method, params):
+    """The app's start: `initialize`, then `initialized`, `model/list` and the open at once; once the thread is open
+    `thread/queue/list`. The open's answer, and the queue list's id."""
+    p.answer(p.request("initialize", {"clientInfo": CLIENT, "capabilities": {"experimentalApi": True}}))
+    p.notify("initialized")
+    models = p.request("model/list", {})
+    opened = p.answer(p.request(open_method, {**POLICY, **params}))
+    listed = p.request("thread/queue/list", {"threadId": opened["thread"]["id"]})
+    p.answer(models)
+    return opened, listed
+
+
+def turn_start(p, opened, text, client):
+    params = {"threadId": opened["thread"]["id"], "input": [{"type": "text", "text": text}], "clientUserMessageId": client}
+    params |= {k: opened[r] for k, r in (("model", "model"), ("effort", "reasoningEffort")) if opened.get(r)}
+    return p.request("turn/start", params)
+
+
+def turn_done(p, thread):
+    return p.event("turn/completed", lambda q: q.get("threadId") == thread)
+
+
+def resume_queued(ours, resent):
+    """Process a starts a thread and queues `ours` and another client's row behind a running turn, then its stdin
+    closes; process b resumes the thread as the app's next host does after a crash: it lists the queue to its last
+    page, sends the prompt that started it (`resent`), takes exactly the listed rows naming `ours` off, and the turn
+    runs."""
+    def recipe(rec):
+        a = rec.codex("a")
+        opened, listed = codex_open(a, "thread/start", {"cwd": rec.work})
+        thread = opened["thread"]["id"]
+        a.answer(listed)
+        a.answer(turn_start(a, opened, SLOW, str(uuid.uuid4())))
+        a.event("turn/started")
+        for n, client in enumerate([*ours, ELSEWHERE]):
+            a.answer(a.request("thread/queue/add", {"threadId": thread, "clientUserMessageId": client,
+                                                   "input": [{"type": "text", "text": f"queued {n} when it crashed"}]}))
+        a.close()
+
+        b = rec.codex("b")
+        opened, listed = codex_open(b, "thread/resume", {"threadId": thread, "excludeTurns": True})
+        turn_start(b, opened, resent, str(uuid.uuid4()))
+        rows, page = [], b.answer(listed)
+        while True:
+            rows += [r for r in page.get("data") or [] if r.get("clientUserMessageId") in ours]
+            if not page.get("nextCursor"):
+                break
+            page = b.answer(b.request("thread/queue/list", {"threadId": thread, "cursor": page["nextCursor"]}))
+        if len(rows) != len(ours):
+            die(f"b: the resumed queue lists {len(rows)} of our {len(ours)} rows")
+        deletes = [b.request("thread/queue/delete", {"threadId": thread, "queuedSubmissionId": r["id"]}) for r in rows]
+        for rid in deletes:
+            b.answer(rid)
+        turn_done(b, thread)
+        b.close()
+        rec.rollout(thread)
+    return recipe
+
+
+def title(rec):
+    """Process a opens a new thread whose first prompt the app names (`thread/name/set`) while its turn runs; process
+    b opens another whose turn ends unnamed, and process c archives it, as Delete's one-shot `codex` does."""
+    a = rec.codex("a")
+    opened, listed = codex_open(a, "thread/start", {"cwd": rec.work})
+    thread = opened["thread"]["id"]
+    a.answer(listed)
+    turn_start(a, opened, QUICK, str(uuid.uuid4()))
+    a.event("turn/started")
+    a.answer(a.request("thread/name/set", {"threadId": thread, "name": "Rune client open snapshot wait"}))
+    a.event("thread/name/updated")
+    turn_done(a, thread)
+    a.close()
+    rec.rollout(thread)
+    rec.companion("session_index.jsonl", "index")
+
+    b = rec.codex("b")
+    opened, listed = codex_open(b, "thread/start", {"cwd": rec.work})
+    other = opened["thread"]["id"]
+    b.answer(listed)
+    turn_start(b, opened, QUICK, str(uuid.uuid4()))
+    turn_done(b, other)
+    b.close()
+    rec.rollout(other, "rollout-b")
+
+    c = rec.codex("c")
+    c.answer(c.request("initialize", {"clientInfo": CLIENT, "capabilities": {"experimentalApi": True}}))
+    c.notify("initialized")
+    c.answer(c.request("thread/archive", {"threadId": other}))
+    c.close()
+
+
+# agy --------------------------------------------------------------------------------------------------------------
+
+def agy(trace, name, home, work):
+    env = {k: v for k, v in os.environ.items()
+           if not re.match(r"(AGY_|GEMINI_|ANTIGRAVITY_|CLAUDE|GOOGLE_)", k)}
+    env |= {"HOME": home, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"}
+    return Proc(trace, name, ["agy", "acp", "--disable-telemetry"], env, work, jsonrpc=True)
+
+
+def agy_init(p):
+    caps = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "elicitation": {"form": {}}}
+    return p.answer(p.request("initialize", {"protocolVersion": 1, "clientCapabilities": caps, "clientInfo": CLIENT}))
+
+
+def acp_resume(rec):
+    """Process a opens a session and runs one turn; process b resumes it as the app's host does (`session/resume`)
+    and its stdin closes."""
+    a = rec.agy("a")
+    agy_init(a)
+    session = a.answer(a.request("session/new", {"cwd": rec.work, "mcpServers": []}))["sessionId"]
+    a.answer(a.request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": QUICK}]}))
+    a.close()
+    b = rec.agy("b")
+    agy_init(b)
+    b.answer(b.request("session/resume", {"sessionId": session, "cwd": rec.work, "mcpServers": []}))
+    b.wait(lambda m: m.get("params", {}).get("update", {}).get("sessionUpdate") == "available_commands_update",
+           "the resumed session's commands")
+    b.close()
+
+
+# name: (CLI, recipe)
+RECIPES = {
+    # The box got the one prompt back and Enter sends it again.
+    "resume-queued-0.175.0": ("codex", resume_queued([OURS], "queued 0 when it crashed")),
+    "resume-queued-65-0.175.0": ("codex", resume_queued([f"5e55a000-0000-4000-8000-0000000{n:05}" for n in range(65)], "carry on")),
+    "title-0.175.0": ("codex", title),
+    "acp-resume-1.5.27": ("agy", acp_resume),
+}
+
+
+class Recording:
+    def __init__(self, cli, scratch, lane=None):
+        self.cli, self.scratch, self.trace, self.procs = cli, scratch, Trace(scratch), []
+        self.companions = {}
+        if cli == "codex":
+            self.home, self.work = codex_home(scratch), os.path.join(scratch, "work")
+            os.makedirs(self.work)
+            self.paths = [(self.home, "/sandbox/codex-home"), (self.work, "/sandbox/work"),
+                          (os.path.join(scratch, "home"), "/sandbox/home")]
+        else:
+            # A workspace of this run's own in the lane, recorded under the one name the tests edit.
+            os.makedirs(os.path.join(lane, "workspace"), exist_ok=True)
+            self.home, self.work = lane, tempfile.mkdtemp(prefix="acp-record-", dir=os.path.join(lane, "workspace"))
+            self.paths = [(self.work, "/sandbox/workspace/acp-record"), (lane, "/sandbox")]
+
+    def codex(self, name):
+        self.procs.append(codex(self.trace, name, self.home, self.work))
+        return self.procs[-1]
+
+    def agy(self, name):
+        self.procs.append(agy(self.trace, name, self.home, self.work))
+        return self.procs[-1]
+
+    def rollout(self, thread, kind="rollout"):
+        found = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(self.home, "sessions")) for f in fs
+                 if f.endswith(f"-{thread}.jsonl")]
+        if len(found) != 1:
+            die(f"no single rollout of {thread}: {found}")
+        self.companions[kind] = open(found[0]).read()
+
+    def companion(self, name, kind):
+        self.companions[kind] = open(os.path.join(self.home, name)).read()
+
+    def scrub(self, text):
+        # The longest form first: a resolved /private/var/... holds /var/..., and the lane holds its workspace.
+        forms = [(form, to) for path, to in self.paths for form in {path, os.path.realpath(path)}]
+        for form, to in sorted(forms, key=lambda f: len(f[0]), reverse=True):
+            text = text.replace(form, to)
+        text = ZONE.sub("UTC", text)
+        host = socket.gethostname()
+        text = re.sub(r'"(serverName)": "[^"]*"', r'"\1": "sandbox-host"', text)
+        text = re.sub(r'"(installationId)": "[^"]*"', rf'"\1": "{ZERO_UUID}"', text)
+        for name, value in (("home folder", os.path.expanduser("~")), ("host name", host.split(".")[0]),
+                            ("login", os.environ.get("USER", ""))):
+            if value and len(value) > 3 and value in text:
+                die(f"the {name} is still in the trace after scrubbing; nothing written")
+        return text
+
+
+def agy_lane(real_agy):
+    """The agents' agy home, resolved: absolute, and neither the real home, nor in or around the real ~/.gemini, so
+    agy run on it never reads or writes the user's own."""
+    lane = subprocess.run([real_agy, "path"], capture_output=True, text=True).stdout.strip()
+    if not lane or not os.path.isabs(lane):
+        die(f"the agy lane's path is not absolute: {lane!r}")
+    lane, home = os.path.realpath(lane), os.path.realpath(os.path.expanduser("~"))
+    gemini = os.path.join(home, ".gemini")
+    inside = lambda path, root: path == root or path.startswith(root + os.sep)
+    if inside(home, lane) or inside(lane, gemini) or inside(gemini, lane):
+        die(f"the agy lane {lane} would put agy on the real ~/.gemini")
+    return lane
+
+
+def staged(texts, trace):
+    """Each of `texts` (path to text) written beside its path and read back: JSON lines, at least one, and every row of
+    the trace a direction, process and line. The staged paths; on a failure nothing is left staged."""
+    done = {}
+    try:
+        for path, text in texts.items():
+            done[path] = tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                f.write(text)
+            with open(tmp) as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+            if not rows:
+                raise ValueError(f"{path}: nothing recorded")
+            wire = lambda r: r.get("dir") in ("in", "out") and isinstance(r.get("msg"), dict) and isinstance(r.get("proc"), str)
+            if path == trace and not all(wire(r) for r in rows):
+                raise ValueError(f"{path}: a row that is no wire line")
+        return done
+    except (OSError, ValueError) as e:
+        for tmp in done.values():
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        die(f"nothing written: {e}")
+
+
+def main(argv):
+    if argv == ["--list"]:
+        print("\n".join(RECIPES))
+        return
+    if not argv or argv[0] not in RECIPES or len(argv) not in (1, 3) or (len(argv) == 3 and argv[1] != "--out"):
+        die(__doc__.split("\n\n")[1] + "\n\nrecipes: " + ", ".join(RECIPES), 2)
+    name = argv[0]
+    cli, recipe = RECIPES[name]
+    out = argv[2] if len(argv) == 3 else os.path.join(FIXTURES, f"{cli}-wire", f"{name}.jsonl")
+    if not out.endswith(".jsonl"):
+        die(f"--out must name a .jsonl file: {out}", 2)
+    real_agy = os.path.join(CHECKOUT, "scripts", "real-agy.sh")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda s, _f: sys.exit(128 + s))
+    scratch = tempfile.mkdtemp(prefix="record-rpc-")
+    claimed, rec = False, None
+    try:
+        lane = agy_lane(real_agy) if cli == "agy" else None
+        if lane:
+            if subprocess.run([real_agy, "claim", "--pid", str(os.getpid())]).returncode != 0:
+                die("the agy lane is not free (scripts/real-agy.sh status)")
+            claimed = True
+        rec = Recording(cli, scratch, lane)
+        recipe(rec)
+        stem = out.removesuffix(".jsonl")
+        texts = {out: rec.scrub("".join(json.dumps(r) + "\n" for r in rec.trace.records))}
+        for kind, text in rec.companions.items():
+            texts[f"{stem}.{kind}.jsonl"] = rec.scrub(text)
+        for path, tmp in staged(texts, out).items():
+            os.replace(tmp, path)
+            print(f"record-rpc: {name}: {texts[path].count(chr(10))} lines -> {path}")
+    finally:
+        for p in rec.procs if rec else []:
+            p.kill()
+        # The run's workspace goes while the lane is still this run's.
+        if cli == "agy" and rec:
+            shutil.rmtree(rec.work, ignore_errors=True)
+        if claimed:
+            subprocess.run([real_agy, "release"])
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

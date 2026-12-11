@@ -1,5 +1,5 @@
-//! The translator replaying real `agy acp` 1.5.22 sessions recorded on the agents' lane (`tests/fixtures/agy-wire/`,
-//! the sandbox home scrubbed to `/sandbox`). The recorder's own writes become the matching `DriverInput`s, its ids are
+//! The translator replaying real `agy acp` 1.5.22 sessions and a 1.5.27 resume recorded on the agents' lane
+//! (`tests/fixtures/agy-wire/`, the sandbox home scrubbed to `/sandbox`; `scripts/record-rpc acp-resume-1.5.27`). The recorder's own writes become the matching `DriverInput`s, its ids are
 //! mapped to the translator's, and every reply the translator writes to agy is compared with the recorded one.
 
 use std::collections::HashMap;
@@ -209,6 +209,20 @@ fn a_recorded_resume_attaches_without_replay() {
     assert!(turn_ends(&run.events).is_empty());
     let (recorded, ours) = requests("acp-session.jsonl", "b", &run.written);
     assert_eq!((ours.len(), ours), (1, recorded), "session/resume with the recorded sessionId, cwd and mcpServers");
+}
+
+/// agy 1.5.27's second process resumes the session its first opened and ran a turn in: the translator writes the
+/// same `session/resume` and attaches to the session agy names, with its title, without replaying the turn.
+#[test]
+fn a_current_agy_resume_attaches_without_replay() {
+    let run = replay("acp-resume-1.5.27.jsonl", "b", true);
+    let (recorded, ours) = requests("acp-resume-1.5.27.jsonl", "b", &run.written);
+    assert_eq!((ours.len(), ours), (1, recorded), "session/resume with the recorded sessionId, cwd and mcpServers");
+    let info = run.events.iter().find_map(|e| if let ChatEvent::Info { info } = e { Some(info) } else { None });
+    let info = info.unwrap_or_else(|| panic!("no Info: {:?}", run.events));
+    assert_eq!((info.version.as_deref(), info.session.as_ref().map(|s| s.as_str())), (Some("1.5.27"), Some(super::RESUMED)));
+    assert!(!info.models.is_empty(), "the resume lists the models a session can be set to");
+    assert!(turn_ends(&run.events).is_empty());
 }
 
 #[test]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The recording tools on scratch data: scripts/sdk-wire.sh on a made-up SDK package, scripts/sanitize on captures with
+# The recording tools on scratch data: scripts/sdk-wire.sh on a made-up SDK package and its upgrade gate on a made-up
+# corpus, scripts/sanitize on captures with
 # planted personal data, scripts/claude-tap and scripts/record driving a small claude stand-in on a scratch config dir,
 # then real captures replayed through claude-tap, record and sanitize into both consumers (scripts/wire-check), and
 # wire-check's CLI-upgrade canary on the replayer.
@@ -83,6 +84,83 @@ check(r.returncode != 0 and "brand_new_request" in r.stderr, f"a request subtype
 open(os.path.join(pkg, "sdk.d.ts"), "w").write(DTS.replace("subtype: 'status';", "subtype: string;"))
 r = run(os.path.join(checkout, "scripts", "sdk-wire.sh"), "--from", pkg, "--out", out)
 check(r.returncode != 0 and "not a string literal: string" in r.stderr, f"a non-literal member fails: {r.stderr}")
+
+# --- sdk-wire.sh's upgrade gate on a made-up corpus ---
+part = "claude-version"
+corpus = os.path.join(tmp, "corpus")
+os.makedirs(os.path.join(corpus, "scenarios"))
+
+
+def recording(name, claude):
+    with open(os.path.join(corpus, name + ".jsonl"), "w") as f:
+        f.write(json.dumps({"t": 0, "meta": {"claude": claude}}) + "\n")
+
+
+def gate(*flags):
+    return run(os.path.join(checkout, "scripts", "sdk-wire.sh"), *flags, "--corpus", corpus, "--claude", "2.1.9")
+
+
+open(os.path.join(corpus, "sdk-wire.txt"), "w").write("# @anthropic-ai/claude-agent-sdk 0.3.9, claude 2.1.9\n")
+open(os.path.join(corpus, "corpus.txt"), "w").write("# classes\ncurrent fresh\nhistorical old\n")
+recording("fresh", "2.1.9")
+recording("old", "2.1.1")
+open(os.path.join(corpus, "scenarios", "fresh.json"), "w").write("{}")
+r = gate("--check")
+check(r.returncode == 0 and "1 current recordings are for claude 2.1.9" in r.stdout and "claude 2.1.1: 1 recordings" in r.stdout,
+      f"a current recording on the claude checked and a historical one on an older pass: {r.stdout} {r.stderr}")
+recording("stray", "2.1.9")
+r = gate("--structure")
+check(r.returncode == 1 and "stray.jsonl is in no class" in r.stdout, f"an unclassified recording fails: {r.stdout}")
+os.remove(os.path.join(corpus, "stray.jsonl"))
+os.remove(os.path.join(corpus, "scenarios", "fresh.json"))
+r = gate("--structure")
+check(r.returncode == 1 and "current fresh: no recipe" in r.stdout, f"a current recording with no recipe fails: {r.stdout}")
+open(os.path.join(corpus, "scenarios", "fresh.json"), "w").write("{}")
+open(os.path.join(corpus, "corpus.txt"), "a").write("current gone\n")
+open(os.path.join(corpus, "scenarios", "gone.json"), "w").write("{}")
+r = gate("--check")
+check(r.returncode == 1 and "current gone: no gone.jsonl" in r.stdout, f"a missing current recording fails: {r.stdout}")
+open(os.path.join(corpus, "corpus.txt"), "w").write("current fresh\nhistorical old\n")
+recording("fresh", "2.1.8")
+r = gate("--structure")
+check(r.returncode == 0, f"--structure holds no recording to a claude: {r.stdout} {r.stderr}")
+r = gate("--check")
+check(r.returncode == 1 and "fresh.jsonl: claude 2.1.8; installed: claude 2.1.9" in r.stdout and "re-record fresh" in r.stderr,
+      f"a current recording on another claude fails the gate: {r.stdout} {r.stderr}")
+recording("fresh", "2.1.9")
+open(os.path.join(corpus, "fresh.jsonl"), "a").write('{"stdout": "cut short\n')
+r = gate("--structure")
+check(r.returncode == 1 and "current fresh.jsonl:" in r.stdout, f"a current recording with a line that is not JSON fails: {r.stdout}")
+recording("fresh", "2.1.9")
+open(os.path.join(corpus, "scenarios", "fresh.json"), "w").write("{")
+r = gate("--structure")
+check(r.returncode == 1 and "its recipe is not JSON" in r.stdout, f"a current recording whose recipe is not JSON fails: {r.stdout}")
+
+# --- record-rpc refuses what names no recording before it runs anything ---
+part = "record-rpc"
+RECORD_RPC = os.path.join(checkout, "scripts", "record-rpc")
+for argv, said in ((["resume-queued-0.175.0", "--out", os.path.join(tmp, "trace.json")], ".jsonl"), (["no-such-recipe"], "recipes:")):
+    r = run(RECORD_RPC, *argv)
+    check(r.returncode == 2 and said in r.stderr, f"record-rpc {argv} is refused: {r.returncode} {r.stderr}")
+
+# --- wire-check on captures that are none, and on hostless title runs ---
+part = "wire-check-captures"
+WIRE_CHECK = os.path.join(checkout, "scripts", "wire-check")
+titled = os.path.join(checkout, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
+r = run(WIRE_CHECK, "/dev/null")
+check(r.returncode == 1 and "an empty capture" in r.stderr, f"an empty capture fails: {r.stderr}")
+cut = os.path.join(tmp, "cut.jsonl")
+open(cut, "w").write(open(os.path.join(titled, "regenerate-title.jsonl")).read() + "{not json\n")
+r = run(WIRE_CHECK, cut)
+check(r.returncode == 1 and "not a capture" in r.stderr, f"a capture with a line that is not JSON fails: {r.stderr}")
+r = run(WIRE_CHECK, os.path.join(titled, "regenerate-title.jsonl"), os.path.join(titled, "regenerate-title-signed-out.jsonl"))
+check(r.returncode == 0 and r.stdout.count("its answers hold") == 2, f"the recorded title runs hold: {r.stdout} {r.stderr}")
+titled_out = os.path.join(tmp, "titled-signed-out.jsonl")
+open(titled_out, "w").write(open(os.path.join(titled, "regenerate-title-signed-out.jsonl")).read()
+                            .replace('\\"title\\":null', '\\"title\\":\\"Made up\\"'))
+check("Made up" in open(titled_out).read(), "the tampered capture names a title")
+r = run(WIRE_CHECK, titled_out)
+check(r.returncode == 1 and "signed out, yet titled 'Made up'" in r.stderr, f"a signed-out title run with a title fails: {r.stderr}")
 
 # --- sanitize ---
 part = "sanitize"
@@ -638,6 +716,22 @@ cases = [
 real = shutil.which("claude")
 if real:
     cases.append(("the real claude off the lane", base_env | {"CM_TAP_BIN": real}, work, "lane"))
+    # A signed-out recording's fence holds before claude runs: a config dir holding a sign-in is never signed out.
+    signed = os.path.join(tmp, "signed-in-config")
+    os.makedirs(signed, exist_ok=True)
+    open(os.path.join(signed, ".credentials.json"), "w").write("{}")
+    cases.append(("the real claude signed out on a signed-in config dir",
+                  base_env | {"CM_TAP_BIN": real, "CM_TAP_SIGNED_OUT": "1", "CLAUDE_CONFIG_DIR": signed}, work, "no sign-in"))
+    fresh = os.path.join(tmp, "fresh-config")
+    os.makedirs(fresh, exist_ok=True)
+    cases.append(("the real claude signed out beside a sign-in token", base_env | {
+        "CM_TAP_BIN": real, "CM_TAP_SIGNED_OUT": "1", "CLAUDE_CONFIG_DIR": fresh, "CLAUDE_CODE_OAUTH_TOKEN": "planted"}, work, "no sign-in"))
+# Signed out is checked whatever the program, so a PATH that makes claude look like a stand-in skips nothing.
+used = os.path.join(tmp, "used-config")
+os.makedirs(used, exist_ok=True)
+open(os.path.join(used, ".claude.json"), "w").write("{}")
+cases.append(("a stand-in signed out on a used config dir",
+              base_env | {"CM_TAP_BIN": STUB, "CM_TAP_SIGNED_OUT": "1", "CLAUDE_CONFIG_DIR": used}, work, "fresh, empty"))
 for what, env, cwd, said in cases:
     r = run(TAP, "-p", "--session-id", str(uuid.uuid4()), env=env | {"CM_TAP_OUT": refused_out}, cwd=cwd, input="")
     check(r.returncode == 2 and said in r.stderr and not os.path.exists(refused_out), f"{what} is refused: {r.returncode} {r.stderr}")
@@ -663,6 +757,11 @@ check(r.returncode == 0, f"stdin from /dev/null is no stdin, not a crash: {r.ret
 # --- record, driving the stand-in ---
 part = "record"
 RECORD = os.path.join(checkout, "scripts", "record")
+signed_out = os.path.join(tmp, "signed-out-with-key.json")
+json.dump({"signed_out": True, "env": {"ANTHROPIC_API_KEY": "planted"}, "steps": []}, open(signed_out, "w"))
+r = run(RECORD, signed_out, "--out", os.path.join(tmp, "never.jsonl"))
+check(r.returncode != 0 and "ANTHROPIC_API_KEY" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
+      f"a signed-out recipe setting a credential is refused before anything runs: {r.returncode} {r.stderr}")
 scenario = os.path.join(tmp, "ask-then-stop.json")
 json.dump({"files": {"notes.txt": "alpha\\n"}, "steps": [
     {"send": "request", "request": {"subtype": "set_model", "model": "haiku"}},
@@ -1153,5 +1252,5 @@ check(canary_run.returncode == 128 + 15 and not left and replaying == 1 and "Tra
 
 if failures:
     raise SystemExit(f"fidelity_test: {len(failures)} failed")
-print("fidelity_test: sdk-wire, sanitize, claude-tap, record, pipeline, canary: all passed")
+print("fidelity_test: sdk-wire, claude-version, record-rpc, wire-check-captures, sanitize, claude-tap, record, pipeline, canary: all passed")
 PY

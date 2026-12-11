@@ -11,8 +11,10 @@ file lines with "path" relative to the project dir, after a first line {"t": 0, 
   CM_TAP_SCENARIO  meta.scenario
 
 It runs the real `claude` only in this checkout's lane (scripts/real-claude.sh claimed here, CLAUDE_CONFIG_DIR its
-sandbox) and any other program as a stand-in, and refuses a CLAUDE_CONFIG_DIR that is not a sandbox and a cwd that is
-the home directory or above it.
+sandbox), or signed out (CM_TAP_SIGNED_OUT=1, checked whatever the program: a fresh, empty config dir apart from the
+lane, no credential variable, and `claude auth status` under the run's environment saying signed out), and any other
+program as a stand-in; it refuses a CLAUDE_CONFIG_DIR that is not a sandbox
+and a cwd that is the home directory or above it.
 
 meta.claude is the version the program reports in its first line carrying `claude_code_version`, so the tap holds
 its first lines until that one arrives. meta.env keeps CLAUDE*, ANTHROPIC* and CM_* variables, never one naming a
@@ -111,13 +113,35 @@ def refusal(program, config, cwd):
     for home in {real_home(), os.environ.get("HOME") or real_home()}:
         if identity(os.path.realpath(cwd)) in map(identity, lineage(os.path.realpath(home))):
             return "the cwd must not be the home directory or one above it"
+    lane = lane_sandbox()
+    # Asked for, a signed-out recording is checked whatever the program is, so no PATH makes claude a stand-in here:
+    # a fresh, empty config dir apart from the lane, then no sign-in under the run's own environment.
+    if os.environ.get("CM_TAP_SIGNED_OUT") == "1":
+        if (lane and same(config, lane)) or not os.path.isdir(config) or os.listdir(config):
+            return "a signed-out recording runs claude only on a fresh, empty config dir with no sign-in"
+        if signed_in(program, config):
+            return "a signed-out recording runs claude only on a config dir with no sign-in, and this one has one"
+        return None
     if not is_real_claude(program):
         return None
-    lane = lane_sandbox()
     # The lane's path first: it is cheap, and `status` runs claude to check the login.
     if not lane or not same(config, lane) or not (holder := lane_holder()) or not same(holder, CHECKOUT):
         return "the real claude runs only on the lane's sandbox while this checkout holds it (scripts/real-claude.sh)"
     return None
+
+
+def signed_in(program, config):
+    """Whether program, run with this environment on config, could be signed in: a credential in a CLAUDE* or
+    ANTHROPIC* variable (CLAUDE_CODE_OAUTH_TOKEN signs in any config dir), or `auth status` saying loggedIn, read from
+    that field alone; an answer that cannot be read counts as signed in."""
+    if any(KEPT_ENV.match(k) and SECRET.search(k) for k in os.environ):
+        return True
+    env = os.environ | {"CLAUDE_CONFIG_DIR": config}
+    try:
+        r = subprocess.run([program, "auth", "status"], capture_output=True, text=True, env=env, timeout=60)
+        return json.loads(r.stdout or "{}").get("loggedIn") is not False
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return True
 
 
 def session_id(args):

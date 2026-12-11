@@ -15,7 +15,7 @@ help:
 	  perf "the app's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
 	  install 'make app, then install it into /Applications (your own terminal only)' \
-	  claude-version 'check the SDK wire recordings match the installed claude' \
+	  claude-version 'the upgrade gate: sdk-wire.txt and the current recordings match the installed claude' \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output' \
 	  test-client-live 'make test-live' \
@@ -41,10 +41,12 @@ test: lint
 	bash scripts/tests/land_test.sh
 	bash scripts/tests/make_help_test.sh </dev/null
 	python3 -B scripts/tests/check_test.py
-	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the recordings are not from the installed claude"
+	scripts/sdk-wire.sh --structure
+	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the current recordings are not from the installed claude"
 	@+$(MAKE) --no-print-directory test-client
 
-# Fails when sdk-wire.txt or a recording is for another claude than the installed one.
+# The upgrade gate: fails when sdk-wire.txt or a current recording (claude-wire/corpus.txt) is for another claude than
+# the installed one, or a current recording or its recipe is missing; historical recordings stay as recorded.
 claude-version:
 	scripts/sdk-wire.sh --check
 

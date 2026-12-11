@@ -1,0 +1,23 @@
+{
+  "description": "A hostless title run (the app's Regenerate title and a Codex session's first prompt): generate_session_title on a signed-in claude, answered with a title",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence"
+  ],
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "request",
+      "request": {
+        "subtype": "generate_session_title",
+        "description": "Opening request: Fix the flaky open snapshot wait in the Rune client tests\n\nLatest reply: The wait now polls the view until the snapshot lands.",
+        "persist": false
+      }
+    }
+  ]
+}

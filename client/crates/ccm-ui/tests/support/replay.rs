@@ -1,7 +1,7 @@
 //! The CLIs a `TestApp` runs: `ccm-replay` playing a recorded trace from `ccm-core/tests/fixtures/`, chosen per session
 //! (the `--resume`/`--session-id` it is started with), for a run with no session, or for any session, each hold released through its own FIFO and
 //! every line it reads kept in `stdin-<who>.log` beside the scripts (`TestApp::wire`). A session no trace names starts
-//! nothing (`exit 1`), as `/usr/bin/false` did.
+//! nothing (`exit 1`), as `/usr/bin/false` did. A play may hand the runs after its first to another (`Replay::then`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,14 @@ pub struct Replay {
     flags: Vec<String>,
     holds: Vec<String>,
     edits: Vec<(String, String)>,
+    then: Option<Box<Replay>>,
 }
 
 impl Replay {
     /// `trace` under the fixture root, without `.jsonl` (`claude-wire/turn-reply`, `agy-wire/acp-session`), or an
     /// absolute path to a trace a test wrote.
     pub fn new(trace: &str) -> Replay {
-        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), edits: Vec::new() }
+        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), edits: Vec::new(), then: None }
     }
 
     /// Plays the trace with every `from` made `to`, a copy written beside the scripts: a field the CLI sends but no
@@ -40,9 +41,15 @@ impl Replay {
         self
     }
 
+    /// Plays only the first run of its CLI; every later run plays `next`: Codex's model probe, then its host.
+    pub fn then(mut self, next: Replay) -> Replay {
+        self.then = Some(Box::new(next));
+        self
+    }
+
     /// Whether it writes to the session file (`--append`).
     pub(super) fn appends(&self) -> bool {
-        self.flags.iter().any(|f| f == "--append")
+        self.flags.iter().any(|f| f == "--append") || self.then.as_ref().is_some_and(|t| t.appends())
     }
 
     /// `ccm-replay`'s other flags, as its usage names them (`--exit-code 1 --after result`).
@@ -71,7 +78,6 @@ pub enum For {
 /// the per-session scripts they pick from, and a FIFO per hold. Returns each hold's FIFO by name. A `codex` no play
 /// names exits at once, so no test ever reaches the installed one.
 pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, PathBuf> {
-    let bin = replay_bin();
     let scripts = dir.join("plays");
     std::fs::create_dir_all(&scripts).unwrap_or_else(|e| panic!("{}: {e}", scripts.display()));
     let mut fifos = BTreeMap::new();
@@ -83,24 +89,21 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
             For::Agy => "agy".to_owned(),
             For::Codex => "codex".to_owned(),
         };
-        let trace = if play.trace.starts_with('/') { play.trace.clone() } else { format!("{FIXTURES}/{}.jsonl", play.trace) };
-        let trace = if play.edits.is_empty() { trace } else { edited(&trace, &play.edits, &dir.join(format!("trace-{name}.jsonl"))) };
-        let mut args = vec![quote(&trace)];
-        for flag in &play.flags {
-            let hold = flag.strip_prefix('@').filter(|h| play.holds.iter().any(|n| n == h));
-            let arg = match hold {
-                Some(hold) => {
-                    let fifo = dir.join(format!("hold-{hold}"));
-                    mkfifo(&fifo);
-                    fifos.insert(hold.to_owned(), fifo.clone());
-                    fifo.display().to_string()
-                }
-                None => flag.clone(),
-            };
-            args.push(quote(&arg));
-        }
-        args.extend(["--log".to_owned(), quote(&dir.join(format!("stdin-{name}.log")).display().to_string())]);
-        let run = format!("exec {} {} \"$@\"", quote(&bin.display().to_string()), args.join(" "));
+        let log = dir.join(format!("stdin-{name}.log"));
+        let first = replay_args(play, dir, &name, &log, &mut fifos);
+        let run = match &play.then {
+            // Each run claims `<name>.run.<n>/` with `mkdir`, which only one run can win, and notes its replay's exit
+            // status there; it ignores the host's SIGTERM, as a strict replay does, to outlive the replay.
+            Some(next) => {
+                let later = replay_args(next, dir, &format!("{name}-then"), &log, &mut fifos);
+                let run = quote(&scripts.join(format!("{name}.run.")).display().to_string());
+                format!(
+                    "n=0\nwhile ! mkdir {run}\"$n\" 2>/dev/null; do n=$((n + 1)); done\ntrap '' TERM\n\
+                     if [ \"$n\" = 0 ]; then {first} \"$@\"; else {later} \"$@\"; fi\necho $? > {run}\"$n/exit\""
+                )
+            }
+            None => format!("exec {first} \"$@\""),
+        };
         executable(&scripts.join(name), &format!("#!/bin/sh\n{run}\n"));
     }
     let plays_dir = quote(&scripts.display().to_string());
@@ -116,6 +119,29 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
     fifos
 }
 
+/// `ccm-replay` and its arguments for `play` (its trace, edited under `dir` as `trace-<name>.jsonl`), each hold's FIFO
+/// made and kept in `fifos`, logging what it reads to `log`; shell-quoted.
+fn replay_args(play: &Replay, dir: &Path, name: &str, log: &Path, fifos: &mut BTreeMap<String, PathBuf>) -> String {
+    let trace = if play.trace.starts_with('/') { play.trace.clone() } else { format!("{FIXTURES}/{}.jsonl", play.trace) };
+    let trace = if play.edits.is_empty() { trace } else { edited(&trace, &play.edits, &dir.join(format!("trace-{name}.jsonl"))) };
+    let mut args = vec![quote(&replay_bin().display().to_string()), quote(&trace)];
+    for flag in &play.flags {
+        let hold = flag.strip_prefix('@').filter(|h| play.holds.iter().any(|n| n == h));
+        let arg = match hold {
+            Some(hold) => {
+                let fifo = dir.join(format!("hold-{hold}"));
+                mkfifo(&fifo);
+                fifos.insert(hold.to_owned(), fifo.clone());
+                fifo.display().to_string()
+            }
+            None => flag.clone(),
+        };
+        args.push(quote(&arg));
+    }
+    args.extend(["--log".to_owned(), quote(&log.display().to_string())]);
+    args.join(" ")
+}
+
 /// `trace` with `edits` made, written to `to`; an edit that finds nothing fails the test.
 fn edited(trace: &str, edits: &[(String, String)], to: &Path) -> String {
     let mut text = std::fs::read_to_string(trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
@@ -125,6 +151,23 @@ fn edited(trace: &str, edits: &[(String, String)], to: &Path) -> String {
     }
     std::fs::write(to, text).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
     to.display().to_string()
+}
+
+/// The exit status run `n` (from 0) of the `then` play for `cli` (`codex`) ended with, once it exited, waiting up to
+/// `NEVER`; `None` if it never did.
+pub fn run_ended(cli_dir: &Path, cli: &str, n: usize) -> Option<i32> {
+    let exit = cli_dir.join("plays").join(format!("{cli}.run.{n}")).join("exit");
+    let mut status = None;
+    ccm_core::timing::poll_until(NEVER, || {
+        status = std::fs::read_to_string(&exit).ok().and_then(|s| s.trim().parse().ok());
+        status.is_some()
+    });
+    status
+}
+
+/// Whether run `n` of the `then` play for `cli` started.
+pub fn run_started(cli_dir: &Path, cli: &str, n: usize) -> bool {
+    cli_dir.join("plays").join(format!("{cli}.run.{n}")).exists()
 }
 
 /// A replay waiting at a hold; dropping this writes the byte that releases it. A replay that left the hold another way
