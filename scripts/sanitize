@@ -19,7 +19,8 @@ It then checks the result for the user's name and each 4-letter word of it, logi
 home directory, read from the system, from the config dir's signed-in account (.claude.json) and from the capture's
 own `email` and `organization` fields, and exits 1 naming only the kind and the line, never the value.
 SANITIZE_HOME, SANITIZE_NAMES, SANITIZE_EMAILS, SANITIZE_ORGS and SANITIZE_HOSTS (comma-separated) add identities,
-for tests. OUT is written only when it passes; without OUT the result goes to stdout.
+for tests. OUT is replaced only when it passes, by a rename from a file beside it once that reads back in the recording
+format, so a reader never sees half of it and a failed run leaves the old one; without OUT the result goes to stdout.
 """
 
 import bisect
@@ -28,6 +29,7 @@ import json
 import os
 import pwd
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -215,7 +217,65 @@ def git_config(key):
     return r.stdout.strip()
 
 
+def check_format(path):
+    """Why the file at path is not in the recording format the consumers read, or None: a meta line, then rows each of
+    one stream, a file row with its path."""
+    with open(path, encoding="utf-8") as f:
+        # Only "\n" ends a row: JSON may hold U+2028 and U+2029 raw, which splitlines() would also cut at.
+        lines = f.read().split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    for n, raw in enumerate(lines, 1):
+        rec = parse(raw)
+        if n == 1:
+            if not isinstance(rec, dict) or not isinstance(rec.get("meta"), dict):
+                return "line 1 is not the meta line"
+            continue
+        streams = [s for s in STREAMS if isinstance(rec, dict) and isinstance(rec.get(s), str)]
+        if (len(streams) != 1 or not isinstance(rec.get("t"), int) or set(rec) - {"t", "path", *streams}
+                or ("path" in rec) != (streams == ["file"])):
+            return f"line {n} is not a row of one stream"
+    return None if lines else "it is empty"
+
+
+ENDING = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+
+
+def exit_on_signals():
+    """A signal ends the run as an exit does, so publish's cleanup still runs."""
+    for sig in ENDING:
+        signal.signal(sig, lambda s, _f: sys.exit(128 + s))
+
+
+def publish(result, out_path):
+    """result at out_path, by a rename from a file beside it once that reads back in the recording format."""
+    umask = os.umask(0)
+    os.umask(umask)
+    tmp = None
+    try:
+        # Held off until tmp is named, so a signal never leaves the file behind unnamed.
+        signal.pthread_sigmask(signal.SIG_BLOCK, ENDING)
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(out_path)}.",
+                                       dir=os.path.dirname(os.path.abspath(out_path)))
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, ENDING)
+        os.fchmod(fd, 0o666 & ~umask)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(result)
+            f.flush()
+            os.fsync(f.fileno())
+        why = check_format(tmp)
+        if why:
+            sys.exit(f"sanitize: the result is not a recording ({why}); nothing written")
+        os.replace(tmp, out_path)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def main(argv):
+    exit_on_signals()
     cwds, config, rest, keep_lists = [], None, [], False
     i = 0
     while i < len(argv):
@@ -367,8 +427,7 @@ def main(argv):
 
     result = "\n".join(out) + "\n"
     if out_path:
-        with open(out_path, "w") as f:
-            f.write(result)
+        publish(result, out_path)
     else:
         sys.stdout.write(result)
 

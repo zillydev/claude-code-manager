@@ -1,0 +1,172 @@
+#!/usr/bin/env -S python3 -I
+"""Runs captures in scripts/record's format through both of their consumers: the shared crates' renderer
+(crates/core, the `file` stream) and the app's translator (ccm-core, the stdio streams, with the invariants every
+recording in the corpus holds).
+
+  scripts/wire-check CAPTURE...
+  scripts/wire-check --record [--claude PROG --sandbox DIR] [SCENARIO...]
+
+--record is the canary for a CLI upgrade: it records each scenario (a corpus name or a scenario's path; default
+CANARY) with scripts/record into a scratch dir, never the corpus, so the installed `claude` runs in the lane with real
+model turns, or --claude any stand-in on a sandbox of its own. Each fresh capture then goes through both consumers,
+and its stdout envelopes (type, system and result subtypes, requests Claude sends) are set beside sdk-wire.txt and the
+corpus's capture of the same scenario: an envelope neither has seen fails; envelopes and top-level fields the corpus's
+capture had and this one lacks, and fields new to it, are listed. Exits 1 naming each capture that failed.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+CORPUS = os.path.join(CHECKOUT, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
+CANARY = ["turn-reply", "turn-interrupt-text"]
+CONSUMERS = [
+    ("renderer", CHECKOUT,
+     ["cargo", "test", "-q", "-p", "claude-code-manager-core", "--lib", "a_capture_renders", "--", "--ignored"]),
+    ("translator", os.path.join(CHECKOUT, "client"),
+     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "a_capture_holds", "--", "--ignored"]),
+]
+
+
+def say(msg):
+    print(f"wire-check: {msg}", file=sys.stderr)
+
+
+class Children:
+    """Runs one child at a time in its own session, so a SIGINT or SIGTERM reaches it once, passed on from here, and
+    it is waited for to clean up (record stops its program and releases the lane) before this exits."""
+
+    def __init__(self):
+        self.child = self.got = None
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, self.stop)
+
+    def stop(self, sig, _frame):
+        self.got = sig
+        if self.child and self.child.poll() is None:
+            self.child.send_signal(sig)
+
+    def run(self, argv, **kw):
+        if self.got:
+            sys.exit(128 + self.got)
+        self.child = subprocess.Popen(argv, start_new_session=True, text=True, **kw)
+        out, err = self.child.communicate()
+        code, self.child = self.child.returncode, None
+        if self.got:
+            sys.exit(128 + self.got)
+        return code, out or "", err or ""
+
+
+CHILDREN = Children()
+
+
+def consume(capture):
+    """The consumers that refused the capture, each with the end of what it said."""
+    refused = []
+    for name, cwd, argv in CONSUMERS:
+        code, out, err = CHILDREN.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      env=os.environ | {"CM_CAPTURE": os.path.abspath(capture)})
+        if code != 0 or " 1 passed" not in out:
+            refused.append((name, "\n".join((out + err).strip().splitlines()[-15:])))
+    return refused
+
+
+def envelopes(path):
+    """Each stdout envelope of a capture (sdk-wire.txt's names), with the top-level fields its lines carry."""
+    found = {}
+    for raw in open(path, encoding="utf-8"):
+        try:
+            v = json.loads(json.loads(raw).get("stdout") or "null")
+        except ValueError:
+            continue
+        if not isinstance(v, dict):
+            continue
+        kind = v.get("type")
+        if kind in ("system", "result"):
+            kind = f"{kind}/{v.get('subtype')}"
+        elif kind == "control_request":
+            kind = f"control_request/{(v.get('request') or {}).get('subtype')} cli"
+        found.setdefault(kind, set()).update(v)
+    return found
+
+
+def changes(fresh, name):
+    """How fresh's envelopes differ from what sdk-wire.txt and the corpus's capture of name know: (new, other)."""
+    with open(os.path.join(CORPUS, "sdk-wire.txt")) as f:
+        listed = {l.strip() for l in f if l.strip() and not l.startswith("#")}
+    known = os.path.join(CORPUS, name + ".jsonl")
+    was = envelopes(known) if os.path.exists(known) else {}
+    now = envelopes(fresh)
+    new = sorted(k for k in now if k not in listed and k not in was)
+    other = [f"{k} no longer printed" for k in sorted(set(was) - set(now))]
+    for k in sorted(set(was) & set(now)):
+        other += [f"{k}: field {f} gone" for f in sorted(was[k] - now[k])]
+        other += [f"{k}: field {f} new" for f in sorted(now[k] - was[k])]
+    return new, other
+
+
+def check(captures):
+    failed = 0
+    for capture in captures:
+        refused = consume(capture)
+        for name, said in refused:
+            say(f"{capture}: the {name} refused it:\n{said}")
+        failed += bool(refused)
+        if not refused:
+            print(f"wire-check: {capture}: renderer and translator ok")
+    return failed
+
+
+def canary(scenarios, stand_in):
+    scratch = tempfile.mkdtemp(prefix="wire-canary-")
+    failed = 0
+    try:
+        for scenario in scenarios or CANARY:
+            # A path's own name, whatever it holds, so the capture always lands in scratch.
+            name = os.path.basename(scenario.removesuffix(".json"))
+            out = os.path.join(scratch, name + ".jsonl")
+            code, _, _ = CHILDREN.run([os.path.join(CHECKOUT, "scripts", "record"), scenario, *stand_in, "--out", out])
+            if code != 0:
+                say(f"{name}: scripts/record failed ({code})")
+                failed += 1
+                continue
+            with open(out, encoding="utf-8") as f:
+                claude = (json.loads(f.readline()).get("meta") or {}).get("claude")
+            print(f"wire-check: {name}: recorded claude {claude}")
+            failed += check([out])
+            new, other = changes(out, name)
+            for line in other:
+                print(f"wire-check: {name}: {line}")
+            if new:
+                say(f"{name}: envelopes neither sdk-wire.txt nor the corpus has seen: {', '.join(new)}; "
+                    "run scripts/sdk-wire.sh and read what the consumers make of them")
+                failed += 1
+    finally:
+        shutil.rmtree(scratch)
+    return failed
+
+
+def main(argv):
+    if argv[:1] == ["--record"]:
+        rest, stand_in = argv[1:], []
+        while rest[:1] and rest[0] in ("--claude", "--sandbox") and len(rest) > 1:
+            stand_in += rest[:2]
+            rest = rest[2:]
+        if any(a.startswith("-") for a in rest):
+            sys.exit(__doc__.split("\n\n")[1])
+        failed = canary(rest, stand_in)
+    else:
+        if not argv or any(a.startswith("-") for a in argv):
+            sys.exit(__doc__.split("\n\n")[1])
+        failed = check(argv)
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

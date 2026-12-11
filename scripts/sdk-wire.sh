@@ -51,6 +51,7 @@ stale = [k[:-len(".jsonl")] for k in off if k.endswith(".jsonl")]
 if stale:
     todo.append("re-record " + ", ".join(stale) + " (scripts/record <name>)")
 if todo:
+    todo.append("scripts/wire-check --record shows what the new claude changed")
     sys.exit("claude-version: " + "; ".join(todo))
 print(f"claude-version: sdk-wire.txt and {len(found) - 1} recordings are for claude {installed}")
 PY

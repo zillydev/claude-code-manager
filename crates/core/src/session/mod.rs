@@ -12,6 +12,8 @@ pub mod subagents;
 pub mod summary;
 pub mod tree;
 pub mod usage;
+#[cfg(test)]
+pub(crate) mod wire_corpus;
 
 use std::path::PathBuf;
 use std::time::SystemTime;

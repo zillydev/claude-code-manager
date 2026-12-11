@@ -1086,6 +1086,7 @@ mod render_tests {
         ToolResultContent, UserBlock, UserEvent,
     };
     use crate::session::Session;
+    use crate::session::wire_corpus;
     use chrono::Utc;
     use std::path::PathBuf;
     use std::time::SystemTime;
@@ -2550,22 +2551,11 @@ mod render_tests {
         text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str::<Event>(l).ok()).collect()
     }
 
-    /// A recording's session file: the `file` lines of its first path, the session's own (`sessions/` holds bare ones).
-    fn recorded_file(name: &str) -> Vec<Event> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
-        let mut main: Option<String> = None;
-        let mut text = String::new();
-        for line in std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap().lines() {
-            let v: serde_json::Value = serde_json::from_str(line).unwrap();
-            let Some(f) = v["file"].as_str() else { continue };
-            let path = v["path"].as_str().unwrap_or_default();
-            // A subagent's file lives in a folder beside the session's.
-            if path.contains('/') || main.get_or_insert_with(|| path.to_string()) != path {
-                continue;
-            }
-            text.push_str(f);
-            text.push('\n');
-        }
+    /// A capture's session file (`sessions/` holds captures of the session file alone), every line read.
+    fn recorded_file(capture: &str) -> Vec<Event> {
+        let text = wire_corpus::session_file(&wire_corpus::rows(capture));
+        let unread: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<Event>(l).is_err()).collect();
+        assert!(unread.is_empty(), "{capture}: session-file lines the reader drops: {unread:?}");
         file_lines(&text)
     }
 
@@ -2652,34 +2642,17 @@ mod render_tests {
 
     #[test]
     fn seams_hold_over_every_recording() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
-        let mut names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".jsonl"))
-            .collect();
-        names.sort();
-        assert!(names.len() > 20, "the recordings are in {}", dir.display());
+        let names = wire_corpus::names();
+        assert!(names.len() > 20, "the recordings are in {}", wire_corpus::dir().display());
         let mut table = serde_json::Map::new();
         for name in names {
-            let mut main: Option<String> = None;
-            let mut text = String::new();
-            for line in std::fs::read_to_string(dir.join(&name)).unwrap().lines() {
-                let v: serde_json::Value = serde_json::from_str(line).unwrap();
-                let (Some(f), Some(path)) = (v["file"].as_str(), v["path"].as_str()) else { continue };
-                // The session's own file; a subagent's lives in a folder beside it.
-                if path.contains('/') || main.get_or_insert_with(|| path.to_string()) != path {
-                    continue;
-                }
-                text.push_str(f);
-                text.push('\n');
+            let events = recorded_file(&name);
+            // A hostless run, or a capture of the wire alone, has no session file to render.
+            if events.is_empty() {
+                continue;
             }
-            let events = file_lines(&text);
             let splits = seams_hold(&name, &events, false);
-            table.insert(
-                name.trim_end_matches(".jsonl").to_string(),
-                serde_json::json!({ "whole": render_session(&sess(events)).turns, "splits": splits }),
-            );
+            table.insert(name, serde_json::json!({ "whole": render_session(&sess(events)).turns, "splits": splits }));
         }
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/testdata/turn-seams.json");
         if std::env::var_os("UPDATE_SEAMS").is_some() {
@@ -2705,6 +2678,18 @@ mod render_tests {
             }
         }
         assert!(n > 0, "no session files in {dir}");
+    }
+
+    /// A capture `scripts/record` wrote renders: `CM_CAPTURE=<file> cargo test -p claude-code-manager-core
+    /// a_capture_renders -- --ignored`, run by scripts/tests/fidelity_test.sh and scripts/wire-canary.
+    #[test]
+    #[ignore]
+    fn a_capture_renders_its_session_file() {
+        let capture = std::env::var("CM_CAPTURE").expect("CM_CAPTURE names a capture file");
+        let events = recorded_file(&capture);
+        assert!(!events.is_empty(), "{capture}: no session-file lines");
+        seams_hold(&capture, &events, false);
+        assert!(!render_session(&sess(events)).turns.is_empty(), "{capture}: no turns");
     }
 
     #[test]

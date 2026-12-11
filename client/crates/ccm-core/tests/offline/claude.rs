@@ -1,5 +1,6 @@
-//! `ClaudeDriver`: the translator replaying sessions Claude Code 2.1.332 recorded (`tests/fixtures/claude-wire/`), the
-//! wire builders against the lines those sessions wrote, and the driver over `ccm-replay` playing them.
+//! `ClaudeDriver`: the translator replaying sessions Claude Code recorded (`tests/fixtures/claude-wire/`, the corpus
+//! `crates/core`'s renderer reads too), the wire builders against the lines those sessions wrote, and the driver over
+//! `ccm-replay` playing them.
 
 mod ccm_replay;
 mod driver;
@@ -20,8 +21,8 @@ use ccm_domain::SessionId;
 use ccm_domain::backend::chat::ChatEvent;
 use serde_json::Value;
 
-/// One recorded session: its `meta` line's args and its stdio lines in order. The fixtures keep the recorder's stdin,
-/// stdout and stderr lines; its session-file lines are left out, since nothing here reads them.
+/// One recorded session: its `meta` line's args and its stdio lines in order. A capture's `file` rows (the session
+/// file's lines, which `crates/core`'s renderer reads) are left out: nothing here reads them.
 pub struct Recording {
     pub name: String,
     pub args: Vec<String>,
@@ -36,6 +37,23 @@ pub enum Pipe {
 }
 
 impl Recording {
+    /// A capture in `scripts/record`'s format: a `meta` line, then one row per line of one stream.
+    pub fn load(name: &str, path: &Path) -> Recording {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut values = text.lines().filter(|l| !l.trim().is_empty()).map(parsed);
+        let meta = values.next().and_then(|v| v.get("meta").cloned()).unwrap_or_else(|| panic!("{name}: no meta line"));
+        let args = meta["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let pipes = [("stdin", Pipe::Stdin), ("stdout", Pipe::Stdout), ("stderr", Pipe::Stderr)];
+        let lines = values
+            .filter(|v| v.get("file").and_then(Value::as_str).is_none())
+            .map(|v| {
+                let found = pipes.into_iter().find_map(|(key, pipe)| v.get(key).and_then(Value::as_str).map(|l| (pipe, l.to_string())));
+                found.unwrap_or_else(|| panic!("{name}: a row of no stream: {v}"))
+            })
+            .collect();
+        Recording { name: name.to_string(), args, lines }
+    }
+
     pub fn stdout(&self) -> impl Iterator<Item = &str> {
         self.lines.iter().filter(|(p, _)| *p == Pipe::Stdout).map(|(_, l)| l.as_str())
     }
@@ -57,6 +75,11 @@ impl Recording {
         let prompt = prompt.unwrap_or_else(|| panic!("{}: no prompt {text:?}", self.name));
         prompt["uuid"].as_str().unwrap_or_default().to_string()
     }
+
+    /// Whether a host ran it: a hostless run (`regenerate-title`) has no session for a translator to follow.
+    pub fn hosted(&self) -> bool {
+        self.args.iter().any(|a| a == "--session-id" || a == "--resume")
+    }
 }
 
 pub fn fixtures() -> PathBuf {
@@ -64,29 +87,16 @@ pub fn fixtures() -> PathBuf {
 }
 
 pub fn recording(name: &str) -> Recording {
-    let path = fixtures().join(format!("{name}.jsonl"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut values = text.lines().filter(|l| !l.trim().is_empty()).map(parsed);
-    let meta = values.next().and_then(|v| v.get("meta").cloned()).unwrap_or_else(|| panic!("{name}: no meta line"));
-    let args = meta["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    let lines = values
-        .map(|v| {
-            let pipes = [("stdin", Pipe::Stdin), ("stdout", Pipe::Stdout), ("stderr", Pipe::Stderr)];
-            let found = pipes.into_iter().find_map(|(key, pipe)| v.get(key).and_then(Value::as_str).map(|l| (pipe, l.to_string())));
-            found.unwrap_or_else(|| panic!("{name}: not a stdio line: {v}"))
-        })
-        .collect();
-    Recording { name: name.to_string(), args, lines }
+    Recording::load(name, &fixtures().join(format!("{name}.jsonl")))
 }
 
-/// Every host's fixture, by name: a hostless run (`regenerate-title`) has no session for a translator to follow.
+/// Every host's fixture, by name.
 pub fn all_recordings() -> Vec<Recording> {
     let entries = std::fs::read_dir(fixtures()).unwrap_or_else(|e| panic!("fixtures: {e}"));
     let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".jsonl").map(str::to_string)).collect();
     names.sort();
     assert!(names.len() >= 30, "the recordings are in tests/fixtures/claude-wire: {names:?}");
-    let hosted = |r: &Recording| r.args.iter().any(|a| a == "--session-id" || a == "--resume");
-    names.iter().map(|n| recording(n)).filter(hosted).collect()
+    names.iter().map(|n| recording(n)).filter(Recording::hosted).collect()
 }
 
 /// The recording replayed through a translator: its stdin noted as sent, each stdout line fed (the line's number as

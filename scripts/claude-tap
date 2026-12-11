@@ -202,7 +202,12 @@ class Tap:
                            fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)
         self.kq.control([ev], 0)
 
-    def scan(self, first=False):
+    def snapshot(self):
+        """The session's files as they stand before the program starts: a resumed session's earlier lines are not this
+        run's, and every line written after this one is, however soon the program writes it."""
+        self.scan(before_start=True)
+
+    def scan(self, before_start=False):
         """Finds the session file and its subagent files, watches them and their dirs, and records new lines."""
         if not self.projects or not self.sid:
             return
@@ -211,10 +216,18 @@ class Tap:
             self.watch(config)
         if not os.path.isdir(self.projects):
             return
+        root_of = os.path.realpath(config) + os.sep
+
+        def inside(path):
+            """A link out of the config dir names someone else's files: never read."""
+            return os.path.realpath(path).startswith(root_of)
+
+        if not inside(self.projects):
+            return
         self.watch(self.projects)
         for proj in sorted(os.listdir(self.projects)):
             pdir = os.path.join(self.projects, proj)
-            if not os.path.isdir(pdir):
+            if not os.path.isdir(pdir) or not inside(pdir):
                 continue
             self.watch(pdir)
             found = []
@@ -222,13 +235,12 @@ class Tap:
             if os.path.isfile(main):
                 found.append(main)
             sub = os.path.join(pdir, self.sid)
-            for root, dirs, names in os.walk(sub):
+            for root, dirs, names in os.walk(sub) if inside(sub) else ():
                 self.watch(root)
                 found += [os.path.join(root, n) for n in sorted(names) if n.endswith(".jsonl")]
-            for f in found:
+            for f in filter(inside, found):
                 if f not in self.files:
-                    # A resumed session's earlier lines are not this run's; a file that appears later is read whole.
-                    self.files[f] = [os.path.getsize(f) if first else 0]
+                    self.files[f] = [os.path.getsize(f) if before_start else 0]
                     self.watch(f)
                 self.read(f, pdir)
 
@@ -252,6 +264,7 @@ def main():
         print(f"claude-tap: {why}", file=sys.stderr)
         sys.exit(2)
     tap = Tap(args, out_path())
+    tap.snapshot()
     stdin_fd = sys.stdin.fileno()
     open_fds = {}
     try:
@@ -277,7 +290,6 @@ def pump(tap, child, open_fds):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
     if "stdin" not in open_fds.values():
         child.stdin.close()
-    tap.scan(first=True)
     out_fd, err_fd = child.stdout.fileno(), child.stderr.fileno()
     open_fds |= {out_fd: "stdout", err_fd: "stderr"}
     tap.kq.control([select.kevent(fd, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD) for fd in (out_fd, err_fd)], 0)

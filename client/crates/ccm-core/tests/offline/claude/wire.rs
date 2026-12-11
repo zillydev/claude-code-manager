@@ -6,7 +6,7 @@ use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, ImageAttachment, PromptId, PromptStage};
 use serde_json::{Value, json};
 
-use super::{all_recordings, parsed, recording};
+use super::{Recording, all_recordings, parsed, recording};
 
 fn session() -> SessionId {
     SessionId::new("8f0c6a52-3a8e-4f43-9d2b-6c1e2f3a4b5c").unwrap_or_else(|e| panic!("{e}"))
@@ -18,18 +18,20 @@ fn prompt(id: &str) -> PromptId {
 
 #[test]
 fn argv_is_the_recorded_command_line() {
-    for rec in all_recordings() {
-        let at = rec.args.iter().position(|a| a == "--session-id" || a == "--resume");
-        let Some(at) = at else { panic!("{}: no session flag", rec.name) };
-        let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None, None);
-        // The permission recordings ran without bypass, so that Claude would ask.
-        if !rec.args.iter().any(|a| a == "--dangerously-skip-permissions") {
-            ours.retain(|a| a != "--dangerously-skip-permissions");
-        }
-        // A probe's own extra flags (an MCP config) are redacted to `<arg>`.
-        let theirs: Vec<&String> = rec.args[..at + 2].iter().filter(|a| *a != "<arg>").collect();
-        assert_eq!(ours.iter().collect::<Vec<_>>(), theirs, "{}", rec.name);
+    all_recordings().iter().for_each(argv_is_ccms);
+}
+
+pub(super) fn argv_is_ccms(rec: &Recording) {
+    let at = rec.args.iter().position(|a| a == "--session-id" || a == "--resume");
+    let Some(at) = at else { panic!("{}: no session flag", rec.name) };
+    let mut ours = wire::args(rec.session().as_str(), rec.args[at] == "--resume", None, None, None);
+    // The permission recordings ran without bypass, so that Claude would ask.
+    if !rec.args.iter().any(|a| a == "--dangerously-skip-permissions") {
+        ours.retain(|a| a != "--dangerously-skip-permissions");
     }
+    // A probe's own extra flags (an MCP config) are redacted to `<arg>`.
+    let theirs: Vec<&String> = rec.args[..at + 2].iter().filter(|a| *a != "<arg>").collect();
+    assert_eq!(ours.iter().collect::<Vec<_>>(), theirs, "{}", rec.name);
 }
 
 #[test]

@@ -50,14 +50,8 @@ mod tests {
         }
     }
 
-    /// A recording's lines of one stream (`stdin`, `stdout`, `file`), parsed.
     fn recorded(name: &str, stream: &str) -> Vec<Value> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/claude-wire");
-        let text = std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap();
-        text.lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|v| v.get(stream).and_then(Value::as_str).map(|f| serde_json::from_str::<Value>(f).unwrap()))
-            .collect()
+        crate::session::wire_corpus::stream(&crate::session::wire_corpus::rows(name), stream)
     }
 
     /// The text of a user line or a `system/local_command` line.

@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Records a scenario: runs `claude` through scripts/claude-tap from a scratch cwd, plays the scenario's steps,
-and writes the capture through scripts/sanitize into client/crates/ccm-core/tests/fixtures/claude-wire/<name>.jsonl.
+and writes the capture through scripts/sanitize into client/crates/ccm-core/tests/fixtures/claude-wire/<name>.jsonl,
+the one corpus both the app's translator (ccm-core) and the shared crates' renderer (crates/core) read.
 
   scripts/record <name | path/to/scenario.json> [--out PATH]
   scripts/record <scenario> --claude PROG --sandbox DIR [--out PATH]
@@ -8,9 +9,6 @@ and writes the capture through scripts/sanitize into client/crates/ccm-core/test
 Without --claude it runs the installed `claude` in the lane: it claims the agents' sandbox (scripts/real-claude.sh
 claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. --claude runs any claude-speaking
 program on a sandbox of your own instead.
-
-The shared crates' own recordings and their scenarios live in crates/core/testdata/claude-wire/; record one there with
---out and the scenario's path.
 
 A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.json):
 
@@ -21,7 +19,8 @@ A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.j
    "api": [{...}, ...]   a local stand-in for the API (ANTHROPIC_BASE_URL): the Nth main-loop request (POST
                          /v1/messages with tools) gets the Nth entry, {"status": 529, "body": {...}} answered
                          locally or {"headers": {...}} set on the passed-through answer; the rest pass through
-   "timeout": 300        seconds each wait may take
+   "timeout": 300        seconds each wait may take, and the program to end once its stdin closes
+   "exit": 0             the exit status the program must end with; any other, or none in time, writes nothing
    "keep_init_lists": true   the initialize answer's lists whole (scripts/sanitize --keep-init-lists)
    "steps": [...]}
 
@@ -39,7 +38,7 @@ read before the match is accepted as accept_all would. Then it sends:
   "accept_all" every request read and still pending: a permission allowed, a question's first options chosen
   "line"       any JSON object as given
 Strings in waits, requests and lines may hold {sid} and {uuid:ID}. After the last step stdin closes and the
-program exits.
+program exits. Only a run that ends as the scenario says and passes the sanitizer replaces OUT, by a rename.
 """
 
 import http.client
@@ -245,6 +244,25 @@ class Run:
             updated["answers"] = {q["question"]: q["options"][0]["label"] for q in updated.get("questions") or []}
         self.answer(got, {"behavior": "allow", "updatedInput": updated})
 
+    def finish(self, want):
+        """Closes stdin, then drains stdout and reaps the program within one timeout; dies unless it exits with want."""
+        self.p.stdin.close()
+        deadline = time.monotonic() + self.timeout
+        fd = self.p.stdout.fileno()
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                die(f"the program did not end within {self.timeout} s of its stdin closing; nothing written", 1)
+            if not os.read(fd, 65536):
+                break
+        try:
+            code = self.p.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            die(f"the program did not exit within {self.timeout} s of its stdin closing; nothing written", 1)
+        if code != want:
+            die(f"the program exited {code}, not the scenario's {want} (\"exit\"); nothing written", 1)
+        return code
+
     def request(self, request, wait=True):
         self.n += 1
         rid = f"rec-{self.n}"
@@ -357,13 +375,16 @@ def main(argv):
     claimed = False
     try:
         if lane:
+            # Before anything touches it: `status` runs claude on it and `claim` writes its settings.json.
+            sandbox = TAP.lane_sandbox()
+            if not TAP.is_sandbox(sandbox):
+                die("the lane's sandbox must be a Claude config dir apart from the real ~/.claude, links resolved")
             holder = TAP.lane_holder()
             if holder and TAP.same(holder, CHECKOUT):
                 die("this checkout already holds the lane (a live test or recording?): release it before recording")
             if subprocess.run([real_claude, "claim", "--pid", str(os.getpid())]).returncode != 0:
                 die("the lane is not free (scripts/real-claude.sh status)")
             claimed = True
-            sandbox = subprocess.run([real_claude, "path"], check=True, capture_output=True, text=True).stdout.strip()
             program = shutil.which("claude") or die("no claude on PATH")
             if not logged_in(sandbox):
                 die("the agents' sandbox is not logged in: the user logs it in once (scripts/real-claude.sh status)")
@@ -382,26 +403,25 @@ def main(argv):
 def record(scenario, name, program, sandbox, out):
     sid = str(uuid.uuid4())
     scratch = tempfile.mkdtemp(prefix="record-")
-    cwd = os.path.join(scratch, "work")
-    os.makedirs(cwd)
-    write_files(cwd, scenario.get("files", {}))
-    capture = os.path.join(scratch, "capture.jsonl")
-    keep = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM")
-    env = {k: os.environ[k] for k in keep if k in os.environ}
-    env |= HOST_ENV | scenario.get("env", {}) | {
-        "CLAUDE_CONFIG_DIR": sandbox, "CM_TAP_BIN": program, "CM_TAP_OUT": capture, "CM_TAP_SCENARIO": name}
-    api = Api(scenario["api"]) if "api" in scenario else None
-    if api:
-        env["ANTHROPIC_BASE_URL"] = api.url
-    args = [a.replace("{sid}", sid) for a in scenario.get("args", HOST_ARGS)]
-    run = Run([os.path.join(CHECKOUT, "scripts", "claude-tap"), *args], env, cwd, scenario.get("timeout", 300), sid)
+    api = run = None
     keep_capture = False
     try:
+        cwd = os.path.join(scratch, "work")
+        os.makedirs(cwd)
+        write_files(cwd, scenario.get("files", {}))
+        capture = os.path.join(scratch, "capture.jsonl")
+        passed = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM")
+        env = {k: os.environ[k] for k in passed if k in os.environ}
+        env |= HOST_ENV | scenario.get("env", {}) | {
+            "CLAUDE_CONFIG_DIR": sandbox, "CM_TAP_BIN": program, "CM_TAP_OUT": capture, "CM_TAP_SCENARIO": name}
+        api = Api(scenario["api"]) if "api" in scenario else None
+        if api:
+            env["ANTHROPIC_BASE_URL"] = api.url
+        args = [a.replace("{sid}", sid) for a in scenario.get("args", HOST_ARGS)]
+        run = Run([os.path.join(CHECKOUT, "scripts", "claude-tap"), *args], env, cwd, scenario.get("timeout", 300), sid)
         run.request({"subtype": "initialize", **scenario.get("initialize", {})}, wait=False)
         play(run, scenario.get("steps", []))
-        run.p.stdin.close()
-        run.p.stdout.read()
-        code = run.p.wait(timeout=60)
+        code = run.finish(scenario.get("exit", 0))
         if api:
             print(f"record: api: {api.requests} requests, {api.main_loop} main-loop, {api.stubbed} stubbed",
                   file=sys.stderr)
@@ -413,7 +433,8 @@ def record(scenario, name, program, sandbox, out):
             die(f"the capture did not pass the sanitizer; it is at {capture}", 1)
         print(f"record: {name}: {sum(1 for _ in open(out))} lines -> {out} (exit {code})")
     finally:
-        stop_group(run.p)
+        if run:
+            stop_group(run.p)
         if api:
             api.server.shutdown()
         if not keep_capture:

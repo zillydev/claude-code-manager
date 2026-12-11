@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The recording tools on scratch data: scripts/sdk-wire.sh on a made-up SDK package, scripts/sanitize on captures with
-# planted personal data, scripts/claude-tap and scripts/record driving a small claude stand-in on a scratch config dir.
+# planted personal data, scripts/claude-tap and scripts/record driving a small claude stand-in on a scratch config dir,
+# then real captures replayed through claude-tap, record and sanitize into both consumers (scripts/wire-check), and
+# wire-check's CLI-upgrade canary on the replayer.
 set -euo pipefail
 
 CHECKOUT="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -27,6 +29,16 @@ def check(cond, what):
 
 def run(*argv, env=None, **kw):
     return subprocess.run(argv, capture_output=True, text=True, env={**os.environ, **(env or {})}, **kw)
+
+
+def module(name, path):
+    """A script loaded as a module, to test a step of it alone."""
+    import importlib.machinery, importlib.util
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(m)
+    return m
 
 
 # --- sdk-wire.sh on a made-up package ---
@@ -163,6 +175,41 @@ for kind, value in PLANTED.items():
     check(value.lower() not in said.lower(), f"the check does not print the planted {kind}")
 check("name on line 3 (stdout)" in said and "email on line 3 (stdout)" in said and "name on line 4 (stderr)" in said,
       f"the check names the kind and the line: {said}")
+open(leak_out, "w").write("the good recording\n")
+r = run(sanitize, leak_in, leak_out, env=ENV)
+check(r.returncode == 1 and open(leak_out).read() == "the good recording\n" and not [n for n in os.listdir(tmp) if n.startswith(".leak.out")],
+      "a failed check leaves the recording it would replace, and nothing beside it")
+os.remove(leak_out)
+san = module("sanitize_mod", sanitize)
+for bad, why in [("", "empty"), ('{"t":1,"stdout":"x"}\n', "meta line"), ('{"meta":{}}\n{"t":1,"stdout":"x","stderr":"y"}\n', "one stream"),
+                 ('{"meta":{}}\n{"t":1,"file":"x"}\n', "one stream")]:
+    try:
+        san.publish(bad, leak_out)
+        check(False, f"a result not in the recording format is refused: {bad!r}")
+    except SystemExit as e:
+        check(why in str(e) and not os.path.exists(leak_out) and not [n for n in os.listdir(tmp) if n.startswith(".leak.out")],
+              f"a result not in the recording format is never published: {e}")
+# U+2028 and U+2029 are valid raw inside a JSON string, so they never end a row.
+seps_in = os.path.join(tmp, "seps.jsonl")
+capture(seps_in, [{"t": 1, "stdout": json.dumps({"type": "assistant", "text": "a\u2028b\u2029c"}, ensure_ascii=False)}])
+r = run(sanitize, seps_in, leak_out, env=ENV)
+check(r.returncode == 0 and os.path.exists(leak_out) and "a\u2028b\u2029c" in open(leak_out, encoding="utf-8").read(),
+      f"line and paragraph separators inside a line publish: {r.stderr}")
+if os.path.exists(leak_out):
+    os.remove(leak_out)
+# A signal mid-publish (here as the file is synced) ends the run with nothing published and nothing left beside OUT.
+r = run(sys.executable, "-I", "-c", """import os, signal, sys
+import importlib.machinery, importlib.util
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("s", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("s", loader))
+loader.exec_module(m)
+m.exit_on_signals()
+os.fsync = lambda fd: os.kill(os.getpid(), signal.SIGTERM)
+m.publish('{"meta":{}}\\n{"t":1,"stdout":"x"}\\n', sys.argv[2])
+""", sanitize, leak_out)
+check(r.returncode == 128 + 15 and not os.path.exists(leak_out) and not [n for n in os.listdir(tmp) if n.startswith(".leak.out")],
+      f"a SIGTERM mid-publish leaves nothing: {r.returncode} {r.stderr[-300:]} {[n for n in os.listdir(tmp) if n.startswith('.leak')]}")
 
 # Deltas: a path, the account's email and a name split across a block's deltas are rewritten or caught as one text.
 def delta(index, kind, field, text, parent=None):
@@ -317,7 +364,7 @@ check(not any(v.lower() in said for v in real), "the check never prints the real
 
 # --- claude-tap, around a stand-in ---
 part = "tap"
-import re, select, shutil, uuid
+import re, select, shutil, signal, uuid
 TAP = os.path.join(checkout, "scripts", "claude-tap")
 VERSION = "2.1.999"
 # Just enough of `claude -p --input-format stream-json` for the tap and record: initialize and set_model answered, a
@@ -496,6 +543,52 @@ recs, by = capture_of(cap3)
 check(code == 1 and "crashed mid-turn" in err, f"a crash's code and stderr pass through: {code} {err!r}")
 check(any("crashed mid-turn" in l for l in by("stderr")), "stderr lines are recorded")
 
+# The snapshot is taken before the program starts: a line it writes at once is this run's even when it lands before
+# the tap first looks, and a resumed session's earlier lines are not.
+tap_mod = module("tap_mod", TAP)
+early_sid = str(uuid.uuid4())
+early_project = os.path.join(config, "projects", "-early")
+os.makedirs(os.path.join(early_project, early_sid, "subagents"))
+early_file = os.path.join(early_project, early_sid + ".jsonl")
+open(early_file, "w").write('{"resumed":1}\n')
+os.environ["CLAUDE_CONFIG_DIR"] = config
+try:
+    early = tap_mod.Tap(["--resume", early_sid], os.path.join(tmp, "early.jsonl"))
+    early.snapshot()
+    with open(early_file, "a") as f:
+        f.write('{"first":1}\n')
+    open(os.path.join(early_project, early_sid, "subagents", "agent-a.jsonl"), "w").write('{"sub":1}\n')
+    early.scan()
+    early.flush_held()
+    early.out.close()
+finally:
+    del os.environ["CLAUDE_CONFIG_DIR"]
+recs, by = capture_of(os.path.join(tmp, "early.jsonl"))
+check(by("file") == ['{"first":1}', '{"sub":1}'], f"a first write before the first look is recorded, earlier lines are not: {by('file')}")
+# A link out of the config dir names someone else's files: a linked project dir, and a linked session file in a
+# project dir of its own, are never read.
+elsewhere = os.path.join(tmp, "elsewhere")
+os.makedirs(elsewhere)
+linked_sid = str(uuid.uuid4())
+open(os.path.join(elsewhere, linked_sid + ".jsonl"), "w").write("")
+os.symlink(elsewhere, os.path.join(config, "projects", "-linked"))
+os.makedirs(os.path.join(config, "projects", "-own"))
+os.symlink(os.path.join(elsewhere, linked_sid + ".jsonl"), os.path.join(config, "projects", "-own", linked_sid + ".jsonl"))
+os.environ["CLAUDE_CONFIG_DIR"] = config
+try:
+    linked = tap_mod.Tap(["--session-id", linked_sid], os.path.join(tmp, "linked.jsonl"))
+    linked.snapshot()
+    with open(os.path.join(elsewhere, linked_sid + ".jsonl"), "a") as f:
+        f.write('{"outside":1}\n')
+    linked.scan()
+    linked.flush_held()
+    linked.out.close()
+finally:
+    del os.environ["CLAUDE_CONFIG_DIR"]
+    os.remove(os.path.join(config, "projects", "-linked"))
+recs, by = capture_of(os.path.join(tmp, "linked.jsonl"))
+check(by("file") == [], f"files reached through a link out of the config dir are not read: {by('file')}")
+
 r = run(TAP, "-p", env={k: v for k, v in base_env.items()} | {"CM_TAP_BIN": STUB}, cwd=work, input="")
 check(r.returncode != 0 and "CM_TAP_OUT" in r.stderr, f"without CM_TAP_OUT it refuses: {r.stderr}")
 
@@ -609,8 +702,12 @@ if asked and len(stdin) == 7:
     check(answer["request_id"] == asked["request_id"] and answer["response"]["updatedInput"]["answers"] == {q["question"]: q["options"][1]["label"]},
           f"the answer names the request and the option: {answer}")
 check(any(l.get("subtype") == "error_during_execution" for l in stdout), "the interrupt ended the second turn")
-check(all(json.loads(l)["cwd"] == "/work" for l in by("file")) and "rec-config" not in open(rec_out).read(),
-      "the recording went through the sanitizer")
+files = [json.loads(l) for l in by("file")]
+rec_sid = meta.get("args", [""])[-1]
+written = [l for d in os.listdir(os.path.join(rec_config, "projects")) for f in [os.path.join(rec_config, "projects", d, rec_sid + ".jsonl")]
+           if os.path.exists(f) for l in open(f).read().splitlines()]
+check(len(written) >= 5 and len(files) == len(written) and all(l["cwd"] == "/work" for l in files) and "rec-config" not in open(rec_out).read(),
+      f"every session-file line is recorded, through the sanitizer: {len(files)} of {len(written)}")
 
 # accept_all answers every request still pending; a wait with accept_requests answers each one it reads.
 accept_sc = os.path.join(tmp, "accept.json")
@@ -635,11 +732,8 @@ if r.returncode == 0:
           f"each question answered with its first option: {answers}")
 
 # The API stand-in answers a main-loop request itself; nothing here reaches the network.
-import importlib.machinery, importlib.util, urllib.request, urllib.error
-sys.dont_write_bytecode = True
-loader = importlib.machinery.SourceFileLoader("record_mod", RECORD)
-rec_mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("record_mod", loader))
-loader.exec_module(rec_mod)
+import urllib.request, urllib.error
+rec_mod = module("record_mod", RECORD)
 api = rec_mod.Api([{"status": 529, "body": {"type": "error", "error": {"type": "overloaded_error"}}, "headers": {"x-should-retry": "true"}}])
 try:
     urllib.request.urlopen(urllib.request.Request(api.url + "/v1/messages?beta=true", data=b'{"tools":[]}', method="POST"))
@@ -668,6 +762,9 @@ check(r.returncode == 2 and "apart from the real" in r.stderr and not os.path.ex
 json.dump({"timeout": 1, "steps": [{"send": "prompt", "text": "hello"}, {"wait": {"type": "never"}}]}, open(scenario, "w"))
 r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
 check(r.returncode == 1 and "no line matching" in r.stderr, f"a wait that never matches fails: {r.stderr}")
+json.dump({"files": {"../escape.txt": "x"}, "steps": []}, open(scenario, "w"))
+r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
+check(r.returncode == 2 and "inside the cwd" in r.stderr, f"a scenario that fails to stage is refused: {r.stderr}")
 check(os.listdir(rec_tmp) == [], f"record leaves no scratch behind: {os.listdir(rec_tmp)}")
 
 # record's own fence: never the real claude under --claude, never the lane's sandbox as --sandbox.
@@ -704,6 +801,38 @@ r = run(RECORD, "question", "--out", never, env=lane_env)
 check(r.returncode == 2 and "not logged in" in r.stderr and not os.path.exists(holder_file) and not os.path.exists(never),
       f"a sandbox not logged in is refused and the claim released: {r.stderr}")
 
+# A lane whose sandbox links to the real root (here a stand-in home's .claude) is refused before `status` runs claude
+# on it or `claim` writes its settings.json there.
+import contextlib, io
+fake_home = os.path.join(tmp, "fake-home")
+fake_root = os.path.join(fake_home, ".claude")
+os.makedirs(fake_root)
+link_xdg = os.path.join(tmp, "xdg-link")
+os.makedirs(os.path.join(link_xdg, "claude-code-manager", "agents"))
+os.symlink(fake_root, os.path.join(link_xdg, "claude-code-manager", "agents", "claude"))
+probed = os.path.join(tmp, "probed")
+probe_bin = os.path.join(tmp, "probe-bin")
+os.makedirs(probe_bin)
+with open(os.path.join(probe_bin, "claude"), "w") as f:
+    f.write(f"#!/bin/sh\ntouch '{probed}'\nprintf '{{\"loggedIn\": true}}\\n'\n")
+os.chmod(os.path.join(probe_bin, "claude"), 0o755)
+saved_env, saved_home, said = dict(os.environ), rec_mod.TAP.real_home, io.StringIO()
+os.environ.update({"XDG_CONFIG_HOME": link_xdg, "PATH": probe_bin + os.pathsep + no_claude})
+rec_mod.TAP.real_home = lambda: fake_home
+try:
+    with contextlib.redirect_stderr(said):
+        rec_mod.main(["question", "--out", never])
+    code = 0
+except SystemExit as e:
+    code = e.code
+finally:
+    os.environ.clear()
+    os.environ.update(saved_env)
+    rec_mod.TAP.real_home = saved_home
+check(code == 2 and "apart from the real ~/.claude" in said.getvalue() and not os.path.exists(probed)
+      and os.listdir(fake_root) == [] and not os.path.exists(os.path.join(link_xdg, "claude-code-manager", "agents", "holder")),
+      f"a lane linked to the real root is refused untouched: {code} {said.getvalue()} {os.listdir(fake_root)} {os.path.exists(probed)}")
+
 # record stops the tap's whole process group: a child a plain kill of the leader would leave behind is gone.
 marker = f"30.{os.getpid()}"
 group = subprocess.Popen(["sh", "-c", f"sleep {marker} & wait"], start_new_session=True)
@@ -714,7 +843,315 @@ for _ in range(200):
 rec_mod.stop_group(group)
 check(subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True).returncode == 1, "the group's child is gone")
 
+# --- the pipeline on real captures: claude-tap, record and sanitize, then both consumers (scripts/wire-check) ---
+part = "pipeline"
+CORPUS = os.path.join(checkout, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
+# Plays a capture back as the real claude wrote it: each stdin row reads a line of the same type and subtype or exits 1
+# (the ids the recorder chose there stand in for the recorded ones from then on), each stdout and stderr row is printed and each file row appended under the
+# project dir, with the sanitizer's /work and /config this run's own paths. Once stdin ends it exits CM_REPLAY_EXIT,
+# leaving a `sleep CM_REPLAY_LINGER` that holds its stdout open if that is set.
+REPLAY = os.path.join(tmp, "stand-in", "replay-claude")
+with open(REPLAY, "w") as f:
+    f.write("""#!/usr/bin/env python3
+import json, os, re, sys
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+rows = [json.loads(l) for l in open(os.environ["CM_REPLAY"])]
+recorded = rows[0]["meta"]["args"]
+ids = {recorded[recorded.index("--session-id") + 1]: sys.argv[sys.argv.index("--session-id") + 1]}
+cwd, config = os.getcwd(), os.environ["CLAUDE_CONFIG_DIR"]
+project = os.path.join(config, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+places = [(r"/work", cwd), (r"-work", re.sub(r"[^A-Za-z0-9]", "-", cwd)), (r"/config", config)]
+
+def real(s):
+    for k, v in ids.items():
+        s = s.replace(k, v)
+    for k, v in places:
+        s = re.sub(r"(?<![\\w-])" + k + r"(?![\\w])", lambda m: v, s)
+    return s
+
+def learn(a, b):
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in a.keys() & b.keys():
+            learn(a[k], b[k])
+    elif isinstance(a, list) and isinstance(b, list):
+        for x, y in zip(a, b):
+            learn(x, y)
+    elif isinstance(a, str) and isinstance(b, str) and a != b and UUID.fullmatch(a):
+        ids[a] = b
+
+for row in rows[1:]:
+    if "stdin" in row:
+        line = sys.stdin.readline()
+        if line.strip():
+            want, got = json.loads(row["stdin"]), json.loads(line)
+            kind = lambda v: (v.get("type"), (v.get("request") or v.get("response") or {}).get("subtype"))
+            if kind(got) != kind(want):
+                sys.exit(f"replay-claude: read {kind(got)} where the capture has {kind(want)}")
+            learn(want, got)
+    elif "file" in row:
+        path = os.path.join(project, real(row["path"]))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(real(row["file"]) + "\\n")
+    else:
+        print(real(row.get("stdout") or row["stderr"]), file=sys.stdout if "stdout" in row else sys.stderr, flush=True)
+sys.stdin.read()
+if os.environ.get("CM_REPLAY_LINGER"):
+    import subprocess
+    subprocess.Popen(["sleep", os.environ["CM_REPLAY_LINGER"]])
+sys.exit(int(os.environ.get("CM_REPLAY_EXIT", "0")))
+""")
+os.chmod(REPLAY, 0o755)
+
+
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def rows_of(path):
+    return [json.loads(l) for l in open(path) if l.strip()]
+
+
+def scenario_of(name, out, trace, env, timeout):
+    """The capture's own scenario replaying trace, each wait's timeout short since a replay answers at once."""
+    sc = json.load(open(os.path.join(CORPUS, "scenarios", name + ".json")))
+    sc["timeout"] = timeout
+    sc["env"] = sc.get("env", {}) | {"CM_REPLAY": trace} | env
+    for step in sc.get("steps", []):
+        if "timeout" in step:
+            step["timeout"] = min(step["timeout"], 3)
+    json.dump(sc, open(out, "w"))
+    return out
+
+
+def replay_scenario(name, rows, where, stand_in=None, timeout=10, steps=None):
+    """rows (a capture's) written beside the capture's own scenario that replays them, its steps edited by steps if
+    given, in where: the scenario's path."""
+    os.makedirs(where, exist_ok=True)
+    trace = os.path.join(where, f"{name}.trace.jsonl")
+    with open(trace, "w") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    sc = scenario_of(name, os.path.join(where, f"{name}.json"), trace, stand_in or {}, timeout)
+    if steps:
+        edited = json.load(open(sc))
+        edited["steps"] = steps(edited["steps"])
+        json.dump(edited, open(sc, "w"))
+    return sc
+
+
+def replayed(name, want, out=None, stand_in=None, timeout=10, env=None, steps=None):
+    """want played through claude-tap, record and sanitize (env added to its own): the record result and the rows it
+    wrote."""
+    out = out or os.path.join(tmp, f"replayed-{name}.jsonl")
+    sc = replay_scenario(name, want, os.path.join(tmp, "replays"), stand_in, timeout, steps)
+    r = run(RECORD, sc, "--claude", REPLAY, "--sandbox", rec_config, "--out", out, env=rec_env | (env or {}))
+    return r, (rows_of(out) if r.returncode == 0 and os.path.exists(out) else [])
+
+
+def same_capture(got, want):
+    """Where got, a fresh capture, differs from want stream by stream, once the ids the recorder chose are want's."""
+    ids = {}
+
+    def learn(a, b):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in a.keys() & b.keys():
+                learn(a[k], b[k])
+        elif isinstance(a, list) and isinstance(b, list):
+            for x, y in zip(a, b):
+                learn(x, y)
+        elif isinstance(a, str) and isinstance(b, str) and a != b and UUID.fullmatch(b):
+            ids[b] = a
+
+    learn(want[0]["meta"]["args"], got[0]["meta"]["args"])
+    for a, b in zip([json.loads(r["stdin"]) for r in want if "stdin" in r], [json.loads(r["stdin"]) for r in got if "stdin" in r]):
+        learn(a, b)
+
+    def theirs(s):
+        for k, v in ids.items():
+            s = s.replace(k, v)
+        return s
+
+    diffs = []
+    if got[0]["meta"].get("claude") != want[0]["meta"].get("claude"):
+        diffs.append(f"meta.claude {got[0]['meta'].get('claude')} != {want[0]['meta'].get('claude')}")
+    for stream in ("stdin", "stdout", "stderr", "file"):
+        g = [(theirs(r.get("path", "")), theirs(r[stream])) for r in got if stream in r]
+        w = [(r.get("path", ""), r[stream]) for r in want if stream in r]
+        if sorted(g, key=lambda x: x[0]) != sorted(w, key=lambda x: x[0]) or [x for x in g if not x[0]] != [x for x in w if not x[0]]:
+            at = next((i for i, (x, y) in enumerate(zip(g, w)) if x != y), min(len(g), len(w)))
+            diffs.append(f"{stream}: {len(g)} rows for {len(w)}, first difference at {at}: "
+                         f"{(g[at:at + 1] or [''])[0]!r:.300} != {(w[at:at + 1] or [''])[0]!r:.300}")
+    return diffs
+
+
+def interleaved(rows):
+    """How often a capture switches between stdout and file rows."""
+    kinds = [k for r in rows for k in ("stdout", "file") if k in r]
+    return sum(a != b for a, b in zip(kinds, kinds[1:]))
+
+
+WIRE_CHECK = os.path.join(checkout, "scripts", "wire-check")
+# An interrupt cutting a streamed reply, and every control request Claude refuses or answers (with a subagent's file
+# beside the session's): each comes back as recorded, its file and stdout rows interleaved, and both consumers read it.
+want = rows_of(os.path.join(CORPUS, "turn-interrupt-text.jsonl"))
+back = {}
+for name in ("turn-interrupt-text", "control"):
+    trace = rows_of(os.path.join(CORPUS, f"{name}.jsonl"))
+    r, got = back[name] = replayed(name, trace)
+    check(r.returncode == 0, f"{name} replays through record: {r.stdout} {r.stderr[-500:]}")
+    if not got:
+        continue
+    check(same_capture(got, trace) == [], f"{name}: tap, record and sanitize give the capture back: {same_capture(got, trace)}")
+    files = [x for x in got if "file" in x]
+    check(len(files) == sum("file" in x for x in trace) > 20 and interleaved(got) >= 4,
+          f"{name}: the session file's rows, interleaved with stdout: {len(files)} rows, {interleaved(got)} switches")
+    r = run(WIRE_CHECK, os.path.join(tmp, f"replayed-{name}.jsonl"))
+    check(r.returncode == 0, f"{name}: the renderer and the translator read what record wrote: {r.stdout} {r.stderr}")
+refused = [json.loads(x["stdout"])["response"] for x in back["control"][1] if '"subtype":"error"' in x.get("stdout", "")]
+check([x["error"] for x in refused] == ["Unsupported control request subtype: no_such_thing", "Model 'no-such-model-xyz' not found"]
+      if len(refused) == 2 else False, f"the refusals come through: {refused}")
+# The replay holds the recorder to what the capture sent: a request of another subtype in place of the interrupt fails
+# the run, and a string that is not an id differing from the capture is a difference, never a substitution.
+swap = lambda steps: [dict(x, send="line", line={"type": "control_request", "request_id": "rec-2", "request": {"subtype": "not_an_interrupt"}})
+                      if x.get("send") == "interrupt" else x for x in steps]
+r, _ = replayed("turn-interrupt-text", want, out=os.path.join(tmp, "never.jsonl"), steps=swap)
+check(r.returncode == 1 and "not_an_interrupt" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
+      f"an interrupt sent as another request fails the replay: {r.returncode} {r.stderr[-300:]}")
+got = back["turn-interrupt-text"][1]
+altered = [dict(x, stdin=x["stdin"].replace('"subtype":"interrupt"', '"subtype":"not_an_interrupt"')) if "stdin" in x else x for x in got]
+check(altered != got and any(d.startswith("stdin:") for d in same_capture(altered, want)), "a request's other subtype is a difference")
+
+part = "record-failures"
+# A run that ends otherwise than its scenario says writes nothing: the recording it would replace stays as it was,
+# and nothing is left beside it. A program that leaves stdout held open meets the scenario's one timeout, and record
+# stops whatever holds it.
+import time
+fixtures = os.path.join(tmp, "fixtures")
+os.makedirs(fixtures)
+good = os.path.join(fixtures, "turn-interrupt-text.jsonl")
+shutil.copy(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), good)
+kept = open(good, "rb").read()
+r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "3"})
+check(r.returncode == 1 and "exited 3, not the scenario's 0" in r.stderr and open(good, "rb").read() == kept
+      and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"], f"a late failure keeps the recording: {r.returncode} {r.stderr[-300:]}")
+linger = f"600.{os.getpid()}"
+began = time.monotonic()
+r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_LINGER": linger}, timeout=2)
+took = time.monotonic() - began
+check(r.returncode == 1 and "did not end within 2 s" in r.stderr and took < 20 and open(good, "rb").read() == kept
+      and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"], f"a held stdout meets the timeout: {r.returncode} {took:.1f} s {r.stderr[-300:]}")
+check(subprocess.run(["pgrep", "-f", f"sleep {linger}"], capture_output=True).returncode == 1, "what held stdout is stopped")
+check(os.listdir(rec_tmp) == [], f"failed runs leave no scratch behind: {os.listdir(rec_tmp)}")
+
+part = "planted"
+# The account's real values, as a live run prints them: its email in the initialize answer and the session file, and
+# the home directory split across a streamed reply's deltas. The sanitizer gives back the recorded placeholders.
+def with_text(rows, deltas, settled):
+    """rows with turn-interrupt-text's reply streamed as deltas (in place of its first two) and settled as settled."""
+    recorded = ["Rivers are", " among the oldest features"]
+    out = []
+    for r in rows:
+        r = dict(r)
+        for stream in ("stdout", "file"):
+            if stream in r and '"text_delta"' in r[stream]:
+                v = json.loads(r[stream])
+                d = v["event"]["delta"]
+                if d.get("text") in recorded:
+                    d["text"] = deltas[recorded.index(d["text"])]
+                    r[stream] = json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+            if stream in r:
+                r[stream] = r[stream].replace("Rivers are among the oldest features on", settled)
+        out.append(r)
+    return out
+
+
+def planted(rows, *values):
+    """rows as the CLI would print them for the planted account: each placeholder its real value."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        for stream in ("stdout", "file"):
+            if stream in r:
+                for placeholder, value in values:
+                    r[stream] = r[stream].replace(placeholder, value)
+                if stream == "stdout" and '"claude_code_version"' in r[stream] and '"control_response"' in r[stream]:
+                    v = json.loads(r[stream])
+                    v["response"]["response"]["account"]["email"] = EMAIL
+                    r[stream] = json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+        out.append(r)
+    return out
+
+
+placeholder = with_text(want, ["Rivers are /home/user", "/rivers among the oldest features"],
+                        "Rivers are /home/user/rivers among the oldest features on")
+live = planted(with_text(want, ["Rivers are " + HOME[:9], HOME[9:] + "/rivers among the oldest features"],
+                         f"Rivers are {HOME}/rivers among the oldest features on"),
+               ("user@example.com", EMAIL))
+streamed = [json.loads(r["stdout"])["event"]["delta"]["text"] for r in live if '"text_delta"' in r.get("stdout", "")]
+check(sum(EMAIL in json.dumps(r) for r in live) >= 2 and HOME in "".join(streamed) and not any(HOME in t for t in streamed),
+      f"the planted trace holds the email, and the home split across deltas: {streamed}")
+r, got = replayed("turn-interrupt-text", live, env=ENV)
+check(r.returncode == 0, f"planted values in reach pass: {r.stderr[-500:]}")
+if got:
+    check(same_capture(got, placeholder) == [], f"the planted values become the placeholders: {same_capture(got, placeholder)}")
+    text = json.dumps(got).lower()
+    check(not any(v.lower() in text for v in (HOME, EMAIL, dashed)), "no planted value is left")
+
+# A name split across the deltas is not in the sanitizer's reach: record writes nothing and the recording stays.
+split_name = planted(with_text(want, ["Rivers are Jane Plan", "tedoe among the oldest features"],
+                          "Rivers are Jane Plantedoe among the oldest features on"))
+r, _ = replayed("turn-interrupt-text", split_name, out=good, env=ENV)
+check(r.returncode == 1 and "name in the deltas" in r.stderr and NAME.lower() not in r.stderr.lower()
+      and open(good, "rb").read() == kept and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"],
+      f"a name split across deltas fails and keeps the recording: {r.returncode} {r.stderr[-300:]}")
+
+# The CLI-upgrade canary on a stand-in: record into scratch, both consumers, envelopes beside sdk-wire.txt and the
+# corpus. An envelope neither knows fails it.
+part = "canary"
+canary = os.path.join(tmp, "canary")
+sc = replay_scenario("turn-interrupt-text", want, canary)
+r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc, env=rec_env | {"HOME": os.environ["HOME"]})
+check(r.returncode == 0 and "turn-interrupt-text: recorded claude 2.1.332" in r.stdout and "renderer and translator ok" in r.stdout
+      and "no longer printed" not in r.stdout and "field" not in r.stdout, f"a capture like the corpus's passes: {r.stdout} {r.stderr[-500:]}")
+changed = [dict(x) for x in want]
+at = next(i for i, x in enumerate(changed) if '"subtype":"session_state_changed","state":"idle"' in x.get("stdout", ""))
+changed.insert(at, {"t": changed[at]["t"], "stdout": '{"type":"system","subtype":"brand_new_notice","session_id":"x"}'})
+changed = [dict(x, stdout=x["stdout"].replace('"stop_reason":null,', "")) if '"type":"result"' in x.get("stdout", "")
+           else x for x in changed]
+sc = replay_scenario("turn-interrupt-text", changed, canary)
+r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc, env=rec_env | {"HOME": os.environ["HOME"]})
+check(r.returncode == 1 and "seen: system/brand_new_notice" in r.stderr and "renderer and translator ok" in r.stdout
+      and "field stop_reason gone" in r.stdout, f"a new envelope fails the canary, a gone field is named: {r.stdout} {r.stderr[-500:]}")
+check(open(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), "rb").read() == kept
+      and not [n for n in os.listdir(rec_tmp) if n.startswith("wire-canary-")], "the canary leaves the corpus as it was and no scratch")
+# A scenario's absolute path, with or without .json, still records into scratch, never beside the scenario.
+sc = replay_scenario("turn-interrupt-text", want, canary)
+for given in (sc, sc.removesuffix(".json")):
+    r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, given, env=rec_env | {"HOME": os.environ["HOME"]})
+    check(r.returncode == 0 and not [n for n in os.listdir(canary) if n.endswith(".jsonl") and not n.endswith(".trace.jsonl")],
+          f"{given}: the capture lands in scratch: {r.returncode} {os.listdir(canary)} {r.stderr[-300:]}")
+# A SIGTERM mid-recording reaches record once, which stops its program before the canary removes its scratch and exits.
+held = replay_scenario("turn-interrupt-text", want, canary, timeout=60,
+                       steps=lambda steps: steps + [{"wait": {"type": "never"}}])
+left_before = set(os.listdir(rec_tmp))
+canary_run = subprocess.Popen([WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, held],
+                              env=os.environ | rec_env | {"HOME": os.environ["HOME"]}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+for _ in range(1000):
+    if any(os.path.exists(os.path.join(rec_tmp, n, "capture.jsonl")) for n in set(os.listdir(rec_tmp)) - left_before):
+        break
+    select.select([], [], [], 0.02)
+select.select([], [], [], 0.5)
+canary_run.send_signal(signal.SIGTERM)
+try:
+    _, err = canary_run.communicate(timeout=30)
+except subprocess.TimeoutExpired:
+    canary_run.kill()
+    _, err = canary_run.communicate()
+replaying = subprocess.run(["pgrep", "-f", os.path.join(canary, "turn-interrupt-text.trace.jsonl")], capture_output=True).returncode
+left = set(os.listdir(rec_tmp)) - left_before
+check(canary_run.returncode == 128 + 15 and not left and replaying == 1 and "Traceback" not in err,
+      f"a SIGTERM stops the canary and all it ran, leaving no scratch: {canary_run.returncode} {left} {replaying} {err[-400:]}")
+
 if failures:
     raise SystemExit(f"fidelity_test: {len(failures)} failed")
-print("fidelity_test: sdk-wire, sanitize, claude-tap, record: all passed")
+print("fidelity_test: sdk-wire, sanitize, claude-tap, record, pipeline, canary: all passed")
 PY
