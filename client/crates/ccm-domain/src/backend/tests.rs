@@ -191,6 +191,13 @@ fn probed_models_fill_only_an_empty_cache() {
     let filled = ChatInfo::with_probed(Some(&modes), probed.clone()).unwrap_or_else(|| panic!("an empty list is filled"));
     assert_eq!((filled.models, filled.modes, filled.version, filled.session), (vec![model("probed")], modes.modes, modes.version, None));
 
+    let defaulted = ChatInfo { default_model: Some("cached".into()), ..ChatInfo::default() };
+    let kept = ChatInfo::with_probed(Some(&defaulted), probed.clone()).and_then(|i| i.default_model);
+    assert_eq!(kept.as_deref(), Some("cached"), "a probe that names no default keeps the cached one");
+    let named = ChatInfo { default_model: Some("named".into()), ..probed.clone() };
+    let taken = ChatInfo::with_probed(Some(&defaulted), named).and_then(|i| i.default_model);
+    assert_eq!(taken.as_deref(), Some("named"), "a probe's named default comes with its list");
+
     let fresh = ChatInfo::with_probed(None, probed.clone()).unwrap_or_else(|| panic!("nothing cached takes the probe"));
     assert_eq!(fresh, ChatInfo { session: None, ..probed });
 }

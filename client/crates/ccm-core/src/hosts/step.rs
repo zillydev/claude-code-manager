@@ -116,10 +116,12 @@ impl<'a> Step<'a> {
 
     fn apply(&mut self, mut envelope: ChatEnvelope) {
         let session = envelope.session.clone();
+        // Before `author` lends an empty report the known models: only a list the CLI gave is this run's own.
+        let listed = matches!(&envelope.event, ChatEvent::Info { info } if !info.models.is_empty());
         let row = self.author(&session, &mut envelope.event);
         let (host, event) = (envelope.host, envelope.event.clone());
         self.emit(Event::Chat(envelope));
-        self.machines(&session, &event);
+        self.machines(&session, &event, listed);
         if let Some(row) = row {
             self.note(&session, row);
         }
@@ -134,10 +136,11 @@ impl<'a> Step<'a> {
         }
     }
 
-    /// Runs one host event through the session's machines and carries out what they decide.
-    fn machines(&mut self, session: &SessionId, event: &ChatEvent) {
+    /// Runs one host event through the session's machines and carries out what they decide; `listed` says an `Info`'s
+    /// models are the ones its CLI listed.
+    fn machines(&mut self, session: &SessionId, event: &ChatEvent, listed: bool) {
         if let ChatEvent::Info { info } = event {
-            self.cache_info(info);
+            self.cache_info(info, listed);
         }
         let Some(s) = self.st.sessions.get_mut(session) else { return };
         s.live.apply(event);

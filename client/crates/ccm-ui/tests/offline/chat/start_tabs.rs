@@ -80,19 +80,20 @@ fn infos() -> [ChatInfo; 3] {
 
 /// Claude's and Agy's cached models; Codex has listed none.
 pub fn both_cached() -> Seed {
-    cached(2)
+    let [claude, agy, _] = infos();
+    cached([claude, agy])
 }
 
 /// Every provider's cached models.
 pub fn three_cached() -> Seed {
-    cached(3)
+    cached(infos())
 }
 
-/// The first `n` of `infos` in the cache a new session's tabs read.
-fn cached(n: usize) -> Seed {
+/// The provider lists in the cache a new session's tabs read.
+fn cached<const N: usize>(providers: [ChatInfo; N]) -> Seed {
     Seed::new().files(move |config, _| {
         let store = InfoStore::new(config.path().join("chat-info.json"));
-        let infos: BTreeMap<Provider, ChatInfo> = infos().into_iter().take(n).map(|i| (i.provider, i)).collect();
+        let infos: BTreeMap<Provider, ChatInfo> = providers.into_iter().map(|i| (i.provider, i)).collect();
         store.save(&infos).unwrap_or_else(|e| panic!("{e}"));
     })
 }
@@ -290,10 +291,16 @@ fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
 
 #[test]
 fn an_unsent_astra_pick_reopens_on_codex_and_follows_the_first_send_to_its_thread() {
-    let mut app = three_cached().with_codex().replay_codex(Replay::new("codex-wire/turn-tools-0.175.0")).start();
+    let play = Replay::new("codex-wire/model-list-0.177.1").then(Replay::new("codex-wire/turn-tools-0.175.0"));
+    let [claude, agy, mut codex] = infos();
+    codex.models.retain(|m| m.id != "gpt-6.3-astra");
+    codex.default_model = Some("gpt-6.2-sol".into());
+    let mut app = cached([claude, agy, codex]).with_codex().replay_codex(play).start();
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
     start_in(&mut app, &cwd);
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    app.pump_until("the refreshed list offers Astra", |rt| {
+        rt.state.data().infos.get(&Provider::Codex).is_some_and(|i| i.models.iter().any(|m| m.id == "gpt-6.3-astra"))
+    });
     option_p(&mut app.rt);
     shift_tab(&mut app.rt);
     click(&mut app.rt, "level-persistent");

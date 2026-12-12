@@ -197,11 +197,28 @@ def codex(trace, name, home, work):
 POLICY = {"approvalPolicy": "never", "sandbox": "danger-full-access", "approvalsReviewer": "user"}
 
 
+def codex_initialize(p):
+    p.answer(p.request("initialize", {"clientInfo": CLIENT, "capabilities": {"experimentalApi": True}}))
+    p.notify("initialized")
+
+
+def model_list(rec):
+    """The standalone model probe visits every page and opens no thread."""
+    p = rec.codex("c")
+    codex_initialize(p)
+    params = {}
+    while True:
+        cursor = p.answer(p.request("model/list", params)).get("nextCursor")
+        if not cursor:
+            break
+        params = {"cursor": cursor}
+    p.close()
+
+
 def codex_open(p, open_method, params):
     """The app's start: `initialize`, then `initialized`, `model/list` and the open at once; once the thread is open
     `thread/queue/list`. The open's answer, and the queue list's id."""
-    p.answer(p.request("initialize", {"clientInfo": CLIENT, "capabilities": {"experimentalApi": True}}))
-    p.notify("initialized")
+    codex_initialize(p)
     models = p.request("model/list", {})
     opened = p.answer(p.request(open_method, {**POLICY, **params}))
     listed = p.request("thread/queue/list", {"threadId": opened["thread"]["id"]})
@@ -320,6 +337,7 @@ def acp_resume(rec):
 
 # name: (CLI, recipe)
 RECIPES = {
+    "model-list-0.177.1": ("codex", model_list),
     # The box got the one prompt back and Enter sends it again.
     "resume-queued-0.175.0": ("codex", resume_queued([OURS], "queued 0 when it crashed")),
     "resume-queued-65-0.175.0": ("codex", resume_queued([f"5e55a000-0000-4000-8000-0000000{n:05}" for n in range(65)], "carry on")),

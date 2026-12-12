@@ -1,13 +1,13 @@
 //! Asking a CLI what it offers before any session of it runs: once per provider when a window shows a session no host
-//! runs and nothing cached lists its provider's models, in the provider's own folder with a host's environment and
-//! none of its flags; the answer fills only what no CLI reported, is saved, and reaches the windows as
-//! `Event::ProviderInfo`. A provider that could not say is asked again only after a Settings change.
+//! runs and nothing this run listed its provider's models (a list read from disk is shown meanwhile), in the provider's
+//! own folder with a host's environment and none of its flags; the answer fills only what no CLI reported this run, is
+//! saved, and reaches the windows as `Event::ProviderInfo`. A provider that could not say is asked again only after a Settings change.
 
 use ccm_core::driver::DriverError;
 use ccm_core::hosts::Cli;
 use ccm_core::persist::InfoStore;
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{ChatEvent, ChatInfo, ModelChoice};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatInfo, ModelChoice};
 use ccm_domain::session::Provider;
 
 use super::script::{Factory, next};
@@ -192,37 +192,149 @@ fn a_cached_default_model_outlives_a_report_that_names_none() {
     assert_eq!(snapshot(&mut h, &cold).info.and_then(|i| i.default_model), said.default_model, "a never-hosted session's chip names it");
 }
 
-/// An upgrade's first run: the cache a previous version saved lists Claude's aliases without the model they run, so
-/// the chip would read a bare `Opus`. It shows until Claude is asked again, once, and the answer's models replace it.
-#[test]
-fn a_cache_from_before_resolved_aliases_is_shown_then_asked_again_once() {
-    let (factory, _started) = Factory::new();
-    let mut h = Harness::new(factory.clone());
-    let alias = |resolved: Option<&str>| ModelChoice {
-        id: "opus".into(),
-        label: "Opus".into(),
-        efforts: vec!["high".into()],
-        description: None,
-        resolved: resolved.map(Into::into),
-        default_effort: None,
-    };
-    let old = ChatInfo { models: vec![alias(None)], default_model: Some("claude-opus-5-5".into()), ..claude_info() };
-    let store = InfoStore::new(h.dir.path().join("chat-info.json"));
-    store.save(&[(Provider::Claude, old.clone()), (Provider::Agy, agy_models())].into()).unwrap_or_else(|e| panic!("{e}"));
-    h.hosts.load_infos();
-    h.window(MAIN);
-    let s = h.session(Provider::Claude);
-    assert_eq!(snapshot(&mut h, &s).info, Some(old.clone()), "the old list shows meanwhile");
-    let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
-    assert_eq!(asked, [Provider::Claude], "Claude is asked again; Agy's cache stands");
+fn model(id: &str) -> ModelChoice {
+    ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None, resolved: Some(id.into()), default_effort: None }
+}
 
-    let new = ChatInfo { models: vec![alias(Some("claude-opus-5-5"))], ..claude_info() };
+fn codex_models(ids: &[&str]) -> ChatInfo {
+    ChatInfo { provider: Provider::Codex, models: ids.iter().map(|id| model(id)).collect(), ..ChatInfo::default() }
+}
+
+/// A run that starts from `chat-info.json`: Claude's saved list (with `default_model` and a version beside it),
+/// Agy's and Codex's, all read before the first window shows.
+fn from_disk(factory: &std::sync::Arc<Factory>) -> (Harness, InfoStore, ChatInfo) {
+    let h = Harness::new(factory.clone());
+    let old = ChatInfo {
+        models: vec![model("claude-opus-5-5")],
+        default_model: Some("claude-opus-5-5".into()),
+        version: Some("2.1.300".into()),
+        ..claude_info()
+    };
+    let store = InfoStore::new(h.dir.path().join("chat-info.json"));
+    let saved = [(Provider::Claude, old.clone()), (Provider::Agy, agy_models()), (Provider::Codex, codex_models(&["gpt-6.2"]))];
+    store.save(&saved.into()).unwrap_or_else(|e| panic!("{e}"));
+    h.hosts.load_infos();
+    (h, store, old)
+}
+
+/// A list read from disk is a previous run's: it shows at once, and the first time a window needs its provider this
+/// run that CLI is asked again, once, so a model released since appears; the answer's models replace the list and
+/// the rest of the cache stays.
+#[test]
+fn a_cache_read_at_start_is_shown_then_asked_again_once_per_run() {
+    let (factory, _started) = Factory::new();
+    let (mut h, store, old) = from_disk(&factory);
+    h.window(MAIN);
+    let (s, other) = (h.session(Provider::Claude), h.session(Provider::Claude));
+    assert_eq!(snapshot(&mut h, &s).info, Some(old.clone()), "the cached list shows meanwhile");
+    snapshot(&mut h, &other);
+    let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(asked, [Provider::Claude], "Claude is asked once; Agy is not needed yet");
+
+    let new = ChatInfo { models: vec![model("claude-opus-5-5"), model("claude-opus-6")], ..claude_info() };
     factory.answer(Ok(new.clone()));
     let fresh = ChatInfo { models: new.models, ..old };
-    h.until("the resolved rows", |e| *e == Event::ProviderInfo { info: fresh.clone() });
+    h.until("the new model", |e| *e == Event::ProviderInfo { info: fresh.clone() });
     snapshot(&mut h, &s);
-    assert!(factory.probes().is_empty(), "asked once");
+    assert!(factory.probes().is_empty(), "asked once per run");
     assert_eq!(store.load().unwrap_or_else(|e| panic!("{e}")).get(&Provider::Claude), Some(&fresh), "saved for the next start");
+
+    let agy = h.session(Provider::Agy);
+    assert!(snapshot(&mut h, &agy).info.is_some_and(|i| !i.models.is_empty()), "Agy's cached list shows meanwhile");
+    let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
+    assert_eq!(asked, [Provider::Agy], "each cached provider is asked when first needed");
+}
+
+/// A run whose refresh fails keeps the list it read, and asks again only after a Settings change.
+#[test]
+fn a_failed_refresh_keeps_the_cached_list_until_a_settings_change() {
+    let (factory, _started) = Factory::new();
+    let (mut h, _store, old) = from_disk(&factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    snapshot(&mut h, &s);
+    let heard = provider_infos(&mut h).len();
+    factory.answer(Err(DriverError::Spawn("Claude is signed out".into())));
+    assert_eq!(snapshot(&mut h, &s).info, Some(old.clone()), "the cached list stays");
+    assert!(factory.probes().is_empty(), "not asked again on every showing");
+    assert_eq!(provider_infos(&mut h).len(), heard, "a failure changes nothing");
+
+    h.hosts.configure(|launch| launch.claude_skip_permissions = true);
+    snapshot(&mut h, &s);
+    assert_eq!(factory.probes().len(), 1, "asked again once Settings changed");
+    let new = ChatInfo { models: vec![model("claude-opus-6")], ..claude_info() };
+    factory.answer(Ok(new.clone()));
+    let fresh = ChatInfo { models: new.models, ..old };
+    h.until("the refreshed list", |e| *e == Event::ProviderInfo { info: fresh.clone() });
+}
+
+/// A host that reports while the refresh is out is newer than the refresh's answer, which then changes nothing.
+#[test]
+fn a_late_refresh_never_replaces_a_hosts_newer_list() {
+    let (factory, started) = Factory::new();
+    let (mut h, _store, _old) = from_disk(&factory);
+    h.window(MAIN);
+    let (cold, hosted) = (h.session(Provider::Claude), h.session(Provider::Claude));
+    snapshot(&mut h, &cold);
+    assert_eq!(factory.probes().len(), 1);
+    h.send(&hosted, MAIN, "hi");
+    let live = ChatInfo { models: vec![model("claude-opus-6"), model("claude-sonnet-6")], ..claude_info() };
+    next(&started).say(ChatEvent::Info { info: live.clone() });
+    let kept = ChatInfo { default_model: Some("claude-opus-5-5".into()), ..live };
+    h.until("the host's list", |e| *e == Event::ProviderInfo { info: kept.clone() });
+    let heard = provider_infos(&mut h).len();
+
+    factory.answer(Ok(ChatInfo { models: vec![model("claude-opus-5-5")], ..claude_info() }));
+    assert_eq!(snapshot(&mut h, &cold).info, Some(kept), "the host's list stays");
+    assert_eq!(provider_infos(&mut h).len(), heard, "the late answer changed nothing");
+    assert!(factory.probes().is_empty(), "nor asks again");
+}
+
+/// A live Codex whose `model/list` failed reports no models and borrows the ones read from disk: that list is still a
+/// previous run's, so the refresh still runs and its answer still shows, whether the host spoke before or after the ask.
+#[test]
+fn a_live_report_listing_no_models_leaves_the_refresh_to_run() {
+    for asked_first in [false, true] {
+        let (factory, started) = Factory::new();
+        let (mut h, _store, _old) = from_disk(&factory);
+        h.window(MAIN);
+        let (cold, hosted) = (h.session(Provider::Codex), h.minted(Provider::Codex));
+        if asked_first {
+            snapshot(&mut h, &cold);
+        }
+        h.send(&hosted, MAIN, "hi");
+        let bare = ChatInfo { version: Some("0.200.0".into()), ..codex_models(&[]) };
+        next(&started).say(ChatEvent::Info { info: bare.clone() });
+        let borrowed = ChatInfo { models: codex_models(&["gpt-6.2"]).models, ..bare };
+        h.until("the host's version beside the cached list", |e| *e == Event::ProviderInfo { info: borrowed.clone() });
+        snapshot(&mut h, &cold);
+        let asked: Vec<Provider> = factory.probes().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(asked, [Provider::Codex], "asked once (asked first: {asked_first})");
+
+        factory.answer(Ok(codex_models(&["gpt-6.2", "gpt-6.3-astra"])));
+        let fresh = ChatInfo { models: codex_models(&["gpt-6.2", "gpt-6.3-astra"]).models, ..borrowed };
+        h.until("the refreshed list", |e| *e == Event::ProviderInfo { info: fresh.clone() });
+        assert_eq!(snapshot(&mut h, &cold).info, Some(fresh), "asked first: {asked_first}");
+    }
+}
+
+/// A refresh's answer that names the default model (Claude's `get_settings` with no `--model`) brings it beside the
+/// new list; one that names none keeps the cached default. A session's own pick is its own and stays.
+#[test]
+fn a_refresh_takes_the_default_it_names_and_leaves_a_sessions_pick() {
+    let (factory, _started) = Factory::new();
+    let (mut h, _store, old) = from_disk(&factory);
+    h.window(MAIN);
+    let (picked, cold) = (h.session(Provider::Claude), h.session(Provider::Claude));
+    snapshot(&mut h, &picked);
+    h.chat(&picked, MAIN, ChatCommand::SetModel { model: Some("claude-opus-5-5".into()) });
+    let new = ChatInfo { models: vec![model("claude-opus-6")], default_model: Some("claude-opus-6".into()), ..claude_info() };
+    factory.answer(Ok(new.clone()));
+    let fresh = ChatInfo { models: new.models, default_model: new.default_model, ..old };
+    h.until("the new list and default", |e| *e == Event::ProviderInfo { info: fresh.clone() });
+    assert_eq!(snapshot(&mut h, &cold).info, Some(fresh.clone()), "an unpicked session's chip names the new default");
+    let kept = snapshot(&mut h, &picked);
+    assert_eq!((kept.settings.model.as_deref(), kept.info), (Some("claude-opus-5-5"), Some(fresh)), "the pick stays");
 }
 
 /// A host whose CLI could not list its models (Codex's `model/list` failed) reports none: the models known for its

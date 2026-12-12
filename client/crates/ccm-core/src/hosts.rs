@@ -103,8 +103,8 @@ struct State {
     infos: BTreeMap<Provider, ChatInfo>,
     /// The providers whose CLI is being asked what it offers, or could not say since the last Settings change.
     probes: BTreeMap<Provider, probe::Probing>,
-    /// Providers whose cache, as read at start, predates what the client now shows of it: shown until their CLI is asked
-    /// again, whose models then replace it.
+    /// Providers whose models were read from disk at start, a previous run's list that may miss a model released since:
+    /// shown until their CLI is asked again or a host reports, whose models then replace it.
     reprobe: BTreeSet<Provider>,
 }
 
@@ -122,7 +122,7 @@ impl Hosts {
         match self.inner.stores.infos.load() {
             Ok(infos) => {
                 let mut state = self.inner.lock();
-                state.reprobe = infos.values().filter(|i| probe::predates_resolved(i)).map(|i| i.provider).collect();
+                state.reprobe = infos.values().filter(|i| !i.models.is_empty()).map(|i| i.provider).collect();
                 state.infos = infos;
             }
             Err(err) => eprintln!("ccm-core: reading the cached chat info: {err}"),

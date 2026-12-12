@@ -1,9 +1,8 @@
 //! Asking a CLI what it offers before any session of it has run, so a new session's model menu lists its provider's
 //! models before the first send. A provider is asked once per run (again after a Settings change if it could not say),
-//! when a window shows a session that no host runs and its provider's cached info lists no models, or was read at start
-//! from before Claude's aliases named their model (every provider's, for a new session no provider is chosen for
-//! yet); the answer fills the cache, and `Event::ProviderInfo` brings it to every window standing in with that
-//! provider's info.
+//! when a window shows a session that no host runs and its provider's cached info lists no models, or lists the ones
+//! read from disk at start, a previous run's (every provider's, for a new session no provider is chosen for yet); the
+//! answer fills the cache, and `Event::ProviderInfo` brings it to every window standing in with that provider's info.
 
 use std::sync::Arc;
 
@@ -43,8 +42,8 @@ impl Inner {
 }
 
 impl Step<'_> {
-    /// A window shows `session`, which no host runs: its provider's CLI is asked what it offers if nothing cached lists
-    /// its models and it is neither being asked nor failed to say. An unborn session may run on any provider, so the
+    /// A window shows `session`, which no host runs: its provider's CLI is asked what it offers if nothing this run
+    /// listed its models and it is neither being asked nor failed to say. An unborn session may run on any provider, so the
     /// windows hear every offer: each cached one at once, each missing one once its CLI answers.
     pub(super) fn want_info(&mut self, session: &SessionId) {
         if self.st.quitting || self.st.registry.slot(session).is_some() {
@@ -93,12 +92,12 @@ impl Step<'_> {
         match answer {
             Ok(info) => {
                 self.st.probes.remove(&provider);
-                // A stale cache's models give way; the rest (commands, version, default) stays until a host says more.
+                // Refresh the list and any default the probe names, keeping the host's commands and version.
                 let stale = self.st.reprobe.remove(&provider);
                 let cached =
                     self.st.infos.get(&provider).map(|c| if stale { ChatInfo { models: Vec::new(), ..c.clone() } } else { c.clone() });
                 if let Some(info) = ChatInfo::with_probed(cached.as_ref(), ChatInfo { provider, ..info }) {
-                    self.cache_info(&info);
+                    self.cache_info(&info, true);
                 }
             }
             Err(err) => {
@@ -109,10 +108,4 @@ impl Step<'_> {
             }
         }
     }
-}
-
-/// A cache from before Claude's alias rows named the model they run (`opus` → `claude-opus-5-5`): its chip and rows
-/// would show a bare `Opus` until a host of that provider said more.
-pub(super) fn predates_resolved(info: &ChatInfo) -> bool {
-    info.provider == Provider::Claude && info.models.iter().any(|m| m.resolved.is_none() && !m.id.starts_with("claude-"))
 }

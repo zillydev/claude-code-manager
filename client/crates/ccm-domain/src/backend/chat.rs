@@ -177,12 +177,17 @@ pub struct ChatInfo {
 }
 
 impl ChatInfo {
-    /// The cache entry a probe's answer makes beside `cached`: the probed models fill a cache that lists none, keeping
-    /// what a CLI said of its commands, modes and version; models a CLI reported are never replaced (`None`).
+    /// The cache entry a probe's answer makes beside `cached`: the probed models fill a cache that lists none, with the
+    /// default model the probe names (else the cached one), keeping what a CLI said of its commands, modes and version;
+    /// models a CLI reported are never replaced (`None`).
     pub fn with_probed(cached: Option<&ChatInfo>, probed: ChatInfo) -> Option<ChatInfo> {
         match cached {
             Some(cached) if !cached.models.is_empty() => None,
-            Some(cached) => Some(ChatInfo { models: probed.models, ..cached.clone() }),
+            Some(cached) => Some(ChatInfo {
+                models: probed.models,
+                default_model: probed.default_model.or_else(|| cached.default_model.clone()),
+                ..cached.clone()
+            }),
             None => Some(ChatInfo { session: None, ..probed }),
         }
     }
