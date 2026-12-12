@@ -7,7 +7,8 @@
 //! opens it whole too, find still paints each run's matches on their own words, and a reference link resolves; in a
 //! reply that also holds a wide table and an Insight callout, the table scrolls and each thumbnail keeps to its block.
 //! A reply naming those files relative to its session's folder draws them the same, and the example paths beside them
-//! that no file is at stay plain text with no broken-image box.
+//! that no file is at stay plain text with no broken-image box. A prompt of images with no text, or only blank text,
+//! draws no bubble: its first image sits under its head where a bubble would.
 
 use ccm_ui::State;
 use ccm_ui::state::catalog::Picture;
@@ -15,11 +16,12 @@ use ccm_ui::tokens::transcript::{IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use rune::{ElementInfo, Runtime};
 
 use super::find::{find, marks};
-use super::open;
-use crate::support::{NARROW, Seed, TestApp, click, press_labelled, rect, settle};
+use super::{open, texts_under};
+use crate::support::{NARROW, Seed, TestApp, click, press_labelled, rect, reveal_turn, settle};
 use crate::test_app::screenshots::{
-    BARE_SHOT, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC, NAME, PROMPT_SHOTS, RELATIVE,
-    RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOT, with_image_links, with_relative_images, with_screenshots,
+    BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC,
+    NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOT, WORDED, uuid, with_image_links,
+    with_image_only, with_relative_images, with_screenshots,
 };
 
 /// The frame's border, on each side of the picture.
@@ -73,6 +75,39 @@ fn wide_tall_square_and_small_screenshots_draw_as_large_as_their_column_and_cap_
         press_labelled(rt, "Image 1, click to view");
         let [.., w, h] = rect(rt, "lightbox-image");
         assert!(w > 0.0 && ((w / h) - 2000.0 / 405.0).abs() < 0.05, "the lightbox shows the strip whole: {w}×{h}");
+    }
+}
+
+/// The rect of the live element keyed `key` under the element keyed `scope`, if one is drawn.
+fn rect_under(rt: &Runtime<State>, scope: &str, key: &str) -> Option<[f32; 4]> {
+    let all = rt.elements();
+    let outer = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(scope)).map(|e| format!("{}/", e.path))?;
+    all.iter().find(|e| !e.exiting && e.path.starts_with(&outer) && e.key.as_deref() == Some(key)).map(|e| e.rect)
+}
+
+#[test]
+fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
+    let mut app = with_image_only(Seed::new()).start();
+    open(&mut app, IMAGE_ONLY);
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    let rt = &mut app.rt;
+    let [alone, blank, worded] = IMAGE_ONLY_PROMPTS.map(|n| format!("turn:{}", uuid(n)));
+
+    reveal_turn(rt, &worded);
+    let row_ = |key: &str| rect_under(rt, &worded, key).unwrap_or_else(|| panic!("no {key:?} in the worded prompt"));
+    let (head, bubble, image) = (row_("head"), row_("bubble"), row_("image-0"));
+    assert_eq!(texts_under(rt, &worded).last().map(String::as_str), Some(WORDED), "words still draw in their bubble");
+    assert!(image[1] > bubble[1] + bubble[3], "its image sits under its bubble: {image:?} under {bubble:?}");
+    let under_head = bubble[1] - (head[1] + head[3]);
+
+    for (row, what) in [(alone, "no text"), (blank, "blank text")] {
+        reveal_turn(rt, &row);
+        assert_eq!(rect_under(rt, &row, "bubble"), None, "a prompt with {what} draws no bubble");
+        let head = rect_under(rt, &row, "head").unwrap_or_else(|| panic!("the {what} prompt has its head"));
+        let Some(image) = rect_under(rt, &row, "image-0") else { panic!("the {what} prompt draws its images") };
+        let gap = image[1] - (head[1] + head[3]);
+        assert!((gap - under_head).abs() < 0.5, "the {what} prompt's first image sits {gap} under its head, as a bubble does {under_head}");
     }
 }
 

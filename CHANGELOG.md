@@ -24,6 +24,7 @@ What changed in each release, written for people using the app. Build-time detai
 - **Newly released models appear in the model picker without starting a session.** The saved model list shows at once. The first time you need a provider after launch, CCM asks its CLI again in the background. Any new models appear in the picker, and the CLI’s current default model is used for sessions where you haven’t picked one.
 - **Live Claude Bash calls show the command Claude runs.** The summary no longer flashes a redundant `cd` before the saved transcript appears. Commands that change directories still show the `cd`.
 - **Images you send appear with your prompt right away.** They show under the prompt as soon as you press Enter, while the CLI is still starting, and stay in place once the session saves the prompt, without appearing twice.
+- **A prompt of only images no longer draws an empty bubble.** Its images sit right under its time, in the transcript and while it is being sent.
 - **The composer, sidebar and Details show the same context count.** The open session’s sidebar row follows the transcript as usage changes, including after compaction.
 - **Expanded Codex calls show their results while the turn runs.** Command output, errors and tool responses stay with the right call as the session saves. Image previews can reopen from the session recording even after the original file is gone.
 - **Saved Codex prompts show their attached images.** When Codex records a copy, the image stays visible even after the original file is gone.

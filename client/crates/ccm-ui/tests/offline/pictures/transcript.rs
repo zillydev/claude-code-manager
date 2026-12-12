@@ -4,15 +4,16 @@
 //! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, the
 //! generated screenshots session at its prompt's images and at its tool result's, the thumbnails of the image files a
 //! reply names by `file://` link and bare path, and by paths relative to its session's folder beside example paths no
-//! file is at, and a reply's Mermaid flowchart.
+//! file is at, a reply's Mermaid flowchart, and prompts of images with no text, blank text and words.
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, settle};
 use crate::test_app::screenshots::{
-    LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, with_image_links, with_relative_images, with_screenshots,
+    IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
+    with_relative_images, with_screenshots,
 };
 
-pub const CASES: [Case; 20] = [
+pub const CASES: [Case; 21] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -57,6 +58,13 @@ pub const CASES: [Case; 20] = [
         sidebar: false,
     },
     Case { name: "transcript-mermaid", seed: plain, setup: |app, _| open(app, MERMAID), shows: &["transcript-scroll"], sidebar: false },
+    Case {
+        name: "transcript-image-only",
+        seed: || with_image_only(Seed::new()),
+        setup: |app, _| image_only(app),
+        shows: &["images"],
+        sidebar: false,
+    },
 ];
 
 pub(super) const TORTURE: &str = "torture-formatting";
@@ -112,6 +120,14 @@ fn relative_images(app: &mut TestApp) {
     open(app, RELATIVE);
     crate::transcript::images::read_named(app);
     to_text(app, RELATIVE_REPLY);
+}
+
+/// The image-only session, its images decoded, scrolled to its prompt with no text; the blank one shows under it.
+fn image_only(app: &mut TestApp) {
+    open(app, IMAGE_ONLY);
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    crate::support::reveal_turn(&mut app.rt, &format!("turn:{}", uuid(IMAGE_ONLY_PROMPTS[0])));
 }
 
 fn long(app: &mut TestApp, _: (f32, f32)) {

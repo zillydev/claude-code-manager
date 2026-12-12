@@ -2,7 +2,8 @@
 //! a wide strip, a short wide crop, a tall portrait, a square, an icon-sized image and a sliver of a portrait, and a
 //! tool result with another wide strip. And one whose reply names PNG files on disk the way an agent writes them, a
 //! `file://` link in a paragraph and a bare path in a list item; and one naming them relative to its folder, beside
-//! example paths no file is at. Built at test time, since a captured screenshot is megabytes of base64.
+//! example paths no file is at; and one whose prompts are images with no text, with blank text and with words. Built
+//! at test time, since a captured screenshot is megabytes of base64.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -58,6 +59,15 @@ pub const RELATIVE_MISSING: [&str; 2] = ["screenshots/next-run.png", "screenshot
 
 const RELATIVE_ID: &str = "3b9e1c47-8f2a-4d6b-a1c3-5e7f9b2d4a68";
 
+/// The image-only session's name among the fixtures' ids: prompts as the composer sends them, an empty text block
+/// before their images. Line 1 is two images and no text, line 3 an image under text of only spaces and newlines,
+/// line 5 an image under `WORDED`; each answered.
+pub const IMAGE_ONLY: &str = "image-only";
+pub const IMAGE_ONLY_PROMPTS: [u32; 3] = [1, 3, 5];
+pub const WORDED: &str = "And this one, with words.";
+
+const IMAGE_ONLY_ID: &str = "9e4a2c61-3b7d-4f18-a5c2-7d1e8b3f6a90";
+
 /// Lays the session out under `dir` as `fixtures::lay_out` lays out a fixture; its id.
 pub fn image_session(dir: &Path) -> String {
     static RAW: OnceLock<String> = OnceLock::new();
@@ -79,6 +89,33 @@ pub fn with_image_links(seed: Seed) -> Seed {
 /// `seed` on a copy of the fixtures that holds the relative-images session and the two files it names in its folder.
 pub fn with_relative_images(seed: Seed) -> Seed {
     seed.copy(|root, ids| _ = ids.insert(RELATIVE.into(), relative_session(root)))
+}
+
+/// `seed` on a copy of the fixtures that holds the image-only session.
+pub fn with_image_only(seed: Seed) -> Seed {
+    seed.copy(|root, ids| _ = ids.insert(IMAGE_ONLY.into(), image_only_session(root)))
+}
+
+fn image_only_session(dir: &Path) -> String {
+    let user = |text: &str, shots: &[((u32, u32), usize)]| {
+        let mut content = vec![json!({ "type": "text", "text": text })];
+        content.extend(shots.iter().map(|&((w, h), tint)| image(w, h, tint)));
+        json!({ "type": "user", "message": { "role": "user", "content": content } })
+    };
+    let reply = |id: &str, text: &str| json!({ "type": "assistant", "message": { "id": id, "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } });
+    let [alone, blank, worded] = IMAGE_ONLY_PROMPTS;
+    let raw = [
+        line(IMAGE_ONLY_ID, alone, None, user("", &[((474, 140), 1), ((512, 512), 3)])),
+        line(IMAGE_ONLY_ID, alone + 1, Some(alone), reply("msg_alone", "Both show the toolbar cut off at the right.")),
+        line(IMAGE_ONLY_ID, blank, Some(alone + 1), user(" \n\n  ", &[((2000, 405), 0)])),
+        line(IMAGE_ONLY_ID, blank + 1, Some(blank), reply("msg_blank", "The same strip, wider.")),
+        line(IMAGE_ONLY_ID, worded, Some(blank + 1), user(WORDED, &[((474, 140), 4)])),
+        line(IMAGE_ONLY_ID, worded + 1, Some(worded), reply("msg_worded", "That one is fixed.")),
+    ]
+    .join("\n")
+        + "\n";
+    write_session(IMAGE_ONLY_ID, "/work", None, &raw, dir);
+    IMAGE_ONLY_ID.to_owned()
 }
 
 /// Writes the two PNG files the image sessions name under `dir`'s `work/shots/`; that folder.
@@ -182,7 +219,8 @@ fn raw_session() -> String {
         + "\n"
 }
 
-fn uuid(n: u32) -> String {
+/// Line `n`'s uuid in a generated session.
+pub fn uuid(n: u32) -> String {
     format!("5c2ee7a1-0000-4000-8000-{n:012}")
 }
 

@@ -1,15 +1,18 @@
 //! Images into a prompt, onto the CLI's stdin: one pasted into the box (a clipboard image, as a screenshot copies) and
 //! one dropped from a file, each a chip over the field, go out as image blocks beside the text; an image alone goes
-//! out with no text.
+//! out with no text, and its live row draws no empty bubble.
 
 use std::path::PathBuf;
 
 use base64::Engine;
-use rune::{ClipboardContent, ClipboardImage};
+use ccm_ui::State;
+use ccm_ui::state::transcript::RowKind;
+use ccm_ui::state::transcript::live::LiveRow;
+use rune::{ClipboardContent, ClipboardImage, Runtime};
 use serde_json::Value;
 
-use super::{HOSTED, enter, hosting};
-use crate::support::{Seed, TestApp, elements, rect, settle, type_text};
+use super::{HOSTED, enter, hosting, show};
+use crate::support::{BEFORE_RUNNING, Replay, Seed, TestApp, elements, rect, settle, type_text};
 
 /// A 48×32 checkerboard PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII=";
@@ -81,6 +84,30 @@ fn a_pasted_and_a_dropped_image_go_out_with_the_prompt() {
     assert_eq!(types, ["image/png", "image/png"], "the paste, then the drop");
     assert_eq!(got[1].1, PNG, "the dropped file's own bytes");
     assert!(app.rt.state.chat.attachments.is_empty(), "the chips went with it");
+}
+
+#[test]
+fn an_image_alone_draws_its_live_prompt_with_no_empty_bubble() {
+    let mut app = Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("running", BEFORE_RUNNING)).start();
+    show(&mut app, HOSTED);
+    paste(&mut app, 2);
+    attached(&mut app, 1);
+    enter(&mut app.rt);
+    app.hold("running");
+    let live_prompt = |rt: &Runtime<State>| {
+        let tv = rt.state.transcript_view();
+        tv.live_rows().iter().find(|r| matches!(r.kind, RowKind::Live(LiveRow::Prompt { .. }))).map(|r| r.key.clone())
+    };
+    app.pump_until("the prompt drawn live", |rt| live_prompt(rt).is_some());
+    settle(&mut app.rt);
+    let Some(row) = live_prompt(&app.rt) else { panic!("no live prompt") };
+    let all = app.rt.elements();
+    let Some(at) = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(row.as_str())) else { panic!("{row} is not drawn") };
+    let inside = format!("{}/", at.path);
+    let images = all.iter().filter(|e| !e.exiting && e.path.starts_with(&inside) && e.key.as_deref() == Some("image-0"));
+    assert_eq!(images.count(), 1, "the sent image stays visible on the live prompt");
+    let bubble = all.iter().find(|e| !e.exiting && e.path.starts_with(&inside) && e.key.as_deref() == Some("bubble"));
+    assert!(bubble.is_none(), "the live image-only prompt draws no empty bubble: {:?}", bubble.map(|b| b.rect));
 }
 
 #[test]

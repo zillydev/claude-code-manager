@@ -22,13 +22,20 @@ use crate::transcript::command_output;
 use crate::transcript::find::{Field, SegId};
 use crate::views::parts::glyph;
 
-/// A prompt: its time (and the hover actions `embed` gives) over a bubble of its plain text, its images under it.
+/// A prompt: its time (and the hover actions `embed` gives) over a bubble of its plain text, its images under it. Blank
+/// text draws no bubble, and its images take the bubble's place under the head.
 pub fn prompt(row_: &Row, tr: &TurnRow, text_: &str, cx: &RowCtx, embed: &dyn Embed) -> El {
     let f = &cx.t.font.t;
-    let found = tr.found(SegId::new(None, Field::User));
-    let bubble = bubble(cx).child(paint(says(text_, f.bubble, cx).key("text").color(cx.t.p.text), found, 0, cx));
     let thumbs: Vec<_> = tr.thumbs(None).collect();
-    let side = col().key("side").w_frac(BUBBLE_MAX).items_end().child(bubble).children(strip(&thumbs, 0, "images", THUMB_MAX_H, cx));
+    let images = strip(&thumbs, 0, "images", THUMB_MAX_H, cx);
+    let side = col().key("side").w_frac(BUBBLE_MAX).items_end();
+    let side = if text_.trim().is_empty() {
+        side.children(images.map(|s| s.pt(size::ZERO)))
+    } else {
+        let found = tr.found(SegId::new(None, Field::User));
+        let bubble = bubble(cx).child(paint(says(text_, f.bubble, cx).key("text").color(cx.t.p.text), found, 0, cx));
+        side.child(bubble).children(images)
+    };
     let actions = slot(embed.actions(row_, cx), Hang::Left, cx);
     col().w_full().items_end().child(head(tr, Some(actions), None, cx)).child(side)
 }
