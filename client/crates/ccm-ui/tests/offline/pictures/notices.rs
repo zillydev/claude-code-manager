@@ -40,8 +40,8 @@ fn copied() -> Seed {
 /// The OS hands the window a link that is not the app's.
 fn deep_link(app: &mut TestApp, _: (f32, f32)) {
     app.rt.update(|s, tx| open_url(s, "https://example.com/not-a-session", tx));
-    app.rt.frame(0.0);
-    app.rt.frame(0.0);
+    app.pump_until("the router refuses the link", |rt| rt.state.link_refused().is_some());
+    settle(&mut app.rt);
 }
 
 /// A rename the Manager cannot save (its folder read-only), then the Bookmarks tab under the failure.
