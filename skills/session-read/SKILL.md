@@ -6,7 +6,7 @@ description: Use when asked about a Claude Code, Antigravity CLI (`agy`) or Code
 # Reading sessions
 
 - **Many sessions** (patterns, recurring failures, corrections, retros, "how we did X before"): read `across-sessions.md` beside this file and use `ccm sessions`. Never loop `ccm session` — fork/resume copies make up ~1/3 of transcript lines and double-count.
-- **One session, no id yet** ("my last session on this repo"): find `<s>` with `ccm sessions list --project <name> --since 7d`.
+- **One session, no id yet** ("my last session on this repo"): find `<s>` with `ccm sessions list --project <name> --since 7d --budget 1500`.
 
 Never read, grep, or jq raw session or child files (`subagents/`, `workflows/`, `swarm/`). Claude Code `.jsonl` files are mostly base64 images, thinking signatures, and duplicated tool output. Antigravity CLI splits each session across `brain/<id>/.system_generated/logs/transcript[_full].jsonl` (step text) and `conversations/<id>.db` (Esc-canceled steps, backgrounded command final statuses, call/result pairing), so neither raw file is complete. A Codex rollout repeats every message, script output and running token total beside the items that are the conversation, and its SQLite databases repeat them again, so raw counts come out double.
 

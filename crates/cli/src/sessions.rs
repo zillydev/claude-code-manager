@@ -14,6 +14,10 @@ use claude_code_manager_query::{check, find, list, pack, prompts, report, scope,
 
 use crate::{deliver, parse_tokens, OutArgs};
 
+mod evidence;
+mod reports;
+mod search;
+
 const DEFAULT_BUDGET: usize = 6000;
 
 /// Which sessions and what span of time a command reads.
@@ -34,6 +38,12 @@ pub struct ScopeArgs {
     /// Only this session (an id or a prefix of one); may repeat.
     #[arg(long = "session", value_name = "ID")]
     sessions: Vec<String>,
+    /// Add the IDs from a file written by list or find --ids, one per line.
+    #[arg(long, value_name = "FILE")]
+    session_file: Option<PathBuf>,
+    /// Leave out matching session IDs or prefixes. May repeat.
+    #[arg(long = "exclude-session", value_name = "ID")]
+    exclude: Vec<String>,
     /// Include the turns a fork or resume copied from another session.
     #[arg(long)]
     copies: bool,
@@ -41,12 +51,28 @@ pub struct ScopeArgs {
 
 impl ScopeArgs {
     fn scope(&self) -> Result<Scope> {
+        let mut sessions = self.sessions.clone();
+        if let Some(path) = &self.session_file {
+            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+            let before = sessions.len();
+            for id in lines {
+                if id.split_whitespace().count() != 1 {
+                    bail!("{}: expected one session ID per line", path.display());
+                }
+                sessions.push(id.to_owned());
+            }
+            if sessions.len() == before {
+                bail!("{}: empty session selection", path.display());
+            }
+        }
         Ok(Scope {
             project: self.project.clone(),
             provider: self.provider.clone(),
             since: self.since.as_deref().map(|s| scope::when(s, false)).transpose()?,
             until: self.until.as_deref().map(|s| scope::when(s, true)).transpose()?,
-            sessions: self.sessions.clone(),
+            sessions,
+            exclude: self.exclude.clone(),
             copies: self.copies,
         })
     }
@@ -70,14 +96,20 @@ impl ScopeArgs {
         for s in &self.sessions {
             flag("--session", s);
         }
+        if let Some(path) = &self.session_file {
+            flag("--session-file", &path.to_string_lossy());
+        }
+        for id in &self.exclude {
+            flag("--exclude-session", id);
+        }
         if self.copies {
             out.push_str(" --copies");
         }
         out
     }
 
-    fn json(&self) -> serde_json::Value {
-        json!({ "project": self.project, "provider": self.provider, "since": self.since, "until": self.until, "sessions": self.sessions, "copies": self.copies })
+    fn json(&self, scope: &Scope) -> serde_json::Value {
+        json!({ "project": self.project, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies })
     }
 }
 
@@ -89,12 +121,31 @@ fn shell_word(s: &str) -> String {
     }
 }
 
+#[derive(Args, Debug, Clone, Default)]
+pub struct Page {
+    /// Continue after a printed cursor.
+    #[arg(long)]
+    after: Option<String>,
+    /// Maximum entries on this page.
+    #[arg(long)]
+    limit: Option<std::num::NonZeroUsize>,
+    /// One complete JSON object per entry, with totals on stderr.
+    #[arg(long)]
+    jsonl: bool,
+}
+
 #[derive(Args, Debug, Clone)]
 pub struct TableArgs {
     /// Characters of each cell in the text output.
     #[arg(long, default_value_t = sql::DEFAULT_WIDTH)]
     width: usize,
-    /// One JSON object per row; cells are not cut. The scope's totals go to stderr.
+    /// Maximum rows to emit.
+    #[arg(long)]
+    limit: Option<std::num::NonZeroUsize>,
+    /// One JSON object per line, with scope totals on stderr.
+    #[arg(long, conflicts_with_all = ["json","csv"])]
+    jsonl: bool,
+    /// JSON array of rows, with scope totals on stderr.
     #[arg(long, conflicts_with = "csv")]
     json: bool,
     /// CSV; cells are not cut. The scope's totals go to stderr.
@@ -113,52 +164,16 @@ pub enum SessionsOp {
         /// recent, size, failed or prompts.
         #[arg(long, default_value = "recent")]
         sort: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["jsonl", "ids"])]
         json: bool,
-        /// Continue after this session: the cursor a cut-off page printed.
-        #[arg(long, value_name = "SID")]
-        after: Option<String>,
+        /// Full session IDs, one per line.
+        #[arg(long, conflicts_with = "jsonl")]
+        ids: bool,
+        #[command(flatten)]
+        page: Page,
     },
     /// Search what every session in scope shows: `ccm session find` across sessions, hits grouped by session.
-    Find {
-        /// Case-insensitive regex.
-        pattern: String,
-        #[command(flatten)]
-        scope: ScopeArgs,
-        #[command(flatten)]
-        out: OutArgs,
-        /// Where to look: any of prose, calls (tool inputs), results (tool outputs).
-        #[arg(long = "in", value_name = "FIELDS", default_value = "prose,calls,results")]
-        fields: String,
-        /// Only what the user did, or only what the assistant did.
-        #[arg(long, value_name = "user|assistant")]
-        role: Option<String>,
-        /// Only calls to tools whose name contains this.
-        #[arg(long, value_name = "NAME")]
-        tool: Option<String>,
-        /// Only calls that do this, whichever CLI's tool made them: shell, read, edit, write, ask, agent,
-        /// workflow, swarm or message.
-        #[arg(long, value_name = "OP")]
-        op: Option<String>,
-        /// Match the pattern literally.
-        #[arg(short = 'F', long)]
-        fixed: bool,
-        /// Match case.
-        #[arg(short = 's', long)]
-        case_sensitive: bool,
-        /// Hit lines printed per session.
-        #[arg(long, default_value_t = 2)]
-        max: usize,
-        /// One line per session, without the hits.
-        #[arg(long)]
-        count: bool,
-        /// Totals by project or by day instead of the hits.
-        #[arg(long, value_name = "project|day")]
-        by: Option<String>,
-        /// Continue after this session: the cursor a cut-off page printed.
-        #[arg(long, value_name = "SID")]
-        after: Option<String>,
-    },
+    Find(search::Search),
     /// What the user typed across the scope, each prompt with the end of the reply it answers.
     Prompts {
         #[command(flatten)]
@@ -167,9 +182,8 @@ pub enum SessionsOp {
         out: OutArgs,
         #[command(flatten)]
         show: PromptArgs,
-        /// Continue after this prompt: the cursor a cut-off page printed.
-        #[arg(long, value_name = "SID/N")]
-        after: Option<String>,
+        #[command(flatten)]
+        page: Page,
     },
     /// Run one SELECT over the views `sessions schema` describes.
     Sql {
@@ -182,20 +196,20 @@ pub enum SessionsOp {
         table: TableArgs,
     },
     /// The views, their columns, the functions and worked queries.
-    Schema,
-    /// A saved query: failures, stops, repeats and more. Without a name, lists them.
-    Report {
-        name: Option<String>,
+    Schema { views: Vec<String> },
+    /// Compare scoped session activity, models, reply times and delegated work.
+    Compare {
         #[command(flatten)]
         scope: ScopeArgs,
         #[command(flatten)]
         out: OutArgs,
         #[command(flatten)]
         table: TableArgs,
-        /// Print the report's query instead of running it.
-        #[arg(long)]
-        sql: bool,
     },
+    /// A compact retrospective with commands to expand each section.
+    Retro(reports::Retro),
+    /// A saved query: failures, stops, repeats and more. Without a name, lists them.
+    Report(reports::Report),
     /// The store these commands answer from: its file, size and session count.
     Cache {
         /// Delete the store and build it again from the transcripts.
@@ -230,13 +244,9 @@ pub enum SessionsOp {
         json: bool,
     },
     /// Check that each quote in a file of `{"addr", "quote"}` lines is in the turn its address names.
-    Check {
-        /// JSON lines; `addr` is `<s> #n` or `<s> <turn id>`, where `<s>` is a session or a child's scoped address.
-        file: PathBuf,
-        /// Rewrite the file: a quote found on one nearby turn gets that address; any other line that fails gets a `check` field.
-        #[arg(long)]
-        fix: bool,
-    },
+    Check(evidence::Check),
+    /// Read several cited turns or calls in one invocation.
+    Show(evidence::Show),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -296,14 +306,45 @@ fn cache_dir(named: Option<&Path>) -> Result<PathBuf> {
     named.map(Path::to_path_buf).or_else(paths::default_cache_dir).context("could not locate a cache directory (HOME unset?)")
 }
 
+impl Page {
+    fn sessions<'a, T>(&self, rows: &'a [T], keys: impl Fn(&T) -> (&str, &str)) -> Result<&'a [T]> {
+        let rest = out::resume_by(rows, self.after.as_deref(), |r| {
+            let (sid, id) = keys(r);
+            if self.after.as_deref() == Some(id) { id } else { sid }
+        })?;
+        Ok(self.take(rest))
+    }
+
+    fn take<'a, T>(&self, rows: &'a [T]) -> &'a [T] {
+        &rows[..self.limit.map_or(rows.len(), |n| rows.len().min(n.get()))]
+    }
+}
+
+fn lines(rows: &serde_json::Value) -> String {
+    rows.as_array().into_iter().flatten().map(|row| format!("{row}\n")).collect()
+}
+
 /// `head`, then the entries that fit the budget, then the command that continues.
-fn paged(head: &str, entries: &[Entry], after: Option<&str>, out: &OutArgs, what: &str, command: &str) -> Result<String> {
-    let rest = out::resume(entries, after)?;
-    let (body, more) = out::page(rest, budget(out)?);
+fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, command: &str) -> Result<String> {
+    let rest = out::resume(entries, page.after.as_deref())?;
+    let slice = page.take(rest);
+    if page.jsonl {
+        eprint!("{head}");
+        return Ok(slice.iter().map(|entry| format!("{}\n", entry.text)).collect());
+    }
+    let (body, more) = out::page(slice, budget(out)?);
+    let reason = if more.is_some() { "budget" } else { "limit" };
+    let more = more.map(|(cursor, n)| (cursor, n + rest.len() - slice.len())).or_else(|| {
+        slice.last().filter(|_| rest.len() > slice.len()).map(|e| (e.cursor.as_str(), rest.len() - slice.len()))
+    });
     let mut text = format!("{head}{body}");
     if let Some((cursor, left)) = more {
+        let limit = page.limit.map(|n| format!(" --limit {n}")).unwrap_or_default();
+        let size = out.budget.as_ref().map(|v| format!(" --budget {}", shell_word(v))).unwrap_or_default();
+        let cursor = shell_word(cursor);
+        let all = if page.limit.is_some() { "remove --limit and add" } else { "add" };
         text.push_str(&format!(
-            "── budget reached: {} more {what} · continue: {command} --after {cursor} · or add -o <file> to write it all\n",
+            "── {reason} reached: {} more {what} · continue: {command}{limit}{size} --after {cursor} · or {all} -o <file> to write it all\n",
             commas(left)
         ));
     }
@@ -311,11 +352,11 @@ fn paged(head: &str, entries: &[Entry], after: Option<&str>, out: &OutArgs, what
 }
 
 fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> {
-    let result = sql::query(s.conn(), query, sql::TIME_LIMIT)?;
+    let result = sql::query_rows(s.conn(), query, sql::TIME_LIMIT, t.limit.map_or(usize::MAX, |n| n.get()))?;
     let head = s.header.text(s.scope.copies);
-    if t.json || t.csv {
+    if t.json || t.csv || t.jsonl {
         eprint!("{head}");
-        let text = if t.json { serde_json::to_string_pretty(&result.json())? + "\n" } else { result.csv() };
+        let text = if t.jsonl { lines(&result.json()?) } else if t.json { serde_json::to_string_pretty(&result.json()?)? + "\n" } else { result.csv() };
         return deliver(&text, out);
     }
     deliver(&format!("{head}{}", result.text(t.width, budget(out)?)), out)
@@ -324,76 +365,31 @@ fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> 
 pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
     let open = |scope: &ScopeArgs| Sessions::open(roots, &cache_dir(cache)?, scope.scope()?);
     match op {
-        SessionsOp::List { scope, out, sort, json, after } => {
+        SessionsOp::List { scope, out, sort, json, ids, page } => {
             let s = open(scope)?;
             let rows = list::rows(s.conn(), list::Sort::parse(sort)?)?;
-            if *json {
+            if *json || *ids || page.jsonl {
                 eprint!("{}", s.header.text(s.scope.copies));
-                return deliver(&(serde_json::to_string_pretty(&list::json(&rows))? + "\n"), out);
+                let rows = page.sessions(&rows, |row| (&row.sid, &row.id))?;
+                let text = if *ids {
+                    rows.iter().map(|r| format!("{}\n", r.id)).collect()
+                } else if page.jsonl {
+                    lines(&list::json(rows))
+                } else {
+                    serde_json::to_string_pretty(&list::json(rows))? + "\n"
+                };
+                return deliver(&text, out);
             }
             let (columns, entries) = list::entries(&rows, Zone::Local);
             let sorted = if sort == "recent" { String::new() } else { format!(" --sort {sort}") };
             let command = format!("ccm sessions list{}{sorted}", scope.flags());
             let head = format!("{}{columns}", s.header.text(s.scope.copies));
-            deliver(&paged(&head, &entries, after.as_deref(), out, "sessions", &command)?, out)
+            deliver(&paged(&head, &entries, page, out, "sessions", &command)?, out)
         }
-        SessionsOp::Find { pattern, scope, out, fields, role, tool, op, fixed, case_sensitive, max, count, by, after } => {
-            let user_side = match role.as_deref() {
-                None => None,
-                Some("user") => Some(true),
-                Some("assistant") => Some(false),
-                Some(other) => bail!("--role must be user or assistant, got '{other}'"),
-            };
-            let q = reader_find::Query {
-                re: reader_find::pattern(pattern, *fixed, *case_sensitive)?,
-                fields: reader_find::Fields::parse(fields)?,
-                user_side,
-                tool: tool.clone(),
-                op: op.as_deref().map(reader_find::Fields::op).transpose()?,
-                max: usize::MAX,
-            };
+        SessionsOp::Find(args) => args.run(&open(&args.scope)?),
+        SessionsOp::Prompts { scope, out, show, page } => {
             let s = open(scope)?;
-            let found = find::search(s.conn(), &q, s.scope.copies)?;
-            let head = format!("{}{}", found.summary(pattern), s.header.left_out());
-            if let Some(by) = by {
-                let by_day = match by.as_str() {
-                    "day" => true,
-                    "project" => false,
-                    other => bail!("--by must be project or day, got '{other}'"),
-                };
-                return deliver(&format!("{head}{}", found.totals(by_day, Zone::Local)), out);
-            }
-            let mut narrow = String::new();
-            for (flag, on) in [(" -F", *fixed), (" -s", *case_sensitive)] {
-                if on {
-                    narrow.push_str(flag);
-                }
-            }
-            if fields != "prose,calls,results" {
-                narrow.push_str(&format!(" --in {fields}"));
-            }
-            if let Some(r) = role {
-                narrow.push_str(&format!(" --role {r}"));
-            }
-            if let Some(t) = tool {
-                narrow.push_str(&format!(" --tool {}", shell_word(t)));
-            }
-            if let Some(o) = op {
-                narrow.push_str(&format!(" --op {}", shell_word(o)));
-            }
-            let more = |sid: &str| format!("ccm session find {sid} {}{narrow}", shell_word(pattern));
-            let entries = found.entries(if *count { 0 } else { *max }, Zone::Local, &more);
-            let mut command = format!("ccm sessions find {}{}{narrow}", shell_word(pattern), scope.flags());
-            if *count {
-                command.push_str(" --count");
-            } else if *max != 2 {
-                command.push_str(&format!(" --max {max}"));
-            }
-            deliver(&paged(&head, &entries, after.as_deref(), out, "sessions", &command)?, out)
-        }
-        SessionsOp::Prompts { scope, out, show, after } => {
-            let s = open(scope)?;
-            let (entries, counts) = prompts::entries(s.conn(), &show.options()?)?;
+            let (entries, counts) = prompts::listing(s.conn(), &show.options()?, page.jsonl)?;
             let plural = |n: usize, one: &str| format!("{} {one}{}", commas(n), if n == 1 { "" } else { "s" });
             let mut head = plural(counts.prompts, "prompt");
             if counts.answers > 0 {
@@ -401,30 +397,16 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
             }
             head.push_str(&format!(" in {}, oldest first\n{}\n", plural(counts.sessions, "session"), s.header.left_out()));
             let command = format!("ccm sessions prompts{}{}", scope.flags(), show.flags());
-            deliver(&paged(&head, &entries, after.as_deref(), out, "prompts", &command)?, out)
+            deliver(&paged(&head, &entries, page, out, "prompts", &command)?, out)
         }
         SessionsOp::Sql { query, scope, out, table: t } => table(&open(scope)?, query, t, out),
-        SessionsOp::Schema => {
-            print!("{}", report::SCHEMA);
+        SessionsOp::Schema { views } => {
+            print!("{}", report::schema(views)?);
             Ok(())
         }
-        SessionsOp::Report { name, scope, out, table: t, sql } => {
-            let Some(name) = name else {
-                let width = report::REPORTS.iter().map(|r| r.name.len()).max().unwrap_or(0);
-                for r in report::REPORTS {
-                    println!("{:<width$}  {}", r.name, r.answers);
-                }
-                println!("run one: ccm sessions report <name> [scope flags] · see its query: --sql");
-                return Ok(());
-            };
-            let names = || report::REPORTS.iter().map(|r| r.name).collect::<Vec<_>>().join(", ");
-            let r = report::find(name).with_context(|| format!("no report named '{name}': there are {}", names()))?;
-            if *sql {
-                println!("{}", r.sql);
-                return Ok(());
-            }
-            table(&open(scope)?, r.sql, t, out)
-        }
+        SessionsOp::Report(args) => args.run(open),
+        SessionsOp::Retro(args) => args.run(open),
+        SessionsOp::Compare { scope, out, table: t } => table(&open(scope)?, claude_code_manager_query::analytics::COMPARE, t, out),
         SessionsOp::Cache { rebuild, drop, errors } => {
             let dir = cache_dir(cache)?;
             let path = store::db_path(roots, &dir);
@@ -483,24 +465,14 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
                     "workflows": s.header.workflows,
                     "failed_to_load": s.header.unreadable + unread,
                 });
-                println!("{}", serde_json::to_string_pretty(&pack::plan_json(view, scope.json(), not_read, &chunks, &files))?);
+                println!("{}", serde_json::to_string_pretty(&pack::plan_json(view, scope.json(&s.scope), not_read, &chunks, &files))?);
             } else {
                 print!("{}", pack::text(view, &chunks, &files, &s.header.left_out()));
             }
             Ok(())
         }
-        SessionsOp::Check { file, fix } => {
-            let text = std::fs::read_to_string(file).with_context(|| format!("could not read {}", file.display()))?;
-            // A quote is checked where it is, whatever the scope and whether or not the turn is a copy.
-            let s = Sessions::open(roots, &cache_dir(cache)?, Scope { copies: true, ..Scope::default() })?;
-            let checked = check::check(&mut check::Sources::new(s.conn(), roots), &text)?;
-            print!("{}", checked.report);
-            if *fix && checked.fixed != text {
-                std::fs::write(file, &checked.fixed).with_context(|| format!("could not write {}", file.display()))?;
-                println!("rewrote {} · {}", file.display(), fmt_tok(checked.fixed.chars().count()));
-            }
-            Ok(())
-        }
+        SessionsOp::Check(args) => args.run(roots, cache),
+        SessionsOp::Show(args) => args.run(roots),
     }
 }
 
@@ -519,14 +491,14 @@ mod tests {
         assert_eq!(command, "ccm sessions list --project 'my app' --since 7d --session 59a0dc6a --copies");
 
         let out = OutArgs { budget: Some("8".into()), out: None };
-        let first = paged("head\n", &entries(5), None, &out, "sessions", &command).unwrap();
+        let first = paged("head\n", &entries(5), &Page::default(), &out, "sessions", &command).unwrap();
         assert_eq!(
             first,
-            format!("head\nentry number 1\nentry number 2\n── budget reached: 3 more sessions · continue: {command} --after s2 · or add -o <file> to write it all\n")
+            format!("head\nentry number 1\nentry number 2\n── budget reached: 3 more sessions · continue: {command} --budget 8 --after s2 · or add -o <file> to write it all\n")
         );
-        let rest = paged("head\n", &entries(5), Some("s2"), &OutArgs { budget: None, out: Some("f".into()) }, "sessions", &command).unwrap();
+        let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "sessions", &command).unwrap();
         assert_eq!(rest, "head\nentry number 3\nentry number 4\nentry number 5\n");
-        assert!(paged("", &entries(2), Some("s9"), &out, "sessions", &command).is_err());
+        assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "sessions", &command).is_err());
     }
 
     #[test]

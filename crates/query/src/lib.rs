@@ -2,10 +2,12 @@
 //! kept current per session.
 //! The transcripts stay the only source of truth: deleting the store loses nothing.
 
+pub mod analytics;
 pub mod check;
 pub mod children;
 pub mod derive;
 pub mod facts;
+pub mod family;
 pub mod find;
 pub mod list;
 pub mod out;

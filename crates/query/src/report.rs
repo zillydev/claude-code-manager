@@ -10,7 +10,25 @@ pub fn find(name: &str) -> Option<&'static Report> {
     REPORTS.iter().find(|r| r.name == name)
 }
 
+const FAILURES: &str = "with f as (
+  select coalesce(program, tool) as what, signature, sid, ts, at,
+         row_number() over (partition by coalesce(program, tool), signature order by ts desc) as recent
+  from failures
+)
+select what, signature, count(*) as n, count(distinct sid) as sessions, substr(max(ts), 1, 10) as last_seen,
+       group_concat(case when recent <= 3 then at end, ' | ') as examples
+from f
+group by what, signature
+order by n desc, what, signature";
+
+pub fn family_failures() -> String {
+    format!("with parents as ({FAILURES}), agents as (with failures as (select * from child_errors) select * from ({FAILURES}))
+select 'parent' as source,* from parents union all select 'child',* from agents order by n desc, source, what, signature")
+}
+
 pub const REPORTS: &[Report] = &[
+    Report { name: "delegation", answers: "child calls, failures and the largest example by agent kind", sql: crate::analytics::DELEGATION },
+    Report { name: "slow", answers: "longest replies with measured duration", sql: crate::analytics::SLOW },
     Report {
         name: "activity",
         answers: "sessions, prompts, calls, failures and tokens by project and week",
@@ -25,16 +43,7 @@ order by week desc, sessions desc, project",
     Report {
         name: "failures",
         answers: "failed calls by tool or program and signature: count, sessions, last seen, three addresses",
-        sql: "with f as (
-  select coalesce(program, tool) as what, signature, sid, ts, at,
-         row_number() over (partition by coalesce(program, tool), signature order by ts desc) as recent
-  from failures
-)
-select what, signature, count(*) as n, count(distinct sid) as sessions, substr(max(ts), 1, 10) as last_seen,
-       group_concat(case when recent <= 3 then at end, ' | ') as examples
-from f
-group by what, signature
-order by n desc, what, signature",
+        sql: FAILURES,
     },
     Report {
         name: "silent",
@@ -185,7 +194,7 @@ sessions   sid id provider project cwd branch title started ended turns copied p
 turns      sid n id at ts provider project kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
 prompts    sid n at ts provider project kind source after_interrupt text chars reply_to last_call
 replies    sid n at ts provider project trigger turns calls failed out_tok duration_ms closing
-calls      sid n k at ts provider project tool op summary input input_chars program programs path is_error rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
+calls      sid n k at ts provider project tool op summary input input_chars program programs path is_error tool_failed exit_code rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
 questions  sid n k q at ts provider project header question options answer rejected wait_ms
 events     sid n at ts provider project type data
 commands   calls where op = 'shell', plus command
@@ -201,7 +210,7 @@ Conventions
 - ts is UTC ISO-8601 and compares as text: ts >= ago('14d').
 - *_tok are tokens the API reported, *_chars are characters; tok(chars) estimates tokens.
 - provider: claude, agy or codex. tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent workflow swarm message.
-- Flags are 0 or 1; NULL means not recorded (no result: NULL is_error). is_error is a pipeline's last exit status: `x | tail` hides x's failure (see the `silent` report).
+- Flags are 0 or 1. NULL means unrecorded. is_error includes tool_failed (provider error) or nonzero shell exit_code. Pipelines can mask failures (report silent).
 - input, programs, options, versions, meta and data are JSON: json_extract(input, '$.file_path').
 - Text is capped: input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300; `show` has the rest.
 - turns.kind: user command bash assistant task recap error system summary interrupt. prompts.kind: user command bash.
@@ -212,7 +221,7 @@ Conventions
 - A reply is the assistant's turns from one trigger (a prompt or a task notice) to the next; turns.reply_n is that trigger's n.
 
 Functions
-x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first match or group) · one_line(text, n) · tok(chars) · ago('14d')
+x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first match or group) · one_line(text, n) · tok(chars) · ago('14d') · percentile(value, 0..100)
 
 Examples
 select provider, program, count(*) n, sum(is_error) failed from commands group by 1, 2 order by failed desc limit 10
@@ -220,8 +229,27 @@ select signature, count(*) n, min(at) example from failures where tool like 'mcp
 select at, one_line(text, 100) from prompts where after_interrupt and ts >= ago('7d') order by ts
 select skill, sum(calls) calls, sum(failed) failed from turns where skill is not null group by 1 order by 2 desc
 select p.at, one_line(p.text, 80), r.duration_ms / 60000 min from prompts p join replies r using (sid, n) order by r.duration_ms desc limit 10
-select sid, path, count(*) reads from calls where op = 'read' group by 1, 2 having reads > 3 order by reads desc
 select kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
 
 Saved queries to adapt: ccm sessions report, and ccm sessions report <name> --sql
 "#;
+
+/// A focused schema uses the same view definitions as the full guide.
+pub fn schema(views: &[String]) -> anyhow::Result<String> {
+    if views.is_empty() {
+        return Ok(SCHEMA.to_string());
+    }
+    let mut out = String::new();
+    for view in views {
+        let base = match view.as_str() {
+            "commands" | "failures" => "calls",
+            _ => view,
+        };
+        let line = SCHEMA.lines().skip(1).take_while(|s| !s.is_empty())
+            .find(|line| line.split_whitespace().next() == Some(base))
+            .ok_or_else(|| anyhow::anyhow!("unknown view '{view}'. Run ccm sessions schema for the list"))?;
+        out.push_str(&format!("{view} {}{}\n", line[base.len()..].trim(), if view == "commands" { " command" } else { "" }));
+    }
+    out.push_str("Join on sid, (sid,n) for turns or (sid,n,k) for calls. Open at with ccm session show.\n");
+    Ok(out)
+}

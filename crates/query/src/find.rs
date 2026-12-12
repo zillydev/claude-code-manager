@@ -1,7 +1,7 @@
 //! `sessions find`: the reader's search over every session in scope. Each session is rendered
 //! and searched whole, so a hit means what it means in `ccm session find`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use rusqlite::Connection;
 
 use claude_code_manager_core::session::reader::find::{self, Hit, Query};
-use claude_code_manager_core::session::reader::{Doc, Slice};
+use claude_code_manager_core::session::reader::{one_line, Doc, Kind, Slice};
 
 use crate::out::{commas, Entry, Zone};
 use crate::scope::{self, InScope};
@@ -43,6 +43,7 @@ pub struct SessionHits {
     pub first: Option<DateTime<Utc>>,
     pub last: Option<DateTime<Utc>>,
     pub hits: Vec<Hit>,
+    has_user_hit: bool,
     /// When each hit's turn happened, for `--by day`.
     pub when: Vec<Option<DateTime<Utc>>>,
     /// Matches in turns copied from another session, which are counted there.
@@ -56,6 +57,7 @@ impl SessionHits {
 
     fn turns(&self) -> usize {
         let mut turns: Vec<usize> = self.hits.iter().map(|h| h.turn).collect();
+        turns.sort_unstable();
         turns.dedup();
         turns.len()
     }
@@ -63,57 +65,116 @@ impl SessionHits {
 
 #[derive(Debug, Clone, Default)]
 pub struct Found {
-    /// Sessions with a match, oldest first.
+    /// Matching documents in display order.
     pub sessions: Vec<SessionHits>,
     /// Sessions in scope that could not be rendered.
     pub unread: usize,
+    tree: bool,
 }
 
 /// Search every session in scope.
 pub fn search(conn: &Connection, q: &Query, copies: bool) -> Result<Found> {
-    let mut work: Vec<(InScope, Vec<(usize, bool)>)> = Vec::new();
+    search_with(conn, q, copies, &Options::default())
+}
+
+#[derive(Default)]
+pub struct Options {
+    pub tree: bool,
+    pub conversation: bool,
+    pub recent: bool,
+    pub context: usize,
+}
+
+fn matches(doc: &Doc, session: InScope, slices: &[Slice], q: &Query, opts: &Options) -> SessionHits {
+    let mut hits = find::hits(doc, slices, q);
+    if opts.recent {
+        hits.sort_by_key(|h| std::cmp::Reverse((doc.turns[h.turn - 1].ts, h.turn)));
+    }
+    if opts.conversation {
+        hits.retain(|h| matches!(doc.turns[h.turn - 1].kind, Kind::User | Kind::Assistant | Kind::Command));
+        hits.sort_by_key(|h| !doc.turns[h.turn - 1].kind.is_user_side());
+    }
+    for h in &mut hits {
+        let i = h.turn - 1;
+        let turn = &doc.turns[i];
+        if opts.conversation {
+            h.text = format!("{}  {}", turn.kind.label(), h.text.trim_start_matches("prose   "));
+        }
+        if opts.context > 0 {
+            let start = slices.partition_point(|s| s.turn < i.saturating_sub(opts.context));
+            for s in slices[start..].iter().take_while(|s| s.turn <= i.saturating_add(opts.context)).filter(|s| s.turn != i) {
+                let t = &doc.turns[s.turn];
+                if matches!(t.kind, Kind::User | Kind::Assistant | Kind::Command) {
+                    h.text.push_str(&format!("\n    {} {}  {}", t.addr(), t.kind.label(), one_line(&t.prose(), 160)));
+                }
+            }
+        }
+    }
+    let stamps = || slices.iter().filter_map(|s| doc.turns[s.turn].ts);
+    let when = hits.iter().map(|h| doc.turns[h.turn - 1].ts).collect();
+    let has_user_hit = hits.iter().any(|h| doc.turns[h.turn - 1].kind.is_user_side());
+    SessionHits { first: stamps().min(), last: stamps().max(), session, hits, has_user_hit, when, in_copies: 0 }
+}
+
+pub fn search_with(conn: &Connection, q: &Query, copies: bool, opts: &Options) -> Result<Found> {
+    let mut work = Vec::new();
     for session in scope::sessions_in_scope(conn)? {
         let window = scope::turns_in_window(conn, session.key)?;
         work.push((session, window));
     }
-    let searched: Vec<Option<SessionHits>> = work
+    let searched: Vec<Found> = work
         .into_par_iter()
         .map(|(session, window)| {
-            let doc = open(&session.path)?;
+            let Some(doc) = open(&session.path) else { return Found { unread: 1, ..Found::default() } };
             let (own, copied) = slices(&doc, &window, copies);
-            let hits = find::hits(&doc, &own, q);
-            let stamps = || own.iter().filter_map(|s| doc.turns[s.turn].ts);
-            Some(SessionHits {
-                first: stamps().min(),
-                last: stamps().max(),
-                when: hits.iter().map(|h| doc.turns[h.turn - 1].ts).collect(),
-                in_copies: find::hits(&doc, &copied, q).iter().map(|h| h.count).sum(),
-                hits,
-                session,
-            })
+            let mut root = matches(&doc, session.clone(), &own, q, opts);
+            root.in_copies = find::hits(&doc, &copied, q).iter().map(|h| h.count).sum();
+            let mut out = Found::default();
+            if !root.hits.is_empty() || root.in_copies > 0 {
+                out.sessions.push(root);
+            }
+            if opts.tree {
+                out.unread = crate::family::visit(&doc, &session.sid, |sid, child| {
+                    let slices = child.slices(None, None).unwrap_or_default();
+                    let results = matches(child, InScope { sid, ..session.clone() }, &slices, q, opts);
+                    if !results.hits.is_empty() {
+                        out.sessions.push(results);
+                    }
+                });
+            }
+            out
         })
         .collect();
-    let unread = searched.iter().filter(|s| s.is_none()).count();
-    let sessions = searched.into_iter().flatten().filter(|s| !s.hits.is_empty() || s.in_copies > 0).collect();
-    Ok(Found { sessions, unread })
+    let unread = searched.iter().map(|s| s.unread).sum();
+    let mut sessions: Vec<_> = searched.into_iter().flat_map(|s| s.sessions).collect();
+    if opts.recent {
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.when.iter().max().copied().flatten()));
+    }
+    if opts.conversation {
+        sessions.sort_by_key(|s| !s.has_user_hit);
+    }
+    Ok(Found { sessions, unread, tree: opts.tree })
 }
 
 impl Found {
     /// `12 matches in 1 session (prose 10 · calls 2 · results 0) · 4 more in copied turns, skipped`.
     pub fn summary(&self, pattern: &str) -> String {
-        let all: Vec<Hit> = self.sessions.iter().flat_map(|s| s.hits.iter().cloned()).collect();
-        let total: usize = all.iter().map(|h| h.count).sum();
-        let holding = self.sessions.iter().filter(|s| !s.hits.is_empty()).count();
+        let all = self.sessions.iter().flat_map(|s| &s.hits);
+        let total: usize = all.clone().map(|h| h.count).sum();
+        let holding = self.sessions.iter().filter(|s| !s.hits.is_empty());
+        let parents = holding.clone().map(|s| s.session.key).collect::<BTreeSet<_>>().len();
+        let documents = holding.count();
+        let detail = if self.tree { format!("{} document{} across ", commas(documents), if documents == 1 { "" } else { "s" }) } else { String::new() };
         let mut line = if total == 0 {
             format!("no match for /{pattern}/ in scope")
         } else {
             format!(
-                "{} match{} in {} session{} ({})",
+                "{} match{} in {detail}{} session{} ({})",
                 commas(total),
                 if total == 1 { "" } else { "es" },
-                commas(holding),
-                if holding == 1 { "" } else { "s" },
-                find::tally(&all)
+                commas(parents),
+                if parents == 1 { "" } else { "s" },
+                find::tally(all)
             )
         };
         let in_copies: usize = self.sessions.iter().map(|s| s.in_copies).sum();
@@ -121,7 +182,12 @@ impl Found {
             line.push_str(&format!(" · {} more in copied turns, skipped", commas(in_copies)));
         }
         if self.unread > 0 {
-            line.push_str(&format!(" · {} session{} could not be rendered", self.unread, if self.unread == 1 { "" } else { "s" }));
+            line.push_str(&format!(
+                " · {} {}{} could not be rendered",
+                self.unread,
+                if self.tree { "document" } else { "session" },
+                if self.unread == 1 { "" } else { "s" }
+            ));
         }
         line + "\n"
     }
@@ -161,7 +227,7 @@ impl Found {
 
     /// Matches and sessions per project, or per day of the turn each match is in.
     pub fn totals(&self, by_day: bool, zone: Zone) -> String {
-        let mut groups: BTreeMap<String, (usize, Vec<&str>)> = BTreeMap::new();
+        let mut groups: BTreeMap<String, (usize, BTreeSet<i64>)> = BTreeMap::new();
         for s in &self.sessions {
             for (h, when) in s.hits.iter().zip(&s.when) {
                 let key = if by_day {
@@ -171,9 +237,7 @@ impl Found {
                 };
                 let group = groups.entry(key).or_default();
                 group.0 += h.count;
-                if group.1.last() != Some(&s.session.sid.as_str()) {
-                    group.1.push(&s.session.sid);
-                }
+                group.1.insert(s.session.key);
             }
         }
         let mut rows: Vec<(String, usize, usize)> = groups.into_iter().map(|(k, (n, sids))| (k, n, sids.len())).collect();

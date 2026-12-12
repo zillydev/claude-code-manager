@@ -42,8 +42,12 @@ pub struct Entry {
 
 /// The entries after `after`, when it names one of them.
 pub fn resume<'a>(entries: &'a [Entry], after: Option<&str>) -> anyhow::Result<&'a [Entry]> {
+    resume_by(entries, after, |e| &e.cursor)
+}
+
+pub fn resume_by<'a, T>(entries: &'a [T], after: Option<&str>, cursor: impl Fn(&T) -> &str) -> anyhow::Result<&'a [T]> {
     let Some(after) = after else { return Ok(entries) };
-    match entries.iter().position(|e| e.cursor == after) {
+    match entries.iter().position(|e| cursor(e) == after) {
         Some(i) => Ok(&entries[i + 1..]),
         None => anyhow::bail!("--after {after}: no such entry in this listing (the scope, sort and filters must match the page it came from)"),
     }

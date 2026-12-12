@@ -68,6 +68,8 @@ pub struct CallRow {
     pub programs: Option<String>,
     pub path: Option<String>,
     pub is_error: Option<bool>,
+    pub tool_failed: Option<bool>,
+    pub exit_code: Option<i64>,
     pub rejected: bool,
     pub signature: Option<String>,
     pub result_head: Option<String>,
@@ -183,10 +185,10 @@ pub fn rejected(c: &Call, facts: Option<&CallFacts>) -> bool {
     facts.and_then(|f| f.rejected).unwrap_or_else(|| c.result.as_ref().is_some_and(|r| derive::rejected(&r.text)))
 }
 
-fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
+pub(crate) fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
     let kind = c.op();
     let programs = (kind == Some(Op::Shell)).then(|| derive::programs(&input_text(&c.name, &c.input)));
-    let failed = c.result.as_ref().is_some_and(|r| r.is_error);
+    let failed = c.failed();
     let rejected = rejected(c, facts);
     let caps = c.result.as_ref().map(|r| derive::result_caps(&r.text, failed));
     let called = facts.and_then(|f| f.called).or(turn.ts);
@@ -204,7 +206,9 @@ fn call_row(turn: &Turn, c: &Call, facts: Option<&CallFacts>) -> CallRow {
         program: programs.as_deref().and_then(derive::program).map(str::to_string),
         programs: programs.as_ref().map(|p| json!(p).to_string()),
         path: call_path(&c.input).map(str::to_string),
-        is_error: c.result.as_ref().map(|r| r.is_error),
+        is_error: c.result.as_ref().map(|_| failed),
+        tool_failed: c.result.as_ref().map(|r| r.is_error),
+        exit_code: c.shell_exit().or_else(|| meta?.get("exit_code")?.as_i64()),
         rejected,
         signature: c.result.as_ref().filter(|_| failed && !rejected).and_then(|r| derive::signature(&r.text)),
         result_head: caps.as_ref().map(|(h, _)| h.clone()),

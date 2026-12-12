@@ -36,6 +36,7 @@ fn text_arg(v: ValueRef<'_>) -> Option<String> {
 /// `x REGEXP 'pattern'`, `regexp_substr(text, 'pattern')`, `one_line(text, n)`, `tok(chars)` and `ago('14d')`.
 pub fn register_functions(conn: &Connection) -> Result<()> {
     let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_aggregate_function("percentile", 2, pure, crate::analytics::Percentile)?;
     conn.create_scalar_function("regexp", 2, pure, |ctx| {
         // Compiled once per statement: SQLite keeps it with the pattern argument.
         let re: Arc<Regex> = ctx.get_or_create_aux(0, |v| -> Result<Regex, BoxError> {
@@ -83,10 +84,15 @@ fn reads_only(ctx: AuthContext<'_>) -> Authorization {
 
 /// Run one read-only statement, stopping it after `limit`.
 pub fn query(conn: &Connection, sql: &str, limit: Duration) -> Result<Table> {
+    query_rows(conn, sql, limit, usize::MAX)
+}
+
+/// Stop fetching at the output limit, even for an unbounded SELECT.
+pub fn query_rows(conn: &Connection, sql: &str, limit: Duration, max_rows: usize) -> Result<Table> {
     conn.authorizer(Some(reads_only));
     let started = Instant::now();
     conn.progress_handler(1000, Some(move || started.elapsed() > limit));
-    let result = run(conn, sql);
+    let result = run(conn, sql, max_rows);
     conn.progress_handler(0, None::<fn() -> bool>);
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     result.map_err(|e| {
@@ -96,20 +102,33 @@ pub fn query(conn: &Connection, sql: &str, limit: Duration) -> Result<Table> {
             anyhow!("the query ran for {} s and was stopped: narrow the scope (--project, --since, --session) or add a limit", limit.as_secs_f32())
         } else if ["not authorized", "authorization denied"].iter().any(|denied| e.to_string().contains(denied)) {
             anyhow!("only SELECT is allowed here: the query may read the views and call functions, nothing else")
+        } else if let Some(column) = e.to_string().strip_prefix("no such column: ") {
+            let name = column.split_whitespace().next().unwrap_or_default();
+            let hint = match name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+                "command" | "cmd" => "Use commands.command for shell input. Example: SELECT at, command FROM commands LIMIT 10",
+                "session_id" | "session" | "id" => "Use sid to join sessions, turns and calls. sessions.id is the full session ID",
+                "started_at" | "first_ts" => "Session start is sessions.started. Individual turns and calls use ts",
+                "ended_at" | "last_at" | "last_ts" => "Session end is sessions.ended",
+                "input_json" => "calls.input holds JSON. Shell text is commands.command",
+                "turn_idx" => "Use n for a turn and k for a call within that turn",
+                _ => "Check projected columns and aliases. Run ccm sessions schema <view> for column names",
+            };
+            anyhow!("no such column: {name}\n{hint}")
         } else {
             e
         }
     })
 }
 
-fn run(conn: &Connection, sql: &str) -> Result<Table> {
+fn run(conn: &Connection, sql: &str, max_rows: usize) -> Result<Table> {
     let mut batch = Batch::new(conn, sql);
     let Some(mut statement) = batch.next()? else { bail!("the query is empty") };
     let columns: Vec<String> = statement.column_names().iter().map(|c| c.to_string()).collect();
     let mut rows: Vec<Vec<Value>> = Vec::new();
     {
         let mut cursor = statement.query([])?;
-        while let Some(row) = cursor.next()? {
+        while rows.len() < max_rows {
+            let Some(row) = cursor.next()? else { break };
             rows.push((0..columns.len()).map(|i| row.get::<_, Value>(i)).collect::<rusqlite::Result<_>>()?);
         }
     }
@@ -176,7 +195,13 @@ impl Table {
     }
 
     /// One object per row.
-    pub fn json(&self) -> serde_json::Value {
+    pub fn json(&self) -> Result<serde_json::Value> {
+        let mut seen = std::collections::HashSet::new();
+        for name in &self.columns {
+            if !seen.insert(name) {
+                bail!("duplicate JSON column '{name}'. Use AS to give each column a unique name");
+            }
+        }
         let value = |v: &Value| match v {
             Value::Null => serde_json::Value::Null,
             Value::Integer(i) => serde_json::json!(i),
@@ -184,10 +209,10 @@ impl Table {
             Value::Text(t) => serde_json::json!(t),
             Value::Blob(b) => serde_json::json!(format!("<{} bytes>", b.len())),
         };
-        self.rows
+        Ok(self.rows
             .iter()
             .map(|r| serde_json::Value::Object(self.columns.iter().cloned().zip(r.iter().map(value)).collect()))
-            .collect()
+            .collect())
     }
 
     pub fn csv(&self) -> String {

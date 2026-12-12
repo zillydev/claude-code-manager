@@ -167,7 +167,11 @@ fn every_report_finds_in_the_antigravity_twin_what_it_finds_in_the_claude_one() 
     let (claude, agy) = (one_provider(&root, "claude"), one_provider(&root, "agy"));
     for r in report::REPORTS.iter().filter(|r| r.name != "hooks") {
         let count = |s: &Sessions| sql::query(s.conn(), r.sql, sql::TIME_LIMIT).unwrap().rows.len();
-        assert_eq!(count(&agy), count(&claude), "{}", r.name);
+        if r.name == "slow" {
+            assert_eq!((count(&agy), count(&claude)), (5, 0), "only Agy records reply times in these fixtures");
+        } else {
+            assert_eq!(count(&agy), count(&claude), "{}", r.name);
+        }
     }
     let stop = |s: &Sessions| rows(s, &format!("select stop, typed_next from ({})", report::find("stops").unwrap().sql));
     assert_eq!(stop(&agy), vec![vec!["Text(\"interrupt\")".to_string(), "Text(\"run it again, then ask me\")".to_string()]]);
@@ -451,4 +455,29 @@ fn what_agy_writes_for_declines_background_work_hooks_and_injected_prompts() {
         stop      running         typed_next
         declined  run_command ls  no thanks, just say hi instead
 ");
+}
+
+#[test]
+fn shell_exit_is_independent_of_tool_status_and_printed_output() {
+    let root = Root::new();
+    let mut f = fixture(&root, agy_id(), "/work/app");
+    f.user("check the output");
+    for text in [
+        "Command exited with code 1.\n\nCommand output:\nError: no such column: command",
+        "Duration: 36s\nCommand exited with code 2.\n\nCommand output:\nfailed",
+        "Command exited with code 0.\n\nCommand output:\nCommand exited with code 1.",
+        "ordinary output\nCommand exited with code 3.",
+        "Tool is running as a background task with task id: x/task-10",
+        "The tool's output was truncated due to being too long. You can find the full output in a file at file:///out.\n\nHere is a preview with the middle of the output truncated:\nCreated At: x\nCompleted At: y\nCommand exited with code 4.\n\nCommand output:\nerr",
+    ] {
+        f.planner("", &[("run_command", json!({"CommandLine":"ccm sessions sql"}))]).result(text);
+    }
+    f.planner("", &[("read_file", json!({"Path":"/work/app/doc"}))]).result("Command exited with code 5.").write();
+    let s = root.all();
+    assert_eq!(one(&s, "select count(*) from failures"), 3, "count only the Agy shell envelope and never a matching line inside output");
+    assert_eq!(one(&s, "select failed from sessions"), 3);
+    assert_eq!(one(&s, "select sum(failed) from replies"), 3);
+    assert_eq!(one(&s, "select count(*) from commands where exit_code is null"), 2);
+    assert_eq!(one(&s, "select count(*) from commands where exit_code = 0 and is_error = 0"), 1);
+    assert_eq!(one(&s, "select sum(exit_code) from failures where tool_failed = 0 and rejected = 0"), 7);
 }

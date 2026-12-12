@@ -108,13 +108,13 @@ pub(super) fn command_rows(doc: &Doc, slices: &[Slice], failed_only: bool) -> Ve
             if c.op() != Some(Op::Shell) {
                 continue;
             }
-            let failed = c.result.as_ref().is_some_and(|r| r.is_error);
+            let failed = c.failed();
             if failed_only && !failed {
                 continue;
             }
             let mark = match &c.result {
                 None => "none ",
-                Some(r) if r.is_error => "ERROR",
+                Some(_) if failed => "ERROR",
                 Some(_) => "ok   ",
             };
             let who = if c.name == "!" { " (user)" } else { "" };

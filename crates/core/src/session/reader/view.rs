@@ -12,7 +12,7 @@ use super::paging::{emit, page, Piece};
 pub use super::paging::Frame;
 pub use super::paging::LineFilter;
 pub use super::touch::{commands, files};
-use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, Addr, Call, CallResult, Doc, Kind, Op, Part, Slice, Turn, Unit};
+use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, Addr, Call, Doc, Kind, Op, Part, Slice, Turn, Unit};
 
 /// How much of each tool call `read` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,15 +160,15 @@ fn header(doc: &Doc, u: &Unit, o: &Opts) -> String {
 }
 
 /// What a call's result amounts to, on one line.
-fn status(result: &Option<CallResult>) -> String {
-    let Some(r) = result else { return "(no result)".to_string() };
+fn status(c: &Call) -> String {
+    let Some(r) = &c.result else { return "(no result)".to_string() };
     let images = match r.images {
         0 => String::new(),
         1 => " +1 image".to_string(),
         n => format!(" +{n} images"),
     };
     let size = chars(&r.text);
-    if r.is_error {
+    if c.failed() {
         let first = r.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return format!("ERROR {}: {}{images}", fmt_tok(size), one_line(first, 160));
     }
@@ -207,7 +207,7 @@ fn render_call(turn: &Turn, c: &Call, mark: &str, o: &Opts) -> String {
     let summary = call_summary(&c.name, &c.input);
     match o.detail {
         Detail::Prose => String::new(),
-        Detail::Calls => format!("▸{} {}: {} → {}{mark}\n", c.k, c.name, summary, status(&c.result)),
+        Detail::Calls => format!("▸{} {}: {} → {}{mark}\n", c.k, c.name, summary, status(c)),
         Detail::Results | Detail::Full => {
             let cap = (o.detail == Detail::Results).then_some(o.cap);
             let fetch = format!("{} show {} {}.{}", o.cmd, o.session, turn.addr(), c.k);
@@ -219,7 +219,7 @@ fn render_call(turn: &Turn, c: &Call, mark: &str, o: &Opts) -> String {
             match &c.result {
                 None => out.push_str("  → (no result)\n"),
                 Some(r) => {
-                    let err = if r.is_error { "ERROR · " } else { "" };
+                    let err = if c.failed() { "ERROR · " } else { "" };
                     let images = if r.images > 0 { format!(" · {} image(s)", r.images) } else { String::new() };
                     out.push_str(&format!("  → {err}{}{images}\n", fmt_tok(chars(&r.text))));
                     out.push_str(&indent(&capped(&r.text, cap, &fetch)));
@@ -338,7 +338,7 @@ fn outline_entry(run: &[&Turn], preview: usize, o: &Opts) -> String {
     match turn.kind {
         Kind::Assistant => {
             let calls = || run.iter().flat_map(|t| t.calls());
-            let failed = calls().filter(|c| c.result.as_ref().is_some_and(|r| r.is_error)).count();
+            let failed = calls().filter(|c| c.failed()).count();
             let mut facts: Vec<String> = Vec::new();
             let t = tally(calls());
             if !t.is_empty() {
@@ -494,7 +494,7 @@ pub fn show(doc: &Doc, addr: Addr, filter: &LineFilter, o: &Opts) -> Result<Stri
         out.push_str("result: (no result)\n");
         return Ok(out);
     };
-    let err = if r.is_error { " · ERROR" } else { "" };
+    let err = if c.failed() { " · ERROR" } else { "" };
     let images = if r.images > 0 { format!(" · {} image(s)", r.images) } else { String::new() };
     out.push_str(&format!("result{err} · {} · {}{images}:\n", fmt_tok(chars(&r.text)), line_count(r.text.lines().count())));
 
@@ -531,7 +531,7 @@ fn facts(doc: &Doc, o: &Opts) -> Facts {
     let mut failed = 0usize;
     for c in doc.model_calls() {
         *tools.entry(c.name.as_str()).or_default() += 1;
-        failed += usize::from(c.result.as_ref().is_some_and(|r| r.is_error));
+        failed += usize::from(c.failed());
     }
     let mut tools: Vec<(String, usize)> = tools.into_iter().map(|(n, c)| (n.to_string(), c)).collect();
     tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

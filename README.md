@@ -126,16 +126,21 @@ ccm session find <session-id> 'E0308'      # search prose, tool inputs and tool 
 ccm session show <session-id> 8fa93966.4   # one tool call's whole input and result
 ```
 
-`ccm sessions` asks across every Claude Code and Antigravity CLI session at once. It keeps each session's turns, tool calls and harness events in a SQLite store in your cache directory, re-reads only the sessions whose files changed, and leaves out the turns a fork or resume copied from another session, so nothing is counted twice:
+`ccm sessions` queries Claude Code, Antigravity CLI and Codex CLI sessions together. It keeps turns, tool calls and harness events in a local SQLite cache, reads changed sessions and counts copied fork or resume turns once.
 
 ```bash
 ccm sessions list --project my-repo --since 30d    # the sessions in scope: last active, prompts, calls, failures
 ccm sessions report failures                       # failed calls by tool or program and error, with addresses to open
 ccm sessions find 'force-push' --since 90d         # the same search as `session find`, over every session in scope
+ccm sessions find 'force-push' --conversation --context 1 --sort recent --budget 1500
+ccm sessions retro --project my-repo --since 14d --budget 1500
+ccm sessions report commands --program git --by provider
 ccm sessions prompts --after-interrupt             # what you typed after stopping the agent
 ccm sessions sql "select provider, program, count(*) n from commands group by 1, 2 order by n desc limit 10"
 ccm sessions report failures --provider agy        # one CLI's sessions only
 ```
+
+Save matching session IDs with `ccm sessions find 'force-push' --conversation --ids -o /absolute/path/selection`. Use `ccm sessions compare --session-file /absolute/path/selection --jsonl` to compare those sessions, or pass the same file to a report. Add `--tree` to `find` or `report failures` to include the selected sessions’ own child documents in full.
 
 `ccm sessions schema` prints the views a query can read, and `ccm sessions report` lists the saved queries. The store is a cache of the transcripts: `ccm sessions cache --drop` removes it and the next command builds it again.
 

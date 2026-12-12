@@ -60,6 +60,33 @@ pub fn op(name: &str) -> Option<Op> {
 }
 
 impl super::Call {
+    /// Process status in the provider header. A command's own output can quote another command's status.
+    pub fn shell_exit(&self) -> Option<i64> {
+        let text = &self.result.as_ref()?.text;
+        match self.name.as_str() {
+            "run_command" => {
+                let header = if text.starts_with("The tool's output was truncated due to being too long.") {
+                    text.split_once("\n\nHere is a preview with the middle of the output truncated:\n")?.1
+                } else {
+                    text
+                };
+                let mut lines = crate::store::agy::strip_step_timestamps(header).lines();
+                let mut line = lines.next()?;
+                if line.starts_with("Duration: ") {
+                    line = lines.next()?;
+                }
+                line.strip_prefix("Command exited with code ")?.strip_suffix('.')?.parse().ok()
+            }
+            "Bash" if self.result.as_ref()?.is_error => text.lines().next()?.strip_prefix("Exit code ")?.parse().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.result.as_ref().is_some_and(|r| r.is_error) || self.shell_exit().is_some_and(|code| code != 0)
+    }
+
+
     /// What the call does: its tool's [`op`], except that Codex's `apply_patch` writes the file it adds.
     pub fn op(&self) -> Option<Op> {
         match self.name.as_str() {

@@ -25,6 +25,7 @@ pub struct Scope {
     pub until: Option<String>,
     /// Session ids or prefixes of them.
     pub sessions: Vec<String>,
+    pub exclude: Vec<String>,
     /// Include turns copied from another session.
     pub copies: bool,
 }
@@ -133,11 +134,21 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     if let Some(p) = scope.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
         bail!("--provider must be claude, agy or codex, got '{p}'");
     }
-    for prefix in &scope.sessions {
-        let p = prefix.to_ascii_lowercase();
-        if !stored.iter().any(|s| s.id.starts_with(&p)) {
-            bail!("--session {prefix}: no session id starts with it");
+    let mut filters = String::new();
+    for (prefixes, flag, op) in [(&scope.sessions, "--session", "in"), (&scope.exclude, "--exclude-session", "not in")] {
+        if prefixes.is_empty() {
+            continue;
         }
+        let mut keys = std::collections::BTreeSet::new();
+        for prefix in prefixes {
+            let p = prefix.to_ascii_lowercase();
+            let mut matches = stored.iter().filter(|s| s.id.starts_with(&p)).peekable();
+            if p.is_empty() || matches.peek().is_none() {
+                bail!("{flag} {prefix}: no session id starts with it");
+            }
+            keys.extend(matches.map(|s| s.key.to_string()));
+        }
+        filters.push_str(&format!(" and s.key {op} ({})", keys.into_iter().collect::<Vec<_>>().join(",")));
     }
 
     for view in VIEWS {
@@ -218,7 +229,6 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
         sql
     };
     let not_copy = if scope.copies { "" } else { " and cp.n is null" };
-    let mut filters = String::new();
     if let Some(project) = &scope.project {
         let text = quote(&project.to_lowercase());
         let encoded = quote(&claude_code_manager_core::store::paths::encode_project_dir(&project.to_lowercase()));
@@ -228,10 +238,6 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     }
     if let Some(provider) = &scope.provider {
         filters.push_str(&format!(" and s.provider = {}", quote(provider)));
-    }
-    if !scope.sessions.is_empty() {
-        let any: Vec<String> = scope.sessions.iter().map(|p| format!("s.id like {}", quote(&format!("{}%", p.to_ascii_lowercase().replace(['%', '_'], ""))))).collect();
-        filters.push_str(&format!(" and ({})", any.join(" or ")));
     }
     let turn_at = "x.sid || ' ' || case when t.id = '' then t.n else t.id end";
     let sql = format!(
@@ -286,7 +292,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
 
          create temp view calls as
          select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, s.project, c.tool, c.op, c.summary, c.input, c.input_chars,
-                c.program, c.programs, c.path, c.is_error, c.rejected, c.signature, c.result_head, c.result_tail,
+                c.program, c.programs, c.path, c.is_error, c.tool_failed, c.exit_code, c.rejected, c.signature, c.result_head, c.result_tail,
                 c.result_chars, c.result_lines, c.duration_ms, c.meta, t.skill, t.model
          from x_sessions x cross join s_calls c on c.session = x.session
          join s_turns t on t.session = c.session and t.n = c.n
@@ -392,8 +398,14 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 impl Header {
     /// The lines that say what a scope's rows do not cover, and where its children are.
     pub fn left_out(&self) -> String {
+        self.coverage(false)
+    }
+
+    pub fn coverage(&self, tree: bool) -> String {
         let mut out = String::new();
-        if self.subagents + self.workflows > 0 {
+        if tree {
+            out.push_str("Time filters apply to parents. Owned child documents are searched in full.\n");
+        } else if self.subagents + self.workflows > 0 {
             out.push_str(&format!(
                 "children: {}, {} in the children and workflows views · their turns: ccm session find <s> <regex> --tree\n",
                 plural(self.subagents, "agent", "agents"),
@@ -430,6 +442,7 @@ impl Header {
 /// A session a command reads whole: one in scope that loaded.
 #[derive(Debug, Clone)]
 pub struct InScope {
+    pub id: String,
     pub key: i64,
     pub sid: String,
     pub provider: String,
@@ -440,11 +453,11 @@ pub struct InScope {
 /// The sessions in scope that loaded, oldest first.
 pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
     let mut q = conn.prepare(
-        "select x.session, x.sid, s.provider, s.path, s.project from x_sessions x join s_sessions s on s.key = x.session
+        "select x.session, x.sid, s.provider, s.path, s.project, s.id from x_sessions x join s_sessions s on s.key = x.session
          where x.in_scope and s.error is null order by s.started, x.sid",
     )?;
     let rows = q.query_map([], |r| {
-        Ok(InScope { key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, project: r.get(4)? })
+        Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, project: r.get(4)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

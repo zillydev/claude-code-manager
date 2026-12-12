@@ -30,7 +30,7 @@ impl Default for Options {
 }
 
 /// A prompt, or the user's answer to one of the assistant's questions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 struct Item {
     sid: String,
     n: usize,
@@ -113,6 +113,10 @@ pub struct Counts {
 
 /// One entry per prompt and per answer, sessions oldest first. A session's first entry carries its header.
 pub fn entries(conn: &Connection, o: &Options) -> Result<(Vec<Entry>, Counts)> {
+    listing(conn, o, false)
+}
+
+pub fn listing(conn: &Connection, o: &Options, jsonl: bool) -> Result<(Vec<Entry>, Counts)> {
     let items = items(conn, o)?;
     let mut counts = Counts::default();
     let mut out: Vec<Entry> = Vec::with_capacity(items.len());
@@ -170,6 +174,11 @@ pub fn entries(conn: &Connection, o: &Options) -> Result<(Vec<Entry>, Counts)> {
                 Some((k, q)) => format!("{}/{}.{k}.{q}", item.sid, item.n),
                 None => format!("{}/{}", item.sid, item.n),
             };
+            if jsonl {
+                let mut row = serde_json::to_value(item)?;
+                row["cursor"] = serde_json::json!(cursor);
+                text = row.to_string();
+            }
             out.push(Entry { text, cursor });
         }
         i = j;

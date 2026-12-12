@@ -25,8 +25,8 @@ use files::{canonical, stat_all, File, Fnv};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 5;
-pub const ROWS_HASH: &str = "90a2d5962eb8583f";
+pub const VERSION: i32 = 6;
+pub const ROWS_HASH: &str = "4c689365ee5d6335";
 
 const BUSY: Duration = Duration::from_secs(10);
 const PRAGMAS: &str = "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; pragma cache_size = -65536;";
@@ -50,7 +50,7 @@ create unique index s_turns_at on s_turns(session, n);
 create index s_turns_key on s_turns(key, session, n) where key is not null;
 create table s_calls(
   session int not null, n int not null, k int not null, ts text, tool text not null, op text, summary text not null,
-  input_chars int not null, program text, programs text, path text, is_error int, rejected int not null,
+  input_chars int not null, program text, programs text, path text, is_error int, tool_failed int, exit_code int, rejected int not null,
   signature text, result_chars int, result_lines int, duration_ms int, meta text, input text not null,
   result_head text, result_tail text);
 create unique index s_calls_at on s_calls(session, n, k);
@@ -484,7 +484,7 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
             t.text,
         ])?;
     }
-    let mut calls = conn.prepare_cached("insert into s_calls values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    let mut calls = conn.prepare_cached("insert into s_calls values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for c in &r.call_rows {
         calls.execute(params![
             session,
@@ -499,6 +499,8 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
             c.programs,
             c.path,
             c.is_error,
+            c.tool_failed,
+            c.exit_code,
             c.rejected,
             c.signature,
             c.result_chars.map(|n| n as i64),

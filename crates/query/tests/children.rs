@@ -239,3 +239,24 @@ fn check_finds_a_quote_in_a_child_or_a_board_by_its_scoped_address() {
          L4 missing  eeeeeeee/nope #1  \"Review the diff\"\n"
     );
 }
+
+#[test]
+fn cross_session_trees_keep_child_addresses_and_parent_scope() {
+    use claude_code_manager_core::session::reader::find::{pattern, Fields, Query};
+    use claude_code_manager_query::{family, find, report};
+    let root = family_corpus();
+    let s = root.open(Scope { sessions: vec![E.into()], ..Scope::default() });
+    let query = Query {
+        re: pattern("Find the callers", true, false).unwrap(), fields: Fields::ALL, user_side: None,
+        tool: None, op: None, max: 2,
+    };
+    assert!(find::search(s.conn(), &query, false).unwrap().sessions.is_empty());
+    let opts = find::Options { tree: true, ..Default::default() };
+    let found = find::search_with(s.conn(), &query, false, &opts).unwrap();
+    assert!(found.summary("Find the callers").contains("document across 1 session"));
+    assert_eq!(found.sessions[0].session.sid, "eeeeeeee/a1111111");
+    assert_eq!(found.sessions[0].session.id, E, "selection IDs always name the parent");
+    assert_eq!(family::failures(s.conn()).unwrap(), 0);
+    assert_eq!(one(&s, "select count(*) from child_errors"), 4);
+    assert!(q(&s, &report::family_failures()).contains("eeeeeeee/"));
+}

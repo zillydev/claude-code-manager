@@ -99,7 +99,7 @@ pub struct ChildRows {
     pub board: Vec<BoardRow>,
 }
 
-fn is_conversation(kind: DocKind) -> bool {
+pub(crate) fn is_conversation(kind: DocKind) -> bool {
     matches!(kind, DocKind::Subagent | DocKind::Teammate | DocKind::WorkflowAgent | DocKind::SwarmWorker)
 }
 

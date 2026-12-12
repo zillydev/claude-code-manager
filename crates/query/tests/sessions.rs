@@ -338,7 +338,9 @@ fn sql_has_the_readers_regex_and_its_helpers() {
     assert_eq!(q(&s, "select one_line('a  b\n c', 4) cut, tok(9) tokens, ago('1d') < ago('1h') ordered"), "cut    tokens  ordered\na b …  3       1\n");
     let table = sql::query(s.conn(), "select 'a,b' x, null y, 'line\nbreak' z", sql::TIME_LIMIT).unwrap();
     assert_eq!(table.csv(), "x,y,z\n\"a,b\",,\"line\nbreak\"\n");
-    assert_eq!(table.json(), json!([{ "x": "a,b", "y": null, "z": "line\nbreak" }]));
+    let joined = sql::query(s.conn(), "select s.sid,t.sid from sessions s join turns t using(sid) limit 1", sql::TIME_LIMIT).unwrap();
+    assert!(joined.json().unwrap_err().to_string().contains("'sid'. Use AS"), "never discard a duplicate JSON field");
+    assert_eq!(table.json().unwrap(), json!([{ "x": "a,b", "y": null, "z": "line\nbreak" }]));
     assert_eq!(table.text(120, None), "x    y  z\na,b     line break\n");
     assert!(sql::query(s.conn(), "select 1 where 'x' regexp '('", sql::TIME_LIMIT).is_err());
     assert_eq!(
@@ -417,7 +419,9 @@ fn every_report_runs_on_the_fixture() {
         hooks/stop.sh            Stop                  0        0       1     2026-03-01
         ");
     assert_eq!(run("silent"), "error  n  sessions  programs  last_seen  examples\n(no rows)\n");
-    assert_eq!(report::REPORTS.len(), 12);
+    for r in report::REPORTS {
+        sql::query(s.conn(), r.sql, sql::TIME_LIMIT).unwrap();
+    }
     assert!(report::SCHEMA.chars().count() / 4 < 1200, "the schema is meant to cost under 1,200 tokens");
 }
 
@@ -488,6 +492,10 @@ fn list_prompts_and_find_print_the_fixture() {
     let root = corpus();
     let s = root.all();
     let (columns, entries) = list::entries(&list::rows(s.conn(), list::Sort::Recent).unwrap(), Zone::Utc);
+    let rows = list::rows(s.conn(), list::Sort::Recent).unwrap();
+    let rest = out::resume_by(&rows, Some(&entries[0].cursor), |row| &row.sid).unwrap();
+    assert_eq!(list::json(rest), list::json(&rows[1..]), "use the text page cursor before emitting JSON");
+
     let listed: String = entries.iter().map(|e| e.text.as_str()).collect();
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
@@ -944,6 +952,7 @@ proptest! {
             since: since.map(str::to_string),
             until: until.map(str::to_string),
             sessions: only.iter().map(|s| s.to_string()).collect(),
+            exclude: vec![],
             copies,
         };
         let rows = |s: &Sessions, query: &str| -> Vec<Vec<String>> {

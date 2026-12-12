@@ -138,7 +138,7 @@ pub fn codex(r: &crate::store::codex::Reading) -> Stats {
     let mut s = Stats {
         turns: turns(doc.turns.iter().map(|t| t.kind)),
         calls: doc.model_calls().count(),
-        failed: doc.model_calls().filter(|c| c.result.as_ref().is_some_and(|r| r.is_error)).count(),
+        failed: doc.model_calls().filter(|c| c.failed()).count(),
         models: doc.models.clone(),
         tokens: tokens.map(Some),
         ended: r.ended,
@@ -166,7 +166,7 @@ impl Child {
 /// An Antigravity child's counts from its reader; its tokens are left to the caller.
 pub fn agy(doc: &Doc, loaded: &Loaded) -> Stats {
     let declined = agy_rejected(loaded, doc);
-    let failed = |c: &&Call| c.result.as_ref().is_some_and(|r| r.is_error) && !declined.contains(&c.id);
+    let failed = |c: &&Call| c.failed() && !declined.contains(&c.id);
     let mut s = Stats {
         turns: turns(doc.turns.iter().map(|t| t.kind)),
         calls: doc.model_calls().count(),
