@@ -21,12 +21,12 @@ use ccm_domain::SessionId;
 use ccm_domain::backend::chat::ChatEvent;
 use serde_json::Value;
 
-/// One recorded session: its `meta` line's args and its stdio lines in order. A capture's `file` rows (the session
-/// file's lines, which `crates/core`'s renderer reads) are left out: nothing here reads them.
+/// One recorded session with its stdio lines in order and the session lines for checking what Claude saved.
 pub struct Recording {
     pub name: String,
     pub args: Vec<String>,
     pub lines: Vec<(Pipe, String)>,
+    file: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,14 +44,18 @@ impl Recording {
         let meta = values.next().and_then(|v| v.get("meta").cloned()).unwrap_or_else(|| panic!("{name}: no meta line"));
         let args = meta["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let pipes = [("stdin", Pipe::Stdin), ("stdout", Pipe::Stdout), ("stderr", Pipe::Stderr)];
+        let mut file = Vec::new();
         let lines = values
-            .filter(|v| v.get("file").and_then(Value::as_str).is_none())
-            .map(|v| {
+            .filter_map(|v| {
+                if let Some(line) = v.get("file").and_then(Value::as_str) {
+                    file.push(line.to_owned());
+                    return None;
+                }
                 let found = pipes.into_iter().find_map(|(key, pipe)| v.get(key).and_then(Value::as_str).map(|l| (pipe, l.to_string())));
-                found.unwrap_or_else(|| panic!("{name}: a row of no stream: {v}"))
+                Some(found.unwrap_or_else(|| panic!("{name}: a row of no stream: {v}")))
             })
             .collect();
-        Recording { name: name.to_string(), args, lines }
+        Recording { name: name.to_string(), args, lines, file }
     }
 
     pub fn stdout(&self) -> impl Iterator<Item = &str> {
@@ -145,7 +149,7 @@ pub fn shape(events: &[ChatEvent]) -> Vec<String> {
                 ChatEvent::Info { .. } => "info".into(),
                 ChatEvent::Settings(_) => "settings".into(),
                 ChatEvent::Refused { what, .. } => format!("refused:{what}"),
-                ChatEvent::Delta { .. } | ChatEvent::Activity { .. } => return None,
+                ChatEvent::Delta { .. } | ChatEvent::ToolInput { .. } | ChatEvent::Activity { .. } => return None,
                 other => format!("{other:?}"),
             })
         })

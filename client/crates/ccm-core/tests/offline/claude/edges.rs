@@ -4,10 +4,14 @@
 
 use ccm_core::claude::Translator;
 use ccm_core::driver::DriverInput;
+use ccm_core::store::{Generating, tool_summary};
 use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, TurnFailure};
+use ccm_domain::backend::transcript::{Block, TurnKind};
+use ccm_domain::machines::host::{LiveTurn, ViewItem};
 use serde_json::{Value, json};
 
 use super::{parsed, recording, shape};
+use crate::store;
 
 /// A translator past its init burst (`ccm-1` initialize, `ccm-2` get_settings).
 fn translator() -> Translator {
@@ -61,6 +65,147 @@ fn settled(message_id: &str, index: u32, uuid: &str) -> ChatEvent {
 
 fn block_stop(message_id: &str, index: u32) -> ChatEvent {
     ChatEvent::BlockStop { message_id: message_id.into(), index }
+}
+
+fn bash(index: u32, id: &str) -> Value {
+    stream(json!({ "type": "content_block_start", "index": index,
+        "content_block": { "type": "tool_use", "name": "Bash", "id": id, "input": {} } }))
+}
+
+fn input(index: u32, part: &str) -> Value {
+    stream(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "input_json_delta", "partial_json": part } }))
+}
+
+fn bash_line(id: &str, args: Value, n: u8) -> Value {
+    let mut reply = store::reply("m", json!([{ "type": "tool_use", "name": "Bash", "id": id, "input": args }]));
+    reply["uuid"] = json!(store::u(n));
+    reply
+}
+
+#[test]
+fn bash_has_the_files_input_at_the_first_completed_summary_and_hands_over_once() {
+    let mut t = translator();
+    let args = json!({ "command": "wc -l notes.txt", "description": "Count lines" });
+    let assistant = bash_line("a", args.clone(), 2);
+    let lines = [
+        message("m"),
+        bash(0, "a"),
+        input(0, r#"{"command": "cd /work"#),
+        input(0, ""),
+        input(0, r#" && wc -l notes.txt", "description": "Count lines"}"#),
+        assistant.clone(),
+        stop(0),
+    ];
+    let mut live = LiveTurn::new();
+    for event in feed(&mut t, &lines) {
+        live.apply(&event);
+        if event == block_stop("m", 0) {
+            let call = &live.blocks()[0];
+            assert_eq!(tool_summary("Bash", &call.text), "wc -l notes.txt", "publish the assistant input before BlockStop");
+            assert_eq!(parsed(&call.text), args);
+            assert!(call.uuid.is_none(), "the block stops before it settles");
+        }
+    }
+    let [call] = live.blocks() else { panic!("one live call") };
+    assert!(call.done && call.uuid == Some(store::u(2)));
+
+    let (_tmp, root) = store::temp();
+    let prompt = store::line(store::user("Count lines"), store::RICH_ID, 1, None, 0);
+    let reply = store::line(assistant, store::RICH_ID, 2, Some(1), 1);
+    store::write_session(&root, "-work", store::RICH_ID, &(prompt + &reply));
+    let store = store::store(Some(&root), None);
+    let file = store::file(&store::rows(&store), store::RICH_ID);
+    let turns = store.open(&file, None, Generating::Draw).unwrap().transcript.turns;
+    let TurnKind::Assistant { blocks, .. } = &turns[1].kind else { panic!("{turns:?}") };
+    let [Block::ToolCall { input_json, summary, .. }] = blocks.as_slice() else { panic!("{blocks:?}") };
+    assert_eq!(parsed(input_json), parsed(&call.text));
+    assert_eq!(*summary, tool_summary("Bash", &call.text));
+    assert!(matches!(live.view(&turns).as_slice(), [ViewItem::Turn(_), ViewItem::Turn(_)]), "no stale live row");
+    assert!(live.hand_over(&turns) && live.blocks().is_empty());
+}
+
+#[test]
+fn bash_without_an_assistant_uses_its_deltas_and_never_takes_the_next_calls_line() {
+    let mut t = translator();
+    let lines = [
+        message("m"),
+        bash(0, "a"),
+        input(0, r#"{"command":"cd /work"#),
+        input(0, r#" && pwd"}"#),
+        stop(0),
+        bash(1, "b"),
+        input(1, r#"{"command":"cd /work && cd src && ls"}"#),
+        bash_line("b", json!({ "command": "cd src && ls" }), 2),
+        stop(1),
+        stream(json!({"type": "message_stop"})),
+    ];
+    let mut live = LiveTurn::new();
+    for event in feed(&mut t, &lines) {
+        live.apply(&event);
+    }
+    let [a, b] = live.blocks() else { panic!("two live calls") };
+    assert!(a.done && b.done);
+    assert_eq!(tool_summary("Bash", &a.text), "cd /work && pwd");
+    assert_eq!(a.uuid, None, "match assistant lines by tool id even across a missing line");
+    assert_eq!(b.uuid, Some(store::u(2)));
+    assert_eq!(tool_summary("Bash", &b.text), "cd src && ls", "keep a real directory change");
+    for event in feed(&mut t, &[result(json!({}))]) {
+        live.apply(&event);
+    }
+    assert_eq!(live.blocks().len(), 1);
+    assert_eq!(live.blocks()[0].tool_id.as_deref(), Some("b"), "only the settled call survives");
+}
+
+#[test]
+fn bash_publishes_each_input_on_its_assistant_line_even_when_the_stop_is_missing() {
+    let mut t = translator();
+    let lines = [
+        message("m"),
+        bash(0, "a"),
+        input(0, r#"{"command":"cd /work"#),
+        bash(1, "b"),
+        input(1, r#"{"command":"cd src && ls"}"#),
+        input(0, r#" && pwd"}"#),
+    ];
+    let mut live = LiveTurn::new();
+    for event in feed(&mut t, &lines) {
+        live.apply(&event);
+    }
+    assert_eq!(parsed(&live.blocks()[0].text)["command"], "cd /work && pwd", "stream the provisional input");
+    assert_eq!(parsed(&live.blocks()[1].text)["command"], "cd src && ls");
+    for (index, id, command, n) in [(1, "b", "cd src && ls", 3), (0, "a", "pwd", 2)] {
+        let args = json!({ "command": command });
+        for event in feed(&mut t, &[bash_line(id, args.clone(), n)]) {
+            live.apply(&event);
+        }
+        assert_eq!(parsed(&live.blocks()[index].text), args, "match by tool id");
+    }
+    assert_eq!(feed(&mut t, &[stop(1)]), [block_stop("m", 1), settled("m", 1, &store::u(3))]);
+    assert_eq!(t.finish(), [block_stop("m", 0), settled("m", 0, &store::u(2))]);
+    assert!(t.finish().is_empty());
+}
+
+#[test]
+fn bash_stopping_before_its_assistant_completes_once_with_the_recorded_command() {
+    let mut t = translator();
+    let lines = [
+        message("m"),
+        bash(0, "a"),
+        input(0, r#"{"command":"cd /work && pwd"}"#),
+        stop(0),
+        bash_line("a", json!({ "command": "pwd" }), 2),
+        stream(json!({"type": "message_stop"})),
+    ];
+    let mut live = LiveTurn::new();
+    let mut summaries = Vec::new();
+    for event in feed(&mut t, &lines) {
+        live.apply(&event);
+        if event == block_stop("m", 0) {
+            summaries.push(tool_summary("Bash", &live.blocks()[0].text));
+        }
+    }
+    assert_eq!(summaries, ["pwd"], "the first completed summary must use the late assistant input");
+    assert_eq!(live.blocks()[0].uuid, Some(store::u(2)));
 }
 
 #[test]

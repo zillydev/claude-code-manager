@@ -76,6 +76,43 @@ fn bash() -> Block {
 }
 
 #[test]
+fn expanded_bash_streams_its_input_and_only_heads_by_the_completed_command() {
+    use serde_json::json;
+
+    let mut tv = opened(vec![user("u1", "go")]);
+    let mut live = LiveTurn::new();
+    let mut translator = ccm_core::claude::Translator::new(&super::sid(1), None);
+    let stream = |event| json!({"type": "stream_event", "event": event});
+    let part = |text: &str| {
+        stream(json!({"type": "content_block_delta", "index": 0,
+        "delta": {"type": "input_json_delta", "partial_json": text}}))
+    };
+    let mut feed = |line: serde_json::Value| {
+        for event in translator.feed(&line.to_string(), 0).events {
+            live.apply(&event);
+            tv.live(Some(&live), false, appearance::by_id("truncated"));
+        }
+        tv.live_rows().iter().find_map(|row| match &row.kind {
+            RowKind::Live(LiveRow::Reply { open, cards, .. }) if open.contains(&(Some(0), Part::Input)) => {
+                let card = &cards[0].1;
+                Some((card.input.drawn().source().to_owned(), card.summary.clone()))
+            }
+            _ => None,
+        })
+    };
+    feed(stream(json!({"type": "message_start", "message": {"id": "m1"}})));
+    let mut call = json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}});
+    feed(stream(json!({"type": "content_block_start", "index": 0, "content_block": call})));
+    let first = r#"{"command":"cd /work"#;
+    assert_eq!(feed(part(first)), Some((first.into(), String::new())), "keep partial JSON visible in the expanded input");
+    assert_eq!(feed(part(r#" && wc -l notes.txt"}"#)), Some(("cd /work && wc -l notes.txt".into(), String::new())));
+    call["input"] = json!({"command": "wc -l notes.txt"});
+    feed(json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [call]}}));
+    let done = feed(stream(json!({"type": "content_block_stop", "index": 0})));
+    assert_eq!(done, Some(("wc -l notes.txt".into(), "wc -l notes.txt".into())));
+}
+
+#[test]
 fn a_live_call_opens_where_the_file_will_hold_it_and_stays_open_once_it_does() {
     let mut tv = opened(vec![user("u1", "go"), held(vec![text("Running.")])]);
     let live = streamed(&[

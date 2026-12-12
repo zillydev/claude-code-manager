@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ccm_core::claude::Translator;
 use ccm_domain::backend::chat::{BlockKind, ChatEvent};
+use ccm_domain::machines::host::LiveTurn;
 use serde_json::Value;
 
 use super::{Recording, all_recordings, events, parsed, recording, replay};
@@ -54,7 +55,10 @@ fn streamed_is_settled(rec: &Recording) {
     let mut kinds: HashMap<(String, u32), (BlockKind, Option<String>)> = HashMap::new();
     let mut text: BTreeMap<String, String> = BTreeMap::new();
     let mut input: BTreeMap<String, String> = BTreeMap::new();
+    let mut live = LiveTurn::new();
+    let mut completed = HashMap::new();
     for e in &events {
+        live.apply(e);
         match e {
             ChatEvent::BlockStart { message_id, index, block, tool_id, .. } => {
                 kinds.insert((message_id.clone(), *index), (*block, tool_id.clone()));
@@ -64,6 +68,12 @@ fn streamed_is_settled(rec: &Recording) {
                 Some((BlockKind::ToolUse, Some(id))) => input.entry(id.clone()).or_default().push_str(t),
                 _ => {}
             },
+            ChatEvent::BlockStop { message_id, index } => {
+                let call = live.blocks().iter().find(|b| b.message_id == *message_id && b.index == *index).unwrap();
+                if let Some(id) = &call.tool_id {
+                    completed.insert(id.clone(), call.text.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -76,12 +86,44 @@ fn streamed_is_settled(rec: &Recording) {
             .collect();
         assert_eq!(*streamed, settled, "{}: message {id}", rec.name);
     }
-    for block in blocks.iter().map(|v| &v["message"]["content"][0]).filter(|b| b["type"] == "tool_use") {
-        let Some(streamed) = block["id"].as_str().and_then(|id| input.get(id)) else { continue };
-        let streamed = parsed(streamed);
-        // The settled input may add defaults the model never streamed (Edit's replace_all).
-        for (key, value) in streamed.as_object().into_iter().flatten() {
-            assert_eq!(Some(value), block["input"].get(key), "{}: {key}", rec.name);
+    let saved: HashMap<_, _> = rec
+        .file
+        .iter()
+        .map(|s| parsed(s))
+        .filter(|v| v["type"] == "assistant")
+        .map(|line| (line["uuid"].as_str().unwrap().to_owned(), line))
+        .collect();
+    for line in &blocks {
+        let block = &line["message"]["content"][0];
+        if block["type"] != "tool_use" {
+            continue;
+        }
+        let id = block["id"].as_str().unwrap();
+        let file = saved.get(line["uuid"].as_str().unwrap());
+        if block["name"] == "Bash" && (completed.contains_key(id) || input.contains_key(id)) {
+            assert_eq!(parsed(&completed[id]), block["input"], "{}: Bash input at BlockStop for {id}", rec.name);
+            if let Some(file) = file {
+                let call = &file["message"]["content"][0];
+                assert_eq!(call["id"], block["id"], "{}: saved Bash tool id", rec.name);
+                assert_eq!(call["input"], block["input"], "{}: saved Bash input", rec.name);
+            }
+        }
+        let Some(streamed) = input.get(id) else { continue };
+        check_streamed_fields(&rec.name, &parsed(streamed), block, file);
+    }
+}
+
+fn check_streamed_fields(name: &str, streamed: &Value, block: &Value, file: Option<&Value>) {
+    // The settled input may add defaults the model never streamed (Edit's replace_all).
+    for (key, value) in streamed.as_object().unwrap() {
+        let settled = block["input"].get(key);
+        if Some(value) != settled && block["name"] == "Bash" && key == "command" {
+            // Accept only the exact recorded rewrite, corroborated by the session line's own working directory.
+            let cwd = file.and_then(|v| v["cwd"].as_str()).expect("a rewritten command needs its recorded cwd");
+            let command = settled.and_then(Value::as_str).expect("the saved call must name the command");
+            assert_eq!(value, &format!("cd {cwd} && {command}"), "{name}: command");
+        } else {
+            assert_eq!(Some(value), settled, "{name}: {key}");
         }
     }
 }
@@ -115,7 +157,7 @@ fn a_line_of_deltas_moves_no_activity() {
 fn deltas_move_no_activity(rec: &Recording) {
     for f in replay(rec).1 {
         let mut moved = f.events.iter().filter(|e| !matches!(e, ChatEvent::Activity { .. })).peekable();
-        let deltas = moved.peek().is_some() && moved.all(|e| matches!(e, ChatEvent::Delta { .. }));
+        let deltas = moved.peek().is_some() && moved.all(|e| matches!(e, ChatEvent::Delta { .. } | ChatEvent::ToolInput { .. }));
         let activity = f.events.iter().any(|e| matches!(e, ChatEvent::Activity { .. }));
         assert!(!(deltas && activity), "{}: {:?}", rec.name, f.events);
         let at = f.events.iter().position(|e| matches!(e, ChatEvent::Activity { .. }));

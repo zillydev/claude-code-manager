@@ -326,9 +326,9 @@ impl Translator {
             return self.outcome.command_output(uuid, text_blocks(message), out);
         }
         let Some(message_id) = str_at(message, "id") else { return };
-        let block = message.get("content").and_then(|c| c.get(0)).and_then(|b| str_at(b, "type"));
-        if matches!(block, Some("text" | "thinking" | "tool_use")) {
-            self.stream.assistant(uuid, message_id, out);
+        let Some(block) = message.get("content").and_then(|c| c.get(0)) else { return };
+        if matches!(str_at(block, "type"), Some("text" | "thinking" | "tool_use")) {
+            self.stream.assistant(uuid, message_id, block, out);
         }
     }
 

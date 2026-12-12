@@ -261,6 +261,12 @@ pub enum ChatEvent {
         index: u32,
         text: String,
     },
+    /// The tool input the CLI will save replaces the provisional JSON streamed so far.
+    ToolInput {
+        message_id: String,
+        index: u32,
+        input_json: String,
+    },
     BlockStop {
         message_id: String,
         index: u32,

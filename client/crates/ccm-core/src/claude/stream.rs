@@ -1,24 +1,26 @@
 //! The main thread's streamed message: `stream_event`s become block events, and each `assistant` line settles the
-//! block it holds. Claude sends a block's `assistant` line before that block's `content_block_stop`, so a line that
-//! arrives while its block is open is held until the stop (or the next message, or the turn's result).
+//! block it holds. Bash streams provisional JSON for the expanded card. Its header waits for the input Claude
+//! saves and the block stop, whichever arrives last.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use serde_json::Value;
 
 use crate::util::str_at;
 
+struct OpenBlock {
+    tool_id: Option<String>,
+    bash: bool,
+    uuid: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Stream {
     message_id: String,
-    /// Blocks started and forwarded but not stopped; a block of a type ccm does not draw never opens.
-    open: BTreeSet<u32>,
-    /// Indexes in the order their blocks stopped; the n-th `assistant` line of the message settles the n-th.
-    stops: Vec<u32>,
-    matched: usize,
-    /// `assistant` uuids that arrived before their block's stop.
-    deferred: VecDeque<String>,
+    open: BTreeMap<u32, OpenBlock>,
+    /// Stops still awaiting a line. Calls match by tool id, other blocks in stop order.
+    stopped: Vec<(u32, OpenBlock)>,
     /// Lines settled for messages that were never streamed, by message id.
     unstreamed: HashMap<String, u32>,
 }
@@ -54,12 +56,13 @@ impl Stream {
                     },
                     _ => return,
                 };
-                self.open.insert(index);
+                let bash = tool_name.as_deref() == Some("Bash");
+                self.open.insert(index, OpenBlock { tool_id: tool_id.clone(), bash, uuid: None });
                 out.push(ChatEvent::BlockStart { message_id: self.message_id.clone(), index, block: kind, tool_name, tool_id });
             }
             Some("content_block_delta") => {
                 let (Some(index), Some(delta)) = (index, event.get("delta")) else { return };
-                if !self.open.contains(&index) {
+                if !self.open.contains_key(&index) {
                     return;
                 }
                 let field = match str_at(delta, "type") {
@@ -74,46 +77,80 @@ impl Stream {
             }
             Some("content_block_stop") => {
                 let Some(index) = index else { return };
-                if !self.open.remove(&index) {
-                    return;
-                }
-                self.stops.push(index);
-                out.push(ChatEvent::BlockStop { message_id: self.message_id.clone(), index });
-                if self.matched < self.stops.len()
-                    && let Some(uuid) = self.deferred.pop_front()
-                {
-                    self.settle(uuid, out);
+                let Some(block) = self.open.remove(&index) else { return };
+                if let Some(uuid) = block.uuid {
+                    self.complete(index, uuid, out);
+                } else {
+                    if !block.bash {
+                        out.push(ChatEvent::BlockStop { message_id: self.message_id.clone(), index });
+                    }
+                    self.stopped.push((index, block));
                 }
             }
+            Some("message_stop") => self.flush_stops(out),
             _ => {}
         }
     }
 
     /// A main-thread `assistant` line holding one drawn block of `message_id`.
-    pub(super) fn assistant(&mut self, uuid: &str, message_id: &str, out: &mut Vec<ChatEvent>) {
+    pub(super) fn assistant(&mut self, uuid: &str, message_id: &str, block: &Value, out: &mut Vec<ChatEvent>) {
         if message_id != self.message_id {
             let count = self.unstreamed.entry(message_id.to_string()).or_default();
             let index = *count;
             *count += 1;
             return out.push(ChatEvent::Settled { message_id: message_id.to_string(), index, uuid: uuid.to_string() });
         }
-        if self.matched >= self.stops.len() && !self.open.is_empty() {
-            return self.deferred.push_back(uuid.to_string());
+        let tool_id = if str_at(block, "type") == Some("tool_use") {
+            let Some(id) = str_at(block, "id") else { return };
+            Some(id)
+        } else {
+            None
+        };
+        let (index, bash, stopped) = if let Some(at) = self.stopped.iter().position(|(_, b)| b.tool_id.as_deref() == tool_id) {
+            let (index, b) = self.stopped.remove(at);
+            (index, b.bash, true)
+        } else {
+            let Some((&index, b)) = self.open.iter_mut().find(|(_, b)| b.uuid.is_none() && b.tool_id.as_deref() == tool_id) else {
+                return;
+            };
+            b.uuid = Some(uuid.to_owned());
+            (index, b.bash, false)
+        };
+        if bash
+            && str_at(block, "name") == Some("Bash")
+            && let Some(input) = block.get("input").filter(|v| v.is_object())
+        {
+            out.push(ChatEvent::ToolInput { message_id: message_id.to_owned(), index, input_json: input.to_string() });
         }
-        self.settle(uuid.to_string(), out);
+        if stopped {
+            if bash {
+                self.complete(index, uuid.to_owned(), out);
+            } else {
+                out.push(ChatEvent::Settled { message_id: message_id.to_owned(), index, uuid: uuid.to_owned() });
+            }
+        }
     }
 
-    /// Settles what is still held: at the next message and at the turn's result. A held line's block that never
-    /// stopped is stopped first, so a block is always stopped before it settles.
-    pub(super) fn flush(&mut self, out: &mut Vec<ChatEvent>) {
-        while let Some(uuid) = self.deferred.pop_front() {
-            if self.matched >= self.stops.len()
-                && let Some(index) = self.open.pop_first()
-            {
-                self.stops.push(index);
+    fn complete(&self, index: u32, uuid: String, out: &mut Vec<ChatEvent>) {
+        out.push(ChatEvent::BlockStop { message_id: self.message_id.clone(), index });
+        out.push(ChatEvent::Settled { message_id: self.message_id.clone(), index, uuid });
+    }
+
+    /// With no assistant line by the end of the message, the streamed input stands.
+    fn flush_stops(&mut self, out: &mut Vec<ChatEvent>) {
+        for (index, block) in self.stopped.drain(..) {
+            if block.bash {
                 out.push(ChatEvent::BlockStop { message_id: self.message_id.clone(), index });
             }
-            self.settle(uuid, out);
+        }
+    }
+
+    pub(super) fn flush(&mut self, out: &mut Vec<ChatEvent>) {
+        self.flush_stops(out);
+        for (index, block) in std::mem::take(&mut self.open) {
+            if let Some(uuid) = block.uuid {
+                self.complete(index, uuid, out);
+            }
         }
     }
 
@@ -121,11 +158,5 @@ impl Stream {
     pub(super) fn end_turn(&mut self, out: &mut Vec<ChatEvent>) {
         self.flush(out);
         *self = Stream::default();
-    }
-
-    fn settle(&mut self, uuid: String, out: &mut Vec<ChatEvent>) {
-        let index = self.stops.get(self.matched).copied().unwrap_or_else(|| u32::try_from(self.matched).unwrap_or(u32::MAX));
-        self.matched += 1;
-        out.push(ChatEvent::Settled { message_id: self.message_id.clone(), index, uuid });
     }
 }

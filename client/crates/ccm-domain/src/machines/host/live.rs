@@ -165,6 +165,11 @@ impl LiveTurn {
                     b.text.push_str(text);
                 }
             }
+            ChatEvent::ToolInput { message_id, index, input_json } => {
+                if let Some(b) = self.block(message_id, *index).filter(|b| !b.done && b.kind == BlockKind::ToolUse) {
+                    b.text.clone_from(input_json);
+                }
+            }
             ChatEvent::ToolOutputDelta { tool_id, text } => {
                 if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.tool_id.as_ref() == Some(tool_id)) {
                     let result = b.result.get_or_insert_with(|| Arc::new(ToolResult::text(tool_id, "", false)));
