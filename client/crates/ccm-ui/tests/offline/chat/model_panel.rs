@@ -2,18 +2,20 @@
 //! and are the session's pick at once, a second press before the CLI answers building on the first; with no host
 //! running, a change reaches core for the next start; ⌘↵ saves the session's choice and provider for new sessions,
 //! and the footer names another provider's default from its cached models; a stored pick that holds a mode never
-//! sends it.
+//! sends it. A press outside the panel or on its chip closes it and still reaches what it lands on; a press inside, a
+//! wheel and the box's keys leave it open.
 
 use ccm_core::persist::ConfigStore;
 use ccm_domain::Provider;
-use ccm_domain::SessionState::Idle;
+use ccm_domain::SessionState::{Idle, Running};
 use ccm_domain::backend::composer::{Pick, default_key, session_key};
 use rune::{Key, Mods};
 
 use super::{HOSTED, enter, on_wire, show, text_of};
-use crate::support::{Replay, Seed, TestApp, click, cursor_over, elements, press, settle, type_text};
+use crate::support::{INTERRUPT, Replay, Seed, TestApp, click, cursor_over, elements, focused, press, rect, settle, type_text};
 use crate::test_app::NOW_MS;
-use ccm_ui::state::chat::reveal::model_row;
+use ccm_ui::state::chat::reveal::{MODEL_MENU, model_row};
+use ccm_ui::views::chat::{COMPOSER, MODEL_CHIP};
 
 const MODE: &str = "set_permission_mode";
 
@@ -191,4 +193,89 @@ fn hovering_a_row_leaves_the_enter_target_and_a_press_picks_the_pressed_row() {
     assert!(!open(&app), "a press picks and closes");
     let chip = app.rt.state.chat_chip(false);
     assert!(chip.starts_with(&hovered), "the press picks the pressed {hovered:?}: {chip}");
+}
+
+/// A press at `x`, `y` (window points), then a frame past the double-click interval for its handler's commit.
+fn click_at(app: &mut TestApp, x: f32, y: f32) {
+    app.rt.pointer_move(x, y);
+    app.rt.pointer_down(x, y);
+    app.rt.pointer_up(x, y);
+    let past_double_click = app.rt.double_click_interval + 0.01;
+    app.rt.frame(past_double_click);
+    settle(&mut app.rt);
+}
+
+/// A press on empty pane outside the panel closes it, focus landing as that press puts it with no panel open; a second
+/// press on the chip closes it with the box keeping the caret; a press on a level or a wheel leaves it open.
+#[test]
+fn a_press_outside_the_panel_or_on_its_chip_closes_it() {
+    let mut app = hosted(Seed::new());
+    option_p(&mut app);
+    assert!(open(&app), "⌥P opens the panel");
+    click(&mut app.rt, "level-high");
+    settle(&mut app.rt);
+    assert!(open(&app), "a press on a level leaves it open");
+    assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER), "and the box keeps the caret");
+    let [x, y, _, _] = app.rt.state.chat.pane();
+    let [mx, my, mw, mh] = rect(&app.rt, MODEL_MENU);
+    let (px, py) = (x + 8.0, y + 8.0);
+    assert!(px < mx || px > mx + mw || py < my || py > my + mh, "the press lands outside the panel");
+    click_at(&mut app, px, py);
+    assert!(!open(&app), "a press on empty pane closes the panel");
+    let after = focused(&app.rt);
+    click(&mut app.rt, COMPOSER);
+    click_at(&mut app, px, py);
+    assert_eq!(after, focused(&app.rt), "focus lands as that press puts it with no panel open");
+    click(&mut app.rt, COMPOSER);
+    click(&mut app.rt, MODEL_CHIP);
+    assert!(open(&app), "the chip opens it");
+    key(&mut app, Key::Down);
+    assert!(app.rt.state.chat.model.as_ref().is_some_and(|m| m.active.is_some()), "↓ reaches it through the box");
+    click(&mut app.rt, MODEL_CHIP);
+    assert!(!open(&app), "a second press on the chip closes it, not close-then-reopen");
+    assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER));
+    option_p(&mut app);
+    app.rt.pointer_move(px, py);
+    app.rt.wheel(px, py, -40.0);
+    settle(&mut app.rt);
+    assert!(open(&app), "a wheel is no press and leaves the panel open");
+}
+
+/// A press on a label in the panel (the footer's "New sessions" line) is inside it: the panel stays open and the box
+/// keeps the caret.
+#[test]
+fn a_press_on_a_label_inside_the_panel_leaves_it_open() {
+    let mut app = hosted(Seed::new());
+    option_p(&mut app);
+    click(&mut app.rt, "default-text");
+    assert!(open(&app), "the footer's label is inside the panel");
+    assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER), "and the box keeps the caret");
+}
+
+/// The press that closes the panel still reaches what it lands on: Stop stops the running turn, and a press in the
+/// draft moves the caret there.
+#[test]
+fn the_press_that_closes_the_panel_still_stops_the_turn_and_moves_the_caret() {
+    let mut app = super::sent(Seed::new(), Replay::new("claude-wire/turn-interrupt-text"), "Explain it slowly.", Running);
+    option_p(&mut app);
+    assert!(open(&app));
+    click(&mut app.rt, "chat-action");
+    settle(&mut app.rt);
+    assert!(!open(&app), "a press on Stop closes the panel");
+    let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
+    assert!(stopped, "and stops the turn: {}", app.wire(HOSTED));
+    type_text(&mut app.rt, "hello world");
+    key(&mut app, Key::Home);
+    let caret = |app: &TestApp| app.rt.state.chat.draft.focus;
+    assert_eq!(caret(&app), 0);
+    option_p(&mut app);
+    // The panel hangs over the draft from the chip; press the draft right of it, past the text's end.
+    let [x, y, w, h] = rect(&app.rt, COMPOSER);
+    let [mx, _, mw, _] = rect(&app.rt, MODEL_MENU);
+    let px = x + w - 4.0;
+    assert!(px > mx + mw, "the draft reaches past the panel");
+    click_at(&mut app, px, y + h * 0.5);
+    assert!(!open(&app), "a press in the draft closes the panel");
+    assert_eq!(caret(&app), "hello world".len(), "and puts the caret where it landed");
+    assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER));
 }

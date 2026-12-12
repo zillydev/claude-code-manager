@@ -3,10 +3,10 @@
 //! session's ticked), "More models" past the first five; the session's model's efforts, Claude's ultracode where
 //! offered, and the footer naming what new sessions start on with "Save as default". A narrow panel drops the part
 //! names' column and the key hints. Every press applies at once. Like the `/` menu it never takes focus: the box routes
-//! its keys (`chat::model::menu`).
+//! its keys (`chat::model::menu`). A press outside it closes it and goes on to what it lands on.
 
 use ccm_domain::Provider;
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 
 use super::MODEL_CHIP;
 use super::slash::{foot, room, surface, surface_w};
@@ -29,6 +29,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let (rows, shown) = s.model_rows();
     // Inset by the border, so a lit row's fill stays inside the outline.
     let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model").padding(size::BORDER);
+    let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP)));
     let surface = match room(s, cx, MODEL_CHIP) {
         Some(room) => surface.max_h(t.model_menu_h(room)),
         None => surface,
@@ -52,6 +53,18 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let settings = col().key("model-effort").w_full().border_sides(TOP_RULE, t.p.border).child(strip).children(toggle);
     let (default_provider, starts) = s.model_default();
     Some(surface.child(rows).child(settings).child(footer(default_provider, starts, t)))
+}
+
+/// Closes the panel on a button going down outside it, watched passively so the press still reaches what it lands on
+/// (Stop, the draft's caret). The chip is left to its own toggle, which would otherwise reopen what this closed.
+fn close_outside(chip: Option<[f32; 4]>) -> impl Fn(&mut State, PointerButton, PointerEvent, &mut Tx) {
+    move |s, _, p, _| {
+        let inside = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y);
+        let on_chip = chip.is_some_and(|[x, y, w, h]| (x..=x + w).contains(&p.window_x) && (y..=y + h).contains(&p.window_y));
+        if !inside && !on_chip {
+            s.close_model_menu();
+        }
+    }
 }
 
 /// A start screen's provider tabs, `on` marked, each pressable, and Tab's hint.
