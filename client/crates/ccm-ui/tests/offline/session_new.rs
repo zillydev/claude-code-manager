@@ -260,15 +260,20 @@ fn two_windows_each_keep_the_unsent_session_they_started() {
         assert!(new_pane_up(rt), "a session started in another window leaves this one's up");
     }
 
-    // Both ask at once, for the same CLI in the same folder: each opens the session its own ask made.
+    // Input frames can deliver a reply. Hold both until the two requests are outstanding together.
+    let ask = |rt: &Runtime<State>| rt.state.active_id().and_then(|id| rt.state.data().created.get(id)).map(|made| made.ask);
+    let before = ask(&app.rt).unwrap().max(ask(&other).unwrap());
+    app.rt.state.shared().hold_events_for_test(true);
     new_session(&mut app.rt);
     new_session(&mut other);
-    let (was_mine, was_theirs) = (app.rt.state.active_id().cloned(), other.state.active_id().cloned());
-    let moved = |rt: &Runtime<State>, was: &Option<SessionId>| fresh(rt) && rt.state.active_id() != was.as_ref();
-    app.pump_with(&mut [&mut other], "both new sessions", |rt, others| moved(rt, &was_mine) && moved(others[0], &was_theirs));
+    app.rt.state.shared().hold_events_for_test(false);
+    let moved = |rt: &Runtime<State>| ask(rt).is_some_and(|n| n > before);
+    app.pump_with(&mut [&mut other], "both new sessions", |rt, others| moved(rt) && moved(others[0]));
     app.quiet();
     other.frame(0.0);
-    assert_ne!(app.rt.state.active_id(), other.state.active_id(), "each window opens the session it asked for");
+    // Ask numbers increase across windows, even when the replies arrive out of order.
+    let (mine, theirs) = (ask(&app.rt).unwrap(), ask(&other).unwrap());
+    assert!(before < mine && mine < theirs, "each window opens its own new session: {before} < {mine} < {theirs}");
     for rt in [&app.rt, &other] {
         assert!(new_pane_up(rt));
     }
