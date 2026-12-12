@@ -92,8 +92,8 @@ impl Steered {
     /// A window's fold of everything the session heard, both prompts sent from it.
     fn fold(&mut self) -> LiveTurn {
         let mut live = LiveTurn::new();
-        live.sent(self.first.clone(), "go".into(), false);
-        live.sent(self.steer.clone(), "stop counting".into(), true);
+        live.sent(self.first.clone(), "go".into(), Vec::new(), false);
+        live.sent(self.steer.clone(), "stop counting".into(), Vec::new(), true);
         self.h.chats(&self.s).iter().for_each(|e| live.apply(e));
         live
     }
@@ -349,7 +349,7 @@ fn a_user_step_no_prompt_of_a_stopped_turn_took_is_never_the_next_turns() {
     assert!(!named_third(&mut t), "the stopped turn's stray step is not the third's: {:#?}", t.h.chats(&s));
     // Until the file holds the third's own step, its bubble draws live.
     let mut live = LiveTurn::new();
-    live.sent(third.clone(), "third".into(), false);
+    live.sent(third.clone(), "third".into(), Vec::new(), false);
     t.h.chats(&s).iter().for_each(|e| live.apply(e));
     let shown = file(&s, &[(1, "go"), (2, "something else entirely")]);
     let view = live.view(&shown);

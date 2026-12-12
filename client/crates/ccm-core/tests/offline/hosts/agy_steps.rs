@@ -48,7 +48,7 @@ fn file(s: &SessionId, user: u64, answers: &[u64]) -> Vec<Turn> {
 /// A window's fold of everything `s` heard, `prompt` sent from it.
 fn fold(h: &mut Harness, s: &SessionId, prompt: &PromptId) -> LiveTurn {
     let mut live = LiveTurn::new();
-    live.sent(prompt.clone(), "go".into(), false);
+    live.sent(prompt.clone(), "go".into(), Vec::new(), false);
     h.chats(s).iter().for_each(|e| live.apply(e));
     live
 }

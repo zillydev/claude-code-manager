@@ -229,7 +229,7 @@ pub(super) fn transcript(name: &str, thread: &str, lines: Option<usize>) -> Vec<
 /// The window's fold after this window sent the recorded prompt and heard every event.
 pub(super) fn fold(events: &[ChatEvent]) -> LiveTurn {
     let mut live = LiveTurn::new();
-    live.sent(PromptId(PROMPT.into()), "the prompt".into(), false);
+    live.sent(PromptId(PROMPT.into()), "the prompt".into(), Vec::new(), false);
     for event in events {
         live.apply(event);
     }

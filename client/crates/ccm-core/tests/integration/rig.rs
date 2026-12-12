@@ -319,7 +319,7 @@ impl Rig {
         let mut live = LiveTurn::new();
         for (at, event) in self.seen.iter().enumerate() {
             for sent in self.sends.iter().filter(|s| s.at == at) {
-                live.sent(sent.prompt.clone(), sent.text.clone(), false);
+                live.sent(sent.prompt.clone(), sent.text.clone(), Vec::new(), false);
             }
             if let Event::Chat(env) = event
                 && self.named(&env.session)

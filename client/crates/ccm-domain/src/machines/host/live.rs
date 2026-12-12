@@ -1,7 +1,7 @@
 //! A window's fold of one session's live stream: the blocks the CLI is writing and the prompts it took, each stamped
 //! with the order it reached the window in, which is the order the append-only session file will hold them.
 
-use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, PromptId, PromptStage};
+use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, HeldPrompt, ImageAttachment, PromptId, PromptStage};
 use crate::backend::transcript::ToolResult;
 use std::sync::Arc;
 
@@ -34,6 +34,8 @@ pub struct LiveBlock {
 pub struct LivePrompt {
     pub prompt: PromptId,
     pub text: String,
+    /// Shared, not owned: every fold of the session clones its prompts, and these are base64 pictures.
+    pub images: Arc<[ImageAttachment]>,
     pub stage: PromptStage,
     /// Taken while a reply was streaming: the file holds it as its own line, never merged with its neighbours.
     pub mid_turn: bool,
@@ -88,11 +90,12 @@ impl LiveTurn {
     /// shows taken keeps its place among the blocks; one the stream predates goes ahead of them).
     pub fn from_snapshot(snapshot: &ChatSnapshot) -> LiveTurn {
         let mut live = LiveTurn::new();
-        for (prompt, text, stage) in &snapshot.prompts {
-            let in_stream = snapshot.stream.iter().any(|e| matches!(e, ChatEvent::Prompt { prompt: p, .. } if p == prompt));
-            let taken = (!in_stream && is_in_turn(*stage)).then(|| live.next_order());
-            let (prompt, text, stage) = (prompt.clone(), text.clone(), *stage);
-            live.prompts.push(LivePrompt { prompt, text, stage, mid_turn: false, taken, turn: 0, settled_as: None, heard: true });
+        for held in &snapshot.prompts {
+            let HeldPrompt { prompt, text, images, stage } = held.clone();
+            let in_stream = snapshot.stream.iter().any(|e| matches!(e, ChatEvent::Prompt { prompt: p, .. } if *p == prompt));
+            let taken = (!in_stream && is_in_turn(stage)).then(|| live.next_order());
+            let images = images.into();
+            live.prompts.push(LivePrompt { prompt, text, images, stage, mid_turn: false, taken, turn: 0, settled_as: None, heard: true });
         }
         for event in &snapshot.stream {
             live.apply(event);
@@ -103,17 +106,17 @@ impl LiveTurn {
     /// Rebuilds the fold from a host's snapshot (`from_snapshot`), keeping the prompts sent here that the host had not
     /// spoken of when it took it: the host answers every send, so they follow the snapshot's own as it will report them.
     pub fn restore(&mut self, snapshot: &ChatSnapshot) {
-        let listed = |p: &LivePrompt| snapshot.prompts.iter().any(|(id, ..)| *id == p.prompt);
+        let listed = |p: &LivePrompt| snapshot.prompts.iter().any(|h| h.prompt == p.prompt);
         let unheard: Vec<LivePrompt> = self.prompts.iter().filter(|p| !p.heard && !listed(p)).cloned().collect();
         *self = LiveTurn::from_snapshot(snapshot);
         for p in unheard {
-            self.sent(p.prompt, p.text, p.taken.is_none());
+            self.sent(p.prompt, p.text, p.images, p.taken.is_none());
         }
     }
 
-    /// This window sent `prompt`. `behind` is the queue's verdict that a turn runs or a prompt waits ahead: otherwise
-    /// the CLI answers it next, so it is taken as it is sent and draws in the transcript at once.
-    pub fn sent(&mut self, prompt: PromptId, text: String, behind: bool) {
+    /// This window sent `prompt` with `images`. `behind` is the queue's verdict that a turn runs or a prompt waits ahead:
+    /// otherwise the CLI answers it next, so it is taken as it is sent and draws in the transcript at once.
+    pub fn sent(&mut self, prompt: PromptId, text: String, images: impl Into<Arc<[ImageAttachment]>>, behind: bool) {
         if self.prompts.iter().any(|p| p.prompt == prompt) {
             return;
         }
@@ -122,6 +125,7 @@ impl LiveTurn {
         self.prompts.push(LivePrompt {
             prompt,
             text,
+            images: images.into(),
             stage: PromptStage::Sending,
             mid_turn: false,
             taken,

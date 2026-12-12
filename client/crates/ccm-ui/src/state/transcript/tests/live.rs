@@ -297,7 +297,7 @@ fn a_live_call_reads_the_sessions_names_as_its_settled_card_will() {
 fn a_live_commands_output_lifts_when_the_reader_asks() {
     let mut tv = opened(vec![user("u1", "go"), held(vec![text("Done.")])]);
     let mut live = LiveTurn::new();
-    live.sent(ccm_domain::backend::chat::PromptId("p1".into()), "/context".into(), false);
+    live.sent(ccm_domain::backend::chat::PromptId("p1".into()), "/context".into(), Vec::new(), false);
     live.apply(&ChatEvent::CommandOutput { uuid: Some("o1".into()), text: "\u{1b}[1mContext\u{1b}[0m\n".repeat(40) });
     tv.live(Some(&live), false, appearance::by_id("truncated"));
     let lifted = |tv: &TranscriptView| {

@@ -15,7 +15,7 @@ mod deny_words;
 mod elsewhere;
 mod faults;
 mod handover;
-mod images;
+pub mod images;
 mod keys;
 pub mod model_chip;
 mod model_panel;

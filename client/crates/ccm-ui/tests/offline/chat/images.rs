@@ -14,13 +14,13 @@ use crate::support::{Seed, TestApp, elements, rect, settle, type_text};
 /// A 48×32 checkerboard PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII=";
 
-fn paste(app: &mut TestApp, side: u32) {
+pub fn paste(app: &mut TestApp, side: u32) {
     let pixels: Vec<u8> = (0..side * side).flat_map(|i| if i % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
     let Some(image) = ClipboardImage::from_rgba(side, side, &pixels) else { panic!("a {side}×{side} image") };
     app.rt.paste_content(ClipboardContent::default().with_image(image));
 }
 
-fn attached(app: &mut TestApp, n: usize) {
+pub fn attached(app: &mut TestApp, n: usize) {
     app.pump_until(&format!("{n} attached"), |rt| rt.state.chat.attachments.len() == n);
 }
 

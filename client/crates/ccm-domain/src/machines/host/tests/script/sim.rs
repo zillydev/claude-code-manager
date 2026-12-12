@@ -106,7 +106,7 @@ impl Sim {
                 let prompt = PromptId(self.id("p"));
                 let text = format!("text of {}", prompt.0);
                 let behind = self.running || !self.queued.is_empty();
-                self.live.sent(prompt.clone(), text.clone(), behind);
+                self.live.sent(prompt.clone(), text.clone(), Vec::new(), behind);
                 self.stage(&prompt, PromptStage::Queued);
                 if behind {
                     self.queued.push((prompt, text));

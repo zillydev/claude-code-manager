@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Applied, ChatEvent, ChatInfo, HostPhase, PromptId, PromptStage, RunState};
+use super::{Applied, ChatEvent, ChatInfo, HostPhase, ImageAttachment, PromptId, PromptStage, RunState};
 use crate::backend::request::RequestCard;
 
 /// Why a turn failed, as the notice and its Retry read it.
@@ -97,12 +97,22 @@ pub enum TurnOutcome {
     Failed,
 }
 
+/// A prompt the host has not answered yet, as a snapshot hands it to a window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldPrompt {
+    pub prompt: PromptId,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
+    pub stage: PromptStage,
+}
+
 /// A host's state for a window that attaches mid-turn, or shows the session after its host ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatSnapshot {
     pub phase: HostPhase,
     pub run: RunState,
-    pub prompts: Vec<(PromptId, String, PromptStage)>,
+    pub prompts: Vec<HeldPrompt>,
     pub requests: Vec<RequestCard>,
     /// The live turn's events so far, in order.
     pub stream: Vec<ChatEvent>,

@@ -1,9 +1,16 @@
+use std::sync::Arc;
+
 use super::script::{Line, render};
-use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, HostExit, PromptId, PromptStage};
+use crate::backend::chat::{BlockKind, ChatEvent, ChatSnapshot, HeldPrompt, HostExit, ImageAttachment, PromptId, PromptStage};
 use crate::machines::host::{LiveTurn, ViewItem};
 
 fn pid(raw: &str) -> PromptId {
     PromptId(raw.to_string())
+}
+
+/// Prompt `raw` (its text the same), with no images, as a snapshot lists it.
+fn held(raw: &str, stage: PromptStage) -> HeldPrompt {
+    HeldPrompt { prompt: pid(raw), text: raw.into(), images: Vec::new(), stage }
 }
 
 fn stage(prompt: &str, stage: PromptStage) -> ChatEvent {
@@ -47,7 +54,7 @@ fn strs(items: &[&str]) -> Vec<String> {
 fn prompts_taken_together_merge_and_a_mid_turn_prompt_stands_alone() {
     let mut live = LiveTurn::new();
     for p in ["a", "b", "c"] {
-        live.sent(pid(p), p.into(), true);
+        live.sent(pid(p), p.into(), Vec::new(), true);
     }
     live.apply(&stage("a", PromptStage::Started));
     live.apply(&stage("b", PromptStage::Started));
@@ -98,8 +105,8 @@ fn a_block_of_a_message_that_settles_each_stays_live_until_its_own_line_is_shown
 #[test]
 fn a_later_shown_line_retires_everything_before_it_and_hand_over_keeps_the_view() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
-    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
     live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     block(&mut live, "m1", 0, "skipped by the file", Some("u-skip"));
     block(&mut live, "m2", 0, "shown", Some("u2"));
@@ -116,7 +123,7 @@ fn a_later_shown_line_retires_everything_before_it_and_hand_over_keeps_the_view(
 #[test]
 fn a_put_back_prompt_leaves_the_turn_and_a_stop_drops_unsettled_blocks() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), true);
+    live.sent(pid("a"), "a".into(), Vec::new(), true);
     live.apply(&stage("a", PromptStage::Started));
     live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     block(&mut live, "m1", 0, "kept", Some("u1"));
@@ -131,12 +138,12 @@ fn a_put_back_prompt_leaves_the_turn_and_a_stop_drops_unsettled_blocks() {
 #[test]
 fn an_exit_keeps_what_reached_the_file_and_drops_what_never_ran() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
     live.apply(&stage("a", PromptStage::Started));
-    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
     live.apply(&ChatEvent::StreamStart { message_id: "m1".into(), model: None, effort: None, prompts: Vec::new(), settles_each: false });
     block(&mut live, "m1", 0, "done", Some("u1"));
-    live.sent(pid("z"), "z".into(), false);
+    live.sent(pid("z"), "z".into(), Vec::new(), false);
     block(&mut live, "m1", 1, "open", None);
     let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     live.apply(&ChatEvent::Exit { exit });
@@ -147,7 +154,7 @@ fn an_exit_keeps_what_reached_the_file_and_drops_what_never_ran() {
 #[test]
 fn a_snapshot_rebuilds_the_turn_in_stream_order() {
     let snapshot = ChatSnapshot {
-        prompts: vec![(pid("a"), "a".into(), PromptStage::Started), (pid("c"), "c".into(), PromptStage::Started)],
+        prompts: vec![held("a", PromptStage::Started), held("c", PromptStage::Started)],
         stream: vec![
             ChatEvent::StreamStart {
                 message_id: "m1".into(),
@@ -173,15 +180,49 @@ fn a_snapshot_rebuilds_the_turn_in_stream_order() {
 #[test]
 fn a_snapshot_keeps_the_prompts_sent_since_it_was_taken_and_drops_the_ones_the_host_spoke_of() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
-    live.sent(pid("b"), "b".into(), true);
-    live.sent(pid("gone"), "gone".into(), true);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
+    live.sent(pid("gone"), "gone".into(), Vec::new(), true);
     live.apply(&stage("gone", PromptStage::Queued));
-    live.restore(&ChatSnapshot { prompts: vec![(pid("a"), "a".into(), PromptStage::Started)], ..ChatSnapshot::default() });
+    live.restore(&ChatSnapshot { prompts: vec![held("a", PromptStage::Started)], ..ChatSnapshot::default() });
     let kept: Vec<(&str, bool)> = live.prompts().iter().map(|p| (p.text.as_str(), p.is_taken())).collect();
     assert_eq!(kept, vec![("a", true), ("b", false)], "LiveTurn::restore must keep prompts the host has not spoken of");
     live.apply(&stage("b", PromptStage::Queued));
     assert_eq!(live.prompts()[1].stage, PromptStage::Queued, "the host's word on a kept prompt folds into it");
+}
+
+/// A window's fold is cloned for every event it folds: a prompt's images go with it shared, as they do when a snapshot
+/// keeps a prompt the host had not spoken of.
+#[test]
+fn a_cloned_or_restored_fold_shares_its_prompts_images() {
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), vec![ImageAttachment { media_type: "image/png".into(), base64: "A".repeat(64) }], true);
+    let sent = Arc::clone(&live.prompts()[0].images);
+    let copy = live.clone();
+    assert!(Arc::ptr_eq(&copy.prompts()[0].images, &sent), "a clone of the fold shares the images, never copies them");
+    live.restore(&ChatSnapshot::default());
+    assert!(Arc::ptr_eq(&live.prompts()[0].images, &sent), "LiveTurn::restore must keep an unheard prompt's images shared");
+}
+
+/// A prompt sent with images draws them from the send, through a snapshot that lists it and one taken before it, and
+/// as one item with the prompt the CLI took with it.
+#[test]
+fn a_sent_prompts_images_ride_the_send_and_every_snapshot() {
+    let shot = |n: &str| ImageAttachment { media_type: "image/png".into(), base64: n.into() };
+    let mut live = LiveTurn::new();
+    live.sent(pid("a"), "a".into(), vec![shot("A")], false);
+    live.sent(pid("b"), "b".into(), vec![shot("B")], false);
+    let images = |live: &LiveTurn| -> Vec<Vec<String>> {
+        let items = live.view(&[]);
+        let prompts = items.iter().filter_map(|i| if let ViewItem::Prompt(p) = i { Some(p) } else { None });
+        prompts.map(|p| p.images().map(|i| i.base64.clone()).collect()).collect()
+    };
+    assert_eq!(images(&live), [strs(&["A", "B"])], "LiveTurn::sent must keep the images the prompts went out with");
+    live.restore(&ChatSnapshot::default());
+    assert_eq!(images(&live), [strs(&["A", "B"])], "a snapshot taken before the sends keeps their images");
+    let listed = |raw: &str, image| HeldPrompt { images: vec![shot(image)], ..held(raw, PromptStage::Started) };
+    live.restore(&ChatSnapshot { prompts: vec![listed("a", "A"), listed("b", "B")], ..ChatSnapshot::default() });
+    assert_eq!(images(&live), [strs(&["A", "B"])], "LiveTurn::from_snapshot must keep the images the host holds");
 }
 
 /// Between an idle send and the CLI's word that its turn runs, the next turn is already on its way: a prompt sent then
@@ -189,9 +230,9 @@ fn a_snapshot_keeps_the_prompts_sent_since_it_was_taken_and_drops_the_ones_the_h
 #[test]
 fn a_prompt_sent_before_the_cli_says_it_runs_waits_behind_the_turn_on_its_way() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
     assert!(live.turn_pending(), "an idle send starts a turn the CLI answers next");
-    live.sent(pid("b"), "b".into(), false);
+    live.sent(pid("b"), "b".into(), Vec::new(), false);
     live.apply(&stage("a", PromptStage::Queued));
     live.apply(&stage("b", PromptStage::Queued));
     let taken: Vec<(&str, bool)> = live.prompts().iter().map(|p| (p.text.as_str(), p.is_taken())).collect();
@@ -225,8 +266,8 @@ fn a_messages_blocks_carry_the_effort_its_start_names() {
 #[test]
 fn a_steered_prompt_is_its_own_line_even_before_the_reply_streams() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
-    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
     live.apply(&stage("b", PromptStage::Steered));
     assert_eq!(live_part(&live, &[]), vec![('P', strs(&["a"])), ('P', strs(&["b"]))]);
 }
@@ -236,12 +277,12 @@ fn a_steered_prompt_is_its_own_line_even_before_the_reply_streams() {
 #[test]
 fn an_agy_steer_waits_as_a_queue_row_and_draws_where_it_is_taken_in() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
     live.apply(&stage("a", PromptStage::Started));
     live.apply(&ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![pid("a")], settles_each: false });
     live.apply(&ChatEvent::BlockStart { message_id: "m".into(), index: 0, block: BlockKind::Text, tool_name: None, tool_id: None });
     live.apply(&ChatEvent::Delta { message_id: "m".into(), index: 0, text: "1 2".into() });
-    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
     live.apply(&stage("b", PromptStage::Queued));
     live.apply(&ChatEvent::Delta { message_id: "m".into(), index: 0, text: " 3".into() });
     live.apply(&ChatEvent::BlockStop { message_id: "m".into(), index: 0 });
@@ -257,7 +298,7 @@ fn an_agy_steer_waits_as_a_queue_row_and_draws_where_it_is_taken_in() {
 #[test]
 fn a_reply_after_a_live_prompt_starts_a_turn_rather_than_continuing_the_settled_one() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
     block(&mut live, "m2", 0, "answer", None);
     let turns = render(&[line("u1", "m1", "earlier")]);
     let view = live.view(&turns);
@@ -280,8 +321,8 @@ fn a_turn_with_no_message_ids_retires_blocks_by_any_of_its_uuids() {
 #[test]
 fn a_queued_prompt_the_file_merged_before_its_start_arrived_leaves_the_queue() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), true);
-    live.sent(pid("b"), "b".into(), true);
+    live.sent(pid("a"), "a".into(), Vec::new(), true);
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
     let file = [Line::Prompt { uuid: "b".into(), merged: vec!["a".into()], text: "a\nb".into() }];
     assert!(live.hand_over(&render(&file)));
     assert!(live.prompts().is_empty(), "both prompts are in the file's merged line");
@@ -300,7 +341,7 @@ fn a_repeated_start_or_a_late_delta_never_changes_a_stopped_block() {
 #[test]
 fn an_agy_prompt_retires_once_its_settled_step_shows() {
     let mut live = LiveTurn::new();
-    live.sent(pid("a"), "a".into(), false);
+    live.sent(pid("a"), "a".into(), Vec::new(), false);
     live.apply(&stage("a", PromptStage::Started));
     live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
     let step = [Line::Prompt { uuid: "step-0".into(), merged: Vec::new(), text: "a".into() }];
@@ -314,7 +355,7 @@ fn an_agy_prompt_retires_once_its_settled_step_shows() {
 #[test]
 fn an_agy_follow_up_named_mid_turn_draws_once_while_only_its_step_shows() {
     let mut live = LiveTurn::new();
-    live.sent(pid("b"), "go ahead".into(), false);
+    live.sent(pid("b"), "go ahead".into(), Vec::new(), false);
     live.apply(&stage("b", PromptStage::Started));
     live.apply(&ChatEvent::StreamStart {
         message_id: "m1".into(),
@@ -339,7 +380,7 @@ fn an_agy_follow_up_named_mid_turn_draws_once_while_only_its_step_shows() {
 #[test]
 fn a_command_output_draws_after_its_prompt_until_the_file_holds_its_line() {
     let mut live = LiveTurn::new();
-    live.sent(pid("c"), "/context".into(), false);
+    live.sent(pid("c"), "/context".into(), Vec::new(), false);
     let output = |uuid: Option<&str>, text: &str| ChatEvent::CommandOutput { uuid: uuid.map(str::to_string), text: text.into() };
     live.apply(&output(Some("o1"), "tokens: 3k"));
     live.apply(&output(Some("o1"), "tokens: 3k"));
@@ -370,7 +411,7 @@ fn an_agy_detached_stretch_ends_like_a_turn_keeping_only_its_settled_blocks() {
 #[test]
 fn a_session_no_window_draws_lets_go_of_ended_turns_but_never_of_the_running_one() {
     let mut live = LiveTurn::new();
-    live.sent(pid("p1"), "first".into(), false);
+    live.sent(pid("p1"), "first".into(), Vec::new(), false);
     live.apply(&stage("p1", PromptStage::Started));
     live.apply(&ChatEvent::StreamStart {
         message_id: "m1".into(),
@@ -384,7 +425,7 @@ fn a_session_no_window_draws_lets_go_of_ended_turns_but_never_of_the_running_one
     live.retire_ended();
     assert_eq!((live.blocks().len(), live.prompts().len()), (1, 1), "nothing of a streaming turn goes");
     live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
-    live.sent(pid("p2"), "queued".into(), true);
+    live.sent(pid("p2"), "queued".into(), Vec::new(), true);
     assert!(live.has_ended());
     live.retire_ended();
     assert!(live.blocks().is_empty() && !live.has_ended());

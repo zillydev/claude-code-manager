@@ -16,7 +16,10 @@ use crate::tokens::size;
 
 pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
     match live {
-        LiveRow::Prompt { text } => user::prompt(row_, &turn_row(Vec::new()), text, cx, embed),
+        LiveRow::Prompt { text, thumbs } => {
+            let tr = TurnRow { thumbs: thumbs.iter().map(|t| (None, t.clone())).collect(), ..turn_row(Vec::new()) };
+            user::prompt(row_, &tr, text, cx, embed)
+        }
         LiveRow::Reply { blocks: pieces, base, open, lifted, cards } => {
             let (blocks, tr) = settled(pieces, *base, open, lifted, cards, cx);
             let model = pieces.iter().find_map(|b| b.model.as_deref());

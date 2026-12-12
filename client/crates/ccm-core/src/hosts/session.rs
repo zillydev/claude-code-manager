@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
 };
 use ccm_domain::machines::host::{LiveTurn, TurnClock};
-use ccm_domain::machines::queue::{Capabilities, Queue, Stage};
+use ccm_domain::machines::queue::{Capabilities, Pending, Queue, Stage};
 use ccm_domain::machines::request::RequestLock;
 use ccm_domain::session::{Provider, SessionState};
 
@@ -127,9 +127,13 @@ impl Session {
 
     /// `cached` is the provider's info, answered when the session has none of its own.
     pub(super) fn snapshot(&self, phase: HostPhase, cached: Option<&ChatInfo>) -> ChatSnapshot {
-        let prompts: Vec<_> = self.queue.prompts().iter().filter_map(|p| Some((p.id.clone(), p.text.clone(), stage(p.stage)?))).collect();
+        let held = |p: &Pending| {
+            let (prompt, text, images) = (p.id.clone(), p.text.clone(), p.images.clone());
+            Some(HeldPrompt { prompt, text, images, stage: stage(p.stage)? })
+        };
+        let prompts: Vec<_> = self.queue.prompts().iter().filter_map(held).collect();
         let mut stream = stream(&self.live);
-        let names = self.named.iter().filter(|(id, _)| prompts.iter().any(|(p, _, _)| p == id));
+        let names = self.named.iter().filter(|(id, _)| prompts.iter().any(|p| p.prompt == *id));
         stream.extend(names.map(|(prompt, uuid)| ChatEvent::PromptSettled { prompt: prompt.clone(), uuid: uuid.clone() }));
         ChatSnapshot {
             phase,

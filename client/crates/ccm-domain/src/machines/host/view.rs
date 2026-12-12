@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::live::{LiveBlock, LiveOutput, LivePrompt, LiveTurn};
+use crate::backend::chat::ImageAttachment;
 use crate::backend::transcript::{Turn, TurnKind};
 
 /// One item of the drawn conversation: the settled turns, then the live remainder.
@@ -44,6 +45,11 @@ impl PromptItem<'_> {
     /// The texts joined as the file line holds them.
     pub fn text(&self) -> String {
         self.prompts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The prompts' images, in send order.
+    pub fn images(&self) -> impl Iterator<Item = &ImageAttachment> {
+        self.prompts.iter().flat_map(|p| p.images.iter())
     }
 }
 

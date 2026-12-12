@@ -322,7 +322,7 @@ mod traces {
             }
             let mut live = LiveTurn::new();
             for (n, (prompt, text)) in sent_prompts(name).into_iter().enumerate() {
-                live.sent(prompt, text, n > 0);
+                live.sent(prompt, text, Vec::new(), n > 0);
             }
             for event in &run.events {
                 live.apply(event);
@@ -354,7 +354,7 @@ mod traces {
         for heard in [completed, run.events.len()] {
             let mut live = LiveTurn::new();
             for (n, (prompt, text)) in sent_prompts(name).into_iter().enumerate() {
-                live.sent(prompt, text, n > 0);
+                live.sent(prompt, text, Vec::new(), n > 0);
             }
             for event in &run.events[..heard] {
                 live.apply(event);

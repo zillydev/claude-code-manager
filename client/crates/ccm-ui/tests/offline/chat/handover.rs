@@ -8,12 +8,14 @@ use std::cell::Cell;
 use std::path::Path;
 
 use ccm_domain::SessionState::Running;
+use ccm_domain::backend::chat::ImageAttachment;
 use ccm_ui::State;
 use rune::Runtime;
 use serde_json::{Value, json};
 
-use super::{HOSTED, sent};
-use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle};
+use super::images::{attached, paste};
+use super::{HOSTED, enter, sent, show};
+use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle, type_text};
 use crate::test_app::fixtures::FIXTURES;
 use crate::test_app::session_file;
 use crate::transcript::{FRAME, at_bottom, drawn_rows, viewport, wheel};
@@ -94,12 +96,13 @@ fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
     (key, rect[1])
 }
 
-/// Releases the CLI and checks every frame of the hand-over keeps the first row on screen where it was and the rows
-/// at their height, until the file holds the turn and 240 frames after.
+/// Releases the CLI and checks every frame of the hand-over keeps the first row on screen where it was, the rows at
+/// their height and the images drawn as many, until the file holds the turn and 240 frames after.
 fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     let (key, top) = first_on_screen(&app.rt);
     let content = |rt: &Runtime<State>| rt.state.transcript_view().scroll.content_h();
     let Some(live_h) = content(&app.rt) else { panic!("{case}: rows laid out") };
+    let images = images_drawn(&app.rt);
     let frames = Cell::new(0);
     let holds = |rt: &Runtime<State>| {
         frames.set(frames.get() + 1);
@@ -107,6 +110,8 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
         assert!(now.is_some_and(|y| (y - top).abs() <= 0.5), "{case}, frame {}: {key} moved from {top} to {now:?}", frames.get());
         let h = content(rt);
         assert!(h.is_some_and(|h| (h - live_h).abs() <= 0.5), "{case}, frame {}: the rows went from {live_h} to {h:?} high", frames.get());
+        let n = images_drawn(rt);
+        assert_eq!(n, images, "{case}, frame {}: a live prompt and its settled line draw its images once between them", frames.get());
     };
     app.release("settle");
     app.pump_until(&format!("{case}: the file holding the turn"), |rt| {
@@ -156,6 +161,60 @@ fn a_live_bash_call_opened_by_a_press_stays_open_once_it_settles() {
     assert!(text_of(&app.rt, "script").is_some_and(|s| s.contains("wc -l")));
     press_labelled(&mut app.rt, "Hide the Bash call");
     assert!(text_of(&app.rt, "script").is_none(), "and it still closes");
+}
+
+/// The images the transcript draws (a placeholder while one decodes).
+fn images_drawn(rt: &Runtime<State>) -> usize {
+    rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some("image-0")).count()
+}
+
+/// `lines` with their first prompt line holding `image` after its text, as Claude writes a prompt sent with one.
+fn with_image(lines: &str, image: &ImageAttachment) -> String {
+    let mut done = false;
+    let mut out = String::new();
+    for line in lines.lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
+        if !done && v["type"] == "user" && v["message"]["content"].is_string() {
+            let text = v["message"]["content"].take();
+            let source = json!({ "type": "base64", "media_type": image.media_type, "data": image.base64 });
+            v["message"]["content"] = json!([{ "type": "text", "text": text }, { "type": "image", "source": source }]);
+            done = true;
+        }
+        out.push_str(&v.to_string());
+        out.push('\n');
+    }
+    assert!(done, "a prompt line to hold the image: {lines}");
+    out
+}
+
+/// A prompt sent with a pasted image draws the image under its bubble from the send, before the CLI writes the
+/// prompt's line; the file taking the prompt over draws it once, in the row the live prompt drew it in, moving nothing.
+#[test]
+fn a_sent_prompts_image_draws_at_once_and_once_through_the_hand_over() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let lines = dir.path().join("settle.jsonl");
+    let mut app = Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW).replay(HOSTED, settling(&lines)).start();
+    show(&mut app, HOSTED);
+    paste(&mut app, 4);
+    attached(&mut app, 1);
+    let image = app.rt.state.chat.attachments[0].image.clone();
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.pump_until("the prompt drawn live", |rt| {
+        rt.state.transcript_view().live_rows().first().is_some_and(|r| r.key.starts_with("turn:"))
+    });
+    let key = app.rt.state.transcript_view().live_rows()[0].key.clone();
+    app.pump_until("the sent image under the live prompt", |rt| images_drawn(rt) == 1);
+    assert!(is_live(&app.rt), "drawn before the file holds the prompt");
+
+    app.until_host(HOSTED, Running);
+    std::fs::write(&lines, with_image(&session_lines(&app, None), &image)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    app.hold("settle");
+    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    settle(&mut app.rt);
+    assert_eq!(images_drawn(&app.rt), 1, "the image stays under the live prompt as the reply streams");
+    holds_through_the_hand_over(&mut app, "a prompt with an image");
+    assert!(app.rt.state.transcript_view().rows().iter().any(|r| r.key == key), "the settled prompt keeps the live row's key {key}");
 }
 
 /// `TRACE`'s first call's line (a Read) and its result's line.

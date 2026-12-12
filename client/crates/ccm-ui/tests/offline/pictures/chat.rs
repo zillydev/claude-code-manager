@@ -1,4 +1,5 @@
-//! The chat dock's picture cases over hosts `ccm-replay` plays: a Claude reply streaming
+//! The chat dock's picture cases over hosts `ccm-replay` plays: a prompt sent with an image before its CLI runs (the
+//! image under the live prompt), a Claude reply streaming
 //! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, a streaming reply's
 //! Mermaid fence open on its header (an empty place, not its source), prompts queued behind
 //! a running turn, a rate limit's and a crash's notices, a draft past
@@ -11,10 +12,12 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use super::{Case, plain};
+use crate::chat::images::{attached, paste};
 use crate::chat::{HOSTED, enter, show, text_of};
-use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, settle, type_text};
+use crate::support::{BEFORE_RESULT, BEFORE_RUNNING, Replay, Seed, TestApp, click, settle, type_text};
 
-pub const CASES: [Case; 7] = [
+pub const CASES: [Case; 8] = [
+    Case { name: "chat-sent-image", seed: sending, setup: sent_image, shows: &["images", "image-0"], sidebar: false },
     Case {
         name: "chat-streaming-claude",
         seed: streaming,
@@ -116,6 +119,24 @@ fn streaming() -> Seed {
 /// `HOSTED`'s Mermaid reply held with its fence open on `flowchart TD`, before its first node.
 fn mermaid_open() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-mermaid-boundaries").hold("fence", "A[Prompt typed\""))
+}
+
+/// `HOSTED`'s CLI held before it says its turn runs: what was sent draws live, nothing of the reply yet.
+fn sending() -> Seed {
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("running", BEFORE_RUNNING))
+}
+
+/// A prompt sent with a pasted image, its CLI yet to say it runs: the image under the live prompt's bubble.
+fn sent_image(app: &mut TestApp, _: (f32, f32)) {
+    show(app, HOSTED);
+    paste(app, 48);
+    attached(app, 1);
+    type_text(&mut app.rt, "What is on this?");
+    enter(&mut app.rt);
+    app.hold("running");
+    let drawn = |rt: &Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Image 1, click to view"));
+    app.pump_until("the sent image decoded under the live prompt", drawn);
+    settle(&mut app.rt);
 }
 
 fn rate_limited() -> Seed {

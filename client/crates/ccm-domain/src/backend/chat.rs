@@ -10,7 +10,7 @@ mod levels;
 mod snapshot;
 
 pub use levels::{CLAUDE_EFFORTS, EFFORTS, collapse_levels, split_level, split_unlisted};
-pub use snapshot::{Activity, ChatSnapshot, HostExit, TurnEnd, TurnFailure, TurnOutcome};
+pub use snapshot::{Activity, ChatSnapshot, HeldPrompt, HostExit, TurnEnd, TurnFailure, TurnOutcome};
 
 /// A prompt's id: a UUID the client mints. Claude writes it as the prompt line's `uuid` in the session file, so a live
 /// prompt and its settled line match; Agy prompts keep it client-side only.

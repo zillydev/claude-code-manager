@@ -3,9 +3,11 @@
 //! its phase and activity.
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ModelChoice, PromptId, PromptStage, RunState,
+    Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, ImageAttachment, ModelChoice,
+    PromptId, PromptStage, RunState,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key, start_key};
+use ccm_domain::machines::host::LivePrompt;
 use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, RawQuestion, claude_question};
 use ccm_domain::{Event, Provider, SessionId, WindowKey};
 
@@ -68,7 +70,7 @@ fn returned_texts_wait_for_the_box_that_asked_and_a_withdrawn_one_goes_to_recall
 fn a_withdraw_the_cli_beat_leaves_no_trap_for_a_later_return_of_the_same_text() {
     let mut data = Data::default();
     data.chat_mut(&sid("s")).away.insert(pid("p1"));
-    data.chat_mut(&sid("s")).live.sent(pid("p1"), "continue".into(), true);
+    data.chat_mut(&sid("s")).live.sent(pid("p1"), "continue".into(), Vec::new(), true);
     data.absorb(at(1, 1, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Started }));
     data.absorb(at(1, 2, returned(&["continue"], &["p9"])));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
@@ -81,7 +83,7 @@ fn a_refused_send_drops_its_row_and_its_text_waits_for_the_box_that_sent_it() {
     let mut data = Data::default();
     let window = WindowKey::parse("window#2").unwrap_or_else(|| panic!("a key"));
     let chat = data.chat_mut(&sid("s"));
-    chat.live.sent(pid("p1"), "refactor X".into(), false);
+    chat.live.sent(pid("p1"), "refactor X".into(), Vec::new(), false);
     chat.asked.insert(pid("p1"), window.clone());
     data.absorb(at(0, 0, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Cancelled }));
     data.absorb(at(0, 0, returned(&["refactor X"], &["p1"])));
@@ -110,7 +112,7 @@ fn an_answer_refused_after_its_card_left_clears_the_flight_and_says_so() {
 fn a_snapshot_rebuilds_the_session_and_keeps_what_the_composer_owes() {
     let mut data = Data::default();
     data.absorb(at(0, 0, returned(&["kept"], &[])));
-    let prompt = (PromptId("p".into()), "Hello.".to_owned(), PromptStage::Queued);
+    let prompt = HeldPrompt { prompt: pid("p"), text: "Hello.".into(), images: Vec::new(), stage: PromptStage::Queued };
     let exit = HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false };
     let snapshot = ChatSnapshot {
         phase: HostPhase::Live,
@@ -130,15 +132,32 @@ fn a_snapshot_rebuilds_the_session_and_keeps_what_the_composer_owes() {
     assert_eq!(data.chat_of(&sid("s")).map(|c| c.run), Some(RunState::Running), "the snapshot covered seq 7");
 }
 
+/// Every event folds into a copy of the session's fold while a window still holds the old one: the copy shares a live
+/// prompt's images with it, never copies their bytes.
+#[test]
+fn a_fold_shares_a_sent_prompts_image_bytes_with_the_windows_copy() {
+    let mut data = Data::default();
+    let shot = ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0KGgo".repeat(1_000) };
+    data.chat_mut(&sid("s")).live.sent(pid("p"), "Look.".into(), vec![shot], false);
+    let window = data.clone();
+    data.absorb(at(0, 1, ChatEvent::Prompt { prompt: pid("p"), stage: PromptStage::Started }));
+    let prompt = |d: &Data| d.chat_of(&sid("s")).and_then(|c| c.live.prompts().first().cloned()).unwrap_or_else(|| panic!("the prompt"));
+    let (folded, held) = (prompt(&data), prompt(&window));
+    assert_ne!(folded.stage, held.stage, "the event folded into a copy of the window's fold");
+    let bytes = |p: &LivePrompt| p.images.first().map(|i| i.base64.as_ptr());
+    assert_eq!(bytes(&folded), bytes(&held), "LivePrompt::images must be shared storage (an Arc), not copied on every fold");
+}
+
 #[test]
 fn a_snapshot_made_before_a_new_sessions_first_send_leaves_its_texts_the_folders() {
     let mut data = Data::default();
     data.first_send(&sid("s"), "/w", Provider::Claude);
-    data.chat_mut(&sid("s")).live.sent(pid("p"), "Go.".into(), false);
+    data.chat_mut(&sid("s")).live.sent(pid("p"), "Go.".into(), Vec::new(), false);
     data.absorb(at(0, 0, ChatEvent::Snapshot { snapshot: Box::default() }));
     let folder = |data: &Data| data.chat_of(&sid("s")).and_then(|c| c.folder.clone());
     assert_eq!(folder(&data), Some("/w".into()), "drawn taken as it was sent, but no host said its CLI took it");
-    let taken = ChatSnapshot { prompts: vec![(pid("p"), "Go.".into(), PromptStage::Started)], ..ChatSnapshot::default() };
+    let held = HeldPrompt { prompt: pid("p"), text: "Go.".into(), images: Vec::new(), stage: PromptStage::Started };
+    let taken = ChatSnapshot { prompts: vec![held], ..ChatSnapshot::default() };
     data.absorb(at(1, 3, ChatEvent::Snapshot { snapshot: Box::new(taken) }));
     assert_eq!(folder(&data), None, "the host's snapshot says its CLI took it: the session's own");
 }
@@ -227,7 +246,7 @@ fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
     let mut data = Data::default();
     let (main, other) = (WindowKey::parse("main#1"), WindowKey::parse("main#2"));
     let (Some(main), Some(other)) = (main, other) else { panic!("keys") };
-    data.chat_mut(&sid("s")).live.sent(pid("p1"), "later".into(), true);
+    data.chat_mut(&sid("s")).live.sent(pid("p1"), "later".into(), Vec::new(), true);
     data.absorb(at(0, 1, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Queued }));
     data.absorb(at(0, 2, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
     let chat = data.chat_mut(&sid("s"));

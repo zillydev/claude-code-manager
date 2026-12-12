@@ -165,7 +165,7 @@ fn a_session_no_window_shows_lets_go_of_its_ended_turns() {
         let mut catalog = super::lock(&shared.catalog);
         for id in [&shown, &background] {
             let live = &mut catalog.chat_mut(id).live;
-            live.sent(PromptId("p".into()), "go".into(), false);
+            live.sent(PromptId("p".into()), "go".into(), Vec::new(), false);
             live.apply(&ChatEvent::Prompt { prompt: PromptId("p".into()), stage: PromptStage::Started });
             live.apply(&ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
         }

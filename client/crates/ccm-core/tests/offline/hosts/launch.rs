@@ -4,7 +4,9 @@
 use ccm_core::claude::SKIP_PERMISSIONS_ENV;
 use ccm_core::driver::DriverInput;
 use ccm_core::real::scratch::Scratch;
-use ccm_domain::backend::chat::{Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, ModelChoice, PromptStage, RunState};
+use ccm_domain::backend::chat::{
+    Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, HeldPrompt, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState,
+};
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
@@ -264,7 +266,8 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let mut h = Harness::new(factory);
     h.window(MAIN);
     let s = h.session(Provider::Claude);
-    let prompt = h.send(&s, MAIN, "go");
+    let (prompt, images) = (PromptId("p-go".into()), vec![ImageAttachment { media_type: "image/png".into(), base64: "iVBO".into() }]);
+    h.chat(&s, MAIN, ChatCommand::Send { prompt: prompt.clone(), text: "go".into(), images: images.clone() });
     let host = next(&started);
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
@@ -289,7 +292,8 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     let before = h.seen.iter().filter_map(|e| if let Event::Chat(env) = e { Some(env.seq) } else { None }).rev().nth(1);
     assert_eq!(Some(snap.seq), before, "it takes no seq of its own");
     let ChatEvent::Snapshot { snapshot } = snap.event else { panic!() };
-    assert_eq!((snapshot.run, snapshot.prompts), (RunState::Running, vec![(prompt, "go".to_string(), PromptStage::Started)]));
+    let held = HeldPrompt { prompt: prompt.clone(), text: "go".into(), images, stage: PromptStage::Started };
+    assert_eq!((snapshot.run, &snapshot.prompts), (RunState::Running, &vec![held]), "the prompt with the images it went out with");
     let stream = vec![
         ChatEvent::StreamStart {
             message_id: "m1".into(),

@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use ccm_core::store::tool_summary;
 use ccm_domain::appearance::Mode;
-use ccm_domain::backend::chat::BlockKind;
+use ccm_domain::backend::chat::{BlockKind, PromptId};
 use ccm_domain::backend::transcript::{Block, ToolResult, Turn, TurnKind};
-use ccm_domain::machines::host::{LiveBlock, LiveTurn, ViewItem};
+use ccm_domain::machines::host::{LiveBlock, LiveTurn, PromptItem, ViewItem};
 
 use super::folds::CallFold;
 use super::parts::CardRef;
@@ -29,8 +29,8 @@ use crate::transcript::cards::{Names, card};
 /// A live row's content.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LiveRow {
-    /// Prompts the CLI took together, as the file will write them in one line.
-    Prompt { text: String },
+    /// Prompts the CLI took together, as the file will write them in one line, and their images.
+    Prompt { text: String, thumbs: Vec<Thumb> },
     /// A reply's blocks so far, the index in its turn the first of them will settle at, and (by that index on) the
     /// parts of them that draw open or lifted and each drawn call's card.
     Reply { blocks: Vec<LivePiece>, base: usize, open: Vec<Slot>, lifted: Vec<Slot>, cards: Vec<(usize, CardRef)> },
@@ -131,18 +131,35 @@ struct Cached {
     images: Vec<u64>,
 }
 type Read = HashMap<String, Cached>;
+/// A live prompt's image ids by its prompt id.
+type Shown = HashMap<PromptId, Vec<u64>>;
 
 /// The tail's cards as it is built, under the session's names as the settled cards read them: each read again only when
 /// what it reads from moved, since rows compare cards by identity and a call that stopped streaming must leave its
-/// row's revision alone while the blocks after it stream.
+/// row's revision alone while the blocks after it stream. A prompt's images are hashed once, not on every delta.
 struct Cards<'n> {
     names: &'n Names,
     images: &'n mut Images,
     was: Read,
     now: Read,
+    shown_was: Shown,
+    shown: Shown,
 }
 
 impl Cards<'_> {
+    fn prompt(&mut self, item: &PromptItem) -> Vec<Thumb> {
+        let mut thumbs = Vec::new();
+        for p in &item.prompts {
+            let ids = match self.shown_was.remove(&p.prompt) {
+                Some(ids) => ids,
+                None => p.images.iter().map(|a| self.images.request(a)).collect(),
+            };
+            thumbs.extend(ids.iter().map(|id| self.images.thumb(*id)));
+            self.shown.insert(p.prompt.clone(), ids);
+        }
+        thumbs
+    }
+
     fn read(&mut self, id: &str, name: &str, input: &str, summary: &str, result: Option<Arc<ToolResult>>) -> (CardRef, Vec<Thumb>) {
         let from = [name, input, summary].map(str::to_owned);
         let cached = match self.was.remove(id) {
@@ -182,6 +199,7 @@ pub struct Tail {
     messages: Vec<Option<String>>,
     pub(super) extends: Option<Extension>,
     cards: Read,
+    shown: Shown,
     choices: HashMap<String, Vec<CallFold>>,
 }
 
@@ -226,8 +244,9 @@ impl TranscriptView {
     /// The tail again from `live` over the transcript's turns as `mode` draws them, `stopped` when a Stop cut the last
     /// turn; true when what it draws changed.
     pub(in crate::state) fn live(&mut self, live: Option<&LiveTurn>, stopped: bool, mode: &Mode) -> bool {
-        let was = std::mem::take(&mut self.tail.cards);
-        let mut cache = Cards { names: self.parts.names(), images: &mut self.images, was, now: HashMap::new() };
+        let (was, shown_was) = (std::mem::take(&mut self.tail.cards), std::mem::take(&mut self.tail.shown));
+        let (names, images) = (self.parts.names(), &mut self.images);
+        let mut cache = Cards { names, images, was, now: HashMap::new(), shown_was, shown: HashMap::new() };
         let turns = self.transcript.as_ref().map_or(&[][..], |t| &t.turns);
         let items = live.map(|l| l.view(turns)).unwrap_or_default();
         let last = turns.len().checked_sub(1);
@@ -269,11 +288,11 @@ impl TranscriptView {
                 ViewItem::Prompt(item) => {
                     let settled = item.prompts.last().and_then(|p| p.settled_as.as_deref());
                     let key = format!("turn:{}", settled.or(item.uuid()).unwrap_or_default());
-                    built.push(Built::new(key, None, LiveRow::Prompt { text: item.text() }));
+                    built.push(Built::new(key, None, LiveRow::Prompt { text: item.text(), thumbs: cache.prompt(item) }));
                 }
                 ViewItem::Output(o) => match built.last_mut() {
                     // The command it printed for: the file writes both as one row, under the prompt's key.
-                    Some(Built { row: LiveRow::Prompt { text }, .. }) if !ends_in_reply => {
+                    Some(Built { row: LiveRow::Prompt { text, .. }, .. }) if !ends_in_reply => {
                         let command = std::mem::take(text);
                         if let Some(last) = built.last_mut() {
                             last.row = LiveRow::Command { command, output: o.text.clone(), lifted: Vec::new() };
@@ -293,7 +312,7 @@ impl TranscriptView {
         if stopped && (ends_in_reply || continued) {
             built.push(Built::new("live:stopped".into(), None, LiveRow::Stopped));
         }
-        let cards = cache.now;
+        let (cards, shown) = (cache.now, cache.shown);
         self.hand_over(&built);
         for b in &built {
             if let LiveRow::Reply { blocks, base, .. } = &b.row {
@@ -329,6 +348,7 @@ impl TranscriptView {
         self.tail.messages = built.into_iter().map(|b| b.message).collect();
         self.tail.rows = rows;
         self.tail.cards = cards;
+        self.tail.shown = shown;
         if keys_moved {
             self.version += 1;
         }

@@ -58,7 +58,7 @@ impl Agy {
             Op::Send => {
                 let (prompt, step) = (PromptId(self.id("p")), self.id("step"));
                 let steer = !self.turn.is_empty();
-                self.live.sent(prompt.clone(), prompt.0.clone(), steer);
+                self.live.sent(prompt.clone(), prompt.0.clone(), Vec::new(), steer);
                 let stage = if steer { PromptStage::Steered } else { PromptStage::Started };
                 self.live.apply(&ChatEvent::Prompt { prompt: prompt.clone(), stage });
                 self.file.push(Line::Prompt { uuid: step.clone(), merged: Vec::new(), text: prompt.0.clone() });

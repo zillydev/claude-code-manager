@@ -197,7 +197,7 @@ fn a_settled_turn_names_its_steps_and_reports_the_error_agy_hid() {
     assert!(matches!(events[end], ChatEvent::TurnEnded { ok: false, .. }), "agy's end_turn ends a failed turn: {:?}", events[end]);
 
     let mut live = LiveTurn::new();
-    live.sent(prompt.clone(), "go".into(), false);
+    live.sent(prompt.clone(), "go".into(), Vec::new(), false);
     events.iter().for_each(|e| live.apply(e));
     let turn = |uuid: &str, kind: TurnKind| Turn {
         uuid: uuid.into(),
