@@ -20,6 +20,7 @@ What changed in each release, written for people using the app. Build-time detai
 - **Session queries count explicit nonzero Agy shell exits.** The commands view separates the recorded tool error from the process exit code. Missing exit codes stay unknown.
 
 - **Clicking outside the model menu closes it.** A click anywhere else in the window closes the menu opened with ⌥P or the model chip and still does what it would have done: Stop stops the turn, and a click in the message box moves the cursor there. Clicking the chip again closes the menu, and clicks inside it leave it open. Scrolling leaves it open.
+- **A clean delete no longer leaves a "Deleted N sessions." banner over the session list.** Deleted sessions simply leave the list; the banner appears only when a session was not deleted or the delete has a warning, and the next delete clears it.
 - **The composer, sidebar and Details show the same context count.** The open session’s sidebar row follows the transcript as usage changes, including after compaction.
 - **Expanded Codex calls show their results while the turn runs.** Command output, errors and tool responses stay with the right call as the session saves. Image previews can reopen from the session recording even after the original file is gone.
 - **GPT-6.3-Astra’s full effort range fits in the Codex picker.** Choose **∞ persistent** by clicking it or pressing → from **ultra**. Narrow menus wrap whole buttons. CCM keeps the model with your effort choice and adjusts the effort when you switch to a model with a lower limit.

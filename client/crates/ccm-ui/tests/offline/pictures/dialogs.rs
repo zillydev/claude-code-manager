@@ -1,6 +1,6 @@
 //! The dialogs' picture cases over the captured sessions: the quit and host guards while hosts run and wait, the delete
-//! confirm over a pick of two Claude sessions and an Agy one and its report (the running session refused), the note and
-//! tag editors, Settings at its sessions and About sections, and its pickers' menus.
+//! confirm over a pick of two Claude sessions and an Agy one and its report (the running session refused), the list after
+//! a clean delete (no report), the note and tag editors, Settings at its sessions and About sections, and its pickers' menus.
 
 use ccm_ui::State;
 use ccm_ui::state::quit_request;
@@ -9,7 +9,7 @@ use rune::{Key, Mods, Runtime};
 use super::{Case, cases};
 use crate::support::{CMD, TestApp, click, click_with, cmd, inbox, press, rect, reveal, right_click, settle, type_text};
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 13] = [
     Case { name: "quit-guard", seed: cases::rich_live, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
     Case { name: "host-guard", seed: cases::rich_live, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
@@ -20,6 +20,7 @@ pub const CASES: [Case; 12] = [
         sidebar: false,
     },
     Case { name: "delete-report", seed: cases::rich_live, setup: delete_report, shows: &["delete-report"], sidebar: true },
+    Case { name: "delete-clean", seed: cases::rich_live, setup: delete_clean, shows: &["session-rows"], sidebar: true },
     Case { name: "note-editor", seed: inbox, setup: note, shows: &["note-editor", "note-field"], sidebar: false },
     Case { name: "tag-editor-empty", seed: inbox, setup: tags_empty, shows: &["tags-editor", "no-tags"], sidebar: false },
     Case {
@@ -101,6 +102,23 @@ fn delete_report(app: &mut TestApp, size: (f32, f32)) {
     click(&mut app.rt, "delete-confirm");
     app.pump_until("the report", |rt| crate::support::elements(rt).has("delete-report"));
     settle(&mut app.rt);
+}
+
+/// Two idle Claude sessions deleted: they leave the list and nothing is reported.
+fn delete_clean(app: &mut TestApp, _: (f32, f32)) {
+    let ids = [app.sid("inbox/discovery"), app.sid("inbox/dark")];
+    for name in ["inbox/discovery", "inbox/dark"] {
+        let row = app.row(name);
+        reveal(&mut app.rt, &row);
+        click_with(&mut app.rt, &row, CMD);
+    }
+    click(&mut app.rt, "bulk-delete");
+    click(&mut app.rt, "delete-confirm");
+    app.pump_until("the delete's answer", |rt| {
+        rt.state.data().deleted.as_ref().is_some_and(|d| ids.iter().all(|id| d.sessions.contains(id)))
+    });
+    settle(&mut app.rt);
+    assert!(!crate::support::elements(&app.rt).has("delete-report"), "a clean delete reports nothing");
 }
 
 fn edit(app: &mut TestApp, name: &str, action: &str) {

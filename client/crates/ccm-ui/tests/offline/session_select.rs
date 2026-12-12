@@ -118,6 +118,39 @@ fn bulk_delete_confirms_where_each_cli_goes_then_deletes_and_reports_what_was_re
     assert!(!elements(&app.rt).has("delete-report"));
 }
 
+/// Picks `names`, confirms their delete and waits for the backend's answer to it.
+fn delete(app: &mut TestApp, names: &[&str]) {
+    let ids: Vec<_> = names.iter().map(|n| app.sid(n)).collect();
+    for name in names {
+        let row = app.row(name);
+        reveal(&mut app.rt, &row);
+        click_with(&mut app.rt, &row, CMD);
+    }
+    click(&mut app.rt, "bulk-delete");
+    click(&mut app.rt, "delete-confirm");
+    app.pump_until(&format!("the answer to deleting {names:?}"), |rt| {
+        rt.state
+            .data()
+            .deleted
+            .as_ref()
+            .is_some_and(|d| ids.iter().all(|id| d.sessions.contains(id) || d.refused.iter().any(|(r, _)| r == id)))
+    });
+    settle(&mut app.rt);
+}
+
+/// A delete with nothing refused and nothing to warn of says nothing, alone or in a pick, and clears a report an
+/// earlier delete left.
+#[test]
+fn a_clean_delete_shows_no_report_and_clears_an_earlier_one() {
+    let mut app = busy(inbox().copied().size(TALL), "inbox/login");
+    delete(&mut app, &["inbox/login"]);
+    assert!(elements(&app.rt).has("delete-report"), "the refused running session is reported");
+    delete(&mut app, &["inbox/tokens"]);
+    assert!(!elements(&app.rt).has("delete-report"), "{:?}", elements(&app.rt).texts_under("delete-report"));
+    delete(&mut app, &["inbox/discovery", "inbox/dark"]);
+    assert!(!elements(&app.rt).has("delete-report"), "{:?}", elements(&app.rt).texts_under("delete-report"));
+}
+
 #[test]
 fn a_claude_only_delete_says_nothing_of_permanent_deletion() {
     let mut app = TestApp::read_only();
