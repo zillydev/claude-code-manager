@@ -13,10 +13,11 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 14] = [
+pub const CASES: [Case; 15] = [
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
     Case { name: "codex-result-image", seed: recorded_image, setup: viewed_image, shows: &["result-images"], sidebar: false },
+    Case { name: "codex-prompt-images", seed: prompt_images, setup: open_images, shows: &["images", "image-0", "image-1"], sidebar: false },
     Case {
         name: "codex-context",
         seed: codex,
@@ -198,14 +199,38 @@ fn delete_confirm(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
-/// A session ending at the image view. Its original file is gone, but the wrapper recorded a PNG.
-fn recorded_image() -> Seed {
-    Seed::new().copy(|root, ids| {
+fn mixed_rollout(prepare: impl FnOnce(&std::path::Path, &str) -> Vec<String> + 'static) -> Seed {
+    Seed::new().copy(move |root, ids| {
         lay_out_codex(root, ids);
         let mut files = Vec::new();
         collect_jsonl(&root.join("codex/sessions"), &mut files);
         let path = files.iter().find(|p| p.to_string_lossy().contains(&ids["codex-mixed"])).unwrap();
         let raw = std::fs::read_to_string(path).unwrap();
+        let lines = prepare(root, &raw);
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    })
+}
+
+fn prompt_images() -> Seed {
+    mixed_rollout(|root, raw| {
+        let mut lines: Vec<_> = raw.lines().take_while(|l| !l.contains("UserMessage")).map(str::to_owned).collect();
+        let mut record: serde_json::Value = serde_json::from_str(raw.lines().find(|l| l.contains("UserMessage")).unwrap()).unwrap();
+        let local = root.join("clipboard.png");
+        std::fs::write(&local, crate::test_app::screenshots::png(240, 120, 0)).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(crate::test_app::screenshots::png(240, 80, 1));
+        record["payload"]["item"]["content"] = json!([
+            {"type":"local_image","path":local},
+            {"type":"text","text":"Compare the two screenshots."},
+            {"type":"image","image_url":format!("data:image/png;base64,{data}")}
+        ]);
+        lines.push(record.to_string());
+        lines
+    })
+}
+
+/// A session ending at the image view. Its original file is gone, but the wrapper recorded a PNG.
+fn recorded_image() -> Seed {
+    mixed_rollout(|_, raw| {
         let mut lines: Vec<_> = raw.lines().take_while(|l| !l.contains("ImageView")).map(str::to_owned).collect();
         let view = raw.lines().find(|l| l.contains("ImageView")).unwrap();
         let mut record: serde_json::Value = serde_json::from_str(view).unwrap();
@@ -217,14 +242,31 @@ fn recorded_image() -> Seed {
         record["payload"] = json!({"type":"custom_tool_call_output","call_id":"wrapper","output":[
             {"type":"input_image","image_url":format!("data:image/png;base64,{data}")}]});
         lines.push(record.to_string());
-        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+        lines
     })
 }
 
-fn viewed_image(app: &mut TestApp, _: (f32, f32)) {
+fn open_images(app: &mut TestApp, _: (f32, f32)) {
     open(app, "codex-mixed");
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
+}
+
+fn viewed_image(app: &mut TestApp, size: (f32, f32)) {
+    open_images(app, size);
     crate::support::press_labelled(&mut app.rt, "Show the view_image call");
     settle(&mut app.rt);
+}
+
+#[test]
+fn saved_prompt_images_open_in_attachment_order() {
+    let mut app = prompt_images().start();
+    open_images(&mut app, ccm_ui::tokens::WINDOW);
+    for (label, ratio) in [("Image 1, click to view", 2.0), ("Image 2, click to view", 3.0)] {
+        crate::support::press_labelled(&mut app.rt, label);
+        let [.., w, h] = crate::support::rect(&app.rt, "lightbox-image");
+        assert!((w / h - ratio).abs() < 0.05, "{label} should open the matching saved prompt image, got {w}×{h}");
+        crate::support::escape(&mut app.rt);
+        settle(&mut app.rt);
+    }
 }

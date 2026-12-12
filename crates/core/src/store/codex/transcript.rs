@@ -26,8 +26,8 @@ use crate::store::{turn_find, BranchSnippet, Hits, MessageFilters, MessagePrevie
 /// A fork's parent's own parent, and so on, is read at most this far up.
 const MAX_ANCESTORS: usize = 8;
 
-/// The rollout at `path`, with a fork's history above its own turns. `load_images` reads recorded previews or the files `view_image`
-/// calls looked at; find and previews leave it off.
+/// The rollout at `path`, with a fork's history above its own turns. `load_images` reads prompt attachments and tool
+/// previews from the rollout or local files. Find and message previews leave it off.
 pub fn open(path: &Path, project_label: String, load_images: bool) -> Result<RenderedSession> {
     let mut previews = load_images.then(Previews::default);
     let reading = read_with_previews(path, u64::MAX, previews.as_mut())?;
@@ -111,7 +111,7 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
             _ => out.push(RenderedTurn::User {
                 timestamp: t.ts,
                 text: texts(&t.parts),
-                images: Vec::new(),
+                images: previews.as_mut().and_then(|p| p.prompts.remove(&uuid)).unwrap_or_default(),
                 edit_uuid: uuid.clone(),
                 // A prompt names no Codex turn that `thread/fork` could keep.
                 fork_uuid: String::new(),

@@ -1,10 +1,11 @@
 //! Result fields shared by app-server items and saved rollout items.
 
-use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use base64::read::DecoderReader;
 use serde_json::Value;
 
 use super::secret;
-use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
+use crate::image_file::MAX_IMAGE_BYTES;
 use crate::session::render::RenderedImage;
 
 pub fn exit_code(item: &Value) -> Option<i64> {
@@ -101,27 +102,36 @@ pub fn images(item: &Value) -> Vec<RenderedImage> {
     }
     content(item)
         .filter_map(|p| {
-            let (media, data) = match p["type"].as_str()? {
-                "image" => (
+            match p["type"].as_str()? {
+                "image" => inline_image(
                     p["mimeType"].as_str().or_else(|| p["mime_type"].as_str())?,
                     p["data"].as_str()?,
                 ),
-                "input_image" | "inputImage" => p["image_url"]
-                    .as_str()
-                    .or_else(|| p["imageUrl"].as_str())?
-                    .strip_prefix("data:")?
-                    .split_once(";base64,")?,
-                _ => return None,
-            };
-            if data.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
-                return None;
+                "input_image" | "inputImage" => image_url(p),
+                _ => None,
             }
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .ok()?;
-            image_from_bytes(media, &bytes, MAX_IMAGE_BYTES).ok()
         })
         .collect()
+}
+
+pub(super) fn image_url(part: &Value) -> Option<RenderedImage> {
+    let url = part["image_url"].as_str().or_else(|| part["imageUrl"].as_str())?;
+    data_url(url)
+}
+
+pub(super) fn data_url(url: &str) -> Option<RenderedImage> {
+    let (media, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    inline_image(media, data)
+}
+
+fn inline_image(media: &str, data: &str) -> Option<RenderedImage> {
+    if !media.starts_with("image/") || data.is_empty() || data.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    // Validate the exact decoded size with fixed scratch space. The renderer consumes the original base64.
+    let mut decoder = DecoderReader::new(data.as_bytes(), &STANDARD);
+    let size = std::io::copy(&mut decoder, &mut std::io::sink()).ok()?;
+    (size <= MAX_IMAGE_BYTES).then(|| RenderedImage { media_type: media.to_owned(), data: data.to_owned() })
 }
 
 fn search_results(results: Option<&Value>) -> String {

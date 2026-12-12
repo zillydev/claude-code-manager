@@ -120,7 +120,10 @@ pub(super) fn read_with_previews(path: &Path, end: u64, mut previews: Option<&mu
     let bytes = std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     let mut meta: Option<Meta> = None;
     let mut b = Builder { own: ROOT_AGENT.to_string(), ..Builder::default() };
+    let mut last: &[u8] = &[];
     for raw in bytes.split(|c| *c == b'\n') {
+        // A prompt can refer to the preceding raw message, which the bulk filter skips.
+        let previous = std::mem::replace(&mut last, raw);
         if !wanted(raw) {
             continue;
         }
@@ -137,14 +140,16 @@ pub(super) fn read_with_previews(path: &Path, end: u64, mut previews: Option<&mu
             continue;
         }
         let history_start = meta.as_ref().and_then(|m| m.agent.as_ref()).map_or(0, |a| a.history_start);
-        if line.get("ordinal").and_then(Value::as_u64).is_some_and(|o| o < history_start || o >= end) {
+        let ordinal = line.get("ordinal").and_then(Value::as_u64);
+        if ordinal.is_some_and(|o| o < history_start || o >= end) {
             continue;
         }
         let at = line.get("timestamp").and_then(Value::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
         b.last_at = at.or(b.last_at);
         if let Some(images) = &mut previews {
             let input = payload["call_id"].as_str().and_then(|id| b.pending.get(id)).map(|c| &c.input);
-            images.observe(kind, payload, input);
+            let prior = ordinal.filter(|&o| o > history_start).map(|o| (previous, o - 1));
+            images.observe(kind, payload, input, prior);
         }
         b.line(kind, payload, at);
     }
@@ -562,17 +567,14 @@ fn texts(content: Option<&Value>, kind: &str) -> String {
     text.join("")
 }
 
+pub(super) fn image_parts(content: Option<&Value>) -> impl Iterator<Item = &Value> {
+    content.and_then(Value::as_array).into_iter().flatten()
+        .filter(|part| matches!(part["type"].as_str(), Some("local_image" | "image" | "input_image")))
+}
+
 /// A prompt's text, then a part per image it attached.
 fn user_parts(content: Option<&Value>) -> Vec<Part> {
     let all = content.and_then(Value::as_array).into_iter().flatten();
-    let mut text: Vec<&str> = Vec::new();
-    let mut images = 0usize;
-    for c in all {
-        match c.get("type").and_then(Value::as_str) {
-            Some("text") => text.extend(c.get("text").and_then(Value::as_str)),
-            Some("local_image" | "image") => images += 1,
-            _ => {}
-        }
-    }
-    std::iter::once(Part::Text(text.join("\n"))).chain(std::iter::repeat_n(Part::Image, images)).collect()
+    let text: Vec<_> = all.filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
+    std::iter::once(Part::Text(text.join("\n"))).chain(image_parts(content).map(|_| Part::Image)).collect()
 }

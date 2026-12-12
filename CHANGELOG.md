@@ -25,6 +25,7 @@ What changed in each release, written for people using the app. Build-time detai
 - **Live Claude Bash calls show the command Claude runs.** The summary no longer flashes a redundant `cd` before the saved transcript appears. Commands that change directories still show the `cd`.
 - **The composer, sidebar and Details show the same context count.** The open session’s sidebar row follows the transcript as usage changes, including after compaction.
 - **Expanded Codex calls show their results while the turn runs.** Command output, errors and tool responses stay with the right call as the session saves. Image previews can reopen from the session recording even after the original file is gone.
+- **Saved Codex prompts show their attached images.** When Codex records a copy, the image stays visible even after the original file is gone.
 - **GPT-6.3-Astra’s full effort range fits in the Codex picker.** Choose **∞ persistent** by clicking it or pressing → from **ultra**. Narrow menus wrap whole buttons. CCM keeps the model with your effort choice and adjusts the effort when you switch to a model with a lower limit.
 - **Unsent Codex drafts reopen on the tab you picked.** Sending the first prompt keeps the model and effort on that thread and clears the folder’s choice for the next session.
 

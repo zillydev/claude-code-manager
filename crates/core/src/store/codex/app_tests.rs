@@ -305,6 +305,128 @@ fn find_reads_a_fork_s_inherited_turns_and_a_bookmark_on_one() {
 }
 
 #[test]
+fn stored_prompt_images_follow_user_content_only_when_requested() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
+    let local = root.dir.join("clipboard.png");
+    std::fs::write(&local, b"a").unwrap();
+    let link = root.dir.join("link.png");
+    let text = root.dir.join("notes.txt");
+    std::fs::write(&text, b"private").unwrap();
+    std::os::unix::fs::symlink(&text, &link).unwrap();
+    let large = root.dir.join("large.png");
+    std::fs::File::create(&large).unwrap().set_len(crate::image_file::MAX_IMAGE_BYTES + 1).unwrap();
+    let prompt = json!({"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":"prompt","content":[
+        {"type":"local_image","path":local},
+        {"type":"text","text":"[Image #1] compare"},
+        {"type":"image","image_url":"data:image/jpeg;base64,Yg=="},
+        {"type":"local_image","path":link},
+        {"type":"local_image","path":large},
+        {"type":"image","image_url":"https://example.invalid/pic.png"},
+        {"type":"image","image_url":"data:image/png;base64,!!!"},
+        {"type":"image","image_url":"data:text/plain;base64,ZA=="},
+        {"type":"input_image","image_url":"data:image/webp;base64,Yw=="}
+    ]}});
+    std::fs::write(&path, testkit::codex_line(&json!("2026-12-12T00:00:00Z"), 3, "event_msg", prompt)).unwrap();
+    for with_images in [false, true] {
+        let session = open(&path, "test".into(), with_images).unwrap();
+        let [RenderedTurn::User { text, images, uuid, .. }] = session.turns.as_slice() else { panic!("one saved prompt") };
+        assert_eq!(uuid, "prompt");
+        assert_eq!(text, "[Image #1] compare");
+        let found: Vec<_> = images.iter().map(|i| (i.media_type.as_str(), i.data.as_str())).collect();
+        let expected = [("image/png", "YQ=="), ("image/jpeg", "Yg=="), ("image/webp", "Yw==")];
+        assert_eq!(found, if with_images { &expected[..] } else { &[] }, "load only safe prompt images in attachment order");
+    }
+}
+
+#[test]
+fn stored_prompt_images_use_only_the_adjacent_user_record_for_missing_files() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
+    let line = |n, kind, payload| testkit::codex_line(&json!("2026-12-12T00:00:00Z"), n, kind, payload);
+    let message = |n, role| line(n, "response_item", json!({"type":"message","role":role,"id":"msg_raw","content":[
+        {"type":"input_text","text":"<image>"},
+        {"type":"input_image","image_url":"data:image/png;base64,YQ==","detail":"auto"},
+        {"type":"input_text","text":"</image>"},
+        {"type":"input_text","text":"[Image #1] inspect"}
+    ]}));
+    let prompt = |n, id| line(n, "event_msg", json!({"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":id,"content":[
+        {"type":"local_image","path":root.dir.join("gone.png")},{"type":"text","text":"[Image #1] inspect"}
+    ]}}));
+    let lines = [
+        line(1, "event_msg", json!({"type":"task_started","turn_id":"t"})),
+        message(2, "user"), prompt(3, "first"), prompt(4, "second"),
+        message(5, "assistant"), prompt(6, "third"),
+        message(7, "user"), line(8, "response_item", json!({"type":"reasoning"})), prompt(9, "fourth"),
+        message(10, "user"), prompt(12, "ordinal-gap"),
+        message(13, "user"), line(14, "event_msg", json!({"type":"item_completed","turn_id":"t","item":{
+            "type":"UserMessage","id":"count-mismatch","content":[
+                {"type":"local_image","path":root.dir.join("one.png")},{"type":"local_image","path":root.dir.join("two.png")}
+            ]
+        }})),
+    ];
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    for with_images in [false, true] {
+        let session = open(&path, "test".into(), with_images).unwrap();
+        assert_eq!(session.turns.len(), 6);
+        for turn in &session.turns {
+            let RenderedTurn::User { uuid, images, .. } = turn else { panic!("only prompts") };
+            let data: Vec<_> = images.iter().map(|i| i.data.as_str()).collect();
+            let expected = (with_images && uuid == "first").then_some("YQ==");
+            assert_eq!(data, expected.as_slice(), "match embedded input images to their own prompt ({uuid})");
+        }
+    }
+}
+
+#[test]
+fn stored_prompt_images_require_matching_text_turn_and_user_provenance() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
+    let local = root.dir.join("clipboard.png");
+    let line = |n, kind, payload| testkit::codex_line(&json!("2026-12-12T00:00:00Z"), n, kind, payload);
+    let prompt = line(12, "event_msg", json!({"type":"item_completed","turn_id":"turn","item":{
+        "type":"UserMessage","id":"prompt","content":[
+            {"type":"local_image","path":local},{"type":"text","text":"[Image #1] inspect"}
+        ]
+    }}));
+    let saved = json!({"ordinal":11,"type":"response_item","payload":{
+        "type":"message","role":"user","id":"msg_raw","content":[
+            {"type":"input_text","text":format!("<image name=\"Image #1\" path=\"{}\">", local.display())},
+            {"type":"input_image","image_url":"data:image/png;base64,YQ=="},
+            {"type":"input_text","text":"</image>"},
+            {"type":"input_text","text":"[Image #1] inspect"}
+        ],
+        "internal_chat_message_metadata_passthrough":{"turn_id":"turn",
+            "content_item_kinds":["user.text","user.image","user.text","user.text"],
+            "content_item_metadata":[{"provenance":{"type":"user"}},{"provenance":{"type":"user"}},
+                {"provenance":{"type":"user"}},{"provenance":{"type":"user"}}]}
+    },"metadata":{"retained_source":{"id":{"message_id":"msg_raw","turn_id":"turn","role":"user"}}}});
+    let images = |raw: &Value| {
+        std::fs::write(&path, format!("{raw}\n{prompt}\n")).unwrap();
+        let session = open(&path, "test".into(), true).unwrap();
+        let Some(RenderedTurn::User { images, .. }) = session.turns.into_iter().next() else { panic!("one saved prompt") };
+        images.into_iter().map(|i| i.data).collect::<Vec<_>>()
+    };
+    for (field, value) in [
+        ("/payload/content/3/text", "different prompt"),
+        ("/metadata/retained_source/id/turn_id", "other"),
+        ("/metadata/retained_source/id/message_id", "other"),
+        ("/payload/internal_chat_message_metadata_passthrough/turn_id", "other"),
+        ("/payload/internal_chat_message_metadata_passthrough/content_item_metadata/1/provenance/type", "harness"),
+        ("/payload/internal_chat_message_metadata_passthrough/content_item_kinds/1", "tool.image"),
+    ] {
+        let mut unrelated = saved.clone();
+        *unrelated.pointer_mut(field).unwrap() = json!(value);
+        assert!(images(&unrelated).is_empty(), "reject an adjacent raw image when {field} disagrees with the prompt");
+    }
+    std::fs::write(&local, b"changed").unwrap();
+    assert_eq!(images(&saved), ["YQ=="], "the recorded image wins over a reused clipboard path");
+    let mut broken = saved;
+    broken["payload"]["content"][1]["image_url"] = json!("data:image/png;base64,!!!");
+    assert!(images(&broken).is_empty(), "an invalid recording must not expose the contents of a reused clipboard path");
+}
+
+#[test]
 fn image_views_use_their_own_wrappers_previews_even_after_the_files_disappear() {
     let root = Root::of(&[]);
     let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
