@@ -15,8 +15,10 @@ use crate::support::{Replay, Seed, settle, type_text};
 
 /// `shapes/mermaid`: a paragraph, a `flowchart TD` fence of six nodes, a paragraph.
 const SETTLED: &str = "shapes/mermaid";
-/// The same reply as the CLI streamed it.
-const TRACE: &str = "claude-wire/turn-mermaid";
+/// The same reply as the CLI streamed it, archived for the exact deltas the holds below key on.
+const TRACE: &str = "claude-wire/turn-mermaid-boundaries";
+/// The same reply as the current CLI streams it, wherever its chunks happen to split.
+const CURRENT: &str = "claude-wire/turn-mermaid";
 /// The delta after `B -->|No| D[Start claude]`: the fence open, its nodes A to D complete and E still arriving.
 const MID_FENCE: &str = "E[Stream the reply\"";
 /// The deltas after the fence opens (its `flowchart TD` header next) and after its header (its first node next), and
@@ -118,6 +120,24 @@ fn a_streaming_mermaid_fence_draws_its_complete_lines_then_settles_still() {
         assert!(draws(&closed, node), "closed fence: node {node:?} draws: {closed:?}");
     }
     no_source(&app.rt, "closed fence");
+}
+
+/// Holds no delta, so a rerecording that splits the reply's chunks elsewhere still has to finish on the whole diagram.
+#[test]
+fn the_current_claude_trace_finishes_on_its_whole_flowchart() {
+    let mut app = Seed::new().replay(HOSTED, Replay::new(CURRENT)).start();
+    show(&mut app, HOSTED);
+    type_text(&mut app.rt, "Draw it.");
+    enter(&mut app.rt);
+    app.until_host(HOSTED, Idle);
+    app.pump_until("the whole flowchart", |rt| flowcharts(rt).iter().any(|c| NODES.iter().all(|n| draws(c, n))));
+    settle(&mut app.rt);
+    still(&mut app.rt, "the finished flowchart");
+    let chart = one(&app.rt, "current trace");
+    for node in NODES {
+        assert!(draws(&chart, node), "current trace: node {node:?} draws: {chart:?}");
+    }
+    no_source(&app.rt, "current trace");
 }
 
 #[test]

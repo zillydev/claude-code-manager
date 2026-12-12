@@ -115,7 +115,7 @@ fn streaming() -> Seed {
 
 /// `HOSTED`'s Mermaid reply held with its fence open on `flowchart TD`, before its first node.
 fn mermaid_open() -> Seed {
-    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-mermaid").hold("fence", "A[Prompt typed\""))
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-mermaid-boundaries").hold("fence", "A[Prompt typed\""))
 }
 
 fn rate_limited() -> Seed {

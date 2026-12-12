@@ -46,10 +46,24 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
     assert_eq!(focused(&app.rt), Some(row(second)), "focus stayed on the same prompt as the rows below moved up");
     key(&mut app.rt, Key::Backspace);
     app.pump_until("the second withdrawn", |rt| !queued(rt).iter().any(|(p, _)| p == second));
-    let withdrawals = super::on_wire(&mut app, HOSTED, "cancel_async_message");
-    assert_eq!(withdrawals, 2, "the second Backspace took the row it was meant for: {}", app.wire(HOSTED));
+    app.barrier(HOSTED);
     let wire = app.wire(HOSTED);
-    assert!(wire.find(first.0.as_str()).is_some() && wire.rfind(second.0.as_str()) > wire.rfind(first.0.as_str()), "first, then second");
+    let expected = [first.0.as_str(), second.0.as_str()];
+    assert_eq!(cancelled(&wire), expected, "the second Backspace took the row it was meant for: {wire}");
+}
+
+/// The `message_uuid` of every `cancel_async_message` request on `wire`, in the order they were sent.
+fn cancelled(wire: &str) -> Vec<String> {
+    wire.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|msg| msg["request"]["subtype"] == "cancel_async_message")
+        .map(|msg| msg["request"]["message_uuid"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn jsonl(path: &std::path::Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
 /// Backspace and Enter on a row still `Sending…` do nothing: Claude has not queued it, so it is not Claude's to give
@@ -57,7 +71,7 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
 /// Backspace withdraws it.
 #[test]
 fn keys_on_a_row_still_sending_leave_it_be() {
-    let play = Replay::new("claude-wire/queue-withdraw").hold("queued", FOLLOW_UPS_QUEUED);
+    let play = Replay::new("claude-wire/queue-withdraw").hold("queued", &first_follow_up_queued());
     let mut app = sent(Seed::new(), play, "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
@@ -83,8 +97,23 @@ fn keys_on_a_row_still_sending_leave_it_be() {
     assert_eq!(super::on_wire(&mut app, HOSTED, "cancel_async_message"), 1, "{}", app.wire(HOSTED));
 }
 
-/// The uuid of Claude's `queued` line for the first follow-up in `queue-withdraw`.
-const FOLLOW_UPS_QUEUED: &str = "d385835f-77ab-40bc-b250-763089627321";
+/// The uuid of Claude's earliest `queued` line for `queue-withdraw`'s first follow-up, the `user` input after the
+/// opening prompt, matched on its `command_uuid` so the initial turn's own `queued` line never stands in for it.
+fn first_follow_up_queued() -> String {
+    let path = std::path::Path::new(crate::test_app::fixtures::FIXTURES).join("claude-wire/queue-withdraw.jsonl");
+    let side = |rows: &[serde_json::Value], key: &str| -> Vec<serde_json::Value> {
+        rows.iter().filter_map(|row| serde_json::from_str(row[key].as_str()?).ok()).collect()
+    };
+    let rows = jsonl(&path);
+    let inputs = side(&rows, "stdin");
+    let mut prompts = inputs.iter().filter(|msg| msg["type"] == "user").filter_map(|msg| msg["uuid"].as_str());
+    let follow_up = prompts.nth(1).expect("record queue-withdraw with a follow-up behind its opening prompt");
+    side(&rows, "stdout")
+        .iter()
+        .find(|e| e["type"] == "command_lifecycle" && e["state"] == "queued" && e["command_uuid"] == follow_up)
+        .and_then(|e| e["uuid"].as_str().map(str::to_owned))
+        .expect("record queue-withdraw with Claude queueing its first follow-up")
+}
 
 /// Sent after the CLI has the first prompt and before it says the turn runs (the row reads Running, the box's run is
 /// idle), each follow-up waits in the tray as it is sent, and stays there as Claude queues it.

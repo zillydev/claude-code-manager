@@ -53,6 +53,8 @@ historical tool-read
 historical tool-write
 historical tools-parallel
 historical turn-interrupt-text
+# The exact opening fence and header deltas used by the streaming layout tests.
+historical turn-mermaid-boundaries
 historical turn-reply
 historical two-requests
 historical usage-warning
