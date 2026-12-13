@@ -6,7 +6,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 
 use crate::support::{click, reveal};
-use crate::test_app::{TestApp, long_session};
+use crate::test_app::{Seed, TestApp};
 
 /// Opens fixture `name`'s session from the list and waits until its turns have loaded.
 fn open(app: &mut TestApp, name: &str) -> Vec<Turn> {
@@ -155,9 +155,7 @@ fn the_torture_session_opens_whole() {
 
 #[test]
 fn a_generated_long_session_reads_whole_in_a_copy_of_its_own() {
-    let mut app = TestApp::mutating(|root, ids| {
-        ids.insert("long".into(), long_session(root, 2_000));
-    });
+    let mut app = Seed::new().copied().with_long().start();
     let shared = TestApp::read_only();
     assert_ne!(app.root, shared.root, "a mutating app works on its own copy");
     assert!(!shared.rt.state.rows().iter().any(|r| r.id.as_str() == app.id("long")));
