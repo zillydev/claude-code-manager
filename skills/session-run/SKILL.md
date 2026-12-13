@@ -1,0 +1,71 @@
+---
+name: session-run
+description: Use when spawning a worker, delegating to Claude Code, Antigravity (agy), or Codex, waiting on or steering a live session, answering a worker's question/approval, or checking on live workers via `ccm session`. Pairs with `session-read` for transcript inspection.
+---
+
+# Running live sessions (`ccm session`)
+
+Use `ccm` (fallback: `claude-code-manager`; if neither exists, tell the user to run `cargo install --path crates/cli` in a `claude-manager` checkout and stop).
+
+Workers are ordinary native sessions backed by one shared, auto-started, idle-exiting Unix-socket daemon (`ccm _daemon`). Each opens at `claude-code-manager://session/<id>`, appears in `Claude Code Manager.app`, and works with `session-read` (`ccm session read` / `ccm sessions`).
+
+## Control loop
+
+```bash
+ID=$(ccm session spawn --provider claude --model opus --effort high --cwd /abs/path - <<'EOF'
+<brief>
+EOF
+)
+# Sleep without polling: background `wait` when your harness supports it; otherwise pass `--timeout`
+# shorter than your shell tool's limit and re-issue on exit 124 (level-triggered, safe to re-issue).
+ccm session wait "$ID" --json
+# Single-ID and multi-ID `wait --json` both return `sessions[]`. Inspect exit code AND every entry:
+#   done      -> check reply (capped at 2,000 chars; use `read <id> --last` when truncated); if `background > 0`, re-run `wait --idle` before `close`
+#   question  -> answer via `ccm session answer <id> <card.request> ...` (or escalate), then `wait` again
+#   note      -> read Codex async note once; steer via `send --now` if needed, then `wait` again
+#   failed / host_died -> check `failure` and `session-read` before sending a recovery prompt
+#   quiet / timeout    -> check `open_tool`/`silent_ms` or `ls`; re-`wait` or `stop`
+# Follow up in the same session (reuses warm host, or resumes cold after the 10m idle TTL):
+ccm session send "$ID" - <<'EOF'
+<follow-up>
+EOF
+ccm session wait "$ID" --json
+# Close ONLY the sessions you spawned when done (never `close --all` — the daemon is shared):
+ccm session close "$ID"
+```
+
+- **Waiting across harnesses:** Run `wait` as a background shell command when your harness wakes on completion (Agy `run_command` with `IsDaemon: false` and low `WaitMsBeforeAsync`; Claude Code background `Bash`). In Codex, run `wait` in a long-running `exec_command` and collect completion with `write_stdin` using a long yield (keep the shell process ID distinct from the native CCM session ID). Otherwise pass `--timeout` shorter than your shell ceiling and re-issue on `124`. Never poll `ls` in a loop, and avoid `set -e` around `wait` since exits `2`, `3`, and `124` are normal outcomes.
+- **Parallel fan-out:** Keep a shrinking active set of your spawned IDs. On multi-ID `wait`, aggregate exit priority is `2 > 3 > 124 > 0`, so always inspect every entry in `sessions[]`, drop finished/failed IDs from the next `wait`, and prefer default multi-ID `wait` over `--all` when you want to close or act on one-shot workers as soon as each finishes.
+
+## Verbs
+
+| Command (`ccm session …`) | Notes |
+|---|---|
+| `spawn --provider <claude\|agy\|codex> [--model M] [--effort E] [--cwd DIR] [--parent ID] (--file F \| PROMPT \| -)` | Requires a nonempty prompt (`-`, `--file`, or arg). Waits for handshake, prints bare native ID to stdout (summary to stderr). `--parent` defaults from `CCM_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; an Agy orchestrator should pass `--parent <conversation-id>` from context so workers nest in `ls`. |
+| `send <id> [--now] [--model M] [--effort E] (--file F \| PROMPT \| -)` | Requires a nonempty prompt. Resumes cold sessions transparently (follow with `wait` since cold resume errors surface there). Mid-turn: plain `send` queues on Claude/Codex and steers on Agy; `--now` interrupts Claude or steers Codex. |
+| `wait <id...> [--all] [--idle] [--timeout D] [--quiet D]` | Level-triggered sleep (durations: `500ms`, `90s`, `5m`, `1h`, or bare seconds; `--quiet` defaults to `5m`). `--idle` waits for provider-reported background work too (asserted on Claude). |
+| `answer <id> <req_id> [picks... \| --text T \| --stdin \| --answers JSON \| --allow \| --deny [--reason R] \| --dismiss]` | Use the exact host-qualified `card.request` from the latest `wait`. Multi-select uses comma-separated picks (`1,3`); multi-question cards take one pick per question in order; `--text`/`--stdin` answer question 1 only; `--answers` takes a JSON object keyed by question text/key. |
+| `stop <id>` | Interrupts the active turn while keeping the session resumable (escalates to host kill after grace if ignored). |
+| `close <id...>` | Ends warm host(s), freeing RAM and releasing the per-session lock so `Claude Code Manager.app` can attach. Never deletes session files. Never pass `--all` in shared workflows. |
+| `ls` | Shows live and recently hosted sessions, parent-child tree, RSS, and free disk; works offline from the journal. |
+| `watch [id...] [--tools-only]` | Streams live tool/step events (and assistant text unless `--tools-only`); stays open across turns until stopped. |
+
+Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap parse errors exit `64` on stderr). Use `ccm session read <id> --last [-o FILE]` (or the `session-read` skill) to inspect full replies and transcripts.
+
+## Exit codes (`wait`)
+
+| Exit | Means | Then |
+|---|---|---|
+| `0` | Turn finished (or interrupted via `stop`) | Inspect `reply` (truncated at 2,000 chars → `read <id> --last`); if `background > 0`, re-`wait --idle` before closing; otherwise `close` one-shots |
+| `2` | Blocking question/approval, or Codex async note | For a card, run `answer <id> <card.request> ...` (inspect grant options before `--allow`, which may pick allow-always); for a note, `send --now` or ignore; `wait` again |
+| `3` | Turn failed, host died, or daemon died mid-turn (recovered on re-`wait`; never auto-replayed) | Check `failure` and `session-read` before deciding whether to `send` a recovery prompt |
+| `124` | Silent for `--quiet` (default `5m`, fires once per interval) or `--timeout` passed; worker still running | Inspect `open_tool`/`silent_ms` or `ls`; re-`wait` or `stop` |
+| `1` / `64` | `ccm` refused (unknown/ambiguous ID, bad model/effort, lock conflict, lost daemon) or bad CLI syntax | Fix the command, inspect `ls`, or re-`wait` if the daemon restarted |
+
+## Traps
+
+- **One milestone per worker (Codex `--now` hazard):** On Codex, `send --now` attempts to steer every waiting queued entry oldest-first. Never pre-queue future milestones behind an active turn.
+- **No per-spawn sandbox flag:** `spawn` inherits provider/CCM defaults (no `--readonly` or `--permissions` flag). Read-only intent must be stated explicitly in the worker's brief.
+- **Brief passing & full IDs:** Use stdin (`- <<'EOF'`) or `--file` in a temp/scratch dir outside the repo (never write brief files into the git working tree), and pass the full ID printed by `spawn` (Codex UUIDv7 IDs minted close together share their first 8 hex chars). Shell variables do not persist across separate tool calls.
+- **Claude notes:** Claude accepts any `--model` string at handshake and fails turn 1 (`wait` exits `3`) if invalid. Under `wait --idle`, Claude may start a follow-up turn shortly after a background command completes—re-`wait` to capture it.
+- **Session locks:** If `send` fails on a lock conflict, the session is warm in `Claude Code Manager.app` or another host; close it there before resuming.

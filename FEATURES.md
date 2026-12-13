@@ -6,7 +6,7 @@ A tool to browse, search, edit, and continue Claude Code, Antigravity CLI and Co
 
 ## Architecture
 
-- **Two Cargo workspaces:** the root one holds `crates/core` (lib — parsing/render/store, front-end agnostic), `crates/query` (the cross-session SQLite store) and `crates/cli` (the `claude-code-manager` binary, also installed as `ccm`: read-only `session` and `sessions` commands, driven by the `session-read` skill); `client/` is the app (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`), bundled as `Claude Code Manager.app` (`dev.zilly.claude-code-manager`, `claude-code-manager://` and `ccm://` links).
+- **Two Cargo workspaces:** the root one holds `crates/core` (lib — parsing/render/store, front-end agnostic), `crates/query` (the cross-session SQLite store), `crates/orch` (Rune-free cross-CLI orchestration state machine and Unix-socket daemon), and `crates/cli` (the `claude-code-manager` binary, also installed as `ccm`: read-only and live `session` commands plus `sessions` queries, driven by the `session-read` and `session-run` skills); `client/` is the app (`ccm-domain`, `ccm-core`, `ccm-ui`, `ccm-app`), bundled as `Claude Code Manager.app` (`dev.zilly.claude-code-manager`, `claude-code-manager://` and `ccm://` links).
 - Operates on `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` — one JSON object per line, linked into a tree by `parentUuid`.
 - Reads Antigravity CLI sessions from `~/.gemini/antigravity-cli` (`$CCM_AGY_ROOT`): a SQLite database per session under `conversations/`, with a JSONL export of its steps under `brain/<uuid>/`. `core`'s `store` dispatches on the session file's path, so every command that takes one serves every CLI.
 - Reads Codex CLI rollouts from `$CODEX_HOME/sessions/` (else `~/.codex`).
@@ -147,7 +147,7 @@ A tool to browse, search, edit, and continue Claude Code, Antigravity CLI and Co
 - Workflow: `AGENTS.md`'s loop — design pass → build → verify against reality → 1–3 screenshots → the user's "merge", landed as one squashed commit with `scripts/land.sh`. Pushing to the remote is a separate, explicit ask.
 - **Never launch the user's app from automation** — tests run `ccm-app` headless only, through `client/scripts/app-tests.sh` (`--snap`, `--tree`, `--script`), and the release binary refuses those flags; `make install` refuses an agent session.
 - `~/.claude/settings.json` has `cleanupPeriodDays: 36500` so sessions aren't auto-pruned.
-- Skills live in `skills/` (`session-read`).
+- Skills live in `skills/` (`session-read`, `session-run`).
 - **App icon:** `client/assets/AppIcon.icns` (dark squircle, mono "ccm" wordmark), copied into the bundle by `client/scripts/bundle-app.sh`.
 - **App name:** "Claude Code Manager" (Dock/Finder/⌘-Tab label and the `.app` filename); the bundle id `dev.zilly.claude-code-manager` and the config dir `claude-code-manager` are the stable ids macOS keys permissions on.
 

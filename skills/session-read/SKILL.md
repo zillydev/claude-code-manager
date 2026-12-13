@@ -1,12 +1,13 @@
 ---
 name: session-read
-description: Use when asked about a Claude Code, Antigravity CLI (`agy`) or Codex CLI session (by id, message-id range, or recent project work), before reading `~/.claude/projects/**/*.jsonl`, `~/.gemini/antigravity-cli/conversations/*.db` or `~/.codex/sessions/**/rollout-*.jsonl` by hand, or for cross-session questions (patterns, recurring failures, corrections, retros). Read-only via `ccm session` and `ccm sessions`.
+description: Use when asked about a Claude Code, Antigravity CLI (`agy`) or Codex CLI session (by id, message-id range, or recent project work), before reading `~/.claude/projects/**/*.jsonl`, `~/.gemini/antigravity-cli/conversations/*.db` or `~/.codex/sessions/**/rollout-*.jsonl` by hand, or for cross-session questions (patterns, recurring failures, corrections, retros). Inspects transcripts read-only via `ccm session` and `ccm sessions` (for live workers you spawned, use `session-run`).
 ---
 
 # Reading sessions
 
 - **Many sessions** (patterns, recurring failures, corrections, retros, "how we did X before"): read `across-sessions.md` beside this file and use `ccm sessions`. Never loop `ccm session` — fork/resume copies make up ~1/3 of transcript lines and double-count.
 - **One session, no id yet** ("my last session on this repo"): find `<s>` with `ccm sessions list --project <name> --since 7d --budget 1500`.
+- **Live workers you spawned:** use `session-run` (`ccm session wait|watch|ls`) rather than polling transcripts on disk.
 
 Never read, grep, or jq raw session or child files (`subagents/`, `workflows/`, `swarm/`). Claude Code `.jsonl` files are mostly base64 images, thinking signatures, and duplicated tool output. Antigravity CLI splits each session across `brain/<id>/.system_generated/logs/transcript[_full].jsonl` (step text) and `conversations/<id>.db` (Esc-canceled steps, backgrounded command final statuses, call/result pairing), so neither raw file is complete. A Codex rollout repeats every message, script output and running token total beside the items that are the conversation, and its SQLite databases repeat them again, so raw counts come out double.
 
@@ -35,7 +36,7 @@ Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI,
 | `prompts <s> [--full]` | User turns, slash/`!` commands, and question answers (`answer`). Truncated at 600 chars unless `--full`. |
 | `outline <s> [--preview N]` | One entry per prompt/reply (tools, failures, size, closing text), `task` turns, and segments. |
 | `find <s> '<regex>' [--tree]` | Rust regex (`-s` case-sensitive, `-F` literal, `--max N` default 40); one line per matching block (`×N` = N matches; snippet and result `L<n>` are match 1 only). |
-| `read <s> --from <a> --to <b>` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`). Keep `calls` and `show` specifics. |
+| `read <s> [--last] [--from <a> --to <b>]` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`; `--last [-o <file>]` prints only the latest reply). Keep `calls` and `show` specifics. |
 | `show <s> <turn>[.<k>]` | Whole turn or one call's input + result; on a workflow run, `show <wf> script\|args\|logs\|result\|error` prints one section. On `<turn>.<k>` and sections only: `--lines a-b` (or `a-`), `--grep '<regex>' -C 2`. |
 | `tree <s> [--json]` | What it started: workflow runs, its swarm (board, workers), teammates and subagents, each with its spawning `#n.k`, address and the stats the `children` view holds (model, state, turns = prompts + replies, calls, failed); for a workflow run, its phases and agents. |
 | `files <s> [--tree]` | Files touched by file tools only (shell edits like `sed`/`cp`/`git` are omitted). |

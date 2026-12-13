@@ -106,14 +106,16 @@ State is derived from the session files and the app's own chat hosts — the sam
 
 ## Skills
 
-A [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) ships in [`skills/`](skills/), driving the CLI:
+Skills ship in [`skills/`](skills/), driving the CLI:
 
 - **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill. It also answers questions across sessions (what keeps failing, what you keep typing or correcting, how something was done before) with the `ccm sessions` commands.
+- **`session-run`** — spawn, steer, wait on (at zero tokens), answer, watch, and close live Claude Code, Antigravity CLI, and Codex CLI sessions through `ccm session`.
 
-To use it, symlink it into your skills directory and make the binary reachable:
+To use them, symlink them into your skills directory and make the binary reachable (put `session-run` in `~/.gemini/config/skills/` instead of `~/.agents/skills/` if only Antigravity should orchestrate):
 
 ```bash
-ln -s "$PWD/skills/session-read" ~/.claude/skills/session-read
+ln -s "$PWD/skills/session-read" ~/.agents/skills/session-read
+ln -s "$PWD/skills/session-run" ~/.gemini/config/skills/session-run
 cargo install --path crates/cli
 ```
 
@@ -152,7 +154,8 @@ Two Cargo workspaces. All session logic lives in the shared crates, so the app a
 | --- | --- |
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
 | `crates/query` | The cross-session store: every session's rows in SQLite, synced per file, with the views, reports and search behind `ccm sessions` |
-| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only `session` and `sessions` commands, driven by the `session-read` skill |
+| `crates/orch` | Rune-free cross-CLI orchestration state machine and auto-started Unix-socket daemon (`ccm _daemon`) behind live `ccm session` verbs |
+| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only and live `session` commands plus `sessions` queries, driven by the `session-read` and `session-run` skills |
 | `client/` | The app, its own workspace on a pinned Rune: `ccm-domain` (pure state machines), `ccm-core` (the backend over `crates/core` and the CLIs), `ccm-ui` (the Rune views) and `ccm-app` (the binary) — see [`client/README.md`](client/README.md) |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
