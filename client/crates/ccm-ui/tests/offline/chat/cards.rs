@@ -6,12 +6,15 @@
 //! `question` and `perm-bash` traces wait at their card until the CLI is sent the answer.
 
 use ccm_ui::State;
+use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 use rune::{Key, Runtime};
 
 use ccm_ui::state::chat::reveal::{CARD_OWN, card_option};
 
 use super::{ANSWER, HOSTED, PROMPT, enter, on_wire, past_dwell, queue_key, show};
-use crate::support::{Replay, SCALE, Seed, TestApp, click, focused, frames, gpu_slot, rect, rect_in, settle, snap_path, type_text};
+use crate::support::{
+    Replay, SCALE, Seed, TestApp, click, focused, frames, gpu_slot, rect, rect_in, settle, settle_with, snap_path, type_text,
+};
 
 /// `trace`'s card waiting in `HOSTED`'s pane, its first prompt sent from the box.
 fn at_card(seed: Seed, trace: &str) -> TestApp {
@@ -143,6 +146,55 @@ const LONG_ABOUT: &str = "Keep scripts/fake-claude (128 KB) only as the recordin
      moves. claude-tap keeps running the real claude in the lane, record keeps its end-to-end checks, and sdk-wire --check \
      keeps reading the stand-in's VERSION file without a change to the scripts.";
 
+const DOGFOOD_QUESTION: &str = "Two pinned instructions conflict: `scripts/fake-claude` is on the delete list, but `claude-tap`, `record` and \
+     `sdk-wire.sh` are on the keep list, and their test (`scripts/tests/fidelity_test.sh`) runs entirely on `fake-claude`. \
+     claude-tap only lets it or the lane's real claude run; record's end-to-end checks drive it; sdk-wire --check reads its \
+     VERSION. (Separately, I'll move the scenarios and sdk-wire.txt from crates/app/src/chat/testdata into \
+     client/crates/ccm-core/tests/fixtures/claude-wire/ and point record/sdk-wire.sh there.) Which way for fake-claude?";
+const DOGFOOD_SECOND: &str = "Delete fake-claude as listed. In the real checkout, claude-tap then runs only the real claude in the lane. \
+     fidelity_test.sh keeps its sdk-wire checks against the recorded fixtures, and record drops the end-to-end checks that drove it.";
+
+/// Reuse the same layout cache and renderer as the window widens with the second option highlighted.
+#[test]
+fn a_stepwise_resize_keeps_both_descriptions_in_their_rows() {
+    let play = Replay::new("claude-wire/question")
+        .edit("Tea or coffee?", DOGFOOD_QUESTION)
+        .edit("Go with tea.", LONG_ABOUT)
+        .edit("Go with coffee.", DOGFOOD_SECOND);
+    let size = crate::support::NARROW;
+    let mut app = playing_to_card(Seed::new().size(size).settings(|c| c.typography.font_size = 16), play);
+    let mut painter = Painter::new();
+    painter.settle(&mut app.rt, size, None);
+    app.advance_clock(i64::try_from(ccm_domain::machines::request::ARRIVAL_DWELL_MS + 1).unwrap_or(i64::MAX));
+    queue_key(&mut app.rt, Key::Down);
+    let mut faults = Vec::new();
+    for width in (700..=1200).step_by(50) {
+        let size = (width as f32, size.1);
+        let rt = &mut app.rt;
+        rt.set_viewport(size, SCALE);
+        painter.settle(rt, size, Some(&format!("chat-ink-stepwise-{width}")));
+        assert_eq!(rt.state.chat().and_then(|c| c.lock.head()).map(|(_, s)| s.highlight), Some(1), "Down highlights the second option");
+        assert_eq!(rt.paint_keep_mismatches(), 0, "{size:?}: a kept paint differed");
+        for (row, next) in [(card_option(0), card_option(1)), (card_option(1), CARD_OWN.to_owned())] {
+            fills_its_row(rt, &row, size);
+            let [x, y, w, h] = rect_in(rt, &row, "about");
+            let [left, _, room, _] = rect_in(rt, &row, "words");
+            let [_, top, _, height] = rect(rt, &row);
+            if (x - left).abs() >= 0.5 || (w - room).abs() >= 0.5 {
+                faults.push(format!("{width} pt {row}: description at {x} spans {w} pt, column at {left} spans {room} pt"));
+            }
+            if y + h > top + height || y + h > rect(rt, &next)[1] {
+                faults.push(format!("{width} pt {row}: description ends at {}, row ends at {} above {next}", y + h, top + height));
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "Keep the root minimum width at zero so each description wraps at its allocated width.\n{}",
+        faults.join("\n")
+    );
+}
+
 /// Each row's texts take the room the row leaves them, never their own one-line width: a long description wraps inside
 /// its row and the row is as tall as its lines, and a short one's column still reaches the row's padding, on the
 /// question card (an option with a long description, one with a short one, the own answer) and the permission card.
@@ -160,7 +212,9 @@ fn a_rows_texts_fill_its_room_and_a_long_description_wraps_inside_it() {
         let words = rect_in(&app.rt, &card_option(0), "words");
         assert!(about.rect[3] >= 3.0 * line, "{size:?}: the long description wraps onto lines of {line} pt: {:?}", about.rect);
         assert!(about.rect[0] + about.rect[2] <= words[0] + words[2] + 0.5, "{size:?}: it stays inside its column: {:?}", about.rect);
-        snap(&mut app.rt, size, &format!("chat-question-long-about-{}x{}", size.0, size.1));
+        if let Some(path) = snap_path(&format!("chat-question-long-about-{}x{}", size.0, size.1)) {
+            Painter::new().draw(&mut app.rt, size, Some(&path));
+        }
     }
     let mut app = at_card(Seed::new(), "claude-wire/perm-bash");
     settle(&mut app.rt);
@@ -188,15 +242,39 @@ fn found(rt: &Runtime<State>, scope: &str, child: &str) -> rune::ElementInfo {
     hit.unwrap_or_else(|| panic!("no {child:?} under {scope:?}"))
 }
 
-/// The window drawn offscreen and written as `name` under `CCM_WRITE_SNAPS=1` (`support::snap_path`).
-fn snap(rt: &mut Runtime<State>, (w, h): (f32, f32), name: &str) {
-    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
-    let Some(path) = snap_path(name) else { return };
-    let _slot = gpu_slot::take();
-    let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("a picture needs a GPU adapter"));
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
-    let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
-    write_png(&path, pw, ph, &target.read(&gpu.device)).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+/// Keep the renderer with its runtime so successive frames share the glyph atlas.
+struct Painter {
+    gpu: Gpu,
+    renderer: Renderer,
+}
+
+impl Painter {
+    fn new() -> Self {
+        let _slot = gpu_slot::take();
+        let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("a picture needs a GPU adapter"));
+        let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        Self { gpu, renderer }
+    }
+
+    fn settle(&mut self, rt: &mut Runtime<State>, size: (f32, f32), name: Option<&str>) {
+        settle_with(|dt| {
+            let moving = rt.frame(dt);
+            self.draw(rt, size, None);
+            moving
+        });
+        if let Some(path) = name.and_then(snap_path) {
+            self.draw(rt, size, Some(&path));
+        }
+    }
+
+    fn draw(&mut self, rt: &mut Runtime<State>, (w, h): (f32, f32), path: Option<&std::path::Path>) {
+        let _slot = gpu_slot::take();
+        let gpu = &self.gpu;
+        let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
+        let target = Offscreen::new(&gpu.device, pw, ph);
+        self.renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+        if let Some(path) = path {
+            write_png(path, pw, ph, &target.read(&gpu.device)).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+        }
+    }
 }

@@ -296,9 +296,14 @@ pub fn menu_item(rt: &Runtime<State>, label: &str) -> String {
 /// Frames until two in a row animate nothing, at most a few seconds of them: a frame whose layout handler changed state
 /// (the dock's cap from the pane's height) reports nothing moving, and its commit lands only on the next one.
 pub fn settle(rt: &mut Runtime<State>) {
+    settle_with(|dt| rt.frame(dt));
+}
+
+/// The same two quiet frames when a test paints each frame as well as advancing the runtime.
+pub fn settle_with(mut frame: impl FnMut(f64) -> bool) {
     let mut quiet = 0;
     for _ in 0..240 {
-        quiet = if rt.frame(FRAME) { 0 } else { quiet + 1 };
+        quiet = if frame(FRAME) { 0 } else { quiet + 1 };
         if quiet == 2 {
             break;
         }

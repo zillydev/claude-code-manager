@@ -22,7 +22,7 @@ use rune::{Anim, Cursor, Cx, El, col, el};
 
 use crate::state::{State, Surface, keys};
 use crate::tokens::motion::STILL;
-use crate::tokens::theme;
+use crate::tokens::{size, theme};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_stats.view_ran();
@@ -32,6 +32,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let base = col()
         .key("root")
         .w_full()
+        // The window sets the width. A min-content pass can leave baseline-aligned rows wrapped at its probe width.
+        .min_w(size::ZERO)
         .h_full()
         .fill(t.p.bg)
         .on_key_preview(keys::on_preview)

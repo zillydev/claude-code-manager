@@ -18,6 +18,7 @@ What changed in each release, written for people using the app. Build-time detai
 **Fixed**
 
 - **Codex web calls show what they looked up.** Search terms, opened URLs and in-page matches appear in the transcript as each call completes. Expand a call to see its input and results.
+- **Question cards keep long descriptions inside their rows** when you move the highlight and resize the window.
 
 - **SQL JSON output flags duplicate column names.** Use `AS` to keep both values when a join returns columns with the same label.
 
