@@ -1,0 +1,52 @@
+[
+  {
+    "item": {
+      "query": "Rust Vec capacity",
+      "action": {"type": "search", "query": "Rust Vec capacity", "queries": null},
+      "results": [{"type": "text_result", "title": "Vec in std::vec", "url": "https://doc.rust-lang.org/std/vec/struct.Vec.html", "snippet": "A contiguous growable array type."}]
+    },
+    "input": {"action": {"type": "search"}, "query": "Rust Vec capacity"},
+    "summary": "Search · Rust Vec capacity",
+    "output": "Vec in std::vec\nhttps://doc.rust-lang.org/std/vec/struct.Vec.html\nA contiguous growable array type."
+  },
+  {
+    "item": {
+      "query": "",
+      "action": {"type": "search", "query": null, "queries": ["Vec reserve", "Vec shrink_to_fit"]},
+      "results": []
+    },
+    "input": {"action": {"type": "search", "queries": ["Vec reserve", "Vec shrink_to_fit"]}},
+    "summary": "Search · Vec reserve · Vec shrink_to_fit",
+    "output": "Completed · no output"
+  },
+  {
+    "item": {
+      "query": "",
+      "action": {"type": "openPage", "url": "https://doc.rust-lang.org/std/vec/"},
+      "results": [{"type": "text_result", "url": "https://doc.rust-lang.org/std/vec/", "snippet": "Total lines: 72"}]
+    },
+    "input": {"action": {"type": "openPage", "url": "https://doc.rust-lang.org/std/vec/"}},
+    "summary": "Open · https://doc.rust-lang.org/std/vec/",
+    "output": "https://doc.rust-lang.org/std/vec/\nTotal lines: 72"
+  },
+  {
+    "item": {
+      "query": " ",
+      "action": {"type": "findInPage", "pattern": "with_capacity", "url": "https://doc.rust-lang.org/std/vec/struct.Vec.html"},
+      "results": [{"type": "text_result", "domain": "doc.rust-lang.org", "snippet": "Constructs a new, empty Vec with at least the specified capacity."}]
+    },
+    "input": {"action": {"type": "findInPage", "pattern": "with_capacity", "url": "https://doc.rust-lang.org/std/vec/struct.Vec.html"}},
+    "summary": "Find “with_capacity” in https://doc.rust-lang.org/std/vec/struct.Vec.html",
+    "output": "doc.rust-lang.org\nConstructs a new, empty Vec with at least the specified capacity."
+  },
+  {
+    "item": {
+      "query": "",
+      "action": {"type": "other"},
+      "results": [{"type": "text_result", "url": "https://doc.rust-lang.org/book/", "snippet": "Total lines: 98"}, {"type": "text_result", "title": "Internal Error"}]
+    },
+    "input": {"action": {"type": "other"}},
+    "summary": "Web request",
+    "output": "https://doc.rust-lang.org/book/\nTotal lines: 98\n\nInternal Error"
+  }
+]

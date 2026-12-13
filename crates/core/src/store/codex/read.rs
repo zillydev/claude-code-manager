@@ -416,7 +416,7 @@ impl Builder {
                 self.carry(i, &id);
             }
             "Extension" if s("kind") == "web.search" => {
-                let input = json!({ "action": item.get("action").cloned().unwrap_or(Value::Null), "query": s("query") });
+                let input = super::web_input(item);
                 let info = CallInfo { started, completed: done, exit_code: None };
                 let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);

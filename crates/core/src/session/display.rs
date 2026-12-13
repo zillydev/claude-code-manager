@@ -363,11 +363,45 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
     truncate(&input.to_string(), 120)
 }
 
+fn web_label(input: &serde_json::Value) -> String {
+    let action = &input["action"];
+    fn nonblank(v: &serde_json::Value) -> Option<&str> {
+        v.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+    let field = |key: &str| nonblank(&action[key]).or_else(|| nonblank(&input[key]));
+    let kind = nonblank(&action["type"]).or_else(|| nonblank(action));
+    let url = field("url");
+    if let Some(pattern) = field("pattern") {
+        let page = url.map(|u| format!(" in {u}")).unwrap_or_default();
+        return format!("Find “{pattern}”{page}");
+    }
+    let queries = [&action["queries"], &input["queries"]].into_iter()
+        .filter_map(serde_json::Value::as_array)
+        .flat_map(|q| q.iter().filter_map(nonblank))
+        .collect::<Vec<_>>();
+    if !queries.is_empty() {
+        return format!("Search · {}", queries.join(" · "));
+    }
+    let query = field("query");
+    match (kind, url.or(query)) {
+        (Some("openPage" | "open_page"), Some(page)) => format!("Open · {page}"),
+        (Some("findInPage" | "find_in_page"), Some(target)) => format!("Find · {target}"),
+        (Some("search"), Some(q)) => format!("Search · {q}"),
+        (_, Some(target)) => target.to_owned(),
+        (Some("openPage" | "open_page"), None) => "Open page".to_owned(),
+        (Some("findInPage" | "find_in_page"), None) => "Find in page".to_owned(),
+        (Some("search"), None) => "Search".to_owned(),
+        (None | Some("other"), None) => "Web request".to_owned(),
+        (Some(other), None) => other.to_owned(),
+    }
+}
+
 /// A call that acts on a named thing, by that name: the skill it runs, or the task it changes, reads or stops.
 fn named_label(name: &str, input: &serde_json::Value) -> Option<String> {
     let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
     let field = |k: &str| input.get(k).map(text).filter(|s| !s.is_empty());
     match name {
+        "web__run" => Some(web_label(input)),
         "Skill" => {
             let skill = field("skill").or_else(|| field("command"))?;
             Some(match field("args") {
@@ -495,6 +529,25 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn web_summaries_use_action_fields_even_with_a_blank_query() {
+        use serde_json::{json, Value};
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../testdata/codex/web.json")).unwrap();
+        for case in cases {
+            assert_eq!(tool_input_summary("web__run", &case["item"]), case["summary"]);
+        }
+        for (input, want) in [
+            (json!({"action":{"type":"open_page","url":"https://example.org"}}), "Open · https://example.org"),
+            (json!({"action":{"type":"find_in_page","pattern":"word","url":null}}), "Find “word”"),
+            (json!({"action":{"type":"search","queries":[" ","rust"]},"query":"rust ..."}), "Search · rust"),
+            (json!({"action":null,"query":"books"}), "books"),
+            (json!({"action":{"type":"other"},"query":"","url":"example.org"}), "example.org"),
+            (json!({"action":null,"query":""}), "Web request"),
+        ] {
+            assert_eq!(tool_input_summary("web__run", &input), want, "{input}");
+        }
+    }
 
     /// `testdata/tool-summaries.json` is the contract the frontend's `toolSummary` is held to as well: regenerate its
     /// summaries with `UPDATE_SUMMARIES=1` after a change here.

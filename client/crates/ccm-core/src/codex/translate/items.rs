@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use ccm_domain::backend::chat::{AsyncQuestion, BlockKind, ChatEvent, ImageAttachment};
 use ccm_domain::backend::transcript::ToolResult;
-use claude_code_manager_core::store::codex::results;
+use claude_code_manager_core::store::codex::{results, web_input};
 use serde_json::{Value, json};
 
 use super::{Output, Translator};
@@ -147,6 +147,21 @@ impl Translator {
                         return;
                     }
                     self.open_calls(out, turn, &id, calls, now_ms);
+                } else if kind == "webSearch"
+                    && let Some(call) = self.stream.items.get(&id).filter(|c| !c.stopped)
+                    && let (Some(message_id), [index]) = (&self.stream.message, call.blocks.as_slice())
+                {
+                    let input = web_input(item);
+                    if input.as_object().is_some_and(|fields| !fields.is_empty()) {
+                        out.events.push(ChatEvent::ToolInput {
+                            message_id: message_id.clone(),
+                            index: *index,
+                            input_json: input.to_string(),
+                        });
+                    }
+                }
+                if kind == "webSearch" {
+                    self.stop_item(out, &id);
                 }
                 let Some(call) = self.stream.items.get_mut(&id).filter(|c| !c.completed) else { return };
                 call.completed = true;
@@ -229,7 +244,7 @@ impl Translator {
         index
     }
 
-    /// A block per call, each with its whole input: Codex names a call's input as it starts it.
+    /// A block per call, with the input Codex provides on this item.
     fn open_calls(&mut self, out: &mut Output, turn: &str, id: &str, calls: Vec<(String, String, Value)>, now_ms: i64) {
         let message_id = self.message(out, turn);
         let mut item = Item { kind: Some(BlockKind::ToolUse), ..Item::default() };
@@ -244,12 +259,15 @@ impl Translator {
                 tool_id: Some(tool_id.clone()),
             });
             out.events.push(ChatEvent::Delta { message_id: message_id.clone(), index, text: input.to_string() });
-            out.events.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
+            // Web searches can start with no action. Keep their block open for the completed request.
+            if name != "web__run" {
+                out.events.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
+                item.stopped = true;
+            }
             item.blocks.push(index);
             item.tools.push(tool_id);
             label = format!("tool:{name}");
         }
-        item.stopped = true;
         self.stream.items.insert(id.to_owned(), item);
         self.stream.label = Some(label.clone());
         self.activity(out, Some(&label), now_ms);
@@ -335,9 +353,7 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
                 .collect()
         }
         "imageView" => vec![(id, "view_image".into(), json!({"path": file_path(&s("path"))}))],
-        "webSearch" => {
-            vec![(id, "web__run".into(), json!({"action": item.get("action").cloned().unwrap_or(Value::Null), "query": s("query")}))]
-        }
+        "webSearch" => vec![(id, "web__run".into(), web_input(item))],
         "mcpToolCall" => {
             let name = format!("mcp__{}__{}", s("server"), s("tool"));
             vec![(id, name, item.get("arguments").cloned().unwrap_or(Value::Null))]

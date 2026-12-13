@@ -83,8 +83,8 @@ impl LivePiece {
             BlockKind::Thinking => Block::thinking(self.text.clone()),
             BlockKind::ToolUse => {
                 let name = self.tool.clone().unwrap_or_default();
-                // A call's input streams as partial JSON: its summary waits for the whole of it.
-                let summary = if self.done { tool_summary(&name, &self.text) } else { String::new() };
+                // Codex sends whole web requests, including a placeholder while the action is pending.
+                let summary = if self.done || name == "web__run" { tool_summary(&name, &self.text) } else { String::new() };
                 let id = self.tool_id.clone().unwrap_or_default();
                 Block::ToolCall { id, name, input_json: self.text.clone(), summary, result: None }
             }

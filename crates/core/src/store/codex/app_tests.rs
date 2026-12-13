@@ -467,3 +467,29 @@ fn image_views_use_their_own_wrappers_previews_even_after_the_files_disappear() 
         }
     }
 }
+
+#[test]
+fn web_calls_render_the_recorded_action_and_results() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-test-{PARENT}.jsonl"));
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../testdata/codex/web.json")).unwrap();
+    let lines: Vec<_> = cases.iter().enumerate().map(|(id, case)| {
+        let mut item = case["item"].clone();
+        item["type"] = json!("Extension");
+        item["kind"] = json!("web.search");
+        item["id"] = json!(id.to_string());
+        let payload = json!({"type":"item_completed", "turn_id":"t", "item":item});
+        testkit::codex_line(&json!("2026-12-12T00:00:00Z"), id as u64, "event_msg", payload)
+    }).collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let session = open(&path, "test".into(), false).unwrap();
+    let RenderedTurn::Assistant { blocks, .. } = &session.turns[0] else { panic!("no reply") };
+    assert_eq!(blocks.len(), cases.len());
+    for (block, case) in blocks.iter().zip(cases) {
+        let RenderedBlock::ToolCall { name, input_summary, input_full, result: Some(r), .. } = block else { panic!("missing web call") };
+        assert_eq!(name, "web__run");
+        assert_eq!(input_summary, &case["summary"]);
+        assert_eq!(input_full, &case["input"]);
+        assert_eq!(r.text, case["output"]);
+    }
+}

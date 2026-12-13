@@ -140,14 +140,16 @@ fn search_results(results: Option<&Value>) -> String {
         .into_iter()
         .flatten()
         .map(|r| {
-            let f = |k: &str| r.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
-            [f("title"), f("url"), f("snippet")]
+            let f = |k: &str| r.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let source = f("url").or_else(|| f("domain"));
+            let body = f("snippet").or_else(|| f("text")).or_else(|| r.as_str());
+            [f("title"), source, body]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-    each.filter(|b| !b.is_empty())
+    each.filter(|b| !b.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
 }

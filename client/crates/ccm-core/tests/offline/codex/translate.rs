@@ -351,3 +351,40 @@ fn completed_tools_carry_their_payload_and_keep_secret_answers_private() {
         [(r#"{"count":3}"#, false), ("offline", true), ("Book\nexample\npage", false), ("hello", false), ("[redacted]", false)]
     );
 }
+
+#[test]
+fn web_calls_replace_the_empty_start_with_the_completed_action_in_place() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../crates/core/testdata/codex/web.json"))).unwrap();
+    let mut open = Open::new(spec());
+    open.running();
+    let mut live = ccm_domain::machines::host::LiveTurn::new();
+    for i in 0..cases.len() {
+        open.hear(
+            "item/started",
+            json!({"threadId":THREAD,"turnId":TURN,"item":{
+                "type":"webSearch","id":i.to_string(),"query":"","action":null,"results":null
+            }}),
+        );
+    }
+    for event in open.take() {
+        live.apply(&event);
+    }
+    assert_eq!(live.blocks().len(), cases.len());
+    for (i, case) in cases.iter().enumerate().rev() {
+        let mut item = case["item"].clone();
+        item["id"] = json!(i.to_string());
+        item["type"] = json!("webSearch");
+        open.hear("item/completed", json!({"threadId":THREAD,"turnId":TURN,"item":item}));
+    }
+    for event in open.take() {
+        live.apply(&event);
+    }
+    assert_eq!(live.blocks().len(), cases.len());
+    for (block, case) in live.blocks().iter().zip(cases) {
+        assert!(block.done);
+        assert_eq!(ccm_core::store::tool_summary("web__run", &block.text), case["summary"]);
+        assert_eq!(serde_json::from_str::<Value>(&block.text).unwrap(), case["input"]);
+        assert_eq!(block.result.as_ref().unwrap().text, case["output"]);
+    }
+}

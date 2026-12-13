@@ -129,6 +129,10 @@ fn calls_carry_their_op_path_and_duration_and_a_turn_its_model_and_effort() {
         ("view_image", "read", 1),
         ("apply_patch", "edit", 1),
     ].map(|(t, o, p)| vec![text(t), if o.is_empty() { Sql::Null } else { text(o) }, Sql::Integer(p)]));
+    let web = "select summary, json_extract(input, '$.query') from calls where sid = '01a24b03' and tool = 'web__run'";
+    let (summary, query): (String, String) = s.conn().query_row(web, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert!(summary.starts_with("Search · "), "{summary}");
+    assert_eq!(query, "site:learn.chatgpt.com Codex full access bypass approvals sandbox danger-full-access approval_policy never config");
     let efforts = rows(&s, "select effort from turns where sid = '01a24b03' and kind = 'assistant' order by n");
     assert_eq!(efforts, [vec![Sql::Null], vec![text("xhigh")]]);
     let commands = rows(&s, "select program, is_error, duration_ms is not null, signature is not null from commands where sid = '01a24c05' order by k");

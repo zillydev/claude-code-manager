@@ -17,12 +17,29 @@ pub mod transcript;
 
 use std::path::{Path, PathBuf};
 
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub use index::{index, spawn_calls, titles, Index, Rollout};
 pub use meta::{head_meta, AgentMeta, HistoryBase, Meta};
 pub use read::{read, read_until, CallInfo, Completion, Reading, TurnInfo, Usage};
 pub use secret::REDACTED;
+
+/// The request fields shared by a rollout's web.search extension and the app-server's webSearch item.
+pub fn web_input(item: &Value) -> Value {
+    let present = |v: &Value| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty());
+    let mut input = json!({});
+    for key in ["action", "query", "queries", "url", "pattern"] {
+        if present(&item[key]) {
+            input[key] = item[key].clone();
+        }
+    }
+    if let Some(fields) = input.get_mut("action").and_then(Value::as_object_mut) {
+        // Keep the query at the top level for session readers when Codex repeats it inside the action.
+        fields.retain(|key, value| present(value) && (key != "query" || value != &item["query"]));
+    }
+    input
+}
 
 /// `<codex>/sessions`, where rollouts are filed by local date.
 pub fn sessions_dir(root: &Path) -> PathBuf {

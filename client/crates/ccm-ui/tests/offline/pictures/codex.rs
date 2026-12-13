@@ -13,7 +13,19 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 15] = [
+pub const CASES: [Case; 17] = [
+    Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
+    Case {
+        name: "codex-web-expanded",
+        seed: web,
+        setup: |app, size| {
+            web_calls(app, size);
+            crate::support::press_labelled(&mut app.rt, "Show the web__run call");
+            settle(&mut app.rt);
+        },
+        shows: &["json", "result"],
+        sidebar: false,
+    },
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
     Case { name: "codex-result-image", seed: recorded_image, setup: viewed_image, shows: &["result-images"], sidebar: false },
@@ -268,5 +280,68 @@ fn saved_prompt_images_open_in_attachment_order() {
         assert!((w / h - ratio).abs() < 0.05, "{label} should open the matching saved prompt image, got {w}×{h}");
         crate::support::escape(&mut app.rt);
         settle(&mut app.rt);
+    }
+}
+
+fn web_cases() -> Vec<serde_json::Value> {
+    serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../crates/core/testdata/codex/web.json"))).unwrap()
+}
+
+/// Codex 0.177.1 starts each web search without its action. Hold the turn before the file can supply it.
+fn web() -> Seed {
+    let trace = "codex-wire/turn-tools-0.175.0";
+    let wire = std::fs::read_to_string(format!("{}/{trace}.jsonl", crate::test_app::fixtures::FIXTURES)).unwrap();
+    let reply = wire.lines().skip_while(|l| !l.contains("agentMessage")).take_while(|l| !l.contains("turn/completed")).collect::<Vec<_>>();
+    let mut event: serde_json::Value = serde_json::from_str(reply[0]).unwrap();
+    let mut lines = Vec::new();
+    for (id, case) in web_cases().iter().enumerate() {
+        for (method, mut item) in
+            [("item/started", json!({"action":null, "query":"", "results":null})), ("item/completed", case["item"].clone())]
+        {
+            item["type"] = json!("webSearch");
+            item["id"] = json!(id.to_string());
+            event["msg"]["method"] = json!(method);
+            event["msg"]["params"]["item"] = item;
+            lines.push(event.to_string());
+        }
+    }
+    let play =
+        Replay::new(trace).edit(&reply.join("\n"), &lines.join("\n")).hold("search", "Rust Vec capacity").hold("ended", "turn/completed");
+    crate::chat::codex::seed(play)
+}
+
+fn web_calls(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::codex::first_send(app, "Look up how a Rust Vec grows.");
+    app.hold("search");
+    app.pump_until("the pending web request", |rt| crate::support::elements(rt).has("tool-summary"));
+    assert_eq!(crate::support::elements(&app.rt).text("tool-summary"), Some("Web request"));
+    app.release("search");
+    app.hold("ended");
+    let count = web_cases().len();
+    app.pump_until("all live web results", |rt| {
+        rt.state.chat().is_some_and(|c| c.live.blocks().iter().filter(|b| b.result.is_some()).count() == count)
+    });
+    settle(&mut app.rt);
+}
+
+#[test]
+fn web_calls_show_the_completed_action_and_open_its_input_and_results() {
+    let mut app = web().start();
+    web_calls(&mut app, crate::support::TALL);
+    let cases = web_cases();
+    let summaries = app
+        .rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref() == Some("tool-summary"))
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>();
+    assert_eq!(summaries, cases.iter().map(|c| c["summary"].as_str().unwrap()).collect::<Vec<_>>());
+    for case in cases.into_iter().rev() {
+        crate::support::press_last_labelled(&mut app.rt, "Show the web__run call");
+        settle(&mut app.rt);
+        let tree = crate::support::elements(&app.rt);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(tree.text("json").unwrap()).unwrap(), case["input"]);
+        assert_eq!(tree.text("result"), case["output"].as_str());
     }
 }
