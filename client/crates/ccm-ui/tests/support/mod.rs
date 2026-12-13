@@ -421,10 +421,10 @@ impl TestApp {
     /// Frames until fixture `name`'s host is live and `state`; failing, says how far its start got.
     pub fn until_host(&mut self, name: &str, state: ccm_domain::SessionState) {
         let id = self.sid(name);
-        let live = |rt: &Runtime<State>, _: &[&mut Runtime<State>]| {
+        let live = |rt: &Runtime<State>| {
             rt.state.activity(&id).is_some_and(|a| a.phase == ccm_domain::backend::chat::HostPhase::Live && a.state == state)
         };
-        if !self.pump_within(&mut [], live) {
+        if !self.try_pump_until(live) {
             panic!("no {name}'s host {state:?} within {NEVER:?}\n{}", self.host_report(&id));
         }
     }
@@ -571,7 +571,12 @@ impl TestApp {
     /// window waits on a timer (a typing pause, a clock), it moves every window's clock and the backend's to that wake;
     /// else it waits for the backend.
     pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
-        self.pump_with(&mut [], what, |rt, _| done(rt));
+        assert!(self.try_pump_until(done), "no {what} within {NEVER:?}");
+    }
+
+    /// Like `pump_until`, returning false at `NEVER` so the caller can collect diagnostics before failing.
+    pub fn try_pump_until(&mut self, done: impl Fn(&Runtime<State>) -> bool) -> bool {
+        self.pump_within(&mut [], |rt, _| done(rt))
     }
 
     /// `pump_until` with `others` (windows over the same shared state) framed beside this one.

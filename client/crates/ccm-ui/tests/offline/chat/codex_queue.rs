@@ -166,15 +166,19 @@ fn after_a_crash_enter_sends_the_prompt_back_from_codex_s_queue_on_a_host_that_t
     assert_eq!(std::fs::read_to_string(&probed).unwrap_or_default(), "kept\n", "the probe's every line is the one Codex was sent");
 
     enter(&mut app.rt);
-    assert!(wired(&app, "\"method\":\"thread/resume\""), "{}", wire(&app));
-    app.pump_until("the resumed turn's end", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Idle) && box_text(rt).is_empty());
+    // The run is also idle while the resumed host is starting. The sent prompt stays busy through TurnEnded.
+    let ended = app.try_pump_until(|rt| rt.state.chat().is_some_and(|c| !c.busy()));
     // The host keeps its contract only once it closes Codex's stdin.
     app.backend.shutdown();
-    assert_eq!(run_ended(&cli, "codex", 1), Some(0), "the host's Codex exited cleanly");
-    let said = std::fs::read_to_string(&hosted).unwrap_or_default();
+    let exit = run_ended(&cli, "codex", 1);
+    let said = std::fs::read_to_string(&hosted).unwrap_or_else(|e| format!("{}: {e}", hosted.display()));
+    let log = wire(&app);
+    assert!(ended, "the resumed turn timed out after {:?}: {said}\n{log}", crate::test_app::NEVER);
+    assert_eq!(exit, Some(0), "the host's Codex exited cleanly: {said}\n{log}");
     assert_eq!(said, "kept\n", "the host's every line is the one Codex 0.175.0 was sent");
     assert!(!run_started(&cli, "codex", 2), "one probe and one host");
-    let log = wire(&app);
+    assert_eq!(box_text(&app.rt), "", "the resumed turn took the recovered prompt");
+    assert!(log.contains("\"method\":\"thread/resume\""), "{log}");
     let deletes: Vec<&str> = log.lines().filter(|l| l.contains("\"method\":\"thread/queue/delete\"")).collect();
     assert_eq!(deletes.len(), 1, "another client's row stays queued: {log}");
     assert!(deletes[0].contains(row["id"].as_str().unwrap_or_default()), "the row of the prompt sent again: {deletes:?}");
