@@ -225,6 +225,8 @@ pub enum Event {
         ask: u64,
         title: Result<String, title::TitleFailure>,
     },
+    /// A `Delete`'s answer: every session it asked for appears once, in `sessions` or in `refused`, which is how a
+    /// window tells its own delete's answer from another's.
     Deleted {
         sessions: Vec<SessionId>,
         refused: Vec<(SessionId, String)>,

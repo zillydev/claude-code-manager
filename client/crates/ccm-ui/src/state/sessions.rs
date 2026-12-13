@@ -183,8 +183,7 @@ impl State {
     pub fn confirm_delete(&mut self, sessions: Vec<SessionId>) {
         self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
         self.selection.retain(|id| !sessions.contains(id));
-        self.pending_delete = Some((sessions.clone(), self.data.deleted.clone()));
-        self.delete_report = None;
+        self.deletes.ask(sessions.clone());
         self.shared.delete(sessions);
     }
 
@@ -193,11 +192,11 @@ impl State {
     }
 
     pub fn delete_report(&self) -> Option<&Deleted> {
-        self.delete_report.as_deref()
+        self.deletes.report()
     }
 
     pub fn dismiss_delete_report(&mut self) {
-        self.delete_report = None;
+        self.deletes.dismiss();
     }
 
     /// The providers among `sessions`, in `Provider::ALL`'s order, for the confirm to say where each goes.

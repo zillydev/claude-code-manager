@@ -2,7 +2,6 @@
 //! links once its view mounts, what it shows, focused, closed. Further windows open through Rune's `open_window`,
 //! each keyed by the domain's nonce allocator so a reused label never names an older window.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ccm_core::Command;
@@ -12,6 +11,7 @@ use rune::{Tx, WindowSpec};
 
 use super::State;
 use super::catalog::{Data, Versions};
+use super::deletes;
 use super::guard::Closing;
 use super::shared::WindowEvent;
 use crate::list::ProjectPick;
@@ -186,27 +186,18 @@ impl State {
         }
     }
 
-    /// A deleted session leaves the window and a rekeyed one is followed to its new id; the answer to this window's
-    /// delete is kept to report when it refused or warned of something, and the session it asked to create opens.
+    /// A deleted session leaves the window and a rekeyed one is followed to its new id; the answers to this window's
+    /// deletes are kept to report what they refused or warned of, and the session it asked to create opens.
     fn follow_outcomes(&mut self) {
-        if let Some((asked, before)) = &self.pending_delete
-            && let Some(done) = self.data.deleted.clone().filter(|d| before.as_ref().is_none_or(|b| !Arc::ptr_eq(b, d)))
-            && done.sessions.iter().chain(done.refused.iter().map(|(id, _)| id)).any(|id| asked.contains(id))
-        {
-            self.pending_delete = None;
-            self.delete_report = (!done.refused.is_empty() || !done.warnings.is_empty()).then_some(done);
-        }
+        let gone = self.deletes.follow(&self.data.deleted);
         if let Some(ask) = self.pending_new
             && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == ask).map(|(id, _)| id.clone())
         {
             self.pending_new = None;
             self.created(session);
         }
-        let Some(active) = &self.active else { return };
-        if self.data.deleted.as_ref().is_some_and(|d| d.sessions.contains(active)) {
-            self.show(None);
-        } else if let Some(to) = self.data.rekeyed.get(active).cloned() {
-            self.show(Some(to));
+        if let Some(to) = self.active.as_ref().and_then(|active| deletes::followed(active, &gone, &self.data.rekeyed)) {
+            self.show(to);
         }
     }
 

@@ -118,9 +118,8 @@ fn bulk_delete_confirms_where_each_cli_goes_then_deletes_and_reports_what_was_re
     assert!(!elements(&app.rt).has("delete-report"));
 }
 
-/// Picks `names`, confirms their delete and waits for the backend's answer to it.
-fn delete(app: &mut TestApp, names: &[&str]) {
-    let ids: Vec<_> = names.iter().map(|n| app.sid(n)).collect();
+/// Picks `names` and confirms their delete.
+fn confirm(app: &mut TestApp, names: &[&str]) {
     for name in names {
         let row = app.row(name);
         reveal(&mut app.rt, &row);
@@ -128,12 +127,14 @@ fn delete(app: &mut TestApp, names: &[&str]) {
     }
     click(&mut app.rt, "bulk-delete");
     click(&mut app.rt, "delete-confirm");
+}
+
+/// Picks `names`, confirms their delete and waits for the backend's answer to it.
+fn delete(app: &mut TestApp, names: &[&str]) {
+    let ids: Vec<_> = names.iter().map(|n| app.sid(n)).collect();
+    confirm(app, names);
     app.pump_until(&format!("the answer to deleting {names:?}"), |rt| {
-        rt.state
-            .data()
-            .deleted
-            .as_ref()
-            .is_some_and(|d| ids.iter().all(|id| d.sessions.contains(id) || d.refused.iter().any(|(r, _)| r == id)))
+        rt.state.data().deleted.iter().any(|(_, d)| ids.iter().all(|id| d.sessions.contains(id) || d.refused.iter().any(|(r, _)| r == id)))
     });
     settle(&mut app.rt);
 }
@@ -149,6 +150,27 @@ fn a_clean_delete_shows_no_report_and_clears_an_earlier_one() {
     assert!(!elements(&app.rt).has("delete-report"), "{:?}", elements(&app.rt).texts_under("delete-report"));
     delete(&mut app, &["inbox/discovery", "inbox/dark"]);
     assert!(!elements(&app.rt).has("delete-report"), "{:?}", elements(&app.rt).texts_under("delete-report"));
+}
+
+/// A delete confirmed while another is unanswered: both answers fold in one frame, in either order, and the running
+/// session's refusal stays in the report beside the clean delete's count.
+#[test]
+fn a_refusal_survives_an_overlapping_clean_delete_answered_before_or_after_it() {
+    for refused_first in [true, false] {
+        let mut app = busy(inbox().copied().size(TALL), "inbox/login");
+        let (title, tokens) = (app.listed("inbox/login").title, app.id("inbox/tokens").to_owned());
+        let order = if refused_first { ["inbox/login", "inbox/tokens"] } else { ["inbox/tokens", "inbox/login"] };
+        app.rt.state.shared().hold_events_for_test(true);
+        order.into_iter().for_each(|name| confirm(&mut app, &[name]));
+        app.rt.state.shared().hold_events_for_test(false);
+        let listed = |rt: &Runtime<ccm_ui::State>| rt.state.rows().iter().any(|r| r.id.as_str() == tokens);
+        app.pump_until("both answers", |rt| rt.state.data().deleted.len() == 2 && !listed(rt));
+        settle(&mut app.rt);
+        let tree = elements(&app.rt);
+        let report = tree.texts_under("delete-report");
+        assert_eq!(report.first(), Some(&"Deleted 1 session."), "refused first {refused_first}: {report:?}");
+        assert!(report.iter().any(|l| l.starts_with(&format!("Not deleted: {title} ("))), "refused first {refused_first}: {report:?}");
+    }
 }
 
 #[test]

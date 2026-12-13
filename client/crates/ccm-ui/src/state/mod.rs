@@ -5,6 +5,7 @@ mod bookmarks;
 pub mod capture;
 pub mod catalog;
 pub mod chat;
+mod deletes;
 mod details;
 pub mod editors;
 pub mod find;
@@ -109,10 +110,8 @@ pub struct State {
     anchor: Option<SessionId>,
     /// Each listed session's count of listed forks and copies.
     children: BTreeMap<SessionId, usize>,
-    /// Sessions this window asked to delete (and the answer already in when it asked), until an answer names one of
-    /// them; then that answer, until dismissed.
-    pending_delete: Option<(Vec<SessionId>, Option<Arc<Deleted>>)>,
-    delete_report: Option<Arc<Deleted>>,
+    /// This window's deletes in flight and the report of their answers.
+    deletes: deletes::Deletes,
     /// The ask of the new session this window asked for, until `SessionCreated` answers it.
     pending_new: Option<u64>,
     pub overlays: Overlays,
@@ -171,8 +170,7 @@ impl State {
             selection: BTreeSet::new(),
             anchor: None,
             children: BTreeMap::new(),
-            pending_delete: None,
-            delete_report: None,
+            deletes: deletes::Deletes::default(),
             pending_new: None,
             overlays: Overlays::default(),
             find_bar: FindBar::default(),

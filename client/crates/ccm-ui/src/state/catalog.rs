@@ -2,7 +2,7 @@
 //! the shared lock, each part with its own version, so a window copies it (cheap `Arc` clones) only when a part it
 //! has not seen changed. Bookmark previews are asked for from here too, so windows never ask twice.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ccm_core::persist::edited;
@@ -51,6 +51,8 @@ pub const META_FAILURE: &str = "meta";
 const COMPOSER_FAILURE: &str = "composer";
 /// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
 const FORKS_KEPT: usize = 16;
+/// How many delete answers the catalog keeps for its windows to read: more than ever arrive between two frames.
+const DELETES_KEPT: usize = 16;
 
 /// A bookmarked message's preview: asked for, in, not in its session's file, or the ask failed (asked again when the
 /// list or the meta changes).
@@ -120,7 +122,9 @@ pub struct Data {
     /// The image files replies name, by path: asked for once app-wide.
     pub pictures: Arc<BTreeMap<String, Picture>>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
-    pub deleted: Option<Arc<Deleted>>,
+    /// The last `DELETES_KEPT` delete answers, numbered from 1 in the order they came, so a window reads every one
+    /// that came since it last looked even when several fold between two of its frames.
+    pub deleted: Arc<VecDeque<(u64, Arc<Deleted>)>>,
     /// Every new session no list holds yet, by id (its new one once the CLI renames it), until a list holds it, it is
     /// deleted, or the window that showed it leaves it before any prompt went to it.
     pub created: Arc<BTreeMap<SessionId, Created>>,
@@ -227,7 +231,12 @@ impl Data {
             Event::Deleted { sessions, refused, warnings } => {
                 self.forget_created(|id| sessions.contains(id));
                 self.forget_titles(&sessions);
-                self.deleted = Some(Arc::new(Deleted { sessions, refused, warnings }));
+                let deleted = Arc::make_mut(&mut self.deleted);
+                let number = deleted.back().map_or(1, |(n, _)| n + 1);
+                deleted.push_back((number, Arc::new(Deleted { sessions, refused, warnings })));
+                if deleted.len() > DELETES_KEPT {
+                    deleted.pop_front();
+                }
                 self.versions.outcomes += 1;
             }
             Event::SessionCreated { session, cwd, branch, ask } => {
