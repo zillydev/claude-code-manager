@@ -1,11 +1,11 @@
-//! The list's controls over a hairline: the name box with Settings and Hide sidebar beside it, then one wrapping line
+//! The list's controls over a hairline: the name box (its own ✕ while it holds text) with Settings and Hide sidebar beside it, then one wrapping line
 //! of "+ New" (a start screen in the filtered folder, else the folder popover first), the project selector with Open in Zed while it names one folder, the tag filter, the time
 //! and provider filters behind their glyphs, and one ✕ that clears every filter.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Icon, Tx, col, row, text};
 
-use super::super::parts::{button, field, glyph, hairline, provider_glyph, tool};
+use super::super::parts::{boxed as field_box, button, field_clear, field_line, glyph, hairline, input, provider_glyph, tool};
 use crate::chat::NEW_BUTTON;
 use crate::list::projects::{groups, pick_label};
 use crate::state::menus::{FILTER_ROW, provider_filter_label};
@@ -25,13 +25,21 @@ pub(super) fn bar(s: &State, t: &Theme) -> El {
     col().w_full().child(bar).child(hairline(t))
 }
 
+/// The name box, with a ✕ at its right while it holds text that empties it and leaves the other filters set.
 fn name_box(s: &State, t: &Theme) -> El {
-    field(&s.filters.text, t.font.control, FILTER_FIELD, "Filter sessions by name or project", "Filter sessions…", t)
+    let field = input(&s.filters.text, t.font.control, FILTER_FIELD, "Filter sessions by name or project", "Filter sessions…", t)
+        .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
         .on_edit(|s: &mut State| &mut s.filters.text)
         .on_input_change(|s: &mut State, _tx: &mut Tx| s.filters_changed())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused))
+        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
+    let mut line =
+        field_line("session-filter-box", field, |s: &mut State| s.filters.text.focused = true, t).grow(size::FILL).min_w(size::ZERO);
+    if !s.filters.text.text.is_empty() {
+        line = line.child(field_clear("session-filter-clear", "Clear the name filter", t).on_press(State::clear_filter_text));
+    }
+    field_box(line, t)
 }
 
 /// Settings (⌘,) and Hide sidebar (⌘B), unboxed beside the name box.
@@ -76,7 +84,7 @@ fn controls(s: &State, t: &Theme) -> El {
                     .child(provider),
             );
     if !f.is_empty() {
-        line = line.child(tool("filters-clear", "Clear every filter", &CLOSE, t).on_press(State::clear_filters));
+        line = line.child(tool("filters-clear", "Clear every filter", &CLOSE, t).help("Clear every filter").on_press(State::clear_filters));
     }
     line
 }

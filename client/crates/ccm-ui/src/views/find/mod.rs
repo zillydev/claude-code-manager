@@ -10,12 +10,11 @@ mod results;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Tx, col, row, text};
 
-use super::parts::{boxed, button, glyph, hairline, input};
+use super::parts::{boxed, button, field_clear, field_line, hairline, input};
 use crate::search::complete::{OPERATORS, Popup};
 use crate::search::pills::pills;
 use crate::state::State;
 use crate::state::find::on_find_key;
-use crate::tokens::glyphs::CLOSE;
 use crate::tokens::{Theme, Tone, radii, size};
 
 pub(super) use popup::popup;
@@ -36,20 +35,9 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
             s.focus_moved(KeyFocus::Other, focused);
             s.find_focus(focused);
         });
-    let mut boxed_field = row().key("find-box").w_full().pr(t.space.xxs).center_y().child(field);
+    let mut boxed_field = field_line("find-box", field, |s: &mut State| s.find.query.focused = true, t).w_full();
     if !s.find.query.text.is_empty() {
-        let clear = button(
-            row()
-                .key("find-clear")
-                .label("Clear the search")
-                .size(size::FIELD_TOOL, size::FIELD_TOOL)
-                .center()
-                .radius(radii::CONTROL)
-                .hover_fill(t.p.hover),
-        )
-        .preserve_focus_on_press(true)
-        .on_press(State::clear_find)
-        .child(glyph(&CLOSE, size::FIELD_TOOL_ICON).color(t.p.muted));
+        let clear = field_clear("find-clear", "Clear the search", t).on_press(State::clear_find);
         boxed_field = boxed_field.child(clear);
     }
     let boxed_field = if s.find.focused() { boxed(boxed_field, t).border(size::BORDER, t.p.accent) } else { boxed(boxed_field, t) };

@@ -2,7 +2,7 @@
 //! text fields, notices, popovers and dialogs.
 
 use ccm_domain::Provider;
-use rune::{Align, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Cursor, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use rune_kit::ScrollBar;
 
 use crate::state::{State, keys};
@@ -125,6 +125,18 @@ pub(super) fn boxed(el: El, t: &Theme) -> El {
 /// A single-line text field in its box.
 pub(super) fn field(edit: &TextEdit, font: TextStyle, key: &str, label: &str, placeholder: &str, t: &Theme) -> El {
     boxed(input(edit, font, key, label, placeholder, t).single_line(), t)
+}
+
+/// A field's line inside its box, the field growing before what follows it; a press on the box around the field
+/// focuses it (`focus`) rather than blurring it.
+pub(super) fn field_line(key: &str, field: El, focus: fn(&mut State), t: &Theme) -> El {
+    row().key(key).pr(t.space.xxs).center_y().cursor(Cursor::Text).preserve_focus_on_press(true).on_press(focus).child(field)
+}
+
+/// The ✕ at the right of a field's line that empties it, leaving keyboard focus in the field.
+pub(super) fn field_clear(key: &str, label: &str, t: &Theme) -> El {
+    let shape = row().key(key).label(label).help(label).size(size::FIELD_TOOL, size::FIELD_TOOL).center().radius(radii::CONTROL);
+    button(shape.hover_fill(t.p.hover)).preserve_focus_on_press(true).child(glyph(&CLOSE, size::FIELD_TOOL_ICON).color(t.p.muted))
 }
 
 /// A one-line notice across the main pane, its text in `tone`; with `dismiss`, a ✕ that takes it away.

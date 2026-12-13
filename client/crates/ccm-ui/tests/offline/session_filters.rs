@@ -1,6 +1,6 @@
 //! The list's filters through their real controls: the provider menu behind the layers glyph, the tag menu (any-of,
-//! archived tags on request), the time menu behind the clock, the sort header, the one ✕, and every control fitting the
-//! narrowest sidebar. The project selector has its own file, `project_selector.rs`.
+//! archived tags on request), the time menu behind the clock, the sort header, the one ✕ and the name box's own, and every
+//! control fitting the narrowest sidebar. The project selector has its own file, `project_selector.rs`.
 
 use ccm_domain::Provider;
 use ccm_ui::list::filter::last_turn_ms;
@@ -197,6 +197,78 @@ fn one_x_clears_every_filter_and_the_name_box() {
     assert!(rt.state.filters.is_empty() && rt.state.filters.text.text.is_empty());
     assert_eq!(rt.state.visible_len(), all);
     assert!(!elements(rt).has("filters-clear"));
+}
+
+#[test]
+fn the_name_boxs_x_clears_only_its_text_and_keeps_the_other_filters() {
+    let mut app = tall(inbox());
+    let rt = &mut app.rt;
+    pick_provider(rt, "Claude Code");
+    let claude = rt.state.visible_len();
+    click(rt, "session-filter");
+    assert!(!elements(rt).has("session-filter-clear"), "no ✕ in an empty name box");
+    let empty = rect(rt, "session-filter-box");
+    type_text(rt, "sentence");
+    assert!(rt.state.visible_len() < claude);
+    let (field, clear) = (rect(rt, "session-filter"), rect(rt, "session-filter-clear"));
+    assert!(field[0] + field[2] <= clear[0], "the text ends before the ✕: {field:?} beside {clear:?}");
+    let boxed = rect(rt, "session-filter-box");
+    assert!(clear[0] + clear[2] <= boxed[0] + boxed[2], "the ✕ sits inside the box: {clear:?} in {boxed:?}");
+    assert_eq!(boxed[3], empty[3], "the ✕ leaves the box's height alone");
+    click(rt, "session-filter-clear");
+    assert_eq!(rt.state.filters.text.text, "");
+    assert_eq!(rt.state.filters.provider, Some(Provider::Claude), "the provider filter stays");
+    assert_eq!(rt.state.visible_len(), claude, "the list widens back to the provider's sessions");
+    assert!(!elements(rt).has("session-filter-clear") && elements(rt).has("filters-clear"));
+    assert_eq!(focused(rt).as_deref(), Some("session-filter"), "the name box keeps focus");
+    type_text(rt, "x");
+    assert_eq!(rt.state.filters.text.text, "x", "typing goes on in the box");
+}
+
+/// A press and release at `(x, y)`, then a frame past the double-click interval.
+fn press_at(rt: &mut rune::Runtime<ccm_ui::State>, x: f32, y: f32) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let past_double_click = rt.double_click_interval + 0.01;
+    rt.frame(past_double_click);
+}
+
+#[test]
+fn a_press_on_the_name_boxs_padding_focuses_the_field_and_typing_lands_in_it() {
+    let mut app = tall(inbox());
+    let rt = &mut app.rt;
+    let boxed = rect(rt, "session-filter-box");
+    let right_edge = (boxed[0] + boxed[2] - 1.0, boxed[1] + boxed[3] / 2.0);
+    press_at(rt, right_edge.0, right_edge.1);
+    assert_eq!(focused(rt).as_deref(), Some("session-filter"), "a press inside the box's right edge focuses the empty field");
+    assert_eq!(rt.cursor(), rune::Cursor::Text, "the box's padding shows the text cursor");
+    press_at(rt, right_edge.0, right_edge.1);
+    assert_eq!(focused(rt).as_deref(), Some("session-filter"), "and a second press keeps it");
+    type_text(rt, "sen");
+    let (boxed, clear) = (rect(rt, "session-filter-box"), rect(rt, "session-filter-clear"));
+    press_at(rt, clear[0] + clear[2] / 2.0, boxed[1] + 1.0);
+    assert_eq!(focused(rt).as_deref(), Some("session-filter"), "a press above the ✕ keeps the filled field focused");
+    assert_eq!(rt.state.filters.text.text, "sen", "and misses the ✕");
+    type_text(rt, "t");
+    assert_eq!(rt.state.filters.text.text, "sent");
+    rt.pointer_move(clear[0] + clear[2] / 2.0, clear[1] + clear[3] / 2.0);
+    rt.frame(0.0);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer, "the ✕ shows the pointing hand");
+}
+
+#[test]
+fn the_two_xs_say_on_hover_what_each_clears() {
+    let mut app = tall(inbox());
+    let rt = &mut app.rt;
+    pick_provider(rt, "Claude Code");
+    click(rt, "session-filter");
+    type_text(rt, "sentence");
+    let help = |rt: &rune::Runtime<ccm_ui::State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help)
+    };
+    assert_eq!(help(rt, "session-filter-clear").as_deref(), Some("Clear the name filter"));
+    assert_eq!(help(rt, "filters-clear").as_deref(), Some("Clear every filter"));
 }
 
 #[test]

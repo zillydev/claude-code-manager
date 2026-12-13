@@ -24,7 +24,13 @@ pub const CASES: [Case; 18] = [
         shows: &["tab-strip", "sort-bar", "sort-arrow", "bulk-bar", "session-header", "session-prompt", "from", "forks"],
         sidebar: true,
     },
-    Case { name: "filters-set", seed: rich, setup: filters_set, shows: &["open-in-zed", "filters-clear", "list-count"], sidebar: true },
+    Case {
+        name: "filters-set",
+        seed: rich,
+        setup: filters_set,
+        shows: &["session-filter-clear", "open-in-zed", "filters-clear", "list-count"],
+        sidebar: true,
+    },
     Case { name: "filter-menu", seed: rich, setup: tag_menu, shows: &["menu", "menu-items"], sidebar: true },
     Case { name: "row-menu-bottom", seed: rich, setup: menu_at_bottom, shows: &["row-menu"], sidebar: true },
     Case { name: "tag-editor", seed: rich, setup: tag_editor, shows: &["editor-tags", LONG_CHIP], sidebar: true },
@@ -140,6 +146,8 @@ fn pick_three(app: &mut TestApp, _: (f32, f32)) {
 /// window and a tag, so each trigger draws in the accent and the ✕ shows.
 fn filters_set(app: &mut TestApp, _: (f32, f32)) {
     let rt = &mut app.rt;
+    click(rt, "session-filter");
+    type_text(rt, "e");
     crate::session_filters::pick_provider(rt, "Claude Code");
     for (menu, item) in [("filter-project", "core"), ("filter-time", "Last 7 days")] {
         click(rt, menu);

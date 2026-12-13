@@ -92,6 +92,13 @@ impl State {
         self.relist();
     }
 
+    /// The name box's ✕: its text gone and the field focused, the other filters kept.
+    pub fn clear_filter_text(&mut self) {
+        self.filters.text.clear();
+        self.filters.text.focused = true;
+        self.relist();
+    }
+
     /// The ✕: every filter off, the name box emptied.
     pub fn clear_filters(&mut self) {
         self.filters.clear();

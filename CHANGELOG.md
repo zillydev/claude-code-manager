@@ -9,6 +9,7 @@ What changed in each release, written for people using the app. Build-time detai
 **Added**
 
 - **Run and steer sessions from any shell with `ccm session`.** `spawn` starts a Claude Code, Antigravity CLI or Codex CLI session and prints its id; `send`, `wait`, `answer`, `stop`, `close`, `ls` and `watch` drive it, and `read --last` prints its latest reply. `wait` sleeps until a session finishes, asks something or fails, so an agent can run several sessions at once without spending tokens while they work. Sessions the app has open are never opened twice: close one on either side to hand it over.
+- **The sidebar's filter box has its own ×.** While it holds text, a × at its right edge empties it and keeps the project, tag, time and provider filters set; the box keeps focus so you can type a new name straight away.
 
 **Changed**
 
