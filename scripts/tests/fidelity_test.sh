@@ -1207,17 +1207,53 @@ check(r.returncode == 1 and "name in the deltas" in r.stderr and NAME.lower() no
 # corpus. An envelope neither knows fails it.
 part = "canary"
 canary = os.path.join(tmp, "canary")
-sc = replay_scenario("turn-interrupt-text", want, canary)
-r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc, env=rec_env | {"HOME": os.environ["HOME"]})
+
+
+def interrupt_canary(rows, code):
+    sc = replay_scenario("turn-interrupt-text", rows, canary, {"CM_REPLAY_EXIT": str(code)})
+    return run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc,
+               env=rec_env | {"HOME": os.environ["HOME"]})
+
+
+# The 2.1.332 fixture and 2.1.345 share the interrupt result. Claude can exit 1 after acknowledging the Stop.
+r = interrupt_canary(want, 0)
 check(r.returncode == 0 and "turn-interrupt-text: recorded claude 2.1.332" in r.stdout and "renderer and translator ok" in r.stdout
       and "no longer printed" not in r.stdout and "field" not in r.stdout, f"a capture like the corpus's passes: {r.stdout} {r.stderr[-500:]}")
+r = interrupt_canary(want, 1)
+check(r.returncode == 0 and "(exit 1)" in r.stdout and "renderer and translator ok" in r.stdout,
+      f"an acknowledged text interrupt with exit 1 must reach both consumers: {r.stdout} {r.stderr[-500:]}")
+r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "1"})
+check(r.returncode == 1 and open(good, "rb").read() == kept,
+      "outside the canary the recipe's exit still protects the checked-in recording")
+
+
+def with_result(**fields):
+    return [dict(row, stdout=json.dumps(json.loads(row["stdout"]) | fields)) if '"type":"result"' in row.get("stdout", "")
+            else row for row in want]
+
+
+check(not rec_mod.text_interrupted(with_result(terminal_reason=None)), "the diagnostic alone cannot identify an aborted stream")
+check(not rec_mod.text_interrupted(with_result(errors=["connection failed"])), "an abort cannot hide an execution error")
+check(not rec_mod.text_interrupted(row for row in want if '"type":"control_response"' not in row.get("stdout", "")),
+      "the interrupt must be acknowledged")
+check(not rec_mod.text_interrupted(want + want), "the canary must have exactly one result")
+check(rec_mod.text_interrupted([{"t": 0, "stdout": "null"}, {"t": 0, "stdout": ""}] + want),
+      "skip non-object and non-JSON stdout frames when checking the interrupt")
+
+# A failed call can race the interrupt. Even a successful control_response cannot make that a Stop.
+failed = with_result(terminal_reason="api_error", api_error_status=500, errors=["API Error: 500 Internal server error"])
+failed = [row for row in failed if "[Request interrupted by user]" not in row.get("stdout", "")]
+for code in (0, 1):
+    r = interrupt_canary(failed, code)
+    check(r.returncode == 1 and "expected an interrupted text turn" in r.stderr and "renderer and translator ok" not in r.stdout,
+          f"error_during_execution without an aborted stream must fail the canary even on exit {code}: {r.stdout} {r.stderr[-500:]}")
+
 changed = [dict(x) for x in want]
 at = next(i for i, x in enumerate(changed) if '"subtype":"session_state_changed","state":"idle"' in x.get("stdout", ""))
 changed.insert(at, {"t": changed[at]["t"], "stdout": '{"type":"system","subtype":"brand_new_notice","session_id":"x"}'})
 changed = [dict(x, stdout=x["stdout"].replace('"stop_reason":null,', "")) if '"type":"result"' in x.get("stdout", "")
            else x for x in changed]
-sc = replay_scenario("turn-interrupt-text", changed, canary)
-r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc, env=rec_env | {"HOME": os.environ["HOME"]})
+r = interrupt_canary(changed, 0)
 check(r.returncode == 1 and "seen: system/brand_new_notice" in r.stderr and "renderer and translator ok" in r.stdout
       and "field stop_reason gone" in r.stdout, f"a new envelope fails the canary, a gone field is named: {r.stdout} {r.stderr[-500:]}")
 check(open(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), "rb").read() == kept

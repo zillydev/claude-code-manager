@@ -3,13 +3,14 @@
 and writes the capture through scripts/sanitize into client/crates/ccm-core/tests/fixtures/claude-wire/<name>.jsonl,
 the one corpus both the app's translator (ccm-core) and the shared crates' renderer (crates/core) read.
 
-  scripts/record <name | path/to/scenario.json> [--out PATH]
-  scripts/record <scenario> --claude PROG --sandbox DIR [--out PATH]
+  scripts/record <name | path/to/scenario.json> [--claude PROG --sandbox DIR] [--out PATH [--expect-text-interrupt]]
 
 Without --claude it runs the installed `claude` in the lane: it claims the agents' sandbox (scripts/real-claude.sh
 claim --pid, on Haiku by the sandbox's settings) and releases it on every exit. A "signed_out" scenario runs it on a
 fresh, empty config dir instead, which must say it is signed out, so it needs no sign-in and spends nothing. --claude
 runs any claude-speaking program on a sandbox of your own instead.
+
+--expect-text-interrupt is for wire-check's single-turn text canary. It requires an acknowledged interrupt and an aborted stream. With no explicit "exit" that turn may exit 0 or 1.
 
 A scenario (client/crates/ccm-core/tests/fixtures/claude-wire/scenarios/<name>.json):
 
@@ -246,8 +247,8 @@ class Run:
             updated["answers"] = {q["question"]: q["options"][0]["label"] for q in updated.get("questions") or []}
         self.answer(got, {"behavior": "allow", "updatedInput": updated})
 
-    def finish(self, want):
-        """Closes stdin, then drains stdout and reaps the program within one timeout; dies unless it exits with want."""
+    def finish(self):
+        """Closes stdin, then drains stdout and reaps the program within one timeout."""
         self.p.stdin.close()
         deadline = time.monotonic() + self.timeout
         fd = self.p.stdout.fileno()
@@ -258,12 +259,9 @@ class Run:
             if not os.read(fd, 65536):
                 break
         try:
-            code = self.p.wait(timeout=max(0, deadline - time.monotonic()))
+            return self.p.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             die(f"the program did not exit within {self.timeout} s of its stdin closing; nothing written", 1)
-        if code != want:
-            die(f"the program exited {code}, not the scenario's {want} (\"exit\"); nothing written", 1)
-        return code
 
     def request(self, request, wait=True):
         self.n += 1
@@ -350,17 +348,52 @@ def play(run, steps):
             run.answer(got, {"behavior": "allow", "updatedInput": updated})
 
 
+def text_interrupted(rows):
+    """The canary's only result must be an aborted text stream after Claude accepts our interrupt."""
+    request_id = result = None
+    accepted = False
+    for row in rows:
+        if "stdin" in row:
+            sent = json.loads(row["stdin"])
+            if sent.get("type") == "control_request" and field(sent, "request.subtype") == "interrupt":
+                request_id = sent.get("request_id")
+                accepted = False
+        if "stdout" not in row:
+            continue
+        try:
+            line = json.loads(row["stdout"])
+        except ValueError:
+            continue
+        if not isinstance(line, dict):
+            continue
+        if line.get("is_api_error_message"):
+            return False
+        if line.get("type") == "control_response" and request_id and field(line, "response.request_id") == request_id:
+            accepted = field(line, "response.subtype") == "success"
+        if line.get("type") == "result":
+            if not accepted or result is not None:
+                return False
+            result = line
+    return (result is not None and result.get("subtype") == "error_during_execution" and result.get("is_error") is True
+            and result.get("terminal_reason") == "aborted_streaming"
+            and not (result.get("api_error_status") or result.get("api_error_type"))
+            and all(e.startswith("[ede_diagnostic]") for e in result.get("errors") or []))
+
+
 def main(argv):
     opts, rest = {}, []
     it = iter(argv)
     for a in it:
         if a in ("--out", "--claude", "--sandbox"):
             opts[a] = next(it, None)
+        elif a == "--expect-text-interrupt":
+            opts[a] = True
         elif a.startswith("-"):
             die(__doc__.split("\n\n")[1])
         else:
             rest.append(a)
-    if len(rest) != 1:
+    expect_interrupt = "--expect-text-interrupt" in opts
+    if len(rest) != 1 or (expect_interrupt and not opts.get("--out")):
         die(__doc__.split("\n\n")[1])
     target = rest[0]
     path = target if target.endswith(".json") else os.path.join(DATA, "scenarios", target + ".json")
@@ -408,7 +441,7 @@ def main(argv):
                 die("--claude must not be the real claude, which records only in the lane: drop --claude")
             program, sandbox = os.path.abspath(program), opts.get("--sandbox") and os.path.abspath(opts["--sandbox"])
             check_own_sandbox(sandbox)
-        record(scenario, name, program, sandbox, out)
+        record(scenario, name, program, sandbox, out, expect_interrupt)
     finally:
         if claimed:
             subprocess.run([real_claude, "release"])
@@ -416,7 +449,7 @@ def main(argv):
             shutil.rmtree(empty, ignore_errors=True)
 
 
-def record(scenario, name, program, sandbox, out):
+def record(scenario, name, program, sandbox, out, expect_interrupt):
     sid = str(uuid.uuid4())
     scratch = tempfile.mkdtemp(prefix="record-")
     api = run = None
@@ -439,7 +472,14 @@ def record(scenario, name, program, sandbox, out):
         run = Run([os.path.join(CHECKOUT, "scripts", "claude-tap"), *args], env, cwd, scenario.get("timeout", 300), sid)
         run.request({"subtype": "initialize", **scenario.get("initialize", {})}, wait=False)
         play(run, scenario.get("steps", []))
-        code = run.finish(scenario.get("exit", 0))
+        code = run.finish()
+        want = scenario.get("exit", 0)
+        if code != want and not (expect_interrupt and "exit" not in scenario and code == 1):
+            die(f"the program exited {code}, not the scenario's {want} (\"exit\"); nothing written", 1)
+        if expect_interrupt:
+            with open(capture, encoding="utf-8") as rows:
+                if not text_interrupted(map(json.loads, rows)):
+                    die(f"expected an interrupted text turn (exit {code}); nothing written", 1)
         if api:
             print(f"record: api: {api.requests} requests, {api.main_loop} main-loop, {api.stubbed} stubbed",
                   file=sys.stderr)

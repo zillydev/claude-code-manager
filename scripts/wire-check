@@ -196,7 +196,10 @@ def canary(scenarios, stand_in):
             # A path's own name, whatever it holds, so the capture always lands in scratch.
             name = os.path.basename(scenario.removesuffix(".json"))
             out = os.path.join(scratch, name + ".jsonl")
-            code, _, _ = CHILDREN.run([os.path.join(CHECKOUT, "scripts", "record"), scenario, *stand_in, "--out", out])
+            argv = [os.path.join(CHECKOUT, "scripts", "record"), scenario, *stand_in, "--out", out]
+            if name == "turn-interrupt-text":
+                argv.append("--expect-text-interrupt")
+            code, _, _ = CHILDREN.run(argv)
             if code != 0:
                 say(f"{name}: scripts/record failed ({code})")
                 failed += 1

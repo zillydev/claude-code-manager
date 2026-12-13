@@ -256,8 +256,16 @@ fn a_result_is_a_stop_by_its_marker_or_its_terminal_reason_and_only_for_its_turn
     let aborted = result(json!({ "subtype": "error_during_execution", "is_error": true }));
     let events = feed(&mut t, &[marker(Value::Null), aborted.clone()]);
     assert_eq!(events, [ChatEvent::ToolDone { tool_id: "toolu_9".into(), is_error: true }, stopped.clone()]);
-    let reason = result(json!({ "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming" }));
-    assert_eq!(feed(&mut t, &[reason]), [stopped]);
+    let diagnostic = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null";
+    let mut reason = result(json!({ "subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming",
+        "stop_reason": null, "errors": [diagnostic] }));
+    assert_eq!(feed(&mut t, std::slice::from_ref(&reason)), [stopped]);
+    reason["terminal_reason"] = Value::Null;
+    assert_eq!(
+        shape(&feed(&mut t, &[reason])),
+        ["failure:error_during_execution", "ended:ok=false,interrupted=false,local=false"],
+        "the diagnostic alone cannot identify a Stop"
+    );
 
     // A subagent's marker is not the main turn's, and the turn before's marker is spent.
     let mut failed = aborted;
