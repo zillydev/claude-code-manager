@@ -482,6 +482,30 @@ fn copy(from: &Path, to: &Path) {
     dated.unwrap_or_else(|e| panic!("{}: {e}", to.display()));
 }
 
+/// Where session `id`'s file lies under `root`'s Claude projects.
+pub fn session_file(root: &Path, id: &str) -> PathBuf {
+    let projects = root.join("claude/projects");
+    let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
+    let found = dirs.filter_map(Result::ok).map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
+    found.unwrap_or_else(|| panic!("no file for {id} under {}", projects.display()))
+}
+
+/// `lineage-family/fork-a` with the reply its fork was cut after (`noted.`) grown far taller than a window, so its
+/// fork-origin divider sits well below the reply's top; the file keeps its date. For `Seed::copy`'s `prepare`.
+pub fn tall_fork_origin(root: &Path, ids: &mut Ids) {
+    const PARAGRAPH: &str = "This paragraph pads the reply the fork was cut after, so the reply stands far taller than the window.";
+    let Some(id) = ids.get("lineage-family/fork-a") else { panic!("no lineage-family/fork-a") };
+    let file = session_file(root, id);
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let long = vec![PARAGRAPH; 60].join("\\n\\n");
+    let grown = text.replacen("\"text\":\"noted.\"", &format!("\"text\":\"noted.\\n\\n{long}\""), 1);
+    assert_ne!(grown, text, "fork-a's reply says `noted.`");
+    let dated = std::fs::metadata(&file).and_then(|m| m.modified()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    std::fs::write(&file, grown).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let redated = std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(dated));
+    redated.unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+}
+
 pub fn copy_tree(from: &Path, to: &Path) {
     for path in sorted(from) {
         let dest = to.join(path.file_name().unwrap_or_default());

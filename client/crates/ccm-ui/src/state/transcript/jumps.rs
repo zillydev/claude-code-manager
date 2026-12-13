@@ -16,13 +16,14 @@ impl State {
             return false;
         }
         let Some(target) = self.transcript.step_mark(dir) else { return false };
-        self.jump_to(target);
+        self.jump_to_mark(target);
         true
     }
 
-    /// A lane tick's press: the message it stands for, its banner when the mode hides it.
+    /// A lane tick's press: the row its mark sits on, or its message's banner when the mode hides it.
     pub fn jump_to_mark(&mut self, target: String) {
-        self.jump_to(target);
+        self.transcript.jump_to_mark(target);
+        self.shared.wake(&self.key);
     }
 
     /// `Show in Default mode`: this window's mode back to Default, then the jump that missed again.

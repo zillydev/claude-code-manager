@@ -14,6 +14,8 @@ pub enum Land {
     Bottom,
     /// The turn holding this message uuid, flashed.
     Message(String),
+    /// A lane mark's row `key`, flashed; gone, its `message` as `Message` lands.
+    Mark { key: String, message: String },
     /// Row `key` (or, gone, the first row of a turn from `turn` on) with its top `at` points below the viewport's.
     Keep { key: String, turn: usize, at: f32 },
 }

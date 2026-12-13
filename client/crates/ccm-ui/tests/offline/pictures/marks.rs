@@ -1,5 +1,6 @@
 //! The lane's, the banners' and the turn actions' picture cases: the 2,000-turn session scrolled up with its mark lane
-//! beside the scroll; `rewound-branch` shown at its rewound branch under the frozen banner; a jump to a message
+//! beside the scroll; a fork whose reply it was cut after is far taller than the window, landed by its origin tick on the
+//! origin divider at the reply's end; `rewound-branch` shown at its rewound branch under the frozen banner; a jump to a message
 //! Conversation hides, under its banner; a reply's right-click menu; and a reply's and a prompt's hover actions over
 //! their heads.
 
@@ -11,10 +12,12 @@ use rune::Runtime;
 
 use super::transcript::{long_seed, open, up};
 use super::{Case, plain};
-use crate::support::{TestApp, click, prompt, rect_in, right_click, settle};
+use crate::support::{Seed, TestApp, click, prompt, rect_in, right_click, settle};
+use crate::test_app::fixtures::tall_fork_origin;
 
-pub const CASES: [Case; 6] = [
+pub const CASES: [Case; 7] = [
     Case { name: "lane-long", seed: long_seed, setup: lane, shows: &["mark-lane", "jump-latest"], sidebar: false },
+    Case { name: "lane-fork-origin", seed: tall_fork, setup: fork_origin, shows: &["mark-lane", "tick-0"], sidebar: false },
     Case { name: "branch-frozen", seed: plain, setup: branch, shows: &["branch-banner"], sidebar: false },
     Case { name: "miss-hidden", seed: plain, setup: hidden, shows: &["miss-banner"], sidebar: false },
     Case { name: "turn-menu", seed: long_seed, setup: menu, shows: &["turn-menu", "turn-fork"], sidebar: false },
@@ -42,6 +45,21 @@ fn lane(app: &mut TestApp, _: (f32, f32)) {
     open(app, "long");
     mark(app, |k| matches!(k, TurnKind::User { .. }), 150);
     up(app, UP);
+}
+
+fn tall_fork() -> Seed {
+    Seed::new().copy(tall_fork_origin)
+}
+
+/// `lineage-family/fork-a`, its reply grown far taller than the window, from its top, its origin tick pressed.
+fn fork_origin(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "lineage-family/fork-a");
+    app.pump_until("the origin's mark", |rt| rt.state.transcript_view().lane().iter().any(|m| m.origin));
+    app.rt.update(|s, tx| s.jump_top(tx));
+    settle(&mut app.rt);
+    settle(&mut app.rt);
+    click(&mut app.rt, "tick-0");
+    settle(&mut app.rt);
 }
 
 /// The rewound branch's prompt opened, then shown on its branch.

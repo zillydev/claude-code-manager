@@ -1,8 +1,8 @@
 //! I8: the mark lane through Rune's real input, over bookmarks the app's own ToggleBookmark set: a tick per mark down
 //! the lane where its row sits, crowded ones merged and counted, a press landing on its message, ⌘] and ⌘[ stepping
 //! through the drawn marks in order and wrapping (and doing nothing from the find field), dimmed while find is open,
-//! a mode-hidden mark's tick leading to the hidden banner (the reader left where they were) and back, and no lane
-//! without marks.
+//! a mode-hidden mark's tick leading to the hidden banner (the reader left where they were) and back, a fork origin's
+//! tick sitting at and landing on its divider under a tall message, and no lane without marks.
 
 use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
@@ -14,6 +14,7 @@ use rune::{Cursor, Key, Mods, Runtime};
 
 use super::{long_in, opened};
 use crate::support::{NARROW, Seed, TestApp, click, cmd, cursor_over, elements, press, rect, settle};
+use crate::test_app::fixtures::tall_fork_origin;
 
 /// The open session with the turns `pick` names bookmarked through ToggleBookmark, once the lane holds them all.
 fn marked(mut app: TestApp, pick: impl Fn(&[Turn]) -> Vec<String>) -> TestApp {
@@ -256,6 +257,39 @@ fn a_mode_hidden_marks_tick_leads_to_the_hidden_banner_and_back_to_default() {
     let tv = rt.state.transcript_view();
     let landed = tv.rows().iter().find(|r| Some(r.key.as_str()) == tv.flashing()).map(|r| tv.turns()[r.turn].uuid.clone());
     assert_eq!(landed, Some(target), "the jump lands on the message once Default draws it");
+}
+
+/// `lineage-family/fork-a` with the reply it was cut after far taller than the window: the origin tick sits where the
+/// origin divider at the reply's end does, not at the reply's top, and a press from the top lands on that divider.
+#[test]
+fn a_fork_origins_tick_sits_at_and_lands_on_its_divider_under_a_tall_message() {
+    let mut app = opened(Seed::new().size(NARROW).copy(tall_fork_origin), "lineage-family/fork-a");
+    app.pump_until("the origin's mark", |rt| rt.state.transcript_view().lane().iter().any(|m| m.origin));
+    let rt = &mut app.rt;
+    rt.update(|s, tx| s.jump_top(tx));
+    settle(rt);
+    // The rows the top built report their layout on the next frame, whose poll places the ticks by them.
+    settle(rt);
+    let tv = rt.state.transcript_view();
+    let Some((i, m)) = tv.lane().iter().enumerate().find(|(_, m)| m.origin) else { panic!("no origin mark") };
+    let divider = tv.row_key(m.row).to_owned();
+    let Some(id) = divider.strip_prefix("origin:") else { panic!("the origin tick sits on {divider}, not the origin divider") };
+    let message = format!("turn:{id}");
+    assert!(elements(rt).has(&message) && !elements(rt).has(&divider), "the tall reply fills the top, its divider below");
+    let summed = tv.heights.tops(tv.rows(), tv.turns(), tv.version());
+    let h = rect(rt, "mark-lane")[3];
+    let y_of = |key: &str| tv.rows().iter().position(|r| r.key == key).map_or(0.0, |at| summed.tops[at] / summed.total * h);
+    let Some(tick) = tv.lane_ticks().iter().find(|t| t.marks.contains(&i)) else { panic!("no tick for it") };
+    let end = h - ccm_ui::tokens::transcript::LANE_TICK;
+    assert!((tick.y - y_of(&divider).min(end)).abs() < 0.5, "at the divider: {} vs {}", tick.y, y_of(&divider));
+    assert!(tick.y - y_of(&message) > MIN_GAP_PX, "well below the reply's top at {}: {}", y_of(&message), tick.y);
+    let drawn = drawn_ticks(rt).into_iter().find(|(k, _)| *k == format!("tick-{}", tick.marks[0])).map(|d| d.1);
+    assert!(drawn.is_some_and(|y| (y - tick.y).abs() < 0.5), "drawn at {drawn:?}, placed at {}", tick.y);
+    click(rt, &format!("tick-{}", tick.marks[0]));
+    settle(rt);
+    assert_eq!(rt.state.transcript_view().flashing(), Some(divider.as_str()), "the press lands on the divider");
+    let (view, row) = (rect(rt, "transcript-scroll"), rect(rt, &divider));
+    assert!(row[1] >= view[1] && row[1] + row[3] <= view[1] + view[3], "the divider shows whole: {row:?} in {view:?}");
 }
 
 #[test]

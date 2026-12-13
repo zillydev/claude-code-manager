@@ -1,5 +1,6 @@
 //! The mark lane beside the scroll: a mark per forked, bookmarked or fork-origin message, placed as far down the lane
-//! as its row sits by the height cache, merged into counted ticks where they crowd; none on a branch view (I8). Ticks
+//! as its row sits by the height cache (a fork's or fork origin's the divider under its message, a bookmark's the
+//! message's top), merged into counted ticks where they crowd; none on a branch view (I8). Ticks
 //! are placed again when the rows are built, the strip resizes or a row's measured height moves; each tick draws at a
 //! live offset, so a move that keeps the same merges never runs the view (the scroll path measures). ⌘]/⌘[ step through
 //! the drawn marks by `marks::step_target`, wrapping, and carry on from the last step while the view has not moved
@@ -7,19 +8,20 @@
 //! cache's tops both shift as rows above are measured while nothing on screen moves.
 
 use ccm_domain::appearance::Mode;
-use ccm_domain::marks::{LastStep, MIN_GAP_PX, STILL_PX, StepDir, mark_title, merge_ticks, step_target, turn_snippet};
+use ccm_domain::marks::{LastStep, MIN_GAP_PX, Mark, STILL_PX, StepDir, mark_title, merge_ticks, step_target, turn_snippet};
 use rune::Live;
 
-use super::TranscriptView;
+use super::{RowKind, TranscriptView};
 use crate::tokens::transcript::{LANE_TICK, LANE_W, MEASURE_SLOP};
 use crate::tokens::{Theme, size};
 
 /// A mark as the lane draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneMark {
-    /// The first row of the turn the tick sits on.
+    /// The row the tick sits on and a press lands on (`mark_row`).
     pub row: usize,
-    /// The marked message to jump to (a mode-hidden one's own, not the turn the tick sits on).
+    /// The marked message (a mode-hidden one's own, not the turn the tick sits on), which a press on a hidden mark jumps
+    /// to for its banner.
     pub target: String,
     pub hidden: bool,
     pub forks: usize,
@@ -91,7 +93,7 @@ impl TranscriptView {
         self.lane.drops.get(i)
     }
 
-    /// Where a press on a tick standing for `marks` goes: the first drawn one's message, else the first's.
+    /// The mark a press on a tick standing for `marks` jumps to (`jump_to_mark`): the first drawn one, else the first.
     pub fn tick_target(&self, marks: &[usize]) -> Option<&str> {
         let all = || marks.iter().filter_map(|&i| self.lane.marks.get(i));
         all().find(|m| !m.hidden).or_else(|| all().next()).map(|m| m.target.as_str())
@@ -106,9 +108,11 @@ impl TranscriptView {
     pub(super) fn place_lane(&mut self, mode: &Mode) {
         self.lane.marks.clear();
         if let Some(t) = self.transcript.as_ref().filter(|t| t.branch.is_none()) {
+            let mut above = 0;
             for m in &self.marks.marks {
                 let Some(&turn) = self.kept.get(m.at) else { continue };
-                let Some(row) = self.rows.iter().position(|r| r.turn == turn) else { continue };
+                let Some(row) = self.mark_row(m, turn).map(|r| r.max(above)) else { continue };
+                above = row;
                 let marked = t.turns.iter().find(|turn| turn.uuid == m.target);
                 let title = mark_title(m, &marked.map(turn_snippet).unwrap_or_default(), mode.name);
                 self.lane.marks.push(LaneMark {
@@ -123,6 +127,28 @@ impl TranscriptView {
             }
         }
         self.place_ticks();
+    }
+
+    /// The row mark `m` on drawn turn `turn` sits on: a bookmark's (forked from too or not) is the message's top, where
+    /// its flag draws; a fork's or fork origin's the divider row below the message, else the message's top. A mode-hidden
+    /// mark after a drawn one on the same turn may come out above that one's divider: `place_lane` holds each mark at or
+    /// below the one before, as `merge_ticks` needs its offsets ascending.
+    fn mark_row(&self, m: &Mark, turn: usize) -> Option<usize> {
+        // An orphan fork's `origin:head` heads the first turn under the same index, above the message's own row.
+        let message = self.rows.iter().position(|r| r.turn == turn && matches!(r.kind, RowKind::Turn(_)));
+        let first = message.or_else(|| self.rows.iter().position(|r| r.turn == turn))?;
+        if m.bookmarked {
+            return Some(first);
+        }
+        let id = self.rows.get(first)?.id.as_str();
+        let divider = |kind: &str| {
+            let key = format!("{kind}:{id}");
+            self.rows.iter().skip(first).position(|r| r.key == key).map(|i| first + i)
+        };
+        // A hidden fork's chips are not drawn at the turn its tick borrows; an origin's divider is.
+        let forks = (!m.forks.is_empty() && !m.hidden).then(|| divider("forks")).flatten();
+        let origin = || m.origin.is_some().then(|| divider("origin")).flatten();
+        Some(forks.or_else(origin).unwrap_or(first))
     }
 
     /// The strip laid out `h` tall; true when its ticks merge differently, which only a view run draws.
@@ -167,7 +193,8 @@ impl TranscriptView {
         regrouped
     }
 
-    /// The message ⌘] (`Next`) or ⌘[ (`Prev`) goes to from where the view is: the drawn marks in order, wrapping.
+    /// The mark ⌘] (`Next`) or ⌘[ (`Prev`) goes to (`jump_to_mark`) from where the view is: the drawn marks in order,
+    /// wrapping.
     pub(super) fn step_mark(&mut self, dir: StepDir) -> Option<String> {
         let drawn: Vec<&LaneMark> = self.lane.marks.iter().filter(|m| !m.hidden).collect();
         let summed = self.heights.tops(&self.rows, self.turns(), self.version);

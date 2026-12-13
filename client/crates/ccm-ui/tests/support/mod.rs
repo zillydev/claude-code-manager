@@ -30,7 +30,7 @@ use ccm_domain::{SessionId, SessionRow};
 use ccm_ui::State;
 use rune::{App, Env, Runtime};
 
-pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages};
+pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages, session_file};
 pub use replay::{For, Replay};
 pub use shared_append::append;
 
@@ -654,14 +654,6 @@ impl Drop for TestApp {
     fn drop(&mut self) {
         self.backend.shutdown();
     }
-}
-
-/// Where session `id`'s file lies under `root`'s Claude projects.
-pub fn session_file(root: &Path, id: &str) -> PathBuf {
-    let projects = root.join("claude/projects");
-    let dirs = std::fs::read_dir(&projects).unwrap_or_else(|e| panic!("{}: {e}", projects.display()));
-    let found = dirs.filter_map(Result::ok).map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
-    found.unwrap_or_else(|| panic!("no file for {id} under {}", projects.display()))
 }
 
 /// Moves session `id`'s file under `root` to the folder `cwd` (made on disk), as if it had been run there: a second

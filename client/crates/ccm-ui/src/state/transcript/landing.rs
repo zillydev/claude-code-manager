@@ -1,5 +1,5 @@
 //! Where an opened transcript lands and where a jump lands: the bottom of a session just opened, a jumped-to message
-//! (or the banner saying why the drawn rows miss it), and the row a mode switch keeps in place.
+//! or lane mark's row (or the banner saying why the drawn rows miss it), and the row a mode switch keeps in place.
 
 use ccm_domain::jump::{self, Located};
 
@@ -10,6 +10,19 @@ impl TranscriptView {
     pub(super) fn jump_to(&mut self, message: String) {
         self.land = Some(Land::Message(message));
         self.miss = None;
+    }
+
+    /// Asks to land on lane mark `target`'s row, where its tick sits; a mode-hidden mark's message instead, whose miss
+    /// the banner explains.
+    pub(super) fn jump_to_mark(&mut self, target: String) {
+        let mark = self.lane().iter().find(|m| m.target == target && !m.hidden);
+        match mark.and_then(|m| self.rows.get(m.row)).map(|r| r.key.clone()) {
+            Some(key) => {
+                self.land = Some(Land::Mark { key, message: target });
+                self.miss = None;
+            }
+            None => self.jump_to(target),
+        }
     }
 
     /// A missed jump looks again once what draws changed: a message drawn now is jumped to (true), and one still
@@ -45,6 +58,10 @@ impl TranscriptView {
                 return Some(next.map_or(Landing::Bottom, |r| Landing::Keep(r.key.clone(), 0.0)));
             }
             Land::Message(message) => message,
+            Land::Mark { key, message } => match self.rows.iter().position(|r| r.key == key) {
+                Some(at) => return Some(Landing::Row(at)),
+                None => message,
+            },
         };
         match jump::locate(&message, &t.turns, &self.kept) {
             Located::Drawn(at) => {

@@ -26,6 +26,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Session queries count explicit nonzero Agy shell exits.** The commands view separates the recorded tool error from the process exit code. Missing exit codes stay unknown.
 
+- **A fork's ⮌ and ⑂ marks beside the scrollbar point at the fork divider.** The mark sits level with the "forked from here" divider at the end of its message, and clicking it scrolls to that divider instead of the top of the message. A bookmarked message's mark still points at the message itself.
 - **Clicking outside the model menu closes it.** A click anywhere else in the window closes the menu opened with ⌥P or the model chip and still does what it would have done: Stop stops the turn, and a click in the message box moves the cursor there. Clicking the chip again closes the menu, and clicks inside it leave it open. Scrolling leaves it open.
 - **A clean delete no longer leaves a "Deleted N sessions." banner over the session list.** Deleted sessions simply leave the list; the banner appears only when a session was not deleted or the delete has a warning, and the next delete clears it.
 - **Newly released models appear in the model picker without starting a session.** The saved model list shows at once. The first time you need a provider after launch, CCM asks its CLI again in the background. Any new models appear in the picker, and the CLI’s current default model is used for sessions where you haven’t picked one.

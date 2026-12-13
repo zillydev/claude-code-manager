@@ -11,6 +11,7 @@ use super::rows::Gap;
 use super::{FoldKey, Land, Landing, Part, RowKind, Sources, TranscriptView};
 use crate::views::transcript::ctx::RowCtx;
 
+mod lane;
 mod live;
 
 fn sid(n: u32) -> SessionId {
