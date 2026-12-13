@@ -1,5 +1,5 @@
 //! Settings' controls: a labelled row, a segmented choice, a row of
-//! tiles, checkboxes, the font size stepper, a picker that opens a drawn menu, and a text field saved on Return or
+//! tiles, checkboxes, a number's stepper, a picker that opens a drawn menu, and a text field saved on Return or
 //! blur. Each press saves the whole document at once.
 
 use ccm_domain::backend::settings::Config;
@@ -9,7 +9,6 @@ use super::super::parts::{button, field as text_field, glyph};
 use crate::state::settings::on_setting_key;
 use crate::state::{Menu, State, TextSetting};
 use crate::tokens::glyphs::{CHECK, MINUS, PLUS};
-use crate::tokens::typography::base_size;
 use crate::tokens::{Theme, Tone, ems, radii, size};
 
 /// One of a choice's options: its stored value and its name.
@@ -95,26 +94,36 @@ pub(super) fn checkbox(key: &str, label: &str, on: bool, flip: fn(&mut Config), 
         .child(mark)
 }
 
-/// Font size: bordered − and + step it within the range Settings stores.
-pub(super) fn stepper(c: &Config, t: &Theme) -> El {
-    let points = base_size(&c.typography);
-    let step =
-        |by: i32| move |s: &mut State| s.save_settings(|c| c.typography.font_size = c.typography.font_size.saturating_add_signed(by));
+/// A number Settings stores: bordered − and + labelled `less` and `more` apply `step` with −1 and 1 (the save clamps it
+/// to its range), around `shown`, `value_w` wide.
+pub(super) struct Stepper {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub less: &'static str,
+    pub more: &'static str,
+    pub shown: String,
+    pub value_w: f32,
+    pub step: fn(&mut Config, i32),
+}
+
+pub(super) fn stepper(spec: Stepper, t: &Theme) -> El {
+    let Stepper { key, label, less, more, shown, value_w, step } = spec;
+    let by = move |by: i32| move |s: &mut State| s.save_settings(|c| step(c, by));
     let edge = t.em(ems::STEP);
-    let button_ = |key: &str, label: &str, i| {
+    let button_ = |key: String, label: &str, i| {
         button(row().key(key).label(label).size(edge, edge).center().radius(radii::CONTROL).border(size::BORDER, t.p.border))
             .hover_border(t.p.accent)
             .child(glyph(i, size::META_ICON).color(t.p.muted))
     };
     row()
-        .key("font-size")
+        .key(key)
         .role("group")
-        .label("Font size")
+        .label(label)
         .gap(t.space.sm)
         .center_y()
-        .child(button_("font-size-down", "Smaller text", &MINUS).on_press(step(-1)))
-        .child(text(format!("{points} pt")).key("value").w(t.em(ems::STEP_VALUE)).align(Align::Center).font(t.font.control).color(t.p.text))
-        .child(button_("font-size-up", "Larger text", &PLUS).on_press(step(1)))
+        .child(button_(format!("{key}-down"), less, &MINUS).on_press(by(-1)))
+        .child(text(shown).key("value").w(value_w).align(Align::Center).font(t.font.control).color(t.p.text))
+        .child(button_(format!("{key}-up"), more, &PLUS).on_press(by(1)))
 }
 
 /// A bordered button showing `shown` that opens `menu` under it, keyed as the menu anchors; `set` draws it in the

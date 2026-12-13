@@ -3,6 +3,7 @@
 
 use ccm_domain::backend::settings::Config;
 use ccm_ui::State;
+use ccm_ui::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 use rune::{Key, Mods, Runtime};
 
 use crate::support::{
@@ -91,6 +92,8 @@ fn every_control_saves_the_whole_document() {
     saves(&mut app, "density-comfortable", |c| c.typography.density = "comfortable".into());
     saves(&mut app, "reading-wide", |c| c.ui.reading_column = "wide".into());
     saves(&mut app, "setting-sidebar-collapsed", |c| c.ui.sidebar_collapsed = true);
+    saves(&mut app, "sidebar-width-up", |c| c.ui.sidebar_width = 340);
+    saves(&mut app, "sidebar-width-down", |c| c.ui.sidebar_width = 320);
     pick(&mut app, "settings-default-mode", "Inputs", |c| c.appearance.default_mode = "inputs".into());
     pick(&mut app, "settings-ui-font", "Inter", |c| c.typography.ui_font = "inter".into());
     pick(&mut app, "settings-default-project", "core", |c| c.ui.default_project = "name:core".into());
@@ -171,6 +174,24 @@ fn the_font_size_stops_at_its_range() {
     assert_eq!(elements(&app.rt).text_in("font-size", "value"), Some("18 pt"));
     let config = app.config.clone();
     app.pump_until("18 pt saved", move |_| ccm_core::persist::ConfigStore::new(config.config_json()).load().typography.font_size == 18);
+}
+
+#[test]
+fn the_sidebar_width_stops_at_the_range_a_drag_has() {
+    let mut app = opened(ROOMY);
+    for _ in 0..16 {
+        click(&mut app.rt, "sidebar-width-up");
+    }
+    assert_eq!(app.rt.state.config().ui.sidebar_width, SIDEBAR_MAX);
+    assert_eq!(elements(&app.rt).text_in("sidebar-width", "value"), Some("600 pt"));
+    for _ in 0..24 {
+        click(&mut app.rt, "sidebar-width-down");
+    }
+    assert_eq!(app.rt.state.config().ui.sidebar_width, SIDEBAR_MIN);
+    let config = app.config.clone();
+    app.pump_until("200 pt saved", move |_| {
+        ccm_core::persist::ConfigStore::new(config.config_json()).load().ui.sidebar_width == SIDEBAR_MIN
+    });
 }
 
 #[test]

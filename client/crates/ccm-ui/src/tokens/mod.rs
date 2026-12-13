@@ -139,9 +139,10 @@ pub mod ems {
     pub const PICKER_MAX: f32 = 12.0;
     pub const BINARY_FIELD: f32 = 13.0;
     pub const FONT_FIELD: f32 = 11.0;
-    /// The font size stepper's buttons (`w-6 h-6`) and its value (`w-10`).
+    /// A Settings stepper's buttons (`w-6 h-6`), the font size's value (`w-10`) and the sidebar width's (`w-14`).
     pub const STEP: f32 = 1.5;
     pub const STEP_VALUE: f32 = 2.5;
+    pub const STEP_VALUE_WIDE: f32 = 3.5;
 }
 
 /// The most lines a find hit's snippet wraps to.

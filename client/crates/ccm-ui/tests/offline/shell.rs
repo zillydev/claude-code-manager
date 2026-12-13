@@ -8,8 +8,7 @@ use ccm_ui::state::Tab;
 use rune::Runtime;
 
 use crate::support::{
-    INTERRUPT, Seed, TALL, TestApp, click, cmd, cmd_shift, elements, escape, focused, inbox, stoppable, stops_reach, stored_settings,
-    type_text,
+    INTERRUPT, Seed, TALL, TestApp, click, cmd, cmd_shift, elements, escape, focused, inbox, stoppable, stops_reach, type_text,
 };
 
 /// `inbox/login`'s turn running until a Stop, with `inbox`'s tags for the find field to offer.
@@ -110,36 +109,25 @@ fn a_pane_keeps_its_state_across_switches() {
 }
 
 #[test]
-fn cmd_b_collapses_the_sidebar_and_brings_it_back_and_remembers_it() {
+fn cmd_b_collapses_the_sidebar_and_brings_it_back() {
     let mut app = Seed::new().empty().start();
-    // Every write landed once the file holds what the window holds.
-    let saved = |app: &mut TestApp, collapsed: bool| {
-        let config = app.config.clone();
-        let stored = move |rt: &Runtime<State>| {
-            let file = ccm_core::persist::ConfigStore::new(config.config_json()).load();
-            rt.state.config() == &file && file.ui.sidebar_collapsed == collapsed
-        };
-        app.pump_until("the saved sidebar", stored);
-        stored_settings(app).ui.sidebar_collapsed
-    };
+    let collapsed = |app: &TestApp| app.rt.state.sidebar.collapsed;
     cmd(&mut app.rt, 'b');
     let tree = elements(&app.rt);
     assert!(!tree.has("sidebar") && !tree.has("sidebar-handle"));
     assert!(tree.has("sidebar-rail") && tree.has("sidebar-expand"), "a rail keeps the way back");
-    assert!(saved(&mut app, true));
-    app.pump_until("the stored settings back", |rt| rt.state.config().ui.sidebar_collapsed);
+    assert!(collapsed(&app));
     click(&mut app.rt, "sidebar-expand");
     assert!(elements(&app.rt).has("sidebar"));
-    assert!(!saved(&mut app, false));
+    assert!(!collapsed(&app));
     cmd(&mut app.rt, 'b');
-    assert!(saved(&mut app, true));
     cmd(&mut app.rt, '4');
     assert_eq!(panes(&app.rt), [Tab::Open], "a tab shortcut brings a collapsed sidebar back");
-    assert!(!saved(&mut app, false));
+    assert!(!collapsed(&app));
     cmd(&mut app.rt, '1');
     click(&mut app.rt, "sidebar-collapse");
     assert!(!elements(&app.rt).has("sidebar"), "the button beside the name box hides it too");
-    assert!(saved(&mut app, true));
+    assert!(collapsed(&app));
 }
 
 #[test]

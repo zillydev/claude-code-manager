@@ -36,6 +36,7 @@ mod session_select;
 mod settings;
 mod settings_live;
 mod shell;
+mod sidebar_windows;
 mod support;
 #[path = "../support/mod.rs"]
 mod test_app;
