@@ -198,7 +198,6 @@ fn details_name_the_rollout_the_cli_s_version_and_copy_the_bare_id() {
     let life = tree.texts_under("details-facts").join(" ");
     assert!(life.contains("0 cache-w"), "Codex measures its cache writes: {life}");
     let id = app.sid("codex-fork");
-    assert_eq!(ccm_ui::state::resume_command(Provider::Codex, &id), format!("codex resume {id}"), "what the read-only banner names");
     click(&mut app.rt, "details-copy-id");
     assert_eq!(board.text().map(|t| t.to_string()), Some(id.to_string()), "copy takes the bare id, as for every CLI");
 }

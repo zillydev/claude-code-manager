@@ -3,7 +3,7 @@
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::naming::{UNTITLED, truncate_title};
-use ccm_domain::{Provider, SessionId, SessionRow, SessionState};
+use ccm_domain::{SessionId, SessionRow, SessionState};
 
 use super::catalog::{Data, Retitle};
 use crate::tokens::glyphs::Status;
@@ -49,15 +49,6 @@ pub fn state_status(state: SessionState) -> Status {
         SessionState::Running => Status::Running,
         SessionState::AwaitingInput => Status::Waiting,
         SessionState::Idle => Status::Idle,
-    }
-}
-
-/// The shell command that resumes `id` in its CLI, as the fork banner shows and copies it.
-pub fn resume_command(provider: Provider, id: &SessionId) -> String {
-    match provider {
-        Provider::Claude => format!("claude --resume {id}"),
-        Provider::Agy => format!("agy --conversation {id}"),
-        Provider::Codex => format!("codex resume {id}"),
     }
 }
 

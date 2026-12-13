@@ -10,7 +10,7 @@ use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
 
 use super::parts::{menu_surface, mono_provider, small_button};
 use crate::list::paths::abbreviate;
-use crate::state::{Copied, State, keys};
+use crate::state::{State, keys};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, Tone, radii, size};
 
@@ -22,7 +22,7 @@ pub const HEADER: &str = "session-header";
 pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let r = s.active()?;
     let p = t.p;
-    let says = if s.copied(Copied::SessionId) { "copied ✓" } else { "copy" };
+    let says = if s.session_id_copied() { "copied ✓" } else { "copy" };
     let copy = small_button("details-copy-id", says, &format!("Copy session id: {}", r.id), t)
         .on_press(|s: &mut State, tx: &mut Tx| s.copy_session_id(tx));
     let id =

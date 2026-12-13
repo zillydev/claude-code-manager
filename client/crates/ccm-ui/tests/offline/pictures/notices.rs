@@ -1,7 +1,7 @@
 //! The notices' picture cases: a refused link and a failed load (a rename the Manager could not save) over the main
 //! pane; the chat dock's notice for a server error; the line under a command the CLI does not list, with Send anyway; a
-//! fork made here under its banner and one its read-only folder refused; and the banner of a jump that missed onto a
-//! rewound branch.
+//! fork made here, opened with no notice over its rows, and one its read-only folder refused; and the banner of a jump
+//! that missed onto a rewound branch.
 
 use ccm_domain::SessionState::Idle;
 use ccm_ui::state::open_url;
@@ -19,7 +19,7 @@ pub const CASES: [Case; 8] = [
     Case { name: "load-error", seed: inbox, setup: load_error, shows: &["load-error", "bookmark-list"], sidebar: true },
     Case { name: "chat-server-error", seed: server_error, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
     Case { name: "chat-refused", seed: hosted, setup: refused, shows: &["chat-line", "line-send-anyway", "line-dismiss"], sidebar: false },
-    Case { name: "fork-banner", seed: copied, setup: fork, shows: &["fork-banner", "fork-dismiss"], sidebar: false },
+    Case { name: "fork-opened", seed: copied, setup: fork, shows: &["fork-marker"], sidebar: false },
     Case { name: "fork-error", seed: copied, setup: fork_refused, shows: &["fork-error"], sidebar: false },
     Case { name: "miss-branch", seed: plain, setup: missed, shows: &["miss-banner", "miss-branch"], sidebar: false },
     Case { name: "miss-branch-dismissed", seed: plain, setup: missed_dismissed, shows: &["transcript-scroll"], sidebar: false },
@@ -71,13 +71,17 @@ fn refused(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
-/// Fork from here on `inbox/login`'s reply, from its right-click menu.
+/// Fork from here on `inbox/login`'s reply, from its right-click menu, until the fork is open: the source's own
+/// `fork-marker` (its forks) can draw before the window moves to the fork.
 fn fork(app: &mut TestApp, _: (f32, f32)) {
     open(app, "inbox/login");
+    let from = app.id("inbox/login").to_owned();
     let row = format!("turn:{}", reply("inbox/login", 0));
     right_click(&mut app.rt, &row);
     click(&mut app.rt, "turn-fork");
-    app.pump_until("the fork's banner", |rt| crate::support::elements(rt).has("fork-banner"));
+    app.pump_until("the fork", |rt| {
+        rt.state.active_id().is_some_and(|s| s.as_str() != from) && !rt.state.transcript_view().turns().is_empty()
+    });
     settle(&mut app.rt);
 }
 

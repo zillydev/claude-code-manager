@@ -1,13 +1,11 @@
 //! The notices round the transcript. Under the header: a branch view's frozen banner with `Back to current branch`, and
 //! a jump that missed (a message the mode hides, with `Show in Default mode`; one on a rewound branch, with `Show this
-//! branch`). At the top of the transcript: the session this window's fork just made, with its resume command to copy,
-//! or why the fork failed.
+//! branch`). At the top of the transcript: why this window's last fork failed.
 
 use ccm_domain::jump::Located;
-use rune::{El, Tx, col, row, text};
+use rune::{El, col, row, text};
 
-use crate::state::{Copied, State, resume_command};
-use crate::tokens::transcript::BOTTOM_RULE;
+use crate::state::State;
 use crate::tokens::{Theme, radii, size};
 use crate::views::parts::button;
 
@@ -36,47 +34,10 @@ pub fn banners(s: &State, t: &Theme) -> Vec<El> {
     out
 }
 
-/// What this window's last fork came to, over the open session's first row: the session it made (while open), or
-/// why it failed (while its source is open).
-pub fn fork(s: &State, t: &Theme) -> Option<El> {
-    let p = t.p;
-    if let Some(why) = s.fork_failed() {
-        return Some(text(why.to_owned()).key("fork-error").wrap().w_full().font(t.font.t.meta).color(p.danger).pb(t.space.sm));
-    }
-    let r = s.fork_made().and_then(|id| s.data().row(id))?;
-    let done = text("✓ New session created").font(t.font.t.bubble).color(p.assistant);
-    let head = row().w_full().justify_between().center_y().child(done).child(dismiss("fork-dismiss", t).on_press(State::dismiss_fork));
-    let command = text(resume_command(r.provider, &r.id))
-        .key("fork-command")
-        .selectable(true)
-        .selection_color(p.text_selection)
-        .font(t.font.t.meta)
-        .color(p.text);
-    let code = col()
-        .key("fork-command-box")
-        .grow(size::FILL)
-        .min_w(size::ZERO)
-        .px(t.space.sm)
-        .py(t.space.xs)
-        .radius(radii::CONTROL)
-        .border(size::BORDER, p.border)
-        .fill(p.bg)
-        .scroll_x()
-        .child(command);
-    let copy = action("fork-copy", if s.copied(Copied::Resume) { "copied ✓" } else { "copy" }, t)
-        .on_press(|s: &mut State, tx: &mut Tx| s.copy_resume(tx));
-    let line = row().w_full().pt(t.space.xs).gap(t.space.sm).center_y().child(code).child(copy);
-    let boxed = col()
-        .key("fork-banner")
-        .role("status")
-        .w_full()
-        .px(t.space.lg)
-        .py(t.space.md)
-        .fill(p.surface)
-        .border_sides(BOTTOM_RULE, p.accent)
-        .child(head)
-        .child(line);
-    Some(boxed)
+/// Why this window's last fork failed, over the open session's first row while its source is open.
+pub fn fork_failed(s: &State, t: &Theme) -> Option<El> {
+    let why = s.fork_failed()?;
+    Some(text(why.to_owned()).key("fork-error").wrap().w_full().font(t.font.t.meta).color(t.p.danger).pb(t.space.sm))
 }
 
 /// A banner's box (`mx-4 mb-2 px-3 py-2 rounded border`, the border in the accent for an `accent` one): what it says,

@@ -88,7 +88,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| s.transcript_at_bottom(at))
         .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_viewport(rect, tx))
-        .children(banners::fork(s, t).map(|b| fork_slot(b, t)))
+        .children(banners::fork_failed(s, t).map(|b| fork_slot(b, t)))
         .child(rows);
     let pane_w = tv.scroll.viewport().map_or(size::ZERO, |v| v[2]);
     let jump = jump::buttons(tv.scroll.buttons(), t.jump_right(pane_w, shows_lane), &cx);
@@ -105,7 +105,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .children(jump)
 }
 
-/// The fork banner as the reading column's first piece, above the rows' own top padding.
+/// The fork's failure as the reading column's first piece, above the rows' own top padding.
 fn fork_slot(banner: El, t: &Theme) -> El {
     let slot = col().key("fork-slot").w_full().px(t.jump_room()).pt(t.chat().pad_top).child(banner);
     match t.reading_w {

@@ -189,7 +189,7 @@ fn forked(app: &mut TestApp, other: &mut Runtime<State>, from: &str) -> ccm_doma
 }
 
 /// Fork from here on the reply, its menu opened by `menu`, in one of two windows on the session: the fork opens in the
-/// asking window alone, tagged as its source, cut at the reply's fork line.
+/// asking window alone, tagged as its source, cut at the reply's fork line, with no notice over its rows.
 fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<State>, &str)) {
     let tags = vec!["infra".to_owned()];
     let tagged = tags.clone();
@@ -213,17 +213,12 @@ fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<State>, &str)) {
         doc.sessions.get(made.as_str()).is_some_and(|m| m.tags == tags)
     };
     app.pump_until("its source's tags", has_tags);
-    assert!(elements(&app.rt).has("fork-banner"), "✓ New session created");
-    assert!(elements(&app.rt).texts_under("fork-banner").iter().any(|t| t.contains(made.as_str())), "with its resume command");
-    assert!(!elements(&other).has("fork-banner"), "the other window says nothing of it");
-    let board = rune::clipboard::memory();
-    app.rt.use_clipboard(&board);
-    click(&mut app.rt, "fork-copy");
-    let resume = app.rt.state.active().map(|r| ccm_ui::state::resume_command(r.provider, &r.id));
-    assert_eq!(board.text().map(|t| t.to_string()), resume, "the banner's copy is the resume command");
-    assert_eq!(elements(&app.rt).texts_under("fork-copy").first().copied(), Some("copied ✓"));
-    click(&mut app.rt, "fork-dismiss");
-    assert!(!elements(&app.rt).has("fork-banner"));
+    let tree = elements(&app.rt);
+    assert!(tree.has(&format!("open:{from}")), "the fork opens on its own transcript, its cut naming its source");
+    assert!(!tree.has("fork-slot"), "and nothing over its first row");
+    let said = tree.texts_under("transcript");
+    assert!(!said.iter().any(|t| t.contains("New session created") || t.contains("--resume")), "no resume card: {said:?}");
+    assert!(!elements(&other).has("fork-slot"), "the other window says nothing of it");
 }
 
 #[test]

@@ -43,7 +43,6 @@ use ccm_domain::{SessionId, SessionRow, WindowKey};
 use rune::ColorScheme;
 
 pub use catalog::{Data, Deleted, Failure, Preview, Versions};
-pub use details::Copied;
 pub use editors::{Edit, Editor, EditorState};
 pub use find::{FindState, ResultRow};
 pub use find_bar::{FindBar, Toggle};
@@ -51,7 +50,7 @@ pub use guard::{Closing, Guard};
 pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url, quit_request};
 pub use hosts::OpenHost;
 pub use menus::{Menu, MenuItem, MenuState, Pick};
-pub use names::{TitleStatus, display_name, resume_command, row_tokens_label, state_status, status, title_status};
+pub use names::{TitleStatus, display_name, row_tokens_label, state_status, status, title_status};
 pub use overlays::{Layer, Overlays, Surface};
 pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
@@ -128,9 +127,9 @@ pub struct State {
     transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
     link_refused: Option<String>,
-    /// The session's id or resume command went to the clipboard: for a moment, its `copy` says so.
-    copied: Option<moment::Moment<Copied>>,
-    /// The fork this window asked for, and what came of the last one.
+    /// The session's id went to the clipboard: for a moment, its `copy` says so.
+    copied: Option<moment::Moment<()>>,
+    /// The forks this window asked for, and why the last one failed.
     fork: fork::Forking,
     /// Copy as image: the capture running, and for a moment how the last one went.
     capture: capture::Capture,

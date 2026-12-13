@@ -1,6 +1,6 @@
 //! Fork from here: `Event::Forked` reaches every window, so each fork carries an ask number and only the window that
-//! asked opens the session its answer names (I10), tags it with its source's tags (an alias, a note and bookmarks are
-//! not inherited) and shows its resume command until dismissed or the next fork. A failure shows in that window alone.
+//! asked opens the session its answer names (I10) and tags it with its source's tags (an alias, a note and bookmarks
+//! are not inherited). A failure shows in that window alone, until the next fork.
 
 use std::sync::Arc;
 
@@ -14,8 +14,6 @@ use super::State;
 pub struct Forking {
     /// Forks asked for and not yet answered, oldest first.
     pending: Vec<Pending>,
-    /// The session the last fork made: its banner shows while it is open.
-    made: Option<SessionId>,
     /// Why the last fork failed, shown while its source is open.
     failed: Option<(SessionId, String)>,
 }
@@ -38,7 +36,7 @@ impl State {
         let at_message = turn.fork_uuid.clone().unwrap_or_else(|| turn.uuid.clone());
         let ask = self.shared.next_number();
         self.fork.pending.push(Pending { ask, from: from.clone(), row: row.to_owned() });
-        (self.fork.made, self.fork.failed) = (None, None);
+        self.fork.failed = None;
         self.shared.send(Command::Fork { session: from, at_message, ask });
     }
 
@@ -47,20 +45,10 @@ impl State {
         self.fork.pending.iter().any(|p| p.row == row)
     }
 
-    /// The fork this window made, while it is the open session.
-    pub fn fork_made(&self) -> Option<&SessionId> {
-        self.fork.made.as_ref().filter(|made| self.active.as_ref() == Some(*made))
-    }
-
     /// Why this window's last fork failed, while its source is open.
     pub fn fork_failed(&self) -> Option<&str> {
         let (from, why) = self.fork.failed.as_ref()?;
         (self.active.as_ref() == Some(from)).then_some(why.as_str())
-    }
-
-    pub fn dismiss_fork(&mut self) {
-        self.fork.made = None;
-        self.fork.failed = None;
     }
 
     /// The catalog's outcomes moved: each of this window's forks now answered opens here with its source's tags, or
@@ -77,7 +65,7 @@ impl State {
                     if !tags.is_empty() {
                         self.shared.edit_meta(MetaCommand::SetTags { session: made.clone(), tags });
                     }
-                    (self.fork.made, self.fork.failed) = (Some(made.clone()), None);
+                    self.fork.failed = None;
                     self.select(made);
                 }
                 Some(Err(why)) => self.fork.failed = Some((p.from, why.clone())),
