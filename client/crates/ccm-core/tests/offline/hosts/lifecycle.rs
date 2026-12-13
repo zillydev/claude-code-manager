@@ -181,7 +181,7 @@ fn a_refused_send_drops_its_row_and_hands_its_text_back_to_the_box() {
     let refused = h.send(&s, MAIN, "refactor X");
     let events = h.chats(&s);
     let at = events.iter().position(|e| *e == ChatEvent::Prompt { prompt: refused.clone(), stage: PromptStage::Cancelled });
-    let back = ChatEvent::Returned { texts: vec!["refactor X".into()], prompts: vec![refused] };
+    let back = ChatEvent::Returned { returned: vec!["refactor X".to_owned().into()], prompts: vec![refused] };
     assert!(at.is_some_and(|at| events.get(at + 1) == Some(&back)), "the row goes, then its text comes back: {events:#?}");
     assert!(h.refusals(&s).iter().any(|(what, why)| what == "send" && why.contains("is known")), "{:?}", h.refusals(&s));
 }

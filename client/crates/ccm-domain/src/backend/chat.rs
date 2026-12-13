@@ -25,6 +25,25 @@ pub struct ImageAttachment {
     pub base64: String,
 }
 
+/// A prompt that never ran, as it goes back to the composer: its text (blank for an image alone) and its images.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedPrompt {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+}
+
+impl From<String> for ReturnedPrompt {
+    fn from(text: String) -> ReturnedPrompt {
+        ReturnedPrompt { text, images: Vec::new() }
+    }
+}
+
+/// The texts of `returned`, in order.
+pub fn returned_texts(returned: &[ReturnedPrompt]) -> Vec<String> {
+    returned.iter().map(|r| r.text.clone()).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChatCommand {
@@ -353,11 +372,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         questions: Vec<AsyncQuestion>,
     },
-    /// Prompts that never ran, oldest first: they go back into the composer, ahead of its draft. `prompts` names
-    /// each text's prompt where the host knows it (one per text, in order), so the text goes to the box that sent or
-    /// asked for it; texts kept on disk name none.
+    /// Prompts that never ran, oldest first: their texts go back into the composer ahead of its draft, their images
+    /// onto its attachments. `prompts` names each one's prompt where the host knows it (one per returned prompt, in
+    /// order), so it goes to the box that sent or asked for it; prompts kept on disk name none.
     Returned {
-        texts: Vec<String>,
+        returned: Vec<ReturnedPrompt>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prompts: Vec<PromptId>,
     },

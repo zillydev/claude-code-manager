@@ -18,7 +18,7 @@ mod tests;
 pub use compose::{Direction, Recall, RecallStep, Timed, history_entries, recall_step, return_to_box, session_prompts};
 pub use reducer::Queue;
 
-use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
+use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId, ReturnedPrompt};
 use crate::session::Provider;
 
 /// How many of the running turn's prompts an interrupt names (Claude's `for_user_message_uuids`).
@@ -146,6 +146,7 @@ pub enum QueueEffect {
     SendNow,
     /// `DriverInput::Withdraw` (Claude's `cancel_async_message`).
     Withdraw { prompt: PromptId },
-    /// These prompts never ran: their texts, oldest first, already joined ahead of the draft (`ChatEvent::Returned`).
-    ReturnToComposer { prompts: Vec<PromptId>, texts: Vec<String> },
+    /// These prompts never ran: their texts and images, oldest first, the texts already joined ahead of the draft
+    /// (`ChatEvent::Returned`).
+    ReturnToComposer { prompts: Vec<PromptId>, returned: Vec<ReturnedPrompt> },
 }

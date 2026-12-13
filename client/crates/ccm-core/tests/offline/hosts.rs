@@ -27,7 +27,7 @@ use ccm_core::agy::steps::conversation_db;
 use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::{InfoStore, PendingStore, ReturnedStore};
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, ModelChoice, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, ModelChoice, PromptId, ReturnedPrompt};
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use ccm_domain::{Command, Event};
 
@@ -177,9 +177,16 @@ impl Harness {
 
     /// The texts of every `Returned` `session` heard so far.
     pub fn returned_texts(&mut self, session: &SessionId) -> Vec<String> {
-        let texts =
-            self.chats(session).into_iter().filter_map(|e| if let ChatEvent::Returned { texts, .. } = e { Some(texts) } else { None });
-        texts.flatten().collect()
+        self.returned_prompts(session).into_iter().map(|r| r.text).collect()
+    }
+
+    /// Every prompt `session`'s `Returned`s handed back so far.
+    pub fn returned_prompts(&mut self, session: &SessionId) -> Vec<ReturnedPrompt> {
+        let back = self
+            .chats(session)
+            .into_iter()
+            .filter_map(|e| if let ChatEvent::Returned { returned, .. } = e { Some(returned) } else { None });
+        back.flatten().collect()
     }
 
     /// The refusals `session` heard so far: `(what, reason)`.

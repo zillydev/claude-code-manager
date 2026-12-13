@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{PromptId, ReturnedPrompt};
 use ccm_domain::session::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +116,7 @@ impl PendingStore {
             for e in dead {
                 match e.folder {
                     Some(folder) => folders.entry(folder).or_default().push(e.text),
-                    None => texts.push((Some(e.prompt), e.text)),
+                    None => texts.push((Some(e.prompt), ReturnedPrompt::from(e.text))),
                 }
             }
             if let Ok(session) = SessionId::new(id.clone()) {

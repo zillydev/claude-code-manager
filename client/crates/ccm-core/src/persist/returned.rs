@@ -1,7 +1,8 @@
-//! `returned.json`: texts of prompts Claude never read, kept per session when hosts are torn down with no window to
-//! take them back (`{"<session>": ["text", …]}`), and handed to the session's composer when it is next shown. A text
-//! whose prompt is known names it (`{"prompt": "<id>", "text": "…"}`), so a crash recovery finding the prompt still
-//! pending, or run again, keeps it once. The ids
+//! `returned.json`: prompts Claude never read, kept per session when hosts are torn down with no window to take them
+//! back, and handed to the session's composer when it is next shown. A text alone is kept as a string
+//! (`{"<session>": ["text", …]}`); a prompt with images keeps them beside its text (`{"text": "…", "images": […]}`);
+//! one whose prompt is known names it (`{"prompt": "<id>", "text": "…"}`, with its `images` if any), so a crash
+//! recovery finding the prompt still pending, or run again, keeps it once. The ids
 //! of every prompt handed back to a box live beside it in `<stem>-prompts.json` (`{"<session>": ["<prompt id>", …]}`)
 //! until a host of the session has made sure its CLI never runs them on its own (Codex, whose queue outlives its
 //! process); a host that ends before it could leaves them for the next. While `<stem>-prompts.json` does not exist, the
@@ -12,25 +13,35 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{ImageAttachment, PromptId, ReturnedPrompt};
 use ccm_domain::session::SessionId;
 use serde::{Deserialize, Serialize};
 
 use super::file::{self, OnDisk};
 
-/// A kept text, under its prompt's id where the keeper knew it.
+/// A kept prompt, under its id where the keeper knew it. Untagged, tried in order: a string is a text alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum KeptText {
-    Prompt { prompt: PromptId, text: String },
+    Prompt {
+        prompt: PromptId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageAttachment>,
+    },
+    Images {
+        text: String,
+        images: Vec<ImageAttachment>,
+    },
     Text(String),
 }
 
-impl From<(Option<PromptId>, String)> for KeptText {
-    fn from((prompt, text): (Option<PromptId>, String)) -> KeptText {
+impl From<(Option<PromptId>, ReturnedPrompt)> for KeptText {
+    fn from((prompt, ReturnedPrompt { text, images }): (Option<PromptId>, ReturnedPrompt)) -> KeptText {
         match prompt {
-            Some(prompt) => KeptText::Prompt { prompt, text },
-            None => KeptText::Text(text),
+            Some(prompt) => KeptText::Prompt { prompt, text, images },
+            None if images.is_empty() => KeptText::Text(text),
+            None => KeptText::Images { text, images },
         }
     }
 }
@@ -39,21 +50,22 @@ impl KeptText {
     fn prompt(&self) -> Option<&PromptId> {
         match self {
             KeptText::Prompt { prompt, .. } => Some(prompt),
-            KeptText::Text(_) => None,
+            KeptText::Images { .. } | KeptText::Text(_) => None,
         }
     }
 
-    fn into_text(self) -> String {
+    fn into_returned(self) -> ReturnedPrompt {
         match self {
-            KeptText::Prompt { text, .. } | KeptText::Text(text) => text,
+            KeptText::Prompt { text, images, .. } | KeptText::Images { text, images } => ReturnedPrompt { text, images },
+            KeptText::Text(text) => ReturnedPrompt::from(text),
         }
     }
 }
 
 type Kept = BTreeMap<String, Vec<KeptText>>;
 
-/// One session's texts to keep, each under its prompt's id where it is known.
-pub type Unread = (SessionId, Vec<(Option<PromptId>, String)>);
+/// One session's prompts to keep, each under its id where it is known.
+pub type Unread = (SessionId, Vec<(Option<PromptId>, ReturnedPrompt)>);
 type Given = BTreeMap<String, Vec<PromptId>>;
 
 /// The returned-prompts file at one path. Every store on the path shares one lock, so two windows taking one
@@ -82,9 +94,10 @@ impl ReturnedStore {
         &self.path
     }
 
-    /// Appends `texts`, whose prompts are unknown, after any already kept for `session`; nothing to keep writes nothing.
-    pub fn keep(&self, session: &SessionId, texts: Vec<String>) -> io::Result<()> {
-        self.keep_all([(session.clone(), texts.into_iter().map(|text| (None, text)).collect())])
+    /// Appends `returned`, whose prompts are unknown, after any already kept for `session`; nothing to keep writes
+    /// nothing.
+    pub fn keep(&self, session: &SessionId, returned: Vec<ReturnedPrompt>) -> io::Result<()> {
+        self.keep_all([(session.clone(), returned.into_iter().map(|r| (None, r)).collect())])
     }
 
     /// `keep` for every torn-down host at once, in one write, each text under its prompt's id where it is known; a
@@ -112,8 +125,8 @@ impl ReturnedStore {
         file::write_json(&self.path, &kept)
     }
 
-    /// Removes and returns the texts kept for `session`, oldest first; the file goes once nothing is kept in it.
-    pub fn take(&self, session: &SessionId) -> io::Result<Vec<String>> {
+    /// Removes and returns the prompts kept for `session`, oldest first; the file goes once nothing is kept in it.
+    pub fn take(&self, session: &SessionId) -> io::Result<Vec<ReturnedPrompt>> {
         let _held = file::hold(&self.lock);
         let (mut kept, _) = self.read()?;
         let Some(texts) = kept.remove(session.as_str()) else { return Ok(Vec::new()) };
@@ -122,7 +135,7 @@ impl ReturnedStore {
         } else {
             file::write_json(&self.path, &kept)?;
         }
-        Ok(texts.into_iter().map(KeptText::into_text).collect())
+        Ok(texts.into_iter().map(KeptText::into_returned).collect())
     }
 
     /// Notes the ids of prompts handed back to a box, after any already noted for each session. However many there are,

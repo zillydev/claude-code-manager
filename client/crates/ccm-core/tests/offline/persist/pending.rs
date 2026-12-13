@@ -3,7 +3,7 @@
 //! stay.
 
 use ccm_core::persist::{ComposerStore, PendingStore, ReturnedStore};
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{PromptId, returned_texts};
 use ccm_domain::backend::composer::folder_key;
 
 use super::{make_unreadable, names_in, read, temp, write};
@@ -60,7 +60,7 @@ fn a_restart_hands_a_crashed_runs_prompts_back_and_leaves_a_live_ones() {
     let returned = ReturnedStore::new(dir.path().join("returned.json"));
     let store = PendingStore::new(&path);
     assert_eq!(recover(&store), 2);
-    assert_eq!(returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["queued one", "queued two"]);
+    assert_eq!(returned_texts(&returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}"))), ["queued one", "queued two"]);
     let given = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(given("s1"), [p("p1"), p("p2")], "the next host is told which prompts went back to the box");
     assert!(given("s2").is_empty());
@@ -175,7 +175,7 @@ fn crashed_run(dir: &std::path::Path) -> PendingStore {
 /// Every prompt `crashed_run`'s crashed run left is back exactly once, and only the live run's is pending.
 fn assert_back_once(dir: &std::path::Path, cut: &str) {
     let returned = ReturnedStore::new(dir.join("returned.json"));
-    assert_eq!(returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["first", "second"], "cut before {cut}");
+    assert_eq!(returned_texts(&returned.take(&sid("s1")).unwrap_or_else(|e| panic!("{e}"))), ["first", "second"], "cut before {cut}");
     let given = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((given("s1"), given("minted")), (vec![p("p1"), p("p2")], Vec::new()), "cut before {cut}");
     let doc = ComposerStore::new(dir.join("composer.json")).load(0).unwrap_or_else(|e| panic!("{e}")).doc;

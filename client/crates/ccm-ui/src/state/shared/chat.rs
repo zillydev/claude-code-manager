@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ccm_core::Command;
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, PromptId, ReturnedPrompt};
 use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
 use ccm_domain::backend::transcript::Turn;
 use ccm_domain::machines::queue::return_to_box;
@@ -151,22 +151,22 @@ impl Shared {
         }
     }
 
-    /// The texts handed back to `session` for `window`'s box (those for it, for no window in particular, or for a
+    /// The prompts handed back to `session` for `window`'s box (those for it, for no window in particular, or for a
     /// window no longer showing the session), but for one of each of `hold`: this box takes them, and the rest wait in
     /// the fold.
-    pub(in crate::state) fn claim_returned(&self, session: &SessionId, window: &WindowKey, hold: &[String]) -> Vec<String> {
+    pub(in crate::state) fn claim_returned(&self, session: &SessionId, window: &WindowKey, hold: &[String]) -> Vec<ReturnedPrompt> {
         let showing = self.showing_windows(session);
         let mut catalog = lock(&self.catalog);
         let Some(unclaimed) = catalog.chat_of(session).map(|c| c.unclaimed.clone()) else { return Vec::new() };
         let ours = |h: &Handed| h.to.as_ref().is_none_or(|to| to == window || !showing.contains(to));
         let (mine, others): (Vec<Handed>, Vec<Handed>) = unclaimed.into_iter().partition(ours);
-        let (kept, texts) = crate::chat::take_back::split(mine.into_iter().map(|h| h.text).collect(), hold);
+        let (kept, taken) = crate::chat::take_back::split(mine.into_iter().map(Handed::returned).collect(), hold);
         // Nothing to take leaves the fold (and every window's version) as it was.
-        if !texts.is_empty() {
-            let kept = kept.into_iter().map(|text| Handed { text, to: Some(window.clone()) });
+        if !taken.is_empty() {
+            let kept = kept.into_iter().map(|r| Handed { text: r.text, images: r.images, to: Some(window.clone()) });
             catalog.chat_mut(session).unclaimed = kept.chain(others).collect();
         }
-        texts
+        taken
     }
 
     /// The windows showing `session` now.
@@ -200,12 +200,12 @@ impl Shared {
             for id in unshown {
                 catalog.park_unborn(&id);
                 let Some(chat) = catalog.chat_of(&id) else { continue };
-                let (orphaned, retired) = (!chat.unclaimed.is_empty(), chat.live.has_ended());
+                let (orphaned, retired) = (chat.unclaimed_text(), chat.live.has_ended());
                 if retired {
                     catalog.chat_mut(&id).live.retire_ended();
                 }
                 if orphaned {
-                    let texts: Vec<String> = std::mem::take(&mut catalog.chat_mut(&id).unclaimed).into_iter().map(|h| h.text).collect();
+                    let texts = catalog.chat_mut(&id).take_unclaimed_texts();
                     let key = session_key(&id);
                     let text = return_to_box(catalog.composer.draft(&key), &texts);
                     catalog.compose(ComposerCommand::SetDraft { key, text });

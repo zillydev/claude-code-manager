@@ -1,10 +1,10 @@
-//! The app-wide chat fold: each envelope once, past its floor; texts handed back wait for one box (or go to recall when
-//! a queue row withdrew them); a snapshot rebuilds the session; a host's exit hands back what its cards kept and ends
-//! its phase and activity.
+//! The app-wide chat fold: each envelope once, past its floor; prompts handed back wait for one box (a withdrawn queue
+//! row's text goes to recall, its images to the box); a snapshot rebuilds the session; a host's exit hands back what its
+//! cards kept and ends its phase and activity.
 
 use ccm_domain::backend::chat::{
     Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, ImageAttachment, ModelChoice,
-    PromptId, PromptStage, RunState,
+    PromptId, PromptStage, ReturnedPrompt, RunState,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key, start_key};
 use ccm_domain::machines::host::LivePrompt;
@@ -47,7 +47,12 @@ fn pid(raw: &str) -> PromptId {
 }
 
 fn returned(texts: &[&str], prompts: &[&str]) -> ChatEvent {
-    ChatEvent::Returned { texts: texts.iter().map(|t| (*t).to_owned()).collect(), prompts: prompts.iter().map(|p| pid(p)).collect() }
+    let returned = texts.iter().map(|t| ReturnedPrompt::from((*t).to_owned())).collect();
+    ChatEvent::Returned { returned, prompts: prompts.iter().map(|p| pid(p)).collect() }
+}
+
+fn shot(n: &str) -> ImageAttachment {
+    ImageAttachment { media_type: "image/png".into(), base64: n.into() }
 }
 
 #[test]
@@ -89,7 +94,44 @@ fn a_refused_send_drops_its_row_and_its_text_waits_for_the_box_that_sent_it() {
     data.absorb(at(0, 0, returned(&["refactor X"], &["p1"])));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert!(chat.live.prompts().is_empty(), "no ghost row in any window");
-    assert_eq!(chat.unclaimed, [Handed { text: "refactor X".into(), to: Some(window) }]);
+    assert_eq!(chat.unclaimed, [Handed { text: "refactor X".into(), images: Vec::new(), to: Some(window) }]);
+}
+
+/// Images wait for the box beside their text; an image alone waits too; a withdrawn row's text goes to recall while its
+/// images, which recall cannot hold, wait for the box that withdrew it.
+#[test]
+fn returned_images_wait_for_the_box_and_a_withdrawn_rows_images_are_not_lost_to_recall() {
+    let mut data = Data { now_ms: 42, ..Data::default() };
+    let window = WindowKey::parse("main#1").unwrap_or_else(|| panic!("a key"));
+    data.chat_mut(&sid("s")).away.insert(pid("p3"));
+    data.chat_mut(&sid("s")).asked.insert(pid("p3"), window.clone());
+    let returned = vec![
+        ReturnedPrompt { text: "look".into(), images: vec![shot("a")] },
+        ReturnedPrompt { text: String::new(), images: vec![shot("b")] },
+        ReturnedPrompt { text: "withdrawn".into(), images: vec![shot("c")] },
+    ];
+    data.absorb(at(0, 0, ChatEvent::Returned { returned, prompts: vec![pid("p1"), pid("p2"), pid("p3")] }));
+    let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
+    let expected = [
+        Handed { text: "look".into(), images: vec![shot("a")], to: None },
+        Handed { text: String::new(), images: vec![shot("b")], to: None },
+        Handed { text: String::new(), images: vec![shot("c")], to: Some(window) },
+    ];
+    assert_eq!(chat.unclaimed, expected);
+    assert_eq!(chat.timed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["withdrawn"]);
+}
+
+/// A stored draft holds text alone: what goes to it leaves the fold, and the images wait on for the next box.
+#[test]
+fn taking_the_texts_for_a_stored_draft_leaves_the_images_waiting() {
+    let mut data = Data::default();
+    let returned = vec![ReturnedPrompt { text: "look".into(), images: vec![shot("a")] }, ReturnedPrompt::from("plain".to_owned())];
+    data.absorb(at(0, 0, ChatEvent::Returned { returned, prompts: Vec::new() }));
+    let chat = data.chat_mut(&sid("s"));
+    assert!(chat.unclaimed_text());
+    assert_eq!(chat.take_unclaimed_texts(), ["look", "plain"]);
+    assert_eq!(chat.unclaimed, [Handed { text: String::new(), images: vec![shot("a")], to: None }]);
+    assert!(!chat.unclaimed_text(), "nothing left for a draft");
 }
 
 #[test]

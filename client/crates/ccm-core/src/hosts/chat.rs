@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId, ReturnedPrompt};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
@@ -68,8 +68,8 @@ impl Step<'_> {
             }
             ChatCommand::Snapshot => self.snapshot(session),
             ChatCommand::TakeReturned => match self.inner.stores.returned.take(session) {
-                Ok(texts) if texts.is_empty() => {}
-                Ok(texts) => self.note(session, ChatEvent::Returned { texts, prompts: Vec::new() }),
+                Ok(returned) if returned.is_empty() => {}
+                Ok(returned) => self.note(session, ChatEvent::Returned { returned, prompts: Vec::new() }),
                 Err(err) => self.emit(Event::Failed { what: "take returned prompts".into(), error: err.to_string() }),
             },
         }
@@ -79,13 +79,13 @@ impl Step<'_> {
     /// becomes the host's home.
     fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
         if self.st.quitting {
-            return self.refuse_send(session, prompt, text, "the app is quitting", false);
+            return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, "the app is quitting", false);
         }
         let Some(window) = WindowKey::parse(window).and_then(|k| self.st.router.home_for(&k).cloned()) else {
-            return self.refuse_send(session, prompt, text, format!("window {window} is not open"), false);
+            return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, format!("window {window} is not open"), false);
         };
         if let Err(why) = self.session(session) {
-            return self.refuse_send(session, prompt, text, why, true);
+            return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, why, true);
         }
         match self.st.registry.claim(session) {
             Claim::Spawn { host, starting } => {
@@ -118,15 +118,16 @@ impl Step<'_> {
                 self.submit(session, prompt, text, images);
             }
             Claim::Wait => {
-                self.refuse_send(session, prompt, text, "the session's last host is still closing; send again in a moment", true);
+                let back = ReturnedPrompt { text, images };
+                self.refuse_send(session, prompt, back, "the session's last host is still closing; send again in a moment", true);
             }
         }
     }
 
-    /// A Send the host will not take: the windows drop its row, and its text goes back to the box that sent it (or,
-    /// with no window to take it, to disk for the session's next showing); its images do not come back.
-    fn refuse_send(&mut self, session: &SessionId, prompt: PromptId, text: String, why: impl Into<String>, open: bool) {
-        self.hand_back(session, vec![text], vec![prompt], open);
+    /// A Send the host will not take: the windows drop its row, and it goes back to the box that sent it (or, with no
+    /// window to take it, to disk for the session's next showing).
+    fn refuse_send(&mut self, session: &SessionId, prompt: PromptId, back: ReturnedPrompt, why: impl Into<String>, open: bool) {
+        self.hand_back(session, vec![back], vec![prompt], open);
         self.refuse(session, "send", why);
     }
 

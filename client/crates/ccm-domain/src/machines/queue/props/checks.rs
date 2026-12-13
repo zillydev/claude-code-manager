@@ -2,19 +2,20 @@
 
 use std::collections::BTreeSet;
 
-use super::{Harness, Op, Wire, Written};
-use crate::backend::chat::PromptId;
+use super::{Harness, Op, Wire, Written, images_of};
+use crate::backend::chat::{PromptId, ReturnedPrompt};
 use crate::machines::queue::{QueueEffect, STOP_NAMES, Stage};
 
 impl Harness {
     pub(super) fn effect(&mut self, effect: QueueEffect) {
         match effect {
-            QueueEffect::Write { prompt, text, behind, .. } => {
+            QueueEffect::Write { prompt, text, images, behind } => {
                 assert!(!self.awaiting_end(), "{prompt:?} written between Agy's interrupt and its TurnEnded");
                 self.cancel_sent = false;
                 assert!(self.ever_written.insert(prompt.clone()), "{prompt:?} written twice");
                 assert!(!self.returned.contains(&prompt), "{prompt:?} written after it was returned");
                 assert!(self.submitted.iter().any(|(id, t)| id == &prompt && t == &text), "{prompt:?} written with the wrong text");
+                assert_eq!(images, images_of(&prompt, &text), "{prompt:?} written with the wrong images");
                 assert_eq!(behind, self.cli_busy(), "{prompt:?} written with behind={behind} against the CLI's state");
                 assert!(!behind || self.steers, "{prompt:?} written behind to a CLI that takes nothing mid-turn");
                 if !behind {
@@ -44,20 +45,21 @@ impl Harness {
                 let queued = self.written.iter().any(|w| w.id == prompt && w.wire == Wire::Queued && w.behind);
                 assert!(queued, "{prompt:?} withdrawn while not waiting in the CLI's queue");
             }
-            QueueEffect::ReturnToComposer { prompts, texts } => {
-                assert_eq!(prompts.len(), texts.len());
+            QueueEffect::ReturnToComposer { prompts, returned } => {
+                assert_eq!(prompts.len(), returned.len());
                 let mut last = None;
-                for (id, text) in prompts.iter().zip(&texts) {
+                for (id, ReturnedPrompt { text, images }) in prompts.iter().zip(&returned) {
                     let at = self.submitted.iter().position(|(s, _)| s == id).unwrap_or_else(|| panic!("{id:?} never submitted"));
                     assert!(last < Some(at), "returned out of submission order: {prompts:?}");
                     last = Some(at);
                     assert_eq!(text, &self.submitted[at].1);
+                    assert_eq!(images, &images_of(id, text), "{id:?} returned without its images");
                     assert!(!self.consumed.contains(id), "{id:?} returned though the CLI took it");
                     assert!(!self.returned.contains(id), "{id:?} returned twice");
                     assert!(!self.written.iter().any(|w| &w.id == id), "{id:?} returned while the CLI still holds it");
                     self.returned.push(id.clone());
                 }
-                let mut parts: Vec<&str> = texts.iter().map(String::as_str).filter(|t| !t.trim().is_empty()).collect();
+                let mut parts: Vec<&str> = returned.iter().map(|r| r.text.as_str()).filter(|t| !t.trim().is_empty()).collect();
                 if !parts.is_empty() {
                     if !self.draft.trim().is_empty() {
                         parts.push(&self.draft);

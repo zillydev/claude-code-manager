@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ccm_core::persist::{ComposerStore, Opener};
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, returned_texts};
 use ccm_domain::backend::composer::ComposerCommand;
 use ccm_domain::{Command, Event, Provider};
 
@@ -51,7 +51,10 @@ fn a_crashed_runs_pending_prompts_come_back_on_the_next_start() {
     rig.window(MAIN);
     rig.chat(&s, ChatCommand::TakeReturned);
     let back = rig.chat_until(&s, "the returned prompt", |e| matches!(e, ChatEvent::Returned { .. }));
-    assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == ["queued when it crashed"]), "{back:?}");
+    assert!(
+        matches!(&back.event, ChatEvent::Returned { returned, .. } if returned_texts(returned) == ["queued when it crashed"]),
+        "{back:?}"
+    );
     assert!(!rig.dirs().config.join("pending.json").exists(), "recovered once");
 }
 

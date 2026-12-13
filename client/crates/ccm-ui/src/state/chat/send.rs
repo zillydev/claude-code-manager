@@ -2,7 +2,7 @@
 //! ↑/↓ recall, pasted and dropped images, the queue's take-back and Send now, and a failure notice's actions.
 
 use ccm_core::hosts::new_prompt_id;
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId};
 use ccm_domain::machines::queue::{Direction, history_entries, recall_step, session_prompts};
 
 use super::{Attached, Line};
@@ -125,12 +125,15 @@ impl State {
     /// An image's bytes pasted or read from a dropped file: attached, or the line says why not.
     pub fn attach(&mut self, name: Option<String>, bytes: &[u8]) {
         match attachment(bytes) {
-            Ok(image) => {
-                let thumb = self.transcript.images.request(&image);
-                self.chat.attachments.push(Attached { name, bytes: bytes.len(), image, thumb });
-            }
+            Ok(image) => self.attach_image(name, bytes.len(), image),
             Err(why) => self.chat.line = Some(Line { text: refusal_line(why, name.as_deref()), send_anyway: false }),
         }
+    }
+
+    /// `image`, of `bytes` decoded, onto the box's attachments, its thumbnail asked of the transcript's image cache.
+    pub(super) fn attach_image(&mut self, name: Option<String>, bytes: usize, image: ImageAttachment) {
+        let thumb = self.transcript.images.request(&image);
+        self.chat.attachments.push(Attached { name, bytes, image, thumb });
     }
 
     /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read.

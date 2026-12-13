@@ -22,6 +22,7 @@ mod model_panel;
 mod queue;
 mod races;
 mod restart;
+mod returned_images;
 mod returns;
 pub mod start_tabs;
 

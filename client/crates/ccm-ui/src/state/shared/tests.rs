@@ -145,7 +145,7 @@ fn a_window_still_showing_a_renamed_session_keeps_its_handed_back_texts_from_the
     {
         let mut catalog = super::lock(&shared.catalog);
         Arc::make_mut(&mut catalog.rekeyed).insert(from, to.clone());
-        catalog.chat_mut(&to).unclaimed.push(Handed { text: "held".into(), to: Some(a) });
+        catalog.chat_mut(&to).unclaimed.push(Handed { text: "held".into(), images: Vec::new(), to: Some(a) });
     }
     shared.chat_absorbed();
     let catalog = super::lock(&shared.catalog);

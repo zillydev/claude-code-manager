@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use ccm_core::codex::{GONE, HELD_ELSEWHERE};
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, returned_texts};
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::{Command, Event, Provider, SessionId};
 use claude_code_manager_core::store::codex::testkit::fixture;
@@ -210,7 +210,7 @@ fn after_a_crash_the_next_host_takes_off_only_the_queued_row_the_box_got_back() 
     let (mut rig, codex, s) = crashed_with_queued("resume-queued-0.175.0", &[(OURS.into(), RESENT.into())], &[&[]]);
     rig.chat(&s, ChatCommand::TakeReturned);
     let back = rig.chat_until(&s, "the returned prompt", |e| matches!(e, ChatEvent::Returned { .. }));
-    assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == [RESENT]), "{back:?}");
+    assert!(matches!(&back.event, ChatEvent::Returned { returned, .. } if returned_texts(returned) == [RESENT]), "{back:?}");
 
     rig.prompt(&s, RESENT);
     rig.chat_until(&s, "the resumed turn's end", |e| matches!(e, ChatEvent::TurnEnded { .. }));
@@ -253,7 +253,7 @@ fn after_a_crash_with_65_queued_prompts_the_next_host_takes_off_all_their_rows_a
     rig.chat(&s, ChatCommand::TakeReturned);
     let back = rig.chat_until(&s, "the returned prompts", |e| matches!(e, ChatEvent::Returned { .. }));
     let texts: Vec<String> = ours.iter().map(|(_, text)| text.clone()).collect();
-    assert!(matches!(&back.event, ChatEvent::Returned { texts: got, .. } if *got == texts), "{back:?}");
+    assert!(matches!(&back.event, ChatEvent::Returned { returned, .. } if returned_texts(returned) == texts), "{back:?}");
 
     rig.prompt(&s, "carry on");
     rig.chat_until(&s, "the resumed turn's end", |e| matches!(e, ChatEvent::TurnEnded { .. }));
@@ -332,7 +332,7 @@ fn a_send_to_a_session_whose_rollout_left_starts_no_new_thread() {
     let exit = rig.chat_until(&s, "the refused start", |e| matches!(e, ChatEvent::Exit { .. }));
     assert!(matches!(&exit.event, ChatEvent::Exit { exit } if exit.spawn_failed && exit.stderr_tail == [GONE]), "{exit:?}");
     let back = rig.chat_until(&s, "the text back", |e| matches!(e, ChatEvent::Returned { .. }));
-    assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == ["carry on"]), "{back:?}");
+    assert!(matches!(&back.event, ChatEvent::Returned { returned, .. } if returned_texts(returned) == ["carry on"]), "{back:?}");
     rig.backend.shutdown();
     let heard = codex_heard(&codex);
     let opens: Vec<&serde_json::Value> = heard.iter().filter(|l| l["method"].as_str().is_some_and(|m| m.starts_with("thread/"))).collect();

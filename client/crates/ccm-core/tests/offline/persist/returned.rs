@@ -1,11 +1,11 @@
-//! `returned.json`: keep appends per session (a text under its prompt's id once), take hands the texts back once and
-//! removes the file when it is empty, a malformed file is set aside before a keep replaces it, and two takers never both
-//! get one session's texts. The ids of
+//! `returned.json`: keep appends per session (a prompt under its id once), take hands the prompts back once, images
+//! beside their texts, and removes the file when it is empty; a file of texts alone reads as before; a malformed file is
+//! set aside before a keep replaces it, and two takers never both get one session's prompts. The ids of
 //! prompts handed back live beside it in `returned-prompts.json`, read from `returned-prompts.rune.json` until the first
 //! write removes that.
 
 use ccm_core::persist::ReturnedStore;
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{ImageAttachment, PromptId, ReturnedPrompt, returned_texts};
 
 use super::{names_in, read, temp, write};
 use crate::sid;
@@ -14,12 +14,20 @@ fn texts(t: &[&str]) -> Vec<String> {
     t.iter().map(|s| (*s).to_owned()).collect()
 }
 
-fn take(store: &ReturnedStore, id: &str) -> Vec<String> {
+fn take_all(store: &ReturnedStore, id: &str) -> Vec<ReturnedPrompt> {
     store.take(&sid(id)).unwrap_or_else(|e| panic!("take: {e}"))
 }
 
+fn take(store: &ReturnedStore, id: &str) -> Vec<String> {
+    returned_texts(&take_all(store, id))
+}
+
 fn keep(store: &ReturnedStore, id: &str, t: &[&str]) {
-    store.keep(&sid(id), texts(t)).unwrap_or_else(|e| panic!("keep: {e}"));
+    store.keep(&sid(id), texts(t).into_iter().map(ReturnedPrompt::from).collect()).unwrap_or_else(|e| panic!("keep: {e}"));
+}
+
+fn shot(n: &str) -> ImageAttachment {
+    ImageAttachment { media_type: "image/png".into(), base64: n.into() }
 }
 
 #[test]
@@ -32,11 +40,48 @@ fn keep_then_take_returns_the_texts_in_order_once_and_appends_across_keeps() {
     assert!(take(&store, "s1").is_empty());
 }
 
+/// Images go to disk beside their texts, named or not, an image alone with a blank text; a text alone stays a string.
+#[test]
+fn a_prompts_images_are_kept_beside_its_text_and_an_image_alone_is_kept() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    let with = ReturnedPrompt { text: "look".into(), images: vec![shot("one"), shot("two")] };
+    let alone = ReturnedPrompt { text: String::new(), images: vec![shot("three")] };
+    let plain = ReturnedPrompt::from("plain".to_owned());
+    let kept = vec![(Some(PromptId("p1".into())), with.clone()), (None, alone.clone()), (None, plain.clone())];
+    store.keep_all([(sid("s1"), kept)]).unwrap_or_else(|e| panic!("{e}"));
+    let on_disk: serde_json::Value = serde_json::from_str(&read(store.path())).unwrap_or_else(|e| panic!("{e}"));
+    let image = |n: &str| serde_json::json!({"media_type": "image/png", "base64": n});
+    let expected = serde_json::json!({"s1": [
+        {"prompt": "p1", "text": "look", "images": [image("one"), image("two")]},
+        {"text": "", "images": [image("three")]},
+        "plain",
+    ]});
+    assert_eq!(on_disk, expected);
+    assert_eq!(take_all(&store, "s1"), [with, alone, plain]);
+    assert!(!store.path().exists());
+}
+
+/// A file a build that kept texts alone wrote reads as it did: each text back with no images, a named one kept once.
+#[test]
+fn a_file_of_texts_alone_reads_as_texts_with_no_images() {
+    let dir = temp();
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    write(store.path(), r#"{"s1": ["plain", {"prompt": "p1", "text": "named"}], "s2": ["other"]}"#);
+    let named = ReturnedPrompt::from("named".to_owned());
+    store.keep_all([(sid("s1"), vec![(Some(PromptId("p1".into())), named)])]).unwrap_or_else(|e| panic!("{e}"));
+    let back = take_all(&store, "s1");
+    assert_eq!(returned_texts(&back), ["plain", "named"], "the named prompt is kept once");
+    assert!(back.iter().all(|r| r.images.is_empty()), "{back:?}");
+    assert_eq!(take(&store, "s2"), ["other"]);
+    assert!(names_in(dir.path()).is_empty(), "nothing was set aside: {:?}", names_in(dir.path()));
+}
+
 #[test]
 fn sessions_are_kept_apart_and_the_file_goes_with_the_last_one() {
     let dir = temp();
     let store = ReturnedStore::new(dir.path().join("returned.json"));
-    let plain = |t: &[&str]| texts(t).into_iter().map(|t| (None, t)).collect();
+    let plain = |t: &[&str]| texts(t).into_iter().map(|t| (None, ReturnedPrompt::from(t))).collect();
     store.keep_all([(sid("s1"), plain(&["a"])), (sid("s2"), plain(&["b"])), (sid("s3"), Vec::new())]).unwrap_or_else(|e| panic!("{e}"));
     let on_disk: serde_json::Value = serde_json::from_str(&read(store.path())).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(on_disk, serde_json::json!({"s1": ["a"], "s2": ["b"]}));
@@ -137,7 +182,9 @@ fn a_text_kept_under_its_prompt_is_kept_once_beside_plain_texts() {
     let dir = temp();
     let store = ReturnedStore::new(dir.path().join("returned.json"));
     keep(&store, "s1", &["plain"]);
-    let named = |t: &[(&str, &str)]| t.iter().map(|(id, text)| (Some(PromptId((*id).to_owned())), (*text).to_owned())).collect();
+    let named = |t: &[(&str, &str)]| {
+        t.iter().map(|(id, text)| (Some(PromptId((*id).to_owned())), ReturnedPrompt::from((*text).to_owned()))).collect()
+    };
     let keep_named = |t: &[(&str, &str)]| store.keep_all([(sid("s1"), named(t))]).unwrap_or_else(|e| panic!("{e}"));
     keep_named(&[("p1", "named")]);
     keep_named(&[("p1", "named"), ("p2", "another")]);

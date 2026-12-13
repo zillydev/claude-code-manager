@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 
 use super::*;
-use crate::backend::chat::{ChatInfo, HostExit, PromptStage, RunState};
+use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, RunState};
 
 mod checks;
 mod cli;
@@ -233,7 +233,8 @@ impl Harness {
                 let (id, text) = (PromptId(format!("q{n}")), if blank { "  ".to_string() } else { format!("p{n}") });
                 self.submitted.push((id.clone(), text.clone()));
                 self.draft.clear();
-                self.input(QueueInput::Submit { prompt: id, text, images: Vec::new() });
+                let images = images_of(&id, &text);
+                self.input(QueueInput::Submit { prompt: id, text, images });
             }
             Op::Flood => {
                 for _ in 0..=STOP_NAMES {
@@ -427,4 +428,9 @@ proptest! {
             prop_assert!(h.returned.contains(id) != h.consumed.contains(id), "{:?} must end taken or returned, once", id);
         }
     }
+}
+
+/// The images a generated prompt carries: a blank one is an image alone.
+fn images_of(id: &PromptId, text: &str) -> Vec<ImageAttachment> {
+    if text.trim().is_empty() { vec![ImageAttachment { media_type: "image/png".into(), base64: id.0.clone() }] } else { Vec::new() }
 }

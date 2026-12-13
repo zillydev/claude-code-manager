@@ -39,6 +39,12 @@ pub fn attachment(bytes: &[u8]) -> Result<ImageAttachment, Refused> {
     Ok(ImageAttachment { media_type: media_type.into(), base64: STANDARD.encode(bytes) })
 }
 
+/// How many bytes `base64` decodes to, read off its length and padding: a returned image's size for its chip.
+pub fn decoded_len(base64: &str) -> usize {
+    let pad = base64.bytes().rev().take_while(|&b| b == b'=').count();
+    (base64.len() / 4 * 3).saturating_sub(pad)
+}
+
 /// Whether a dropped or pasted file is worth reading as an image, by its extension.
 pub fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))

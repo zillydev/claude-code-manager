@@ -3,7 +3,8 @@
 //! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId, PromptStage, ReturnedPrompt,
+    RunState, TurnFailure,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
@@ -16,12 +17,20 @@ use std::sync::Arc;
 use super::Data;
 use crate::chat::model;
 
-/// A text handed back to the composer, for the box of `to` (the window that sent its prompt or asked it back) while
-/// that window shows the session, else for any box showing it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A prompt handed back to the composer, its text for the box and its images for the box's attachments, for the box
+/// of `to` (the window that sent its prompt or asked it back) while that window shows the session, else for any box
+/// showing it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Handed {
     pub text: String,
+    pub images: Vec<ImageAttachment>,
     pub to: Option<WindowKey>,
+}
+
+impl Handed {
+    pub fn returned(self) -> ReturnedPrompt {
+        ReturnedPrompt { text: self.text, images: self.images }
+    }
 }
 
 /// One session as its host reported it, plus what the composer owes it.
@@ -50,13 +59,13 @@ pub struct SessionChat {
     pub detached: bool,
     /// The waiting prompts ↑ takes back, as the host last listed them (its snapshot, then each `Withdrawable`).
     pub withdrawable: Vec<PromptId>,
-    /// Texts handed back to the composer that no window has put in its box yet.
+    /// Prompts handed back to the composer that no window has put in its box yet.
     pub unclaimed: Vec<Handed>,
     /// Count of `Returned` events folded.
     pub returns: u64,
     /// The window each prompt's text goes back to: the one that sent it, or that last asked it back.
     pub asked: BTreeMap<PromptId, WindowKey>,
-    /// Prompts a queue row's Withdraw took back: their `Returned` goes to recall (`timed`), not the box.
+    /// Prompts a queue row's Withdraw took back: their `Returned` text goes to recall (`timed`), not the box.
     pub away: BTreeSet<PromptId>,
     /// Prompts a window asked back (Edit, Withdraw, ↑) that the host has not answered for: one ask per prompt app-wide.
     pub taking: BTreeSet<PromptId>,
@@ -152,7 +161,7 @@ impl SessionChat {
                 self.detached = active;
                 self.live.apply(&event);
             }
-            ChatEvent::Returned { texts, prompts } => self.returned_texts(texts, &prompts, now_ms),
+            ChatEvent::Returned { returned, prompts } => self.returned(returned, &prompts, now_ms),
             ChatEvent::Withdrawable { prompts } => self.withdrawable = prompts,
             ChatEvent::CloseRefused { reason } => self.say(reason),
             ChatEvent::Refused { reason, .. } => {
@@ -194,24 +203,39 @@ impl SessionChat {
         }
     }
 
-    /// Texts a queue row withdrew go to recall; the rest wait for a window's box, the one that sent or asked for
-    /// their prompt where `prompts` names it.
-    fn returned_texts(&mut self, texts: Vec<String>, prompts: &[PromptId], now_ms: i64) {
+    /// Texts a queue row withdrew go to recall; the rest, and every image (recall holds texts alone), wait for a
+    /// window's box, the one that sent or asked for their prompt where `prompts` names it.
+    fn returned(&mut self, returned: Vec<ReturnedPrompt>, prompts: &[PromptId], now_ms: i64) {
         self.returns += 1;
-        for (at, text) in texts.into_iter().enumerate() {
+        for (at, ReturnedPrompt { mut text, images }) in returned.into_iter().enumerate() {
             let prompt = prompts.get(at);
             if prompt.is_some_and(|p| self.away.remove(p)) {
-                self.timed.push(Timed { text, at_ms: now_ms });
-                continue;
+                self.timed.push(Timed { text: std::mem::take(&mut text), at_ms: now_ms });
+                if images.is_empty() {
+                    continue;
+                }
             }
             let to = prompt.and_then(|p| self.asked.remove(p));
-            self.unclaimed.push(Handed { text, to });
+            self.unclaimed.push(Handed { text, images, to });
         }
     }
 
     /// The texts waiting for a box, whichever box they are for.
     pub fn unclaimed_texts(&self) -> Vec<String> {
         self.unclaimed.iter().map(|h| h.text.clone()).collect()
+    }
+
+    /// Whether a text (not only images) waits for a box.
+    pub fn unclaimed_text(&self) -> bool {
+        self.unclaimed.iter().any(|h| !h.text.is_empty())
+    }
+
+    /// The texts waiting for a box, taken for a stored draft, which holds text alone: their images wait on for the
+    /// next box to show the session.
+    pub(in crate::state) fn take_unclaimed_texts(&mut self) -> Vec<String> {
+        let texts = self.unclaimed.iter_mut().map(|h| std::mem::take(&mut h.text)).collect();
+        self.unclaimed.retain(|h| !h.images.is_empty());
+        texts
     }
 
     /// What the lock's step owes the composer: lines, emptied boxes and texts handed back. Answers never come from an
@@ -221,7 +245,9 @@ impl SessionChat {
             match effect {
                 LockEffect::Refuse(line) => self.say(line),
                 LockEffect::ClearBoxIf(text) => self.clear_if = Some((self.rev, text)),
-                LockEffect::ReturnToComposer(texts) => self.unclaimed.extend(texts.into_iter().map(|text| Handed { text, to: None })),
+                LockEffect::ReturnToComposer(texts) => {
+                    self.unclaimed.extend(texts.into_iter().map(|text| Handed { text, ..Handed::default() }))
+                }
                 LockEffect::Answer { .. } | LockEffect::ClearBox => {}
             }
         }
@@ -308,10 +334,11 @@ impl Data {
             return;
         };
         let (cwd, key) = (cwd.to_owned(), session_key(session));
-        let handed = self.chat_of(session).map(SessionChat::unclaimed_texts).unwrap_or_default();
-        if !handed.is_empty() {
-            self.chat_mut(session).unclaimed.clear();
-        }
+        let handed = if self.chat_of(session).is_some_and(SessionChat::unclaimed_text) {
+            self.chat_mut(session).take_unclaimed_texts()
+        } else {
+            Vec::new()
+        };
         let text = return_to_box(self.composer.draft(&key), &handed);
         if text.trim().is_empty() {
             return;

@@ -5,7 +5,9 @@
 //! box, after a last read, at the turn's end or a Close, and never takes another prompt's step; a step no prompt of a
 //! turn took is never the next turn's.
 
-use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, ImageAttachment, PromptId, PromptStage, RunState, StepBlock};
+use ccm_domain::backend::chat::{
+    BlockKind, ChatCommand, ChatEvent, ImageAttachment, PromptId, PromptStage, RunState, StepBlock, returned_texts,
+};
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::machines::host::{LiveTurn, ViewItem};
 use ccm_domain::session::{Provider, SessionId};
@@ -410,6 +412,9 @@ fn steers_agy_never_took_go_back_together_in_the_order_they_were_sent() {
     t.host.say(staged(&second, PromptStage::Cancelled));
     t.host.say(ChatEvent::Run { run: RunState::Idle });
     let returned: Vec<Vec<String>> =
-        t.h.chats(&s).into_iter().filter_map(|e| if let ChatEvent::Returned { texts, .. } = e { Some(texts) } else { None }).collect();
+        t.h.chats(&s)
+            .into_iter()
+            .filter_map(|e| if let ChatEvent::Returned { returned, .. } = e { Some(returned_texts(&returned)) } else { None })
+            .collect();
     assert_eq!(returned, [vec!["first".to_owned(), "second".to_owned()]], "one hand-back, in send order");
 }

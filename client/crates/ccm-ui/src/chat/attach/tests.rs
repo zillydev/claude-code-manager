@@ -49,3 +49,11 @@ fn files_chips_and_refusals_are_named() {
     assert_eq!(refusal_line(Refused::TooLarge, Some("huge.png")), "huge.png wasn't attached: it is larger than 20 MB.");
     assert_eq!(refusal_line(Refused::NotImage, None), "That image wasn't attached: only PNG, JPEG, GIF and WebP images can be.");
 }
+
+#[test]
+fn a_returned_images_size_is_read_off_its_base64() {
+    for n in 0..8 {
+        let bytes = vec![7u8; n];
+        assert_eq!(decoded_len(&STANDARD.encode(&bytes)), n, "{n} bytes");
+    }
+}

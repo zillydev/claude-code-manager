@@ -2,7 +2,7 @@
 
 use super::compose::{Direction, Recall, recall_step, return_to_box};
 use super::{Capabilities, Pending, QueueEffect, QueueInput, STOP_NAMES, Stage};
-use crate::backend::chat::{ChatEvent, PromptId, PromptStage, RunState};
+use crate::backend::chat::{ChatEvent, PromptId, PromptStage, ReturnedPrompt, RunState, returned_texts};
 use crate::session::Provider;
 
 /// One session's composer draft and unanswered prompts. Pure: the host manager feeds it inputs and carries out the
@@ -321,11 +321,12 @@ impl Queue {
         if prompts.is_empty() {
             return;
         }
-        let (ids, texts): (Vec<PromptId>, Vec<String>) = prompts.into_iter().map(|p| (p.id, p.text)).unzip();
+        let (ids, returned): (Vec<PromptId>, Vec<ReturnedPrompt>) =
+            prompts.into_iter().map(|p| (p.id, ReturnedPrompt { text: p.text, images: p.images })).unzip();
         // A prompt that never ran is no turn's: a Stop must not name it.
         self.turn.retain(|t| !ids.contains(t));
-        self.draft = return_to_box(&self.draft, &texts);
-        out.push(QueueEffect::ReturnToComposer { prompts: ids, texts });
+        self.draft = return_to_box(&self.draft, &returned_texts(&returned));
+        out.push(QueueEffect::ReturnToComposer { prompts: ids, returned });
     }
 
     fn join_turn(&mut self, ids: &[PromptId]) {

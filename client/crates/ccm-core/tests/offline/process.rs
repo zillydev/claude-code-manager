@@ -215,7 +215,10 @@ fn a_killed_app_takes_its_cli_group_with_it_and_the_next_start_returns_its_promp
     let composer = ccm_core::persist::ComposerStore::new(dir.join("composer.json"));
     assert_eq!(pending.recover(&returned, &composer, 0).unwrap_or_else(|e| panic!("{e}")), 1, "the next start hands it back");
     assert_eq!(pending.recover(&returned, &composer, 0).unwrap_or_else(|e| panic!("{e}")), 0, "and the one after finds nothing");
-    assert_eq!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["sent as it died"]);
+    assert_eq!(
+        ccm_domain::backend::chat::returned_texts(&returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}"))),
+        ["sent as it died"]
+    );
     assert!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")).is_empty(), "once");
 }
 

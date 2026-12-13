@@ -1,5 +1,5 @@
 use super::*;
-use crate::backend::chat::{ChatInfo, HostExit, PromptStage, RunState};
+use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, ReturnedPrompt, RunState};
 use crate::backend::transcript::{Turn, TurnKind};
 
 fn id(raw: &str) -> PromptId {
@@ -35,8 +35,12 @@ fn write(raw: &str, behind: bool) -> QueueEffect {
 fn returned(raws: &[&str]) -> QueueEffect {
     QueueEffect::ReturnToComposer {
         prompts: raws.iter().map(|r| id(r)).collect(),
-        texts: raws.iter().map(|r| format!("text {r}")).collect(),
+        returned: raws.iter().map(|r| ReturnedPrompt::from(format!("text {r}"))).collect(),
     }
+}
+
+fn shot(n: &str) -> ImageAttachment {
+    ImageAttachment { media_type: "image/png".into(), base64: n.into() }
 }
 
 #[test]
@@ -139,6 +143,29 @@ fn a_crash_returns_every_untaken_prompt_in_order_including_a_put_back() {
     assert_eq!(event(&mut q, exit()), vec![returned(&["b", "c"])]);
     assert!(q.prompts().is_empty());
     assert_eq!(event(&mut q, exit()), Vec::new(), "returned exactly once");
+}
+
+/// A prompt goes back with its images beside its text; one with an image alone goes back too, leaving the draft as it was.
+#[test]
+fn a_returned_prompt_carries_its_images_and_an_image_alone_still_returns() {
+    let mut q = Queue::new(Capabilities::claude());
+    submit(&mut q, "a");
+    stage(&mut q, "a", PromptStage::Started);
+    q.apply(QueueInput::Submit { prompt: id("b"), text: "with a shot".into(), images: vec![shot("one"), shot("two")] }, 1);
+    q.apply(QueueInput::Submit { prompt: id("c"), text: String::new(), images: vec![shot("alone")] }, 1);
+    stage(&mut q, "b", PromptStage::Queued);
+    stage(&mut q, "c", PromptStage::Queued);
+    q.apply(QueueInput::EditDraft { text: "mine".into() }, 3);
+
+    let back = ReturnedPrompt { text: "with a shot".into(), images: vec![shot("one"), shot("two")] };
+    let withdrawn = QueueEffect::ReturnToComposer { prompts: vec![id("b")], returned: vec![back] };
+    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 4), vec![QueueEffect::Withdraw { prompt: id("b") }]);
+    assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![withdrawn]);
+    assert_eq!(q.draft(), "with a shot\n\nmine");
+
+    let alone = ReturnedPrompt { text: String::new(), images: vec![shot("alone")] };
+    assert_eq!(event(&mut q, exit()), vec![QueueEffect::ReturnToComposer { prompts: vec![id("c")], returned: vec![alone] }]);
+    assert_eq!(q.draft(), "with a shot\n\nmine", "a blank text leaves the draft alone");
 }
 
 #[test]

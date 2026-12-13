@@ -35,6 +35,7 @@ use super::State;
 use super::catalog::SessionChat;
 use super::moment::{self, Moment};
 use crate::chat::activity::row_line;
+use crate::chat::attach::decoded_len;
 use crate::chat::keys::Held;
 use crate::chat::model::Menu as ModelMenu;
 use crate::chat::slash::CommandList;
@@ -309,7 +310,8 @@ impl State {
         let hold: Vec<String> = if pending { self.chat.taking.iter().map(|(_, t)| t.clone()).collect() } else { Vec::new() };
         if !chat.unclaimed.is_empty() {
             let order = if pending { Vec::new() } else { std::mem::take(&mut self.chat.taking) };
-            let texts = take_back::ordered(self.shared.claim_returned(&session, &self.key, &hold), &order);
+            let returned = take_back::ordered(self.shared.claim_returned(&session, &self.key, &hold), &order);
+            let texts: Vec<String> = returned.iter().map(|r| r.text.clone()).filter(|t| !t.trim().is_empty()).collect();
             if !texts.is_empty() {
                 if !self.chat.secret_box.give_back(&texts) {
                     let text = return_to_box(&self.chat.draft.text, &texts);
@@ -317,6 +319,9 @@ impl State {
                 }
                 self.store_draft();
                 self.chat.claimed.extend(texts);
+            }
+            for image in returned.into_iter().flat_map(|r| r.images) {
+                self.attach_image(None, decoded_len(&image.base64), image);
             }
         }
         if let Some((at, line)) = chat.line.as_ref().filter(|(at, _)| *at > self.chat.line_seen) {

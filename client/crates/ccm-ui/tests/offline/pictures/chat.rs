@@ -2,7 +2,8 @@
 //! image under the live prompt), a Claude reply streaming
 //! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, a streaming reply's
 //! Mermaid fence open on its header (an empty place, not its source), prompts queued behind
-//! a running turn, a rate limit's and a crash's notices, a draft past
+//! a running turn, a rate limit's and a crash's notices, a crash handing back two queued prompts' images (one an image
+//! alone) to the box's attachments beside the text, a draft past
 //! the box's cap beside its scroll bar, and (`SHORT`, at the smallest and the narrow window) the header and the box on
 //! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen;
 //! and (`NARROW_PANE`) the chip and the model panel in a narrow pane. A new session's start screen is `chat_menus`'.
@@ -16,7 +17,7 @@ use crate::chat::images::{attached, paste};
 use crate::chat::{HOSTED, enter, show, text_of};
 use crate::support::{BEFORE_RESULT, BEFORE_RUNNING, Replay, Seed, TestApp, click, settle, type_text};
 
-pub const CASES: [Case; 8] = [
+pub const CASES: [Case; 9] = [
     Case { name: "chat-sent-image", seed: sending, setup: sent_image, shows: &["images", "image-0"], sidebar: false },
     Case {
         name: "chat-streaming-claude",
@@ -30,6 +31,13 @@ pub const CASES: [Case; 8] = [
     Case { name: "chat-queued", seed: streaming, setup: queued, shows: &["queue-tray", "queued-text"], sidebar: false },
     Case { name: "chat-rate-limit", seed: rate_limited, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
     Case { name: "chat-crash", seed: crashing, setup: crash, shows: &["chat-notice", "notice-detail"], sidebar: false },
+    Case {
+        name: "chat-returned-images",
+        seed: crashing_held,
+        setup: returned_images,
+        shows: &["attachments", "attachment-0", "attachment-1", "composer-box"],
+        sidebar: false,
+    },
     Case { name: "chat-long-draft", seed: plain, setup: long_draft, shows: &["composer-box"], sidebar: false },
 ];
 
@@ -147,6 +155,12 @@ fn crashing() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").flags(&["--exit-code", "134", "--before", BEFORE_RESULT]))
 }
 
+/// `crashing`, held before its result so prompts queue behind the turn first.
+fn crashing_held() -> Seed {
+    let flags = ["--exit-code", "134", "--before", BEFORE_RESULT];
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).flags(&flags))
+}
+
 fn permission() -> Seed {
     Seed::new().replay(HOSTED, Replay::new("claude-wire/perm-bash"))
 }
@@ -214,6 +228,27 @@ fn crash(app: &mut TestApp, _: (f32, f32)) {
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
     app.pump_until("the crash's notice", |rt| crate::support::elements(rt).has("notice-detail"));
+    settle(&mut app.rt);
+}
+
+/// A prompt with an image and an image alone queued behind the turn, then the crash: both images back on the box, its
+/// text beside them.
+fn returned_images(app: &mut TestApp, _: (f32, f32)) {
+    show(app, HOSTED);
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.hold("end");
+    app.until_host(HOSTED, Running);
+    for (side, text) in [(48, "What is on this?"), (32, "")] {
+        paste(app, side);
+        attached(app, 1);
+        type_text(&mut app.rt, text);
+        enter(&mut app.rt);
+    }
+    crate::chat::queued_in_host(app, 2);
+    app.release("end");
+    let drawn = |rt: &Runtime<State>| (0..2).all(|at| rt.state.attachment_thumb(at).is_some_and(|t| t.image.is_some()));
+    app.pump_until("both images back on the box, drawn", drawn);
     settle(&mut app.rt);
 }
 

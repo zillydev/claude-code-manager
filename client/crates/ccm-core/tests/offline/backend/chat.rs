@@ -6,7 +6,7 @@
 use ccm_core::persist::{ComposerStore, PendingStore, ReturnedStore};
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::{BUSY, agy_store};
-use ccm_domain::backend::chat::{ChatEvent, PromptStage};
+use ccm_domain::backend::chat::{ChatEvent, PromptStage, returned_texts};
 use ccm_domain::{CloseDecision, Command, Event, Provider, SessionState};
 
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
@@ -115,7 +115,7 @@ fn a_send_to_an_agy_session_whose_database_went_starts_no_new_conversation() {
     let exit = rig.chat_until(&s, "the refused start", |e| matches!(e, ChatEvent::Exit { .. }));
     assert!(matches!(&exit.event, ChatEvent::Exit { exit } if exit.spawn_failed && exit.stderr_tail == [ccm_core::agy::GONE]), "{exit:?}");
     let back = rig.chat_until(&s, "the text back", |e| matches!(e, ChatEvent::Returned { .. }));
-    assert!(matches!(&back.event, ChatEvent::Returned { texts, .. } if *texts == ["carry on"]), "{back:?}");
+    assert!(matches!(&back.event, ChatEvent::Returned { returned, .. } if returned_texts(returned) == ["carry on"]), "{back:?}");
     rig.backend.shutdown();
     let runs = std::fs::read_to_string(rig.dirs().work.join("agy-runs.log")).unwrap_or_default();
     assert!(!runs.lines().any(|l| l == "acp"), "no agy host starts: {runs:?}");
@@ -239,7 +239,7 @@ fn the_quit_ends_every_cli_and_hands_back_what_none_read() {
     }
     assert!(!rig.chats(&claude).iter().any(|e| matches!(e, ChatEvent::Returned { .. })), "a quitting window takes nothing");
     let kept = ReturnedStore::new(rig.dirs().config.join("returned.json")).take(&claude).unwrap_or_else(|e| panic!("returned: {e}"));
-    assert_eq!(kept, ["never read"], "kept on disk before shutdown returns, for the next launch");
+    assert_eq!(returned_texts(&kept), ["never read"], "kept on disk before shutdown returns, for the next launch");
     rig.backend.shutdown();
     rig.send(Command::LoadSessions);
     // A driver's own exit report may still land; nothing answers a command any more.
@@ -262,7 +262,7 @@ fn a_closed_windows_unread_prompt_is_kept_on_disk() {
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));
     let kept = ReturnedStore::new(rig.dirs().config.join("returned.json")).take(&s).unwrap_or_else(|e| panic!("returned: {e}"));
-    assert_eq!(kept, ["kept for later"]);
+    assert_eq!(returned_texts(&kept), ["kept for later"]);
 }
 
 /// A quit killed after it kept a queued prompt on disk and before `pending.json` dropped it: the next start's recovery
@@ -285,7 +285,7 @@ fn a_quit_killed_before_its_pending_prompt_was_dropped_hands_it_back_once() {
     let composer = ComposerStore::new(config.join("composer.json"));
     let recovered = PendingStore::new(config.join("pending.json")).recover(&returned, &composer, 0);
     assert_eq!(recovered.unwrap_or_else(|e| panic!("{e}")), 1);
-    assert_eq!(returned.take(&s).unwrap_or_else(|e| panic!("{e}")), ["kept by the quit"], "once, not once per write");
+    assert_eq!(returned_texts(&returned.take(&s).unwrap_or_else(|e| panic!("{e}"))), ["kept by the quit"], "once, not once per write");
 }
 
 #[test]

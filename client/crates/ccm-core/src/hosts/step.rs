@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ccm_domain::Event;
 use ccm_domain::backend::SessionActivity;
-use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, ReturnedPrompt, RunState};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::machines::focus::{RouterEffect, RouterInput};
 use ccm_domain::machines::queue::{QueueEffect, QueueInput};
@@ -194,8 +194,8 @@ impl<'a> Step<'a> {
         let lock = lock.map(|input| s.lock.step(input).effects).unwrap_or_default();
         let queue = s.queue.apply(QueueInput::Event(event.clone()), now_ms());
         if matches!(event, ChatEvent::Exit { .. }) {
-            let texts = queue.iter().map(|e| if let QueueEffect::ReturnToComposer { texts, .. } = e { texts.len() } else { 0 });
-            s.returned = u32::try_from(texts.sum::<usize>()).unwrap_or(u32::MAX);
+            let back = queue.iter().map(|e| if let QueueEffect::ReturnToComposer { returned, .. } = e { returned.len() } else { 0 });
+            s.returned = u32::try_from(back.sum::<usize>()).unwrap_or(u32::MAX);
         }
         self.lock_effects(session, lock);
         self.queue_effects(session, queue);
@@ -211,7 +211,7 @@ impl<'a> Step<'a> {
                 QueueEffect::Interrupt { for_prompts } => self.input(session, "stop", DriverInput::Interrupt { for_prompts }),
                 QueueEffect::SendNow => self.input(session, "send now", DriverInput::SendNow),
                 QueueEffect::Withdraw { prompt } => self.input(session, "withdraw", DriverInput::Withdraw { prompt }),
-                QueueEffect::ReturnToComposer { texts, prompts } => self.give_back(session, texts, prompts),
+                QueueEffect::ReturnToComposer { prompts, returned } => self.give_back(session, returned, prompts),
             }
         }
     }
@@ -220,7 +220,9 @@ impl<'a> Step<'a> {
         for effect in effects {
             match effect {
                 LockEffect::Refuse(line) => self.refuse(session, "answer", line),
-                LockEffect::ReturnToComposer(texts) => self.give_back(session, texts, Vec::new()),
+                LockEffect::ReturnToComposer(texts) => {
+                    self.give_back(session, texts.into_iter().map(ReturnedPrompt::from).collect(), Vec::new())
+                }
                 LockEffect::Answer { card, answer } => self.answer(session, *card, answer),
                 // The composer is the window's: its own lock clears it.
                 LockEffect::ClearBox | LockEffect::ClearBoxIf(_) => {}
@@ -257,18 +259,18 @@ impl<'a> Step<'a> {
 
     /// Prompts that never ran go back to the windows while the host has a home (always an open window); otherwise,
     /// and always while the app quits (its windows go with it), they are kept on disk for the session's next showing.
-    /// `prompts` names each text's prompt where it is known.
-    pub(super) fn give_back(&mut self, session: &SessionId, texts: Vec<String>, prompts: Vec<PromptId>) {
-        if texts.is_empty() {
+    /// `prompts` names each returned prompt's id where it is known.
+    pub(super) fn give_back(&mut self, session: &SessionId, returned: Vec<ReturnedPrompt>, prompts: Vec<PromptId>) {
+        if returned.is_empty() {
             return;
         }
         let open = self.st.router.home_window(session).is_some();
-        self.hand_back(session, texts, prompts, open);
+        self.hand_back(session, returned, prompts, open);
     }
 
-    /// `texts` go to the windows while `open` (and the app is not quitting), else to disk for the next showing; either
-    /// way the windows drop the rows of `prompts` (a prompt agy < 1.5 held never reached the CLI to say so).
-    pub(super) fn hand_back(&mut self, session: &SessionId, texts: Vec<String>, prompts: Vec<PromptId>, open: bool) {
+    /// `returned` goes to the windows while `open` (and the app is not quitting), else to disk for the next showing;
+    /// either way the windows drop the rows of `prompts` (a prompt agy < 1.5 held never reached the CLI to say so).
+    pub(super) fn hand_back(&mut self, session: &SessionId, returned: Vec<ReturnedPrompt>, prompts: Vec<PromptId>, open: bool) {
         for prompt in &prompts {
             self.note(session, ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled });
         }
@@ -276,12 +278,12 @@ impl<'a> Step<'a> {
             self.given_back.push((session.clone(), prompts.clone()));
         }
         if open && !self.st.quitting {
-            self.note(session, ChatEvent::Returned { texts, prompts });
+            self.note(session, ChatEvent::Returned { returned, prompts });
         } else {
             // Named one for one where both are known; a lock hands back texts alone.
             let ids: Vec<Option<PromptId>> =
-                if prompts.len() == texts.len() { prompts.into_iter().map(Some).collect() } else { vec![None; texts.len()] };
-            self.keep.push((session.clone(), ids.into_iter().zip(texts).collect()));
+                if prompts.len() == returned.len() { prompts.into_iter().map(Some).collect() } else { vec![None; returned.len()] };
+            self.keep.push((session.clone(), ids.into_iter().zip(returned).collect()));
         }
     }
 
