@@ -1,7 +1,7 @@
 //! The session header through Rune's real input: it names the session, then its latest prompt when that says more;
 //! Details opens a popover under the header, `right-3` in from its edge, naming the session's id, folder, branch and
 //! context size (a press outside, Escape, a second press on Details or another session's row closes it; copy
-//! puts the bare session id on the clipboard), and the mode trigger's menu sets this window's appearance mode,
+//! puts the bare session id on the clipboard), and the mode trigger's menu sets the shown session's appearance mode,
 //! which the trigger then names in the accent.
 
 use ccm_domain::SessionRow;
@@ -112,7 +112,7 @@ fn details_copy_puts_the_bare_session_id_on_the_clipboard() {
 }
 
 #[test]
-fn the_mode_trigger_picks_this_windows_appearance_mode() {
+fn the_mode_trigger_picks_the_sessions_appearance_mode() {
     let mut app = inbox();
     open_one(&mut app);
     assert_eq!(elements(&app.rt).text_in("header-mode", "value"), Some("Default"));

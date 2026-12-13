@@ -132,7 +132,10 @@ impl State {
         self.data = data;
         self.seen = now;
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
-        let remoded = seeded.as_ref().is_some_and(|config| self.seed(&config.ui, &config.appearance.default_mode));
+        if let Some(config) = &seeded {
+            self.seed(&config.ui);
+        }
+        let remoded = (now.settings != was.settings || now.meta != was.meta) && self.follow_mode();
         if now.settings != was.settings {
             self.sync_drafts();
         }
@@ -164,14 +167,11 @@ impl State {
         drawn
     }
 
-    /// A window's first settings: its sidebar, appearance mode and project filter start from them. Whether the mode
-    /// changed, so the rows rebuild once with the rest.
-    fn seed(&mut self, ui: &UiConfig, mode: &str) -> bool {
+    /// A window's first settings: its sidebar and project filter start from them.
+    fn seed(&mut self, ui: &UiConfig) {
         self.sidebar.seed(ui);
-        let remoded = self.adopt_mode(mode);
         self.filters.project = ProjectPick::parse(&ui.default_project, self.shared.home());
         self.default_unchecked = self.filters.project.is_some();
-        remoded
     }
 
     /// Once the list is in, a default project with no sessions left is dropped, so a stale default never empties it.

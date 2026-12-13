@@ -29,6 +29,7 @@ mod retitle;
 mod routing;
 mod row_menu;
 mod session_filters;
+mod session_modes;
 mod session_new;
 mod session_rows;
 mod session_scroll;

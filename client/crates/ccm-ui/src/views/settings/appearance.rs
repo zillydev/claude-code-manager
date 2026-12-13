@@ -1,5 +1,5 @@
 //! Settings → Theme, Typography (font size, density, the UI and Mono fonts: a preset, or a custom family typed in) and
-//! Behavior (the project, appearance mode and sidebar new windows start with, and the reading column).
+//! Behavior (the project and sidebar new windows start with, the default appearance mode, and the reading column).
 
 use ccm_domain::appearance;
 use ccm_domain::backend::settings::Config;
@@ -44,7 +44,7 @@ pub(super) fn behavior(s: &State, t: &Theme) -> El {
     let label = "Default project on launch";
     let project = picker(label, shown, Menu::DefaultProject, project.is_some(), t);
     let mode = appearance::by_id(&c.appearance.default_mode);
-    let label_mode = "Default mode for new windows";
+    let label_mode = "Default appearance mode";
     let mode = picker(label_mode, mode.name.to_owned(), Menu::DefaultMode, !std::ptr::eq(mode, appearance::default_mode()), t);
     let reading = choice("reading", "Reading column", READING, &c.ui.reading_column, |c, v| v.clone_into(&mut c.ui.reading_column), t);
     let collapsed = checkbox(

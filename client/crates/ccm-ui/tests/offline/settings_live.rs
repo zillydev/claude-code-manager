@@ -1,5 +1,5 @@
 //! A saved setting restyles every open window at once: the theme, font size, density and reading column redraw the
-//! whole window, while the default appearance mode reaches only windows opened after it.
+//! whole window, and the default appearance mode moves the sessions in every window that have no mode of their own.
 
 use ccm_ui::State;
 use ccm_ui::tokens::palette;
@@ -69,15 +69,18 @@ fn every_open_window_applies_a_save() {
 }
 
 #[test]
-fn the_default_mode_reaches_only_windows_opened_after_it() {
+fn the_default_mode_reaches_every_window_showing_a_session_without_its_own() {
     let mut app = app();
+    let (_, mut other) = app.second_window(None);
     let rt = &mut app.rt;
     cmd(rt, ',');
     click(rt, "settings-default-mode");
     let item = menu_item(rt, "Conversation");
     click(rt, &item);
+    frames(&mut [&mut *rt, &mut other]);
     assert_eq!(rt.state.config().appearance.default_mode, "conversation");
-    assert_eq!(rt.state.mode().id, "default", "an open window keeps its own mode");
-    let (_, other) = app.second_window(None);
-    assert_eq!(other.state.mode().id, "conversation", "a new window starts in it");
+    assert_eq!(rt.state.mode().id, "conversation", "this window follows at once");
+    assert_eq!(other.state.mode().id, "conversation", "and so does an open one");
+    let (_, newer) = app.second_window(None);
+    assert_eq!(newer.state.mode().id, "conversation", "a new window starts in it");
 }

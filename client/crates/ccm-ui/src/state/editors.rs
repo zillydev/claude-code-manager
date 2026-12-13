@@ -104,7 +104,7 @@ impl State {
     }
 
     /// Sends `command`, and takes this window's copy of the catalog at once, so the next edit builds on it.
-    fn edit_meta(&mut self, command: MetaCommand) {
+    pub(super) fn edit_meta(&mut self, command: MetaCommand) {
         self.shared.edit_meta(command);
         self.refresh();
     }

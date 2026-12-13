@@ -15,6 +15,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Claude Code Manager.app is the native app.** `make install` installs the Rust app as `/Applications/Claude Code Manager.app`, in place of the Tauri app at that path (quit it first; the install refuses while it runs). It keeps the app's ccm icon, answers both `claude-code-manager://` and `ccm://` links, and reads the same settings, tags, notes and bookmarks. If you installed **Claude Code Manager Rune.app**, remove it once the new app runs; `make install` reminds you while it is there. Your cached model and command lists carry over.
 - **Each window keeps its own sidebar.** ⌘B and dragging the sidebar's edge change only the window you are in, and no longer change Settings or your other windows. Settings → Behavior sets how new windows start: collapsed or not, and a sidebar width.
+- **Each session remembers its appearance mode.** Picking Default, Conversation, Inputs, Truncated or Everything in a session's header (or with ⌘⇧D) changes only that session, in every window and after a restart. Sessions you never switched follow Settings' **Default appearance mode** (formerly "Default mode for new windows"), which now applies at once; picking that default mode for a session makes it follow the setting again.
 - **Session status is published to `session-status.json` again** (`session-status.dev.json` from a dev build), so a status bar or hook that read the Tauri app's file keeps working without a change.
 
 **Fixed**

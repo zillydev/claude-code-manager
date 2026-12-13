@@ -26,7 +26,7 @@ impl State {
         self.shared.wake(&self.key);
     }
 
-    /// `Show in Default mode`: this window's mode back to Default, then the jump that missed again.
+    /// `Show in Default mode`: the session's mode back to Default, then the jump that missed again.
     pub fn show_in_default(&mut self) {
         let Some(message) = self.transcript.miss().map(|m| m.message.clone()) else { return };
         self.set_mode(default_mode().id);

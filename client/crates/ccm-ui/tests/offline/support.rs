@@ -27,6 +27,19 @@ pub fn snap_path(name: &str) -> Option<PathBuf> {
     on.then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("snaps").join(format!("{name}.png")))
 }
 
+/// The window drawn offscreen and written as `name` under `CCM_WRITE_SNAPS=1` (`support::snap_path`).
+pub fn snap(rt: &mut Runtime<State>, (w, h): (f32, f32), name: &str) {
+    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
+    let Some(path) = snap_path(name) else { return };
+    let _slot = gpu_slot::take();
+    let gpu = Gpu::test_headless().unwrap_or_else(|| panic!("a picture needs a GPU adapter"));
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
+    let target = Offscreen::new(&gpu.device, pw, ph);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+    write_png(&path, pw, ph, &target.read(&gpu.device)).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+}
+
 /// The tags `inbox` defines: one archived, one long.
 pub const LONG_TAG: &str = "needs-a-long-investigation-before-the-release";
 

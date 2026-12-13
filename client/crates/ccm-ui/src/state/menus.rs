@@ -29,7 +29,7 @@ pub enum Menu {
     Provider,
     /// The folders "+ New" offers to start a session in.
     NewSession,
-    /// This window's appearance mode, under the session header's trigger.
+    /// The shown session's appearance mode, under the session header's trigger.
     Mode,
     /// Settings' pickers.
     DefaultProject,
@@ -63,7 +63,7 @@ impl Menu {
             Menu::NewSession => "New session in",
             Menu::Mode => "Appearance mode",
             Menu::DefaultProject => "Default project",
-            Menu::DefaultMode => "Default mode for new windows",
+            Menu::DefaultMode => "Default appearance mode",
             Menu::Font(FontKind::Ui) => "UI font",
             Menu::Font(FontKind::Mono) => "Mono font",
         }
@@ -108,7 +108,7 @@ pub enum Pick {
     /// The provider filter; `None` lists both CLIs.
     Provider(Option<Provider>),
     Folder(String),
-    /// This window's appearance mode, by id.
+    /// The shown session's appearance mode, by id.
     Mode(&'static str),
     /// The folder dialog.
     OtherFolder,

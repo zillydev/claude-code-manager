@@ -1,5 +1,5 @@
-//! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes and bookmarks
-//! (`<config>/session-meta.json`). Writes are a 3-way merge against the caller's `base`, so two
+//! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes, bookmarks and appearance
+//! modes (`<config>/session-meta.json`). Writes are a 3-way merge against the caller's `base`, so two
 //! windows editing at once both land.
 
 use std::collections::BTreeMap;
@@ -43,6 +43,9 @@ pub struct SessionMeta {
     /// Message uuids (a turn's head uuid), in the order they were added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<String>,
+    /// The appearance mode's id this session shows in; none follows Settings' `default_mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,8 +75,12 @@ pub enum MetaCommand {
         session: SessionId,
         message: String,
     },
-    /// The CLI renamed `from` (`Event::SessionRekeyed`): its alias, note, tags and bookmarks move to `to`, filling in
-    /// what `to` lacks.
+    SetMode {
+        session: SessionId,
+        mode: Option<String>,
+    },
+    /// The CLI renamed `from` (`Event::SessionRekeyed`): its alias, note, tags, bookmarks and mode move to `to`,
+    /// filling in what `to` lacks.
     Rekey {
         from: SessionId,
         to: SessionId,

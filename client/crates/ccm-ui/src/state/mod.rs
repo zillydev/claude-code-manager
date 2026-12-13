@@ -38,6 +38,7 @@ use std::sync::{Arc, OnceLock};
 use ccm_core::Command;
 use ccm_domain::appearance::{self, Mode};
 use ccm_domain::backend::SessionActivity;
+use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::{SessionId, SessionRow, WindowKey};
@@ -251,11 +252,35 @@ impl State {
         self.mode
     }
 
-    /// This window's appearance mode, by its preset's id: the reader's folds go, as the mode sets every part afresh.
+    /// The shown session's appearance mode, by its preset's id: the reader's folds go, as the mode sets every part
+    /// afresh. It is saved as the session's own, but for Settings' default, which the session then follows.
     pub fn set_mode(&mut self, id: &str) {
-        if self.adopt_mode(id) {
+        let mode = appearance::by_id(id);
+        if let Some(session) = self.active.clone() {
+            let own = (mode.id != self.default_mode().id).then(|| mode.id.to_owned());
+            if own.as_deref() != self.saved_mode(&session) {
+                self.edit_meta(MetaCommand::SetMode { session, mode: own });
+            }
+        }
+        if self.adopt_mode(mode.id) {
             self.rebuild_rows();
         }
+    }
+
+    /// Settings' `default_mode`, which a session with no mode of its own shows in.
+    fn default_mode(&self) -> &'static Mode {
+        appearance::by_id(&self.config().appearance.default_mode)
+    }
+
+    /// The mode id `session` saved as its own, if any.
+    fn saved_mode(&self, session: &SessionId) -> Option<&str> {
+        self.data.meta.sessions.get(session.as_str())?.mode.as_deref()
+    }
+
+    /// Takes the shown session's mode: its own, or Settings' default. Whether it changed, so the caller rebuilds rows.
+    fn follow_mode(&mut self) -> bool {
+        let saved = self.active.as_ref().and_then(|id| self.saved_mode(id)).map(appearance::by_id);
+        self.adopt_mode(saved.unwrap_or_else(|| self.default_mode()).id)
     }
 
     /// Takes mode `id`, resetting the transcript's folds when it changes; the caller rebuilds the rows.
@@ -306,6 +331,9 @@ impl State {
             self.shut_find();
             self.shared.send(Command::WindowShows { key: self.key.to_string(), session });
             self.open_transcript();
+            if self.follow_mode() {
+                self.rebuild_rows();
+            }
             self.chat_shown(was);
             self.seen_active();
         }

@@ -1,5 +1,6 @@
-//! Appearance modes: how much of a transcript a window shows. Each mode is one complete set of display levels, one per
-//! kind of content; `⌘⇧D` cycles them in `MODES` order and `settings.appearance.default_mode` names the starting one.
+//! Appearance modes: how much of a session's transcript shows. Each mode is one complete set of display levels, one per
+//! kind of content; `⌘⇧D` cycles them in `MODES` order, a session keeps the one picked for it (`SessionMeta::mode`) and
+//! `settings.appearance.default_mode` names the one the rest show in.
 
 mod keep;
 #[cfg(test)]
@@ -167,7 +168,7 @@ pub static MODES: [Mode; 5] = [
     },
 ];
 
-/// The mode a window starts in when its settings name none it knows.
+/// The mode a session shows in when neither it nor the settings name one this build knows.
 pub fn default_mode() -> &'static Mode {
     &MODES[0]
 }

@@ -68,6 +68,7 @@ mod tests {
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             note: None,
             bookmarks: marks.iter().map(|m| (*m).to_owned()).collect(),
+            mode: None,
         };
         doc.sessions.insert(A.to_owned(), meta(Some("Login fix"), &["Infra", "urgent"], &["m1"]));
         doc.sessions.insert(B.to_owned(), meta(None, &["infra"], &[]));

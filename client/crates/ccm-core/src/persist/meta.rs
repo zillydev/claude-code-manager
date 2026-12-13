@@ -1,6 +1,6 @@
-//! `session-meta.json`: the user's tags, aliases, notes and bookmarks. Never written into a CLI's own files (a live CLI
-//! writes those). Every write is read, merge (`merge::merged`) and write under the file's process-wide lock, and raises
-//! the rev only when the file changed, so windows hearing saves and replies out of order keep the newest.
+//! `session-meta.json`: the user's tags, aliases, notes, bookmarks and appearance modes. Never written into a CLI's own
+//! files (a live CLI writes those). Every write is read, merge (`merge::merged`) and write under the file's process-wide
+//! lock, and raises the rev only when the file changed, so windows hearing saves and replies out of order keep the newest.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -140,6 +140,7 @@ pub fn edited(current: &MetaDoc, command: MetaCommand) -> MetaDoc {
                 None => e.bookmarks.push(message),
             })
         }
+        MetaCommand::SetMode { session, mode } => with_entry(current, session.as_str(), |e| e.mode = mode),
         MetaCommand::Rekey { from, to } => rekeyed(current, from.as_str(), to.as_str()),
     };
     merge::normalized(doc)
@@ -156,13 +157,14 @@ fn with_entry(doc: &MetaDoc, session: &str, edit: impl FnOnce(&mut ccm_domain::b
     doc
 }
 
-/// `from`'s entry moved under `to`: `to`'s own alias and note win, and tags and bookmarks join, `to`'s first.
+/// `from`'s entry moved under `to`: `to`'s own alias, note and mode win, and tags and bookmarks join, `to`'s first.
 fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
     let mut doc = doc.clone();
     let Some(moved) = doc.sessions.remove(from) else { return doc };
     let e = doc.sessions.entry(to.to_owned()).or_default();
     e.alias = e.alias.take().or(moved.alias);
     e.note = e.note.take().or(moved.note);
+    e.mode = e.mode.take().or(moved.mode);
     for tag in moved.tags {
         if !e.tags.contains(&tag) {
             e.tags.push(tag);

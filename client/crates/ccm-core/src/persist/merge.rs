@@ -26,6 +26,7 @@ pub fn merged(current: MetaDoc, base: &MetaDoc, next: MetaDoc) -> MetaDoc {
                 tags: merged_list(c.tags, &b.tags, n.tags),
                 note: picked(c.note, &b.note, n.note),
                 bookmarks: merged_list(c.bookmarks, &b.bookmarks, n.bookmarks),
+                mode: picked(c.mode, &b.mode, n.mode),
             };
             (id, entry)
         })

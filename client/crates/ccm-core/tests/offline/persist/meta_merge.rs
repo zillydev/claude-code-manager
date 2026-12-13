@@ -158,3 +158,27 @@ fn the_shorthands_edit_one_session_of_the_stored_document() {
     assert_eq!(doc.tags.len(), 2, "unused tags stay registered");
     assert_eq!(apply(&store, MetaCommand::Load), load(&store).doc);
 }
+
+#[test]
+fn a_sessions_mode_is_its_own_survives_a_restart_and_a_stale_window_and_follows_a_rekey() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let set = |id: &str, mode: Option<&str>| MetaCommand::SetMode { session: sid(id), mode: mode.map(str::to_owned) };
+    let before = load(&store).doc;
+    let doc = apply(&store, set("a", Some("inputs")));
+    assert_eq!(doc.sessions["a"].mode.as_deref(), Some("inputs"));
+    assert!(!doc.sessions.contains_key("b"), "another session keeps no mode of its own");
+    assert_eq!(load(&MetaStore::new(store.path())).doc.sessions["a"].mode.as_deref(), Some("inputs"), "read back from disk");
+
+    let stored = save(&store, &before, tags_of(&before, "b", &["wip"])).doc;
+    assert_eq!(stored.sessions["a"].mode.as_deref(), Some("inputs"), "a stale window's save keeps a's mode");
+
+    let doc = apply(&store, MetaCommand::Rekey { from: sid("a"), to: sid("a2") });
+    assert_eq!(doc.sessions["a2"].mode.as_deref(), Some("inputs"));
+    apply(&store, set("c", Some("everything")));
+    let doc = apply(&store, MetaCommand::Rekey { from: sid("c"), to: sid("a2") });
+    assert_eq!(doc.sessions["a2"].mode.as_deref(), Some("inputs"), "the new id's own mode wins");
+
+    let doc = apply(&store, set("a2", None));
+    assert!(!doc.sessions.contains_key("a2"), "a cleared mode leaves an empty entry, which is dropped");
+}
