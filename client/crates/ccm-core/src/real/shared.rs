@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use ccm_domain::backend::settings::Config;
 
 use crate::Event;
+use crate::driver::DriverFactory;
 use crate::hosts::{Cli, Clock, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
 use crate::persist::{ComposerStore, ConfigStore, InfoStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
+use crate::session_lock::LockDir;
 use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
 
@@ -65,14 +67,7 @@ impl Shared {
                 ended.iter().for_each(|session| views.refresh(session));
             })
         };
-        let programs = Arc::new(Programs {
-            claude: cfg.claude_binary.clone(),
-            agy: Mutex::new(String::new()),
-            codex: Mutex::new(String::new()),
-            agy_home: cfg.agy_home.clone(),
-            home: cfg.home.clone(),
-            login: Arc::clone(&cfg.login_env),
-        });
+        let programs = programs(&cfg);
         let returned = ReturnedStore::new(cfg.config_dir.returned_json());
         let pending = PendingStore::new(cfg.config_dir.pending_json());
         let stores = HostStores {
@@ -83,7 +78,7 @@ impl Shared {
             clock: Arc::clone(&cfg.clock),
         };
         let factory = Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) });
-        let hosts = Hosts::new(factory, launch(&cfg), sink, stores);
+        let hosts = Hosts::new(factory, launch(&cfg, APP_OWNER), sink, stores);
         let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: Some(cfg.codex_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
@@ -130,15 +125,7 @@ impl Shared {
 
     /// Makes `config` the settings every later host start and status pass reads.
     pub(super) fn use_settings(&self, config: Config) {
-        *lock(&self.programs.agy) = config.sessions.agy.binary_path.clone();
-        *lock(&self.programs.codex) = config.sessions.codex.binary_path.clone();
-        let (agy, codex) = (config.sessions.agy.clone(), config.sessions.codex.clone());
-        let skip_permissions = config.sessions.even_more_dangerously_skip_permissions;
-        self.hosts.configure(|launch| {
-            launch.claude_skip_permissions = skip_permissions;
-            launch.agy_config = agy;
-            launch.codex_config = codex;
-        });
+        self.hosts.configure(|launch| configure(&self.programs, launch, &config));
         *lock(&self.config) = config;
     }
 
@@ -163,10 +150,48 @@ impl Shared {
     }
 }
 
+/// How a refusal in another process names a session this app hosts (`session_lock::LockDir::owner`).
+pub const APP_OWNER: &str = "Claude Code Manager";
+
+/// A host manager's makings for a client with no windows (the `ccm session` daemon), made as the app's own are: the
+/// factory that finds and starts each CLI, and the launch its hosts start from.
+pub struct HostKit {
+    pub factory: Arc<dyn DriverFactory>,
+    pub launch: Launch,
+}
+
+/// `cfg`'s factory and launch under `settings` (`config.json`'s `sessions`), taking session locks as `owner`.
+pub fn host_kit(cfg: &RealConfig, settings: &Config, owner: &str) -> HostKit {
+    let programs = programs(cfg);
+    let mut launch = launch(cfg, owner);
+    configure(&programs, &mut launch, settings);
+    HostKit { factory: Arc::new(RealFactory { programs, clock: Arc::clone(&cfg.clock) }), launch }
+}
+
+fn programs(cfg: &RealConfig) -> Arc<Programs> {
+    Arc::new(Programs {
+        claude: cfg.claude_binary.clone(),
+        agy: Mutex::new(String::new()),
+        codex: Mutex::new(String::new()),
+        agy_home: cfg.agy_home.clone(),
+        home: cfg.home.clone(),
+        login: Arc::clone(&cfg.login_env),
+    })
+}
+
+/// What `settings` changes in how CLIs start: Agy's and Codex's binaries, permissions and modes, Claude's bypass.
+fn configure(programs: &Programs, launch: &mut Launch, settings: &Config) {
+    *lock(&programs.agy) = settings.sessions.agy.binary_path.clone();
+    *lock(&programs.codex) = settings.sessions.codex.binary_path.clone();
+    launch.claude_skip_permissions = settings.sessions.even_more_dangerously_skip_permissions;
+    launch.agy_config = settings.sessions.agy.clone();
+    launch.codex_config = settings.sessions.codex.clone();
+}
+
 /// How each CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
 /// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox), Codex on the
 /// home discovery reads. Programs are found per start (`RealFactory`).
-fn launch(cfg: &RealConfig) -> Launch {
+fn launch(cfg: &RealConfig, owner: &str) -> Launch {
     let env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
     let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: Vec::new(), env_remove: env_remove.clone() };
     let mut agy = cli("agy");
@@ -187,6 +212,7 @@ fn launch(cfg: &RealConfig) -> Launch {
         codex_config: Config::default().sessions.codex,
         meta: Some(cfg.config_dir.meta_json()),
         confine: cfg.live.clone(),
+        locks: Some(LockDir { dir: cfg.config_dir.locks_dir(), owner: owner.to_owned() }),
     }
 }
 
@@ -222,16 +248,33 @@ mod tests {
         }
     }
 
+    fn launch_for(cfg: &RealConfig) -> Launch {
+        launch(cfg, APP_OWNER)
+    }
+
     #[test]
     fn sandboxed_agy_home_forces_file_token_storage() {
         let force = (FORCE_FILE_TOKEN_STORAGE_ENV.to_owned(), "1".to_owned());
-        let sandboxed = launch(&cfg_with(Some("/nohome/u"), Ok("/tmp/sandbox-agy")));
+        let sandboxed = launch_for(&cfg_with(Some("/nohome/u"), Ok("/tmp/sandbox-agy")));
         assert!(sandboxed.agy.env.contains(&force), "sandbox home bypasses macOS Keychain: {:?}", sandboxed.agy.env);
-        let no_home = launch(&cfg_with(None, Ok("/tmp/sandbox-agy")));
+        let no_home = launch_for(&cfg_with(None, Ok("/tmp/sandbox-agy")));
         assert!(no_home.agy.env.contains(&force), "missing user HOME also bypasses Keychain: {:?}", no_home.agy.env);
-        let own = launch(&cfg_with(Some("/nohome/u"), Ok("/nohome/u")));
+        let own = launch_for(&cfg_with(Some("/nohome/u"), Ok("/nohome/u")));
         assert!(!own.agy.env.contains(&force), "the user's own home keeps Keychain sign-in: {:?}", own.agy.env);
-        let refused = launch(&cfg_with(Some("/nohome/u"), Err("refused")));
+        let refused = launch_for(&cfg_with(Some("/nohome/u"), Err("refused")));
         assert!(!refused.agy.env.contains(&force));
+    }
+
+    #[test]
+    fn a_host_kit_starts_clis_as_the_app_does_under_the_users_settings() {
+        let mut settings = Config::default();
+        settings.sessions.agy.auto_approve = !settings.sessions.agy.auto_approve;
+        settings.sessions.codex.binary_path = "/opt/codex".into();
+        let cfg = cfg_with(Some("/nohome/u"), Ok("/nohome/u"));
+        let kit = host_kit(&cfg, &settings, "the ccm session daemon");
+        assert_eq!(kit.launch.agy_config, settings.sessions.agy);
+        let locks = kit.launch.locks.unwrap_or_else(|| panic!("a kit takes session locks"));
+        assert_eq!((locks.dir, locks.owner.as_str()), (PathBuf::from("/nohome/u/.config/ccm/locks"), "the ccm session daemon"));
+        assert_eq!(launch_for(&cfg).locks.map(|l| l.owner), Some(APP_OWNER.to_owned()), "the app's own hosts lock as the app");
     }
 }

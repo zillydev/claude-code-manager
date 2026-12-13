@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/cli",
     "crates/query",
+    "crates/orch",
 ]
 # client/ is its own workspace (the Rune app); neither claims the other.
 exclude = ["client"]

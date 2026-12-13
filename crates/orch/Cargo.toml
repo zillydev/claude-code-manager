@@ -1,0 +1,22 @@
+[package]
+name = "claude-code-manager-orch"
+version = "0.1.5"
+edition = "2024"
+description = "The `ccm session` orchestrator: a daemon hosting Claude Code, Antigravity CLI and Codex CLI sessions."
+license = "MIT"
+repository = "https://github.com/zillydev/claude-code-manager"
+publish = false
+
+# The one edge from the root workspace into client/ (client/scripts/check-structure.sh holds it to these two): the
+# live drivers, ChildGroup, Queue, RequestLock and Hosts exist once, in ccm-core, and never pull in Rune.
+[dependencies]
+ccm-core = { path = "../../client/crates/ccm-core" }
+ccm-domain = { path = "../../client/crates/ccm-domain" }
+claude-code-manager-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"

@@ -160,6 +160,55 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_the_orchestrator_resolves_its_dirs_only_through_its_config(self) -> None:
+        self.use_repo_rule("orch-runtime-dir")
+        offenders = {
+            "crates/orch/src/daemon/mod.rs": "let cfg = OrchConfig::from_env()?;\n",
+            "crates/orch/src/client.rs": 'let dir = std::env::var("CCM_ORCH_RUNTIME_DIR");\n',
+            "crates/orch/tests/offline/main.rs": "let d = std::env::temp_dir();\n",
+            "crates/cli/src/live/render.rs": "let c = ConfigDir::from_process_env();\n",
+            "crates/cli/tests/live/main.rs": 'let h = std::env::var_os("HOME");\n',
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        for path in offenders:
+            self.assertIn(f"{path}:1", out.stdout)
+        self.assertIn("OrchConfig::in_dir", out.stdout)
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("crates/orch/src/config.rs", 'let d = std::env::var("CCM_ORCH_RUNTIME_DIR");\n')
+        self.write("crates/cli/src/live/mod.rs", "let cfg = OrchConfig::from_env()?;\n")
+        self.write("crates/orch/tests/offline/main.rs", "let cfg = OrchConfig::in_dir(tmp.path());\n")
+        self.write("crates/cli/tests/live/main.rs", 'cmd.env("CCM_ORCH_RUNTIME_DIR", dir);\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_the_orchestrators_machine_touches_no_file_socket_process_or_clock(self) -> None:
+        self.use_repo_rule("orch-machine-pure")
+        offenders = {
+            "crates/orch/src/machine/a.rs": "let f = std::fs::read(p);\n",
+            "crates/orch/src/machine/b.rs": "let t = Instant::now();\n",
+            "crates/orch/src/machine/c.rs": "use ccm_core::process::group_footprint;\n",
+            "crates/orch/src/machine/d.rs": "let s = UnixStream::connect(p);\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        for path in offenders:
+            self.assertIn(f"{path}:1", out.stdout)
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("crates/orch/src/machine/a.rs", "use ccm_domain::session::Provider;\nlet now: Millis = clock_now;\n")
+        self.write("crates/orch/src/daemon/run.rs", "let f = std::fs::read(p);\n")
+        self.write("crates/orch/src/machine/tests/mod.rs", "use std::process::Command;\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_a_gpu_draw_needs_its_slot_bound_above_it_in_the_same_fn(self) -> None:
         self.use_repo_rule("rust-test-gpu-slot")
         real = (REPO / CAPTURE).read_text()

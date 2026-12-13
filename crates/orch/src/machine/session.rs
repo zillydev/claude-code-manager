@@ -1,0 +1,395 @@
+//! One session as the daemon sees it: its state (the spec's statechart), what its last turn came to, its open cards and
+//! notes, and the clocks `wait` and the reaper read. It changes only through `Fact`s the host reported and the verbs
+//! the machine runs, each at a `now` its caller read from the injected clock.
+
+use ccm_domain::backend::chat::{AsyncQuestion, ModelChoice};
+use ccm_domain::backend::request::RequestCard;
+use ccm_domain::session::Provider;
+
+use super::Millis;
+use crate::protocol::{SendAction, State, WatchKind};
+
+/// What a session's host reported, already reduced from ccm-core's `ChatEvent`s.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fact {
+    /// The CLI's first `Info`: the handshake. `native` is the id it gave the session; `models` its catalog.
+    Info {
+        native: Option<String>,
+        models: Vec<ModelChoice>,
+    },
+    /// A turn is running.
+    Running,
+    TurnEnded {
+        ok: bool,
+        interrupted: bool,
+        text: Option<String>,
+    },
+    Failure {
+        message: String,
+    },
+    Card(RequestCard),
+    /// The card was answered, withdrawn or settled.
+    CardGone {
+        request: String,
+    },
+    Note {
+        text: String,
+        questions: Vec<AsyncQuestion>,
+    },
+    /// Commands still running past the turn (Claude's background tasks, Agy's detached work).
+    Background(u32),
+    /// Prompts sent mid-turn that the CLI holds for a later turn (ccm-core's withdrawable list).
+    Waiting(u32),
+    /// What the turn is doing now (`thinking`, `tool:Bash`).
+    Step(Option<String>),
+    Tool {
+        name: String,
+    },
+    /// Any other stream event: the wire is not quiet.
+    Wire,
+    /// The CLI exited; `closed` when the daemon ended it.
+    Exit {
+        closed: bool,
+        at_start: bool,
+        why: Option<String>,
+    },
+}
+
+/// What the last turn or host came to, which `wait` reports once the session is quiet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Outcome {
+    #[default]
+    None,
+    Done,
+    Failed(String),
+    /// The CLI died (a crash, a failed start, or a daemon restart that found the turn running).
+    HostDied(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub questions: Vec<AsyncQuestion>,
+    /// A `wait` reported it already: it wakes once.
+    pub delivered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub provider: Provider,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The models (and their efforts) the CLI last listed, which a `send --model`/`--effort` is held to.
+    pub models: Vec<ModelChoice>,
+    pub parent: Option<String>,
+    pub state: State,
+    /// When `state` last changed.
+    pub since: Millis,
+    /// When the current host was asked for: a CLI numbers its requests afresh each start (`1`, `2`, …), so an id is
+    /// qualified by it (`request_id`) and one from an earlier host reads as stale.
+    pub started: Millis,
+    pub outcome: Outcome,
+    pub reply: Option<String>,
+    pub failure: Option<String>,
+    /// Every card the CLI is parked on, oldest first: a subagent's ask can open beside the main one.
+    pub cards: Vec<RequestCard>,
+    /// This turn's async notes, repeated in its final report.
+    pub notes: Vec<Note>,
+    pub background: u32,
+    /// Prompts waiting to start a turn of their own: the turn that just ended is not the one a `send` asked about.
+    pub waiting: u32,
+    pub step: Option<String>,
+    pub open_tool: Option<String>,
+    /// The last meaningful driver event of the running turn.
+    pub last_wire: Millis,
+    /// When a quiet warning last went out: the next one is a whole quiet interval later.
+    pub quiet_alerted: Option<Millis>,
+    /// `stop` was asked: past this the host is ended if the turn still runs.
+    pub stop_deadline: Option<Millis>,
+    /// The daemon is ending the host (close, the idle TTL, a stop's escalation).
+    pub closing: bool,
+}
+
+/// A change worth a `watch` line and a journal entry.
+pub type Said = (WatchKind, String);
+
+impl Session {
+    pub fn new(id: String, provider: Provider, cwd: String, now: Millis) -> Session {
+        Session {
+            id,
+            provider,
+            cwd,
+            model: None,
+            effort: None,
+            models: Vec::new(),
+            parent: None,
+            state: State::Cold,
+            since: now,
+            started: now,
+            outcome: Outcome::None,
+            reply: None,
+            failure: None,
+            cards: Vec::new(),
+            notes: Vec::new(),
+            background: 0,
+            waiting: 0,
+            step: None,
+            open_tool: None,
+            last_wire: now,
+            quiet_alerted: None,
+            stop_deadline: None,
+            closing: false,
+        }
+    }
+
+    pub fn set(&mut self, state: State, now: Millis, said: &mut Vec<Said>) {
+        if self.state != state {
+            self.state = state;
+            self.since = now;
+            said.push((WatchKind::State, state_name(state).to_owned()));
+        }
+        if !matches!(state, State::Running | State::AwaitingInput) {
+            self.stop_deadline = None;
+        }
+    }
+
+    /// A prompt is on its way: a cold session starts its CLI, any other runs (or keeps running) a turn. Answers what
+    /// the CLI does with it.
+    pub fn send(&mut self, now_flag: bool, now: Millis, said: &mut Vec<Said>) -> SendAction {
+        let cold = !self.warm();
+        let mid_turn = !cold
+            && matches!(
+                self.state,
+                State::Running | State::AwaitingInput | State::Starting
+            );
+        let action = match (cold, mid_turn, self.provider, now_flag) {
+            (true, ..) => SendAction::Resumed,
+            (_, false, ..) => SendAction::Started,
+            (_, true, Provider::Agy, _) | (_, true, Provider::Codex, true) => SendAction::Steered,
+            (_, true, Provider::Claude, true) => SendAction::Interrupted,
+            (_, true, _, false) => SendAction::Queued,
+        };
+        if cold {
+            self.started = now;
+        }
+        if !mid_turn {
+            self.begin_turn(now);
+        }
+        let next = if cold {
+            State::Starting
+        } else if mid_turn {
+            self.state
+        } else {
+            State::Running
+        };
+        self.closing = false;
+        self.set(next, now, said);
+        action
+    }
+
+    /// What the last turn said is no longer news once another begins.
+    fn begin_turn(&mut self, now: Millis) {
+        self.outcome = Outcome::None;
+        self.reply = None;
+        self.failure = None;
+        self.notes.clear();
+        self.last_wire = now;
+        self.quiet_alerted = None;
+    }
+
+    /// Applies one host fact.
+    pub fn apply(&mut self, fact: Fact, now: Millis, said: &mut Vec<Said>) {
+        if !matches!(
+            fact,
+            Fact::Exit { .. } | Fact::Background(_) | Fact::Waiting(_)
+        ) {
+            self.last_wire = now;
+        }
+        match fact {
+            Fact::Info { .. } | Fact::Wire => {
+                if self.state == State::Starting {
+                    self.set(State::Running, now, said);
+                }
+            }
+            Fact::Running => {
+                if matches!(
+                    self.state,
+                    State::Starting | State::Idle | State::BackgroundWork | State::Failed
+                ) {
+                    if self.state != State::Starting {
+                        self.begin_turn(now);
+                    }
+                    self.set(State::Running, now, said);
+                }
+            }
+            Fact::TurnEnded {
+                ok,
+                interrupted,
+                text,
+            } => self.turn_ended(ok, interrupted, text, now, said),
+            Fact::Failure { message } => self.failure = Some(message),
+            Fact::Card(card) => {
+                said.push((WatchKind::Card, card_line(&card)));
+                if !self.cards.iter().any(|c| c.id == card.id) {
+                    self.cards.push(card);
+                }
+                self.set(State::AwaitingInput, now, said);
+            }
+            Fact::CardGone { request } => {
+                self.cards.retain(|c| c.id != request);
+                if self.cards.is_empty() && self.state == State::AwaitingInput {
+                    self.set(State::Running, now, said);
+                }
+            }
+            Fact::Note { text, questions } => {
+                said.push((WatchKind::Note, text.clone()));
+                self.notes.push(Note {
+                    text,
+                    questions,
+                    delivered: false,
+                });
+            }
+            Fact::Background(count) => {
+                self.background = count;
+                if count == 0 && self.state == State::BackgroundWork {
+                    self.set(State::Idle, now, said);
+                } else if count > 0 && self.state == State::Idle {
+                    // Reported after the turn ended: the host must stay for it all the same.
+                    self.set(State::BackgroundWork, now, said);
+                }
+            }
+            Fact::Waiting(count) => self.waiting = count,
+            Fact::Step(label) => {
+                if label != self.step {
+                    said.extend(label.clone().map(|l| (WatchKind::Step, l)));
+                    self.step = label;
+                }
+            }
+            Fact::Tool { name } => {
+                said.push((WatchKind::Tool, name.clone()));
+                self.open_tool = Some(name);
+            }
+            Fact::Exit {
+                closed,
+                at_start,
+                why,
+            } => self.exited(closed, at_start, why, now, said),
+        }
+    }
+
+    fn turn_ended(
+        &mut self,
+        ok: bool,
+        interrupted: bool,
+        text: Option<String>,
+        now: Millis,
+        said: &mut Vec<Said>,
+    ) {
+        if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+            said.push((WatchKind::Reply, text.clone()));
+            self.reply = Some(text);
+        }
+        self.cards.clear();
+        self.open_tool = None;
+        self.step = None;
+        self.quiet_alerted = None;
+        if !ok && !interrupted {
+            let why = self
+                .failure
+                .clone()
+                .unwrap_or_else(|| "the turn failed".to_owned());
+            self.outcome = Outcome::Failed(why);
+            return self.set(State::Failed, now, said);
+        }
+        self.outcome = Outcome::Done;
+        let next = if self.background > 0 {
+            State::BackgroundWork
+        } else {
+            State::Idle
+        };
+        self.set(next, now, said);
+    }
+
+    fn exited(
+        &mut self,
+        closed: bool,
+        at_start: bool,
+        why: Option<String>,
+        now: Millis,
+        said: &mut Vec<Said>,
+    ) {
+        let was = self.state;
+        self.cards.clear();
+        (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
+        let mut why = why.unwrap_or_else(|| "the CLI exited".to_owned());
+        if !closed && self.waiting > 0 {
+            why.push_str(&format!(
+                "; {} queued prompt(s) never ran: send them again",
+                self.waiting
+            ));
+        }
+        self.waiting = 0;
+        if was == State::Starting && (at_start || !closed) {
+            self.outcome = Outcome::HostDied(format!("the CLI did not start: {why}"));
+        } else if !closed {
+            self.outcome = Outcome::HostDied(why);
+            return self.set(State::Failed, now, said);
+        } else if matches!(was, State::Running | State::AwaitingInput) {
+            // Ended by a stop's escalation or a close mid-turn: interrupted, never a failure.
+            self.outcome = Outcome::Done;
+        }
+        self.set(State::Cold, now, said);
+    }
+
+    /// The id `wait` names `card` by and `answer` takes: its CLI's own, qualified by this host's start.
+    pub fn request_id(&self, card: &RequestCard) -> String {
+        format!("{:x}-{}", self.started, card.id)
+    }
+
+    /// When an idle host is reaped: `Idle` and `Failed` hosts after the TTL; background work, a turn or a card never.
+    pub fn reap_at(&self, ttl: Millis) -> Option<Millis> {
+        (matches!(self.state, State::Idle | State::Failed) && !self.closing && self.warm())
+            .then(|| self.since.saturating_add(ttl))
+    }
+
+    /// Whether a CLI runs for it: a `Failed` session whose CLI crashed is cold all the same.
+    pub fn warm(&self) -> bool {
+        self.state.warm()
+            && !matches!(self.outcome, Outcome::HostDied(_) if self.state == State::Failed)
+    }
+
+    /// The silence a quiet wake reports, once `quiet` has passed since the wire or the last warning spoke.
+    pub fn quiet_at(&self, quiet: Millis) -> Option<Millis> {
+        (self.state == State::Running).then(|| {
+            self.last_wire
+                .max(self.quiet_alerted.unwrap_or(0))
+                .saturating_add(quiet)
+        })
+    }
+}
+
+pub fn state_name(state: State) -> &'static str {
+    match state {
+        State::AwaitingInput => "awaiting input",
+        State::Failed => "failed",
+        State::Starting => "starting",
+        State::Running => "running",
+        State::BackgroundWork => "background work",
+        State::Idle => "idle",
+        State::Cold => "cold",
+    }
+}
+
+fn card_line(card: &RequestCard) -> String {
+    use ccm_domain::backend::request::RequestBody;
+    match &card.body {
+        RequestBody::Questions { questions } => questions
+            .iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" · "),
+        RequestBody::Permission(p) => format!("{}: {}", p.tool, p.summary),
+    }
+}

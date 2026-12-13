@@ -1,0 +1,74 @@
+# A stand-in `claude -p --input-format stream-json`: just enough of the wire for ccm's Claude driver. Each prompt's
+# text picks what the turn does: `ask` parks on a Bash permission, `hang` runs until interrupted, `crash` exits 7, and
+# anything else is answered `echo: <prompt>`.
+import json
+import sys
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def text_of(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content or [] if isinstance(part, dict))
+
+
+def reply(uid, text):
+    msg = "msg_" + uid[:8]
+    for event in (
+        {"type": "message_start", "message": {"id": msg, "model": "stand-in", "type": "message", "role": "assistant", "content": []}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_stop"},
+    ):
+        out({"type": "stream_event", "event": event, "parent_tool_use_id": None, "api_message_id": msg})
+    out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text, "stop_reason": "end_turn"})
+    end(uid)
+
+
+def end(uid):
+    out({"type": "command_lifecycle", "command_uuid": uid, "state": "completed"})
+    out({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+
+
+running = None
+asked = None
+for line in sys.stdin:
+    m = json.loads(line)
+    kind = m.get("type")
+    if kind == "control_request":
+        sub = m["request"].get("subtype")
+        answer = {}
+        if sub == "initialize":
+            model = {"value": "stand-in", "displayName": "Stand-in", "supportsEffort": True, "supportedEffortLevels": ["low", "high"]}
+            answer = {"claude_code_version": "0.0.0-stand-in", "models": [model], "commands": []}
+        elif sub == "get_settings":
+            answer = {"applied": {"model": "stand-in", "effort": None}}
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": answer}})
+        if sub == "interrupt" and running:
+            out({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 1, "terminal_reason": "aborted_streaming"})
+            end(running)
+            running = None
+    elif kind == "control_response" and asked:
+        allowed = m["response"].get("response", {}).get("behavior") == "allow"
+        uid, asked = asked, None
+        reply(uid, "allowed" if allowed else "denied")
+    elif kind == "user":
+        uid, text = m["uuid"], text_of(m["message"]).strip()
+        if text == "crash":
+            sys.exit(7)
+        out({"type": "system", "subtype": "session_state_changed", "state": "running"})
+        out({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
+        if text == "hang":
+            running = uid
+        elif text == "ask":
+            asked = uid
+            request = {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"}, "tool_use_id": "toolu_1"}
+            out({"type": "control_request", "request_id": "perm-1", "request": request})
+        else:
+            reply(uid, "echo: " + text)

@@ -83,16 +83,47 @@ or take one from the caller (RealConfig.cache_dir, DiscoverCache::from_dir). Tes
 temp dir, never the user's own cache.
 """
 
+[[rule]]
+id = "orch-runtime-dir"
+# Scans tests too: a test that resolves a default reaches the user's live daemon, its sessions and its locks.
+pattern = '\bOrchConfig::from_env\s*\(|\benv::var(?:_os)?\s*\(\s*"(?:CCM_ORCH_\w+|TMPDIR|XDG_RUNTIME_DIR|HOME)"|\b(?:env::)?(?:temp_dir|home_dir)\s*\(|\bConfigDir::from_process_env\s*\(|\bRealConfig::from_env\s*\('
+include = ["crates/orch/**/*.rs", "crates/cli/src/live/**/*.rs", "crates/cli/tests/live/**/*.rs"]
+exclude = [
+  # OrchConfig::from_env, the one resolution of the daemon's socket, state, lock and CLI roots from the environment.
+  "crates/orch/src/config.rs",
+  # The `ccm session` live verbs' entry, its one caller.
+  "crates/cli/src/live/mod.rs",
+]
+message = """
+Resolve the daemon's runtime dir (its socket), state dir, lock dir and CLI roots only through OrchConfig::from_env,
+called once by the `ccm session` entry (crates/cli/src/live/mod.rs); everything else takes an OrchConfig from its
+caller. Tests build one with OrchConfig::in_dir(<TempDir>), so they never reach the user's live daemon, its sessions
+or the app's session locks.
+"""
+
+[[rule]]
+id = "orch-machine-pure"
+pattern = '\bstd::(?:fs|net|process|thread|env)\b|\bstd::time::(?:Instant|SystemTime)\b|\b(?:Instant|SystemTime)::now\b|\b(?:File|OpenOptions|UnixStream|UnixListener|TcpStream|Command)::|\bccm_core::(?!session::)|\bclaude_code_manager_core::'
+include = ["crates/orch/src/machine/**/*.rs"]
+exclude = ["crates/orch/src/machine/tests/**"]
+message = """
+crates/orch's machine/ is pure: typed inputs and a `now` its caller read from the injected Clock in, typed Effects
+out. Do the file, socket, process, clock or ccm-core work in daemon/ (or journal.rs, lock.rs, client.rs) and hand the
+machine its result as an Input (Input::Known, Input::Host); ask for work with a new Effect or HostCmd.
+"""
+
 # Rust client (client/): these scan tests too, since a #[cfg(test)] module can't be excluded by glob.
 
 [[rule]]
 id = "rust-sleeps"
 pattern = '\b(?:time|thread)::sleep(?:_until)?\b|(?<![\w:.])sleep(?:_until)?\s*\(|\btime::\{[^}]*\bsleep\b'
-include = ["client/**/*.rs"]
+# The session orchestrator and its CLI verbs too: their timers run on an injected Clock, never on a sleep.
+include = ["client/**/*.rs", "crates/orch/**/*.rs", "crates/cli/src/live/**/*.rs", "crates/cli/tests/live/**/*.rs"]
 message = """
 A sleep orders work by waiting, and the next change copies it as the pattern. Await the change itself instead:
 a channel or watch receiver, the child CLI's stdout stream, the store watcher's events, or the Backend's events;
-UI tests advance Rune's virtual clock (Runtime::frame) rather than wall time. A delay that is itself the
+UI tests advance Rune's virtual clock (Runtime::frame) rather than wall time, and crates/orch's tests advance its
+VirtualClock (a deadline is machine state, woken through Clock::wait_budget). A delay that is itself the
 requirement (a poll interval, a retry backoff, a deadline) goes through ccm-core's timing module
 (client/crates/ccm-core/src/timing.rs), the one file listed under [allow] rust-sleeps in checks.toml.
 """
@@ -100,7 +131,7 @@ requirement (a poll interval, a retry backoff, a deadline) goes through ccm-core
 [[rule]]
 id = "rust-todo"
 pattern = '\b(?:todo|unimplemented)!\s*[(\[{]'
-include = ["client/**/*.rs"]
+include = ["client/**/*.rs", "crates/orch/**/*.rs", "crates/cli/src/live/**/*.rs", "crates/cli/tests/live/**/*.rs"]
 message = """
 todo!() and unimplemented!() compile into a panic that a test or a user finds later. Finish the path, return an
 error the caller handles (anyhow::Error, a Backend error event), or leave the variant or command out until it is built.

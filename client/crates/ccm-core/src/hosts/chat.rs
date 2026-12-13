@@ -165,11 +165,14 @@ impl Step<'_> {
             eprintln!("ccm-core: reading the prompts handed back for {session}: {err}");
             Vec::new()
         });
+        spec.env.extend(s.env.iter().cloned());
         let told = spec.returned.clone();
+        let held = self.st.launch.locks.as_ref().map(|dir| dir.acquire(session.as_str())).transpose().map_err(|e| e.to_string())?;
         let driver = self.inner.factory.start(provider, spec, sink).map_err(|e| e.to_string())?;
         if let Some(s) = self.st.sessions.get_mut(session) {
             s.driver = Some(Arc::from(driver));
             s.told = told;
+            s.held = held;
         }
         Ok(())
     }

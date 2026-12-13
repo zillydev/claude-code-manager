@@ -6,6 +6,10 @@ What changed in each release, written for people using the app. Build-time detai
 
 ## Unreleased
 
+**Added**
+
+- **Run and steer sessions from any shell with `ccm session`.** `spawn` starts a Claude Code, Antigravity CLI or Codex CLI session and prints its id; `send`, `wait`, `answer`, `stop`, `close`, `ls` and `watch` drive it, and `read --last` prints its latest reply. `wait` sleeps until a session finishes, asks something or fails, so an agent can run several sessions at once without spending tokens while they work. Sessions the app has open are never opened twice: close one on either side to hand it over.
+
 **Changed**
 
 - **Claude Code Manager.app is the native app.** `make install` installs the Rust app as `/Applications/Claude Code Manager.app`, in place of the Tauri app at that path (quit it first; the install refuses while it runs). It keeps the app's ccm icon, answers both `claude-code-manager://` and `ccm://` links, and reads the same settings, tags, notes and bookmarks. If you installed **Claude Code Manager Rune.app**, remove it once the new app runs; `make install` reminds you while it is there. Your cached model and command lists carry over.

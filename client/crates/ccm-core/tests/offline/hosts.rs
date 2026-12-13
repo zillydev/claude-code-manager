@@ -12,6 +12,8 @@ mod e2e_claude;
 mod kept;
 mod launch;
 mod lifecycle;
+mod locks;
+mod notes;
 mod probe;
 mod queue;
 mod script;

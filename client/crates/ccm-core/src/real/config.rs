@@ -137,6 +137,41 @@ impl RealConfig {
     }
 }
 
+impl RealConfig {
+    /// A config for a client with no windows (the `ccm session` daemon), which only hosts CLIs: `roots` and
+    /// `config_dir` as given, CLIs looked up on `login_env`, no discovery cache or poller, no Zed and no status file.
+    pub fn headless(roots: EnvRoots, config_dir: ConfigDir, home: Option<PathBuf>, login_env: Arc<LoginEnv>, clock: Clock) -> RealConfig {
+        RealConfig {
+            claude_root: roots.claude_root,
+            claude_config_dir: roots.claude_config_dir,
+            agy_root: roots.agy_root,
+            agy_home: roots.agy_home,
+            codex_root: roots.codex_root,
+            config_dir,
+            cache_dir: None,
+            open_cache: None,
+            claude_binary: None,
+            home,
+            login_env,
+            opener: Arc::new(NoZed),
+            dev_build: false,
+            local_offset: Arc::new(|_| 0),
+            clock,
+            poll_interval: None,
+            live: None,
+        }
+    }
+}
+
+/// A headless client's opener: it has no folder to show.
+struct NoZed;
+
+impl Opener for NoZed {
+    fn open_zed(&self, dir: &Path) -> Result<(), String> {
+        Err(format!("{} cannot be opened in Zed from here", dir.display()))
+    }
+}
+
 /// The real Zed, found on the login PATH asked for when a folder is first opened.
 struct LoginZed {
     home: Option<PathBuf>,

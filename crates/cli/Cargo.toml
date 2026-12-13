@@ -19,9 +19,13 @@ path = "src/bin/ccm.rs"
 [dependencies]
 claude-code-manager-core = { path = "../core" }
 claude-code-manager-query = { path = "../query" }
+# The `ccm session` live verbs' daemon and client; its one edge into client/ is ccm-core and ccm-domain, Rune-free.
+claude-code-manager-orch = { path = "../orch" }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde_json = "1"
 
 [dev-dependencies]
 claude-code-manager-core = { path = "../core", features = ["testkit"] }
+tempfile = "3"
+libc = "0.2"

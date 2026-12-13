@@ -47,6 +47,16 @@ impl ConfigStore {
         }
     }
 
+    /// The settings as `load` reads them, but a missing file is left missing: a reader that is not the app (the
+    /// `ccm session` daemon) never creates the user's settings.
+    pub fn peek(&self) -> Config {
+        let _held = file::hold(&self.lock);
+        match file::read_doc::<serde_json::Value>(&self.path) {
+            Ok(OnDisk::Doc(value)) => from_value(value).unwrap_or_default(),
+            Ok(OnDisk::Missing | OnDisk::Malformed) | Err(_) => Config::default(),
+        }
+    }
+
     /// Replaces the whole document with `config`, clamped, and returns what is stored.
     pub fn save(&self, config: Config) -> io::Result<Config> {
         let config = config.clamped();

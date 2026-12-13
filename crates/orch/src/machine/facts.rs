@@ -1,0 +1,154 @@
+//! What a host reports: each fact moves its session (`Session::apply`), may answer a spawn waiting on the handshake or
+//! a close waiting on the exit, is journaled and shown to every `watch` following the session, and a CLI that named
+//! the session anew (Agy, Codex) moves it, its waiters and its journal to that id.
+
+use super::record::Entry;
+use super::{Effect, Fact, Machine, Millis, Outcome};
+use crate::protocol::{Response, WatchKind, WatchLine};
+
+impl Machine {
+    pub(super) fn fact(&mut self, session: &str, fact: Fact, now: Millis, out: &mut Vec<Effect>) {
+        let id = self.current(session).to_owned();
+        if let Fact::Info {
+            native: Some(native),
+            ..
+        } = &fact
+            && *native != id
+        {
+            let native = native.clone();
+            self.rekey(&id, &native, out);
+            return self.fact(&native, fact, now, out);
+        }
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let mut said = Vec::new();
+        let info = matches!(fact, Fact::Info { .. });
+        let models = if let Fact::Info { models, .. } = &fact {
+            models.clone()
+        } else {
+            Vec::new()
+        };
+        let exit = matches!(fact, Fact::Exit { .. });
+        if !models.is_empty() {
+            s.models.clone_from(&models);
+        }
+        let before = s.outcome.clone();
+        s.apply(fact, now, &mut said);
+        if s.outcome != before
+            && let Outcome::Failed(why) | Outcome::HostDied(why) = &s.outcome
+        {
+            let entry = Entry::Failed { why: why.clone() };
+            out.push(Effect::Journal {
+                session: id.clone(),
+                entry,
+            });
+        }
+        // `Session::warm`: a crash leaves the session `Failed`, a state hosts run in, with no CLI left.
+        let warm = s.warm();
+        if info {
+            self.handshake(&id, &models, out);
+        }
+        if exit {
+            self.spawn_failed(&id, out);
+        }
+        self.said(&id, said, now, out);
+        if warm || !exit {
+            return;
+        }
+        let closes = std::mem::take(&mut self.closing);
+        for mut close in closes {
+            if close
+                .sessions
+                .iter()
+                .all(|c| self.sessions.get(c).is_none_or(|s| !s.warm()))
+            {
+                let response = Response::Closed {
+                    sessions: std::mem::take(&mut close.sessions),
+                };
+                out.push(Effect::Reply {
+                    conn: close.conn,
+                    response,
+                    last: true,
+                });
+            } else {
+                self.closing.push(close);
+            }
+        }
+    }
+
+    /// Hands what a session said to its journal and to every `watch` following it.
+    pub(super) fn said(
+        &mut self,
+        session: &str,
+        said: Vec<(WatchKind, String)>,
+        now: Millis,
+        out: &mut Vec<Effect>,
+    ) {
+        for (kind, text) in said {
+            out.push(Effect::Journal {
+                session: session.to_owned(),
+                entry: Entry::said(kind, &text),
+            });
+            for w in self
+                .watchers
+                .iter()
+                .filter(|w| (!w.tools_only || kind == WatchKind::Tool) && follows(w, session))
+            {
+                let line = WatchLine {
+                    at_ms: now,
+                    session: session.to_owned(),
+                    kind,
+                    text: text.clone(),
+                };
+                out.push(Effect::Reply {
+                    conn: w.conn,
+                    response: Response::Watch(line),
+                    last: false,
+                });
+            }
+        }
+    }
+
+    /// The session goes by `to` from now on: its state, waiters, a spawn waiting on it and its journal move there.
+    pub(super) fn rekey(&mut self, from: &str, to: &str, out: &mut Vec<Effect>) {
+        let from = self.current(from).to_owned();
+        if from == to || self.sessions.contains_key(to) {
+            return;
+        }
+        let Some(mut s) = self.sessions.remove(&from) else {
+            return;
+        };
+        s.id = to.to_owned();
+        self.sessions.insert(to.to_owned(), s);
+        self.forwards.insert(from.clone(), to.to_owned());
+        if let Some(spawn) = self.spawning.remove(&from) {
+            self.spawning.insert(to.to_owned(), spawn);
+        }
+        for list in self
+            .waiters
+            .iter_mut()
+            .map(|w| &mut w.spec.sessions)
+            .chain(self.watchers.iter_mut().map(|w| &mut w.sessions))
+        {
+            list.iter_mut()
+                .filter(|id| **id == from)
+                .for_each(|id| *id = to.to_owned());
+        }
+        for close in &mut self.closing {
+            close
+                .sessions
+                .iter_mut()
+                .filter(|id| **id == from)
+                .for_each(|id| *id = to.to_owned());
+        }
+        out.push(Effect::JournalRekey {
+            from,
+            to: to.to_owned(),
+        });
+    }
+}
+
+fn follows(w: &super::Watcher, session: &str) -> bool {
+    w.sessions.is_empty() || w.sessions.iter().any(|s| s == session)
+}

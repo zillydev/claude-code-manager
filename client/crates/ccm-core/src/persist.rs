@@ -98,6 +98,11 @@ impl ConfigDir {
         self.0.join("chat-info.rune.json")
     }
 
+    /// Each live session's lock (`session_lock`), which the app and the `ccm session` daemon share.
+    pub fn locks_dir(&self) -> PathBuf {
+        self.0.join("locks")
+    }
+
     /// The status file this app publishes, a dev build's apart from the installed one's, so the two never overwrite
     /// each other's file.
     pub fn status_json(&self, dev_build: bool) -> PathBuf {

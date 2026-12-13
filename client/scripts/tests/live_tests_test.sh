@@ -24,7 +24,7 @@ TOKEN="sk-ant-oat01-stub-token-never-printed"
 HOME_DIR="$TMP/home"
 AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
 mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
-cp "$CLIENT/scripts/live-tests.sh" "$TMP/client/scripts/"
+cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/live-signins.sh" "$TMP/client/scripts/"
 CODEX_AUTH="$HOME_DIR/.codex/auth.json"
 CODEX_SIGNED_IN='{"auth_mode": "chatgpt", "tokens": {"access_token": "codex-access", "refresh_token": "codex-refresh-secret"}, "last_refresh": "2020-01-01T00:00:00Z"}'
 signed_in() {

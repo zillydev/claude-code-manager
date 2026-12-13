@@ -145,6 +145,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccm-core"
+version = "0.0.1"
+dependencies = [
+ "ccm-domain",
+ "claude-code-manager-core",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "ccm-domain"
+version = "0.0.1"
+dependencies = [
+ "regex",
+ "serde",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -211,8 +232,11 @@ dependencies = [
  "anyhow",
  "clap",
  "claude-code-manager-core",
+ "claude-code-manager-orch",
  "claude-code-manager-query",
+ "libc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -232,6 +256,20 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "claude-code-manager-orch"
+version = "0.1.5"
+dependencies = [
+ "ccm-core",
+ "ccm-domain",
+ "claude-code-manager-core",
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -131,6 +131,11 @@ impl ChildGroup {
         self.wait_timeout(timing::KILL_REAP)
     }
 
+    /// What the whole group costs in memory now (`group_footprint`).
+    pub fn footprint(&self) -> Option<u64> {
+        group_footprint(self.pgid)
+    }
+
     /// What the group sees when the app dies without running any teardown: the lifeline closes.
     pub fn sever_lifeline(&mut self) {
         self.lifeline = None;
@@ -268,6 +273,32 @@ fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
 fn proc_stat_field(pid: i32, n: usize) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')?.1.split_whitespace().nth(n.checked_sub(3)?).map(str::to_owned)
+}
+
+/// `<libproc.h>`'s `PROC_PGRP_ONLY`, which the libc crate does not name: list the members of one process group.
+#[cfg(target_os = "macos")]
+const PROC_PGRP_ONLY: u32 = 2;
+
+/// What every process in group `pgid` costs in memory, in bytes (`phys_footprint` summed over its members): a CLI with
+/// the tools, MCP servers and shells it started. `None` once the group is empty or where the system will not say.
+#[cfg(target_os = "macos")]
+pub fn group_footprint(pgid: i32) -> Option<u64> {
+    let pgrp = u32::try_from(pgid).ok()?;
+    // SAFETY: with a null buffer, proc_listpids(2) only answers how many bytes the list needs.
+    let bytes = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgrp, std::ptr::null_mut(), 0) };
+    let room = usize::try_from(bytes).ok().filter(|&b| b > 0)? / std::mem::size_of::<i32>() + 8;
+    let mut pids = vec![0i32; room];
+    let size = i32::try_from(room * std::mem::size_of::<i32>()).ok()?;
+    // SAFETY: proc_listpids(2) writes at most `size` bytes into `pids`, which lives for the call.
+    let wrote = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgrp, pids.as_mut_ptr().cast(), size) };
+    let count = usize::try_from(wrote).ok()? / std::mem::size_of::<i32>();
+    let sizes: Vec<u64> = pids.iter().take(count).filter(|&&p| p > 0).filter_map(|&p| phys_footprint(p)).collect();
+    (!sizes.is_empty()).then(|| sizes.iter().sum())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn group_footprint(_pgid: i32) -> Option<u64> {
+    None
 }
 
 /// Whether any process (a zombie not yet reaped included) is still in process group `pgid`.

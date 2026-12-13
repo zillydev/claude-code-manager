@@ -16,6 +16,7 @@ use ccm_domain::session::{Provider, SessionState};
 
 use super::launch::Wants;
 use crate::driver::ChatDriver;
+use crate::session_lock::SessionLock;
 
 pub(super) struct Session {
     pub(super) provider: Provider,
@@ -54,6 +55,10 @@ pub(super) struct Session {
     pub(super) closing: Option<(u64, Arc<dyn ChatDriver>)>,
     /// The handed-back prompts the running host's CLI was told (`DriverSpec::returned`), until it ends.
     pub(super) told: Vec<PromptId>,
+    /// The session's lock while its CLI runs (`Launch::locks`), let go once the host has exited.
+    pub(super) held: Option<SessionLock>,
+    /// Variables the next start adds to the CLI's environment (the session that spawned it, for a run tree).
+    pub(super) env: Vec<(String, String)>,
 }
 
 impl Session {
@@ -80,6 +85,8 @@ impl Session {
             driver: None,
             closing: None,
             told: Vec::new(),
+            held: None,
+            env: Vec::new(),
         }
     }
 
@@ -92,6 +99,7 @@ impl Session {
         self.step = Activity::default();
         self.clock = TurnClock::new();
         self.driver = None;
+        self.held = None;
     }
 
     /// The file holds the turn (or Agy's detached stretch): a snapshot from now on starts after it.

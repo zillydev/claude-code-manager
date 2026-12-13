@@ -13,6 +13,7 @@
 
 mod author;
 mod chat;
+mod headless;
 mod launch;
 mod probe;
 mod session;

@@ -346,6 +346,13 @@ pub enum ChatEvent {
     Detached {
         active: bool,
     },
+    /// A note the CLI posts without parking the turn (Codex's `agentMessage` with `delivery: "async"`), optionally with
+    /// questions the user may answer by sending a prompt; the turn runs on and no request card opens.
+    AsyncNote {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<AsyncQuestion>,
+    },
     /// Prompts that never ran, oldest first: they go back into the composer, ahead of its draft. `prompts` names
     /// each text's prompt where the host knows it (one per text, in order), so the text goes to the box that sent or
     /// asked for it; texts kept on disk name none.
@@ -371,6 +378,14 @@ pub enum ChatEvent {
     Snapshot {
         snapshot: Box<ChatSnapshot>,
     },
+}
+
+/// One question of an `AsyncNote` (Codex's `AsyncUserInputQuestion`): a title and the answers it suggests, if any.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsyncQuestion {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// One row of Agy's `conversations/<id>.db` `steps` table, as Agy's driver reads it: user steps name prompts,

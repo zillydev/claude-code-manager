@@ -12,6 +12,7 @@ mod codex;
 mod hosts;
 mod persist;
 mod process;
+mod session_lock;
 mod store;
 mod strict;
 

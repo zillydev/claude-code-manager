@@ -6,6 +6,8 @@ as TOML so a dotted key (profile.dev.debug-assertions = false) or an inline tabl
   configs         each cargo config that applies to a build in client/ and sets a profile or rustflags
   path-deps       each workspace member's path dependency outside client/, by its canonical path (cargo metadata JSON
                   on stdin)
+  root-edges      each root workspace member's path dependency into client/, by its canonical path (the root
+                  workspace's cargo metadata JSON on stdin)
   lints           each workspace lint below deny of unwrap_used and expect_used, and each crate not inheriting them
 """
 
@@ -120,6 +122,18 @@ def path_deps(client):
                 print(f"{package['name']} {dep['name']} {dep.get('kind') or 'normal'} {Path(path).resolve()}")
 
 
+def root_edges(client):
+    metadata = json.load(sys.stdin)
+    members = set(metadata["workspace_members"])
+    for package in sorted(metadata["packages"], key=lambda p: p["name"]):
+        if package["id"] not in members:
+            continue
+        for dep in package["dependencies"]:
+            path = dep.get("path")
+            if path and Path(path).resolve().is_relative_to(client):
+                print(f"{package['name']} {dep['name']} {dep.get('kind') or 'normal'} {Path(path).resolve()}")
+
+
 def lints(client):
     clippy = load(client / "Cargo.toml").get("workspace", {}).get("lints", {}).get("clippy", {})
     for lint in ("unwrap_used", "expect_used"):
@@ -140,6 +154,7 @@ def main():
         "rune-tooling": rune_tooling,
         "configs": configs,
         "path-deps": path_deps,
+        "root-edges": root_edges,
         "lints": lints,
     }
     commands[sys.argv[2]](client)

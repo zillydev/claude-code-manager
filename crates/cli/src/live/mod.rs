@@ -1,0 +1,391 @@
+//! `ccm session`'s live verbs: spawn, send, wait, answer, stop, close, ls and watch, served by the orchestrator's
+//! daemon (`ccm _daemon`, started on first use, gone a minute after its last host). Every verb takes `--json` for the
+//! daemon's own lines; `wait` exits 0 (turn done), 2 (awaiting input or a note), 3 (failed or host died) or 124
+//! (quiet or timed out); a refusal exits 1 and a command line `ccm` cannot read exits 64.
+
+mod input;
+mod render;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Subcommand, ValueEnum};
+use claude_code_manager_orch::protocol::{code, line, Request, Response, WaitSpec};
+use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
+
+use input::{duration_ms, own_session, AnswerFlags, PromptArgs};
+
+/// The names of the live verbs, for a usage error's exit code.
+pub const VERBS: [&str; 8] = [
+    "spawn", "send", "wait", "answer", "stop", "close", "ls", "watch",
+];
+
+#[derive(Subcommand, Debug)]
+pub enum LiveOp {
+    /// Start a session on a CLI; prints its id once the CLI is up (bad flags, models and binaries fail here).
+    Spawn {
+        #[arg(long, value_enum)]
+        provider: ProviderArg,
+        /// A model the CLI lists. Claude accepts any model id; a bad one fails the first turn (`wait` exits 3).
+        #[arg(long)]
+        model: Option<String>,
+        /// An effort level the model takes.
+        #[arg(long)]
+        effort: Option<String>,
+        /// The working folder (default: here).
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        prompt: PromptArgs,
+        /// The session this one works for (default: the session this command runs in, if any).
+        #[arg(long, value_name = "SESSION")]
+        parent: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send a prompt; a cold session resumes. Mid-turn it queues (Claude, Codex) or steers (agy); --now interrupts
+    /// Claude's turn or steers Codex's.
+    Send {
+        session: String,
+        #[command(flatten)]
+        prompt: PromptArgs,
+        #[arg(long)]
+        now: bool,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sleep until a session needs you: its turn ended (0), it asks or posted a note (2), it failed (3), or it went
+    /// quiet or --timeout passed (124). Answers at once if that is already so.
+    Wait {
+        #[arg(required = true)]
+        sessions: Vec<String>,
+        /// Wait for every session (a question, note, failure or quiet warning still wakes at once).
+        #[arg(long)]
+        all: bool,
+        /// Also wait for background commands the turn left running. Claude may start a follow-up turn when a background
+        /// command ends; a later `wait` reports it.
+        #[arg(long)]
+        idle: bool,
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
+        /// Wake after this much silence in a running turn (default 5m).
+        #[arg(long, value_name = "DURATION")]
+        quiet: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer the question or permission a session waits on: option numbers or labels (one per question), --text,
+    /// --stdin (a secret), --answers JSON, --allow, --deny or --dismiss.
+    Answer {
+        session: String,
+        /// The request id `wait` printed; an answer to any other is refused.
+        request: String,
+        picks: Vec<String>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long, value_name = "JSON")]
+        answers: Option<String>,
+        #[arg(long)]
+        allow: bool,
+        #[arg(long)]
+        deny: bool,
+        #[arg(long, requires = "deny")]
+        reason: Option<String>,
+        #[arg(long)]
+        dismiss: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Interrupt the running turn; the session stays resumable. Its host ends if the CLI ignores the interrupt.
+    Stop {
+        session: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// End warm hosts, freeing memory and the session's lock (the app may then open it); files are never deleted.
+    Close {
+        #[arg(required_unless_present = "all")]
+        sessions: Vec<String>,
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every session the daemon knows: state, CLI, model, time, step, background work, memory, folder.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Follow sessions' tool calls, steps and replies as they happen (every session when none is named).
+    Watch {
+        sessions: Vec<String>,
+        #[arg(long)]
+        tools_only: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ProviderArg {
+    Claude,
+    Agy,
+    Codex,
+}
+
+impl From<ProviderArg> for Provider {
+    fn from(p: ProviderArg) -> Provider {
+        match p {
+            ProviderArg::Claude => Provider::Claude,
+            ProviderArg::Agy => Provider::Agy,
+            ProviderArg::Codex => Provider::Codex,
+        }
+    }
+}
+
+/// `ccm _daemon --config <json>`: the daemon a client started.
+pub fn daemon(config: &str) -> Result<ExitCode> {
+    let cfg: OrchConfig = serde_json::from_str(config).context("the daemon's --config")?;
+    daemon::serve_detached(cfg).map_err(|e| anyhow!(e))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs a live verb. With `--json` every failure, the client's own included (a bad flag value, no daemon), is a
+/// JSON error line on stdout too, so a caller parsing stdout never meets plain text.
+pub fn run(op: &LiveOp) -> Result<ExitCode> {
+    match serve(op) {
+        Err(e) if json(op) => {
+            println!("{}", line(&Response::error(format!("{e:#}"))));
+            Ok(ExitCode::from(1))
+        }
+        done => done,
+    }
+}
+
+/// Whether `op` prints the daemon's lines (`--json`).
+fn json(op: &LiveOp) -> bool {
+    match op {
+        LiveOp::Spawn { json, .. }
+        | LiveOp::Send { json, .. }
+        | LiveOp::Wait { json, .. }
+        | LiveOp::Answer { json, .. }
+        | LiveOp::Stop { json, .. }
+        | LiveOp::Close { json, .. }
+        | LiveOp::Ls { json }
+        | LiveOp::Watch { json, .. } => *json,
+    }
+}
+
+fn serve(op: &LiveOp) -> Result<ExitCode> {
+    let cfg = OrchConfig::from_env().map_err(|e| anyhow!(e))?;
+    let var = |k: &str| std::env::var(k).ok();
+    let json = json(op);
+    let (request, starts) = request(op, &var)?;
+    if matches!(request, Request::Ls) {
+        return ls(&cfg, json);
+    }
+    let exe = std::env::current_exe().context("finding this ccm to start its daemon")?;
+    let config = serde_json::to_string(&cfg)?;
+    let starter = move || {
+        let mut command = Command::new(&exe);
+        command.args(["_daemon", "--config", &config]);
+        command
+    };
+    let responses = client::request(
+        &cfg,
+        &request,
+        starts.then_some(&starter as client::Starter<'_>),
+    )
+    .map_err(|e| anyhow!(e))?;
+    let cwd = if let Request::Spawn { cwd, .. } = &request {
+        cwd.clone()
+    } else {
+        String::new()
+    };
+    let mut exit = code::DONE;
+    let mut answered = false;
+    let mut stdout = std::io::stdout().lock();
+    for response in responses {
+        let response = response.map_err(|e| anyhow!(e))?;
+        answered = true;
+        exit = response.exit_code();
+        if json {
+            writeln!(stdout, "{}", line(&response))?;
+        } else if let Response::Error { message, .. } = &response {
+            eprintln!("error: {message}");
+        } else {
+            write!(stdout, "{}", render::human(&response))?;
+            if let Some(note) = render::spawned_note(&response, &cwd) {
+                eprint!("{note}");
+            }
+        }
+        stdout.flush()?;
+    }
+    if !answered {
+        bail!("the daemon closed the connection without answering; run the command again");
+    }
+    // A watch ends only when its daemon does: that is no success.
+    if matches!(request, Request::Watch { .. }) && exit == code::DONE {
+        bail!("the daemon stopped; the watch ended");
+    }
+    Ok(ExitCode::from(u8::try_from(exit).unwrap_or(1)))
+}
+
+/// The request `op` makes, and whether it may start a daemon (all but `ls`).
+fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request, bool)> {
+    Ok(match op {
+        LiveOp::Spawn {
+            provider,
+            model,
+            effort,
+            cwd,
+            prompt,
+            parent,
+            ..
+        } => {
+            let cwd = match cwd {
+                Some(dir) => dir.clone(),
+                None => std::env::current_dir().context("the current folder")?,
+            };
+            let cwd = cwd
+                .canonicalize()
+                .with_context(|| format!("{} is not a folder", cwd.display()))?;
+            let parent = parent.clone().or_else(|| own_session(var));
+            let request = Request::Spawn {
+                provider: (*provider).into(),
+                cwd: cwd.display().to_string(),
+                prompt: prompt.read()?,
+                model: model.clone(),
+                effort: effort.clone(),
+                parent,
+            };
+            (request, true)
+        }
+        LiveOp::Send {
+            session,
+            prompt,
+            now,
+            model,
+            effort,
+            ..
+        } => {
+            let request = Request::Send {
+                session: session.clone(),
+                prompt: prompt.read()?,
+                now: *now,
+                model: model.clone(),
+                effort: effort.clone(),
+            };
+            (request, true)
+        }
+        LiveOp::Wait {
+            sessions,
+            all,
+            idle,
+            timeout,
+            quiet,
+            ..
+        } => {
+            let spec = WaitSpec {
+                sessions: sessions.clone(),
+                all: *all,
+                idle: *idle,
+                timeout_ms: timeout.as_deref().map(duration_ms).transpose()?,
+                quiet_ms: quiet.as_deref().map(duration_ms).transpose()?,
+            };
+            (Request::Wait(spec), true)
+        }
+        LiveOp::Answer {
+            session,
+            request,
+            picks,
+            text,
+            stdin,
+            answers,
+            allow,
+            deny,
+            reason,
+            dismiss,
+            ..
+        } => {
+            let flags = AnswerFlags {
+                picks,
+                text: text.as_deref(),
+                answers: answers.as_deref(),
+                allow: *allow,
+                deny: *deny,
+                reason: reason.as_deref(),
+                dismiss: *dismiss,
+                stdin: *stdin,
+            };
+            (
+                Request::Answer {
+                    session: session.clone(),
+                    request: request.clone(),
+                    answer: flags.spec()?,
+                },
+                true,
+            )
+        }
+        LiveOp::Stop { session, .. } => (
+            Request::Stop {
+                session: session.clone(),
+            },
+            true,
+        ),
+        LiveOp::Close { sessions, all, .. } => (
+            Request::Close {
+                sessions: sessions.clone(),
+                all: *all,
+            },
+            true,
+        ),
+        LiveOp::Ls { .. } => (Request::Ls, false),
+        LiveOp::Watch {
+            sessions,
+            tools_only,
+            ..
+        } => (
+            Request::Watch {
+                sessions: sessions.clone(),
+                tools_only: *tools_only,
+            },
+            true,
+        ),
+    })
+}
+
+/// `ls`: the daemon's listing, or the journal's when no daemon runs (it never starts one).
+fn ls(cfg: &OrchConfig, json: bool) -> Result<ExitCode> {
+    let response = if client::running(cfg).map_err(|e| anyhow!(e))? {
+        let mut responses = client::request(cfg, &Request::Ls, None).map_err(|e| anyhow!(e))?;
+        responses
+            .next()
+            .transpose()
+            .map_err(|e| anyhow!(e))?
+            .ok_or_else(|| anyhow!("the daemon closed without a listing"))?
+    } else {
+        let now = claude_code_manager_orch::clock::Clock::now(
+            &claude_code_manager_orch::clock::SystemClock::new(),
+        );
+        Response::Listing(
+            claude_code_manager_orch::journal::Journal::new(&cfg.state_dir).offline(now),
+        )
+    };
+    if json {
+        println!("{}", line(&response));
+    } else {
+        print!("{}", render::human(&response));
+    }
+    Ok(ExitCode::from(
+        u8::try_from(response.exit_code()).unwrap_or(1),
+    ))
+}

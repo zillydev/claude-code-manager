@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use ccm_domain::backend::chat::{BlockKind, ChatEvent, ImageAttachment};
+use ccm_domain::backend::chat::{AsyncQuestion, BlockKind, ChatEvent, ImageAttachment};
 use ccm_domain::backend::transcript::ToolResult;
 use claude_code_manager_core::store::codex::results;
 use serde_json::{Value, json};
@@ -127,6 +127,9 @@ impl Translator {
                     && let Some(t) = self.turn.as_mut()
                 {
                     t.answer = Some(text.to_owned());
+                }
+                if let Some(note) = async_note(item, text) {
+                    out.events.push(note);
                 }
                 !text.trim().is_empty()
             }
@@ -298,6 +301,20 @@ impl Translator {
     }
 }
 
+/// An `agentMessage` posted with `delivery: "async"` (codex 0.177's `AgentMessageThreadItem`) as a note that parks
+/// nothing: it never enters the request lock, since the turn goes on whether or not anyone answers its `questions`.
+fn async_note(item: &Value, text: &str) -> Option<ChatEvent> {
+    if str_at(item, "delivery") != Some("async") {
+        return None;
+    }
+    let questions = item.get("questions").and_then(Value::as_array).into_iter().flatten().filter_map(|q| {
+        let title = str_at(q, "title")?.to_owned();
+        let options = q.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        Some(AsyncQuestion { title, options: options.map(str::to_owned).collect() })
+    });
+    Some(ChatEvent::AsyncNote { text: text.to_owned(), questions: questions.collect() })
+}
+
 /// An item's calls as (tool id, name, input), as the rollout's transcript draws them; none for an item that is no call.
 fn calls(item: &Value) -> Vec<(String, String, Value)> {
     let s = |k: &str| str_at(item, k).unwrap_or_default().to_owned();
@@ -406,5 +423,20 @@ mod tests {
         assert_eq!(ids, ["e1#1", "e1#2"]);
         assert_eq!(made[0].2, json!({"path": "/w/a.txt", "kind": "update", "unified_diff": "@@ -1 +1 @@"}));
         assert_eq!(made[1].1, "apply_patch");
+    }
+
+    #[test]
+    fn an_async_agent_message_is_a_note_with_its_questions_and_a_plain_one_is_none() {
+        let item = json!({"type": "agentMessage", "id": "m1", "text": "Pick one", "delivery": "async",
+            "questions": [{"title": "Which db?", "options": ["sqlite", "pg"]}, {"title": "Why?"}, {"options": ["x"]}]});
+        let questions = vec![
+            AsyncQuestion { title: "Which db?".into(), options: vec!["sqlite".into(), "pg".into()] },
+            AsyncQuestion { title: "Why?".into(), options: vec![] },
+        ];
+        assert_eq!(async_note(&item, "Pick one"), Some(ChatEvent::AsyncNote { text: "Pick one".into(), questions }));
+        let bare = json!({"type": "agentMessage", "id": "m2", "text": "fyi", "delivery": "async", "questions": null});
+        assert_eq!(async_note(&bare, "fyi"), Some(ChatEvent::AsyncNote { text: "fyi".into(), questions: vec![] }));
+        assert_eq!(async_note(&json!({"type": "agentMessage", "id": "m3", "text": "done", "delivery": null}), "done"), None);
+        assert_eq!(async_note(&json!({"type": "agentMessage", "id": "m4", "text": "done"}), "done"), None);
     }
 }

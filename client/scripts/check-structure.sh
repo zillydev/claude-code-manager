@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # client/scripts/check-structure.sh: the client gates a line pattern can't express. The rune-free boundary of
 # ccm-domain and ccm-core and the domain's dependency allowlist (with every optional feature on), crates/core reached
-# only through ccm-core and only at ../crates/core, the unwrap/expect lint wiring, Rune's headless tooling staying
+# only through ccm-core and only at ../crates/core, the root workspace reaching into client/ only from crates/orch and
+# only to ccm-core and ccm-domain, the unwrap/expect lint wiring, Rune's headless tooling staying
 # compiled into dev and test builds, and the build profiles, build flags and Rune features staying exactly as reviewed.
 set -euo pipefail
 
@@ -16,6 +17,10 @@ DOMAIN_DEPS="serde regex"
 SHARED_CORE="claude-code-manager-core"
 SHARED_CORE_OWNER="ccm-core"
 FACTS="$CLIENT/scripts/cargo_facts.py"
+# The one root-workspace crate that may reach into client/ (crates/orch, the `ccm session` daemon), and the only crates
+# it may reach: both Rune-free, so `cargo install --path crates/cli` never resolves Rune.
+ROOT_REACH_OWNER="claude-code-manager-orch"
+ROOT_REACH="ccm-core ccm-domain"
 
 failures=0
 fail() {
@@ -90,6 +95,34 @@ check_shared_core() {
   if [[ "${#others[@]}" -gt 0 ]]; then
     fail "only $SHARED_CORE_OWNER may leave client/, and only for $SHARED_CORE; reach the store through ccm-core's Backend instead" \
       "${others[@]}"
+  fi
+}
+
+# The root workspace (crates/) builds the `ccm` CLI from its own lockfile: an edge into client/ from anywhere but
+# crates/orch, or to anything but ccm-core and ccm-domain (by a normal dependency on this checkout's own copy), would
+# put the app's UI crates, or a second path to the live drivers, in the CLI.
+check_root_edges() {
+  local root metadata edges owner dep kind path strays=()
+  root="$(cd "$CLIENT/.." && pwd -P)"
+  if [[ ! -f "$root/Cargo.toml" ]]; then
+    fail "no root workspace at $root/Cargo.toml, so its reach into client/ is unchecked"
+    return
+  fi
+  metadata="$(cd "$root" && cargo metadata --color never --format-version 1 --no-deps --locked)" &&
+    edges="$(python3 -I "$FACTS" "$CLIENT" root-edges <<<"$metadata")" || {
+    fail "reading the root workspace's path dependencies failed (the error is above), so its reach into client/ is unchecked"
+    return
+  }
+  while read -r owner dep kind path; do
+    [[ -n "$owner" ]] || continue
+    if [[ "$owner" == "$ROOT_REACH_OWNER" && " $ROOT_REACH " == *" $dep "* && "$kind" == "normal" && "$path" == "$CLIENT/crates/$dep" ]]; then
+      continue
+    fi
+    strays+=("$owner -> $dep ($kind, $path)")
+  done <<<"$edges"
+  if [[ "${#strays[@]}" -gt 0 ]]; then
+    fail "only $ROOT_REACH_OWNER (crates/orch) may reach into client/, and only $ROOT_REACH by a normal dependency; go through crates/orch" \
+      "${strays[@]}"
   fi
 }
 
@@ -169,6 +202,7 @@ check_profiles_pinned() {
 check_boundary
 check_domain_deps
 check_shared_core
+check_root_edges
 check_lints
 check_rune_tooling
 check_profiles_pinned

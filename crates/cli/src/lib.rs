@@ -1,7 +1,10 @@
 //! The `claude-code-manager` CLI, also installed as `ccm`: what the `session-read` skill drives.
-//! `session` reads one conversation; `sessions` asks across all of them.
+//! `session` reads one conversation and runs live ones (`live`); `sessions` asks across all of them.
 
+mod live;
 mod sessions;
+
+use std::process::ExitCode;
 
 use std::path::PathBuf;
 
@@ -15,7 +18,10 @@ use claude_code_manager_core::session::reader::{address, chunk, fanout, find, fm
 use claude_code_manager_core::store::paths::{self, Roots};
 
 #[derive(Parser, Debug)]
-#[command(name = "claude-code-manager", about = "Read Claude Code, Antigravity CLI and Codex CLI sessions")]
+#[command(
+    name = "claude-code-manager",
+    about = "Read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
+)]
 struct Cli {
     /// Read Claude Code sessions from here instead of ~/.claude. Naming any root reads only the providers whose root
     /// is named, by flag or environment variable.
@@ -40,7 +46,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Read a session without loading its file: sizes, outline, text, search, chunk plans.
+    /// Read a session without loading its file (sizes, outline, text, search, chunk plans), or run live ones: spawn,
+    /// send, wait, answer, stop, close, ls, watch.
     Session {
         #[command(subcommand)]
         op: SessionOp,
@@ -49,6 +56,12 @@ enum Command {
     Sessions {
         #[command(subcommand)]
         op: sessions::SessionsOp,
+    },
+    /// The `ccm session` daemon itself, started by the live verbs.
+    #[command(name = "_daemon", hide = true)]
+    Daemon {
+        #[arg(long)]
+        config: String,
     },
 }
 
@@ -121,6 +134,9 @@ enum SessionOp {
         /// Characters of each tool input and result at --detail results.
         #[arg(long, default_value_t = view::DEFAULT_CAP)]
         cap: usize,
+        /// Print only the latest turn's reply.
+        #[arg(long, conflicts_with_all = ["from", "to"])]
+        last: bool,
     },
     /// The documents it started: workflow runs, its swarm, teammates and subagents, or a workflow's phases and agents.
     Tree {
@@ -229,6 +245,9 @@ enum SessionOp {
         #[arg(long)]
         tree: bool,
     },
+    /// spawn, send, wait, answer, stop, close, ls and watch: sessions the `ccm session` daemon runs.
+    #[command(flatten)]
+    Live(live::LiveOp),
 }
 
 /// `6000`, `20k`, `1.5k`; `none` or `0` for no limit.
@@ -365,7 +384,12 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
             let t = Target::open(roots, session, Some(range))?.marked();
             deliver(&sections::outline(&t.doc, &t.slices, t.to, *preview, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
-        SessionOp::Read { session, range, out, detail, cap } => {
+        SessionOp::Read { session, last: true, out, .. } => {
+            let t = Target::open(roots, session, None)?;
+            let text = last_reply(&t.doc).unwrap_or_else(|| format!("{} has no reply yet", t.name));
+            deliver(&format!("{text}\n"), out)?;
+        }
+        SessionOp::Read { session, range, out, detail, cap, .. } => {
             let t = Target::open(roots, session, Some(range))?.marked();
             deliver(&sections::read(&t.doc, &t.slices, t.to, &t.opts(Detail::parse(detail)?, *cap, Some(out))?), out)?;
         }
@@ -430,6 +454,7 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
             };
             deliver(&text, out)?;
         }
+        SessionOp::Live(_) => bail!("a live verb goes to the session daemon, never the reader"),
         SessionOp::Commands { session, range, out, failed, tree } => {
             let mut t = Target::open(roots, session, Some(range))?;
             let o = t.opts(plain.0, plain.1, Some(out))?;
@@ -443,6 +468,14 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The latest turn's reply: the text of every assistant turn after the last prompt.
+fn last_reply(doc: &Doc) -> Option<String> {
+    use claude_code_manager_core::session::reader::Kind;
+    let after = doc.turns.iter().rposition(|t| t.kind == Kind::User).map_or(0, |i| i + 1);
+    let texts: Vec<String> = doc.turns[after..].iter().filter(|t| t.kind == Kind::Assistant).map(|t| t.prose()).filter(|p| !p.trim().is_empty()).collect();
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
 /// The roots to read. Naming one root leaves every other provider out unless its root was named too,
@@ -460,24 +493,45 @@ fn roots_from(named_roots: Roots, env: impl Fn(&str) -> Option<std::ffi::OsStrin
     }
 }
 
-pub fn run() -> Result<()> {
-    let cli = Cli::parse();
+/// Runs `ccm`. A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session
+/// awaits input.
+pub fn run() -> Result<ExitCode> {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) if err.use_stderr() && live_verb(std::env::args()) => {
+            err.print().ok();
+            return Ok(ExitCode::from(64));
+        }
+        Err(err) => err.exit(),
+    };
+    match &cli.command {
+        Some(Command::Daemon { config }) => return live::daemon(config),
+        Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op),
+        _ => {}
+    }
     let roots = roots_from(Roots { claude: cli.root, agy: cli.agy_root, codex: cli.codex_root }, |var| std::env::var_os(var));
     if roots.is_empty() {
         bail!("could not locate ~/.claude, ~/.gemini/antigravity-cli or ~/.codex (HOME unset?)");
     }
 
     match &cli.command {
-        Some(Command::Session { op }) => return session(&roots, op),
-        Some(Command::Sessions { op }) => return sessions::run(&roots, cli.cache_dir.as_deref(), op),
-        None => {}
+        Some(Command::Session { op }) => session(&roots, op)?,
+        Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
+        Some(Command::Daemon { .. }) => {}
+        None => {
+            // Bare invocation. There is no interactive mode here — the desktop app is
+            // the interface — so show what this binary can do instead of doing nothing.
+            Cli::command().print_help()?;
+            println!();
+        }
     }
+    Ok(ExitCode::SUCCESS)
+}
 
-    // Bare invocation. There is no interactive mode here — the desktop app is
-    // the interface — so show what this binary can do instead of doing nothing.
-    Cli::command().print_help()?;
-    println!();
-    Ok(())
+/// Whether `args` run a live verb (`ccm session <verb>`), whatever flags come before it.
+fn live_verb(args: impl Iterator<Item = String>) -> bool {
+    let args: Vec<String> = args.collect();
+    args.windows(2).any(|w| w[0] == "session" && live::VERBS.contains(&w[1].as_str()))
 }
 
 #[cfg(test)]

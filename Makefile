@@ -1,4 +1,4 @@
-.PHONY: help lint test test-client test-live perf app install claude-version print clean
+.PHONY: help lint test test-client test-live perf app install claude-version print clean cli-rune-free
 .PHONY: test-client-live perf-client build-client-app install-client-app
 
 # Bare `make`, and `make -p` run to read the database, only list the targets, whatever order the rules are in.
@@ -10,8 +10,9 @@ help:
 	  help 'this list' \
 	  lint 'scripts/check against the ratchet, then clippy on the shared crates' \
 	  test "make lint, the shared crates' and scripts' tests, then make test-client" \
+	  cli-rune-free 'the ccm CLI resolves no rune package (part of make test)' \
 	  test-client "the app's scripts/check, fmt, clippy, offline tests and script tests" \
-	  test-live "the app's live tests on the installed claude, agy and codex, each in its own sandbox (real model turns)" \
+	  test-live "the app's and the session daemon's live tests on the installed claude, agy and codex, each in its own sandbox (real model turns)" \
 	  perf "the app's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
 	  install 'make app, then install it into /Applications (your own terminal only)' \
@@ -32,6 +33,7 @@ lint:
 # Every offline gate: the shared crates (crates/) and the scripts' own tests, then the app's.
 test: lint
 	cargo test
+	@$(MAKE) --no-print-directory cli-rune-free
 	bash scripts/tests/fidelity_test.sh
 	bash scripts/tests/real_claude_test.sh
 	bash scripts/tests/real_agy_test.sh
@@ -44,6 +46,14 @@ test: lint
 	scripts/sdk-wire.sh --structure
 	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the current recordings are not from the installed claude"
 	@+$(MAKE) --no-print-directory test-client
+
+# `cargo install --path crates/cli` must build the CLI with no Rune: its one way into client/ is crates/orch, to the
+# Rune-free ccm-core and ccm-domain (client/scripts/check-structure.sh holds that edge).
+cli-rune-free:
+	@tree="$$(cargo tree -p claude-code-manager-cli -e normal,build --target all --prefix none --format '{p}' --locked)" || exit 1; \
+	rune="$$(printf '%s\n' "$$tree" | awk '$$1 ~ /^rune/ { print $$1 }' | sort -u)"; \
+	if [ -n "$$rune" ]; then echo "claude-code-manager-cli resolves Rune ($$(echo $$rune)): keep the CLI's reach into client/ to crates/orch over ccm-core and ccm-domain" >&2; exit 1; fi; \
+	echo "cli-rune-free: claude-code-manager-cli resolves no rune package"
 
 # The upgrade gate: fails when sdk-wire.txt or a current recording (claude-wire/corpus.txt) is for another claude than
 # the installed one, or a current recording or its recipe is missing; historical recordings stay as recorded.
@@ -77,9 +87,12 @@ test-client:
 # The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
 # claude, agy and codex at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
 # `finished in` must stay under the budget. Real model turns, so never part of `test`.
+# Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
+ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle
 test-live:
 	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
+	@$(call ran,scripts/orch-live.sh,$(ORCH_LIVE))
 
 # The perf gates one test at a time, since load moves p90; never --workspace with --ignored, which runs the live tests.
 # The memory gate gets its own process, so the other gates' allocator high-water mark is not its baseline.
@@ -92,7 +105,7 @@ PERF_FOOTPRINT := footprint::a_long_session_walk_keeps_its_phys_footprint_bounde
 # $(call ran,COMMAND,TESTS): libtest exits 0 on `running 0 tests` and skips an un-ignored test under --ignored, so a
 # renamed gate or a dropped #[ignore] fails here rather than passing unrun.
 ran = out=$$($(1) 2>&1); status=$$?; printf '%s\n' "$$out"; [ $$status -eq 0 ] || exit $$status; \
-	for t in $(2); do case "$$out" in *"test $$t ... ok"*) ;; *) echo "perf: $$t did not run; update its name here" >&2; exit 1;; esac; done
+	for t in $(2); do case "$$out" in *"test $$t ... ok"*) ;; *) echo "make $@: $$t did not run; update its name in the Makefile" >&2; exit 1;; esac; done
 perf:
 	@+$(HEAVY)
 _perf:

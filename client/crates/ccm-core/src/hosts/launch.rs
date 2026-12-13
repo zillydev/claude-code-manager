@@ -12,6 +12,7 @@ use crate::agy::steps;
 use crate::claude::{SKIP_PERMISSIONS_ENV, title_hint};
 use crate::driver::{DriverInput, DriverSpec, Permissions, TitleAsker, TitleHint};
 use crate::real::scratch::Scratch;
+use crate::session_lock::LockDir;
 
 /// One CLI's command line and environment, before the driver's own arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +52,9 @@ pub struct Launch {
     pub meta: Option<PathBuf>,
     /// A live test run's scratch places: a host starts only in a working folder they accept.
     pub confine: Option<Scratch>,
+    /// Where a host takes its session's lock before its CLI starts (`session_lock`), so the app and the `ccm session`
+    /// daemon never run two CLIs on one session; `None` takes none (a test with one manager).
+    pub locks: Option<LockDir>,
 }
 
 /// The settings a session asked for before its host started, applied at the start.

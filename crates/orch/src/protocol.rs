@@ -1,0 +1,375 @@
+//! The daemon's wire: one JSON object per line over its Unix socket. A client writes one `Envelope` and reads
+//! `Response` lines until the daemon closes (one for most verbs, a stream for `watch`). Additive: every field added
+//! later is serde-defaulted, so an older client and a newer daemon still read each other while one replaces the other.
+
+use ccm_domain::backend::chat::AsyncQuestion;
+use ccm_domain::session::Provider;
+use serde::{Deserialize, Serialize};
+
+/// `wait`'s exit codes, which `ccm session wait` exits with.
+pub mod code {
+    /// Every session waited on finished its turn (or was already done).
+    pub const DONE: i32 = 0;
+    /// The daemon refused the request or could not be reached.
+    pub const ERROR: i32 = 1;
+    /// A session asks a question or posted an async note.
+    pub const INPUT: i32 = 2;
+    /// A turn failed or its host died.
+    pub const FAILED: i32 = 3;
+    /// A running turn went quiet, or `--timeout` passed.
+    pub const QUIET: i32 = 124;
+    /// The command line itself was wrong.
+    pub const USAGE: i32 = 64;
+}
+
+/// One request with the client's build, so a daemon of another build replaces itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub build: String,
+    pub request: Request,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    Hello,
+    Spawn {
+        provider: Provider,
+        cwd: String,
+        prompt: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        /// The session the caller runs in, for `ls`'s run tree.
+        #[serde(default)]
+        parent: Option<String>,
+    },
+    Send {
+        session: String,
+        prompt: String,
+        #[serde(default)]
+        now: bool,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    Wait(WaitSpec),
+    Answer {
+        session: String,
+        request: String,
+        answer: AnswerSpec,
+    },
+    Stop {
+        session: String,
+    },
+    Close {
+        #[serde(default)]
+        sessions: Vec<String>,
+        #[serde(default)]
+        all: bool,
+    },
+    Ls,
+    Watch {
+        #[serde(default)]
+        sessions: Vec<String>,
+        #[serde(default)]
+        tools_only: bool,
+    },
+}
+
+/// What `wait` waits for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitSpec {
+    pub sessions: Vec<String>,
+    /// Every session must finish, though a question, a note, a failure or a quiet warning still wakes at once.
+    #[serde(default)]
+    pub all: bool,
+    /// A turn whose background work runs on is not done until that work ends too.
+    #[serde(default)]
+    pub idle: bool,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// Wire silence in a running turn that wakes; the daemon's default when none.
+    #[serde(default)]
+    pub quiet_ms: Option<u64>,
+}
+
+/// An answer as the caller gave it; the daemon fits it to the card it answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AnswerSpec {
+    /// One pick per question, in order: an option's 1-based number or its label (or value); several comma-separated
+    /// for a multi-select question; anything else is typed text where the question takes some.
+    Choose {
+        picks: Vec<String>,
+    },
+    /// The first question's typed answer.
+    Text {
+        text: String,
+    },
+    /// A `RequestAnswer` as JSON, or `{"<question key>": "<answer>"}`.
+    Json {
+        value: serde_json::Value,
+    },
+    Allow,
+    Deny {
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    Dismiss,
+}
+
+/// Tagged `type`: a `watch` line's own `kind` (and any later field named so) never collides with the tag.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Hello {
+        build: String,
+        /// The daemon is of another build than the client and will exit once its sessions are idle.
+        retiring: bool,
+        /// A turn, question or background work keeps it: a retiring daemon that is not busy exits at once.
+        #[serde(default)]
+        busy: bool,
+    },
+    Spawned {
+        session: String,
+        provider: Provider,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Sent {
+        session: String,
+        action: SendAction,
+    },
+    Waited(WaitReport),
+    Answered {
+        session: String,
+        request: String,
+    },
+    Stopped {
+        session: String,
+        /// When the host is ended if the CLI ignores the interrupt.
+        escalate_after_ms: u64,
+        /// A turn, a question or background work was running and was interrupted; false when nothing was.
+        #[serde(default)]
+        interrupted: bool,
+    },
+    Closed {
+        sessions: Vec<String>,
+    },
+    Listing(Listing),
+    /// A watch is live: every later line is one of its sessions'.
+    Watching {
+        sessions: Vec<String>,
+    },
+    Watch(WatchLine),
+    Error {
+        message: String,
+        code: i32,
+    },
+}
+
+impl Response {
+    pub fn error(message: impl Into<String>) -> Response {
+        Response::Error {
+            message: message.into(),
+            code: code::ERROR,
+        }
+    }
+
+    /// The exit code `ccm session` leaves with after this response.
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Response::Waited(report) => report.code,
+            Response::Error { code, .. } => *code,
+            _ => code::DONE,
+        }
+    }
+}
+
+/// What a `send` did, by provider and by whether a turn was running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendAction {
+    /// No turn ran: the prompt starts one.
+    Started,
+    /// The session was cold: its CLI resumes it by id, then runs the prompt.
+    Resumed,
+    /// Waits behind the running turn (Claude, Codex).
+    Queued,
+    /// Joins the running turn (Agy always; Codex with `--now`).
+    Steered,
+    /// The running turn was interrupted so the prompt runs now (Claude with `--now`).
+    Interrupted,
+}
+
+/// Where a session is, as `ls`, `wait` and the journal name it.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Sorted first in `ls`: someone must answer.
+    AwaitingInput,
+    Failed,
+    Starting,
+    Running,
+    BackgroundWork,
+    Idle,
+    #[default]
+    Cold,
+}
+
+impl State {
+    /// A CLI is (or should be) running for it.
+    pub fn warm(self) -> bool {
+        self != State::Cold
+    }
+
+    /// The host must stay: its turn, question or background work dies with the CLI.
+    pub fn busy(self) -> bool {
+        matches!(
+            self,
+            State::Starting | State::Running | State::AwaitingInput | State::BackgroundWork
+        )
+    }
+}
+
+/// Why `wait` woke for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wake {
+    /// Its turn ended (or it was already done); background work may run on.
+    Done,
+    Question,
+    Note,
+    Failed,
+    HostDied,
+    Quiet,
+    Timeout,
+    /// Not woken: `--all` still waits on it.
+    Pending,
+}
+
+impl Wake {
+    pub fn code(self) -> i32 {
+        match self {
+            Wake::Done | Wake::Pending => code::DONE,
+            Wake::Question | Wake::Note => code::INPUT,
+            Wake::Failed | Wake::HostDied => code::FAILED,
+            Wake::Quiet | Wake::Timeout => code::QUIET,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitReport {
+    pub code: i32,
+    pub sessions: Vec<SessionReport>,
+}
+
+/// One session in a `wait` report.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionReport {
+    pub session: String,
+    pub provider: Provider,
+    pub state: State,
+    pub wake: Wake,
+    /// The turn's final reply, capped (`REPLY_CAP` characters).
+    pub reply: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    /// Where to read the whole turn: `ccm session read <id> --from <turn>`.
+    pub read: String,
+    pub failure: Option<String>,
+    pub card: Option<CardView>,
+    #[serde(default)]
+    pub notes: Vec<NoteView>,
+    /// Background commands still running after the turn.
+    pub background: u32,
+    /// How long the running turn has been silent, for a quiet wake.
+    pub silent_ms: Option<u64>,
+    pub open_tool: Option<String>,
+}
+
+/// How many characters of a reply a wait report carries.
+pub const REPLY_CAP: usize = 2000;
+
+/// A question or permission the CLI is parked on, as text an agent can answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardView {
+    /// What `ccm session answer <id> <request>` names.
+    pub request: String,
+    pub kind: String,
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteView {
+    pub text: String,
+    #[serde(default)]
+    pub questions: Vec<AsyncQuestion>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Listing {
+    pub sessions: Vec<Row>,
+    /// Every warm session's process-group footprint, summed.
+    pub worker_bytes: u64,
+    /// Free space where the state dir lives.
+    pub free_disk_bytes: Option<u64>,
+    /// The daemon was not running: rows come from the journal, and none is warm.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+/// One `ls` row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub session: String,
+    pub parent: Option<String>,
+    pub provider: Provider,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub state: State,
+    /// How long it has been in `state`.
+    pub elapsed_ms: u64,
+    pub step: Option<String>,
+    pub background: u32,
+    pub rss_bytes: Option<u64>,
+    pub cwd: String,
+    pub branch: Option<String>,
+}
+
+/// One line of `watch`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchLine {
+    pub at_ms: u64,
+    pub session: String,
+    pub kind: WatchKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchKind {
+    State,
+    Tool,
+    Step,
+    Reply,
+    Note,
+    Card,
+}
+
+/// Encodes one line (no newline).
+pub fn line<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|err| {
+        serde_json::to_string(&Response::error(format!(
+            "could not encode a response: {err}"
+        )))
+        .unwrap_or_default()
+    })
+}

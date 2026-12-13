@@ -14,6 +14,7 @@ pub mod persist;
 pub mod process;
 pub mod real;
 pub mod rpc;
+pub mod session_lock;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;

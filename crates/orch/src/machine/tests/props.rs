@@ -1,0 +1,243 @@
+//! The machine's invariants over random runs of verbs, host facts and time.
+
+use std::collections::BTreeMap;
+
+use ccm_domain::session::Provider;
+use proptest::prelude::*;
+
+use super::super::record::Entry;
+use super::super::{Effect, Fact, Input};
+use super::{Rig, question, send};
+use crate::clock::Clock;
+use crate::protocol::{Request, Response, State, WaitSpec, Wake};
+
+#[derive(Clone, Debug)]
+enum Op {
+    Spawn(u8),
+    Handshake(u8),
+    Send(u8, bool),
+    Wait(Vec<u8>, bool, bool, Option<u64>),
+    Fact(u8, u8),
+    Stop(u8),
+    Close(u8),
+    Advance(u64),
+    Gone(u8),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (0u8..3).prop_map(Op::Spawn),
+        (0u8..4).prop_map(Op::Handshake),
+        (0u8..4, any::<bool>()).prop_map(|(s, n)| Op::Send(s, n)),
+        (
+            prop::collection::vec(0u8..4, 1..3),
+            any::<bool>(),
+            any::<bool>(),
+            prop::option::of(0u64..1_200_000)
+        )
+            .prop_map(|(s, a, i, t)| Op::Wait(s, a, i, t)),
+        (0u8..4, 0u8..10).prop_map(|(s, f)| Op::Fact(s, f)),
+        (0u8..4).prop_map(Op::Stop),
+        (0u8..4).prop_map(Op::Close),
+        prop_oneof![Just(0u64), 0u64..120_000, 0u64..900_000].prop_map(Op::Advance),
+        (0u8..40).prop_map(Op::Gone),
+    ]
+}
+
+fn fact(kind: u8) -> Fact {
+    match kind {
+        0 => Fact::Running,
+        1 => Fact::TurnEnded {
+            ok: true,
+            interrupted: false,
+            text: Some("ok".into()),
+        },
+        2 => Fact::TurnEnded {
+            ok: false,
+            interrupted: false,
+            text: None,
+        },
+        3 => Fact::Card(question("q")),
+        4 => Fact::CardGone {
+            request: "q".into(),
+        },
+        5 => Fact::Note {
+            text: "fyi".into(),
+            questions: Vec::new(),
+        },
+        6 => Fact::Background(1),
+        7 => Fact::Background(0),
+        8 => Fact::Tool {
+            name: "Bash".into(),
+        },
+        _ => Fact::Exit {
+            closed: kind.is_multiple_of(2),
+            at_start: false,
+            why: None,
+        },
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_machine_keeps_its_invariants(ops in prop::collection::vec(op(), 1..60)) {
+        let mut r = Rig::new();
+        let providers = [Provider::Claude, Provider::Agy, Provider::Codex];
+        let mut ids: Vec<String> = Vec::new();
+        let mut quiet_at: BTreeMap<String, u64> = BTreeMap::new();
+        for op in ops {
+            let seen = r.effects.len();
+            let ticked = matches!(op, Op::Advance(_));
+            let pick = |i: u8, ids: &[String]| ids.get(usize::from(i) % ids.len().max(1)).cloned();
+            let before: BTreeMap<String, State> = r.m.sessions().map(|s| (s.id.clone(), s.state)).collect();
+            let effects = match op {
+                Op::Spawn(p) => {
+                    let request = Request::Spawn { provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model: None, effort: None, parent: None };
+                    r.request(request);
+                    ids.extend(r.started());
+                    Vec::new()
+                }
+                Op::Handshake(i) => pick(i, &ids).map(|s| r.fact(&s, Fact::Info { native: None, models: Vec::new() })).unwrap_or_default(),
+                Op::Send(i, now) => { if let Some(s) = pick(i, &ids) { r.request(send(&s, "p", now)); } Vec::new() }
+                Op::Wait(sessions, all, idle, timeout_ms) => {
+                    let sessions: Vec<String> = sessions.iter().filter_map(|i| pick(*i, &ids)).collect();
+                    if !sessions.is_empty() {
+                        r.request(Request::Wait(WaitSpec { sessions, all, idle, timeout_ms, quiet_ms: None }));
+                    }
+                    Vec::new()
+                }
+                Op::Fact(i, f) => pick(i, &ids).map(|s| r.fact(&s, fact(f))).unwrap_or_default(),
+                Op::Stop(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Stop { session: s }); } Vec::new() }
+                Op::Close(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Close { sessions: vec![s], all: false }); } Vec::new() }
+                Op::Advance(ms) => r.advance(ms),
+                Op::Gone(conn) => r.input(Input::Gone { conn: u64::from(conn) }),
+            };
+            let now = r.clock.now();
+
+            // Level-triggered: nothing left waiting would be answered by looking again now.
+            for w in &r.m.waiters {
+                prop_assert!(w.check(&r.m.sessions, &r.m.forwards, r.m.timers.quiet_ms, now).is_none(), "an unanswered wait that should wake: {w:?}");
+            }
+            // No busy loop: after a tick the next deadline lies ahead.
+            if ticked {
+                prop_assert!(r.m.next_deadline().is_none_or(|d| d > now), "deadline {:?} at {now}", r.m.next_deadline());
+            }
+            for e in &effects {
+                match e {
+                    Effect::Exit => prop_assert!(!r.m.sessions().any(|s| s.warm()), "exited with a warm host"),
+                    Effect::Journal { session, entry: Entry::Reaped } => {
+                        prop_assert!(before.get(session).is_some_and(|s| matches!(s, State::Idle | State::Failed)), "reaped a busy host");
+                    }
+                    _ => {}
+                }
+            }
+            // Quiet warnings for one session come at one instant or a whole interval apart, never in a loop.
+            for e in &r.effects[seen..] {
+                let Effect::Reply { response: Response::Waited(report), .. } = e else { continue };
+                for s in report.sessions.iter().filter(|s| s.wake == Wake::Quiet) {
+                    if let Some(prev) = quiet_at.insert(s.session.clone(), now) {
+                        prop_assert!(prev == now || now - prev >= r.m.timers.quiet_ms, "quiet warnings at {prev} and {now}");
+                    }
+                }
+            }
+        }
+        // Each connection gets one final reply at most.
+        let mut last: BTreeMap<u64, usize> = BTreeMap::new();
+        for e in &r.effects {
+            if let Effect::Reply { conn, last: true, .. } = e {
+                *last.entry(*conn).or_default() += 1;
+            }
+        }
+        prop_assert!(last.values().all(|n| *n == 1), "a connection answered twice: {last:?}");
+    }
+}
+
+/// One step of a run whose journal a restarted daemon then reads.
+#[derive(Clone, Debug)]
+enum Journaled {
+    Spawn(u8),
+    Handshake(u8),
+    /// A send, mid-turn with `--now` or not, overriding the model and effort or not.
+    Send(u8, bool, bool),
+    Fact(u8, u8),
+    Stop(u8),
+    Close(u8),
+    Advance(u64),
+}
+
+fn journaled() -> impl Strategy<Value = Journaled> {
+    prop_oneof![
+        (0u8..3).prop_map(Journaled::Spawn),
+        (0u8..4).prop_map(Journaled::Handshake),
+        (0u8..4, any::<bool>(), any::<bool>()).prop_map(|(s, n, o)| Journaled::Send(s, n, o)),
+        (0u8..4, 0u8..10).prop_map(|(s, f)| Journaled::Fact(s, f)),
+        (0u8..4).prop_map(Journaled::Stop),
+        (0u8..4).prop_map(Journaled::Close),
+        prop_oneof![Just(0u64), 0u64..900_000].prop_map(Journaled::Advance),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
+
+    /// A daemon restarted on the journal says of every quiet session what the live one did: how `wait` would end and
+    /// why it failed, the last reply, and the model and effort its next start asks for. A note not yet reported and a prompt waiting in
+    /// the CLI's queue are not journaled, so a session holding either is left out.
+    #[test]
+    fn a_restart_recovers_what_every_quiet_session_reports(ops in prop::collection::vec(journaled(), 1..50)) {
+        use super::super::record::{Record, fold};
+        use super::super::wait::verdict;
+        use super::super::Machine;
+        use crate::config::Timers;
+        let mut r = Rig::new();
+        let providers = [Provider::Claude, Provider::Agy, Provider::Codex];
+        let mut ids: Vec<String> = Vec::new();
+        for op in ops {
+            let pick = |i: u8, ids: &[String]| ids.get(usize::from(i) % ids.len().max(1)).cloned();
+            match op {
+                Journaled::Spawn(p) => {
+                    let model = (p == 0).then(|| "m1".to_owned());
+                    r.request(Request::Spawn { provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model, effort: None, parent: None });
+                    ids.extend(r.started());
+                }
+                Journaled::Handshake(i) => { if let Some(s) = pick(i, &ids) { r.fact(&s, Fact::Info { native: None, models: Vec::new() }); } }
+                Journaled::Send(i, now, over) => {
+                    if let Some(s) = pick(i, &ids) {
+                        let (model, effort) = if over { (Some("m2".to_owned()), Some("high".to_owned())) } else { (None, None) };
+                        r.request(Request::Send { session: s, prompt: "p".into(), now, model, effort });
+                    }
+                }
+                Journaled::Fact(i, f) => { if let Some(s) = pick(i, &ids) { r.fact(&s, fact(f)); } }
+                Journaled::Stop(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Stop { session: s }); } }
+                Journaled::Close(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Close { sessions: vec![s], all: false }); } }
+                Journaled::Advance(ms) => { r.advance(ms); }
+            }
+        }
+        let mut journals: BTreeMap<String, Vec<Record>> = BTreeMap::new();
+        for e in &r.effects {
+            if let Effect::Journal { session, entry } = e {
+                journals.entry(session.clone()).or_default().push(Record { at_ms: 0, entry: entry.clone() });
+            }
+        }
+        let found = journals.iter().filter_map(|(id, records)| fold(id, records)).collect();
+        let now = r.clock.now();
+        let mut restarted = Machine::new(Timers::default(), "build-a".into(), now);
+        restarted.step(now, Input::Recovered(found));
+        let quiet = Timers::default().quiet_ms;
+        for live in r.m.sessions().filter(|s| !s.state.busy() && s.waiting == 0 && s.notes.iter().all(|n| n.delivered)) {
+            let back = restarted.session(&live.id);
+            prop_assert!(back.is_some(), "{} was not recovered", live.id);
+            let back = back.unwrap_or(live);
+            prop_assert_eq!(verdict(live, false, quiet, now).code(), verdict(back, false, quiet, now).code(), "{:?} vs {:?}", live, back);
+            prop_assert_eq!(&live.reply, &back.reply);
+            let why = |o: &super::super::Outcome| match o {
+                super::super::Outcome::Failed(why) | super::super::Outcome::HostDied(why) => Some(why.clone()),
+                super::super::Outcome::Done | super::super::Outcome::None => None,
+            };
+            prop_assert_eq!(why(&live.outcome), why(&back.outcome), "the reason wait reports");
+            prop_assert_eq!((&live.model, &live.effort), (&back.model, &back.effort));
+        }
+    }
+}

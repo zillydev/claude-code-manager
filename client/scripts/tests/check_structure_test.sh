@@ -3,7 +3,8 @@
 # Cargo.lock and scripts; never target/). The unmutated copy passes, with cargo's color forced on too, and each
 # mutation fails with its own message and only the checks it touches: rune reaching ccm-core (also as an optional
 # dependency behind a feature), the shared crates/core reached past ccm-core (directly or through crates/query) or
-# ccm-core's edge leading to a copy of it, an extra domain dependency (optional too), a crate root without the lint
+# ccm-core's edge leading to a copy of it, the root workspace reaching into client/ from another crate than crates/orch,
+# an extra domain dependency (optional too), a crate root without the lint
 # attribute, a crate not inheriting the workspace lints or a workspace lint below deny (beside a look-alike key in
 # another table), rune's debug assertions turned off (as a table or a dotted key), a profile edit against the pin, and
 # a profile or rustflags in a cargo config (client/'s own, a dotted key, or a crate's).
@@ -50,6 +51,8 @@ check() { "$1/client/scripts/check-structure.sh" 2>&1; }
 base="$TMP/base"
 mkdir -p "$base/client"
 ln -s "$REPO/crates" "$base/crates"
+# The root workspace's manifest and lock, so its reach into client/ is read from this copy (crates/orch's ../../client).
+cp "$REPO/Cargo.toml" "$REPO/Cargo.lock" "$base/"
 rsync -a --exclude /target --exclude /build "$CLIENT/" "$base/client/"
 for manifest in "$base/client/Cargo.toml" "$base"/client/crates/*/Cargo.toml; do
   sed -E "s#path *= *\"(\.\./)+crates/core\"#path = \"$REPO/crates/core\"#" "$manifest" >"$manifest.new"
@@ -168,12 +171,26 @@ crate_config() {
   printf '[build]\nrustflags = ["-C", "debug-assertions=off"]\n' >crates/ccm-app/.cargo/config.toml
 }
 
+# The CLI's shared query crate reaching into client/: only crates/orch may. The case's own copy of crates/ is edited,
+# never the repo's (the base links to it).
+root_reach() {
+  rm ../crates
+  rsync -a --exclude target "$REPO/crates/" ../crates/
+  local manifest
+  for manifest in Cargo.toml crates/*/Cargo.toml; do
+    sed "s#$REPO/crates/core#$(cd .. && pwd -P)/crates/core#" "$manifest" >"$manifest.new"
+    mv "$manifest.new" "$manifest"
+  done
+  add_line ../crates/query/Cargo.toml '[dependencies]' 'ccm-domain = { path = "../../client/crates/ccm-domain" }'
+}
+
 # Each case only reads the shared cargo caches, so they run side by side.
 cases=(
   "rune-in-core 2 rune_in_core|ccm-core depends on rune"
   "shared-core-in-domain 1 shared_core_in_domain|only ccm-core may leave client/|    ccm-domain -> claude-code-manager-core (dev,"
   "shared-core-in-ui 1 shared_core_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-core (normal,"
   "query-in-ui 1 query_in_ui|only ccm-core may leave client/|    ccm-ui -> claude-code-manager-query (normal,"
+  "root-reach 1 root_reach|only claude-code-manager-orch (crates/orch) may reach into client/|    claude-code-manager-query -> ccm-domain (normal,|!claude-code-manager-orch -> ccm-core"
   "domain-dep 1 domain_dep|ccm-domain depends on more than std|    libc"
   "optional-rune-in-core 2 optional_rune_in_core|ccm-core depends on rune"
   "optional-domain-dep 1 optional_domain_dep|ccm-domain depends on more than std|    libc"

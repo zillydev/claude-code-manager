@@ -296,7 +296,13 @@ impl<'a> Step<'a> {
         if self.st.sessions.contains_key(to) || !self.st.registry.rekey(from, to) {
             return;
         }
-        if let Some(s) = self.st.sessions.remove(from) {
+        if let Some(mut s) = self.st.sessions.remove(from) {
+            if let (Some(dir), Some(held)) = (self.st.launch.locks.as_ref(), s.held.take()) {
+                s.held = Some(held.rekey(dir, to.as_str()).unwrap_or_else(|(kept, err)| {
+                    eprintln!("ccm-core: keeping {from}'s lock for {to}: {err}");
+                    kept
+                }));
+            }
             self.st.sessions.insert(to.clone(), s);
         }
         if let Err(err) = self.inner.stores.pending.rekey(from, to) {

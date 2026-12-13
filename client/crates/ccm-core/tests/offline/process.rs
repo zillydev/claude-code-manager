@@ -218,3 +218,19 @@ fn a_killed_app_takes_its_cli_group_with_it_and_the_next_start_returns_its_promp
     assert_eq!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")), ["sent as it died"]);
     assert!(returned.take(&crate::sid("s1")).unwrap_or_else(|e| panic!("{e}")).is_empty(), "once");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_groups_footprint_counts_every_member() {
+    let (spawned, _exited) = spawn(tree());
+    let mut pid = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(spawned.stdout), &mut pid).unwrap_or_else(|e| panic!("{e}"));
+    let grandchild: i32 = pid.trim().parse().unwrap_or_else(|e| panic!("{pid:?}: {e}"));
+    let leader = ccm_core::process::phys_footprint(i32::try_from(spawned.group.pid()).unwrap_or(0)).unwrap_or(0);
+    let group = spawned.group.footprint().unwrap_or_else(|| panic!("no footprint for a live group"));
+    let one = ccm_core::process::phys_footprint(grandchild).unwrap_or(0);
+    assert!(group >= leader + one && one > 0, "group {group} counts leader {leader} and grandchild {one}");
+    spawned.group.terminate();
+    assert_group_gone(spawned.group.pgid());
+    assert_eq!(ccm_core::process::group_footprint(spawned.group.pgid()), None, "an empty group costs nothing");
+}
