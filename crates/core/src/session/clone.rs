@@ -648,6 +648,13 @@ mod tests {
     }
 
     #[test]
+    fn the_last_prompt_keeps_a_prompt_that_quotes_bash_tags() {
+        let quoted = "Explain <bash-stderr>permission denied</bash-stderr>";
+        let values = [json!({ "type": "user", "message": { "role": "user", "content": quoted } })];
+        assert_eq!(last_prompt(&values), quoted);
+    }
+
+    #[test]
     fn the_last_prompt_names_a_command_as_its_slash_form() {
         let values = [json!({ "type": "user", "message": { "role": "user", "content": ECHO } })];
         assert_eq!(last_prompt(&values), "/model opus");

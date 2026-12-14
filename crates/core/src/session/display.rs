@@ -78,8 +78,13 @@ fn unescape(s: &str) -> String {
 
 /// Parse a `!` bash-mode message. `None` if `text` isn't one.
 pub fn bash_block(text: &str) -> Option<BashBlock> {
-    if let Some(cmd) = extract_tag(text, "bash-input") {
-        return Some(BashBlock::Input(unescape(cmd.trim())));
+    // Claude Code opens a bash-mode message with the tag; a prompt that quotes one mid-text is still a prompt.
+    let text = text.trim_start();
+    if text.starts_with("<bash-input>") {
+        return extract_tag(text, "bash-input").map(|cmd| BashBlock::Input(unescape(cmd.trim())));
+    }
+    if !text.starts_with("<bash-stdout>") && !text.starts_with("<bash-stderr>") {
+        return None;
     }
     let stdout = extract_tag(text, "bash-stdout");
     let stderr = extract_tag(text, "bash-stderr");
@@ -617,6 +622,29 @@ mod tests {
     fn bash_block_ignores_other_text() {
         assert_eq!(bash_block("just a message"), None);
         assert_eq!(bash_block("<command-name>/x</command-name>"), None);
+    }
+
+    #[test]
+    fn a_prompt_quoting_bash_tags_mid_text_stays_a_prompt() {
+        for text in [
+            "Explain <bash-stderr>permission denied</bash-stderr>",
+            "why does it print <bash-stdout>ok</bash-stdout> twice?",
+            "run <bash-input>ls</bash-input> for me",
+            "see:\n<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr>",
+        ] {
+            assert_eq!(bash_block(text), None, "for {text:?}");
+            assert!(matches!(classify_user_text(text), UserText::Prompt), "for {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_mode_line_opening_with_a_bash_tag_is_a_bash_block() {
+        let output = |stdout: &str, stderr: &str| Some(BashBlock::Output { stdout: stdout.into(), stderr: stderr.into() });
+        assert_eq!(bash_block("\n  <bash-input>git status</bash-input>"), Some(BashBlock::Input("git status".into())));
+        assert_eq!(bash_block("<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>"), output("ok", ""));
+        assert_eq!(bash_block(" \t<bash-stdout></bash-stdout><bash-stderr>denied</bash-stderr>"), output("", "denied"));
+        assert_eq!(bash_block("<bash-stderr>only err</bash-stderr>"), output("", "only err"));
+        assert!(matches!(classify_user_text("  <bash-stdout>x</bash-stdout>"), UserText::Bash(_)));
     }
 
     use super::*;

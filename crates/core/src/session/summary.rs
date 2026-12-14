@@ -1111,6 +1111,7 @@ mod tests {
             (r#"{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}},{"type":"text","text":"[Image #1] it shows like this"}]}}"#, "[Image #1] it shows like this"),
             (r#"{"type":"user","message":{"role":"user","content":"<command-message>deploy</command-message>\n<command-name>/deploy</command-name>\n<command-args>gateway</command-args>"}}"#, "/deploy gateway"),
             (r#"{"type":"user","message":{"role":"user","content":"<bash-input>git status</bash-input>"}}"#, "! git status"),
+            (r#"{"type":"user","message":{"role":"user","content":"Explain <bash-stderr>permission denied</bash-stderr>"}}"#, "Explain <bash-stderr>permission denied</bash-stderr>"),
             (r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"typed while it worked"}}"#, "typed while it worked"),
             (r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"queued with blocks"}]}}"#, "queued with blocks"),
         ];
