@@ -9,7 +9,6 @@ pub mod payload;
 pub mod presence;
 pub mod proto;
 pub mod swarm;
-pub mod tail;
 pub mod transcript;
 pub use discover::cli_sessions;
 pub(crate) use line::{for_each_line, lenient, lenient_each};
