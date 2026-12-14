@@ -62,6 +62,8 @@ impl State {
             self.shared.first_send(&fresh.session, &fresh.cwd, fresh.tab);
         }
         self.chat.line = None;
+        // The whole turn can fit between frames, so the next regroup may see only an idle host.
+        self.held = None;
         self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images });
         prompt
     }

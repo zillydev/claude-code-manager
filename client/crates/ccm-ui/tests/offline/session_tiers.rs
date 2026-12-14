@@ -1,6 +1,7 @@
 //! The list groups sessions by status (waiting, unread, running, then the rest) before the sort orders each group, as
 //! drawn; a host changing state moves its row at once, and an unread session opened stays among the unread while read.
 
+use ccm_domain::backend::chat::RunState;
 use ccm_domain::{SessionRow, SessionState};
 use ccm_ui::State;
 use ccm_ui::list::filter::last_turn_ms;
@@ -214,16 +215,44 @@ fn a_reply_read_as_its_window_comes_to_the_front_keeps_its_place() {
     assert_eq!(at(&app, "inbox/store"), unread_at, "read as the window comes forward, it stays put");
 }
 
-#[test]
-fn a_prompt_to_the_open_unread_session_lets_it_go_once_its_turn_ends() {
+fn draft_in_open_unread_session() -> TestApp {
     let mut app = every_status(inbox().size(TALL).replay("inbox/notes", Replay::new("claude-wire/turn-reply")));
     crate::transcript::open(&mut app, "inbox/notes");
     assert!(at(&app, "inbox/notes") < at(&app, "inbox/login"), "read, held among the unread");
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "And then?");
-    enter(&mut app.rt);
+    app
+}
+
+fn assert_released(mut app: TestApp, picture: &str) {
     app.until_host("inbox/notes", SessionState::Idle);
     settle(&mut app.rt);
     assert_eq!(status_of(&app, "inbox/notes"), "idle");
-    assert!(at(&app, "inbox/notes") > at(&app, "inbox/login"), "its own turn ended: among the rest, under the running row");
+    assert_eq!(status_of(&app, "inbox/login"), "running");
+    snap(&mut app.rt, TALL, picture);
+    assert!(at(&app, "inbox/notes") > at(&app, "inbox/login"), "sending the prompt must release the row even without a running frame");
+}
+
+#[test]
+fn a_prompt_to_the_open_unread_session_lets_it_go_once_its_turn_ends() {
+    let mut app = draft_in_open_unread_session();
+    enter(&mut app.rt);
+    assert_released(app, "sidebar-turn-ended");
+}
+
+#[test]
+fn a_turn_entirely_between_frames_also_releases_the_open_unread_session() {
+    let mut app = draft_in_open_unread_session();
+    let notes = app.sid("inbox/notes");
+    app.rt.state.shared().hold_events_for_test(true);
+    enter(&mut app.rt);
+    let shared = app.rt.state.shared();
+    shared.hold_events_for_test(false);
+    // Fold the entire replay before the window can observe a running host.
+    let ended = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
+        shared.absorb_checking(None);
+        shared.chat_now(&notes).is_some_and(|chat| chat.live.has_ended() && chat.run == RunState::Idle)
+    });
+    assert!(ended, "the replay must finish before the next sidebar frame");
+    assert_released(app, "sidebar-turn-between-frames");
 }

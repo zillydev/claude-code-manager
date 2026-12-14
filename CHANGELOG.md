@@ -25,6 +25,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A quick reply leaves the unread group.** When you open an unread session and send a prompt, its row settles below running sessions even if the reply finishes before the sidebar redraws.
 - **`ccm session wait` reports Antigravity’s error message** when a turn fails. The session journal keeps the same message.
 - **`ccm session read` finds Antigravity sessions started with `CCM_AGY_HOME` alone.** An explicit `CCM_AGY_ROOT` still takes precedence.
 - **A scrolled sidebar keeps your place when the top session you see moves up.** If the first session in view gets a new reply or starts waiting on you and rises to the head of the list, the sessions you were reading stay where they are instead of the list jumping back to the top.
