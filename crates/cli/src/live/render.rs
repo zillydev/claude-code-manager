@@ -1,6 +1,5 @@
-//! The live verbs' human text: concise, one session per block, and every report names the exact command that comes next
-//! (`ccm session read … --from`, `ccm session answer …`, `ccm session wait … --idle`). `--json` prints the daemon's
-//! lines instead.
+//! Human reports group each session with the next command, including the daemon's pinned or fallback read hint.
+//! `--json` prints the daemon's lines directly.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -337,7 +336,7 @@ mod tests {
             provider: Provider::Claude,
             state: State::AwaitingInput,
             wake: Wake::Question,
-            read: "ccm session read s --last".into(),
+            read: "ccm session read s --tail".into(),
             failure: None,
             card: Some(card),
             notes: Vec::new(),

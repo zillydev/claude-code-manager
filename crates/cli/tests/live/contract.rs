@@ -1,6 +1,6 @@
 //! The CLI's contracts with its callers: each verb's `--json` line reads back as the daemon's `Response`, usage errors
 //! exit 64 for live verbs (whose 2 means awaiting input) but stay clap's 2 elsewhere, `ls` reads the journal without
-//! starting a daemon, `watch` streams, and `read --last` prints the latest reply.
+//! starting a daemon, `watch` streams, and `read --tail` prints the latest reply.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
@@ -82,6 +82,13 @@ fn every_live_verbs_json_reads_back_as_the_daemons_response() {
             serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{all:?}: {e}: {line}"));
         assert_eq!(value["type"], tag, "{all:?}: {line}");
         let typed: Response = serde_json::from_value(value).unwrap();
+        if let Response::Waited(report) = &typed {
+            assert_eq!(
+                report.sessions[0].read,
+                format!("ccm session read {session} --from 1"),
+                "pin the read hint to the saved prompt so a later prompt cannot move it"
+            );
+        }
         assert_eq!(typed.exit_code(), out.status.code().unwrap(), "{all:?}");
     }
     let (_, missing) = env.json(&["session", "wait", "no-such-session"]);
@@ -132,9 +139,9 @@ fn watch_streams_json_lines_until_its_client_goes() {
 }
 
 /// A Claude session file of two exchanges, as the CLI writes one.
-fn two_exchanges(id: &str) -> String {
+fn write_exchanges(env: &Env, id: &str) {
     let line = |kind: &str, n: u32, parent: Option<u32>, message: serde_json::Value| {
-        let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+        let uuid = |n: u32| format!("{n:08}-0000-4000-8000-{n:012}");
         serde_json::json!({
             "type": kind, "uuid": uuid(n), "parentUuid": parent.map(uuid), "sessionId": id, "cwd": "/w",
             "timestamp": format!("2026-12-13T10:00:{n:02}Z"), "isSidechain": false, "message": message,
@@ -142,7 +149,7 @@ fn two_exchanges(id: &str) -> String {
         .to_string()
     };
     let text = |t: &str| serde_json::json!([{ "type": "text", "text": t }]);
-    [
+    let lines = [
         line(
             "user",
             1,
@@ -165,49 +172,113 @@ fn two_exchanges(id: &str) -> String {
             "assistant",
             4,
             Some(3),
+            serde_json::json!({ "role": "assistant", "model": "m", "content": [
+                {"type": "text", "text": "checking"},
+                {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "echo example"}}
+            ] }),
+        ),
+        line(
+            "user",
+            5,
+            Some(4),
+            serde_json::json!({ "role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": "example output"}
+            ] }),
+        ),
+        line(
+            "assistant",
+            6,
+            Some(5),
             serde_json::json!({ "role": "assistant", "model": "m", "content": text("new reply") }),
         ),
-    ]
-    .join("\n")
-        + "\n"
+    ];
+    let file = env.path(&format!("claude/projects/-w/{id}.jsonl"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, lines.join("\n") + "\n").unwrap();
+}
+
+const SESSION: &str = "12345678-0000-4000-8000-00000000abcd";
+
+fn read(env: &Env, flags: &[&str]) -> String {
+    let out = env.run(&[&["session", "read", SESSION][..], flags].concat());
+    assert_eq!(out.status.code(), Some(0), "{flags:?}: {}", stderr(&out));
+    stdout(&out)
 }
 
 #[test]
-fn read_last_prints_only_the_latest_reply() {
+fn bare_tail_prints_only_the_latest_reply_prose() {
     let env = Env::sandboxed();
-    let id = "4b5c6d7e-0000-4000-8000-00000000abcd";
-    let file = env.path(&format!("claude/projects/-w/{id}.jsonl"));
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, two_exchanges(id)).unwrap();
-    let root = env.path("claude").display().to_string();
-    let out = env.run(&["--root", &root, "session", "read", id, "--last"]);
-    assert_eq!(
-        (out.status.code(), stdout(&out).trim()),
-        (Some(0), "new reply"),
-        "{}",
-        stderr(&out)
-    );
-    let file = env.path("last.md").display().to_string();
-    let written = env.run(&[
-        "--root", &root, "session", "read", id, "--last", "-o", &file,
-    ]);
-    assert_eq!(written.status.code(), Some(0), "{}", stderr(&written));
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        "new reply\n",
-        "-o gets the reply"
-    );
+    write_exchanges(&env, SESSION);
+    let reply = "checking\nnew reply\n";
+    assert_eq!(read(&env, &["--tail"]), reply);
+    let file = env.path("reply.md").display().to_string();
+    let written = read(&env, &["--tail", "-o", &file]);
+    assert!(written.starts_with(&format!("wrote {file}")), "{written}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), reply);
+}
+
+#[test]
+fn flags_first_tail_accepts_a_session_id_or_numeric_prefix_and_an_optional_count() {
+    let env = Env::sandboxed();
+    write_exchanges(&env, SESSION);
+    for id in [SESSION, "12345678"] {
+        let out = env.run(&["session", "read", "--tail", id]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "checking\nnew reply\n");
+    }
+    let out = env.run(&["session", "read", "--tail", "2", SESSION]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), read(&env, &["--tail", "2"]));
+}
+
+#[test]
+fn tail_usage_errors_exit_two_before_opening_a_session() {
+    let env = Env::sandboxed();
+    for count in ["0", "-1", "abc"] {
+        let out = env.run(&["session", "read", SESSION, "--tail", count]);
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("--tail expects N >= 1"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    let out = env.run(&["session", "read", "--tail"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("<SESSION>"), "{}", stderr(&out));
+}
+
+#[test]
+fn numbered_tail_keeps_turn_headers_calls_and_original_addresses() {
+    let env = Env::sandboxed();
+    write_exchanges(&env, SESSION);
+    let one = read(&env, &["--tail", "1"]);
     assert!(
-        stdout(&written).starts_with(&format!("wrote {file}")),
-        "and stdout only what was written: {}",
-        stdout(&written)
+        one.starts_with("── #4 assistant") && one.contains("Bash"),
+        "{one}"
     );
-    assert_eq!(
-        env.run(&["--root", &root, "session", "read", id, "--last", "--from", "1"])
-            .status
-            .code(),
-        Some(2)
+    assert_eq!(one, read(&env, &["--from", "4"]));
+    assert_eq!(read(&env, &["--tail", "2"]), read(&env, &["--from", "3"]));
+    assert_eq!(read(&env, &["--tail", "99"]), read(&env, &[]));
+}
+
+#[test]
+fn numbered_tail_uses_read_detail_cap_budget_and_file_output() {
+    let env = Env::sandboxed();
+    write_exchanges(&env, SESSION);
+    let expected = read(&env, &["--from", "3", "--detail", "results", "--cap", "4"]);
+    assert!(expected.contains("ccm session show"), "{expected}");
+    let file = env.path("turns.txt").display().to_string();
+    read(
+        &env,
+        &[
+            "--tail", "2", "--detail", "results", "--cap", "4", "-o", &file,
+        ],
     );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
+    let page = read(&env, &["--tail", "2", "--budget", "1"]);
+    assert!(page.contains("continue: ccm session read"), "{page}");
+    assert_eq!(page, read(&env, &["--from", "3", "--budget", "1"]));
 }
 
 #[test]

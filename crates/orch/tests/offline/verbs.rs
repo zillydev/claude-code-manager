@@ -83,8 +83,7 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
     );
     assert_eq!(
         report.sessions[0].read,
-        format!("ccm session read {s} --last"),
-        "no file yet to point a turn in"
+        format!("ccm session read {s} --tail")
     );
     let lines: Vec<_> = (0..3)
         .map(|_| match watch.next().unwrap().unwrap() {

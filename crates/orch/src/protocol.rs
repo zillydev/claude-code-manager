@@ -277,7 +277,7 @@ pub struct SessionReport {
     pub provider: Provider,
     pub state: State,
     pub wake: Wake,
-    /// Read from the last prompt with `--from`, or use `--last` when the turn number is unavailable.
+    /// Read from the saved prompt with `--from <turn>`, or use `--tail` when its turn is unknown.
     pub read: String,
     pub failure: Option<String>,
     pub card: Option<CardView>,

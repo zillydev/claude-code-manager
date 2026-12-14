@@ -4,12 +4,12 @@
 mod live;
 mod sessions;
 
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use std::path::PathBuf;
-
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{error::ErrorKind, Args, CommandFactory, Parser, Subcommand};
 
 use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, Opts, Zone};
 use claude_code_manager_core::session::reader::about::Kin;
@@ -78,6 +78,37 @@ struct RangeArgs {
 }
 
 #[derive(Args, Debug)]
+struct ReadTarget {
+    /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
+    #[arg(required_unless_present = "tail")]
+    session: Option<String>,
+    /// Print only the latest reply's prose, or give N to read the last N turns with headers and tool detail.
+    #[arg(long, value_name = "N", num_args = 0..=1, allow_negative_numbers = true, conflicts_with_all = ["from", "to"])]
+    tail: Option<Option<String>>,
+}
+
+#[derive(Debug, PartialEq)]
+enum ReadMode {
+    Reply,
+    Turns(Option<NonZeroUsize>),
+}
+
+impl ReadTarget {
+    fn resolve(&self) -> Result<(&str, ReadMode), clap::Error> {
+        match (&self.session, &self.tail) {
+            (Some(session), None) => Ok((session, ReadMode::Turns(None))),
+            // With no positional argument, clap took the session as the optional value, even for a numeric id.
+            (Some(session), Some(None)) | (None, Some(Some(session))) => Ok((session, ReadMode::Reply)),
+            (Some(session), Some(Some(value))) => {
+                let count = value.parse().map_err(|_| Cli::command().error(ErrorKind::ValueValidation, "--tail expects N >= 1"))?;
+                Ok((session, ReadMode::Turns(Some(count))))
+            }
+            (None, _) => Err(Cli::command().error(ErrorKind::MissingRequiredArgument, "session read requires <SESSION>")),
+        }
+    }
+}
+
+#[derive(Args, Debug)]
 pub(crate) struct OutArgs {
     /// Stop after about this many tokens and print how to continue (6000, 20k, none). Default 6k, or none with -o.
     #[arg(long, value_name = "TOKENS")]
@@ -122,8 +153,8 @@ enum SessionOp {
     },
     /// The conversation as text.
     Read {
-        /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
-        session: String,
+        #[command(flatten)]
+        target: ReadTarget,
         #[command(flatten)]
         range: RangeArgs,
         #[command(flatten)]
@@ -134,9 +165,6 @@ enum SessionOp {
         /// Characters of each tool input and result at --detail results.
         #[arg(long, default_value_t = view::DEFAULT_CAP)]
         cap: usize,
-        /// Print only the latest turn's reply.
-        #[arg(long, conflicts_with_all = ["from", "to"])]
-        last: bool,
     },
     /// The documents it started: workflow runs, its swarm, teammates and subagents, or a workflow's phases and agents.
     Tree {
@@ -384,14 +412,21 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
             let t = Target::open(roots, session, Some(range))?.marked();
             deliver(&sections::outline(&t.doc, &t.slices, t.to, *preview, &t.opts(plain.0, plain.1, Some(out))?), out)?;
         }
-        SessionOp::Read { session, last: true, out, .. } => {
-            let t = Target::open(roots, session, None)?;
-            let text = last_reply(&t.doc).unwrap_or_else(|| format!("{} has no reply yet", t.name));
-            deliver(&format!("{text}\n"), out)?;
-        }
-        SessionOp::Read { session, range, out, detail, cap, .. } => {
-            let t = Target::open(roots, session, Some(range))?.marked();
-            deliver(&sections::read(&t.doc, &t.slices, t.to, &t.opts(Detail::parse(detail)?, *cap, Some(out))?), out)?;
+        SessionOp::Read { target, range, out, detail, cap } => {
+            let (session, mode) = target.resolve().unwrap_or_else(|err| err.exit());
+            let t = Target::open(roots, session, Some(range))?;
+            match mode {
+                ReadMode::Reply => {
+                    let text = last_reply(&t.doc).unwrap_or_else(|| format!("{} has no reply yet", t.name));
+                    deliver(&format!("{text}\n"), out)?;
+                }
+                ReadMode::Turns(count) => {
+                    let t = t.marked();
+                    let start = count.map_or(0, |n| t.slices.len().saturating_sub(n.get()));
+                    let opts = t.opts(Detail::parse(detail)?, *cap, Some(out))?;
+                    deliver(&sections::read(&t.doc, &t.slices[start..], t.to, &opts), out)?;
+                }
+            }
         }
         SessionOp::Show { session, id, lines, grep, context, out } => {
             let t = Target::open(roots, session, None)?.marked();
@@ -537,6 +572,52 @@ fn live_verb(args: impl Iterator<Item = String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_read(args: &[&str]) -> Result<(String, ReadMode), clap::Error> {
+        let command = ["ccm", "session", "read"];
+        let cli = Cli::try_parse_from(command.into_iter().chain(args.iter().copied()))?;
+        let Some(Command::Session { op: SessionOp::Read { target, .. } }) = cli.command else {
+            panic!("expected session read");
+        };
+        let (session, mode) = target.resolve()?;
+        Ok((session.to_owned(), mode))
+    }
+
+    #[test]
+    fn tail_only_takes_a_count_when_the_session_is_also_present() -> Result<(), clap::Error> {
+        use ReadMode::{Reply, Turns};
+        let uuid = "12345678-0000-4000-8000-00000000abcd";
+        let four = NonZeroUsize::new(4);
+        for (args, session, mode) in [
+            (&["s"][..], "s", Turns(None)),
+            (&["--tail", uuid], uuid, Reply),
+            (&["--tail", "12345678"], "12345678", Reply),
+            (&["s", "--tail"], "s", Reply),
+            (&["s", "--tail", "4"], "s", Turns(four)),
+            (&["--tail", "4", "s"], "s", Turns(four)),
+            (&["--tail=4", "s"], "s", Turns(four)),
+        ] {
+            assert_eq!(parse_read(args)?, (session.to_owned(), mode), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_rejects_invalid_counts_missing_sessions_and_conflicting_ranges() {
+        for count in ["0", "-1", "abc"] {
+            let err = parse_read(&["s", "--tail", count]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{err}");
+            assert!(err.to_string().contains("--tail expects N >= 1"), "{err}");
+        }
+        for args in [&[][..], &["--tail"]] {
+            assert_eq!(parse_read(args).unwrap_err().kind(), ErrorKind::MissingRequiredArgument);
+        }
+        for bound in ["--from", "--to"] {
+            assert_eq!(parse_read(&["s", "--tail", bound, "1"]).unwrap_err().kind(), ErrorKind::ArgumentConflict);
+            assert_eq!(parse_read(&["s", "--tail", "2", bound, "1"]).unwrap_err().kind(), ErrorKind::ArgumentConflict);
+        }
+        assert_eq!(parse_read(&["s", "--last"]).unwrap_err().kind(), ErrorKind::UnknownArgument);
+    }
 
     #[test]
     fn a_token_count_takes_a_k_suffix_or_none() {

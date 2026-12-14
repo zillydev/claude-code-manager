@@ -36,7 +36,8 @@ Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI,
 | `prompts <s> [--full]` | User turns, slash/`!` commands, and question answers (`answer`). Truncated at 600 chars unless `--full`. |
 | `outline <s> [--preview N]` | One entry per prompt/reply (tools, failures, size, closing text), `task` turns, and segments. |
 | `find <s> '<regex>' [--tree]` | Rust regex (`-s` case-sensitive, `-F` literal, `--max N` default 40); one line per matching block (`×N` = N matches; snippet and result `L<n>` are match 1 only). |
-| `read <s> [--last] [--from <a> --to <b>]` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`; `--last [-o <file>]` prints only the latest reply). Keep `calls` and `show` specifics. |
+| `read <s> [--from <a>] [--to <b>]` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`). Keep `calls` and `show` specifics. |
+| `read <s> --tail [N] [-o <file>]` | Both `read <s> --tail` and `read --tail <s>` print only the latest reply's prose. A positive N selects the last N turns with normal detail and budget options. Omit `--from` and `--to`. |
 | `show <s> <turn>[.<k>]` | Whole turn or one call's input + result; on a workflow run, `show <wf> script\|args\|logs\|result\|error` prints one section. On `<turn>.<k>` and sections only: `--lines a-b` (or `a-`), `--grep '<regex>' -C 2`. |
 | `tree <s> [--json]` | What it started: workflow runs, its swarm (board, workers), teammates and subagents, each with its spawning `#n.k`, address and the stats the `children` view holds (model, state, turns = prompts + replies, calls, failed); for a workflow run, its phases and agents. |
 | `files <s> [--tree]` | Files touched by file tools only (shell edits like `sed`/`cp`/`git` are omitted). |

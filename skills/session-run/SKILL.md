@@ -50,13 +50,13 @@ ccm session close "$ID"
 | `ls` | Shows live and recently hosted sessions, parent-child tree, RSS, and free disk; works offline from the journal. |
 | `watch [id...] [--tools-only]` | Streams live tool/step events (and assistant text unless `--tools-only`); stays open across turns until stopped. |
 
-Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap parse errors exit `64` on stderr). Use `ccm session read <id> --last [-o FILE]` (or the `session-read` skill) to inspect full replies and transcripts.
+Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap parse errors exit `64` on stderr). Use the `read` command from `wait` for the reported exchange. It starts at the saved prompt with `--from <turn>` and falls back to `--tail` if the prompt cannot be located. For just the latest reply use `ccm session read <id> --tail [-o FILE]`. Use `--tail 4` for the last four turns with tool calls. See the `session-read` skill for transcript options.
 
 ## Exit codes (`wait`)
 
 | Exit | Means | Then |
 |---|---|---|
-| `0` | Turn finished (or interrupted via `stop`) | Use the reported `read` command for the exchange or `ccm session read <id> --last` for just the reply. If `background > 0`, run `wait --idle` before closing. Otherwise `close` one-shots. |
+| `0` | Turn finished (or interrupted via `stop`) | Use the reported `read` command for the exchange or `ccm session read <id> --tail` for just the reply. If `background > 0`, run `wait --idle` before closing. Otherwise `close` one-shots. |
 | `2` | Blocking question/approval, or Codex async note | For a card, run `answer <id> <card.request> ...` (inspect grant options before `--allow`, which may pick allow-always); for a note, `send --now` or ignore; `wait` again |
 | `3` | Turn failed, host died, or daemon died mid-turn (recovered on re-`wait`; never auto-replayed) | Check `failure` and `session-read` before deciding whether to `send` a recovery prompt |
 | `124` | Silent for `--quiet` (default `5m`, fires once per interval) or `--timeout` passed; worker still running | Inspect `open_tool`/`silent_ms` or `ls`; re-`wait` or `stop` |

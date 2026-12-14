@@ -45,7 +45,7 @@ fn session_report(s: &Session, wake: Wake, now: Millis) -> SessionReport {
         provider: s.provider,
         state: s.state,
         wake,
-        read: format!("ccm session read {} --last", s.id),
+        read: format!("ccm session read {} --tail", s.id),
         failure,
         card: s.cards.first().map(|c| card_view(c, &s.request_id(c))),
         notes: s
