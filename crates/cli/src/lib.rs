@@ -523,7 +523,7 @@ fn roots_from(named_roots: Roots, env: impl Fn(&str) -> Option<std::ffi::OsStrin
     let Roots { claude, agy, codex } = named_roots;
     Roots {
         claude: claude.or_else(|| named("CLAUDE_CONFIG_DIR")),
-        agy: agy.or_else(|| named("CCM_AGY_ROOT")),
+        agy: agy.or_else(|| paths::AgyOverrides::from_env(&env).store(None)),
         codex: codex.or_else(|| named("CODEX_HOME")),
     }
 }

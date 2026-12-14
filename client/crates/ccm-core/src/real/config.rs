@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use claude_code_manager_core::store::paths::AgyOverrides;
+pub use claude_code_manager_core::store::paths::agy_store;
+
 use crate::hosts::{Clock, wall_clock};
 use crate::persist::{ConfigDir, Opener, ZedOpener};
 use crate::store::OpenCache;
@@ -69,31 +72,21 @@ pub const AGY_HOME_REFUSAL: &str = "This copy of the app keeps its sessions apar
                                     to ~/.gemini/antigravity-cli. Set CCM_AGY_HOME to a separate home to run agy here.";
 
 impl EnvRoots {
-    /// Claude's root is `$CLAUDE_CONFIG_DIR` (also handed to the CLI) else `~/.claude`. agy reads its store from
-    /// `$HOME` alone, so it runs under `$CCM_AGY_HOME` when that names a home other than the user's; a copy with its
-    /// own store (`$CCM_AGY_ROOT`) and no such home may not start agy, or agy would write into the user's real store.
-    /// Discovery reads `$CCM_AGY_ROOT`, else the store under agy's home. Codex's home is `$CODEX_HOME` (as `codex` reads
-    /// it) else `~/.codex`. `var` answers only non-empty values.
+    /// Agy always writes under its process HOME. An explicit store needs a separate home to keep launches out of the user's store.
     pub fn resolve(var: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<EnvRoots, String> {
-        let home_dir = home.ok_or("no home folder (HOME is unset) to find ~/.claude and ~/.gemini in")?;
+        let agy = AgyOverrides::from_env(|key| var(key).map(Into::into));
+        let (home_dir, agy_root) = home.zip(agy.store(home)).ok_or("no home folder (HOME is unset) to find ~/.claude and ~/.gemini in")?;
         let claude_config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
         let claude_root = claude_config_dir.clone().unwrap_or_else(|| home_dir.join(".claude"));
-        let sandbox_root = var("CCM_AGY_ROOT").map(PathBuf::from);
-        let own_home = var("CCM_AGY_HOME").map(PathBuf::from).filter(|h| !same_dir(h, home_dir));
-        let agy_home = match (own_home, &sandbox_root) {
+        let own_home = agy.home.filter(|h| !same_dir(h, home_dir));
+        let agy_home = match (own_home, agy.root) {
             (Some(h), _) => Ok(h),
             (None, Some(_)) => Err(AGY_HOME_REFUSAL.to_owned()),
             (None, None) => Ok(home_dir.to_path_buf()),
         };
-        let agy_root = sandbox_root.unwrap_or_else(|| agy_store(agy_home.as_deref().unwrap_or(home_dir)));
         let codex_root = var("CODEX_HOME").map_or_else(|| home_dir.join(".codex"), PathBuf::from);
         Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home, codex_root })
     }
-}
-
-/// agy's store under `home`.
-pub fn agy_store(home: &Path) -> PathBuf {
-    home.join(".gemini").join("antigravity-cli")
 }
 
 /// Whether two paths name one folder, symlinks resolved.
@@ -220,6 +213,32 @@ mod tests {
         assert_eq!((own.agy_root.as_path(), own.agy_home), (Path::new("/sb/agy"), Ok(PathBuf::from("/sb/home"))));
         let same = roots(&[("CCM_AGY_ROOT", "/sb/agy"), ("CCM_AGY_HOME", "/nohome/u")]);
         assert!(same.agy_home.is_err(), "the user's own home is no sandbox");
+    }
+
+    #[test]
+    fn daemon_and_reader_agree_on_agys_store() -> Result<(), String> {
+        let home = Path::new("/nohome/u");
+        for root in [None, Some(""), Some(" "), Some("/sb/root")] {
+            for agy_home in [None, Some(""), Some(" "), Some("/sb/home")] {
+                let var = |key: &str| match key {
+                    "CCM_AGY_ROOT" => root,
+                    "CCM_AGY_HOME" => agy_home,
+                    _ => None,
+                };
+                let expected = match (root, agy_home) {
+                    (Some(" "), _) => " ",
+                    (Some("/sb/root"), _) => "/sb/root",
+                    (_, Some(" ")) => " /.gemini/antigravity-cli",
+                    (_, Some("/sb/home")) => "/sb/home/.gemini/antigravity-cli",
+                    _ => "/nohome/u/.gemini/antigravity-cli",
+                };
+                let daemon = EnvRoots::resolve(|key| var(key).map(str::to_owned), Some(home))?;
+                let reader = AgyOverrides::from_env(|key| var(key).map(Into::into)).store(Some(home));
+                assert_eq!(reader.as_deref(), Some(Path::new(expected)), "root={root:?}, home={agy_home:?}");
+                assert_eq!(Some(daemon.agy_root), reader, "root={root:?}, home={agy_home:?}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

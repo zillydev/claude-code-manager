@@ -13,10 +13,7 @@ use rusqlite::Connection;
 
 use crate::timing;
 
-/// agy's store under a HOME: it reads nothing else, whatever the flags.
-pub fn root_in(home: &Path) -> PathBuf {
-    home.join(".gemini").join("antigravity-cli")
-}
+pub use claude_code_manager_core::store::paths::agy_store as root_in;
 
 /// A session's database under `root` (`root_in(home)`).
 pub fn conversation_db(root: &Path, session: &str) -> PathBuf {

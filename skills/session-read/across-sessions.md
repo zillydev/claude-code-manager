@@ -1,6 +1,6 @@
 # Asking across sessions
 
-`ccm sessions` queries an auto-synced store of all Claude Code, Antigravity CLI (`agy`) and Codex CLI sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` / `--codex-root` (before `sessions`) override roots and omit every other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT` / `CODEX_HOME`) is set.
+`ccm sessions` queries an auto-synced store of all Claude Code, Antigravity CLI (`agy`) and Codex CLI sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` / `--codex-root` (before `sessions`) override roots and omit every other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT` or `CCM_AGY_HOME` / `CODEX_HOME`) is set.
 
 ## Scope
 

@@ -102,16 +102,30 @@ pub fn codex_root_from(root: Option<std::ffi::OsString>, home: Option<PathBuf>) 
     }
 }
 
-/// Default Antigravity CLI root: `$CCM_AGY_ROOT` when set and non-empty, else `~/.gemini/antigravity-cli`.
+/// `CCM_AGY_ROOT` selects the store directly. Otherwise Agy writes under `CCM_AGY_HOME` or the user's home.
 pub fn default_agy_root() -> Option<PathBuf> {
-    agy_root_from(std::env::var_os("CCM_AGY_ROOT"), dirs::home_dir())
+    AgyOverrides::from_env(|key| std::env::var_os(key)).store(dirs::home_dir().as_deref())
 }
 
-pub fn agy_root_from(root: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    match root {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => home.map(|h| h.join(".gemini").join("antigravity-cli")),
+pub struct AgyOverrides {
+    pub root: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl AgyOverrides {
+    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let path = |key: &str| var(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Self { root: path("CCM_AGY_ROOT"), home: path("CCM_AGY_HOME") }
     }
+
+    /// A reader restricted to explicitly named providers passes no fallback home.
+    pub fn store(&self, home: Option<&Path>) -> Option<PathBuf> {
+        self.root.clone().or_else(|| self.home.as_deref().or(home).map(agy_store))
+    }
+}
+
+pub fn agy_store(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
 }
 
 /// `<agy_root>/conversations` — one `<uuid>.db` per Agy session.
@@ -365,10 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn agy_root_prefers_the_override_and_ignores_an_empty_one() {
-        assert_eq!(agy_root_from(Some("/sb".into()), Some("/h".into())), Some("/sb".into()));
-        assert_eq!(agy_root_from(None, Some("/h".into())), Some("/h/.gemini/antigravity-cli".into()));
-        assert_eq!(agy_root_from(Some("".into()), Some("/h".into())), Some("/h/.gemini/antigravity-cli".into()));
+    fn only_explicit_agy_overrides_resolve_without_a_home() {
+        let store = |root: &str, home: &str| {
+            AgyOverrides::from_env(|key| match key {
+                "CCM_AGY_ROOT" => Some(root.into()),
+                "CCM_AGY_HOME" => Some(home.into()),
+                _ => None,
+            }).store(None)
+        };
+        assert_eq!(store("", ""), None);
+        assert_eq!(store("", "/sb/home"), Some("/sb/home/.gemini/antigravity-cli".into()));
+        assert_eq!(store("/sb/root", "/sb/home"), Some("/sb/root".into()));
     }
 
     #[test]

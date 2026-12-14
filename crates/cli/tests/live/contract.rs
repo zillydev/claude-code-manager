@@ -392,3 +392,25 @@ fn the_help_names_the_live_verbs_and_what_claude_does_with_models_and_background
         "{wait}"
     );
 }
+
+#[test]
+fn read_finds_agys_session_with_only_ccm_agy_home() {
+    use claude_code_manager_core::store::agy::testkit::Fixture;
+
+    let env = Env::sandboxed();
+    let id = "11111111-2222-4333-8444-555555555555";
+    let store = env.path("agyhome/.gemini/antigravity-cli");
+    Fixture::new(&store, id.parse().unwrap(), &env.work())
+        .user("hello")
+        .planner("from agy's home", &[])
+        .write();
+
+    for args in [
+        &["session", "read", id, "--tail"][..],
+        &["--root", "claude", "session", "read", id, "--tail"],
+    ] {
+        let out = env.run(args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert_eq!(stdout(&out).trim(), "from agy's home");
+    }
+}
