@@ -402,13 +402,21 @@ impl Shared {
 
     /// Folds the backend's queued events into the catalog and delivers the ones addressed to a window.
     pub(super) fn absorb(&self) {
+        self.absorb_checking(None);
+    }
+
+    /// Folds the queue and reports whether it contained the expected event, even if the event left no visible change.
+    #[doc(hidden)]
+    pub fn absorb_checking(&self, expected: Option<&Event>) -> bool {
         if self.held_for_test.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         let events = self.backend.drain();
+        let observed = expected.is_some_and(|event| events.contains(event));
         if !events.is_empty() {
             self.fold(events);
         }
+        observed
     }
 
     /// Folds `events` into the catalog, sends what the fold leaves to send, and delivers the ones addressed to a window.

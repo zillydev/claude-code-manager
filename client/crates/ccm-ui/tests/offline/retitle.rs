@@ -5,13 +5,16 @@
 //! disabled, a Rename that stands over a late answer, a failure line the menu's next opening reads away, and a running
 //! session's host that never hears of it.
 
-use ccm_domain::SessionState;
+use std::time::Instant;
+
 use ccm_domain::backend::meta::SessionMeta;
+use ccm_domain::{Event, SessionState};
 use ccm_ui::State;
+use ccm_ui::state::catalog::Retitle;
 use rune::{Key, Mods, Runtime};
 
 use crate::support::{TALL, TestApp, busy, click, elements, inbox, press, right_click, type_text};
-use crate::test_app::{Replay, session_file};
+use crate::test_app::{NEVER, Replay, session_file};
 
 /// What the recorded run answers, whatever it is asked.
 const RECORDED: &str = "Rune client open snapshot wait";
@@ -22,8 +25,8 @@ fn titled() -> Replay {
 }
 
 /// `titled`, waiting before its answer until the test lets it go.
-fn held() -> Replay {
-    titled().hold(HOLD, "\"title\":\"Rune")
+fn held(name: &str) -> Replay {
+    titled().hold(name, "\"title\":\"Rune")
 }
 
 fn signed_out() -> Replay {
@@ -80,7 +83,7 @@ fn regenerate_title_sits_under_rename_and_its_title_becomes_the_alias_with_the_f
 
 #[test]
 fn while_one_is_out_the_row_and_header_say_so_still_and_the_item_is_disabled() {
-    let mut app = inbox().replay_any(held()).size(TALL).start();
+    let mut app = inbox().replay_any(held(HOLD)).size(TALL).start();
     let row = app.row("inbox/discovery");
     click(&mut app.rt, &row);
     let name = elements(&app.rt).text("session-name").map(str::to_owned);
@@ -111,22 +114,32 @@ fn while_one_is_out_the_row_and_header_say_so_still_and_the_item_is_disabled() {
 
 #[test]
 fn a_rename_while_one_is_out_stands_over_the_late_answer() {
-    let mut app = inbox().replay_any(held()).size(TALL).start();
+    const OTHER: &str = "other-title";
+    let mut app = inbox().replay_hostless(held(HOLD).then(held(OTHER))).size(TALL).start();
     let (row, other) = (app.row("inbox/discovery"), app.row("inbox/dark"));
+    let session = app.sid("inbox/discovery");
     regenerate(&mut app.rt, &row);
     app.hold(HOLD);
+    let Some(&Retitle::Asking { ask, .. }) = app.rt.state.data().retitle(&session) else { panic!("no title request") };
     right_click(&mut app.rt, &row);
     click(&mut app.rt, "action-rename");
     type_text(&mut app.rt, "Mine");
     press(&mut app.rt, Key::Enter, Mods::default());
     assert!(!elements(&app.rt).has("title-status"), "the status line goes with the Return");
-    app.release(HOLD);
 
-    // A second ask, answered after the first one's answer was let go, shows that answer came in and was dropped.
+    // Let the independent request finish first so it cannot stand in for the renamed row's answer.
     regenerate(&mut app.rt, &other);
-    app.hold(HOLD);
+    app.hold(OTHER);
+    app.release(OTHER);
+    app.pump_until("the second title", |rt| elements(rt).text_in(&other, "title") == Some(RECORDED));
+
     app.release(HOLD);
-    app.pump_until("the second title", |rt| rt.state.data().meta.sessions.values().any(|m| m.alias.as_deref() == Some(RECORDED)));
+    let late = Event::TitleRegenerated { session, ask, title: Ok(RECORDED.to_owned()) };
+    let deadline = Instant::now() + NEVER;
+    while !app.rt.state.shared().absorb_checking(Some(&late)) {
+        assert!(app.wait(deadline), "no {late:?} within {NEVER:?}");
+    }
+    app.settle();
     assert_eq!(meta_of(&app, "inbox/discovery").alias.as_deref(), Some("Mine"), "the typed alias stands");
     assert_eq!(elements(&app.rt).text_in(&row, "title"), Some("Mine"));
 }
