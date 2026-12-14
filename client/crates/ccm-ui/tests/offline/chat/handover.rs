@@ -1,14 +1,10 @@
-//! Live to settled without drift: a new turn's live prompt and reply hand over to the session file in place (the first
-//! row on screen keeps its top and the rows their height, within 0.5 pt on every frame, at the bottom and scrolled
-//! up), and a tool card opened while live stays open once its row settles. The CLI plays `turn-reply` held before its
-//! result; at the release `ccm-replay --append` writes the turn's session lines, built from the lines the CLI printed,
-//! as the real CLI writes them while its turn runs.
+//! A live turn hands over to the session file in place, including its images and any tool card the reader opened.
+//! The replay pauses before the append so the test can check the live rows against their settled counterparts.
 
 use std::cell::Cell;
 use std::path::Path;
 
 use ccm_domain::SessionState::Running;
-use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::machines::focus::escape::TurnActivity;
 use ccm_ui::State;
 use rune::Runtime;
@@ -16,22 +12,23 @@ use serde_json::{Value, json};
 
 use super::images::{attached, paste};
 use super::{HOSTED, enter, sent, show};
-use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle, type_text};
+use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle, settle_with, type_text};
 use crate::test_app::fixtures::FIXTURES;
 use crate::test_app::{append, session_file};
 use crate::transcript::{FRAME, at_bottom, drawn_rows, viewport, wheel};
 
 const TRACE: &str = "claude-wire/turn-reply";
 
-/// `TRACE` held before its result, its session lines appended there from `lines` (written once the app has laid the
-/// session out, before the release).
 fn settling(lines: &Path) -> Replay {
     let file = lines.display().to_string();
     Replay::new(TRACE).hold("settle", BEFORE_RESULT).flags(&["--append", &file, "--before", BEFORE_RESULT])
 }
 
-/// The session lines the CLI writes for `TRACE`'s turn: each user and assistant line it printed (through the line
-/// `through` names, when one does), chained on from the session's last line, in its folder.
+fn hold_before_result(app: &mut TestApp, lines: &Path) {
+    app.hold("settle");
+    std::fs::write(lines, session_lines(app, None)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+}
+
 fn session_lines(app: &TestApp, through: Option<&str>) -> String {
     let file = session_file(&app.root, app.id(HOSTED));
     let stored = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -43,6 +40,9 @@ fn session_lines(app: &TestApp, through: Option<&str>) -> String {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["stdout"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
         .filter(|v| v["type"] == "user" || v["type"] == "assistant");
+    // Replay binds the prompt UUID but keeps the recording's text. The file needs the sent message, including images.
+    let prompt = app.wire(HOSTED).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "user");
+    let Some(prompt) = prompt else { panic!("the CLI must have received the prompt before writing its session line") };
     let mut parent = last.map_or(Value::Null, Value::String);
     let mut out = String::new();
     for v in printed {
@@ -55,7 +55,7 @@ fn session_lines(app: &TestApp, through: Option<&str>) -> String {
             "version": "2.1.332",
             "gitBranch": "main",
             "type": v["type"],
-            "message": v["message"],
+            "message": if v["isReplay"] == true { &prompt["message"] } else { &v["message"] },
             "requestId": v["request_id"],
             "toolUseResult": v["tool_use_result"],
             "uuid": v["uuid"],
@@ -78,8 +78,7 @@ fn live_turn() -> (TestApp, tempfile::TempDir) {
     let lines = dir.path().join("settle.jsonl");
     // Its own copy of the store: the append writes to the session's file.
     let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
-    std::fs::write(&lines, session_lines(&app, None)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
-    app.hold("settle");
+    hold_before_result(&mut app, &lines);
     app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
     (app, dir)
@@ -97,17 +96,7 @@ fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
     (key, rect[1])
 }
 
-/// The height of the context footer the last row draws, which the reply gains under it once its turn ends.
-fn footer_h(rt: &Runtime<State>) -> f32 {
-    let Some(last) = rt.state.transcript_view().rows().last().map(|r| r.key.clone()) else { return 0.0 };
-    let footer = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&last) && e.key.as_deref() == Some("context-footer"));
-    footer.map_or(0.0, |e| e.rect[3])
-}
-
-/// Releases the CLI and checks every frame of the hand-over keeps the first row on screen where it was, the rows at
-/// their height and the images drawn as many, until the file holds the turn and 240 frames after. The one change is
-/// the context footer the reply gains as its turn ends: the rows grow by its height once and for good, and at the
-/// bottom the view follows it up by as much.
+/// The reply may gain its footer once. Only a view following the bottom moves with it.
 fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     let (key, top) = first_on_screen(&app.rt);
     let follows = at_bottom(&app.rt);
@@ -118,19 +107,23 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     // The footer drawn so far, and whether the rows and the anchor took it in: the scroll reports and follows its height
     // some frames after it draws, and never goes back.
     let (grew, grown_h, moved) = (Cell::new(0.0_f32), Cell::new(false), Cell::new(false));
-    // The live reply's row, which the settled reply takes over under its key, and its height.
+    let reply_grew = Cell::new(false);
     let row_h = |rt: &Runtime<State>, key: &str| {
         let tv = rt.state.transcript_view();
         let row = tv.rows().iter().chain(tv.live_rows()).find(|r| r.key == key)?;
         Some(tv.heights.height(row, tv.turns().get(row.turn)))
     };
-    let Some(reply) = app.rt.state.transcript_view().live_rows().last().map(|r| r.key.clone()) else { panic!("{case}: a live reply") };
+    let tv = app.rt.state.transcript_view();
+    let [prompt, reply] = tv.live_rows() else { panic!("{case}: a live prompt and reply") };
+    let (prompt, reply) = (prompt.key.clone(), reply.key.clone());
+    let Some(live_prompt_h) = row_h(&app.rt, &prompt) else { panic!("{case}: the live prompt measured") };
     let Some(live_reply_h) = row_h(&app.rt, &reply) else { panic!("{case}: the live reply measured") };
     let images = images_drawn(&app.rt);
     let frames = Cell::new(0);
     let holds = |rt: &Runtime<State>| {
         frames.set(frames.get() + 1);
-        let grown = grew.get().max(footer_h(rt));
+        let footer = footer_of(rt, &reply);
+        let grown = grew.get().max(footer.first().map_or(0.0, |r| r[3]));
         grew.set(grown);
         let at = |v: Option<f32>, to: f32| v.is_some_and(|v| (v - to).abs() <= 0.5);
         let one_way = |v: Option<f32>, from: f32, sign: f32, took: &Cell<bool>| {
@@ -140,6 +133,14 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
         };
         let now = anchor(rt);
         assert!(one_way(now, top, shift, &moved), "{case}, frame {}: {key} moved from {top} to {now:?}, footer {grown}", frames.get());
+        let h = row_h(rt, &prompt);
+        assert!(at(h, live_prompt_h), "{case}, frame {}: {prompt} went from {live_prompt_h} to {h:?} high", frames.get());
+        let h = row_h(rt, &reply);
+        assert!(
+            one_way(h, live_reply_h, 1.0, &reply_grew),
+            "{case}, frame {}: {reply} went from {live_reply_h} to {h:?} high, footer {grown}",
+            frames.get()
+        );
         let h = content(rt);
         assert!(
             one_way(h, live_h, 1.0, &grown_h),
@@ -150,20 +151,21 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
         assert_eq!(n, images, "{case}, frame {}: a live prompt and its settled line draw its images once between them", frames.get());
     };
     app.release("settle");
-    app.pump_until(&format!("{case}: the file holding the turn"), |rt| {
+    app.pump_until(&format!("{case}: the file holding the ended turn"), |rt| {
         holds(rt);
-        !is_live(rt)
+        !is_live(rt) && rt.state.turn() == TurnActivity::Idle
     });
-    for _ in 0..240 {
-        if !app.rt.frame(FRAME) {
-            break;
-        }
+    settle_with(|dt| {
+        let more = app.rt.frame(dt);
         holds(&app.rt);
-    }
+        more
+    });
     let grown = grew.get();
     assert!(grown > 0.0, "{case}: the settled reply draws its footer");
     let (h, now) = (row_h(&app.rt, &reply), anchor(&app.rt));
     assert!(h.is_some_and(|h| (h - (live_reply_h + grown)).abs() <= 0.5), "{case}: {reply} ends {grown} taller than {live_reply_h}: {h:?}");
+    let total = content(&app.rt);
+    assert!(total.is_some_and(|h| (h - (live_h + grown)).abs() <= 0.5), "{case}: content ends {grown} taller than {live_h}: {total:?}");
     let want = top + shift * grown;
     assert!(now.is_some_and(|y| (y - want).abs() <= 0.5), "{case}: {key} ends at {want}: {now:?}");
     assert!(!follows || at_bottom(&app.rt), "{case}: the view still follows the bottom");
@@ -211,25 +213,6 @@ fn images_drawn(rt: &Runtime<State>) -> usize {
     rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some("image-0")).count()
 }
 
-/// `lines` with their first prompt line holding `image` after its text, as Claude writes a prompt sent with one.
-fn with_image(lines: &str, image: &ImageAttachment) -> String {
-    let mut done = false;
-    let mut out = String::new();
-    for line in lines.lines() {
-        let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
-        if !done && v["type"] == "user" && v["message"]["content"].is_string() {
-            let text = v["message"]["content"].take();
-            let source = json!({ "type": "base64", "media_type": image.media_type, "data": image.base64 });
-            v["message"]["content"] = json!([{ "type": "text", "text": text }, { "type": "image", "source": source }]);
-            done = true;
-        }
-        out.push_str(&v.to_string());
-        out.push('\n');
-    }
-    assert!(done, "a prompt line to hold the image: {lines}");
-    out
-}
-
 /// A prompt sent with a pasted image draws the image under its bubble from the send, before the CLI writes the
 /// prompt's line; the file taking the prompt over draws it once, in the row the live prompt drew it in, moving nothing.
 #[test]
@@ -240,7 +223,6 @@ fn a_sent_prompts_image_draws_at_once_and_once_through_the_hand_over() {
     show(&mut app, HOSTED);
     paste(&mut app, 4);
     attached(&mut app, 1);
-    let image = app.rt.state.chat.attachments[0].image.clone();
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
     app.pump_until("the prompt drawn live", |rt| {
@@ -251,8 +233,7 @@ fn a_sent_prompts_image_draws_at_once_and_once_through_the_hand_over() {
     assert!(is_live(&app.rt), "drawn before the file holds the prompt");
 
     app.until_host(HOSTED, Running);
-    std::fs::write(&lines, with_image(&session_lines(&app, None), &image)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
-    app.hold("settle");
+    hold_before_result(&mut app, &lines);
     app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
     assert_eq!(images_drawn(&app.rt), 1, "the image stays under the live prompt as the reply streams");
@@ -278,8 +259,8 @@ fn a_settled_call_the_cli_still_runs_shows_no_missing_result() {
     // Held before the call line too, whose append reads the lines written once the session is laid out.
     let play = Replay::new(TRACE).hold("call", CALL_LINE).flags(&["--append", &file, "--before", CALL_LINE]).hold("result", RESULT_LINE);
     let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), play, "Go on.", Running);
-    std::fs::write(&lines, session_lines(&app, Some(CALL_LINE))).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
     app.hold("call");
+    std::fs::write(&lines, session_lines(&app, Some(CALL_LINE))).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
     app.release("call");
     app.hold("result");
     app.pump_until("the file holding the call", |rt| !is_live(rt) && has_label(rt, "Show the Read call"));
@@ -323,8 +304,7 @@ fn a_sent_follow_up_leaves_the_last_replys_footer_and_height_alone() {
         holds(rt);
         rt.state.turn() == TurnActivity::Running
     });
-    std::fs::write(&lines, session_lines(&app, None)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
-    app.hold("settle");
+    hold_before_result(&mut app, &lines);
     app.pump_until("the reply drawn live", |rt| {
         holds(rt);
         rt.state.transcript_view().live_rows().len() >= 2
@@ -351,11 +331,11 @@ fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
     let play =
         Replay::new(TRACE).hold("calls", LAST_RESULT).flags(&["--append", &file, "--before", LAST_RESULT]).hold("end", BEFORE_RESULT);
     let mut app = sent(Seed::new().copied(), play, "Go on.", Running);
+    app.hold("calls");
     let all = session_lines(&app, None);
     let at = all.find(FINAL_TEXT).and_then(|at| all[..at].rfind('\n')).map_or(0, |at| at + 1);
     let (through_calls, text) = all.split_at(at);
     std::fs::write(&calls, through_calls).unwrap_or_else(|e| panic!("{}: {e}", calls.display()));
-    app.hold("calls");
     app.release("calls");
     app.hold("end");
     let reply = "turn:8918627d-b836-4c67-9287-02ee4f151edf";
