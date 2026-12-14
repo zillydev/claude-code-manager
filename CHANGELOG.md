@@ -62,6 +62,7 @@ What changed in each release, written for people using the app. Build-time detai
 - **Image paths a reply names relative to the session's folder show their thumbnails.** Inline code such as `screenshots/run.png` and links such as `[shot](./shots/a.png)` draw the picture under the paragraph, as an absolute path already did; an example path with no file behind it stays plain text.
 - **Every Codex prompt handed back to the box after a crash stays off Codex's queue, however many there were.** With more than 25 queued, some could still run on their own when the session was next resumed.
 - **A crash while the app quits, or while it hands back prompts from an earlier crash, no longer doubles them.** The next start returns each prompt to its message box or start screen exactly once.
+- **A very large `--budget` or `--target` means no limit.** A token count too large to hold, such as `--budget 18446744073709551615`, prints everything `--budget none` prints instead of crashing `ccm session` and `ccm sessions`, and `--target` plans a single chunk. A fractional count such as `0.1` budgets one token, and `nan` and `inf` are refused.
 
 **Removed**
 

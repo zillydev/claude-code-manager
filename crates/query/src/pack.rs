@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use claude_code_manager_core::session::reader::view::{self, Detail, Opts};
-use claude_code_manager_core::session::reader::{fmt_tok, tok, Doc, Kind, Slice};
+use claude_code_manager_core::session::reader::{chars_for, fmt_tok, tok, Doc, Kind, Slice};
 
 use crate::find::{open, slices};
 use crate::out::{commas, Entry, Zone};
@@ -191,7 +191,7 @@ impl Chunk {
 /// Chunks of about `target` tokens, sessions in the order given. A session stays in one chunk
 /// unless it alone passes the target; then it is cut between prompts.
 pub fn plan(blocks: &[Block], target: usize) -> Vec<Chunk> {
-    let limit = target.max(1) * 4;
+    let limit = chars_for(target.max(1));
     let size = |b: &Block| b.pieces.iter().map(|p| p.text.chars().count()).sum::<usize>();
     // Filling every chunk to the target leaves the last reader a sliver, so aim for equal shares.
     let total: usize = blocks.iter().map(size).sum();

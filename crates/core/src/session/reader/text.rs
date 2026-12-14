@@ -5,6 +5,11 @@ pub fn tok(chars: usize) -> usize {
     chars.div_ceil(4)
 }
 
+/// The characters `tokens` tokens allow; saturates so a huge budget is no limit instead of overflowing.
+pub fn chars_for(tokens: usize) -> usize {
+    tokens.saturating_mul(4)
+}
+
 /// The estimated tokens of `chars` characters of text: `~950 tok`, `~6.0K tok`.
 pub fn fmt_tok(chars: usize) -> String {
     format!("~{}", tokens(tok(chars) as u64))
@@ -52,5 +57,11 @@ mod tests {
             assert_eq!(fmt_tok(n as usize * 4), format!("~{}", tokens(n)), "{n}");
         }
         assert_eq!([950, 6000, 126_000, 2_059_070].map(tokens), ["950 tok", "6.0K tok", "126K tok", "2.1M tok"]);
+    }
+
+    #[test]
+    fn a_budget_in_characters_saturates_instead_of_overflowing() {
+        assert_eq!([0, 1500, 1 << 62, usize::MAX].map(chars_for), [0, 6000, usize::MAX, usize::MAX]);
+        assert_eq!(tok(chars_for(1500)), 1500);
     }
 }

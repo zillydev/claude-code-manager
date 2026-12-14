@@ -4,7 +4,7 @@
 use anyhow::{bail, Result};
 use regex::Regex;
 
-use super::fmt_tok;
+use super::{chars_for, fmt_tok};
 use super::view::{chars, commas, Opts};
 
 /// Which lines of a result `show` prints.
@@ -52,7 +52,7 @@ pub(super) fn emit(pieces: Vec<Piece>, frame: &Frame, o: &Opts, sub: &str, flags
     let tail = frame.tail.as_ref();
     let total: usize = chars(head) + pieces.iter().map(|p| chars(&p.text)).sum::<usize>() + tail.map_or(0, |t| chars(&t.text));
     let limit = match o.budget {
-        Some(b) if total > b * 4 => b * 4,
+        Some(b) if total > chars_for(b) => chars_for(b),
         _ => return [head.to_string()].into_iter().chain(pieces.into_iter().map(|p| p.text)).chain(tail.map(|t| t.text.clone())).collect(),
     };
     let mut out = head.to_string();
@@ -122,7 +122,7 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
             for i in first..=last {
                 if re.is_match(all[i - 1]) {
                     let lo = i.saturating_sub(filter.context).max(first);
-                    let hi = (i + filter.context).min(last);
+                    let hi = i.saturating_add(filter.context).min(last);
                     let after = keep.last().copied().unwrap_or(0);
                     keep.extend((lo..=hi).filter(|j| *j > after));
                 }
@@ -133,7 +133,7 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
             keep
         }
     };
-    let limit = o.budget.map(|b| b * 4);
+    let limit = o.budget.map(chars_for);
     let numbered = filter.grep.is_some();
     let mut used = chars(&out);
     let mut printed = 0usize;
@@ -176,7 +176,7 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
 
 /// Lines up to the budget, then how many were left out and how to `narrow` what the command prints.
 pub(super) fn emit_lines(lines: Vec<String>, o: &Opts, what: &str, narrow: &str) -> String {
-    let Some(limit) = o.budget.map(|b| b * 4) else { return lines.concat() };
+    let Some(limit) = o.budget.map(chars_for) else { return lines.concat() };
     let mut out = String::new();
     let mut used = 0usize;
     for (i, line) in lines.iter().enumerate() {

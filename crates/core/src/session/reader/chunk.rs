@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::view::{unit_texts, Opts};
-use super::{fmt_tok, tok, Doc, Slice, Unit};
+use super::{chars_for, fmt_tok, tok, Doc, Slice, Unit};
 
 pub const DEFAULT_TARGET: usize = 50_000;
 
@@ -25,7 +25,7 @@ pub struct Chunk {
 pub fn plan(doc: &Doc, slices: &[Slice], o: &Opts, target: usize) -> Vec<Chunk> {
     let units = doc.units(slices);
     let sizes: Vec<usize> = unit_texts(doc, &units, o).iter().map(|t| t.chars().count()).collect();
-    let limit = target.max(1) * 4;
+    let limit = chars_for(target.max(1));
     // Filling every chunk to the target leaves the last reader a sliver, so aim for equal shares.
     let total: usize = sizes.iter().sum();
     let even = total.div_ceil(total.div_ceil(limit).max(1));

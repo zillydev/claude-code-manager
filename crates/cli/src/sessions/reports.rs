@@ -88,7 +88,7 @@ impl Retro {
             eprint!("{text}");
             text.clear();
         }
-        let mut remaining = budget(&self.out)?.map(|b| b.saturating_mul(4).saturating_sub(text.chars().count()));
+        let mut remaining = budget(&self.out)?.map(|b| chars_for(b).saturating_sub(text.chars().count()));
         for (index, name) in sections.iter().enumerate() {
             let query = report::find(name).context("unknown retrospective section")?.sql;
             let mut result = sql::query(s.conn(), query, sql::TIME_LIMIT)?;

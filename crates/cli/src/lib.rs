@@ -289,10 +289,11 @@ pub(crate) fn parse_tokens(s: &str) -> Result<Option<usize>> {
         None => (t.as_str(), 1.0),
     };
     let n: f64 = digits.parse().map_err(|_| anyhow!("'{s}' is not a token count: write 6000, 20k or none"))?;
-    if n <= 0.0 {
+    if !n.is_finite() || n <= 0.0 {
         bail!("'{s}' is not a token count: write 6000, 20k or none");
     }
-    Ok(Some((n * scale) as usize))
+    // `as` saturates a huge count at usize::MAX; a fraction of a token still budgets one.
+    Ok(Some(((n * scale) as usize).max(1)))
 }
 
 /// `a-b`, `a-` or `a`, 1-based and inclusive.
@@ -628,6 +629,12 @@ mod tests {
         assert_eq!(parse_tokens("0").unwrap(), None);
         assert!(parse_tokens("lots").is_err());
         assert!(parse_tokens("-5").is_err());
+        assert_eq!(parse_tokens("18446744073709551615").unwrap(), Some(usize::MAX));
+        assert_eq!(parse_tokens("1e30k").unwrap(), Some(usize::MAX));
+        assert_eq!(parse_tokens("0.1").unwrap(), Some(1));
+        for bad in ["nan", "inf", "-inf", "infk"] {
+            assert!(parse_tokens(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

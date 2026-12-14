@@ -889,6 +889,8 @@ mod tests {
         let hits = show(&doc, addr, &grep, &o).unwrap();
         assert!(hits.ends_with("    2: test add ... FAILED\n    3: assertion failed: add(2, 2) == 4\n"), "{hits}");
         assert!(show(&doc, doc.resolve("2").unwrap(), &grep, &o).is_err());
+        let wide = LineFilter { context: usize::MAX, ..grep };
+        assert!(show(&doc, addr, &wide, &o).unwrap().ends_with("    1: running 1 test\n    2: test add ... FAILED\n    3: assertion failed: add(2, 2) == 4\n"));
     }
 
     #[test]

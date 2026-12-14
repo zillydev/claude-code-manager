@@ -12,7 +12,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Batch, Connection};
 
-use claude_code_manager_core::session::reader::{find, one_line, tok};
+use claude_code_manager_core::session::reader::{chars_for, find, one_line, tok};
 
 use crate::out::commas;
 use crate::rows::iso;
@@ -172,7 +172,7 @@ impl Table {
             }
             out.trim_end().to_string() + "\n"
         };
-        let limit = budget.map(|b| b * 4);
+        let limit = budget.map(chars_for);
         let mut out = line(&self.columns);
         let mut used = out.chars().count();
         for (i, row) in cells.iter().enumerate() {

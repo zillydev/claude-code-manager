@@ -24,7 +24,7 @@ pub mod view;
 pub mod workflow;
 
 pub use kind::{DocKind, Kind, Origin, Section};
-pub use text::{fmt_tok, one_line, tok, tokens};
+pub use text::{chars_for, fmt_tok, one_line, tok, tokens};
 pub use tool::{call_path, call_summary, input_text, op, Op};
 
 use std::collections::{HashMap, HashSet};

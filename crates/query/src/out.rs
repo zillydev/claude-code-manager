@@ -1,6 +1,7 @@
 //! Output shared by the commands: numbers, local times, and pages that stop at a token budget.
 
 use chrono::{DateTime, Local, Utc};
+use claude_code_manager_core::session::reader::chars_for;
 
 pub fn commas(n: usize) -> String {
     let digits = n.to_string();
@@ -55,7 +56,7 @@ pub fn resume_by<'a, T>(entries: &'a [T], after: Option<&str>, cursor: impl Fn(&
 
 /// The entries that fit `budget` tokens (at least one), and the cursor to continue from when some are left.
 pub fn page(entries: &[Entry], budget: Option<usize>) -> (String, Option<(&str, usize)>) {
-    let limit = budget.map(|b| b * 4);
+    let limit = budget.map(chars_for);
     let mut out = String::new();
     let mut used = 0usize;
     for (i, e) in entries.iter().enumerate() {

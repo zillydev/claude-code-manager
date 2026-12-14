@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use claude_code_manager_core::session::reader::{find as reader_find, fmt_tok};
+use claude_code_manager_core::session::reader::{chars_for, find as reader_find, fmt_tok};
 use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_query::out::{self, commas, Entry, Zone};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
