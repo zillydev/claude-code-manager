@@ -530,7 +530,13 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
                 let data = derive::cap_strings(&data, EVENT_CAP).to_string();
                 events.push(EventRow { n: turn_of.get(idx).copied().or_else(|| before(*idx)), ts: s.created().map(iso), kind: "hook", data });
             }
-            StepKind::Planner => context = Some(line.input_tokens + line.cache_read_tokens),
+            StepKind::Planner => {
+                // A step agy is still writing has no usage yet: it reads as 0 and keeps the last size.
+                let request = line.request();
+                if request > 0 {
+                    context = Some(request);
+                }
+            }
             StepKind::Checkpoint => {
                 add(&mut extra, usage(line));
                 let data = json!({ "trigger": null, "preTokens": context, "postTokens": null, "durationMs": null });

@@ -481,3 +481,24 @@ fn shell_exit_is_independent_of_tool_status_and_printed_output() {
     assert_eq!(one(&s, "select count(*) from commands where exit_code = 0 and is_error = 0"), 1);
     assert_eq!(one(&s, "select sum(exit_code) from failures where tool_failed = 0 and rejected = 0"), 7);
 }
+
+#[test]
+fn a_compaction_keeps_the_last_measured_context_through_a_zero_usage_step() {
+    let root = Root::new();
+    let mut f = fixture(&root, agy_id(), "/work/app");
+    f.user("long task");
+    // The testkit's planner reports `1000 + step index` input and 200 cache-read tokens.
+    let measured = 1000 + f.next() + 200;
+    f.planner("Measured.", &[]);
+    f.planner("", &[]).line(|l| {
+        l["input_tokens"] = json!(0);
+        l["cache_read_tokens"] = json!(0);
+    });
+    f.checkpoint("The user asked for a long task.").planner("Resumed.", &[]).write();
+    let s = root.all();
+    assert_eq!(
+        one(&s, "select json_extract(data, '$.preTokens') from events where type = 'compaction'"),
+        measured as i64,
+        "a planner step agy is still writing reads 0 usage: guard the context fold with `> 0` so it keeps the last measured size"
+    );
+}
