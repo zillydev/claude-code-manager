@@ -21,7 +21,7 @@ pub fn user(uuid: &str, text: &str) -> Turn {
 }
 
 pub fn assistant(uuids: &[&str], blocks: Vec<Block>) -> Turn {
-    turn(uuids, TurnKind::Assistant { model: None, effort: None, blocks })
+    turn(uuids, TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks })
 }
 
 pub fn text(t: &str) -> Block {

@@ -211,6 +211,27 @@ fn a_fork_shows_its_parent_s_turns_once_above_its_own_and_counts_only_its_own() 
     assert_eq!(alone.turns.len(), 2);
 }
 
+/// Each reply shows its last response's whole input, the figure the header's context reads; a fork's history keeps the
+/// parent's figures above its own.
+#[test]
+fn each_reply_shows_the_context_its_last_response_filled() {
+    let root = Root::of(&["fork"]);
+    let contexts = |turns: &[RenderedTurn]| -> Vec<Option<u64>> {
+        turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::Assistant { context_tokens, .. } => Some(*context_tokens),
+                _ => None,
+            })
+            .collect()
+    };
+    let parent = open(&rollout(&root.dir, "01a24d62-881b"), "p".into(), false).unwrap();
+    assert_eq!(contexts(&parent.turns), [Some(16_358), Some(16_376)], "a reply over two responses shows the second's");
+    assert_eq!(parent.stats.context_tokens, 16_376);
+    let fork = open(&rollout(&root.dir, "01a24d62-e411"), "p".into(), false).unwrap();
+    assert_eq!(contexts(&fork.turns), [Some(16_358), Some(16_376), Some(18_447)]);
+}
+
 #[test]
 fn a_stopped_turn_ends_in_an_interrupted_marker() {
     let r = open(&rollout(&fixture("interrupt"), "01a24d64"), "p".into(), false).unwrap();

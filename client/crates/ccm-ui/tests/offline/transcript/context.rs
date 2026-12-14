@@ -1,0 +1,86 @@
+//! A settled reply's context footer in the window: each reply of `turn-context` draws its window and its move since the
+//! last reply drawn with one, a reply with no usage draws none, ⌘C leaves the footers out, and a delta that settles the
+//! last reply's usage redraws its footer.
+
+use ccm_domain::backend::transcript::{TranscriptDelta, TurnKind};
+use ccm_ui::state::WindowEvent;
+use rune::{Key, KeyEvent, Mods, clipboard};
+
+use super::{FRAME, opened};
+use crate::support::{Seed, TestApp, settle};
+use crate::test_app::turn_context::{NAME, REPLIES, uuid, with_turn_context};
+
+fn app() -> TestApp {
+    opened(with_turn_context(Seed::new()), NAME)
+}
+
+/// The footer reply `line`'s row draws, if any.
+fn footer(rt: &rune::Runtime<ccm_ui::State>, line: u32) -> Option<String> {
+    let row = format!("turn:{}", uuid(line));
+    let drawn = rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(&row) && e.path.ends_with("context-tokens"));
+    drawn.filter_map(|e| e.text).next()
+}
+
+fn text_rect(rt: &rune::Runtime<ccm_ui::State>, says: &str) -> [f32; 4] {
+    let found = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("/blocks/"))
+        .find(|e| e.text.as_deref().is_some_and(|t| t.contains(says)));
+    found.map(|e| e.rect).unwrap_or_else(|| panic!("nothing says {says:?}"))
+}
+
+#[test]
+fn each_settled_reply_draws_its_window_and_its_move() {
+    let app = app();
+    for (line, says) in REPLIES {
+        assert_eq!(footer(&app.rt, line).as_deref(), says, "the reply at line {line}");
+    }
+}
+
+#[test]
+fn a_copy_across_replies_leaves_the_footers_out() {
+    let mut app = app();
+    let rt = &mut app.rt;
+    let board = clipboard::memory();
+    rt.use_clipboard(&board);
+    let [x0, y0, _, h0] = text_rect(rt, "Yes — Agy sums");
+    let [x1, y1, w1, h1] = text_rect(rt, "Trimmed:");
+    let (from, to) = ((x0 + 1.0, y0 + h0 / 2.0), (x1 + w1 - 1.0, y1 + h1 / 2.0));
+    rt.pointer_move(from.0, from.1);
+    rt.pointer_down(from.0, from.1);
+    rt.frame(FRAME);
+    rt.pointer_move(to.0, to.1);
+    rt.frame(FRAME);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(FRAME);
+    rt.key(KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.frame(FRAME);
+    let copied = board.text().map(|t| t.to_string()).unwrap_or_default();
+    assert!(copied.contains("Yes — Agy sums") && copied.contains("Now trim the footer copy."), "the drag spans the replies: {copied:?}");
+    for footer in ["148k context", "(+6k)", "15k context"] {
+        assert!(!copied.contains(footer), "{footer:?} is a label, not copied: {copied:?}");
+    }
+}
+
+/// The file's last reply settles its usage in a later delta than its text (Agy's planner step finishing): the footer
+/// redraws with the new figure and its move.
+#[test]
+fn a_delta_settling_the_last_replys_usage_redraws_its_footer() {
+    let mut app = app();
+    let rt = &mut app.rt;
+    let (at, mut last) = {
+        let turns = rt.state.transcript_view().turns();
+        let at = turns.len() - 1;
+        (at, turns[at].clone())
+    };
+    let TurnKind::Assistant { context_tokens, .. } = &mut last.kind else { panic!("the last turn is a reply") };
+    *context_tokens = Some(40_100);
+    let view = rt.state.transcript_view().view().unwrap_or_else(|| panic!("a view"));
+    let delta = TranscriptDelta { from: u32::try_from(at).unwrap_or(u32::MAX), turns: vec![last], ..TranscriptDelta::default() };
+    let (key, shared) = (rt.state.key().clone(), std::sync::Arc::clone(rt.state.shared()));
+    shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta });
+    settle(rt);
+    let (line, _) = REPLIES[REPLIES.len() - 1];
+    assert_eq!(footer(rt, line).as_deref(), Some("40k context (\u{2212}108k)"));
+}

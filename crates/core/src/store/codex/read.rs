@@ -61,6 +61,8 @@ pub struct TurnInfo {
     pub effort: Option<String>,
     /// An assistant turn's responses, each counted once; `None` for any other turn.
     pub usage: Option<Usage>,
+    /// Its last response's whole input that reported one: the context window that response filled.
+    pub context: Option<u64>,
     /// It is the last turn of a Codex turn that was stopped.
     pub interrupted: bool,
     /// It is the reply that ends a Codex turn that completed or was stopped: `thread/fork`'s `lastTurnId` keeps that
@@ -264,9 +266,13 @@ impl Builder {
             ("token_usage_record", _) => {
                 let (Some(t), Some(r)) = (s("turn_id"), s("response_id")) else { return };
                 if self.responses.insert(r) {
-                    self.context = p.pointer("/usage/input_tokens").and_then(Value::as_u64).unwrap_or(self.context);
+                    let input = p.pointer("/usage/input_tokens").and_then(Value::as_u64);
+                    self.context = input.unwrap_or(self.context);
                     let i = self.assistant(&t, at);
                     self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
+                    if let Some(n) = input.filter(|&n| n > 0) {
+                        self.info[i].context = Some(n);
+                    }
                 }
             }
             ("event_msg", "task_started") => {

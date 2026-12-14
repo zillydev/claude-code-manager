@@ -44,6 +44,7 @@ fn lane_over(turns: Vec<Turn>, m: &Marked<'_>) -> TranscriptView {
         cwd: None,
         pictures: &std::collections::BTreeMap::new(),
         running: false,
+        opening: false,
     };
     tv.rebuild(&sources);
     let keys: Vec<String> = tv.rows().iter().map(|r| r.key.clone()).collect();

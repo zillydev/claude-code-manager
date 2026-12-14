@@ -11,6 +11,7 @@ use super::rows::Gap;
 use super::{FoldKey, Land, Landing, Part, RowKind, Sources, TranscriptView};
 use crate::views::transcript::ctx::RowCtx;
 
+mod context;
 mod lane;
 mod live;
 
@@ -28,7 +29,7 @@ fn user(uuid: &str, text: &str) -> Turn {
 }
 
 fn reply(uuid: &str, blocks: Vec<Block>) -> Turn {
-    turn(uuid, TurnKind::Assistant { model: Some("claude-opus-4-5".into()), effort: None, blocks })
+    turn(uuid, TurnKind::Assistant { model: Some("claude-opus-4-5".into()), effort: None, context_tokens: None, blocks })
 }
 
 fn text(t: &str) -> Block {
@@ -52,16 +53,21 @@ fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
 }
 
 fn rebuild(tv: &mut TranscriptView, mode: &str, bookmarks: &[String]) {
-    rebuild_with(tv, mode, bookmarks, None, false, None);
+    rebuild_with(tv, mode, bookmarks, None, (false, false), None);
 }
 
 fn rebuild_finding(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], find: Option<super::Query<'_>>) {
-    rebuild_with(tv, mode, bookmarks, find, false, None);
+    rebuild_with(tv, mode, bookmarks, find, (false, false), None);
 }
 
 /// `rebuild`, with a turn running in the session when `running`.
 fn rebuild_running(tv: &mut TranscriptView, mode: &str, bookmarks: &[String], running: bool) {
-    rebuild_with(tv, mode, bookmarks, None, running, None);
+    rebuild_with(tv, mode, bookmarks, None, (running, false), None);
+}
+
+/// `rebuild` with a turn running whose opening prompt the file does not hold yet.
+fn rebuild_opening(tv: &mut TranscriptView) {
+    rebuild_with(tv, "default", &[], None, (true, true), None);
 }
 
 /// `rebuild` in session folder `cwd`, with every option; the image files it asks to read.
@@ -70,7 +76,7 @@ fn rebuild_with(
     mode: &str,
     bookmarks: &[String],
     find: Option<super::Query<'_>>,
-    running: bool,
+    (running, opening): (bool, bool),
     cwd: Option<&str>,
 ) -> std::collections::BTreeSet<String> {
     let chip = |s: &SessionId, _: RefKind| Some(format!("fork {}", &s.as_str()[..4]));
@@ -87,6 +93,7 @@ fn rebuild_with(
         cwd,
         pictures: &pictures,
         running,
+        opening,
     };
     tv.rebuild(&sources)
 }
@@ -277,6 +284,7 @@ fn a_fork_origin_names_a_listed_parent_and_shows_an_unlisted_ones_short_id() {
             cwd: None,
             pictures: &std::collections::BTreeMap::new(),
             running: false,
+            opening: false,
         };
         tv.rebuild(&sources);
         let origin = tv.rows().iter().find_map(|r| match &r.kind {
@@ -582,7 +590,7 @@ fn a_replys_relative_image_paths_are_read_in_the_sessions_folder_and_skipped_wit
     let turns = || vec![user("u1", "Shots?"), reply("a1", vec![text(said)])];
     let wanted = |cwd: Option<&str>| {
         let mut tv = opened(turns());
-        rebuild_with(&mut tv, "default", &[], None, false, cwd).into_iter().collect::<Vec<_>>()
+        rebuild_with(&mut tv, "default", &[], None, (false, false), cwd).into_iter().collect::<Vec<_>>()
     };
     let read = ["/abs/d.png", "/w/app/../up/c.gif", "/w/app/screenshots/a.png", "/w/app/shots/b.png"];
     assert_eq!(wanted(Some("/w/app")), read, "each relative path joined to the folder, the absolute one as written");

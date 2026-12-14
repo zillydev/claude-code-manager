@@ -9,6 +9,7 @@ use std::path::Path;
 
 use ccm_domain::SessionState::Running;
 use ccm_domain::backend::chat::ImageAttachment;
+use ccm_domain::machines::focus::escape::TurnActivity;
 use ccm_ui::State;
 use rune::Runtime;
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use super::images::{attached, paste};
 use super::{HOSTED, enter, sent, show};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle, type_text};
 use crate::test_app::fixtures::FIXTURES;
-use crate::test_app::session_file;
+use crate::test_app::{append, session_file};
 use crate::transcript::{FRAME, at_bottom, drawn_rows, viewport, wheel};
 
 const TRACE: &str = "claude-wire/turn-reply";
@@ -96,20 +97,55 @@ fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
     (key, rect[1])
 }
 
+/// The height of the context footer the last row draws, which the reply gains under it once its turn ends.
+fn footer_h(rt: &Runtime<State>) -> f32 {
+    let Some(last) = rt.state.transcript_view().rows().last().map(|r| r.key.clone()) else { return 0.0 };
+    let footer = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&last) && e.key.as_deref() == Some("context-footer"));
+    footer.map_or(0.0, |e| e.rect[3])
+}
+
 /// Releases the CLI and checks every frame of the hand-over keeps the first row on screen where it was, the rows at
-/// their height and the images drawn as many, until the file holds the turn and 240 frames after.
+/// their height and the images drawn as many, until the file holds the turn and 240 frames after. The one change is
+/// the context footer the reply gains as its turn ends: the rows grow by its height once and for good, and at the
+/// bottom the view follows it up by as much.
 fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     let (key, top) = first_on_screen(&app.rt);
+    let follows = at_bottom(&app.rt);
+    let shift = if follows { -1.0 } else { 0.0 };
     let content = |rt: &Runtime<State>| rt.state.transcript_view().scroll.content_h();
+    let anchor = |rt: &Runtime<State>| drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r[1]);
     let Some(live_h) = content(&app.rt) else { panic!("{case}: rows laid out") };
+    // The footer drawn so far, and whether the rows and the anchor took it in: the scroll reports and follows its height
+    // some frames after it draws, and never goes back.
+    let (grew, grown_h, moved) = (Cell::new(0.0_f32), Cell::new(false), Cell::new(false));
+    // The live reply's row, which the settled reply takes over under its key, and its height.
+    let row_h = |rt: &Runtime<State>, key: &str| {
+        let tv = rt.state.transcript_view();
+        let row = tv.rows().iter().chain(tv.live_rows()).find(|r| r.key == key)?;
+        Some(tv.heights.height(row, tv.turns().get(row.turn)))
+    };
+    let Some(reply) = app.rt.state.transcript_view().live_rows().last().map(|r| r.key.clone()) else { panic!("{case}: a live reply") };
+    let Some(live_reply_h) = row_h(&app.rt, &reply) else { panic!("{case}: the live reply measured") };
     let images = images_drawn(&app.rt);
     let frames = Cell::new(0);
     let holds = |rt: &Runtime<State>| {
         frames.set(frames.get() + 1);
-        let now = drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r[1]);
-        assert!(now.is_some_and(|y| (y - top).abs() <= 0.5), "{case}, frame {}: {key} moved from {top} to {now:?}", frames.get());
+        let grown = grew.get().max(footer_h(rt));
+        grew.set(grown);
+        let at = |v: Option<f32>, to: f32| v.is_some_and(|v| (v - to).abs() <= 0.5);
+        let one_way = |v: Option<f32>, from: f32, sign: f32, took: &Cell<bool>| {
+            let after = from + sign * grown;
+            took.set(took.get() || (grown > 0.0 && at(v, after)));
+            at(v, after) || (!took.get() && at(v, from))
+        };
+        let now = anchor(rt);
+        assert!(one_way(now, top, shift, &moved), "{case}, frame {}: {key} moved from {top} to {now:?}, footer {grown}", frames.get());
         let h = content(rt);
-        assert!(h.is_some_and(|h| (h - live_h).abs() <= 0.5), "{case}, frame {}: the rows went from {live_h} to {h:?} high", frames.get());
+        assert!(
+            one_way(h, live_h, 1.0, &grown_h),
+            "{case}, frame {}: the rows went from {live_h} to {h:?} high, footer {grown}",
+            frames.get()
+        );
         let n = images_drawn(rt);
         assert_eq!(n, images, "{case}, frame {}: a live prompt and its settled line draw its images once between them", frames.get());
     };
@@ -124,6 +160,13 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
         }
         holds(&app.rt);
     }
+    let grown = grew.get();
+    assert!(grown > 0.0, "{case}: the settled reply draws its footer");
+    let (h, now) = (row_h(&app.rt, &reply), anchor(&app.rt));
+    assert!(h.is_some_and(|h| (h - (live_reply_h + grown)).abs() <= 0.5), "{case}: {reply} ends {grown} taller than {live_reply_h}: {h:?}");
+    let want = top + shift * grown;
+    assert!(now.is_some_and(|y| (y - want).abs() <= 0.5), "{case}: {key} ends at {want}: {now:?}");
+    assert!(!follows || at_bottom(&app.rt), "{case}: the view still follows the bottom");
 }
 
 #[test]
@@ -247,4 +290,99 @@ fn a_settled_call_the_cli_still_runs_shows_no_missing_result() {
     app.release("result");
     app.until_host(HOSTED, ccm_domain::SessionState::Idle);
     app.pump_until("the card says it has no result", says_no_result);
+}
+
+/// The context footer row `key` draws, as its rect.
+fn footer_of(rt: &Runtime<State>, key: &str) -> Vec<[f32; 4]> {
+    let drawn = rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(key) && e.key.as_deref() == Some("context-footer"));
+    drawn.map(|e| e.rect).collect()
+}
+
+/// A follow-up opens a turn that wrote nothing yet: the ended turn's reply keeps its footer and its height on every
+/// frame from the send, through the host's start and the live prompt, until the file holds the new turn and after.
+#[test]
+fn a_sent_follow_up_leaves_the_last_replys_footer_and_height_alone() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let lines = dir.path().join("settle.jsonl");
+    let mut app = Seed::new().copied().replay(HOSTED, settling(&lines)).start();
+    show(&mut app, HOSTED);
+    let Some(last) = app.rt.state.transcript_view().rows().last().map(|r| r.key.clone()) else { panic!("a last reply") };
+    let height = |rt: &Runtime<State>| drawn_rows(rt).into_iter().find(|(k, _)| *k == last).map(|(_, r)| r[3]);
+    let Some(h0) = height(&app.rt) else { panic!("{last} drawn") };
+    assert_eq!(footer_of(&app.rt, &last).len(), 1, "{last} ended with its footer");
+    let frames = Cell::new(0);
+    let holds = |rt: &Runtime<State>| {
+        frames.set(frames.get() + 1);
+        assert_eq!(footer_of(rt, &last).len(), 1, "frame {}: {last} keeps its footer", frames.get());
+        let h = height(rt);
+        assert!(h.is_some_and(|h| (h - h0).abs() <= 0.5), "frame {}: {last} went from {h0} to {h:?} high", frames.get());
+    };
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.pump_until("the host running the turn", |rt| {
+        holds(rt);
+        rt.state.turn() == TurnActivity::Running
+    });
+    std::fs::write(&lines, session_lines(&app, None)).unwrap_or_else(|e| panic!("{}: {e}", lines.display()));
+    app.hold("settle");
+    app.pump_until("the reply drawn live", |rt| {
+        holds(rt);
+        rt.state.transcript_view().live_rows().len() >= 2
+    });
+    app.release("settle");
+    app.pump_until("the file holding the turn", |rt| {
+        holds(rt);
+        !is_live(rt)
+    });
+}
+
+/// `TRACE`'s last call's result line, and its final text's line after it.
+const LAST_RESULT: &str = "413c52e6-e23c-4301-8d5d-3808841c06fd";
+const FINAL_TEXT: &str = "262f593a-c7e5-401c-8ce0-b5fc287c0ac7";
+
+/// The file holds the reply through its calls while its final text is live, and the host goes idle before the file
+/// takes the text: the reply's footer waits below the live text, then draws once, below the final text, once the file
+/// holds it.
+#[test]
+fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let calls = dir.path().join("calls.jsonl");
+    let file = calls.display().to_string();
+    let play =
+        Replay::new(TRACE).hold("calls", LAST_RESULT).flags(&["--append", &file, "--before", LAST_RESULT]).hold("end", BEFORE_RESULT);
+    let mut app = sent(Seed::new().copied(), play, "Go on.", Running);
+    let all = session_lines(&app, None);
+    let at = all.find(FINAL_TEXT).and_then(|at| all[..at].rfind('\n')).map_or(0, |at| at + 1);
+    let (through_calls, text) = all.split_at(at);
+    std::fs::write(&calls, through_calls).unwrap_or_else(|e| panic!("{}: {e}", calls.display()));
+    app.hold("calls");
+    app.release("calls");
+    app.hold("end");
+    let reply = "turn:8918627d-b836-4c67-9287-02ee4f151edf";
+    app.pump_until("the final text continuing the settled reply", |rt| rt.state.transcript_view().extension(reply).is_some());
+    app.release("end");
+    let frames = Cell::new(0);
+    app.pump_until("the turn ended", |rt| {
+        frames.set(frames.get() + 1);
+        assert!(footer_of(rt, reply).is_empty(), "frame {}: no footer above the live text", frames.get());
+        rt.state.turn() == TurnActivity::Idle
+    });
+    for _ in 0..30 {
+        let more = app.rt.frame(FRAME);
+        assert!(app.rt.state.transcript_view().extension(reply).is_some(), "the file still lacks the text");
+        assert!(footer_of(&app.rt, reply).is_empty(), "no footer while the text is live");
+        if !more {
+            break;
+        }
+    }
+    append(&session_file(&app.root, app.id(HOSTED)), text);
+    app.pump_until("the file holding the text", |rt| {
+        rt.state.transcript_view().extension(reply).is_none() && !footer_of(rt, reply).is_empty()
+    });
+    settle(&mut app.rt);
+    let footers = footer_of(&app.rt, reply);
+    assert_eq!(footers.len(), 1, "one footer: {footers:?}");
+    let blocks = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(reply) && e.path.contains("/blocks/"));
+    let bottom = blocks.map(|e| e.rect[1] + e.rect[3]).fold(f32::MIN, f32::max);
+    assert!(footers[0][1] >= bottom - 0.5, "below the final text: {:?} under {bottom}", footers[0]);
 }

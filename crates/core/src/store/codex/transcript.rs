@@ -120,6 +120,7 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
                 fork_index: i,
                 uuids,
                 message_ids: Vec::new(),
+                context_tokens: info.context,
                 editable: false,
             }),
             _ => out.push(RenderedTurn::User {

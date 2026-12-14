@@ -161,6 +161,13 @@ impl LiveTurn {
     }
 
     /// The order of the newest live item the transcript holds (0 when none): it and everything before it retire.
+    /// A prompt that opens a turn is taken and `turns` do not hold it yet: their last reply is a turn's before it, which
+    /// has ended. A prompt steered into a running reply leaves that reply the running turn's.
+    pub fn opening_unheld(&self, turns: &[Turn]) -> bool {
+        let cut = self.cut(&Held::of(turns, self));
+        self.prompts.iter().any(|p| !p.mid_turn && p.taken.is_some_and(|at| at > cut))
+    }
+
     fn cut(&self, held: &Held) -> u64 {
         let blocks = self.blocks.iter().filter(|b| held.holds_block(b)).map(|b| b.order);
         let prompts = self.prompts.iter().filter(|p| held.holds_prompt(p)).filter_map(|p| p.taken);

@@ -431,3 +431,32 @@ fn a_session_no_window_draws_lets_go_of_ended_turns_but_never_of_the_running_one
     assert!(live.blocks().is_empty() && !live.has_ended());
     assert_eq!(live.prompts().iter().map(|p| p.prompt.0.as_str()).collect::<Vec<_>>(), ["p2"], "a waiting prompt stays");
 }
+
+/// A sent prompt opens a turn the file does not hold yet, so the file's last reply is the turn's before; once the file
+/// holds it, that turn's replies are its own. A steer into the running reply leaves that reply the running turn's.
+#[test]
+fn an_opening_prompt_stays_unheld_until_the_file_holds_it_and_a_steer_never_is() {
+    let mut live = LiveTurn::new();
+    let earlier = [line("u0", "m0", "the turn before")];
+    assert!(!live.opening_unheld(&render(&earlier)), "nothing sent");
+    live.sent(pid("a"), "a".into(), Vec::new(), true);
+    assert!(!live.opening_unheld(&render(&earlier)), "a queue row opens nothing yet");
+    live.apply(&stage("a", PromptStage::Started));
+    assert!(live.opening_unheld(&render(&earlier)));
+    let held = [line("u0", "m0", "the turn before"), Line::Prompt { uuid: "a".into(), merged: Vec::new(), text: "a".into() }];
+    assert!(!live.opening_unheld(&render(&held)), "the file holds it");
+
+    live.apply(&ChatEvent::StreamStart {
+        message_id: "m1".into(),
+        model: None,
+        effort: None,
+        prompts: vec![pid("a")],
+        settles_each: false,
+    });
+    block(&mut live, "m1", 0, "growing", Some("u1"));
+    live.sent(pid("b"), "b".into(), Vec::new(), true);
+    live.apply(&stage("b", PromptStage::Steered));
+    let mut growing = held.to_vec();
+    growing.push(line("u1", "m1", "growing"));
+    assert!(!live.opening_unheld(&render(&growing)), "a steer into the running reply");
+}

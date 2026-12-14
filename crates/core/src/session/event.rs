@@ -449,6 +449,13 @@ pub struct Usage {
     pub cache_read_input_tokens: u64,
 }
 
+impl Usage {
+    /// The request's whole input (fresh, cache writes and cache reads): the context window it filled.
+    pub fn context(&self) -> u64 {
+        self.input_tokens.saturating_add(self.cache_creation_input_tokens).saturating_add(self.cache_read_input_tokens)
+    }
+}
+
 /// Tools whose `tool_use` parks the session on the USER rather than on claude:
 /// the client renders them as a selection / approval UI and nothing advances
 /// until the user acts on it.

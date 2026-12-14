@@ -342,3 +342,42 @@ fn a_live_call_keeps_its_folds_when_the_next_call_settles_first() {
     written(&mut tv, 1, vec![full], &live, "default");
     assert_eq!(settled_open(&tv, 1), [(Some(1), Part::Output)]);
 }
+
+/// Reply `t` with its last request's context window `n`.
+fn sized(mut t: Turn, n: u64) -> Turn {
+    if let ccm_domain::backend::transcript::TurnKind::Assistant { context_tokens, .. } = &mut t.kind {
+        *context_tokens = Some(n);
+    }
+    t
+}
+
+/// A settled reply's footer waits while live blocks continue it (the host idle before the file's last delta), so it
+/// never draws between them; once the file holds the whole reply it draws once, below it, with the final figure.
+#[test]
+fn a_replys_footer_waits_below_the_live_blocks_continuing_it() {
+    let mut tv = opened(vec![user("u1", "go"), sized(held(vec![text("Running.")]), 9_000)]);
+    let footer = |tv: &TranscriptView| match tv.rows().get(1).map(|r| &r.kind) {
+        Some(RowKind::Turn(tr)) => tr.footer().map(str::to_owned),
+        _ => panic!("no reply row"),
+    };
+    assert_eq!(footer(&tv).as_deref(), Some("9k context"));
+    let live = streamed(&[
+        start(0, BlockKind::Text),
+        delta(0, "Running."),
+        stop(0),
+        settled(0, "a1"),
+        start(1, BlockKind::Text),
+        delta(1, "Done."),
+    ]);
+    let (rev, version) = (tv.rows()[1].rev, tv.version());
+    tv.live(Some(&live), false, appearance::by_id("default"));
+    assert!(tv.extension("turn:a1").is_some(), "the text continues a1");
+    assert_eq!(footer(&tv), None, "no footer between the reply and its live text");
+    assert!(tv.rows()[1].rev != rev && tv.version() > version, "the row draws again");
+    rebuild(&mut tv, "default", &[]);
+    assert_eq!(footer(&tv), None, "a rebuild keeps it waiting");
+
+    written(&mut tv, 1, vec![sized(held(vec![text("Running."), text("Done.")]), 12_000)], &live, "default");
+    assert!(tv.extension("turn:a1").is_none(), "the file holds it all");
+    assert_eq!(footer(&tv).as_deref(), Some("12k context"), "once, with the final figure");
+}

@@ -124,11 +124,17 @@ fn fold_summary(turns: &mut [Turn], text: &str, uuid: Option<&str>, at_ms: Optio
 /// `next`'s blocks and lines carry on the reply `last`: the head stays, the fork cut moves to `next`'s last line.
 pub(super) fn continue_reply(last: &mut Turn, next: Turn) {
     let Turn { uuids, message_ids, fork_uuid, kind, .. } = next;
-    let (TurnKind::Assistant { model, effort, blocks }, TurnKind::Assistant { model: m2, effort: e2, blocks: b2 }) = (&mut last.kind, kind)
+    let (
+        TurnKind::Assistant { model, effort, blocks, context_tokens },
+        TurnKind::Assistant { model: m2, effort: e2, blocks: b2, context_tokens: c2 },
+    ) = (&mut last.kind, kind)
     else {
         return;
     };
     blocks.extend(b2);
+    if c2.is_some() {
+        *context_tokens = c2;
+    }
     if model.is_none() {
         *model = m2;
     }
@@ -169,7 +175,7 @@ fn turn(t: &RenderedTurn) -> Turn {
             at_ms,
             kind: TurnKind::User { text: text.clone(), images: self::images(images) },
         },
-        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, .. } => Turn {
+        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, context_tokens, .. } => Turn {
             uuid: uuid.clone(),
             uuids: uuids.clone(),
             sent_as: None,
@@ -177,7 +183,12 @@ fn turn(t: &RenderedTurn) -> Turn {
             message_ids: message_ids.clone(),
             fork_uuid: Some(fork_uuid.clone()).filter(|f| !f.is_empty()),
             at_ms,
-            kind: TurnKind::Assistant { model: model.clone(), effort: effort.clone(), blocks: blocks.iter().map(block).collect() },
+            kind: TurnKind::Assistant {
+                model: model.clone(),
+                effort: effort.clone(),
+                blocks: blocks.iter().map(block).collect(),
+                context_tokens: *context_tokens,
+            },
         },
         RenderedTurn::Command { command, uuids, output, .. } => {
             bare(head(uuids), uuids.clone(), at_ms, TurnKind::Command { command: command.clone(), output: output.clone() })

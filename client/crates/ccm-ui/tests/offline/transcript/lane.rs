@@ -117,7 +117,9 @@ fn assert_placed_by_heights(rt: &Runtime<State>) {
         let (want, end) = (tops[m.row] / total * h, h - ccm_ui::tokens::transcript::LANE_TICK);
         assert!((tick.y - want.min(end)).abs() < 0.5, "row {} placed at {}, its top by the cache at {want}", m.row, tick.y);
         let by_index = m.row as f32 / tv.rows().len() as f32 * h;
-        assert!(want >= end || (tick.y - by_index).abs() > MIN_GAP_PX, "the tall row parts heights from row counts: {by_index}");
+        // Within a gap of the end both orders put the last prompt's tick there, whatever the tall row measures.
+        let at_end = want + MIN_GAP_PX >= end;
+        assert!(at_end || (tick.y - by_index).abs() > MIN_GAP_PX, "the tall row parts heights from row counts: {by_index}");
         let at = drawn.iter().find(|(k, _)| *k == format!("tick-{}", tick.marks[0])).map(|d| d.1);
         assert!(at.is_some_and(|y| (y - tick.y).abs() < 0.5), "drawn at {at:?}, placed at {}", tick.y);
     }

@@ -6,7 +6,8 @@
 //! reply names by `file://` link and bare path, and by paths relative to its session's folder beside example paths no
 //! file is at, a reply's Mermaid flowchart, prompts of images with no text, blank text and words, and slash commands (a
 //! skill's long prompt in a bubble under its `/name`, a setting and a bare one on one line) at rest, hovered and with a
-//! setting's menu open, and a long `/compact` hovered.
+//! setting's menu open, a long `/compact` hovered, and replies' context footers across a tool call's jump and, at the
+//! end, a compaction's drop.
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, rect, rect_in, right_click, settle};
@@ -15,8 +16,9 @@ use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
     with_relative_images, with_screenshots,
 };
+use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 25] = [
+pub const CASES: [Case; 27] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -97,6 +99,20 @@ pub const CASES: [Case; 25] = [
         seed: commands_seed,
         setup: long_command_hover,
         shows: &["prompt-mark", "actions", "copy-id"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-turn-context",
+        seed: || with_turn_context(Seed::new()),
+        setup: |app, _| at_top(app, turn_context::NAME),
+        shows: &["context-footer", "context-tokens"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-turn-context-end",
+        seed: || with_turn_context(Seed::new()),
+        setup: |app, _| open(app, turn_context::NAME),
+        shows: &["context-footer", "context-tokens"],
         sidebar: false,
     },
 ];

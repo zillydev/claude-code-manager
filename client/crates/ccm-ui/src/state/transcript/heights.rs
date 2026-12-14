@@ -110,12 +110,12 @@ impl Heights {
 }
 
 fn guess(row: &Row, turn: Option<&Turn>) -> f32 {
-    let RowKind::Turn(_) = &row.kind else { return estimate::DIVIDER };
+    let RowKind::Turn(tr) = &row.kind else { return estimate::DIVIDER };
     match turn.map(|t| &t.kind) {
         Some(TurnKind::User { text, .. }) => estimate::USER + estimate::lines(line_count(text).saturating_sub(1)),
         Some(TurnKind::Assistant { blocks, .. }) => {
-            let lines = blocks.iter().map(|b| if let Block::Text { text } = b { line_count(text) } else { 1 }).sum();
-            estimate::ASSISTANT.max(estimate::lines(lines))
+            let lines: usize = blocks.iter().map(|b| if let Block::Text { text } = b { line_count(text) } else { 1 }).sum();
+            estimate::ASSISTANT.max(estimate::lines(lines + usize::from(tr.footer().is_some())))
         }
         Some(TurnKind::Compaction { summary: Some(_), .. }) => estimate::DIVIDER + estimate::BOX,
         Some(TurnKind::Compaction { .. }) => estimate::DIVIDER,

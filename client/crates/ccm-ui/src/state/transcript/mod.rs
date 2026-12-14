@@ -69,6 +69,9 @@ pub struct Sources<'a> {
     pub pictures: &'a BTreeMap<String, Picture>,
     /// A turn runs in the session: its last reply's calls with no result yet are still running.
     pub running: bool,
+    /// The running turn wrote no reply yet (its host starts, or its opening prompt is only live): the file's last reply
+    /// is a turn's before, which has ended.
+    pub opening: bool,
 }
 
 /// A jump to a message the drawn rows do not hold: the mode hides it, or it is on a rewound branch. The banner that
@@ -126,8 +129,9 @@ pub struct TranscriptView {
     hovers: Hovers,
     /// The live tail after the settled rows.
     tail: live::Tail,
-    /// The rows were built with a turn running (`Sources::running`).
+    /// The rows were built with a turn running (`Sources::running`) and with it still opening (`Sources::opening`).
     running: bool,
+    opening: bool,
     /// Where each session was last scrolled, which outlives the view.
     memory: memory::Memory,
 }
@@ -228,6 +232,11 @@ impl TranscriptView {
     /// Whether the rows were built with a turn running in the session.
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// Whether the rows were built with the running turn's opening prompt not in the file yet.
+    pub fn turn_opening(&self) -> bool {
+        self.opening
     }
 
     pub fn tables(&self) -> std::rc::Rc<Tables> {
@@ -356,7 +365,7 @@ impl TranscriptView {
     /// elsewhere in the list or the meta leaves the virtual list alone. The image files no window has asked for yet.
     fn rebuild(&mut self, sources: &Sources<'_>) -> BTreeSet<String> {
         let mut wanted = BTreeSet::new();
-        self.running = sources.running;
+        (self.running, self.opening) = (sources.running, sources.opening);
         self.carry_folds();
         let Some(t) = &self.transcript else {
             if !self.rows.is_empty() {
@@ -398,9 +407,10 @@ impl TranscriptView {
         self.folds.reveal(self.search.reveal(|at| keys.get(at).cloned()));
         let search = &self.search;
         let found = |at: usize| search.found(at);
-        // Only the file's last turn can be the running turn's reply: one that ends in a prompt has saved none yet.
+        // Only the file's last turn can be the running turn's reply: one that ends in a prompt has saved none yet, and
+        // one before the running turn's opening prompt is the ended turn's.
         let last_reply = t.turns.len().checked_sub(1).filter(|&at| matches!(t.turns[at].kind, TurnKind::Assistant { .. }));
-        let pending = last_reply.filter(|_| sources.running);
+        let pending = last_reply.filter(|_| sources.running && !sources.opening);
         let input = RowInput {
             mode: sources.mode,
             marks: &self.marks,
@@ -417,6 +427,7 @@ impl TranscriptView {
                 .lineage
                 .filter(|l| l.fork_boundary.is_none() && t.provider.is_some_and(Provider::forks_read_parent))
                 .and_then(|l| l.forked_from.as_ref()),
+            continued: self.tail.extends.as_ref().map(|e| e.key.as_str()),
         };
         let rows = rows::build(&t.turns, &self.keys, &self.revs, &self.folds, &input);
         if rows != self.rows {

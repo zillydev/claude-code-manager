@@ -62,6 +62,17 @@ pub fn compact_tokens(n: u64) -> String {
     }
 }
 
+/// A reply's footer: its context window, then how far it moved since the reply `before` it (`(+128k)`, `(−133k)` after
+/// a compaction), left out when it did not.
+pub fn turn_context(now: u64, before: Option<u64>) -> String {
+    let total = format!("{} context", compact_tokens(now));
+    match before.map(|b| (now.cmp(&b), now.abs_diff(b))) {
+        Some((std::cmp::Ordering::Greater, d)) => format!("{total} (+{})", compact_tokens(d)),
+        Some((std::cmp::Ordering::Less, d)) => format!("{total} (\u{2212}{})", compact_tokens(d)),
+        _ => total,
+    }
+}
+
 /// `n / 1e6` in tenths as JavaScript's `toFixed(1)` rounds it: the double's exact value, ties up (so 1,150,000, whose
 /// double sits just below 1.15, gives 1.1). `n` is at least a million, so the double is `mantissa / 2^shift`, shift > 0.
 fn millions_tenths(n: u64) -> u128 {
@@ -163,6 +174,22 @@ mod tests {
         let millions = [(1_249_999, "1.2M"), (1_250_000, "1.3M"), (12_345_678, "12.3M"), (1_150_000, "1.1M"), (1_350_000, "1.4M")];
         for (n, s) in cases.into_iter().chain(millions).chain([(2_250_000, "2.3M"), (1_050_000, "1.1M"), (u64::MAX, "18446744073709.6M")]) {
             assert_eq!(compact_tokens(n), s, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_turn_context_reads_its_total_and_its_move_since_the_last_reply() {
+        let cases = [
+            (14_300, None, "14k context"),
+            (142_900, Some(14_300), "142k context (+128k)"),
+            (15_200, Some(148_000), "15k context (\u{2212}132k)"),
+            (142_900, Some(142_900), "142k context"),
+            (142_900, Some(142_100), "142k context (+800)"),
+            (1_250_000, Some(950_000), "1.3M context (+300k)"),
+            (2_100_000, Some(900_000), "2.1M context (+1.2M)"),
+        ];
+        for (now, before, s) in cases {
+            assert_eq!(turn_context(now, before), s, "{now} after {before:?}");
         }
     }
 

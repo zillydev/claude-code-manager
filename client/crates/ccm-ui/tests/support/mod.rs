@@ -12,6 +12,7 @@ pub mod replay;
 pub mod screenshots;
 #[path = "../../../ccm-core/tests/shared/append.rs"]
 mod shared_append;
+pub mod turn_context;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

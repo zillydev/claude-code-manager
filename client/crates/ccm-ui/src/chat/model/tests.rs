@@ -423,7 +423,12 @@ fn slash_model_and_effort_open_the_panel_and_its_words() {
 }
 
 fn reply(model: Option<&str>, effort: Option<&str>) -> Turn {
-    let kind = TurnKind::Assistant { model: model.map(str::to_owned), effort: effort.map(str::to_owned), blocks: Vec::new() };
+    let kind = TurnKind::Assistant {
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        context_tokens: None,
+        blocks: Vec::new(),
+    };
     Turn {
         uuid: String::new(),
         uuids: Vec::new(),

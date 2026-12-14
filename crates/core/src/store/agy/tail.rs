@@ -98,12 +98,15 @@ fn diff(prev: &[RenderedTurn], next: &[RenderedTurn]) -> (Vec<RenderedTurn>, Vec
         }
     }
     let mut turns = Vec::new();
-    // The last shown turn may have grown: a reply that called a tool goes on after its result.
+    // The last shown turn may have grown: a reply that called a tool goes on after its result, and a step's usage
+    // lands once it finishes, after its text showed.
     if kept > 0 && kept == prev.len() {
-        if let (RenderedTurn::Assistant { blocks: was, uuids: had, .. }, RenderedTurn::Assistant { blocks, uuids, fork_uuid, .. }) =
-            (&prev[kept - 1], &next[kept - 1])
+        if let (
+            RenderedTurn::Assistant { blocks: was, uuids: had, context_tokens: had_context, .. },
+            RenderedTurn::Assistant { blocks, uuids, fork_uuid, context_tokens, .. },
+        ) = (&prev[kept - 1], &next[kept - 1])
         {
-            if blocks.len() > was.len() || uuids.len() > had.len() {
+            if blocks.len() > was.len() || uuids.len() > had.len() || context_tokens != had_context {
                 let mut grown = next[kept - 1].clone();
                 if let RenderedTurn::Assistant { blocks: b, uuids: u, fork_uuid: f, .. } = &mut grown {
                     *b = blocks[was.len().min(blocks.len())..].to_vec();
@@ -176,6 +179,32 @@ mod tests {
         assert_eq!(uuid, &head, "continues the shown turn");
         assert!(matches!(blocks.as_slice(), [RenderedBlock::Text { text }] if text == "one file"), "only the new blocks");
         assert_eq!(uuids.len(), 2, "the result step and the new planner step");
+    }
+
+    /// A reply's text shows while agy writes it; its usage lands when it finishes, and the shown reply takes it on.
+    #[test]
+    fn usage_landing_after_the_text_updates_the_shown_reply() {
+        let root = temp_root("tail-context");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("hi").planner("hello", &[]).generating();
+        let mut t = tail(&mut s);
+        let mut shown = t.shown.turns.clone();
+        assert!(matches!(shown[1], RenderedTurn::Assistant { context_tokens: None, .. }));
+
+        s.line(|l| {
+            l["status"] = json!("DONE");
+            l["input_tokens"] = json!(9_000);
+            l["cache_read_tokens"] = json!(500);
+        })
+        .step(|st| st.status = crate::store::agy::DONE);
+        s.write();
+        let d = t.step().unwrap();
+        let [RenderedTurn::Assistant { blocks, uuids, context_tokens, .. }] = d.turns.as_slice() else { panic!("{:?}", d.turns) };
+        assert!(blocks.is_empty() && uuids.is_empty(), "nothing new to draw");
+        assert_eq!(*context_tokens, Some(9_500));
+        d.turns.into_iter().for_each(|turn| crate::session::render::push_turn(&mut shown, turn));
+        let json = |turns: &[RenderedTurn]| serde_json::to_value(turns).unwrap();
+        assert_eq!(json(&shown), json(&t.shown.turns), "joined, as a whole render draws it");
     }
 
     #[test]

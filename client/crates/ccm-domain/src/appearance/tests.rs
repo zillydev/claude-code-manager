@@ -201,7 +201,12 @@ fn block() -> impl Strategy<Value = Block> {
 fn any_turn() -> impl Strategy<Value = Turn> {
     let kind = prop_oneof![
         Just(TurnKind::User { text: "u".into(), images: Vec::new() }),
-        prop::collection::vec(block(), 0..4).prop_map(|blocks| TurnKind::Assistant { model: None, effort: None, blocks }),
+        prop::collection::vec(block(), 0..4).prop_map(|blocks| TurnKind::Assistant {
+            model: None,
+            effort: None,
+            context_tokens: None,
+            blocks
+        }),
         Just(TurnKind::System { text: "s".into() }),
         Just(TurnKind::TaskNotification { text: "t".into(), status: Some("completed".into()), summary: Some("s".into()) }),
         Just(TurnKind::Interrupted),

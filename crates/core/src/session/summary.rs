@@ -127,10 +127,7 @@ pub fn summarize(
                 // conversation now"), rather than total tokens ever processed.
                 if a.message.model.as_deref() != Some("<synthetic>") => {
                     if let Some(u) = &a.message.usage {
-                        total_tokens = u
-                            .input_tokens
-                            .saturating_add(u.cache_creation_input_tokens)
-                            .saturating_add(u.cache_read_input_tokens);
+                        total_tokens = u.context();
                     }
                     // A subagent's reply runs on its own model, not the session's.
                     if let Some(model) = a.message.model.as_deref().filter(|m| !m.is_empty() && !a.is_sidechain) {

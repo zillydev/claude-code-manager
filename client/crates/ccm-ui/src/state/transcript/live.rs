@@ -22,7 +22,7 @@ use ccm_domain::machines::host::{LiveBlock, LiveTurn, PromptItem, ViewItem};
 
 use super::folds::CallFold;
 use super::parts::CardRef;
-use super::rows::{Gap, Row, RowKind, Slot, block_slots, chosen, drawn_blocks};
+use super::rows::{Gap, Row, RowKind, Slot, block_slots, chosen, continue_row, drawn_blocks};
 use super::{Images, Part, Thumb, TranscriptView};
 use crate::transcript::cards::{Names, card};
 
@@ -366,9 +366,27 @@ impl TranscriptView {
             _ => false,
         };
         if !same {
+            let was = self.tail.extends.as_ref().map(|e| e.key.clone());
             self.tail.extends = extends.map(|e| Extension { rev: self.fresh_rev(), ..e });
+            let now = self.tail.extends.as_ref().map(|e| e.key.clone());
+            if was != now {
+                self.continue_rows(&[was, now]);
+            }
         }
         !same
+    }
+
+    /// The rows keyed `keys` again with or without live blocks continuing them: a reply's footer waits below them.
+    fn continue_rows(&mut self, keys: &[Option<String>]) {
+        let now = self.tail.extends.as_ref().map(|e| e.key.as_str());
+        let mut changed = false;
+        for row in self.rows.iter_mut().filter(|r| keys.iter().flatten().any(|k| *k == r.key)) {
+            let Some(rev) = self.revs.get(row.turn) else { continue };
+            changed |= continue_row(row, rev.n, now == Some(row.key.as_str()));
+        }
+        if changed {
+            self.version += 1;
+        }
     }
 
     fn restore_calls(&mut self, row: &str, base: usize, pieces: &[LivePiece]) {

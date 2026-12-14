@@ -177,8 +177,13 @@ fn the_tool_cards_session_snaps_open_at_both_window_widths() {
         let name = run.tree.text("session-name").unwrap_or_default();
         assert!(name.starts_with("Do these in order"), "the tapped session is open: {name:?}");
         assert!(run.tree.has("reading-column") && run.tree.has("transcript-scroll"), "its transcript shows");
-        // Rows Rune measures off screen stay in the tree, so the last reply is the text drawn lowest, not the last listed.
-        let drawn = run.tree.0.iter().filter(|e| !e.exiting && e.text.is_some() && e.path.contains("/reading-column/"));
+        // Rows Rune measures off screen stay in the tree, so the last reply is the body text drawn lowest, not the last
+        // listed; its context footer draws under it.
+        let drawn = run
+            .tree
+            .0
+            .iter()
+            .filter(|e| !e.exiting && e.text.is_some() && e.path.contains("/reading-column/") && e.path.contains("/blocks/"));
         let lowest = drawn.max_by(|a, b| a.top.total_cmp(&b.top)).and_then(|e| e.text.as_deref());
         assert!(lowest.is_some_and(|t| t.starts_with("TodoWrite: not done.")), "it opened at its last reply: {lowest:?}");
     }

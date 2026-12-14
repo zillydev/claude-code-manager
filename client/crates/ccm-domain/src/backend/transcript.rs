@@ -100,6 +100,9 @@ pub enum TurnKind {
         model: Option<String>,
         effort: Option<String>,
         blocks: Vec<Block>,
+        /// The context window its last request that reported usage filled.
+        #[serde(default)]
+        context_tokens: Option<u64>,
     },
     /// A slash command and what it printed.
     Command {

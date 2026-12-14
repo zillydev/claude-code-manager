@@ -4,16 +4,18 @@
 use super::{Case, plain};
 use crate::support::{TestApp, settle};
 use crate::transcript::open;
-use crate::transcript_gates::select::{ACROSS, drag_across};
+use crate::transcript_gates::select::{ACROSS, drag_across, ends};
 
 pub const CASES: [Case; 1] = [Case { name: "select-across", seed: plain, setup: select, shows: &["transcript-scroll"], sidebar: false }];
 
 /// Everything open, the drag made, and each surface holding part of the selection.
 fn select(app: &mut TestApp, _: (f32, f32)) {
     open(app, ACROSS);
+    app.rt.update(|s, _| s.set_mode("everything"));
+    settle(&mut app.rt);
+    // The narrow window opens on the third prompt; the drag starts at the second.
+    super::transcript::to_text(app, &ends().0);
     let rt = &mut app.rt;
-    rt.update(|s, _| s.set_mode("everything"));
-    settle(rt);
     drag_across(rt);
     let selected: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting && e.selected.is_some()).filter_map(|e| e.key).collect();
     for surface in ["text", "script", "result"] {

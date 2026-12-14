@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::display::{BashBlock, UserText};
-use super::event::{Block, Event, MessageContent, UserBlock};
+use super::event::{Block, Event, MessageContent, Usage, UserBlock};
 use super::local_command;
 use super::usage::UsageOnce;
 use super::file_changes::FileChanges;
@@ -12,8 +12,10 @@ use super::Session;
 use crate::store::Provider;
 use uuid::Uuid;
 
+mod join;
 mod thinking;
 mod tail;
+pub(crate) use join::push_turn;
 use thinking::render_thinking;
 pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
 
@@ -148,6 +150,9 @@ pub enum RenderedTurn {
         /// Each merged line's API message id, one per line in order: a message's n-th line is its n-th block.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         message_ids: Vec<String>,
+        /// The context window its last request that reported usage filled; `None` before any did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
         editable: bool,
     },
     #[serde(rename = "system")]
@@ -336,69 +341,6 @@ impl RenderedImage {
             src.media_type.clone()
         };
         Some(RenderedImage { media_type, data: src.data.clone() })
-    }
-}
-
-/// Appends `t`, merging an assistant turn into an assistant turn just before it: the one rule for a reply. A command's
-/// output goes into its command's turn just before it, and a `!` command's output into the `!` command still waiting.
-pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
-    let t = match (turns.last_mut(), t) {
-        (Some(RenderedTurn::Command { uuids, output: output @ None, .. }), RenderedTurn::CommandOutput { parent, text, uuids: u2, .. })
-            if uuids.first() == Some(&parent) =>
-        {
-            *output = Some(text);
-            uuids.extend(u2);
-            return;
-        }
-        (Some(RenderedTurn::Bash { stdout, stderr, uuids, .. }), RenderedTurn::Bash { command: None, stdout: o, stderr: e, uuids: u2, .. })
-            if stdout.is_empty() && stderr.is_empty() && uuids.len() == 1 =>
-        {
-            (*stdout, *stderr) = (o, e);
-            uuids.extend(u2);
-            return;
-        }
-        (_, t) => t,
-    };
-    if !matches!((turns.last(), &t), (Some(RenderedTurn::Assistant { .. }), RenderedTurn::Assistant { .. })) {
-        turns.push(t);
-        return;
-    }
-    let last = turns.last_mut();
-    let (
-        Some(RenderedTurn::Assistant {
-            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, ..
-        }),
-        RenderedTurn::Assistant {
-            model: m2,
-            effort: e2,
-            blocks: b2,
-            edit_index: ei2,
-            fork_index: fi2,
-            edit_uuid: eu2,
-            fork_uuid: fu2,
-            uuids: u2,
-            message_ids: ids2,
-            ..
-        },
-    ) = (last, t)
-    else {
-        unreachable!("both are assistant turns")
-    };
-    let has_text = |bs: &[RenderedBlock]| bs.iter().any(|b| matches!(b, RenderedBlock::Text { .. }));
-    if !has_text(blocks) && has_text(&b2) {
-        *edit_index = ei2;
-        *edit_uuid = eu2;
-    }
-    blocks.extend(b2);
-    uuids.extend(u2);
-    message_ids.extend(ids2);
-    *fork_index = fi2;
-    *fork_uuid = fu2;
-    if model.is_none() {
-        *model = m2;
-    }
-    if effort.is_none() {
-        *effort = e2;
     }
 }
 
@@ -666,6 +608,7 @@ fn render_turns_with_results(
                         fork_uuid: uuid.clone(),
                         uuids: vec![uuid],
                         message_ids: a.message.id.clone().into_iter().collect(),
+                        context_tokens: a.message.usage.as_ref().map(Usage::context).filter(|&n| n > 0),
                         editable,
                     },
                 );
@@ -946,10 +889,7 @@ impl SessionStats {
                 if let Some(usage) = &a.message.usage {
                     // Current context-window size = the last real turn's full input.
                     if a.message.model.as_deref() != Some("<synthetic>") {
-                        self.context_tokens = usage
-                            .input_tokens
-                            .saturating_add(usage.cache_creation_input_tokens)
-                            .saturating_add(usage.cache_read_input_tokens);
+                        self.context_tokens = usage.context();
                     }
                 }
             }
@@ -1076,6 +1016,9 @@ fn assistant_text(a: &super::event::AssistantEvent) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+mod context_tests;
 
 #[cfg(test)]
 mod render_tests {
@@ -2223,6 +2166,8 @@ mod render_tests {
                 fork_uuid: uuid.into(),
                 uuids: vec![uuid.into()],
                 message_ids: vec![format!("m{idx}")],
+                // The last line reported no usage: the reply keeps the one before.
+                context_tokens: (idx < 3).then_some(idx as u64 * 100),
                 editable: idx == 1,
             }
         };
@@ -2233,7 +2178,19 @@ mod render_tests {
         push_turn(&mut turns, turn("b", vec![text.clone()], Some("opus"), Some("high"), 2));
         push_turn(&mut turns, turn("c", vec![text], Some("haiku"), Some("low"), 3));
         let [RenderedTurn::Assistant {
-            timestamp, model, effort, blocks, uuid, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, editable,
+            timestamp,
+            model,
+            effort,
+            blocks,
+            uuid,
+            edit_index,
+            fork_index,
+            edit_uuid,
+            fork_uuid,
+            uuids,
+            message_ids,
+            context_tokens,
+            editable,
         }] = &turns[..]
         else {
             panic!("{turns:#?}")
@@ -2243,6 +2200,7 @@ mod render_tests {
         assert_eq!((edit_uuid.as_str(), *edit_index), ("b", 2), "the first line with text");
         assert_eq!((fork_uuid.as_str(), *fork_index), ("c", 3), "the last line");
         assert_eq!(uuids, &["a", "b", "c"]);
+        assert_eq!(*context_tokens, Some(200), "the last line that reported usage");
         assert_eq!(message_ids, &["m1", "m2", "m3"]);
         assert_eq!(blocks.len(), 3);
         // Any other turn between two replies keeps them apart.

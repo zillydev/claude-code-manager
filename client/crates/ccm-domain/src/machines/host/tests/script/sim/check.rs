@@ -51,7 +51,7 @@ pub(in crate::machines::host::tests) fn render(lines: &[Line]) -> Vec<Turn> {
                     message_ids: vec![message_id.clone()],
                     fork_uuid: None,
                     at_ms: None,
-                    kind: TurnKind::Assistant { model: None, effort: None, blocks: vec![block] },
+                    kind: TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks: vec![block] },
                 });
             }
         }

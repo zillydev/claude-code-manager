@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use ccm_domain::SessionId;
 use ccm_domain::appearance::{Fold, Mode, SummaryFold, TaskFold, Visibility};
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
+use ccm_domain::details::turn_context;
 use ccm_domain::marks::{Marks, RefKind, TurnRows};
 
 use super::folds::{FoldKey, Folds, Part};
@@ -60,6 +61,10 @@ pub struct TurnRow {
     pub pending: bool,
     /// The live text blocks still arriving: their Markdown streams (still), holding an open diagram fence back.
     pub streaming: Vec<usize>,
+    /// A settled reply's footer: its context window and the move since the reply drawn before it.
+    pub context: Option<String>,
+    /// Live blocks continue the reply below it: its footer waits to draw once below the whole reply.
+    pub continued: bool,
 }
 
 impl TurnRow {
@@ -91,6 +96,11 @@ impl TurnRow {
     /// Find's matches in the piece `seg` draws.
     pub fn found(&self, seg: SegId) -> Option<&Found> {
         self.found.iter().find(|f| f.seg == seg)
+    }
+
+    /// The footer it draws now.
+    pub fn footer(&self) -> Option<&str> {
+        self.context.as_deref().filter(|_| !self.continued)
     }
 }
 
@@ -183,6 +193,8 @@ pub struct RowInput<'a> {
     pub from_parent: bool,
     /// A fork whose parent's file is gone: its marker heads the transcript, with no turns above it.
     pub orphan_of: Option<&'a SessionId>,
+    /// The row live blocks continue (`live::Extension`).
+    pub continued: Option<&'a str>,
 }
 
 /// The kind of row above, for the next row's gap.
@@ -202,6 +214,8 @@ enum Above {
 pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, input: &RowInput<'_>) -> Vec<Row> {
     let mut out = Vec::with_capacity(input.kept.len() + 1);
     let mut above = Above::Nothing;
+    // The last drawn reply's context window, which the next one's footer counts its move from.
+    let mut context = None;
     let empty = TurnRows::default();
     // Headed by the first drawn turn, which it sits above.
     if let (Some(parent), Some(&at)) = (input.orphan_of, input.kept.first()) {
@@ -214,7 +228,13 @@ pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, i
         let rev = revs.get(at).copied().unwrap_or_default();
         let marked = input.marks.rows.get(&drawn).unwrap_or(&empty);
         if input.mode.turn_draws(turn, |_| false) {
-            let kind = RowKind::Turn(turn_row(at, turn, id, marked.bookmarked, folds, input));
+            let mut tr = turn_row(at, turn, id, marked.bookmarked, folds, input);
+            tr.continued = input.continued.and_then(|k| k.strip_prefix("turn:")) == Some(id.as_str());
+            if let TurnKind::Assistant { context_tokens: Some(n @ 1..), .. } = turn.kind {
+                tr.context = (!tr.pending).then(|| turn_context(n, context));
+                context = Some(n);
+            }
+            let kind = RowKind::Turn(tr);
             let gap = gap(above, turn);
             above = above_of(turn, input.mode);
             out.push(Row { tables: rev.tables, ..row(format!("turn:{id}"), id, at, kind, gap, rev.n) });
@@ -262,6 +282,17 @@ pub fn refind(row: &mut Row, turn: &Turn, rev: u64, found: Vec<Found>, folds: &F
         return false;
     }
     (tr.found, tr.open, tr.lifted) = (found, open, lifted);
+    row.rev = memo(rev, row.gap, &row.kind);
+    true
+}
+
+/// Turn row `row` (of a turn at content revision `rev`) with live blocks continuing it or not; true when that changed it.
+pub fn continue_row(row: &mut Row, rev: u64, continued: bool) -> bool {
+    let RowKind::Turn(tr) = &mut row.kind else { return false };
+    if tr.continued == continued {
+        return false;
+    }
+    tr.continued = continued;
     row.rev = memo(rev, row.gap, &row.kind);
     true
 }
@@ -354,6 +385,8 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
         shots,
         pending: input.pending == Some(at),
         streaming: Vec::new(),
+        context: None,
+        continued: false,
     }
 }
 

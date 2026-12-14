@@ -65,7 +65,12 @@ fn block() -> impl Strategy<Value = Block> {
 fn any_turn() -> impl Strategy<Value = crate::backend::transcript::Turn> {
     prop_oneof![
         haystack().prop_map(|text| turn(TurnKind::User { text, images: Vec::new() })),
-        prop::collection::vec(block(), 0..4).prop_map(|blocks| turn(TurnKind::Assistant { model: None, effort: None, blocks })),
+        prop::collection::vec(block(), 0..4).prop_map(|blocks| turn(TurnKind::Assistant {
+            model: None,
+            effort: None,
+            context_tokens: None,
+            blocks
+        })),
         (haystack(), prop::option::of(haystack()), prop::option::of(haystack()))
             .prop_map(|(command, output, stderr)| turn(TurnKind::Bash { command, output, stderr })),
         (haystack(), haystack()).prop_map(|(from, text)| turn(TurnKind::PeerMessage {

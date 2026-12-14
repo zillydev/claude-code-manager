@@ -105,6 +105,7 @@ impl Builder {
                         fork_uuid: uuid.clone(),
                         uuids: Vec::new(),
                         message_ids: Vec::new(),
+                        context_tokens: None,
                         editable: true,
                     }
                 );
@@ -113,8 +114,9 @@ impl Builder {
                 t
             }
         };
-        let RenderedTurn::Assistant { model: m, effort: e, blocks: all, edit_index, fork_index, edit_uuid, fork_uuid, uuids, .. } =
-            &mut self.turns[turn]
+        let RenderedTurn::Assistant {
+            model: m, effort: e, blocks: all, edit_index, fork_index, edit_uuid, fork_uuid, uuids, context_tokens, ..
+        } = &mut self.turns[turn]
         else {
             unreachable!("the open turn is an assistant turn");
         };
@@ -138,6 +140,9 @@ impl Builder {
         *fork_index = message;
         *fork_uuid = uuid.clone();
         uuids.push(uuid);
+        if let Some(request) = step.line.map(StepLine::request).filter(|&n| n > 0) {
+            *context_tokens = Some(request);
+        }
     }
 
     /// Show `result` under the call it answers; a result step extends the reply's fork cutoff.
@@ -218,7 +223,7 @@ fn stats(loaded: &Loaded, cwd: Option<String>, git_branch: Option<String>) -> Se
         }
         // A checkpoint's own request is not what the conversation holds now, and a step agy is still writing has
         // no usage yet: it reads as 0 and keeps the last size.
-        let request = line.input_tokens.saturating_add(line.cache_read_tokens);
+        let request = line.request();
         if request > 0 {
             context_tokens = request;
         }
@@ -888,6 +893,35 @@ mod tests {
         })
         .step(|st| st.status = DONE);
         assert_eq!(rendered(&mut s).stats.context_tokens, 15_000 + 200, "the compacted request, smaller but not 0");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn contexts(r: &RenderedSession) -> Vec<Option<u64>> {
+        r.turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::Assistant { context_tokens, .. } => Some(*context_tokens),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A reply over several planner steps shows its last request; a checkpoint's request is no reply's, and a step
+    /// still generating has no usage until it finishes.
+    #[test]
+    fn each_reply_shows_its_last_planner_request() {
+        let root = temp_root("turn-context");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("first").planner("", &[("read_file", json!({}))]).result("ok").planner("done", &[]);
+        s.checkpoint("So far: done.").user("second").planner("Half a rep", &[]).generating();
+        assert_eq!(contexts(&rendered(&mut s)), vec![Some(1003 + 200), None]);
+        s.line(|l| {
+            l["status"] = json!("DONE");
+            l["input_tokens"] = json!(15_000);
+            l["cache_read_tokens"] = json!(200);
+        })
+        .step(|st| st.status = DONE);
+        assert_eq!(contexts(&rendered(&mut s)), vec![Some(1003 + 200), Some(15_200)], "smaller after the checkpoint");
         std::fs::remove_dir_all(&root).ok();
     }
 

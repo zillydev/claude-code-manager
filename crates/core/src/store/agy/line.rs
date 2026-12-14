@@ -90,6 +90,11 @@ impl StepLine {
     pub fn step_kind(&self) -> StepKind {
         StepKind::of_line(&self.kind)
     }
+
+    /// The context window its request filled; 0 on a step agy is still writing.
+    pub fn request(&self) -> u64 {
+        self.input_tokens.saturating_add(self.cache_read_tokens)
+    }
 }
 
 /// Call `each` with every whole line of the export, in file order. A last line still being written

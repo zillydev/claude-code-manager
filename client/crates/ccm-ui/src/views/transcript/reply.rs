@@ -19,7 +19,8 @@ use crate::transcript::find::{Field, SegId};
 use crate::transcript::inline::{first_line, paragraphs};
 use crate::views::parts::button;
 
-/// A reply's head over `body` (its `body` from the index its first block holds in the turn).
+/// A reply's head over `body` (its `body` from the index its first block holds in the turn), and a settled reply's
+/// context footer under it.
 pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>, body: El, cx: &RowCtx, embed: &dyn Embed) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
     let mut head = row().key("head").gap(cx.c.head_gap).pl(cx.c.indent).pb(cx.c.head).center_y();
@@ -30,7 +31,10 @@ pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>
         head = head.child(label(e, "effort", f.meta).color(p.muted));
     }
     head = head.children(time_and_flag(&tr.time, f.tabular, tr.bookmarked, cx)).child(slot(embed.actions(row_, cx), Hang::Right, cx));
-    col().w_full().child(head).child(body)
+    let footer = tr
+        .footer()
+        .map(|c| row().key("context-footer").pl(cx.c.indent).pt(cx.t.space.xs).child(label(c, "context-tokens", f.tabular).color(p.muted)));
+    col().w_full().child(head).child(body).children(footer)
 }
 
 /// A reply's drawn blocks under its indent, each keyed by its index in the turn (`blocks` start at index `base`), prose

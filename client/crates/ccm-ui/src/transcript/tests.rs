@@ -369,7 +369,7 @@ fn a_saved_screenshot_pairs_with_the_path_its_tool_said() {
         message_ids: vec![],
         fork_uuid: None,
         at_ms: None,
-        kind: TurnKind::Assistant { model: None, effort: None, blocks },
+        kind: TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks },
     };
     let saved = super::shots::saved(&[turn]);
     assert_eq!(saved.get("/tmp/one.png"), Some(&img("1")));

@@ -29,7 +29,7 @@ pub fn in_turn(turn: &Turn) -> bool {
     let any = |texts: &[Option<&str>]| texts.iter().flatten().any(|t| t.contains('|'));
     match &turn.kind {
         TurnKind::User { text, images: _ } | TurnKind::System { text } | TurnKind::ApiError { text } => text.contains('|'),
-        TurnKind::Assistant { model: _, effort: _, blocks } => blocks.iter().any(|b| match b {
+        TurnKind::Assistant { blocks, .. } => blocks.iter().any(|b| match b {
             Block::Text { text } | Block::Thinking { text, summarized: _ } | Block::Narration { text } => text.contains('|'),
             Block::ToolCall { id: _, name: _, input_json, summary, result } => {
                 any(&[Some(input_json.as_str()), Some(summary.as_str()), result.as_ref().map(|r| r.text.as_str())])

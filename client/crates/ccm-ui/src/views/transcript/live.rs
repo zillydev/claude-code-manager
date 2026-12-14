@@ -88,5 +88,7 @@ fn turn_row(blocks: Vec<usize>) -> TurnRow {
         shots: Vec::new(),
         pending: false,
         streaming: Vec::new(),
+        context: None,
+        continued: false,
     }
 }
