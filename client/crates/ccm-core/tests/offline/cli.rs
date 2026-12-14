@@ -22,6 +22,21 @@ pub fn agy_trace(name: &str) -> String {
     format!("{}/tests/fixtures/agy-wire/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))
 }
 
+/// A `steps` row: `idx`, `step_type`, `status`, `error_details`, `step_payload`.
+pub type AgyRow = (i64, i64, i64, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// A database at `at` holding `rows` as agy writes them, for a replay's `--append`.
+pub fn agy_steps(at: &Path, rows: &[AgyRow]) -> String {
+    let db = rusqlite::Connection::open(at).unwrap_or_else(|e| panic!("{e}"));
+    let schema = "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, error_details blob, step_payload blob)";
+    db.execute(schema, []).unwrap_or_else(|e| panic!("{e}"));
+    for (idx, step_type, status, details, payload) in rows {
+        let insert = "INSERT INTO steps (idx, step_type, status, error_details, step_payload) VALUES (?1, ?2, ?3, ?4, ?5)";
+        db.execute(insert, rusqlite::params![idx, step_type, status, details, payload]).unwrap_or_else(|e| panic!("{e}"));
+    }
+    path(at)
+}
+
 /// `tests/fixtures/codex-wire/<name>.jsonl`.
 pub fn codex_trace(name: &str) -> String {
     format!("{}/tests/fixtures/codex-wire/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))

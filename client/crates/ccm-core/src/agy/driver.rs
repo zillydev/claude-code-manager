@@ -48,8 +48,9 @@ impl LineDriver<Translator> {
 
     /// An Agy host: the driver on `spec`, its events stamped by `clock` and reconciled against its steps.
     pub fn host(spec: DriverSpec, sink: Sink, clock: Clock) -> Result<Box<dyn ChatDriver>, DriverError> {
-        let start = |spec, sink| Ok(Box::new(AgyDriver::start_on(spec, sink, clock)?) as Box<dyn ChatDriver>);
-        Ok(Box::new(Reconciled::wrap(spec, sink, start)?))
+        let wire_clock = clock.clone();
+        let start = |spec, sink| Ok(Box::new(AgyDriver::start_on(spec, sink, wire_clock)?) as Box<dyn ChatDriver>);
+        Ok(Box::new(Reconciled::wrap_on(spec, sink, start, clock, timing::AGY_RETRY)?))
     }
 
     /// `start`, its events stamped by `clock` (the backend's).

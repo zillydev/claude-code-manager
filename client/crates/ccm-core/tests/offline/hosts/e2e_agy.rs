@@ -14,7 +14,7 @@ use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
 
 use super::{Harness, path};
-use crate::cli::{REPLAY, agy_trace, fifo, hold};
+use crate::cli::{REPLAY, agy_steps, agy_trace, fifo, hold};
 use crate::{MAIN, NEVER, ended, field};
 
 /// The id agy 1.5.22 minted for the recorded session.
@@ -30,21 +30,6 @@ fn harness(trace: String, flags: impl FnOnce(&Path) -> Vec<String> + 'static) ->
         let args = [trace, "--log".into(), log].into_iter().chain(flags(dir)).collect();
         launch.agy = Cli { program: REPLAY.into(), args, env: Vec::new(), env_remove: Vec::new() };
     })
-}
-
-/// A `steps` row: `idx`, `step_type`, `status`, `error_details`, `step_payload`.
-type Row = (i64, i64, i64, Option<Vec<u8>>, Option<Vec<u8>>);
-
-/// A database at `at` holding `rows` as agy writes them, for a replay's `--append`.
-fn steps(at: &Path, rows: &[Row]) -> String {
-    let db = rusqlite::Connection::open(at).unwrap_or_else(|e| panic!("{e}"));
-    let schema = "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, error_details blob, step_payload blob)";
-    db.execute(schema, []).unwrap_or_else(|e| panic!("{e}"));
-    for (idx, step_type, status, details, payload) in rows {
-        let insert = "INSERT INTO steps (idx, step_type, status, error_details, step_payload) VALUES (?1, ?2, ?3, ?4, ?5)";
-        db.execute(insert, rusqlite::params![idx, step_type, status, details, payload]).unwrap_or_else(|e| panic!("{e}"));
-    }
-    path(at)
 }
 
 /// A fresh Agy session, already followed to the id agy minted for it once its first prompt `text` went.
@@ -69,12 +54,12 @@ fn an_agy_session_replies_settles_reports_a_hidden_error_asks_and_ends_with_its_
     let mut h = harness(agy_trace("acp-session"), |dir| {
         // The first turn: its user step and an answering planner. The second: a planner errored upstream, then the error
         // message agy reports while it still says end_turn.
-        let first = steps(&dir.join("first.db"), &[(0, 14, 3, None, None), (1, 15, 3, None, None)]);
+        let first = agy_steps(&dir.join("first.db"), &[(0, 14, 3, None, None), (1, 15, 3, None, None)]);
         let timeout =
             [field(2, b"API error (attempt 1): stream idle timeout"), field(3, b"API error (attempt 1): stream idle timeout")].concat();
         let quota = field(24, &field(3, &field(2, b"RESOURCE_EXHAUSTED: quota exceeded")));
         let second =
-            steps(&dir.join("second.db"), &[(2, 14, 3, None, None), (3, 15, 7, Some(timeout), None), (4, 17, 3, None, Some(quota))]);
+            agy_steps(&dir.join("second.db"), &[(2, 14, 3, None, None), (3, 15, 7, Some(timeout), None), (4, 17, 3, None, Some(quota))]);
         ["--append", &first, "--before", FIRST_END, "--append", &second, "--before", SECOND_END].map(String::from).to_vec()
     });
     let (s, first) = started(&mut h, "reply ok");

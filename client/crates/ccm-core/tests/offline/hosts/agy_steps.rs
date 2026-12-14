@@ -319,3 +319,44 @@ fn a_refusal_reads_its_reset_time_and_text_from_the_error_step() {
     assert_eq!((failure.kind.as_str(), failure.status, failure.prompts.clone()), ("quota_exhausted", Some(429), vec![prompt]));
     assert!(failure.message.contains("Resets in 3h") && failure.resets_at.is_some(), "{failure:#?}");
 }
+
+#[test]
+fn a_resumed_session_retries_only_with_a_completed_answer_or_tool_step() {
+    for (kind, status, retry) in [(15, 3, true), (132, 3, true), (15, 6, false), (15, 7, false), (15, 8, false)] {
+        let (factory, started) = Factory::new();
+        let mut h = Harness::new(factory);
+        h.window(MAIN);
+        let s = h.session(Provider::Agy);
+        let db = steps_db(&h, &s);
+        for (idx, ty) in [(0, 14), (1, 17), (2, 23), (3, 101)] {
+            step(&db, idx, ty, 3);
+        }
+        step(&db, 4, kind, status);
+        let prompt = h.send(&s, MAIN, "go");
+        let host = next(&started);
+        assert!(host.spec.resume);
+        host.say(info("1.5.22", None));
+        host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
+        host.say(ChatEvent::Run { run: RunState::Running });
+        step(&db, 5, 14, 3);
+        let api = br#"{"error":{"code":404,"message":"Requested entity was not found."}}"#;
+        db.execute("INSERT INTO steps (idx, step_type, status, error_details) VALUES (6, 15, 7, ?1)", [field(2, api)]).unwrap();
+        host.say(ended());
+        host.say(ChatEvent::Prompt { prompt, stage: PromptStage::Completed });
+        host.say(ChatEvent::Run { run: RunState::Idle });
+        host.say(ChatEvent::Activity { activity: Default::default() });
+        let snap = super::snapshot(&mut h, &s);
+        if retry {
+            assert_eq!(snap.run, RunState::Running);
+            assert!(snap.failure.is_none() && snap.activity.ended.is_none());
+            assert_eq!(snap.activity.retry, Some((1, 2)));
+            assert_eq!(snap.prompts[0].text, "go");
+            h.chat(&s, MAIN, ChatCommand::Stop);
+            h.chat_until(&s, "interrupted", |e| matches!(e, ChatEvent::TurnEnded { interrupted: true, .. }));
+        } else {
+            assert_eq!(snap.run, RunState::Idle);
+            assert_eq!(snap.failure.unwrap().texts, ["go"]);
+            assert!(snap.activity.retry.is_none());
+        }
+    }
+}

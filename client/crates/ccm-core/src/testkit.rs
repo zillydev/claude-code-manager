@@ -16,6 +16,8 @@ pub enum AgyStep<'a> {
     Reply(&'a str),
     /// The planner step of a reply a Stop cut short at this.
     Stopped(&'a str),
+    /// The API error a failed planner step carries in error_details.
+    Failed(&'a str),
 }
 
 /// The rows agy writes into conversation `id`'s database, worked on in `cwd`, as databases under `root` that
@@ -35,6 +37,7 @@ pub fn agy_appends(root: &Path, id: &str, cwd: &Path, batches: &[&[AgyStep]]) ->
             match step {
                 AgyStep::Prompt(text) => session.user(text),
                 AgyStep::Reply(text) => session.planner(text, &[]),
+                AgyStep::Failed(error) => session.planner("", &[]).status("ERROR").step(|s| s.error = Some(error.to_string())),
                 AgyStep::Stopped(text) => session.planner(text, &[]).status("CANCELED"),
             };
         }

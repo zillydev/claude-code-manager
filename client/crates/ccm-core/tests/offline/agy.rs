@@ -8,6 +8,7 @@ mod driver;
 mod models;
 mod probe;
 mod replay;
+mod retry;
 mod steps;
 mod translate;
 

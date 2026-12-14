@@ -23,6 +23,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Antigravity automatically retries temporary “Requested entity was not found” errors** up to twice after the session has made progress. Stop or send a message to cancel the countdown.
+
 - **Sessions started outside the app keep their model and effort.** For a session another client or `ccm session` started, the model chip and ⌥P panel show the model and effort its last reply used (for example `GPT-6.2-Sol · high`), not your saved default for new sessions. Your first message from the app resumes it on that model and effort, even when sent before the session has finished loading, and leaves Claude's ultracode as the CLI's own settings have it. A model or effort you pick for the session still wins.
 - **Codex web calls show what they looked up.** Search terms, opened URLs and in-page matches appear in the transcript as each call completes. Expand a call to see its input and results.
 - **Question cards keep long descriptions inside their rows** when you move the highlight and resize the window.

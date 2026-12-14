@@ -14,9 +14,12 @@
 //! `sync_before_disk_delta` returns only once every settle read so far was heard. `state` is held only to compute;
 //! `input`, called under the hosts' lock, takes it alone and never `emit`.
 
+mod retry;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ccm_domain::backend::chat::{AgyStep, BlockKind, ChatEvent, PromptId, PromptStage, StepBlock, TurnFailure};
 use ccm_domain::machines::host::{LiveBlock, LiveTurn, classify_agy_turn};
@@ -25,11 +28,14 @@ use claude_code_manager_core::store::agy::agy_step_uuid;
 
 use super::steps::{self, Said};
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec, Sink};
+use crate::hosts::{Clock, wall_clock};
+use crate::timing;
 use crate::util::{lock, now_ms};
+use retry::Retry;
 
 /// An Agy wire driver whose events are reconciled against its session's steps before its sink hears them.
 pub struct Reconciled {
-    wire: Box<dyn ChatDriver>,
+    wire: Arc<dyn ChatDriver>,
     shared: Arc<Shared>,
 }
 
@@ -37,6 +43,8 @@ struct Shared {
     sink: Sink,
     emit: Mutex<()>,
     state: Mutex<Steps>,
+    clock: Clock,
+    delays: [Duration; 2],
 }
 
 impl Reconciled {
@@ -46,10 +54,25 @@ impl Reconciled {
         sink: Sink,
         start: impl FnOnce(DriverSpec, Sink) -> Result<Box<dyn ChatDriver>, DriverError>,
     ) -> Result<Reconciled, DriverError> {
-        let shared = Arc::new(Shared { sink, emit: Mutex::new(()), state: Mutex::new(Steps::new(&spec)) });
+        Self::wrap_on(spec, sink, start, wall_clock(), timing::AGY_RETRY)
+    }
+
+    /// Reconciles on the host's clock, with one delay per automatic continuation.
+    pub fn wrap_on(
+        spec: DriverSpec,
+        sink: Sink,
+        start: impl FnOnce(DriverSpec, Sink) -> Result<Box<dyn ChatDriver>, DriverError>,
+        clock: Clock,
+        delays: [Duration; 2],
+    ) -> Result<Reconciled, DriverError> {
+        let shared = Arc::new(Shared { sink, emit: Mutex::new(()), state: Mutex::new(Steps::new(&spec)), clock, delays });
         // Strong: the wire's `Exit` still arrives after the host let go of the driver.
         let on_wire = Arc::clone(&shared);
-        let wire = start(spec, Arc::new(move |event| on_wire.send(|steps| steps.event(event))))?;
+        let sink = Arc::new(move |event| on_wire.send(|steps| steps.event(event, &on_wire)));
+        let wire: Arc<dyn ChatDriver> = start(spec, sink)?.into();
+        if wire.provider() == Provider::Agy {
+            lock(&shared.state).retry.wire = Some(Arc::downgrade(&wire));
+        }
         Ok(Reconciled { wire, shared })
     }
 }
@@ -73,9 +96,12 @@ impl ChatDriver for Reconciled {
     fn input(&self, input: DriverInput) -> Result<(), DriverError> {
         let Some(prompt) = (match &input {
             DriverInput::Prompt { prompt, text, images, .. } => {
-                lock(&self.shared.state).written(prompt, Said { words: steps::words(text), images: images.len() });
+                let mut state = lock(&self.shared.state);
+                state.retry.cancel();
+                state.written(prompt, Said { words: steps::words(text), images: images.len() });
                 Some(prompt.clone())
             }
+            DriverInput::Interrupt { .. } if lock(&self.shared.state).retry.interrupt() => return Ok(()),
             _ => None,
         }) else {
             return self.wire.input(input);
@@ -88,6 +114,7 @@ impl ChatDriver for Reconciled {
     }
 
     fn close(&self) {
+        lock(&self.shared.state).retry.close();
         self.wire.close();
     }
 
@@ -133,6 +160,7 @@ struct Steps {
     unfinished: BTreeSet<i64>,
     /// The failure the CLI reported for the running turn, which its steps may say more about.
     failure: Option<TurnFailure>,
+    retry: Retry,
 }
 
 #[derive(Clone, Debug)]
@@ -188,6 +216,7 @@ impl Steps {
             held: BTreeMap::new(),
             unfinished: BTreeSet::new(),
             failure: None,
+            retry: Retry::default(),
         }
     }
 
@@ -221,7 +250,13 @@ impl Steps {
 
     /// A wire event, and what goes out for it: the steps agy wrote so far name the prompts and settle the blocks they
     /// hold first, so neither draws twice once the file shows them; a turn's failure waits for its steps.
-    fn event(&mut self, mut event: ChatEvent) -> Vec<ChatEvent> {
+    fn event(&mut self, mut event: ChatEvent, shared: &Arc<Shared>) -> Vec<ChatEvent> {
+        if self.turn.is_none()
+            && let ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled } = &event
+            && let Some(stopped) = self.retry.cancelled(prompt)
+        {
+            return stopped;
+        }
         let mut out = Vec::new();
         if let Some(prompt) = self.unwritten_steer(&event, &mut out) {
             event = ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled };
@@ -243,6 +278,7 @@ impl Steps {
                 Read::No
             }
             ChatEvent::Prompt { prompt, stage: PromptStage::Started } => {
+                self.retry.started(prompt, &mut out);
                 self.sent.remove(prompt);
                 let baseline = self.users.front().map(|(idx, ..)| idx - 1).or(self.read);
                 self.turn = Some(AgyTurn { baseline, prompts: vec![prompt.clone()] });
@@ -271,12 +307,24 @@ impl Steps {
         }
         let failure = match &mut event {
             ChatEvent::TurnEnded { ok, interrupted, .. } => {
-                let failure = self.turn_ended(*interrupted);
+                let mut failure = self.turn_ended(*interrupted);
+                if let Some(f) = &mut failure {
+                    self.retry.user_prompts(&mut f.prompts);
+                    // A prompt already written behind this RPC owns the next turn.
+                    if !*interrupted && self.sent.is_empty() && self.retry.schedule(f, &self.db(), shared, &mut out) {
+                        self.live = LiveTurn::new();
+                        return out;
+                    }
+                }
                 // agy said `end_turn`, but its steps say the turn failed: it ends as one, never as done.
                 *ok &= failure.is_none();
                 failure
             }
-            ChatEvent::Exit { .. } => {
+            ChatEvent::Exit { exit } => {
+                if let Some(failure) = self.retry.close() {
+                    exit.during_turn = true;
+                    self.failure = Some(failure);
+                }
                 // The hosts hand every prompt the CLI never took back to the box.
                 (self.steers, self.sent) = (Vec::new(), HashMap::new());
                 // Nothing follows an exit: what the CLI said of the turn goes out first.
@@ -287,9 +335,13 @@ impl Steps {
             }
             _ => None,
         };
+        let ended = matches!(event, ChatEvent::TurnEnded { .. });
         self.out(&mut out, event);
         if let Some(failure) = failure {
             self.out(&mut out, ChatEvent::Failure { failure });
+        }
+        if ended {
+            self.retry.finish(&mut out);
         }
         out
     }
@@ -308,7 +360,10 @@ impl Steps {
     }
 
     /// Queues `event` for the sink and folds it as the hosts will: their fold starts over once the file holds the turn.
-    fn out(&mut self, out: &mut Vec<ChatEvent>, event: ChatEvent) {
+    fn out(&mut self, out: &mut Vec<ChatEvent>, mut event: ChatEvent) {
+        if self.retry.hidden(&mut event) {
+            return;
+        }
         self.live.apply(&event);
         if matches!(event, ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } | ChatEvent::Exit { .. }) {
             self.live = LiveTurn::new();
@@ -334,13 +389,10 @@ impl Steps {
             if again && !self.unfinished.contains(&row.idx) {
                 continue;
             }
-            // None of these holds a block of the model's answer.
-            let answers =
-                !matches!(row.step_type, AgyStep::USER_INPUT | AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE);
             self.read = self.read.max(Some(row.idx));
             if row.step_type == AgyStep::USER_INPUT {
                 self.users.push_back((row.idx, uuid_of(&row), said.unwrap_or_default()));
-            } else if answers && !again {
+            } else if steps::answers(row.step_type) && !again {
                 self.answer = Some(uuid_of(&row));
             }
             if row.step_type != AgyStep::PLANNER_RESPONSE {

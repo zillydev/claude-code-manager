@@ -28,6 +28,9 @@ pub const PIPE_DRAIN: Duration = Duration::from_millis(500);
 /// agy's writes and gives up rather than stall the host (the KB's 100 ms).
 pub const AGY_DB_BUSY: Duration = Duration::from_millis(100);
 
+/// Backoff before continuing a turn that lost an entity on an otherwise working Agy session.
+pub const AGY_RETRY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(3)];
+
 /// How long `zed -n <dir>` may take to hand the folder to Zed before it is ended and the open reported as failed.
 pub const ZED_OPEN_DEADLINE: Duration = Duration::from_secs(10);
 

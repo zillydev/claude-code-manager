@@ -94,3 +94,30 @@ fn a_new_agy_sessions_form_is_answered_from_the_box_and_the_session_stays_listed
     let said = texts(&run);
     assert!(said.iter().any(|t| t.contains("Your answers")), "the recorded reply: {said:?}");
 }
+
+fn transient_agy(dir: &Path) -> Replay {
+    let trace = Trace::recorded("acp-session");
+    let turn = trace.turn(trace.prompts()[0]);
+    let cwd = dir.join("home/retry");
+    std::fs::create_dir_all(&cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let steps = [
+        AgyStep::Prompt(&turn.prompt),
+        AgyStep::Reply(&turn.reply),
+        AgyStep::Failed("NOT_FOUND (code 404): Requested entity was not found."),
+    ];
+    trace.play(dir, &cwd, &[(&steps, answering(&turn))])
+}
+
+#[test]
+fn agy_retry_counts_down_without_a_failure_notice_and_escape_stops_it() {
+    const RETRY: Seed<'static> = Seed::FIXTURES.plays(&[(Who::NewAgy, transient_agy)]);
+    let job = Job::shot("chat-agy-retry", RETRY, "chat-agy-retry.json", None);
+    let run = render(&Job { at: Some("retry"), ..job });
+    assert_eq!(run.tree.text("activity-phrase").map(str::trim), Some("Retrying in"));
+    assert!(matches!(run.tree.text("activity-countdown"), Some("2s" | "1s")));
+    assert_eq!(run.tree.text("activity-tail").map(str::trim), Some("(attempt 1 of 2)"));
+    assert!(!run.tree.has("chat-notice") && !run.tree.has("activity-ended"));
+    let stopped = render(&Job::walk_at("chat-agy-retry-stop", RETRY, "chat-agy-retry.json", "stopped"));
+    assert!(stopped.tree.has("activity-stopped") && !stopped.tree.has("activity-countdown"));
+    assert_eq!(stopped.wire["agy"].iter().filter(|l| l["method"] == "session/prompt").count(), 1);
+}

@@ -35,6 +35,23 @@ pub fn baseline(db: &Path) -> Result<Option<i64>, String> {
     conn.query_row("SELECT max(idx) FROM steps", [], |row| row.get::<_, Option<i64>>(0)).map_err(|e| e.to_string())
 }
 
+pub(super) fn answers(step_type: i64) -> bool {
+    !matches!(step_type, AgyStep::USER_INPUT | AgyStep::ERROR_MESSAGE | AgyStep::CHECKPOINT | AgyStep::SYSTEM_MESSAGE)
+}
+
+/// Check older turns too, without decoding a resumed session's entire transcript.
+pub(super) fn answered(db: &Path) -> Result<bool, String> {
+    let conn = open(db)?;
+    let mut stmt = conn.prepare("SELECT step_type FROM steps WHERE status = ?1").map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([AgyStep::STATUS_DONE]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        if answers(row.get(0).map_err(|e| e.to_string())?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A step and, for a user step, what the user sent in it.
 pub struct Row {
     pub step: AgyStep,
