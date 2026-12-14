@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 
 use ccm_domain::SessionState::Running;
+use ccm_domain::backend::transcript::TurnKind;
 use ccm_domain::machines::focus::escape::TurnActivity;
 use ccm_ui::State;
 use rune::Runtime;
@@ -12,8 +13,8 @@ use serde_json::{Value, json};
 
 use super::images::{attached, paste};
 use super::{HOSTED, enter, sent, show};
-use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, press_labelled, settle, settle_with, type_text};
-use crate::test_app::fixtures::FIXTURES;
+use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, elements, press_labelled, settle, settle_with, type_text};
+use crate::test_app::fixtures::{FIXTURES, Ids};
 use crate::test_app::{append, session_file};
 use crate::transcript::{FRAME, at_bottom, drawn_rows, viewport, wheel};
 
@@ -33,7 +34,11 @@ fn session_lines(app: &TestApp, through: Option<&str>) -> String {
     let file = session_file(&app.root, app.id(HOSTED));
     let stored = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let last = stored.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()?["uuid"].as_str().map(str::to_owned));
-    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    trace_lines(last, &app.wire(HOSTED), &app.listed(HOSTED).cwd.unwrap_or_default(), through)
+}
+
+/// `TRACE`'s session lines chained under line `parent`, holding the prompt the CLI read on `wire`, through `through`.
+fn trace_lines(parent: Option<String>, wire: &str, cwd: &str, through: Option<&str>) -> String {
     let trace = Path::new(FIXTURES).join(format!("{TRACE}.jsonl"));
     let text = std::fs::read_to_string(&trace).unwrap_or_else(|e| panic!("{}: {e}", trace.display()));
     let printed = text
@@ -41,9 +46,9 @@ fn session_lines(app: &TestApp, through: Option<&str>) -> String {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["stdout"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
         .filter(|v| v["type"] == "user" || v["type"] == "assistant");
     // Replay binds the prompt UUID but keeps the recording's text. The file needs the sent message, including images.
-    let prompt = app.wire(HOSTED).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "user");
+    let prompt = wire.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "user");
     let Some(prompt) = prompt else { panic!("the CLI must have received the prompt before writing its session line") };
-    let mut parent = last.map_or(Value::Null, Value::String);
+    let mut parent = parent.map_or(Value::Null, Value::String);
     let mut out = String::new();
     for v in printed {
         let line = json!({
@@ -108,16 +113,11 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     // some frames after it draws, and never goes back.
     let (grew, grown_h, moved) = (Cell::new(0.0_f32), Cell::new(false), Cell::new(false));
     let reply_grew = Cell::new(false);
-    let row_h = |rt: &Runtime<State>, key: &str| {
-        let tv = rt.state.transcript_view();
-        let row = tv.rows().iter().chain(tv.live_rows()).find(|r| r.key == key)?;
-        Some(tv.heights.height(row, tv.turns().get(row.turn)))
-    };
     let tv = app.rt.state.transcript_view();
     let [prompt, reply] = tv.live_rows() else { panic!("{case}: a live prompt and reply") };
     let (prompt, reply) = (prompt.key.clone(), reply.key.clone());
-    let Some(live_prompt_h) = row_h(&app.rt, &prompt) else { panic!("{case}: the live prompt measured") };
-    let Some(live_reply_h) = row_h(&app.rt, &reply) else { panic!("{case}: the live reply measured") };
+    let Some(live_prompt_h) = measured_h(&app.rt, &prompt) else { panic!("{case}: the live prompt measured") };
+    let Some(live_reply_h) = measured_h(&app.rt, &reply) else { panic!("{case}: the live reply measured") };
     let images = images_drawn(&app.rt);
     let frames = Cell::new(0);
     let holds = |rt: &Runtime<State>| {
@@ -133,9 +133,9 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
         };
         let now = anchor(rt);
         assert!(one_way(now, top, shift, &moved), "{case}, frame {}: {key} moved from {top} to {now:?}, footer {grown}", frames.get());
-        let h = row_h(rt, &prompt);
+        let h = measured_h(rt, &prompt);
         assert!(at(h, live_prompt_h), "{case}, frame {}: {prompt} went from {live_prompt_h} to {h:?} high", frames.get());
-        let h = row_h(rt, &reply);
+        let h = measured_h(rt, &reply);
         assert!(
             one_way(h, live_reply_h, 1.0, &reply_grew),
             "{case}, frame {}: {reply} went from {live_reply_h} to {h:?} high, footer {grown}",
@@ -162,7 +162,7 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     });
     let grown = grew.get();
     assert!(grown > 0.0, "{case}: the settled reply draws its footer");
-    let (h, now) = (row_h(&app.rt, &reply), anchor(&app.rt));
+    let (h, now) = (measured_h(&app.rt, &reply), anchor(&app.rt));
     assert!(h.is_some_and(|h| (h - (live_reply_h + grown)).abs() <= 0.5), "{case}: {reply} ends {grown} taller than {live_reply_h}: {h:?}");
     let total = content(&app.rt);
     assert!(total.is_some_and(|h| (h - (live_h + grown)).abs() <= 0.5), "{case}: content ends {grown} taller than {live_h}: {total:?}");
@@ -365,4 +365,125 @@ fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
     let blocks = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(reply) && e.path.contains("/blocks/"));
     let bottom = blocks.map(|e| e.rect[1] + e.rect[3]).fold(f32::MIN, f32::max);
     assert!(footers[0][1] >= bottom - 0.5, "below the final text: {:?} under {bottom}", footers[0]);
+}
+
+/// The height row `key` was last measured at, its gap included.
+fn measured_h(rt: &Runtime<State>, key: &str) -> Option<f32> {
+    let tv = rt.state.transcript_view();
+    let row = tv.rows().iter().chain(tv.live_rows()).find(|r| r.key == key)?;
+    Some(tv.heights.height(row, tv.turns().get(row.turn)))
+}
+
+/// `TRACE`'s fourth text delta: the reply's first text streams live before it.
+const MID_TEXT: &str = "67446cf5-2676-4638-98ac-6a3acb2824ca";
+
+/// A new session's file starts with its first prompt's line while the reply still streams, as `TRACE` times it: the
+/// prompt, first in the list, keeps its height as the file takes it over, and as the reply settles after it.
+#[test]
+fn a_new_sessions_first_prompt_keeps_its_height_as_the_file_takes_it_over_mid_reply() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let (opening, rest) = (dir.path().join("prompt.jsonl"), dir.path().join("rest.jsonl"));
+    let (o, r) = (opening.display().to_string(), rest.display().to_string());
+    let play = Replay::new(TRACE)
+        .hold("prompt", MID_TEXT)
+        .flags(&["--append", &o, "--before", MID_TEXT])
+        .hold("settle", BEFORE_RESULT)
+        .flags(&["--append", &r, "--before", BEFORE_RESULT]);
+    let mut app = Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW).replay_any(play).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(&cwd));
+    app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "Go on.");
+    enter(&mut app.rt);
+    app.hold("prompt");
+    let wire = std::fs::read_to_string(app.config.path().join("cli/stdin-any-claude.log")).unwrap_or_default();
+    let all = trace_lines(None, &wire, &cwd, None);
+    let Some((first, after)) = all.split_once('\n') else { panic!("no prompt line in {all}") };
+    for (file, text) in [(&opening, format!("{first}\n")), (&rest, after.to_owned())] {
+        std::fs::write(file, text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+    app.pump_until("the prompt and reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    settle(&mut app.rt);
+    let tv = app.rt.state.transcript_view();
+    assert!(tv.rows().is_empty(), "no file yet: {:?}", tv.rows().iter().map(|r| &r.key).collect::<Vec<_>>());
+    let prompt = tv.live_rows()[0].key.clone();
+    let Some(h0) = measured_h(&app.rt, &prompt) else { panic!("the live prompt measured") };
+    let frames = Cell::new(0);
+    let holds = |rt: &Runtime<State>| {
+        frames.set(frames.get() + 1);
+        let h = measured_h(rt, &prompt);
+        assert!(h.is_some_and(|h| (h - h0).abs() <= 0.5), "frame {}: {prompt} went from {h0} to {h:?} high", frames.get());
+    };
+    app.release("prompt");
+    let settled = |rt: &Runtime<State>| rt.state.transcript_view().rows().first().is_some_and(|r| r.key == prompt);
+    landed(&mut app);
+    app.pump_until("the file holding the prompt", |rt| {
+        holds(rt);
+        settled(rt)
+    });
+    assert!(is_live(&app.rt), "the reply still streams below the settled prompt");
+    settle_with(|dt| {
+        let more = app.rt.frame(dt);
+        holds(&app.rt);
+        more
+    });
+    app.hold("settle");
+    app.release("settle");
+    app.pump_until("the file holding the ended turn", |rt| {
+        holds(rt);
+        !is_live(rt) && rt.state.turn() == TurnActivity::Idle
+    });
+    settle_with(|dt| {
+        let more = app.rt.frame(dt);
+        holds(&app.rt);
+        more
+    });
+}
+
+/// Frames on once the replay wrote the shown new session's file, which the backend lists only once it looks again.
+fn landed(app: &mut TestApp) {
+    let Some(id) = app.rt.state.active_id().cloned() else { panic!("no session shown") };
+    let (projects, name) = (app.root.join("claude/projects"), format!("{id}.jsonl"));
+    let written = || std::fs::read_dir(&projects).into_iter().flatten().flatten().any(|d| d.path().join(&name).is_file());
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, written), "no {name} under {}", projects.display());
+    app.backend.poll_now();
+}
+
+/// A compaction boundary with no summary as `HOSTED`'s last line: the divider the next prompt sits under.
+fn compacted(root: &Path, ids: &mut Ids) {
+    let file = session_file(root, &ids[HOSTED]);
+    let stored = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let Some(last) = stored.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()) else {
+        panic!("{} is empty", file.display())
+    };
+    let line = json!({
+        "type": "system",
+        "subtype": "compact_boundary",
+        "content": "Conversation compacted",
+        "compactMetadata": { "trigger": "manual", "preTokens": 5000 },
+        "uuid": "00000000-0000-4000-8000-0000000c0a11",
+        "parentUuid": null,
+        "logicalParentUuid": last["uuid"],
+        "timestamp": last["timestamp"],
+        "cwd": last["cwd"],
+        "sessionId": last["sessionId"],
+        "isSidechain": false,
+    });
+    append(&file, &format!("{line}\n"));
+}
+
+/// A prompt sent under a compaction divider that draws no summary keeps its height as the file takes it over.
+#[test]
+fn a_live_prompt_under_a_compaction_divider_hands_over_in_place() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let lines = dir.path().join("settle.jsonl");
+    let mut app = sent(Seed::new().copy(compacted).size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
+    let tv = app.rt.state.transcript_view();
+    let divider = tv.rows().last().and_then(|r| tv.turns().get(r.turn)).map(|t| &t.kind);
+    assert!(matches!(divider, Some(TurnKind::Compaction { .. })), "the settled rows end in the divider: {divider:?}");
+    hold_before_result(&mut app, &lines);
+    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    settle(&mut app.rt);
+    holds_through_the_hand_over(&mut app, "under a compaction divider");
 }

@@ -199,7 +199,7 @@ pub struct RowInput<'a> {
 
 /// The kind of row above, for the next row's gap.
 #[derive(Clone, Copy, PartialEq)]
-enum Above {
+pub(super) enum Above {
     Nothing,
     Reply,
     Peer,
@@ -235,8 +235,7 @@ pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, i
                 context = Some(n);
             }
             let kind = RowKind::Turn(tr);
-            let gap = gap(above, turn);
-            above = above_of(turn, input.mode);
+            let gap = gap(&mut above, shape(turn, input.mode));
             out.push(Row { tables: rev.tables, ..row(format!("turn:{id}"), id, at, kind, gap, rev.n) });
         }
         let chips: Vec<ForkChip> = marked
@@ -319,25 +318,60 @@ fn next_gap(above: &mut Above) -> Gap {
     gap
 }
 
-fn gap(above: Above, turn: &Turn) -> Gap {
-    match (above, &turn.kind) {
-        (Above::Nothing, TurnKind::Compaction { .. }) => Gap::Divider,
-        (Above::Nothing, _) => Gap::None,
-        (_, TurnKind::Compaction { .. }) | (Above::Divider { summary: false }, _) => Gap::Divider,
-        (Above::Reply | Above::Peer, TurnKind::PeerMessage { .. }) => Gap::Stacked,
-        (Above::Reply, TurnKind::Interrupted) => Gap::Tucked,
-        _ => Gap::Row,
+/// What the gap rule tells apart in a row, settled or live: a live row reads as the turn it settles as.
+#[derive(Clone, Copy)]
+pub(super) enum Shape {
+    Reply,
+    Peer,
+    /// A compaction divider, and whether its summary draws under it.
+    Compaction {
+        summary: bool,
+    },
+    Interrupted,
+    Other,
+}
+
+fn shape(turn: &Turn, mode: &Mode) -> Shape {
+    match &turn.kind {
+        TurnKind::Assistant { .. } => Shape::Reply,
+        TurnKind::PeerMessage { .. } => Shape::Peer,
+        TurnKind::Interrupted => Shape::Interrupted,
+        TurnKind::Compaction { summary, .. } => {
+            Shape::Compaction { summary: summary.as_deref().is_some_and(|s| !s.trim().is_empty()) && summary_shown(mode) }
+        }
+        _ => Shape::Other,
     }
 }
 
-fn above_of(turn: &Turn, mode: &Mode) -> Above {
-    match &turn.kind {
-        TurnKind::Assistant { .. } => Above::Reply,
-        TurnKind::PeerMessage { .. } => Above::Peer,
-        TurnKind::Compaction { summary, .. } => {
-            Above::Divider { summary: summary.as_deref().is_some_and(|s| !s.trim().is_empty()) && summary_shown(mode) }
-        }
-        _ => Above::Other,
+/// The gap above a row shaped `shape` under `above`, moving `above` past it.
+pub(super) fn gap(above: &mut Above, shape: Shape) -> Gap {
+    let gap = match (*above, shape) {
+        (Above::Nothing, Shape::Compaction { .. }) => Gap::Divider,
+        (Above::Nothing, _) => Gap::None,
+        (_, Shape::Compaction { .. }) | (Above::Divider { summary: false }, _) => Gap::Divider,
+        (Above::Reply | Above::Peer, Shape::Peer) => Gap::Stacked,
+        (Above::Reply, Shape::Interrupted) => Gap::Tucked,
+        _ => Gap::Row,
+    };
+    *above = above_of(shape);
+    gap
+}
+
+fn above_of(shape: Shape) -> Above {
+    match shape {
+        Shape::Reply => Above::Reply,
+        Shape::Peer => Above::Peer,
+        Shape::Compaction { summary } => Above::Divider { summary },
+        Shape::Interrupted | Shape::Other => Above::Other,
+    }
+}
+
+/// What a row after settled rows `rows` (of `turns`, as `mode` draws them) sits under: the live tail's first row.
+pub(super) fn above_last(rows: &[Row], turns: &[Turn], mode: &Mode) -> Above {
+    match rows.last() {
+        None => Above::Nothing,
+        Some(r @ Row { kind: RowKind::Turn(_), .. }) => turns.get(r.turn).map_or(Above::Other, |t| above_of(shape(t, mode))),
+        Some(_) => Above::Other,
     }
 }
 

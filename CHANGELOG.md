@@ -26,6 +26,8 @@ What changed in each release, written for people using the app. Build-time detai
 **Fixed**
 
 - **A quick reply leaves the unread group.** When you open an unread session and it takes a new turn, its row settles where its status puts it, in every window, even if the reply finishes before the sidebar redraws. This holds whether the prompt came from that window, another window, or the CLI outside the app.
+- **A sent prompt no longer jumps as its session file catches up.** A new session's first prompt, and a prompt sent right under a compaction divider, keep their spacing from the moment they draw, so the transcript stays still when the file takes them over.
+- **A quick reply leaves the unread group.** When you open an unread session and send a prompt, its row settles below running sessions even if the reply finishes before the sidebar redraws.
 - **`ccm session show --grep` keeps trailing context across pages.** With `-C`, the continuation includes lines after a match on the preceding page and respects the original `--lines` range. Overlapping context windows visit each line once.
 - **`ccm session wait` names why a CLI died even when its stderr ends blank.** A blank or whitespace-only last stderr line no longer leaves the reason empty (or `Requested entity was not found; ` with nothing after it): the report shows the last stderr line with text, or the exit status when there is none.
 - **A forked Claude Code session records a readable last prompt.** A fork that ends on a slash command lists it as `/model opus` in `claude --resume`, not as raw `<command-name>` markup, and a shell command's output, a subagent's prompt or a compaction summary never stands in for what you last asked.

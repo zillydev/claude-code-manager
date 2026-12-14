@@ -22,7 +22,7 @@ use ccm_domain::machines::host::{LiveBlock, LiveTurn, PromptItem, ViewItem};
 
 use super::folds::CallFold;
 use super::parts::CardRef;
-use super::rows::{Gap, Row, RowKind, Slot, block_slots, chosen, continue_row, drawn_blocks};
+use super::rows::{Row, RowKind, Shape, Slot, above_last, block_slots, chosen, continue_row, drawn_blocks, gap};
 use super::{Images, Part, Thumb, TranscriptView};
 use crate::transcript::cards::{Names, card};
 
@@ -41,6 +41,16 @@ pub enum LiveRow {
     Command { command: String, output: String, lifted: Vec<Slot> },
     /// `⎿ Stopped by you` under a reply a Stop cut, until the file says so.
     Stopped,
+}
+
+impl LiveRow {
+    fn shape(&self) -> Shape {
+        match self {
+            LiveRow::Reply { .. } => Shape::Reply,
+            LiveRow::Stopped => Shape::Interrupted,
+            LiveRow::Prompt { .. } | LiveRow::Output { .. } | LiveRow::Command { .. } => Shape::Other,
+        }
+    }
 }
 
 /// One live block as its row draws it.
@@ -337,12 +347,14 @@ impl TranscriptView {
         let keys_moved = built.len() != self.tail.rows.len() || built.iter().zip(&self.tail.rows).any(|(b, r)| b.key != r.key);
         let mut changed = keys_moved || extended;
         let mut rows = Vec::with_capacity(built.len());
+        // Each row's gap is the one its settled row will take, so the file taking it over leaves its height alone.
+        let mut above = above_last(&self.rows, self.transcript.as_ref().map_or(&[][..], |t| &t.turns), mode);
         for b in &built {
             let kind = RowKind::Live(b.row.clone());
-            let kept = self.tail.rows.iter().find(|r| r.key == b.key && r.kind == kind).map(|r| r.rev);
+            let gap = gap(&mut above, b.row.shape());
+            let kept = self.tail.rows.iter().find(|r| r.key == b.key && r.kind == kind && r.gap == gap).map(|r| r.rev);
             changed |= kept.is_none();
             let rev = kept.unwrap_or_else(|| self.fresh_rev());
-            let gap = if b.row == LiveRow::Stopped { Gap::Tucked } else { Gap::Row };
             rows.push(Row { key: b.key.clone(), id: b.id.clone(), turn: usize::MAX, kind, gap, rev, tables: false });
         }
         self.tail.messages = built.into_iter().map(|b| b.message).collect();
