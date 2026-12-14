@@ -138,10 +138,10 @@ fn a_failure_says_why_until_the_menu_opens_again_and_the_name_stays() {
     let name = elements(&app.rt).text_in(&row, "title").map(str::to_owned);
     regenerate(&mut app.rt, &row);
     let says = "Couldn't regenerate: Claude Code is signed out";
-    app.pump_until("the failure", |rt| elements(rt).text("title-status") == Some(says));
-    let tree = elements(&app.rt);
-    assert_eq!(tree.text_in(&row, "title-status"), Some(says));
-    assert_eq!(tree.text_in(&row, "title").map(str::to_owned), name, "the name is unchanged");
+    let failed = |rt: &Runtime<State>| elements(rt).text_in(&row, "title-status") == Some(says);
+    app.pump_until("the failure", failed);
+    assert_eq!(asks(&app), 1);
+    assert_eq!(elements(&app.rt).text_in(&row, "title").map(str::to_owned), name, "the name is unchanged");
     assert_eq!(meta_of(&app, "inbox/discovery").alias, None);
     app.settle();
     assert_eq!(elements(&app.rt).text_in(&row, "title-status"), Some(says), "it stays");
@@ -151,9 +151,8 @@ fn a_failure_says_why_until_the_menu_opens_again_and_the_name_stays() {
     assert!(!tree.has("title-status"), "the menu opening reads it away");
     assert_eq!(tree.texts_under("action-regenerate-title"), ["Regenerate title"], "and offers a retry");
     click(&mut app.rt, "action-regenerate-title");
-    assert_eq!(elements(&app.rt).text_in(&row, "title-status"), Some("Regenerating title…"), "the retry starts");
-    app.pump_until("the second failure", |rt| elements(rt).text("title-status") == Some(says));
-    assert_eq!(asks(&app), 2);
+    app.pump_until("the second failure", failed);
+    assert_eq!(asks(&app), 2, "the retry asks again even if the reply lands in the click frame");
 }
 
 #[test]
