@@ -28,6 +28,8 @@ fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow
         latest_prompt: None,
         awaiting_input,
         total_tokens: 0,
+        model: None,
+        effort: None,
         lineage: LineageRefs::default(),
     }
 }

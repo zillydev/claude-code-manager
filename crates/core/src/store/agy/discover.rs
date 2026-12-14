@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::payload::read_missing;
 use super::{
     agy_step_uuid, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
-    read_meta, stat,
+    read_meta, split_model_effort, stat,
     summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, StepLine, SummaryRow,
 };
 use crate::session::summary::{truncate_title, SessionSummary};
@@ -66,6 +66,9 @@ struct Facts {
     meta: DbMeta,
     latest_prompt: Option<String>,
     total_tokens: u64,
+    /// The last planner step's model, split from the effort `agy` appends to its id.
+    model: Option<String>,
+    effort: Option<String>,
     last_event_at: Option<SystemTime>,
     awaiting_input: bool,
     tools: HashMap<String, usize>,
@@ -90,6 +93,8 @@ struct Slim<'a> {
     created_at: Option<DateTime<Utc>>,
     #[serde(default, borrow)]
     content: Cow<'a, str>,
+    #[serde(default, borrow)]
+    model: Cow<'a, str>,
     #[serde(default, deserialize_with = "lenient")]
     input_tokens: u64,
     #[serde(default, deserialize_with = "lenient")]
@@ -112,6 +117,7 @@ impl From<StepLine> for Slim<'_> {
             status: Cow::Owned(l.status),
             created_at: l.created_at,
             content: Cow::Owned(l.content),
+            model: Cow::Owned(l.model),
             input_tokens: l.input_tokens,
             cache_read_tokens: l.cache_read_tokens,
             tool_calls: l.tool_calls.into_iter().map(|c| SlimCall { name: c.name }).collect(),
@@ -162,6 +168,12 @@ fn load_facts(files: &SessionFiles) -> Facts {
                 let request = line.input_tokens.saturating_add(line.cache_read_tokens);
                 if request > 0 {
                     facts.total_tokens = request;
+                }
+                // A step rebuilt from the database has no model id: the last exported one stands.
+                let (model, effort) = split_model_effort(&line.model);
+                if !model.is_empty() {
+                    facts.model = Some(model.to_string());
+                    facts.effort = effort.map(str::to_string);
                 }
                 for call in &line.tool_calls {
                     *facts.tools.entry(tool_name(&call.name).to_string()).or_insert(0) += 1;
@@ -241,6 +253,8 @@ fn summary_of(
         last_event_at: facts.last_event_at,
         awaiting_input: facts.awaiting_input,
         total_tokens: facts.total_tokens,
+        model: facts.model.clone(),
+        effort: facts.effort.clone(),
         forked_from,
         copied_from: None,
         copied_overlap: None,
@@ -432,6 +446,31 @@ mod tests {
         let s = by_id(&found, bare);
         assert_eq!((s.title.as_str(), s.project_label.as_str()), ("a session agy has not summarised yet", "other"));
         assert!(!s.awaiting_input, "a prompt hands agy the move");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_row_names_the_model_and_effort_of_its_last_planner_step() {
+        let root = temp_root("discover-model");
+        let (switched, plain, unexported) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        fn model(id: &'static str) -> impl FnOnce(&mut serde_json::Value) {
+            move |l| l["model"] = json!(id)
+        }
+        let mut a = Fixture::new(&root, switched, "/work/app");
+        a.user("go").planner("one", &[]).user("again").planner("two", &[]).line(model("gemini-4-carbon-medium"));
+        a.write();
+        Fixture::new(&root, plain, "/work/app").user("go").planner("one", &[]).line(model("gemini-4-neon")).write();
+        let mut c = Fixture::new(&root, unexported, "/work/app");
+        c.user("go").planner("one", &[]).user("again").planner("two", &[]).step(|st| st.line = None).write();
+
+        let found = discover(&root).unwrap();
+        let ran = |id| {
+            let s = by_id(&found, id);
+            (s.model.as_deref(), s.effort.as_deref())
+        };
+        assert_eq!(ran(switched), (Some("gemini-4-carbon"), Some("medium")), "the newest step's id, its level split off");
+        assert_eq!(ran(plain), (Some("gemini-4-neon"), None), "an id with no level");
+        assert_eq!(ran(unexported), (Some("gemini-4-neon"), Some("high")), "a step only the database holds names no model");
         std::fs::remove_dir_all(&root).ok();
     }
 

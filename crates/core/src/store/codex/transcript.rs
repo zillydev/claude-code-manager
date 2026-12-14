@@ -52,11 +52,25 @@ pub fn open(path: &Path, project_label: String, load_images: bool) -> Result<Ren
     })
 }
 
-/// Where the fork at `path` with history `base` begins: the head uuid of the last turn its parent's rollout gives it,
-/// the same in the parent's transcript as in the fork's. `None` when that rollout is not on disk.
-pub fn fork_boundary(path: &Path, base: &HistoryBase) -> Option<String> {
+/// What a fork at `path` takes from its parent's turns below `base`, while the parent's rollout is on disk.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ForkBase {
+    /// The head uuid of the last turn it gives the fork, the same in the parent's transcript as in the fork's.
+    pub boundary: Option<String>,
+    /// The model and effort the last reply among those turns ran on, which a fork with no turns of its own runs on.
+    pub ran: Option<(String, Option<String>)>,
+}
+
+pub fn fork_base(path: &Path, base: &HistoryBase) -> Option<ForkBase> {
     let mut turns = Vec::new();
-    history(home_of(path).as_deref(), base, false, 0, &mut turns).then(|| turns.last()?.uuids().first().cloned()).flatten()
+    if !history(home_of(path).as_deref(), base, false, 0, &mut turns) {
+        return None;
+    }
+    let ran = turns.iter().rev().find_map(|t| match t {
+        RenderedTurn::Assistant { model: Some(model), effort, .. } => Some((model.clone(), effort.clone())),
+        _ => None,
+    });
+    Some(ForkBase { boundary: turns.last().and_then(|t| t.uuids().first().cloned()), ran })
 }
 
 /// Appends the parent's turns below `base` (and, for a parent that is a fork itself, its history first); `false` when

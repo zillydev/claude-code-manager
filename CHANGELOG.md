@@ -9,6 +9,7 @@ What changed in each release, written for people using the app. Build-time detai
 **Added**
 
 - **Run and steer sessions from any shell with `ccm session`.** `spawn` starts a Claude Code, Antigravity CLI or Codex CLI session and prints its id; `send`, `wait`, `answer`, `stop`, `close`, `ls` and `watch` drive it, and `read --last` prints its latest reply. `wait` sleeps until a session finishes, asks something or fails, so an agent can run several sessions at once without spending tokens while they work. Sessions the app has open are never opened twice: close one on either side to hand it over.
+- **Each sidebar row shows its model and effort.** The row's facts line opens with what the session last ran on, named as the model chip names it (`Opus 5.5 · high`, `GPT-6.2-Sol · xhigh`, `Gemini 4 Neon · high`), for Claude Code, Antigravity CLI and Codex CLI sessions alike. While the app runs a session, the row follows the model and effort its CLI is running on; in a narrow sidebar a long name gives way before the token count.
 - **The sidebar's filter box has its own ×.** While it holds text, a × at its right edge empties it and keeps the project, tag, time and provider filters set; the box keeps focus so you can type a new name straight away.
 
 **Changed**

@@ -70,6 +70,8 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
         latest_prompt: s.latest_prompt.clone(),
         awaiting_input: s.awaiting_input,
         total_tokens: s.total_tokens,
+        model: s.model.clone(),
+        effort: s.effort.clone(),
         lineage: LineageRefs {
             forked_from: s.forked_from.as_deref().and_then(|p| SessionId::new(p).ok()),
             forked_from_message: s.forked_from_message.clone(),

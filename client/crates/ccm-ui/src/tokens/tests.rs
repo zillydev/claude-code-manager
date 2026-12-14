@@ -9,7 +9,7 @@ use super::glyphs::{AGY, CLAUDE, Status, provider};
 use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
 use super::palette::{AA_MARK, AA_TEXT, contrast, drawn_over};
 use super::typography::{mono_family, ui_family};
-use super::{CHROME, Density, color_scheme, is_dark, palette, theme};
+use super::{CHROME, Density, Theme, color_scheme, is_dark, palette, theme};
 use rune::ColorScheme;
 
 fn config(edit: impl FnOnce(&mut Config)) -> Config {
@@ -161,6 +161,21 @@ fn a_row_draws_as_many_tag_chips_as_its_width_leaves_room_for() {
     assert!(counts.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never shows fewer");
     let large = theme(&config(|c| c.typography.font_size = 18), true);
     assert!(large.row_tags(320.0) <= t.row_tags(320.0), "larger type fits fewer");
+}
+
+#[test]
+fn a_rows_model_yields_only_where_its_floor_and_the_rest_of_the_line_would_not_fit() {
+    let (min, max) = (SIDEBAR_MIN as f32, Config::default().ui.sidebar_width as f32);
+    let (normal, large) = (theme(&Config::default(), true), theme(&config(|c| c.typography.font_size = 18), true));
+    for t in [normal, large] {
+        assert!(t.row_model(min, false, 0), "a plain row keeps its model at the narrowest");
+        assert!(t.row_model(max, true, 2), "the default width holds every fact");
+        assert!(!t.row_model(min, true, 2), "the narrowest drops it beside a branch, a fork count and a note");
+        let widths: Vec<bool> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_model(w as f32, true, 1)).collect();
+        assert!(widths.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never drops it");
+    }
+    let kept = |t: &Theme| (SIDEBAR_MIN..=SIDEBAR_MAX).filter(|w| t.row_model(*w as f32, true, 1)).count();
+    assert!(kept(&large) < kept(&normal), "larger type drops it at more widths");
 }
 
 #[test]

@@ -7,14 +7,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ccm_core::persist::InfoStore;
-use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+use ccm_domain::backend::Command;
+use ccm_domain::backend::chat::{ChatCommand, ChatInfo, HostPhase, ModelChoice};
 use ccm_domain::backend::composer::{Pick, default_key, session_key};
 use ccm_domain::{Provider, SessionId};
-use rune::{Key, Mods, TextEdit};
+use ccm_ui::State;
+use rune::{Key, Mods, Runtime, TextEdit};
 
 use super::codex::seed;
 use super::enter;
-use crate::support::{Replay, Seed, TestApp, click, press, reveal, settle, type_text};
+use crate::support::{Replay, Seed, TestApp, click, elements, press, reveal, settle, type_text};
 use crate::test_app::NOW_MS;
 use crate::test_app::fixtures::FIXTURES;
 
@@ -150,6 +152,54 @@ fn a_pick_made_for_the_session_wins_over_what_it_ran_on() {
 
     let turn = sent_turn(&mut app, "Go on.");
     assert!(turn.contains(r#""effort":"medium""#), "the session's pick: {turn}");
+}
+
+#[test]
+fn its_row_names_what_its_file_ran_on_until_a_live_host_runs_it_on_another_level() {
+    let mut app = external().start();
+    shown(&mut app);
+    let row = format!("session:{THREAD}");
+    let says = |app: &TestApp| elements(&app.rt).text_in(&row, "model").map(str::to_owned);
+    assert_eq!(says(&app).as_deref(), Some(RAN), "the file's last turn, as the chip says it");
+    press(&mut app.rt, Key::Text("p".into()), Mods { alt: true, ..Mods::default() });
+    settle(&mut app.rt);
+    press(&mut app.rt, Key::Left, Mods::default());
+    press(&mut app.rt, Key::Escape, Mods::default());
+    settle(&mut app.rt);
+    assert_eq!(says(&app).as_deref(), Some(RAN), "a pick no host runs yet is not what the session ran on");
+
+    sent_turn(&mut app, "Go on.");
+    let id = thread();
+    app.pump_until("the host's settings", move |rt| {
+        rt.state.data().chat_of(&id).is_some_and(|c| c.hosted() && c.settings.effort.as_deref() == Some("medium"))
+    });
+    settle(&mut app.rt);
+    assert_eq!(says(&app).as_deref(), Some("GPT-6.2-Sol · medium"), "the live host's level");
+    assert_eq!(app.rt.state.data().row(&thread()).and_then(|r| r.effort.as_deref()), Some("high"), "while its file still says high");
+}
+
+/// A second window showing another session redraws the row when only the live host's settings move: a level set from
+/// outside this app's panel writes no pick, so nothing but chat events reach that window.
+#[test]
+fn another_windows_row_follows_the_live_host_it_does_not_show() {
+    let mut app = external().start();
+    shown(&mut app);
+    let (_key, mut other) = app.second_window(Some(app.sid("inbox/login")));
+    let row = format!("session:{THREAD}");
+    reveal(&mut other, &row);
+    let says = |rt: &Runtime<State>| elements(rt).text_in(&row, "model").map(str::to_owned);
+    sent_turn(&mut app, "Go on.");
+    let id = thread();
+    let live = move |rt: &Runtime<State>| rt.state.data().chat_of(&id).is_some_and(|c| c.phase == HostPhase::Live);
+    app.pump_with(&mut [&mut other], "the resumed host live, both windows on its level", |rt, others| {
+        live(rt) && says(others[0]).as_deref() == Some(RAN)
+    });
+
+    let window = app.rt.state.key().to_string();
+    app.backend.send(Command::Chat { session: thread(), window, command: ChatCommand::SetEffort { effort: Some("low".into()) } });
+    app.pump_with(&mut [&mut other], "the other window's row on the host's new level", |_, others| {
+        says(others[0]).as_deref() == Some("GPT-6.2-Sol · low")
+    });
 }
 
 /// Shows the session and sends from its box in one update, before any frame can fold the transcript's answer in.

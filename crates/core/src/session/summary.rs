@@ -34,6 +34,10 @@ pub struct SessionSummary {
     /// request input (input + cache_creation + cache_read). Matches the token
     /// count Claude Code's TUI shows, not a cumulative lifetime sum.
     pub total_tokens: u64,
+    /// The model the last real reply ran on, as its CLI names it (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`).
+    pub model: Option<String>,
+    /// The reasoning effort that reply ran at, when its CLI recorded one.
+    pub effort: Option<String>,
     /// The session this one was forked from: the `forkedFrom.sessionId` of the last stamped message
     /// line, which the fork that created this session wrote. `store::discover` sets it, and the three
     /// fork fields below, for a fork its `derived-from` line names instead. `None` if not a fork.
@@ -79,6 +83,7 @@ pub fn summarize(
     let mut boundary: Option<(usize, Option<String>)> = None;
     let mut last_event_at: Option<SystemTime> = None;
     let mut awaiting_input = false;
+    let mut ran: Option<(String, Option<String>)> = None;
 
     for (i, ev) in events.iter().enumerate() {
         if ev.is_activity_turn() {
@@ -127,11 +132,16 @@ pub fn summarize(
                             .saturating_add(u.cache_creation_input_tokens)
                             .saturating_add(u.cache_read_input_tokens);
                     }
+                    // A subagent's reply runs on its own model, not the session's.
+                    if let Some(model) = a.message.model.as_deref().filter(|m| !m.is_empty() && !a.is_sidechain) {
+                        ran = Some((model.to_string(), a.turn_effort().map(str::to_string)));
+                    }
                 }
             _ => {}
         }
     }
 
+    let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
     let heading = Naming::of(events).heading();
     let (fork_boundary, fork_label) = match boundary {
         Some((at, uuid)) => (uuid, fork_label_of(&events[at + 1..])),
@@ -150,6 +160,8 @@ pub fn summarize(
         last_event_at,
         awaiting_input,
         total_tokens,
+        model,
+        effort,
         forked_from,
         copied_from: None,
         copied_overlap: None,
@@ -481,6 +493,38 @@ mod tests {
             SystemTime::UNIX_EPOCH,
         );
         assert_eq!(s.git_branch.as_deref(), Some("fix/two"));
+    }
+
+    fn reply_on(model: &str, effort: Option<&str>, per_turn: Option<&str>, sidechain: bool) -> Event {
+        let Event::Assistant(mut a) = assistant_with_usage(1, 0, 0) else { unreachable!() };
+        a.message.model = Some(model.into());
+        a.effort = effort.map(Into::into);
+        a.per_turn_effort = per_turn.map(Into::into);
+        a.is_sidechain = sidechain;
+        Event::Assistant(a)
+    }
+
+    #[test]
+    fn the_model_and_effort_are_the_last_real_replys() {
+        let ran = |events: &[Event]| {
+            let s = summarize_events(events);
+            (s.model, s.effort)
+        };
+        let named = |m: &str, e: Option<&str>| (Some(m.to_string()), e.map(str::to_string));
+        assert_eq!(ran(&[user("hi", false)]), (None, None), "no reply yet");
+        let switched = [reply_on("claude-sonnet-5-5", Some("low"), None, false), reply_on("claude-opus-5-5", Some("high"), None, false)];
+        assert_eq!(ran(&switched), named("claude-opus-5-5", Some("high")), "a /model switch: the latest wins");
+        let per_turn = [reply_on("claude-opus-5-5", Some("high"), Some("max"), false)];
+        assert_eq!(ran(&per_turn), named("claude-opus-5-5", Some("max")), "a turn's own effort over the session's");
+        let older = [reply_on("claude-opus-5-5", Some("high"), None, false), reply_on("claude-fable-5-2", None, None, false)];
+        assert_eq!(ran(&older), named("claude-fable-5-2", None), "the effort goes with its reply");
+        let tail = [
+            reply_on("claude-opus-5-5", Some("high"), None, false),
+            reply_on("claude-haiku-5-5", Some("low"), None, true),
+            reply_on("<synthetic>", None, None, false),
+            reply_on("", None, None, false),
+        ];
+        assert_eq!(ran(&tail), named("claude-opus-5-5", Some("high")), "never a subagent's, an API error's or a blank one");
     }
 
     #[test]

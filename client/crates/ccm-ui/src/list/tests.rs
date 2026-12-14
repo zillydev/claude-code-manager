@@ -36,6 +36,8 @@ fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, ago_ms: i64
         latest_prompt: None,
         awaiting_input: false,
         total_tokens: u64::from(n) * 1000,
+        model: None,
+        effort: None,
         lineage: LineageRefs::default(),
     }
 }

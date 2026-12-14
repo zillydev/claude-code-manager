@@ -3,7 +3,8 @@
 //! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the tag menu
 //! with a pick pinned over a rule and archived tags under their header, "+ New"'s folder list (recent folders and every project, its
 //! highlight on Settings' default project, and starting in a typed folder), a menu whose filter matches nothing, Open in Zed's failure under the filters for a folder that
-//! is gone, a row's name as its inline rename field, and a fork's origin badge under the pointer.
+//! is gone, a row's name as its inline rename field, a fork's origin badge under the pointer, and rows of all three providers naming
+//! the model and effort each last ran on.
 
 use ccm_domain::SessionState;
 use ccm_ui::state::menus::item_key;
@@ -14,7 +15,7 @@ use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, menu_item, press,
 use crate::test_app::relocate;
 use rune::{Key, Mods};
 
-pub const CASES: [Case; 18] = [
+pub const CASES: [Case; 19] = [
     Case { name: "bookmarks-empty", seed: empty, setup: |app, _| cmd(&mut app.rt, '2'), shows: &["bookmarks-empty"], sidebar: true },
     Case { name: "find-legend", seed: inbox, setup: |app, _| cmd(&mut app.rt, '3'), shows: &["find-legend"], sidebar: true },
     Case { name: "find-none", seed: inbox, setup: find_none, shows: &["find-count"], sidebar: true },
@@ -45,7 +46,17 @@ pub const CASES: [Case; 18] = [
     Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "open-in-zed"], sidebar: true },
     Case { name: "row-rename", seed: inbox, setup: row_rename, shows: &["rename-field"], sidebar: true },
     Case { name: "row-origin-hover", seed: plain, setup: origin_hover, shows: &["origin"], sidebar: true },
+    Case { name: "row-models", seed: models, setup: models_listed, shows: &["model"], sidebar: true },
 ];
+
+/// The captured sessions and Codex's beside them, every provider's models cached.
+fn models() -> Seed {
+    crate::chat::start_tabs::three_cached().with_codex()
+}
+
+fn models_listed(app: &mut TestApp, _: (f32, f32)) {
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+}
 
 fn empty() -> Seed {
     Seed::new().empty()

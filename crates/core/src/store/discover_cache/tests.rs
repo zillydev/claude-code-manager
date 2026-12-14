@@ -389,12 +389,12 @@ fn the_schema_is_pinned_to_its_version() {
     let actual = sql::SCHEMA.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     assert_eq!(
         (SCHEMA_VERSION, actual),
-        (3, hash),
+        (4, hash),
         "schema SQL changed: bump SCHEMA_VERSION and update SCHEMA_SQL_HASH in discover_cache/tests.rs"
     );
 }
 
-const SCHEMA_SQL_HASH: u64 = 0x589c_206d_25ce_1f6d;
+const SCHEMA_SQL_HASH: u64 = 0x5dfd_199a_2ad8_2216;
 
 /// A bulk delete of transcripts sends thousands of paths through these in one transaction; a table scan each would
 /// stall discovery for seconds.
@@ -508,7 +508,7 @@ proptest! {
     /// A row decodes to exactly the entry that was written, with the fields that are not stored rebuilt.
     #[test]
     fn an_entry_round_trips_through_its_row(
-        texts in proptest::collection::vec(arb_text(), 8),
+        texts in proptest::collection::vec(arb_text(), 10),
         label in ".{0,12}",
         title in ".{0,12}",
         mtime in arb_time(),
@@ -535,6 +535,8 @@ proptest! {
             last_event_at: last_event,
             awaiting_input,
             total_tokens,
+            model: texts[8].clone(),
+            effort: texts[9].clone(),
             forked_from: texts[3].clone(),
             copied_from: None,
             copied_overlap: None,

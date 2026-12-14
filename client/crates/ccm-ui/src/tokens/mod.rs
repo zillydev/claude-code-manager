@@ -172,6 +172,9 @@ pub const ROW_TAGS: usize = 3;
 /// The narrowest a long tag or project name in a row's facts truncates to, in ems of the small style: a few letters
 /// and the ellipsis. Names of `SHORT_TEXT_CHARS` or fewer fit it whole, so they never shrink.
 const MIN_TEXT_EMS: f32 = 3.5;
+/// A row's widest context size (`999k tok`) in caption ems, and a fork count's two digits.
+const ROW_TOKENS_EMS: f32 = 4.0;
+const ROW_COUNT_EMS: f32 = 1.25;
 pub const SHORT_TEXT_CHARS: usize = 5;
 /// How many sessions the delete confirm names before "and N more".
 pub const CONFIRM_NAMED: usize = 8;
@@ -253,9 +256,23 @@ impl Theme {
     /// narrowest between the status gutter and the row's right padding, beside the list's scroll bar, leaving one
     /// chip's room for "+N"; at least one and at most `ROW_TAGS`, so no chip is ever cut by the row.
     pub fn row_tags(&self, sidebar_w: f32) -> usize {
-        let line = sidebar_w - size::ROW_RAIL - self.space.lg - self.space.md - bars::CLASSIC_W;
+        let line = self.row_line(sidebar_w);
         let chip = self.chip_min_w() + self.space.xs;
         (((line - chip) / chip).floor().max(0.0) as usize).clamp(1, ROW_TAGS)
+    }
+
+    /// Whether a session row's facts line in a sidebar `sidebar_w` wide has room for the model: its floor beside the
+    /// context size, the branch's floor when `branch`, and `marks` fork counts and note marks. Else the model yields.
+    pub fn row_model(&self, sidebar_w: f32, branch: bool, marks: usize) -> bool {
+        let floors = if branch { 2.0 } else { 1.0 } * self.min_text_w();
+        let mark = size::META_ICON + self.space.xxs + ROW_COUNT_EMS * self.font.caption.size;
+        let gaps = (usize::from(branch) + marks + 1) as f32 * self.space.sm;
+        floors + ROW_TOKENS_EMS * self.font.caption.size + marks as f32 * mark + gaps <= self.row_line(sidebar_w)
+    }
+
+    /// A session row's lines between the status gutter and its right padding, beside the list's scroll bar.
+    fn row_line(&self, sidebar_w: f32) -> f32 {
+        sidebar_w - size::ROW_RAIL - self.space.lg - self.space.md - bars::CLASSIC_W
     }
 }
 

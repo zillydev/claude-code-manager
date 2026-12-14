@@ -21,7 +21,7 @@ create table claude_files(
   id integer primary key, fp text not null, path text not null, projects text not null,
   size integer not null, mtime_ns integer not null,
   project_label text not null, cwd text, git_branch text, title text not null, latest_prompt text,
-  last_event_ns integer, awaiting_input integer not null, total_tokens integer not null,
+  last_event_ns integer, awaiting_input integer not null, total_tokens integer not null, model text, effort text,
   forked_from text, forked_from_message text, fork_boundary text, fork_label text,
   head blob, uuids blob not null, tools blob not null, derived blob,
   unique(fp, path));

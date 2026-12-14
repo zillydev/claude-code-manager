@@ -34,6 +34,8 @@ pub struct Versions {
     /// Deletes, new sessions, forks and rekeys.
     pub outcomes: u64,
     pub chat: u64,
+    /// A fold's host facts a row's model label reads (`SessionChat::host_facts`), which every window draws.
+    pub hosts: u64,
     pub infos: u64,
     pub composer: u64,
     pub failure: u64,
@@ -287,8 +289,12 @@ impl Data {
                     let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
                     let model_turn = matches!(&envelope.event, ChatEvent::TurnEnded { local: false, .. });
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
+                    let before = SessionChat::moves_host_facts(&envelope.event).then(|| session.host_facts());
                     session.apply(envelope.event, self.now_ms);
                     v.chat += 1;
+                    if before.is_some_and(|b| b != session.host_facts()) {
+                        v.hosts += 1;
+                    }
                     if model_turn {
                         self.model_turn_ended(&envelope.session);
                     }
@@ -501,4 +507,4 @@ mod chat;
 mod pictures;
 mod retitle;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

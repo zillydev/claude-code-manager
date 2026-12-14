@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::testkit::{fixture, Root};
-use super::transcript::{fork_boundary, open};
+use super::transcript::{fork_base, open};
 use super::*;
 use crate::session::render::{RenderedBlock, RenderedTurn};
 use crate::store::paths::Roots;
@@ -77,6 +77,33 @@ fn discovery_lists_sessions_as_codex_rows_and_leaves_spawned_agents_and_archived
     assert!(fork.awaiting_input, "its last turn completed");
     assert!(fork.total_tokens > 0, "the last response's input is the context");
     assert!(found.tool_counts.iter().any(|t| t.name == "spawn_agent"), "{:?}", found.tool_counts);
+}
+
+#[test]
+fn a_row_names_the_model_and_effort_its_last_reply_ran_on() {
+    let root = Root::of(&["fork", "mixed"]);
+    let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
+    let ran = |prefix: &str| {
+        let s = found.sessions.iter().find(|s| s.id.to_string().starts_with(prefix)).unwrap();
+        (s.model.as_deref(), s.effort.as_deref())
+    };
+    assert_eq!(ran(FORK), (Some("gpt-6.2-sol"), Some("low")));
+    assert_eq!(ran("01a24b03"), (Some("gpt-6.2-sol"), Some("xhigh")), "its first turn named no effort, its last did");
+}
+
+#[test]
+fn a_fork_with_no_turn_of_its_own_names_the_model_its_parent_last_ran_on_below_the_fork() {
+    let root = Root::of(&["fork"]);
+    let path = rollout(&root.dir, "01a24d62-e411");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let head = text.lines().next().unwrap();
+    assert!(head.contains(r#""type":"session_meta""#), "{head}");
+    std::fs::write(&path, format!("{head}\n")).unwrap();
+    assert!(read(&path).unwrap().turns.iter().all(|t| t.model.is_none()), "nothing of its own names a model");
+    let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
+    let fork = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    assert_eq!((fork.model.as_deref(), fork.effort.as_deref()), (Some("gpt-6.2-sol"), Some("low")));
+    assert!(fork.fork_boundary.is_some(), "read from the same parent turns");
 }
 
 #[test]
@@ -161,7 +188,7 @@ fn a_fork_shows_its_parent_s_turns_once_above_its_own_and_counts_only_its_own() 
     let boundary = parent.turns.last().and_then(|t| t.uuids().first().cloned());
     let base = read(&path).unwrap().meta.history_base.unwrap();
     assert_eq!((base.thread.as_str(), base.end_ordinal), (PARENT, 35));
-    assert_eq!(fork_boundary(&path, &base), boundary);
+    assert_eq!(fork_base(&path, &base).and_then(|b| b.boundary), boundary);
     assert!(boundary.is_some());
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
     let row = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
@@ -180,7 +207,7 @@ fn a_fork_shows_its_parent_s_turns_once_above_its_own_and_counts_only_its_own() 
     assert_eq!(uuids(&archived.turns), all);
     std::fs::remove_file(&moved).unwrap();
     let alone = open(&path, "p".into(), false).unwrap();
-    assert_eq!(fork_boundary(&path, &base), None);
+    assert_eq!(fork_base(&path, &base), None);
     assert_eq!(alone.turns.len(), 2);
 }
 
@@ -267,7 +294,7 @@ fn a_parent_archived_from_an_older_day_is_found_in_the_archive_after_its_walk_wa
     assert_eq!(super::transcript::find_rollout(&root.dir, PARENT), Some(archived));
     assert!(index(&root.dir).get(PARENT).is_none(), "the stale walk is refreshed");
     let base = read(&fork).unwrap().meta.history_base.unwrap();
-    assert!(fork_boundary(&fork, &base).is_some(), "the fork still reads its parent's turns");
+    assert!(fork_base(&fork, &base).is_some_and(|b| b.boundary.is_some()), "the fork still reads its parent's turns");
 }
 
 #[test]

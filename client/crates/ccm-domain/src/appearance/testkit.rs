@@ -58,6 +58,8 @@ pub fn row(id: &str, lineage: LineageRefs) -> SessionRow {
         latest_prompt: None,
         awaiting_input: false,
         total_tokens: 0,
+        model: None,
+        effort: None,
         lineage,
     }
 }

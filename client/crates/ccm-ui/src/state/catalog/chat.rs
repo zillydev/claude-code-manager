@@ -92,7 +92,22 @@ pub struct SessionChat {
     pub rev: u64,
 }
 
+/// Whether a host runs, its settings' model and effort, and its models: what `names::row_model_label` reads.
+type HostFacts = (bool, Option<String>, Option<String>, Option<ChatInfo>);
+
 impl SessionChat {
+    pub(super) fn host_facts(&self) -> HostFacts {
+        (self.hosted(), self.settings.model.clone(), self.settings.effort.clone(), self.info.clone())
+    }
+
+    /// The events `apply` can move `host_facts` with; a streamed delta never does, so it costs no compare.
+    pub(super) fn moves_host_facts(event: &ChatEvent) -> bool {
+        matches!(
+            event,
+            ChatEvent::Phase { .. } | ChatEvent::Exit { .. } | ChatEvent::Info { .. } | ChatEvent::Settings(_) | ChatEvent::Snapshot { .. }
+        )
+    }
+
     /// Folds one admitted event at `now_ms` (the clock withdrawn texts are stamped with).
     pub(super) fn apply(&mut self, event: ChatEvent, now_ms: i64) {
         self.rev += 1;

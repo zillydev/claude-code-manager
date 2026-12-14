@@ -1,12 +1,18 @@
 //! A session row's anatomy: its name (alias, title, latest prompt), the prompt line only when it says something new,
 //! tags (three, then "+N"), the note mark, lineage badges (the origin opening its parent), the status dot and unread, the time since its last turn and
-//! its context size and git branch; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
+//! its model and effort, context size and git branch; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
+
+use std::path::Path;
 
 use ccm_domain::backend::meta::SessionMeta;
+use ccm_domain::backend::settings::{Config, FONT_SIZE_RANGE};
 use ccm_ui::State;
 use rune::Runtime;
 
-use crate::support::{LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal, settle};
+use crate::support::{
+    Ids, LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal, settle,
+};
+use crate::test_app::session_file;
 
 #[test]
 fn rows_go_by_alias_then_title_and_show_the_prompt_only_when_it_differs() {
@@ -38,6 +44,26 @@ fn rows_carry_three_tag_chips_then_a_count_archived_ones_included_and_the_note_m
     assert_eq!(tree.label_in(&app.row("inbox/login"), "note"), None);
 }
 
+/// A row's third line opens on the model and effort it last ran on, muted, as the composer's chip names them from each
+/// provider's cached list; a session whose files name no model shows none.
+#[test]
+fn the_model_and_effort_open_the_facts_line_named_as_the_chip_names_them() {
+    let mut app = crate::chat::start_tabs::three_cached().with_codex().size(TALL).start();
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    let tree = elements(&app.rt);
+    let model = |name: &str| tree.text_in(&app.row(name), "model").map(str::to_owned);
+    assert_eq!(model("inbox/login").as_deref(), Some("Haiku 5.5 · medium"), "a model the list lacks, read as a name");
+    assert_eq!(model("codex-mixed").as_deref(), Some("GPT-6.2-Sol · xhigh"), "Codex's label; its last turn's level");
+    assert_eq!(model("rich").as_deref(), Some("Opus 5.5"), "a reply that recorded no effort");
+    assert_eq!(model("agy-tool-cards"), None, "steps only the database holds name no model");
+    let on = app.row("inbox/login");
+    let [mx, my, mw, mh] = rect_in(&app.rt, &on, "model");
+    let [kx, ky, _, kh] = rect_in(&app.rt, &on, "tokens");
+    assert!(mx + mw <= kx, "before the context size: {mx}+{mw} then {kx}");
+    assert!((my + mh / 2.0 - (ky + kh / 2.0)).abs() < 1.0, "on its line: {my}+{mh} and {ky}+{kh}");
+    assert_eq!(found_in(&app.rt, &on, "model").text_color, Some(ccm_ui::tokens::palette(true).muted));
+}
+
 /// A row's third line: the context size, then the branch in the soft accent.
 #[test]
 fn the_git_branch_follows_the_context_size_in_the_soft_accent_and_only_when_known() {
@@ -55,27 +81,58 @@ fn the_git_branch_follows_the_context_size_in_the_soft_accent_and_only_when_know
     assert_eq!(color, Some(p.accent_soft), "the accent at 70%");
 }
 
-/// The narrowest sidebar cuts a long branch with an ellipsis inside the row's padding; the context size before it and
-/// the note mark after it stay whole.
+/// The narrowest sidebar cuts a long branch with an ellipsis inside the row's padding, at the default type and the
+/// largest; the model yields where its floor beside the branch's, the fork count and the note would not fit, and gives
+/// way where it shows. The context size, the fork count and the note mark stay whole, the note inside `pr-3`.
 #[test]
 fn a_long_branch_gives_way_inside_the_narrowest_row() {
-    let app = Seed::new()
-        .settings(|c| c.ui.sidebar_width = ccm_ui::tokens::layout::SIDEBAR_MIN)
-        .meta(|m, ids| {
-            m.sessions.insert(ids["inbox/long-names"].clone(), SessionMeta { note: Some("Check CI.".into()), ..SessionMeta::default() });
-        })
-        .start();
-    let key = app.row("inbox/long-names");
-    let rt = &app.rt;
-    let t = ccm_ui::tokens::theme(rt.state.config(), true);
-    let [rx, _, rw, _] = crate::support::rect(rt, &key);
-    let branch = found_in(rt, &key, "branch");
-    assert!(branch.text_cut, "the branch ends in an ellipsis: {:?}", branch.rect);
-    let [nx, _, nw, _] = rect_in(rt, &key, "note");
-    assert!(branch.rect[0] + branch.rect[2] <= nx, "the branch stops before the note: {:?} {nx}", branch.rect);
-    assert!(nx + nw <= rx + rw - t.space.md + 0.5, "the note keeps inside `pr-3`: {nx}+{nw} in {rx}+{rw}");
-    let tokens = found_in(rt, &key, "tokens");
-    assert!(tokens.rect[0] + tokens.rect[2] <= branch.rect[0], "{:?} {:?}", tokens.rect, branch.rect);
+    for font_size in [Config::default().typography.font_size, FONT_SIZE_RANGE.1] {
+        let app = Seed::new()
+            .copy(fork_long_names)
+            .settings(move |c| {
+                c.ui.sidebar_width = ccm_ui::tokens::layout::SIDEBAR_MIN;
+                c.typography.font_size = font_size;
+            })
+            .meta(|m, ids| {
+                m.sessions
+                    .insert(ids["inbox/long-names"].clone(), SessionMeta { note: Some("Check CI.".into()), ..SessionMeta::default() });
+            })
+            .start();
+        let key = app.row("inbox/long-names");
+        let rt = &app.rt;
+        let t = ccm_ui::tokens::theme(rt.state.config(), true);
+        let [rx, _, rw, _] = crate::support::rect(rt, &key);
+        let branch = found_in(rt, &key, "branch");
+        assert!(branch.text_cut, "{font_size}pt: the branch ends in an ellipsis: {:?}", branch.rect);
+        let [nx, _, nw, _] = rect_in(rt, &key, "note");
+        assert!(branch.rect[0] + branch.rect[2] <= nx, "{font_size}pt: the branch stops before the note: {:?} {nx}", branch.rect);
+        assert!(nx + nw <= rx + rw - t.space.md, "{font_size}pt: the note keeps inside `pr-3`: {nx}+{nw} in {rx}+{rw}");
+        let (tokens, forks) = (found_in(rt, &key, "tokens"), found_in(rt, &key, "forks"));
+        assert!(!tokens.text_cut && !forks.text_cut, "{font_size}pt: {:?} {:?}", tokens.rect, forks.rect);
+        assert!(tokens.rect[0] + tokens.rect[2] <= branch.rect[0], "{:?} {:?}", tokens.rect, branch.rect);
+        let room = t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, 2);
+        let model =
+            rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&format!("/{key}/")) && e.key.as_deref() == Some("model"));
+        assert_eq!(model.is_some(), room, "{font_size}pt: the model shows only with room for every floor");
+        if let Some(model) = model {
+            assert!(model.rect[0] >= rx && model.rect[0] + model.rect[2] <= tokens.rect[0], "{:?} {:?}", model.rect, tokens.rect);
+        }
+    }
+}
+
+/// `inbox/long-names` forked once: its first prompt's line under a new id, stamped as a fork names its parent.
+fn fork_long_names(root: &Path, ids: &mut Ids) {
+    const CHILD: &str = "6f0c1e2a-0b7c-4d4e-9c39-1f0e5b2a7d11";
+    let parent = ids["inbox/long-names"].clone();
+    let file = session_file(root, &parent);
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let first = text.lines().find(|l| l.contains(r#""type":"user""#)).unwrap_or_else(|| panic!("no prompt in {}", file.display()));
+    let mut line: serde_json::Value = serde_json::from_str(first).unwrap_or_else(|e| panic!("{e}"));
+    line["sessionId"] = CHILD.into();
+    line["forkedFrom"] = serde_json::json!({ "sessionId": parent, "messageUuid": line["uuid"] });
+    let to = file.with_file_name(format!("{CHILD}.jsonl"));
+    std::fs::write(&to, format!("{line}\n")).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+    ids.insert("inbox/long-names-fork".into(), CHILD.into());
 }
 
 fn found_in(rt: &Runtime<State>, scope: &str, key: &str) -> rune::ElementInfo {

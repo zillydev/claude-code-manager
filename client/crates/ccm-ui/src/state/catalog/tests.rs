@@ -8,7 +8,7 @@ use ccm_domain::{Event, LineageRefs, Provider, SessionId, SessionRow, SessionSta
 
 use super::{Data, Preview, Retitle};
 
-fn sid(raw: &str) -> SessionId {
+pub(in crate::state) fn sid(raw: &str) -> SessionId {
     SessionId::new(raw).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -132,7 +132,7 @@ fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() 
     assert_eq!(data.created.keys().map(SessionId::as_str).collect::<Vec<_>>(), ["agys"]);
 }
 
-fn row(id: &str) -> SessionRow {
+pub(in crate::state) fn row(id: &str) -> SessionRow {
     SessionRow {
         id: sid(id),
         title: id.to_owned(),
@@ -147,6 +147,8 @@ fn row(id: &str) -> SessionRow {
         latest_prompt: None,
         awaiting_input: false,
         total_tokens: 0,
+        model: None,
+        effort: None,
         lineage: LineageRefs::default(),
     }
 }

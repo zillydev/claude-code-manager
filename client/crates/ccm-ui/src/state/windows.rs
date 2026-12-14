@@ -124,7 +124,8 @@ impl State {
     }
 
     /// Takes the catalog's new parts; true when what this window draws moved. Another session's chat events move only
-    /// `versions.chat`, and leave the view alone unless they changed the shown session's fold.
+    /// `versions.chat`, and leave the view alone unless they changed the shown session's fold or a row's host facts
+    /// (`versions.hosts`).
     fn caught_up(&mut self, data: Data) -> bool {
         let (was, now) = (self.seen, data.versions);
         let shown = |d: &Data| self.active.as_ref().and_then(|id| d.chat.get(id)).map(|c| c.rev);

@@ -211,6 +211,8 @@ pub fn row(id: &SessionId, provider: Provider, cwd: &Path) -> SessionRow {
         latest_prompt: None,
         awaiting_input: false,
         total_tokens: 0,
+        model: None,
+        effort: None,
         lineage: LineageRefs::default(),
     }
 }

@@ -153,6 +153,11 @@ pub struct SessionRow {
     pub awaiting_input: bool,
     /// The current context size in tokens.
     pub total_tokens: u64,
+    /// The model the last reply ran on, as its CLI names it, and that reply's reasoning effort.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub lineage: LineageRefs,
 }
 

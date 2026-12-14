@@ -11,7 +11,7 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use super::read::read;
-use super::transcript::{find_rollout, fork_boundary};
+use super::transcript::{find_rollout, fork_base, ForkBase};
 use super::{home_of, index, titles, HistoryBase, Rollout};
 use crate::session::reader::{Kind, Part, Turn};
 use crate::session::summary::{truncate_title, SessionSummary};
@@ -39,6 +39,9 @@ struct Facts {
     last_event_at: Option<SystemTime>,
     awaiting_input: bool,
     context: u64,
+    /// The last reply's model and effort, from its Codex turn's `turn_context`.
+    model: Option<String>,
+    effort: Option<String>,
     forked_from: Option<String>,
     /// A fork's history in its parent.
     history_base: Option<HistoryBase>,
@@ -55,6 +58,8 @@ fn load_facts(path: &Path) -> Facts {
     for call in r.doc.turns.iter().flat_map(|t| t.calls()) {
         *tools.entry(call.name.clone()).or_insert(0) += 1;
     }
+    let ran = r.turns.iter().rev().find_map(|t| Some((t.model.clone()?, t.effort.clone())));
+    let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
     Facts {
         id: Uuid::parse_str(&r.meta.id).ok(),
         cwd: r.meta.cwd.clone(),
@@ -65,6 +70,8 @@ fn load_facts(path: &Path) -> Facts {
         // A stopped turn hands the session back as surely as a finished one.
         awaiting_input: !r.running && r.ended.is_some(),
         context: r.context,
+        model,
+        effort,
         forked_from: r.meta.forked_from.clone(),
         history_base: r.meta.history_base.clone(),
         tools,
@@ -97,17 +104,17 @@ fn facts(path: &Path) -> Arc<Facts> {
     loaded
 }
 
-/// Where the fork at `path` begins, while its parent's rollout is on disk: the head uuid of the last turn the parent
-/// gives it. The parent's lines below the fork never change, so the answer is kept by that rollout and ordinal.
-fn boundary(path: &Path, base: &HistoryBase) -> Option<String> {
-    type Cache = HashMap<(PathBuf, u64), Option<String>>;
+/// What the fork at `path` takes from its parent (`fork_base`). The parent's lines below the fork never change, so the
+/// answer is kept by that rollout and ordinal.
+fn inherited(path: &Path, base: &HistoryBase) -> Option<ForkBase> {
+    type Cache = HashMap<(PathBuf, u64), Option<ForkBase>>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = (find_rollout(&home_of(path)?, &base.thread)?, base.end_ordinal);
     if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return hit;
     }
-    let found = fork_boundary(path, base);
+    let found = fork_base(path, base);
     if let Ok(mut c) = cache.lock() {
         c.insert(key, found.clone());
     }
@@ -116,7 +123,11 @@ fn boundary(path: &Path, base: &HistoryBase) -> Option<String> {
 
 fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: SystemTime) -> Option<SessionSummary> {
     let title = name.cloned().unwrap_or_else(|| facts.title.clone());
-    let fork_boundary = facts.history_base.as_ref().and_then(|base| boundary(&rollout.path, base));
+    let base = facts.history_base.as_ref().and_then(|base| inherited(&rollout.path, base)).unwrap_or_default();
+    let fork_boundary = base.boundary;
+    // A fork with no reply of its own yet runs on what its parent's last reply below the fork ran on.
+    let ran = facts.model.clone().map(|m| (m, facts.effort.clone())).or(base.ran);
+    let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
     Some(SessionSummary {
         id: facts.id.or_else(|| Uuid::parse_str(&rollout.id).ok())?,
         file_path: rollout.path.clone(),
@@ -129,6 +140,8 @@ fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: Sy
         last_event_at: facts.last_event_at,
         awaiting_input: facts.awaiting_input,
         total_tokens: facts.context,
+        model,
+        effort,
         forked_from: facts.forked_from.clone(),
         copied_from: None,
         copied_overlap: None,
