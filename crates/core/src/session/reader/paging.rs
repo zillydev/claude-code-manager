@@ -1,6 +1,9 @@
 //! Paging up to the budget: a range of turns as pieces never split, one long text for `show` (a tool call's result or
 //! a document's named section) by line, and the lines of a listing (`find`, `files`, `commands`).
 
+use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+
 use anyhow::{bail, Result};
 use regex::Regex;
 
@@ -15,6 +18,8 @@ pub struct LineFilter {
     pub grep: Option<Regex>,
     /// Lines shown around each `grep` match.
     pub context: usize,
+    /// First output line to keep, including context from earlier matches.
+    pub from_line: Option<NonZeroUsize>,
 }
 
 /// One piece of output that is never split: printed whole or left for the continuation.
@@ -104,6 +109,17 @@ pub(super) fn emit(pieces: Vec<Piece>, frame: &Frame, o: &Opts, sub: &str, flags
     out
 }
 
+fn context_windows(matches: impl Iterator<Item = usize>, context: usize, start: usize, last: usize) -> impl Iterator<Item = RangeInclusive<usize>> {
+    let mut after = start.saturating_sub(1);
+    matches.map(move |i| {
+        let lo = i.saturating_sub(context);
+        let hi = i.saturating_add(context).min(last);
+        let window = lo.max(after.saturating_add(1))..=hi;
+        after = after.max(hi);
+        window
+    })
+}
+
 /// `out` followed by the lines of `text` that `filter` keeps, up to the budget, then the command that continues from
 /// the first line left out. `me` is what `show` takes to print `text`.
 pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, me: &str) -> Result<String> {
@@ -118,15 +134,11 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
     let wanted: Vec<usize> = match &filter.grep {
         None => (first..=last).collect(),
         Some(re) => {
-            let mut keep: Vec<usize> = Vec::new();
-            for i in first..=last {
-                if re.is_match(all[i - 1]) {
-                    let lo = i.saturating_sub(filter.context).max(first);
-                    let hi = i.saturating_add(filter.context).min(last);
-                    let after = keep.last().copied().unwrap_or(0);
-                    keep.extend((lo..=hi).filter(|j| *j > after));
-                }
-            }
+            let start = filter.from_line.map_or(first, NonZeroUsize::get).max(first);
+            // Earlier matches can still contribute up to `context` lines after the match.
+            let search = start.saturating_sub(filter.context).max(first);
+            let matches = (search..=last).filter(|&i| re.is_match(all[i - 1]));
+            let keep: Vec<_> = context_windows(matches, filter.context, start, last).flatten().collect();
             if keep.is_empty() {
                 out.push_str("    (no line matches)\n");
             }
@@ -154,14 +166,21 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
     }
     if printed < wanted.len() {
         let next = wanted[printed];
-        let mut cont = format!("{} show {} {me} --lines {next}-", o.cmd, o.session);
-        if let Some((_, Some(b))) = filter.lines {
-            cont.push_str(&b.to_string());
-        }
-        if let Some(re) = &filter.grep {
-            cont.push_str(&format!(" --grep '{}'", re.as_str()));
-            if filter.context > 0 {
-                cont.push_str(&format!(" -C {}", filter.context));
+        let mut cont = format!("{} show {} {me}", o.cmd, o.session);
+        let lines = match &filter.grep {
+            Some(re) => {
+                cont.push_str(&format!(" --grep='{}' --from-line {next}", re.as_str().replace('\'', "'\\''")));
+                if filter.context > 0 {
+                    cont.push_str(&format!(" -C {}", filter.context));
+                }
+                filter.lines
+            }
+            None => Some((next, filter.lines.and_then(|(_, end)| end))),
+        };
+        if let Some((start, end)) = lines {
+            cont.push_str(&format!(" --lines {start}-"));
+            if let Some(end) = end {
+                cont.push_str(&end.to_string());
             }
         }
         out.push_str(&format!(
@@ -193,4 +212,18 @@ pub(super) fn emit_lines(lines: Vec<String>, o: &Opts, what: &str, narrow: &str)
         used += size;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::context_windows;
+
+    #[test]
+    fn overlapping_windows_visit_each_selected_line_once() {
+        let last = 20_000;
+        for context in [4096, usize::MAX] {
+            let windows = context_windows(1..=last, context, 3, last);
+            assert!(windows.flatten().eq(3..=last), "trim overlap before walking each context window");
+        }
+    }
 }

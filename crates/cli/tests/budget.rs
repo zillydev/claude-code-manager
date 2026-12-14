@@ -51,3 +51,36 @@ fn a_chunk_target_past_what_any_session_holds_plans_one_chunk() {
         assert!(pack.contains(" · 1 chunk\n") && pack.contains("\n1/1  "), "--target {huge}: {pack}");
     }
 }
+
+#[test]
+fn show_continuations_keep_trailing_context_within_the_original_range() {
+    let root = Root::of(&["commands"]);
+    let huge = usize::MAX.to_string();
+    for (flags, expected) in [
+        (&["--lines", "2-5", "--grep", "Finished", "-C", "4"][..], 2..=5),
+        (&["--grep", "test", "-C", &huge][..], 1..=6),
+        (&["--grep=-notfound|Finished", "-C", "4"][..], 1..=6),
+    ] {
+        let mut args = vec!["session", "show", "01a24c05", "2.4", "--budget", "25"];
+        args.extend(flags);
+        let mut page = run(&root, &args);
+        let last = *expected.end();
+        for number in expected {
+            let mut lines = page.lines().filter(|l| l.starts_with("    "));
+            assert!(lines.next().is_some_and(|l| l.starts_with(&format!("    {number}: "))), "resume output without narrowing the search range: {page}");
+            assert!(lines.next().is_none(), "{page}");
+            if number < last {
+                let hint = page.split_once("continue: ccm ").unwrap().1.split_once(" · ").unwrap().0;
+                let (prefix, quoted) = hint.split_once(" --grep='").unwrap();
+                let (pattern, suffix) = quoted.rsplit_once('\'').unwrap();
+                let grep = format!("--grep={}", pattern.replace("'\\''", "'"));
+                let mut args: Vec<_> = prefix.split_whitespace().collect();
+                args.push(&grep);
+                args.extend(suffix.split_whitespace());
+                args.extend(["--budget", "25"]);
+                page = run(&root, &args);
+            }
+        }
+        assert!(!page.contains("continue:"), "{page}");
+    }
+}

@@ -185,6 +185,9 @@ enum SessionOp {
         /// Print only the result lines matching this regex (case-insensitive), numbered.
         #[arg(long, value_name = "PATTERN")]
         grep: Option<String>,
+        /// Resume numbered output at this line, keeping context from earlier --grep matches.
+        #[arg(long, value_name = "N", requires = "grep")]
+        from_line: Option<NonZeroUsize>,
         /// Lines of context around each --grep match.
         #[arg(short = 'C', long, default_value_t = 0)]
         context: usize,
@@ -429,12 +432,13 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
                 }
             }
         }
-        SessionOp::Show { session, id, lines, grep, context, out } => {
+        SessionOp::Show { session, id, lines, grep, from_line, context, out } => {
             let t = Target::open(roots, session, None)?.marked();
             let filter = LineFilter {
                 lines: lines.as_deref().map(parse_lines).transpose()?,
                 grep: grep.as_deref().map(|p| find::pattern(p, false, false)).transpose()?,
                 context: *context,
+                from_line: *from_line,
             };
             let o = t.opts(plain.0, plain.1, Some(out))?;
             let text = match sections::show(&t.doc, id, &filter, &o)? {
