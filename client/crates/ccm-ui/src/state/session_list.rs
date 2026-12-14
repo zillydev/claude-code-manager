@@ -24,11 +24,15 @@ pub struct ListScroll {
     offset: Live<f32>,
     /// The session shown since the list last revealed it.
     reveal: Option<SessionId>,
+    /// The list version the scroll last followed: a handler's relist lands before the poll that follows it.
+    followed: u64,
+    /// The listed order last followed: a relist that keeps it holds nothing, so a fling under a row's new facts runs on.
+    order: Vec<SessionId>,
 }
 
 impl Default for ListScroll {
     fn default() -> ListScroll {
-        ListScroll { offset: Live::new(0.0), reveal: None }
+        ListScroll { offset: Live::new(0.0), reveal: None, followed: 0, order: Vec::new() }
     }
 }
 
@@ -50,39 +54,50 @@ impl State {
         self.list_scroll.reveal = session;
     }
 
-    /// The list's scroll after a frame's relist from `drawn`: the shown session's row revealed if owed, else the rows
-    /// being read held where they are drawn.
-    pub(super) fn follow_list(&mut self, drawn: u64, tx: &mut Tx) {
+    /// The list's scroll after a reorder since it last followed one: the rows being read held where they are drawn, unless
+    /// that leaves the shown session's owed row out of view, when the row is revealed instead.
+    pub(super) fn follow_list(&mut self, tx: &mut Tx) {
+        let relisted = self.list_scroll.followed != self.list_version && self.reordered();
         if self.sidebar.collapsed || self.sidebar.tab != Tab::Sessions {
             return;
         }
-        if self.reveal_shown(tx) || drawn == self.list_version() || self.list_scroll.at_top() {
-            return;
+        let reveal = self.owed_reveal();
+        let hold = relisted && !self.list_scroll.at_top();
+        match (reveal, hold) {
+            (Some(id), false) => tx.scroll_into_view_in(LIST, row_key(&id)),
+            (reveal, true) => tx.read_elements(move |s: &mut State, elements, tx| {
+                let held = s.held_row(elements).filter(|&held| reveal.as_ref().is_none_or(|id| s.stays_in_view(elements, held, id)));
+                match (held.and_then(|(place, at)| Some((row_key(&s.visible_row(place)?.id), at))), reveal) {
+                    (Some((key, at)), _) => tx.scroll_key_to(key, at),
+                    (None, Some(id)) => tx.scroll_into_view_in(LIST, row_key(&id)),
+                    (None, None) => {}
+                }
+            }),
+            (None, false) => {}
         }
-        tx.read_elements(|s: &mut State, elements, tx| {
-            if let Some((key, at)) = s.held_row(elements) {
-                tx.scroll_key_to(key, at);
-            }
-        });
     }
 
-    /// Scrolls the shown session's row just into view once the Sessions tab lists it, and says whether it did; a
-    /// session the filters leave out owes nothing, and one not listed yet (just created) waits for the list.
-    fn reveal_shown(&mut self, tx: &mut Tx) -> bool {
-        let Some(id) = &self.list_scroll.reveal else { return false };
+    /// Whether the listed order moved since the scroll last followed it.
+    fn reordered(&mut self) -> bool {
+        self.list_scroll.followed = self.list_version;
+        let order: Vec<SessionId> = self.visible().map(|r| r.id.clone()).collect();
+        order != std::mem::replace(&mut self.list_scroll.order, order.clone())
+    }
+
+    /// The shown session's row once the Sessions tab lists it; a session the filters leave out owes nothing, and one not
+    /// listed yet (just created) waits for the list.
+    fn owed_reveal(&mut self) -> Option<SessionId> {
+        let id = self.list_scroll.reveal.as_ref()?;
         let listed = self.visible().any(|r| r.id == *id);
-        if listed {
-            tx.scroll_into_view_in(LIST, row_key(id));
-        } else if self.data.row(id).is_none() {
-            return false;
+        if !listed && self.data.row(id).is_none() {
+            return None;
         }
-        self.list_scroll.reveal = None;
-        listed
+        self.list_scroll.reveal.take().filter(|_| listed)
     }
 
-    /// The row to hold where it was drawn, and its offset from the viewport's top, when Rune's own anchor (the first
-    /// row shown that is still listed) would not hold the rows being read.
-    fn held_row(&self, drawn: &[ElementInfo]) -> Option<(String, f32)> {
+    /// The row to hold where it was drawn, and its offset from the viewport's top: an animated reorder skips Rune's own
+    /// anchor, so a run of shown rows is held even when it starts at the first shown row.
+    fn held_row(&self, drawn: &[ElementInfo]) -> Option<(usize, f32)> {
         let [left, top, w, h] = drawn.iter().find(|e| !e.exiting && e.key.as_deref() == Some(LIST))?.rect;
         let mut rows: Vec<(&str, f32, f32)> = drawn
             .iter()
@@ -95,15 +110,27 @@ impl State {
         let listed: Vec<(usize, f32, bool)> =
             rows.iter().filter_map(|&(id, y, rh)| Some((*at.get(id)?, y - top, y + rh > top && y < top + h))).collect();
         let places: Vec<(usize, bool)> = listed.iter().map(|&(place, _, shown)| (place, shown)).collect();
-        let (place, y, _) = listed.get(held_index(&places)?)?;
-        Some((row_key(&self.visible_row(*place)?.id), *y))
+        let &(place, y, _) = listed.get(held_index(&places)?)?;
+        Some((place, y))
+    }
+
+    /// Whether `id`'s row lies whole in view once the row at `place` is held `at` below the viewport's top, from the
+    /// drawn heights of the rows between them; a row not drawn yet counts as out of view.
+    fn stays_in_view(&self, drawn: &[ElementInfo], (place, at): (usize, f32), id: &SessionId) -> bool {
+        let Some(opened) = self.visible().position(|r| r.id == *id) else { return false };
+        let live = |key: &str| drawn.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let height = |p: usize| live(&row_key(&self.visible_row(p)?.id)).map(|r| r[3]);
+        let span: Option<f32> = (place.min(opened)..place.max(opened)).map(height).sum();
+        let (Some(span), Some(rh), Some([_, _, _, h])) = (span, height(opened), live(LIST)) else { return false };
+        let y = if opened >= place { at + span } else { at - span };
+        y >= -0.5 && y + rh <= h + 0.5
     }
 }
 
 const ROW: &str = "session:";
 
 /// Of the mounted rows in drawn order (new place, shown), the first shown row of the run still together in the new
-/// order with the most shown rows; off-screen rows join runs and break ties, so one row leaving splits nothing.
+/// order with the most shown rows (off-screen rows join runs and break ties); a lone first shown row holds nothing.
 fn held_index(rows: &[(usize, bool)]) -> Option<usize> {
     let mut runs: Vec<(usize, usize, Option<usize>)> = Vec::new();
     let mut ends: HashMap<usize, usize> = HashMap::new();
@@ -123,8 +150,9 @@ fn held_index(rows: &[(usize, bool)]) -> Option<usize> {
         ends.insert(place, run);
     }
     let best = runs.iter().filter_map(|&(seen, len, first)| Some((seen, len, first?))).max_by(|a, b| (a.0, a.1, b.2).cmp(&(b.0, b.1, a.2)));
+    let (seen, _, first) = best?;
     let first_shown = rows.iter().position(|r| r.1)?;
-    best.map(|(_, _, first)| first).filter(|&first| first != first_shown)
+    (seen >= 2 || first != first_shown).then_some(first)
 }
 
 #[cfg(test)]
@@ -139,12 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn rows_that_shift_together_leave_rune_its_own_anchor() {
-        assert_eq!(held(&[(10, false), (11, true), (12, true), (13, true)]), None, "a row landed above");
-        assert_eq!(held(&[(8, false), (9, true), (10, true)]), None, "a row left above");
-        assert_eq!(held(&[(5, true), (6, true), (0, true), (7, true)]), None, "a row left from between its neighbours");
-        assert_eq!(held(&[(3, true), (4, true), (9, true), (10, true)]), None, "rows landed in between: the first run wins the tie");
-        assert_eq!(held(&[(4, true), (2, true), (7, true)]), None, "a reshuffle holds nothing better");
+    fn rows_that_shift_together_hold_their_first_shown_row() {
+        assert_eq!(held(&[(10, false), (11, true), (12, true), (13, true)]), Some(1), "a row landed above");
+        assert_eq!(held(&[(8, false), (9, true), (10, true)]), Some(1), "a row left above");
+        assert_eq!(held(&[(30, false), (4, true), (5, true), (6, true)]), Some(1), "a row above settled below");
+        assert_eq!(held(&[(5, true), (6, true), (0, true), (7, true)]), Some(0), "a row left from between its neighbours");
+        assert_eq!(held(&[(3, true), (4, true), (9, true), (10, true)]), Some(0), "rows landed in between: the first run wins the tie");
+        assert_eq!(held(&[(4, true), (2, true), (7, true)]), None, "a reshuffle holds nothing");
         assert_eq!(held(&[]), None, "every shown row gone");
         assert_eq!(held(&[(3, false), (4, false)]), None, "no row shown");
     }
@@ -154,7 +183,7 @@ mod tests {
         assert_eq!(held(&[(1, true), (2, true), (9, true), (5, true), (6, true), (7, true)]), Some(3));
         assert_eq!(held(&[(4, false), (5, false), (6, false), (0, true), (20, true)]), None, "a run off screen holds nothing");
         let peeking = [(1, false), (2, true), (3, true), (4, true), (6, true), (7, false), (8, false), (9, false), (10, false)];
-        assert_eq!(held(&peeking), None, "rows shown outvote rows mounted off screen");
+        assert_eq!(held(&peeking), Some(1), "rows shown outvote rows mounted off screen");
         let promoted = [(0, false), (1, false), (2, false), (3, true), (20, true), (21, true)];
         assert_eq!(held(&promoted), Some(4), "two rows shown beat one shown with three off screen");
     }
