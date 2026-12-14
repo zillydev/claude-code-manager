@@ -10,8 +10,10 @@ use super::filter::{Column, Filters, Sort, range};
 use super::lineage::child_counts;
 use super::paths::{abbreviate, absolute, expand, recent_folders, recent_matching};
 use super::projects::{ProjectChoice, ProjectGroup, ProjectPick, choices, groups, matching, offered, pick_label};
+use super::tier::{self, Tier};
 use super::time::{DAY_MS, HOUR_MS, MINUTE_MS, TimeWindow, ago};
 use super::unread::{is_unread, seed};
+use crate::tokens::glyphs::Status;
 
 const HOME: Option<&str> = Some("/Users/me");
 const NOW: i64 = 1_800_000_000_000;
@@ -118,6 +120,46 @@ fn sorts_order_the_admitted_rows_and_ties_stay_newest_first() {
     assert_eq!(by(Column::Tokens, true), [4, 3, 2, 1], "a tie keeps the order it came in");
     assert_eq!(by(Column::Tokens, false), [1, 2, 4, 3], "either way");
     assert_eq!(by(Column::Project, false), [2, 4, 3, 1]);
+}
+
+#[test]
+fn each_status_falls_in_its_tier_and_tiers_run_waiting_unread_running_then_the_rest() {
+    let tiers = [Status::Running, Status::Waiting, Status::Unread, Status::Idle].map(Tier::of);
+    assert_eq!(tiers, [Tier::Running, Tier::Waiting, Tier::Unread, Tier::Other]);
+    let mut sorted = tiers;
+    sorted.sort();
+    assert_eq!(sorted, [Tier::Waiting, Tier::Unread, Tier::Running, Tier::Other]);
+}
+
+#[test]
+fn rows_group_by_tier_and_every_sort_orders_them_within_each_tier() {
+    let rows: Vec<SessionRow> = (1..=8).map(|n| row(n, &format!("p{}", 9 - n), None, Provider::Claude, i64::from(n) * HOUR_MS)).collect();
+    // Two rows per tier, interleaved so no sort happens to group them already.
+    let tier_of = |at: usize| [Tier::Other, Tier::Running, Tier::Waiting, Tier::Unread][at % 4];
+    let meta = MetaDoc::default();
+    for column in Column::ALL {
+        for descending in [true, false] {
+            let sort = Sort { column, descending };
+            let mut sorted: Vec<usize> = (0..rows.len()).collect();
+            sort.order(&mut sorted, &rows, &meta);
+            let mut grouped = sorted.clone();
+            tier::group(&mut grouped, tier_of);
+            let tiers: Vec<Tier> = grouped.iter().map(|&at| tier_of(at)).collect();
+            assert!(tiers.is_sorted(), "{sort:?}: {tiers:?}");
+            for tier in [Tier::Waiting, Tier::Unread, Tier::Running, Tier::Other] {
+                let within = |at: &[usize]| at.iter().copied().filter(|&i| tier_of(i) == tier).collect::<Vec<_>>();
+                assert_eq!(within(&grouped), within(&sorted), "{sort:?} orders {tier:?}");
+            }
+        }
+    }
+    let updated = |descending: bool| {
+        let mut at: Vec<usize> = (0..rows.len()).collect();
+        Sort { column: Column::Updated, descending }.order(&mut at, &rows, &meta);
+        tier::group(&mut at, tier_of);
+        at.iter().map(|i| i + 1).collect::<Vec<_>>()
+    };
+    assert_eq!(updated(true), [3, 7, 4, 8, 2, 6, 1, 5], "newest first within each tier");
+    assert_eq!(updated(false), [7, 3, 8, 4, 6, 2, 5, 1], "oldest first within each tier");
 }
 
 #[test]

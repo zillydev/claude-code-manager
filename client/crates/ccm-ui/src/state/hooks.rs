@@ -35,6 +35,7 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         s.shared.focused(&s.key);
         s.shared.send(Command::WindowFocused { key: s.key.to_string() });
         s.chat_refocused();
+        s.hold_active();
         s.seen_active();
     } else {
         s.shared.send(Command::WindowBlurred { key: s.key.to_string() });

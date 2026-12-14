@@ -65,6 +65,7 @@ pub use turn_menu::{TurnAction, TurnMenu};
 pub use windows::{poll, setup};
 
 use crate::list::filter::last_turn_ms;
+use crate::list::tier::{self, Tier};
 use crate::list::{Filters, Sort};
 
 /// `Event::Failed`'s `what` for Open in Zed.
@@ -122,6 +123,8 @@ pub struct State {
     /// `data.rows`' indices the filters admit, in list order, and a count of its changes for the virtual list.
     visible: Vec<usize>,
     list_version: u64,
+    /// The open session, unread when it opened or its window came to the front: reading it leaves it among the unread.
+    held: Option<SessionId>,
     pub list_scroll: session_list::ListScroll,
     /// The open session's transcript: its view, turns, rows, folds and scroll.
     transcript: TranscriptView,
@@ -178,6 +181,7 @@ impl State {
             focus: KeyFocus::Body,
             visible: Vec::new(),
             list_version: 0,
+            held: None,
             list_scroll: session_list::ListScroll::default(),
             transcript: TranscriptView::default(),
             link_refused: None,
@@ -335,7 +339,10 @@ impl State {
                 self.rebuild_rows();
             }
             self.chat_shown(was);
+            self.held = None;
+            self.hold_active();
             self.seen_active();
+            self.regroup();
         }
     }
 
@@ -362,9 +369,31 @@ impl State {
         self.shared.backend().shutdown();
     }
 
-    /// The rows the filters admit, in the sort's order; a picked row the filters hide leaves the selection. With a time
-    /// filter set, the list is due again when the first listed row ages out of it.
+    /// The rows the filters admit, grouped by tier in the sort's order; a picked row the filters hide leaves the
+    /// selection. With a time filter set, the list is due again when the first listed row ages out of it.
     fn relist(&mut self) {
+        self.list(true);
+    }
+
+    /// `relist` after a status moved: an unchanged order leaves the list as drawn.
+    fn regroup(&mut self) {
+        self.list(false);
+    }
+
+    /// A user's re-sort or filter: the open session leaves the unread for its true tier.
+    fn resort(&mut self) {
+        self.held = None;
+        self.relist();
+    }
+
+    fn list(&mut self, always: bool) {
+        let unheld = |id: &SessionId| {
+            Some(id) != self.active.as_ref()
+                || self.data.row(id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running))
+        };
+        if self.held.as_ref().is_some_and(unheld) {
+            self.held = None;
+        }
         let (rows, meta, now) = (&self.data.rows, &self.data.meta, self.shared.now_ms());
         let mut visible: Vec<usize> =
             rows.iter().enumerate().filter(|(_, r)| self.filters.admits(r, meta, now)).map(|(at, _)| at).collect();
@@ -373,9 +402,31 @@ impl State {
             .window
             .and_then(|w| visible.iter().filter_map(|&at| rows.get(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
         self.sort.order(&mut visible, rows, meta);
+        tier::group(&mut visible, |at| rows.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
+        if !always && visible == self.visible {
+            return;
+        }
         let shown: BTreeSet<&SessionId> = visible.iter().filter_map(|&at| rows.get(at)).map(|r| &r.id).collect();
         self.selection.retain(|id| shown.contains(id));
         self.visible = visible;
         self.list_version += 1;
+    }
+
+    /// Holds the open session among the unread while it reads as unread, before it is marked read.
+    fn hold_active(&mut self) {
+        if let Some(id) = self.active.as_ref().filter(|id| self.data.row(id).is_some_and(|r| self.status_tier(r) == Tier::Unread)) {
+            self.held = Some(id.clone());
+        }
+    }
+
+    fn tier_of(&self, row: &SessionRow) -> Tier {
+        match self.status_tier(row) {
+            Tier::Other if self.held.as_ref() == Some(&row.id) => Tier::Unread,
+            live => live,
+        }
+    }
+
+    fn status_tier(&self, row: &SessionRow) -> Tier {
+        Tier::of(status(row, self.data.activity_of(&row.id), self.data.unread(row)))
     }
 }

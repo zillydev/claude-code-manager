@@ -60,49 +60,49 @@ impl State {
 
     /// The name box changed: the list follows.
     pub fn filters_changed(&mut self) {
-        self.relist();
+        self.resort();
     }
 
     pub fn set_provider(&mut self, provider: Option<Provider>) {
         self.filters.provider = provider;
-        self.relist();
+        self.resort();
     }
 
     pub fn set_project(&mut self, project: Option<ProjectPick>) {
         self.filters.project = project;
         self.default_unchecked = false;
-        self.relist();
+        self.resort();
     }
 
     pub fn toggle_tag(&mut self, tag: &str) {
         if !self.filters.tags.remove(tag) {
             self.filters.tags.insert(tag.to_owned());
         }
-        self.relist();
+        self.resort();
     }
 
     pub fn set_window(&mut self, window: Option<TimeWindow>) {
         self.filters.window = window;
-        self.relist();
+        self.resort();
     }
 
     /// A press on the sort header's `column`.
     pub fn sort_by(&mut self, column: Column) {
         self.sort = self.sort.pressed(column);
-        self.relist();
+        self.resort();
     }
 
     /// The name box's ✕: its text gone and the field focused, the other filters kept.
     pub fn clear_filter_text(&mut self) {
         self.filters.text.clear();
         self.filters.text.focused = true;
-        self.relist();
+        self.resort();
     }
 
     /// The ✕: every filter off, the name box emptied.
     pub fn clear_filters(&mut self) {
         self.filters.clear();
-        self.relist();
+        self.resort();
     }
 
     /// The one folder the project filter names, which Open in Zed opens.
