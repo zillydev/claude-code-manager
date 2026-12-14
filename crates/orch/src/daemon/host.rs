@@ -333,10 +333,13 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
             ]
         }
         ChatEvent::Exit { exit } => {
+            // The stderr tail keeps blank lines, so a trailing one must not stand in for the reason.
             let why = exit
                 .stderr_tail
-                .last()
-                .cloned()
+                .iter()
+                .map(|line| line.trim())
+                .rfind(|line| !line.is_empty())
+                .map(str::to_owned)
                 .or_else(|| exit.code.map(|c| format!("exit status {c}")));
             vec![Fact::Exit {
                 closed: exit.closed,
@@ -354,5 +357,49 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
         | ChatEvent::ToolDone { .. }
         | ChatEvent::Settled { .. } => vec![Fact::Wire],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ccm_domain::backend::chat::HostExit;
+
+    use super::*;
+
+    fn exit_why(code: Option<i32>, stderr: &[&str]) -> Option<String> {
+        let exit = HostExit {
+            code,
+            stderr_tail: stderr.iter().map(|l| (*l).to_owned()).collect(),
+            closed: false,
+            at_start: false,
+            during_turn: true,
+            spawn_failed: false,
+        };
+        match facts(ChatEvent::Exit { exit }).as_slice() {
+            [Fact::Exit { why, .. }] => why.clone(),
+            other => panic!("one Exit fact, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn exit_why_skips_trailing_blank_stderr_lines() {
+        assert_eq!(
+            exit_why(Some(1), &["boom: bad config", "", "   \t"]),
+            Some("boom: bad config".to_owned())
+        );
+        assert_eq!(
+            exit_why(Some(1), &["  padded  ", " "]),
+            Some("padded".to_owned())
+        );
+    }
+
+    #[test]
+    fn exit_why_falls_back_to_exit_status_when_stderr_is_blank() {
+        assert_eq!(
+            exit_why(Some(3), &["", "  ", "\t"]),
+            Some("exit status 3".to_owned())
+        );
+        assert_eq!(exit_why(Some(3), &[]), Some("exit status 3".to_owned()));
+        assert_eq!(exit_why(None, &["", " "]), None);
     }
 }
