@@ -271,3 +271,54 @@ fn claude_file(root: &Path, session: &SessionId) -> Option<PathBuf> {
     let projects = std::fs::read_dir(root.join("projects")).ok()?;
     projects.filter_map(Result::ok).map(|project| project.path().join(&name)).find(|file| file.is_file())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::real::{RealConfig, host_kit};
+    use ccm_domain::backend::settings::Config;
+
+    #[test]
+    fn hosted_clis_pass_only_explicit_store_overrides_as_absolute_paths() -> Result<(), Box<dyn std::error::Error>> {
+        // Isolate the caller's cwd and process environment from parallel tests.
+        const CHILD: &str = "CCM_TEST_HOSTED_ROOTS";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir()?;
+            for explicit in [false, true] {
+                let mut test = std::process::Command::new(std::env::current_exe()?);
+                test.args(["--exact", std::thread::current().name().ok_or("unnamed test")?])
+                    .current_dir(dir.path())
+                    .env_clear()
+                    .env(CHILD, "1")
+                    .env("HOME", dir.path().join("home"))
+                    .env("CCM_AGY_HOME", "sandbox")
+                    .env("CODEX_HOME", "codex")
+                    .env("CLAUDE_CONFIG_DIR", "");
+                if explicit {
+                    test.env("CCM_AGY_ROOT", "store").env("CLAUDE_CONFIG_DIR", "claude");
+                }
+                let output = test.output()?;
+                assert!(output.status.success(), "{output:?}");
+            }
+            return Ok(());
+        }
+
+        let caller = std::env::current_dir()?;
+        let cfg = RealConfig::from_env()?;
+        let launch = host_kit(&cfg, &Config::default(), "test").launch;
+        let session = SessionId::new("test")?;
+        let explicit = std::env::var_os("CCM_AGY_ROOT").is_some();
+        for provider in [Provider::Agy, Provider::Claude, Provider::Codex] {
+            let spec = launch.spec(provider, &session, &caller.join("project"), &Wants::default(), true)?;
+            let path = |key: &str| spec.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| PathBuf::from(v));
+            assert_eq!(path("CCM_AGY_HOME"), Some(caller.join("sandbox")), "{provider:?}");
+            assert_eq!(path("CODEX_HOME"), Some(caller.join("codex")), "{provider:?}");
+            assert_eq!(path("CCM_AGY_ROOT"), explicit.then(|| caller.join("store")), "{provider:?}");
+            assert_eq!(path("CLAUDE_CONFIG_DIR"), explicit.then(|| caller.join("claude")), "{provider:?}");
+            if provider == Provider::Agy {
+                assert_eq!(path("HOME"), path("CCM_AGY_HOME"));
+            }
+        }
+        Ok(())
+    }
+}

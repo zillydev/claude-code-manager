@@ -15,15 +15,24 @@ use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCa
 use crate::util::lock;
 use crate::{agy, claude, codex};
 
+use super::config::RealConfig;
+
 /// Where a CLI is looked for once the login PATH has none (`~` is the user's home).
 pub const FALLBACK_DIRS: [&str; 3] = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
 /// What the shell keeps about itself rather than the user's settings: never handed on from the probe.
 const SHELL_STATE: [&str; 4] = ["_", "OLDPWD", "PWD", "SHLVL"];
 
+type StoreRoot = (&'static str, fn(&RealConfig) -> Option<&Path>);
+
 /// Where the CLIs keep their sessions, which the app resolved for itself (`RealConfig`'s roots): a login export of
 /// another would have a Dock-launched CLI write sessions outside the folders the app watches.
-const STORE_ROOTS: [&str; 4] = ["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "CODEX_HOME"];
+pub(super) const STORE_ROOTS: [StoreRoot; 4] = [
+    ("CLAUDE_CONFIG_DIR", |cfg| cfg.claude_config_dir.as_deref()),
+    ("CCM_AGY_ROOT", |cfg| Some(&cfg.agy_root)),
+    ("CCM_AGY_HOME", |cfg| cfg.agy_home.as_deref().ok().or(cfg.home.as_deref())),
+    ("CODEX_HOME", |cfg| Some(&cfg.codex_root)),
+];
 
 /// The prefixes of the other provider's settings and credentials: a login export of one CLI's key never reaches the other.
 fn foreign_prefixes(provider: Provider) -> &'static [&'static str] {
@@ -108,7 +117,7 @@ pub fn login_extras(login: &[(String, String)], provider: Provider, inherited: i
     login
         .iter()
         .filter(|(k, _)| k != "PATH" && !SHELL_STATE.contains(&k.as_str()) && !SESSION_MARKERS.contains(&k.as_str()))
-        .filter(|(k, _)| !STORE_ROOTS.contains(&k.as_str()) && !foreign.iter().any(|p| k.starts_with(p)))
+        .filter(|(k, _)| !STORE_ROOTS.iter().any(|(key, _)| k == key) && !foreign.iter().any(|p| k.starts_with(p)))
         .filter(|(k, _)| !own.contains(&k.as_str()) && !inherited(k))
         .cloned()
         .collect()

@@ -18,7 +18,7 @@ use crate::util::lock;
 use super::catalog::Catalog;
 use super::config::RealConfig;
 use super::poller::Status;
-use super::programs::{Programs, RealFactory, scrubbed};
+use super::programs::{Programs, RealFactory, STORE_ROOTS, scrubbed};
 use super::views::Views;
 use super::watch::{HostWatch, Wake, Windows};
 use super::zone::OffsetAt;
@@ -192,8 +192,20 @@ fn configure(programs: &Programs, launch: &mut Launch, settings: &Config) {
 /// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox), Codex on the
 /// home discovery reads. Programs are found per start (`RealFactory`).
 fn launch(cfg: &RealConfig, owner: &str) -> Launch {
-    let env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
-    let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: Vec::new(), env_remove: env_remove.clone() };
+    let mut env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
+    // Nested ccm commands run in the project. Only explicit overrides travel with them, so a default Agy store stays implicit.
+    let mut env = Vec::new();
+    for (key, resolved) in STORE_ROOTS {
+        if std::env::var_os(key).is_none_or(|v| v.is_empty()) {
+            continue;
+        }
+        if let Some(path) = resolved(cfg) {
+            env.push((key.to_owned(), path.display().to_string()));
+        } else {
+            env_remove.push(key.to_owned());
+        }
+    }
+    let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: env.clone(), env_remove: env_remove.clone() };
     let mut agy = cli("agy");
     if cfg.agy_sandboxed() {
         agy.env.push((crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into()));

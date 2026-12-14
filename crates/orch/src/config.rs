@@ -176,6 +176,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relative_env_roots_in_daemon_config() -> Result<(), Box<dyn std::error::Error>> {
+        // Give from_env its own cwd and environment without changing either for parallel tests.
+        const CHILD: &str = "CCM_TEST_ROOTS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir()?;
+            let sandbox = OrchConfig::in_dir(dir.path());
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    std::thread::current().name().ok_or("unnamed test")?,
+                ])
+                .current_dir(dir.path())
+                .env_clear()
+                .env(CHILD, "1")
+                .env("HOME", dir.path().join("home"))
+                .env("CCM_ORCH_RUNTIME_DIR", sandbox.runtime_dir)
+                .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", sandbox.config_dir)
+                .env("CLAUDE_CONFIG_DIR", "claude")
+                .env("CODEX_HOME", "codex")
+                .env("CCM_AGY_ROOT", "store")
+                .env("CCM_AGY_HOME", "sandbox")
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            return Ok(());
+        }
+
+        let cwd = std::env::current_dir()?;
+        let cfg = OrchConfig::from_env()?;
+        assert_eq!(cfg.claude_root, cwd.join("claude"));
+        assert_eq!(cfg.claude_config_dir.as_ref(), Some(&cfg.claude_root));
+        assert_eq!(cfg.codex_root, cwd.join("codex"));
+        assert_eq!(cfg.agy_home, Ok(cwd.join("sandbox")));
+        assert_eq!(cfg.agy_root, cwd.join("store"));
+
+        let reader = claude_code_manager_core::store::paths::Roots::from_env()?;
+        assert_eq!(reader.claude, Some(cfg.claude_root));
+        assert_eq!(reader.agy, Some(cfg.agy_root));
+        assert_eq!(reader.codex, Some(cfg.codex_root));
+        Ok(())
+    }
+
+    #[test]
     fn a_moved_runtime_dir_takes_its_state_with_it_unless_the_state_dir_is_named() {
         let env = |vars: &'static [(&'static str, &'static str)]| {
             move |k: &str| {

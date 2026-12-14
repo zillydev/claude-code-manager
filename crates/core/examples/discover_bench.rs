@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     }
     let iterations: usize = positional.first().map(|a| a.parse()).transpose()?.unwrap_or(2);
     let mode = positional.get(1).cloned().unwrap_or_else(|| "all".into());
-    let env = Roots::from_env();
+    let env = Roots::from_env()?;
     let roots = match mode.as_str() {
         "all" => env,
         "claude" => Roots { claude: env.claude, ..Roots::default() },

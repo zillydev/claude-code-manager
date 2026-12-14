@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -23,16 +25,18 @@ pub fn label_from_cwd(cwd: &str) -> String {
         .unwrap_or_else(|| cwd.to_string())
 }
 
+// Children start in the project directory. Anchor overrides at the caller even when the store doesn't exist yet.
+fn root_override(value: Option<OsString>) -> io::Result<Option<PathBuf>> {
+    value.filter(|v| !v.is_empty()).map(std::path::absolute).transpose()
+}
+
 /// Default Claude root: `$CLAUDE_CONFIG_DIR` when set and non-empty (as the `claude` CLI does), else `~/.claude`.
-pub fn default_claude_root() -> Option<PathBuf> {
+pub fn default_claude_root() -> io::Result<Option<PathBuf>> {
     claude_root_from(std::env::var_os("CLAUDE_CONFIG_DIR"), dirs::home_dir())
 }
 
-pub fn claude_root_from(config_dir: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    match config_dir {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => home.map(|h| h.join(".claude")),
-    }
+pub fn claude_root_from(config_dir: Option<OsString>, home: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
+    Ok(root_override(config_dir)?.or_else(|| home.map(|h| h.join(".claude"))))
 }
 
 /// Names the directory ccm keeps its caches in, overriding the OS cache dir.
@@ -81,8 +85,8 @@ pub struct Roots {
 
 impl Roots {
     /// Every provider at its default root.
-    pub fn from_env() -> Roots {
-        Roots { claude: default_claude_root(), agy: default_agy_root(), codex: default_codex_root() }
+    pub fn from_env() -> io::Result<Roots> {
+        Ok(Roots { claude: default_claude_root()?, agy: default_agy_root()?, codex: default_codex_root()? })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -91,20 +95,17 @@ impl Roots {
 }
 
 /// Default Codex CLI root: `$CODEX_HOME` when set and non-empty (as the `codex` CLI does), else `~/.codex`.
-pub fn default_codex_root() -> Option<PathBuf> {
+pub fn default_codex_root() -> io::Result<Option<PathBuf>> {
     codex_root_from(std::env::var_os("CODEX_HOME"), dirs::home_dir())
 }
 
-pub fn codex_root_from(root: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    match root {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => home.map(|h| h.join(".codex")),
-    }
+pub fn codex_root_from(root: Option<OsString>, home: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
+    Ok(root_override(root)?.or_else(|| home.map(|h| h.join(".codex"))))
 }
 
 /// `CCM_AGY_ROOT` selects the store directly. Otherwise Agy writes under `CCM_AGY_HOME` or the user's home.
-pub fn default_agy_root() -> Option<PathBuf> {
-    AgyOverrides::from_env(|key| std::env::var_os(key)).store(dirs::home_dir().as_deref())
+pub fn default_agy_root() -> io::Result<Option<PathBuf>> {
+    Ok(AgyOverrides::from_env(|key| std::env::var_os(key))?.store(dirs::home_dir().as_deref()))
 }
 
 pub struct AgyOverrides {
@@ -113,9 +114,8 @@ pub struct AgyOverrides {
 }
 
 impl AgyOverrides {
-    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
-        let path = |key: &str| var(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Self { root: path("CCM_AGY_ROOT"), home: path("CCM_AGY_HOME") }
+    pub fn from_env(var: impl Fn(&str) -> Option<OsString>) -> io::Result<Self> {
+        Ok(Self { root: root_override(var("CCM_AGY_ROOT"))?, home: root_override(var("CCM_AGY_HOME"))? })
     }
 
     /// A reader restricted to explicitly named providers passes no fallback home.
@@ -254,18 +254,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_root_prefers_config_dir() {
-        assert_eq!(claude_root_from(Some("/sb".into()), Some("/h".into())), Some("/sb".into()));
+    fn relative_env_roots_use_the_callers_directory_even_before_creation() -> io::Result<()> {
+        let cwd = std::env::current_dir()?;
+        assert_eq!(claude_root_from(Some("claude".into()), None)?, Some(cwd.join("claude")));
+        assert_eq!(codex_root_from(Some("codex".into()), None)?, Some(cwd.join("codex")));
+        let agy = AgyOverrides::from_env(|key| match key {
+            "CCM_AGY_ROOT" => Some("store".into()),
+            "CCM_AGY_HOME" => Some("sandbox".into()),
+            _ => None,
+        })?;
+        assert_eq!(agy.home, Some(cwd.join("sandbox")));
+        assert_eq!(agy.store(None), Some(cwd.join("store")));
+        Ok(())
     }
 
     #[test]
-    fn claude_root_falls_back_to_home() {
-        assert_eq!(claude_root_from(None, Some("/h".into())), Some("/h/.claude".into()));
-    }
-
-    #[test]
-    fn claude_root_ignores_empty_config_dir() {
-        assert_eq!(claude_root_from(Some("".into()), Some("/h".into())), Some("/h/.claude".into()));
+    fn claude_root_prefers_config_dir_and_ignores_an_empty_one() -> io::Result<()> {
+        assert_eq!(claude_root_from(Some("/sb".into()), Some("/h".into()))?, Some("/sb".into()));
+        assert_eq!(claude_root_from(None, Some("/h".into()))?, Some("/h/.claude".into()));
+        assert_eq!(claude_root_from(Some("".into()), Some("/h".into()))?, Some("/h/.claude".into()));
+        Ok(())
     }
 
     #[test]
@@ -372,24 +380,26 @@ mod tests {
     }
 
     #[test]
-    fn codex_root_prefers_codex_home_and_ignores_an_empty_one() {
-        assert_eq!(codex_root_from(Some("/sb".into()), Some("/h".into())), Some("/sb".into()));
-        assert_eq!(codex_root_from(None, Some("/h".into())), Some("/h/.codex".into()));
-        assert_eq!(codex_root_from(Some("".into()), Some("/h".into())), Some("/h/.codex".into()));
+    fn codex_root_prefers_codex_home_and_ignores_an_empty_one() -> io::Result<()> {
+        assert_eq!(codex_root_from(Some("/sb".into()), Some("/h".into()))?, Some("/sb".into()));
+        assert_eq!(codex_root_from(None, Some("/h".into()))?, Some("/h/.codex".into()));
+        assert_eq!(codex_root_from(Some("".into()), Some("/h".into()))?, Some("/h/.codex".into()));
+        Ok(())
     }
 
     #[test]
-    fn only_explicit_agy_overrides_resolve_without_a_home() {
+    fn only_explicit_agy_overrides_resolve_without_a_home() -> io::Result<()> {
         let store = |root: &str, home: &str| {
             AgyOverrides::from_env(|key| match key {
                 "CCM_AGY_ROOT" => Some(root.into()),
                 "CCM_AGY_HOME" => Some(home.into()),
                 _ => None,
-            }).store(None)
+            }).map(|agy| agy.store(None))
         };
-        assert_eq!(store("", ""), None);
-        assert_eq!(store("", "/sb/home"), Some("/sb/home/.gemini/antigravity-cli".into()));
-        assert_eq!(store("/sb/root", "/sb/home"), Some("/sb/root".into()));
+        assert_eq!(store("", "")?, None);
+        assert_eq!(store("", "/sb/home")?, Some("/sb/home/.gemini/antigravity-cli".into()));
+        assert_eq!(store("/sb/root", "/sb/home")?, Some("/sb/root".into()));
+        Ok(())
     }
 
     #[test]

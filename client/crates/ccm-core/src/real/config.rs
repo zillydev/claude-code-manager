@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use claude_code_manager_core::store::paths::AgyOverrides;
 pub use claude_code_manager_core::store::paths::agy_store;
+use claude_code_manager_core::store::paths::{AgyOverrides, claude_root_from, codex_root_from};
 
 use crate::hosts::{Clock, wall_clock};
 use crate::persist::{ConfigDir, Opener, ZedOpener};
@@ -74,9 +74,11 @@ pub const AGY_HOME_REFUSAL: &str = "This copy of the app keeps its sessions apar
 impl EnvRoots {
     /// Agy always writes under its process HOME. An explicit store needs a separate home to keep launches out of the user's store.
     pub fn resolve(var: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<EnvRoots, String> {
-        let agy = AgyOverrides::from_env(|key| var(key).map(Into::into));
+        let var = |key: &str| var(key).map(Into::into);
+        let error = |e| format!("cannot resolve session roots against the current directory: {e}");
+        let agy = AgyOverrides::from_env(var).map_err(error)?;
         let (home_dir, agy_root) = home.zip(agy.store(home)).ok_or("no home folder (HOME is unset) to find ~/.claude and ~/.gemini in")?;
-        let claude_config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let claude_config_dir = claude_root_from(var("CLAUDE_CONFIG_DIR"), None).map_err(error)?;
         let claude_root = claude_config_dir.clone().unwrap_or_else(|| home_dir.join(".claude"));
         let own_home = agy.home.filter(|h| !same_dir(h, home_dir));
         let agy_home = match (own_home, agy.root) {
@@ -84,7 +86,7 @@ impl EnvRoots {
             (None, Some(_)) => Err(AGY_HOME_REFUSAL.to_owned()),
             (None, None) => Ok(home_dir.to_path_buf()),
         };
-        let codex_root = var("CODEX_HOME").map_or_else(|| home_dir.join(".codex"), PathBuf::from);
+        let codex_root = codex_root_from(var("CODEX_HOME"), None).map_err(error)?.unwrap_or_else(|| home_dir.join(".codex"));
         Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home, codex_root })
     }
 }
@@ -199,6 +201,28 @@ mod tests {
     }
 
     #[test]
+    fn relative_env_roots_anchor_discovery_and_launches_to_the_caller() -> Result<(), Box<dyn std::error::Error>> {
+        let cwd = std::env::current_dir()?;
+        let got = roots(&[("CLAUDE_CONFIG_DIR", "claude"), ("CCM_AGY_HOME", "sandbox"), ("CODEX_HOME", "codex")]);
+        assert_eq!(got.claude_root, cwd.join("claude"));
+        assert_eq!(got.claude_config_dir, Some(got.claude_root));
+        assert_eq!(got.codex_root, cwd.join("codex"));
+        assert_eq!(got.agy_home, Ok(cwd.join("sandbox")));
+        assert_eq!(got.agy_root, agy_store(&cwd.join("sandbox")));
+        let guarded = EnvRoots::resolve(
+            |key| match key {
+                "CCM_AGY_ROOT" => Some("store".into()),
+                "CCM_AGY_HOME" => Some(".".into()),
+                _ => None,
+            },
+            Some(&cwd),
+        )?;
+        assert_eq!(guarded.agy_root, cwd.join("store"));
+        assert_eq!(guarded.agy_home, Err(AGY_HOME_REFUSAL.to_owned()));
+        Ok(())
+    }
+
+    #[test]
     fn codex_home_moves_the_codex_store_discovery_reads() {
         assert_eq!(roots(&[("CODEX_HOME", "/sb/codex")]).codex_root, Path::new("/sb/codex"));
     }
@@ -216,7 +240,8 @@ mod tests {
     }
 
     #[test]
-    fn daemon_and_reader_agree_on_agys_store() -> Result<(), String> {
+    fn daemon_and_reader_agree_on_agys_store() -> Result<(), Box<dyn std::error::Error>> {
+        let cwd = std::env::current_dir()?;
         let home = Path::new("/nohome/u");
         for root in [None, Some(""), Some(" "), Some("/sb/root")] {
             for agy_home in [None, Some(""), Some(" "), Some("/sb/home")] {
@@ -233,8 +258,8 @@ mod tests {
                     _ => "/nohome/u/.gemini/antigravity-cli",
                 };
                 let daemon = EnvRoots::resolve(|key| var(key).map(str::to_owned), Some(home))?;
-                let reader = AgyOverrides::from_env(|key| var(key).map(Into::into)).store(Some(home));
-                assert_eq!(reader.as_deref(), Some(Path::new(expected)), "root={root:?}, home={agy_home:?}");
+                let reader = AgyOverrides::from_env(|key| var(key).map(Into::into))?.store(Some(home));
+                assert_eq!(reader, Some(cwd.join(expected)), "root={root:?}, home={agy_home:?}");
                 assert_eq!(Some(daemon.agy_root), reader, "root={root:?}, home={agy_home:?}");
             }
         }

@@ -520,17 +520,20 @@ fn last_reply(doc: &Doc) -> Option<String> {
 
 /// The roots to read. Naming one root leaves every other provider out unless its root was named too,
 /// by flag or by its environment variable: a fixture root must not pull in the user's real sessions.
-fn roots_from(named_roots: Roots, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Roots {
-    if named_roots.is_empty() {
+fn roots_from(mut roots: Roots, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::io::Result<Roots> {
+    if roots.is_empty() {
         return Roots::from_env();
     }
-    let named = |var: &str| env(var).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let Roots { claude, agy, codex } = named_roots;
-    Roots {
-        claude: claude.or_else(|| named("CLAUDE_CONFIG_DIR")),
-        agy: agy.or_else(|| paths::AgyOverrides::from_env(&env).store(None)),
-        codex: codex.or_else(|| named("CODEX_HOME")),
+    if roots.claude.is_none() {
+        roots.claude = paths::claude_root_from(env("CLAUDE_CONFIG_DIR"), None)?;
     }
+    if roots.agy.is_none() {
+        roots.agy = paths::AgyOverrides::from_env(&env)?.store(None);
+    }
+    if roots.codex.is_none() {
+        roots.codex = paths::codex_root_from(env("CODEX_HOME"), None)?;
+    }
+    Ok(roots)
 }
 
 /// Runs `ccm`. A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session
@@ -549,7 +552,8 @@ pub fn run() -> Result<ExitCode> {
         Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op),
         _ => {}
     }
-    let roots = roots_from(Roots { claude: cli.root, agy: cli.agy_root, codex: cli.codex_root }, |var| std::env::var_os(var));
+    let roots = roots_from(Roots { claude: cli.root, agy: cli.agy_root, codex: cli.codex_root }, |var| std::env::var_os(var))
+        .context("cannot resolve session roots against the current directory")?;
     if roots.is_empty() {
         bail!("could not locate ~/.claude, ~/.gemini/antigravity-cli or ~/.codex (HOME unset?)");
     }
@@ -642,7 +646,26 @@ mod tests {
     }
 
     #[test]
-    fn naming_one_root_leaves_the_other_providers_out() {
+    fn relative_env_roots_alongside_a_flag_use_the_callers_directory() -> Result<()> {
+        let cwd = std::env::current_dir()?;
+        let env = |key: &str| match key {
+            "CLAUDE_CONFIG_DIR" => Some("claude".into()),
+            "CCM_AGY_HOME" => Some("sandbox".into()),
+            "CODEX_HOME" => Some("codex".into()),
+            _ => None,
+        };
+        let flag = Roots { claude: Some("/fx".into()), ..Roots::default() };
+        let roots = roots_from(flag, env)?;
+        assert_eq!(roots.claude, Some("/fx".into()));
+        assert_eq!(roots.agy, Some(paths::agy_store(&cwd.join("sandbox"))));
+        assert_eq!(roots.codex, Some(cwd.join("codex")));
+        let flag = Roots { codex: Some("/fx".into()), ..Roots::default() };
+        assert_eq!(roots_from(flag, env)?.claude, Some(cwd.join("claude")));
+        Ok(())
+    }
+
+    #[test]
+    fn naming_one_root_leaves_the_other_providers_out() -> Result<()> {
         let none = |_: &str| None;
         let all_set = |var: &str| match var {
             "CLAUDE_CONFIG_DIR" => Some("/env/claude".into()),
@@ -651,15 +674,16 @@ mod tests {
             _ => None,
         };
         let r = |c: Option<&str>, a: Option<&str>, x: Option<&str>| Roots { claude: c.map(PathBuf::from), agy: a.map(PathBuf::from), codex: x.map(PathBuf::from) };
-        assert_eq!(roots_from(r(Some("/fx"), None, None), none), r(Some("/fx"), None, None));
-        assert_eq!(roots_from(r(None, Some("/fx"), None), none), r(None, Some("/fx"), None));
-        assert_eq!(roots_from(r(None, None, Some("/fx")), none), r(None, None, Some("/fx")));
-        assert_eq!(roots_from(r(Some("/c"), Some("/a"), Some("/x")), all_set), r(Some("/c"), Some("/a"), Some("/x")), "a flag outranks the variable");
+        assert_eq!(roots_from(r(Some("/fx"), None, None), none)?, r(Some("/fx"), None, None));
+        assert_eq!(roots_from(r(None, Some("/fx"), None), none)?, r(None, Some("/fx"), None));
+        assert_eq!(roots_from(r(None, None, Some("/fx")), none)?, r(None, None, Some("/fx")));
+        assert_eq!(roots_from(r(Some("/c"), Some("/a"), Some("/x")), all_set)?, r(Some("/c"), Some("/a"), Some("/x")), "a flag outranks the variable");
         // Another root named by its variable is a root someone chose, so it is read.
-        assert_eq!(roots_from(r(Some("/fx"), None, None), all_set), r(Some("/fx"), Some("/env/agy"), Some("/env/codex")));
-        assert_eq!(roots_from(r(None, None, Some("/fx")), all_set), r(Some("/env/claude"), Some("/env/agy"), Some("/fx")));
+        assert_eq!(roots_from(r(Some("/fx"), None, None), all_set)?, r(Some("/fx"), Some("/env/agy"), Some("/env/codex")));
+        assert_eq!(roots_from(r(None, None, Some("/fx")), all_set)?, r(Some("/env/claude"), Some("/env/agy"), Some("/fx")));
         let empty = |_: &str| Some("".into());
-        assert_eq!(roots_from(r(None, None, Some("/fx")), empty), r(None, None, Some("/fx")));
+        assert_eq!(roots_from(r(None, None, Some("/fx")), empty)?, r(None, None, Some("/fx")));
+        Ok(())
     }
 
     #[test]
