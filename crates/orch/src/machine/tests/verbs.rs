@@ -5,7 +5,7 @@ use ccm_domain::backend::request::{Answer, RequestAnswer};
 use ccm_domain::session::Provider;
 
 use super::super::record::{Entry, Recovered};
-use super::super::{Effect, Fact, HostCmd, Input};
+use super::super::{Effect, Fact, HostCmd, Input, Outcome};
 use super::{Rig, choose, exit, model, permission, question, send};
 use crate::protocol::{AnswerSpec, Request, Response, SendAction, State, Wake, code};
 
@@ -393,6 +393,78 @@ fn a_crashed_host_fails_the_wait_and_the_next_send_resumes_it_cold() {
             | Some(Effect::Reply { .. })
     ));
     assert_eq!(r.state(&s), State::Starting);
+}
+
+#[test]
+fn a_host_that_dies_mid_turn_reports_the_turns_failure_with_its_exit() {
+    let why = "Requested entity was not found; exit 1";
+    for parked in [false, true] {
+        let mut r = Rig::new();
+        let s = r.spawned(Provider::Agy, None);
+        if parked {
+            r.fact(&s, Fact::Card(question("q1")));
+        }
+        let w = (!parked).then(|| r.wait(&[&s], |_| {}));
+        r.fact(
+            &s,
+            Fact::Failure {
+                message: "Requested entity was not found".into(),
+            },
+        );
+        r.fact(&s, exit(false));
+        assert_eq!(
+            r.m.session(&s).unwrap().outcome,
+            Outcome::HostDied(why.into()),
+            "parked: {parked}"
+        );
+        if let Some(w) = w {
+            let report = r.report(w).unwrap();
+            assert_eq!(report.sessions[0].wake, Wake::HostDied);
+            assert_eq!(report.sessions[0].failure.as_deref(), Some(why));
+        }
+    }
+}
+
+#[test]
+fn a_host_that_dies_between_turns_never_reports_an_earlier_turns_failure() {
+    // A detached Agy request can open (and settle) a card after the turn ended, with no new turn begun.
+    for interrupted in [true, false] {
+        for (card, gone) in [(false, false), (true, false), (true, true)] {
+            let mut r = Rig::new();
+            let s = r.spawned(Provider::Agy, None);
+            r.fact(
+                &s,
+                Fact::Failure {
+                    message: "stale".into(),
+                },
+            );
+            r.fact(
+                &s,
+                Fact::TurnEnded {
+                    ok: false,
+                    interrupted,
+                    text: None,
+                },
+            );
+            if card {
+                r.fact(&s, Fact::Card(question("q1")));
+            }
+            if gone {
+                r.fact(
+                    &s,
+                    Fact::CardGone {
+                        request: "q1".into(),
+                    },
+                );
+            }
+            r.fact(&s, exit(false));
+            assert_eq!(
+                r.m.session(&s).unwrap().outcome,
+                Outcome::HostDied("exit 1".into()),
+                "interrupted: {interrupted}, card: {card}, gone: {gone}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -319,6 +319,12 @@ impl Session {
         self.cards.clear();
         (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
         let mut why = why.unwrap_or_else(|| "the CLI exited".to_owned());
+        // `failure` outlives its turn until the next begins: only a turn still open (no outcome yet) owns it.
+        if self.outcome == Outcome::None
+            && let Some(failure) = &self.failure
+        {
+            why = format!("{failure}; {why}");
+        }
         if !closed && self.waiting > 0 {
             why.push_str(&format!(
                 "; {} queued prompt(s) never ran: send them again",

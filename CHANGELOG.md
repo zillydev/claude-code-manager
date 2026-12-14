@@ -27,6 +27,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **A quick reply leaves the unread group.** When you open an unread session and send a prompt, its row settles below running sessions even if the reply finishes before the sidebar redraws.
 - **`ccm session wait` reports Antigravity’s error message** when a turn fails. The session journal keeps the same message.
+- **`ccm session wait` keeps a turn's error when its CLI exits mid-turn.** For example, if Antigravity quits while waiting to retry a “Requested entity was not found” error, the report shows that error before the exit status (`Requested entity was not found; exit status 1`), not just the exit status. An earlier turn's error never shows up on a later exit.
 - **`ccm session read` finds Antigravity sessions started with `CCM_AGY_HOME` alone.** An explicit `CCM_AGY_ROOT` still takes precedence.
 - **A scrolled sidebar keeps your place when sessions move around you.** When a session in or above the view gets a new reply, starts waiting on you, or settles back among the rest after you had it open unread, and when you change a filter or reverse a sort, the sessions you were reading stay where they are instead of the list jumping. A session you open at the bottom edge stays fully in view.
 - **Antigravity automatically retries temporary “Requested entity was not found” errors** up to twice after the session has made progress. Stop or send a message to cancel the countdown.
