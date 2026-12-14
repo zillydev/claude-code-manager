@@ -6,6 +6,7 @@ use ccm_domain::backend::chat::{Activity, AsyncQuestion, ChatEvent, PromptStage,
 use ccm_domain::backend::request::{
     Question, QuestionOption, RequestBody, RequestCard, RequestSource,
 };
+use claude_code_manager_orch::journal::Journal;
 use claude_code_manager_orch::protocol::{
     AnswerSpec, Request, Response, SendAction, State, WaitSpec, Wake, WatchKind, code,
 };
@@ -164,6 +165,35 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
         State::Cold,
         "close keeps the session, cold"
     );
+}
+
+#[test]
+fn wait_and_the_journal_preserve_the_agy_failure_message() {
+    let rig = Rig::start();
+    let (s, host) = rig.spawn(Provider::Agy, Some("agy-1"));
+    let message = "API error (attempt 1): stream idle timeout";
+    host.say(ChatEvent::Failure {
+        failure: serde_json::from_value(serde_json::json!({
+            "kind": "server_error", "message": message, "prompts": [last_prompt(&host)]
+        }))
+        .unwrap(),
+    });
+    host.say(ChatEvent::TurnEnded {
+        ok: false,
+        interrupted: false,
+        local: false,
+        text: None,
+    });
+
+    let report = waited(rig.one(wait(&[&s])));
+    assert_eq!(report.code, code::FAILED);
+    assert_eq!(
+        report.sessions[0].failure.as_deref(),
+        Some(message),
+        "Agy must emit Failure before TurnEnded so wait records the cause"
+    );
+    let saved = Journal::new(&rig.cfg.state_dir).load();
+    assert_eq!(saved[0].failure.as_deref(), Some(message));
 }
 
 #[test]

@@ -342,6 +342,7 @@ pub enum ChatEvent {
         local: bool,
         text: Option<String>,
     },
+    /// A turn's failure precedes its `TurnEnded` so consumers can record the cause when they finalize the outcome.
     Failure {
         failure: TurnFailure,
     },

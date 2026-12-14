@@ -24,6 +24,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **`ccm session wait` reports Antigravity’s error message** when a turn fails. The session journal keeps the same message.
 - **Antigravity automatically retries temporary “Requested entity was not found” errors** up to twice after the session has made progress. Stop or send a message to cancel the countdown.
 
 - **Sessions started outside the app keep their model and effort.** For a session another client or `ccm session` started, the model chip and ⌥P panel show the model and effort its last reply used (for example `GPT-6.2-Sol · high`), not your saved default for new sessions. Your first message from the app resumes it on that model and effort, even when sent before the session has finished loading, and leaves Claude's ultracode as the CLI's own settings have it. A model or effort you pick for the session still wins.

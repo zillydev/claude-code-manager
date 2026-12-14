@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
+use ccm_core::agy::Reconciled;
 use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo, HostExit, PromptStage, RunState};
@@ -149,13 +150,24 @@ impl DriverFactory for Factory {
         spec: DriverSpec,
         sink: Sink,
     ) -> Result<Box<dyn ChatDriver>, DriverError> {
+        if provider == Provider::Agy {
+            return Ok(Box::new(Reconciled::wrap(spec, sink, |spec, sink| {
+                Ok(self.scripted(provider, spec, sink))
+            })?));
+        }
+        Ok(self.scripted(provider, spec, sink))
+    }
+}
+
+impl Factory {
+    fn scripted(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Box<dyn ChatDriver> {
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let closes = Arc::new((Mutex::new(false), Condvar::new()));
         let host = Scripted {
             provider,
             spec,
-            sink: Arc::clone(&sink),
+            sink,
             inputs: Arc::clone(&inputs),
             closed: Arc::clone(&closed),
             closes,
@@ -165,12 +177,12 @@ impl DriverFactory for Factory {
             .unwrap_or_else(PoisonError::into_inner)
             .send(host.clone())
             .ok();
-        Ok(Box::new(Driver {
+        Box::new(Driver {
             provider,
             inputs,
             closed,
             host,
-        }))
+        })
     }
 }
 

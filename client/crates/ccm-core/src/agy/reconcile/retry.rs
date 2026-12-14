@@ -102,10 +102,11 @@ impl Retry {
     fn end_wait(&mut self, failure: Option<TurnFailure>) -> Vec<ChatEvent> {
         self.auto = None;
         let interrupted = failure.is_none();
-        let mut out = vec![ChatEvent::TurnEnded { ok: interrupted, interrupted, local: false, text: None }];
+        let mut out = Vec::new();
         if let Some(failure) = failure {
             out.push(ChatEvent::Failure { failure });
         }
+        out.push(ChatEvent::TurnEnded { ok: interrupted, interrupted, local: false, text: None });
         self.finish(&mut out);
         out.push(ChatEvent::Run { run: RunState::Idle });
         out.push(ChatEvent::Activity { activity: Activity::default() });
@@ -216,14 +217,29 @@ mod tests {
         assert_eq!(retry.attempt, 0);
     }
 
-    #[test]
-    fn a_timeout_that_lost_to_user_input_cannot_consume_the_next_timer() {
-        let id = PromptId("next".into());
+    fn waiting(id: PromptId) -> (Retry, mpsc::Receiver<()>) {
         let (wake, wait) = mpsc::channel();
         let failure = serde_json::from_value(serde_json::json!({"kind":"invalid_request", "message":"NOT_FOUND", "prompts":[]}))
             .unwrap_or_else(|e| panic!("{e}"));
-        let pending = Pending { id: id.clone(), wake, stopped: false, failure };
-        let mut retry = Retry { pending: Some(pending), ..Retry::default() };
+        let pending = Pending { id, wake, stopped: false, failure };
+        (Retry { pending: Some(pending), ..Retry::default() }, wait)
+    }
+
+    #[test]
+    fn an_unsent_continuation_reports_the_failure_before_ending_the_turn() {
+        let id = PromptId("continue".into());
+        let (mut retry, _) = waiting(id.clone());
+        let events = retry.fire(id);
+        assert!(matches!(
+            events.as_slice(),
+            [ChatEvent::Failure { failure }, ChatEvent::TurnEnded { ok: false, interrupted: false, .. }, ..] if failure.message == "NOT_FOUND"
+        ));
+    }
+
+    #[test]
+    fn a_timeout_that_lost_to_user_input_cannot_consume_the_next_timer() {
+        let id = PromptId("next".into());
+        let (mut retry, wait) = waiting(id.clone());
         assert!(retry.fire(PromptId("stale".into())).is_empty());
         assert!(retry.interrupt());
         assert_eq!(wait.try_recv(), Ok(()));

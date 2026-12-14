@@ -327,19 +327,15 @@ impl Steps {
                 }
                 // The hosts hand every prompt the CLI never took back to the box.
                 (self.steers, self.sent) = (Vec::new(), HashMap::new());
-                // Nothing follows an exit: what the CLI said of the turn goes out first.
-                if let Some(failure) = self.failure.take() {
-                    self.out(&mut out, ChatEvent::Failure { failure });
-                }
-                None
+                self.failure.take()
             }
             _ => None,
         };
-        let ended = matches!(event, ChatEvent::TurnEnded { .. });
-        self.out(&mut out, event);
         if let Some(failure) = failure {
             self.out(&mut out, ChatEvent::Failure { failure });
         }
+        let ended = matches!(event, ChatEvent::TurnEnded { .. });
+        self.out(&mut out, event);
         if ended {
             self.retry.finish(&mut out);
         }
