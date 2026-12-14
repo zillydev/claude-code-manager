@@ -636,7 +636,6 @@ fn a_prompt_queued_behind_the_turn_holds_the_wait_until_its_own_turn_ends() {
 
 #[test]
 fn a_session_found_on_disk_is_journaled_so_a_restart_finds_its_turn_interrupted() {
-    use super::super::record::{Record, fold};
     let mut r = Rig::new();
     let known = r.input(Input::Known {
         session: "disk-1".into(),
@@ -664,18 +663,7 @@ fn a_session_found_on_disk_is_journaled_so_a_restart_finds_its_turn_interrupted(
     );
     r.request(send("disk-1", "go", false));
     r.fact("disk-1", Fact::Running);
-    let records: Vec<Record> = r
-        .effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Journal { session, entry } if session == "disk-1" => Some(Record {
-                at_ms: 0,
-                entry: entry.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
-    let found = fold("disk-1", &records).unwrap();
+    let found = r.recovered().pop().unwrap();
     assert_eq!(found.last, State::Running);
     let mut restarted = Rig::new();
     restarted.input(Input::Recovered(vec![found]));

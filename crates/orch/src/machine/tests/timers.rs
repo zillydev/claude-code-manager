@@ -1,11 +1,12 @@
 //! Every deadline on virtual time: quiet warnings, background work against `--idle` and the reaper, the idle TTL, a
 //! stop's escalation, a handshake that never comes, the daemon's idle exit and a retiring daemon.
 
+use ccm_domain::backend::request::RequestSource;
 use ccm_domain::session::Provider;
 
 use super::super::Fact;
-use super::{MIN, Rig, exit, send};
-use crate::protocol::{Request, Response, State, Wake, code};
+use super::{MIN, Rig, choose, exit, question, send};
+use crate::protocol::{Request, Response, SendAction, State, Wake, code};
 
 #[test]
 fn a_quiet_turn_warns_once_per_interval_and_a_reissued_wait_never_busy_loops() {
@@ -110,6 +111,166 @@ fn background_work_wakes_a_plain_wait_holds_an_idle_one_and_is_never_reaped() {
 }
 
 #[test]
+fn detached_agy_card_restores_the_turn_outcome() {
+    check_detached_card(false, State::Idle, Wake::Done);
+    check_detached_card(false, State::Failed, Wake::Failed);
+}
+
+#[test]
+fn detached_agy_card_keeps_idle_wait_parked_until_background_work_ends() {
+    check_detached_card(true, State::Idle, Wake::Done);
+    check_detached_card(true, State::Failed, Wake::Failed);
+}
+
+#[test]
+fn stopping_background_work_after_a_detached_agy_card_preserves_failure() {
+    let (mut r, s) = answer_detached_card(true, false);
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    r.request(Request::Stop { session: s.clone() });
+    assert_eq!(r.state(&s), State::Failed);
+    assert_eq!(r.wakes(idle), Some((code::FAILED, vec![Wake::Failed])));
+}
+
+#[test]
+fn sending_on_an_open_detached_agy_card_waits_for_the_new_turn() {
+    for ok in [true, false] {
+        let (mut r, s) = open_detached_card(true, ok);
+        let sent = r.request(send(&s, "next", false));
+        assert_eq!(
+            r.replies(sent),
+            [Response::Sent {
+                session: s.clone(),
+                action: SendAction::Started,
+            }]
+        );
+        r.fact(&s, Fact::Running);
+        assert_eq!(r.state(&s), State::AwaitingInput);
+        r.fact(&s, Fact::Background(0));
+        card_gone(&mut r, &s);
+        assert_eq!(
+            r.state(&s),
+            State::Running,
+            "the card belongs to detached work, the new turn is still open"
+        );
+        assert_eq!(r.m.session(&s).unwrap().reap_at(10 * MIN), None);
+
+        let plain = r.wait(&[&s], |_| {});
+        let idle = r.wait(&[&s], |w| w.idle = true);
+        assert_eq!(r.report(plain), None);
+        assert_eq!(r.report(idle), None);
+        r.ended(&s, "finished");
+        for waiter in [plain, idle] {
+            assert_eq!(r.wakes(waiter), Some((code::DONE, vec![Wake::Done])));
+        }
+    }
+}
+
+#[test]
+fn stopping_on_an_open_detached_agy_card_settles_when_the_card_is_cancelled() {
+    for (ok, state, wake) in [
+        (true, State::Idle, Wake::Done),
+        (false, State::Failed, Wake::Failed),
+    ] {
+        let (mut r, s) = open_detached_card(true, ok);
+        r.request(Request::Stop { session: s.clone() });
+        assert_eq!(r.m.next_deadline(), Some(10_000));
+        card_gone(&mut r, &s);
+
+        assert_eq!(
+            r.state(&s),
+            state,
+            "a cancelled detached card ends the stopped background work"
+        );
+        let idle = r.wait(&[&s], |w| w.idle = true);
+        assert_eq!(r.wakes(idle), Some((wake.code(), vec![wake])));
+        assert_eq!(r.report(idle).unwrap().sessions[0].background, 0);
+        assert_eq!(r.m.next_deadline(), Some(10 * MIN));
+        r.advance(10 * MIN);
+        assert_eq!(r.closes(&s), 1, "the idle TTL can reap the host");
+    }
+}
+
+fn open_detached_card(background: bool, ok: bool) -> (Rig, String) {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    if !ok {
+        r.fact(
+            &s,
+            Fact::Failure {
+                message: "rate limited".into(),
+            },
+        );
+    }
+    r.fact(
+        &s,
+        Fact::TurnEnded {
+            ok,
+            interrupted: false,
+            text: None,
+        },
+    );
+    let mut card = question("q");
+    card.source = RequestSource::AgyInteraction;
+    r.fact(&s, Fact::Card(card));
+    let ask = r.wait(&[&s], |_| {});
+    assert_eq!(r.wakes(ask), Some((code::INPUT, vec![Wake::Question])));
+    if background {
+        r.fact(&s, Fact::Background(1));
+    }
+    (r, s)
+}
+
+fn card_gone(r: &mut Rig, s: &str) {
+    r.fact(
+        s,
+        Fact::CardGone {
+            request: "q".into(),
+        },
+    );
+}
+
+fn answer_detached_card(background: bool, ok: bool) -> (Rig, String) {
+    let (mut r, s) = open_detached_card(background, ok);
+    let answer = r.request(Request::Answer {
+        session: s.clone(),
+        request: "0-q".into(),
+        answer: choose(&["1"]),
+    });
+    assert!(matches!(
+        r.replies(answer).as_slice(),
+        [Response::Answered { .. }]
+    ));
+    card_gone(&mut r, &s);
+    (r, s)
+}
+
+fn check_detached_card(background: bool, settled: State, wake: Wake) {
+    let (mut r, s) = answer_detached_card(background, wake == Wake::Done);
+    let plain = r.wait(&[&s], |_| {});
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    let expected = Some((wake.code(), vec![wake]));
+    assert_eq!(
+        r.wakes(plain),
+        expected,
+        "a detached answer has no further TurnEnded"
+    );
+    if background {
+        assert_eq!(r.state(&s), State::BackgroundWork);
+        r.advance(5 * MIN);
+        assert_eq!(r.report(idle), None, "no running turn can go quiet");
+        r.fact(&s, Fact::Background(0));
+    }
+    assert_eq!(r.state(&s), settled);
+    assert_eq!(r.wakes(idle), expected);
+    let recovered = r.recovered().pop().unwrap();
+    assert_eq!(recovered.last, settled);
+    assert_eq!(
+        recovered.failure.as_deref(),
+        (wake == Wake::Failed).then_some("rate limited")
+    );
+}
+
+#[test]
 fn background_work_that_starts_a_turn_runs_it() {
     let mut r = Rig::new();
     let s = r.spawned(Provider::Agy, None);
@@ -140,7 +301,7 @@ fn an_idle_host_is_reaped_after_ten_minutes_and_resumes_cold_on_the_next_send() 
     assert!(matches!(
         r.replies(sent).as_slice(),
         [Response::Sent {
-            action: crate::protocol::SendAction::Resumed,
+            action: SendAction::Resumed,
             ..
         }]
     ));

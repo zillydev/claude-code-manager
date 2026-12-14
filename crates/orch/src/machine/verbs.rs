@@ -300,7 +300,7 @@ impl Machine {
             State::Running | State::AwaitingInput | State::Starting => {
                 s.stop_deadline = Some(now.saturating_add(grace))
             }
-            State::BackgroundWork => s.set(State::Idle, now, &mut said),
+            State::BackgroundWork => s.set_background(0, now, &mut said),
             State::Idle | State::Failed | State::Cold => {}
         }
         self.said(&id, said, now, out);

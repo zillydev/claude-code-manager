@@ -7,6 +7,8 @@ mod props;
 mod timers;
 mod verbs;
 
+use std::collections::BTreeMap;
+
 use ccm_domain::backend::chat::ModelChoice;
 use ccm_domain::backend::request::{
     Permission, PermissionKind, PermissionOption, Question, QuestionOption, RequestBody,
@@ -14,7 +16,7 @@ use ccm_domain::backend::request::{
 };
 use ccm_domain::session::Provider;
 
-use super::{ConnId, Effect, Fact, HostCmd, Input, Machine, Millis};
+use super::{ConnId, Effect, Fact, HostCmd, Input, Machine, Millis, Record, Recovered, fold};
 use crate::clock::{Clock, VirtualClock};
 use crate::config::Timers;
 use crate::protocol::{AnswerSpec, Request, Response, State, WaitReport, WaitSpec, Wake};
@@ -168,6 +170,22 @@ impl Rig {
             .iter()
             .filter(|e| matches!(e, Effect::Exit))
             .count()
+    }
+
+    pub fn recovered(&self) -> Vec<Recovered> {
+        let mut journals: BTreeMap<&str, Vec<Record>> = BTreeMap::new();
+        for e in &self.effects {
+            if let Effect::Journal { session, entry } = e {
+                journals.entry(session).or_default().push(Record {
+                    at_ms: 0,
+                    entry: entry.clone(),
+                });
+            }
+        }
+        journals
+            .into_iter()
+            .filter_map(|(id, records)| fold(id, &records))
+            .collect()
     }
 
     pub fn state(&self, session: &str) -> State {

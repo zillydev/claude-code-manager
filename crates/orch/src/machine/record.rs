@@ -167,10 +167,8 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
             } => (r.model, r.effort, r.parent) = (model.clone(), effort.clone(), parent.clone()),
             Entry::State { state } => {
                 r.last = *state;
-                if matches!(
-                    state,
-                    State::Starting | State::Running | State::Idle | State::BackgroundWork
-                ) {
+                // Detached work can outlive a failed turn, including while it asks for input.
+                if matches!(state, State::Starting | State::Running | State::Idle) {
                     r.failure = None;
                 }
             }

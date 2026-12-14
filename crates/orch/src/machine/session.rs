@@ -157,11 +157,8 @@ impl Session {
     /// the CLI does with it.
     pub fn send(&mut self, now_flag: bool, now: Millis, said: &mut Vec<Said>) -> SendAction {
         let cold = !self.warm();
-        let mid_turn = !cold
-            && matches!(
-                self.state,
-                State::Running | State::AwaitingInput | State::Starting
-            );
+        // A detached card can keep a warm host awaiting input between turns.
+        let mid_turn = !cold && self.outcome == Outcome::None;
         let action = match (cold, mid_turn, self.provider, now_flag) {
             (true, ..) => SendAction::Resumed,
             (_, false, ..) => SendAction::Started,
@@ -177,7 +174,7 @@ impl Session {
         }
         let next = if cold {
             State::Starting
-        } else if mid_turn {
+        } else if mid_turn || self.state == State::AwaitingInput {
             self.state
         } else {
             State::Running
@@ -236,7 +233,11 @@ impl Session {
             Fact::CardGone { request } => {
                 self.cards.retain(|c| c.id != request);
                 if self.cards.is_empty() && self.state == State::AwaitingInput {
-                    self.set(State::Running, now, said);
+                    // Agy can cancel the card on interrupt without clearing its detached work count.
+                    if self.stop_deadline.is_some() && self.outcome != Outcome::None {
+                        self.background = 0;
+                    }
+                    self.set(self.unblocked_state(), now, said);
                 }
             }
             Fact::Note { text, questions } => {
@@ -247,15 +248,7 @@ impl Session {
                     delivered: false,
                 });
             }
-            Fact::Background(count) => {
-                self.background = count;
-                if count == 0 && self.state == State::BackgroundWork {
-                    self.set(State::Idle, now, said);
-                } else if count > 0 && self.state == State::Idle {
-                    // Reported after the turn ended: the host must stay for it all the same.
-                    self.set(State::BackgroundWork, now, said);
-                }
-            }
+            Fact::Background(count) => self.set_background(count, now, said),
             Fact::Waiting(count) => self.waiting = count,
             Fact::Step(label) => {
                 if label != self.step {
@@ -299,12 +292,24 @@ impl Session {
             return self.set(State::Failed, now, said);
         }
         self.outcome = Outcome::Done;
-        let next = if self.background > 0 {
-            State::BackgroundWork
-        } else {
-            State::Idle
-        };
-        self.set(next, now, said);
+        self.set(self.unblocked_state(), now, said);
+    }
+
+    // Detached work can ask after the turn ends. Only an open turn has another TurnEnded to come.
+    fn unblocked_state(&self) -> State {
+        match self.outcome {
+            Outcome::None => State::Running,
+            _ if self.background > 0 => State::BackgroundWork,
+            Outcome::Done => State::Idle,
+            Outcome::Failed(_) | Outcome::HostDied(_) => State::Failed,
+        }
+    }
+
+    pub(super) fn set_background(&mut self, count: u32, now: Millis, said: &mut Vec<Said>) {
+        self.background = count;
+        if matches!(self.state, State::Idle | State::BackgroundWork) {
+            self.set(self.unblocked_state(), now, said);
+        }
     }
 
     fn exited(

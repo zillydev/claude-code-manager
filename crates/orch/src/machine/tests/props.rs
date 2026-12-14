@@ -6,7 +6,7 @@ use ccm_domain::session::Provider;
 use proptest::prelude::*;
 
 use super::super::record::Entry;
-use super::super::{Effect, Fact, Input};
+use super::super::{Effect, Fact, Input, Outcome};
 use super::{Rig, question, send};
 use crate::clock::Clock;
 use crate::protocol::{Request, Response, State, WaitSpec, Wake};
@@ -116,6 +116,9 @@ proptest! {
             };
             let now = r.clock.now();
 
+            for s in r.m.sessions().filter(|s| s.state == State::Running) {
+                prop_assert_eq!(&s.outcome, &Outcome::None, "only an open turn can be running");
+            }
             // Level-triggered: nothing left waiting would be answered by looking again now.
             for w in &r.m.waiters {
                 prop_assert!(w.check(&r.m.sessions, &r.m.forwards, r.m.timers.quiet_ms, now).is_none(), "an unanswered wait that should wake: {w:?}");
@@ -186,7 +189,6 @@ proptest! {
     /// Undelivered notes and queued prompts exist only in memory.
     #[test]
     fn a_restart_recovers_what_every_quiet_session_reports(ops in prop::collection::vec(journaled(), 1..50)) {
-        use super::super::record::{Record, fold};
         use super::super::wait::verdict;
         use super::super::Machine;
         use crate::config::Timers;
@@ -214,25 +216,18 @@ proptest! {
                 Journaled::Advance(ms) => { r.advance(ms); }
             }
         }
-        let mut journals: BTreeMap<String, Vec<Record>> = BTreeMap::new();
-        for e in &r.effects {
-            if let Effect::Journal { session, entry } = e {
-                journals.entry(session.clone()).or_default().push(Record { at_ms: 0, entry: entry.clone() });
-            }
-        }
-        let found = journals.iter().filter_map(|(id, records)| fold(id, records)).collect();
         let now = r.clock.now();
         let mut restarted = Machine::new(Timers::default(), "build-a".into(), now);
-        restarted.step(now, Input::Recovered(found));
+        restarted.step(now, Input::Recovered(r.recovered()));
         let quiet = Timers::default().quiet_ms;
         for live in r.m.sessions().filter(|s| !s.state.busy() && s.waiting == 0 && s.notes.iter().all(|n| n.delivered)) {
             let back = restarted.session(&live.id);
             prop_assert!(back.is_some(), "{} was not recovered", live.id);
             let back = back.unwrap_or(live);
             prop_assert_eq!(verdict(live, false, quiet, now).code(), verdict(back, false, quiet, now).code(), "{:?} vs {:?}", live, back);
-            let why = |o: &super::super::Outcome| match o {
-                super::super::Outcome::Failed(why) | super::super::Outcome::HostDied(why) => Some(why.clone()),
-                super::super::Outcome::Done | super::super::Outcome::None => None,
+            let why = |o: &Outcome| match o {
+                Outcome::Failed(why) | Outcome::HostDied(why) => Some(why.clone()),
+                Outcome::Done | Outcome::None => None,
             };
             prop_assert_eq!(why(&live.outcome), why(&back.outcome), "the reason wait reports");
             prop_assert_eq!((&live.model, &live.effort), (&back.model, &back.effort));

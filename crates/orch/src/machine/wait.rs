@@ -89,13 +89,12 @@ pub fn verdict(s: &Session, idle: bool, quiet: Millis, now: Millis) -> Wake {
     match s.state {
         // A queued prompt starts the next turn: the one that ended is not the one this wait is about.
         State::Idle | State::BackgroundWork if s.waiting > 0 => Wake::Pending,
-        State::Cold | State::Idle | State::Failed => match &s.outcome {
+        State::BackgroundWork if idle => Wake::Pending,
+        State::Cold | State::Idle | State::Failed | State::BackgroundWork => match &s.outcome {
             Outcome::Failed(_) => Wake::Failed,
             Outcome::HostDied(_) => Wake::HostDied,
             Outcome::Done | Outcome::None => Wake::Done,
         },
-        State::BackgroundWork if idle => Wake::Pending,
-        State::BackgroundWork => Wake::Done,
         State::Running if s.quiet_at(quiet).is_some_and(|at| at <= now) => Wake::Quiet,
         State::Running | State::Starting | State::AwaitingInput => Wake::Pending,
     }
