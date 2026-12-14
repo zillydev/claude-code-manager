@@ -35,13 +35,14 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
 /// filter's next relist when a row ages out.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.chat.focus_free = tx.focused().is_none();
+    let listed = s.list_version();
     let mut changed = s.refresh();
     changed |= s.flush_transcript(now, tx);
     changed |= s.flush_find(now, tx);
     changed |= s.flush_copied(now, tx);
     changed |= s.flush_turn_actions(now, tx);
     changed |= s.flush_chat(now, tx);
-    s.reveal_shown(tx);
+    s.follow_list(listed, tx);
     let scheme = crate::tokens::color_scheme(&s.config().theme);
     if s.scheme != Some(scheme) {
         s.scheme = Some(scheme);

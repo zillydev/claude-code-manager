@@ -1,13 +1,12 @@
-//! The session list's scroll as sessions change under it: read from its top, a session rising to the head of the list
-//! shows there and the list stays at its top; scrolled down, the rows being read hold still while one moves above them.
-//! A session the window comes to show is scrolled into view once the list holds it: a new one when its first turn lists
-//! it, a parent opened from its fork's origin badge at once.
+//! The session list's scroll as sessions change under it: at its top a risen session shows; scrolled down, the rows
+//! being read hold still as others (or the first one shown) move; a session the window comes to show scrolls into view.
 
-use ccm_domain::Provider;
+use ccm_domain::{Provider, SessionState};
 use ccm_ui::State;
 use rune::Runtime;
 
 use crate::support::{Seed, TestApp, new_session, rect, rect_in, reveal, settle};
+use crate::test_app::Replay;
 
 /// How far the list is scrolled.
 fn offset(rt: &Runtime<State>) -> f32 {
@@ -69,6 +68,74 @@ fn scrolled_down_the_rows_being_read_hold_still_as_a_session_moves_above_them() 
     let (before, after, _) = raise_lowest(300.0);
     assert!(before.0 > 0.0, "scrolled: {before:?}");
     assert_eq!((after.1.as_str(), after.2), (before.1.as_str(), before.2), "the first row read stays where it was");
+}
+
+/// Rows by key, and where each sits.
+type Placed = Vec<(String, f32)>;
+
+/// The rows drawn in the list's viewport, top to bottom, and where each sits.
+fn shown(rt: &Runtime<State>) -> Placed {
+    let [_, top, _, h] = rect(rt, "session-rows");
+    let rows = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("session:")));
+    let mut shown: Placed =
+        rows.filter(|e| e.rect[1] + e.rect[3] > top + 1.0 && e.rect[1] < top + h).map(|e| (e.key.unwrap_or_default(), e.rect[1])).collect();
+    shown.sort_by(|a, b| a.1.total_cmp(&b.1));
+    shown.dedup_by(|a, b| a.0 == b.0);
+    shown
+}
+
+/// Scrolled down with a Claude fixture's row first in view, part of it above the viewport's top: its name and key.
+fn scrolled_to_a_claude_row(app: &mut TestApp) -> (String, String) {
+    settle(&mut app.rt);
+    wheel_list(&mut app.rt, -300.0);
+    let claude: Vec<String> = app.rt.state.visible().filter(|r| r.provider == Provider::Claude).map(|r| r.id.to_string()).collect();
+    let named = |key: &str| {
+        let id = key.strip_prefix("session:").unwrap_or_default();
+        let name = app.ids.iter().find(|(_, v)| *v == id).map(|(name, _)| name.clone());
+        name.filter(|_| claude.iter().any(|c| c == id))
+    };
+    let Some((name, key)) = shown(&app.rt).iter().skip(1).find_map(|(key, _)| named(key).map(|n| (n, key.clone()))) else {
+        panic!("no Claude fixture shows")
+    };
+    let [_, top, ..] = rect(&app.rt, "session-rows");
+    let [_, y, ..] = rect(&app.rt, &key);
+    wheel_list(&mut app.rt, top - y - 10.0);
+    assert_eq!(first_shown(&app.rt).0, key, "{name} shows first");
+    (name, key)
+}
+
+/// Scrolled down, the first row shown rises to the head of the list as `promote` moves it there: the rows that were
+/// shown under it, before and after.
+fn promote_first_shown(mut app: TestApp, promote: impl FnOnce(&mut TestApp, &str)) -> (Placed, Placed) {
+    let (name, key) = scrolled_to_a_claude_row(&mut app);
+    let before: Placed = shown(&app.rt).into_iter().filter(|(k, _)| *k != key).collect();
+    assert!(before.len() >= 3, "rows under {name}: {before:?}");
+    promote(&mut app, &name);
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.visible().next().map(|r| format!("session:{}", r.id)), Some(key), "{name} rose to the head");
+    let after = shown(&app.rt);
+    let held = before.iter().map(|(k, _)| after.iter().find(|(a, _)| a == k).cloned().unwrap_or_else(|| (k.clone(), f32::NAN))).collect();
+    (before, held)
+}
+
+#[test]
+fn scrolled_down_the_rows_under_the_first_shown_hold_still_as_it_rises_to_waiting() {
+    let app = Seed::new().copied().replay_any(Replay::new("claude-wire/question")).start();
+    let (before, after) = promote_first_shown(app, |app, name| {
+        app.send(name, "Which one?");
+        app.until_host(name, SessionState::AwaitingInput);
+    });
+    assert_eq!(after, before, "the rows under the risen session hold their places");
+}
+
+#[test]
+fn scrolled_down_the_rows_under_the_first_shown_hold_still_as_a_turn_raises_it() {
+    let app = Seed::new().copied().start();
+    let (before, after) = promote_first_shown(app, |app, name| {
+        app.advance_clock(60_000);
+        app.land_turn(name);
+    });
+    assert_eq!(after, before, "the rows under the risen session hold their places");
 }
 
 /// Whether `key`'s row lies whole inside the list's viewport.
