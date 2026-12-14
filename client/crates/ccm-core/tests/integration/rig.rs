@@ -14,7 +14,7 @@ use ccm_core::process::wait_group_gone;
 use ccm_core::real::{LoginEnv, RealBackend, RealConfig};
 use ccm_core::timing;
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId};
-use ccm_domain::backend::transcript::Transcript;
+use ccm_domain::backend::transcript::{Transcript, Turn};
 use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
@@ -145,6 +145,11 @@ impl Rig {
     /// Whether the conversation was ever known as `id`.
     pub fn named(&self, id: &SessionId) -> bool {
         self.ids.contains(id)
+    }
+
+    /// Carries the conversation on as `id`, a session the test made from it (a fork).
+    pub fn follow(&mut self, id: SessionId) {
+        self.learn(id);
     }
 
     fn learn(&mut self, id: SessionId) {
@@ -312,6 +317,27 @@ impl Rig {
         }
         self.send(Command::CloseTranscript { view });
         transcript
+    }
+
+    /// `session`'s turns as a window opening it gets them.
+    pub fn opened(&mut self, view: u64, session: &SessionId) -> Vec<Turn> {
+        let from = self.mark();
+        self.send(Command::OpenTranscript { view, session: session.clone(), branch: None });
+        let at = self.wait(from, "the opened transcript", |e| matches!(e, Event::Transcript { view: v, .. } if *v == view));
+        let Event::Transcript { transcript, .. } = self.seen[at].clone() else { panic!("not a Transcript") };
+        self.send(Command::CloseTranscript { view });
+        transcript.turns
+    }
+
+    /// Forks `session` at message `at` and returns the fork's id.
+    pub fn fork(&mut self, session: &SessionId, at: String) -> SessionId {
+        let from = self.mark();
+        self.send(Command::Fork { session: session.clone(), at_message: at, ask: 7 });
+        let at = self.wait(from, "the fork", |e| matches!(e, Event::Forked { ask: 7, .. }));
+        let Event::Forked { made, .. } = self.seen[at].clone() else { panic!("not a Forked") };
+        let fork = made.unwrap_or_else(|e| panic!("the fork failed: {e}"));
+        crate::live_sandbox::record("sessions", &[fork.to_string()]);
+        fork
     }
 
     /// A window's live fold of everything the conversation streamed: each prompt as it was sent, each chat event.

@@ -37,6 +37,7 @@ impl Event {
         match self {
             Event::User(e) => e.forked_from.as_ref().map(|f| f.session_id.as_str()),
             Event::Assistant(e) => e.forked_from.as_ref().map(|f| f.session_id.as_str()),
+            Event::System(e) => e.forked_from.as_ref().map(|f| f.session_id.as_str()),
             _ => None,
         }
     }
@@ -47,6 +48,7 @@ impl Event {
         match self {
             Event::User(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
             Event::Assistant(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
+            Event::System(e) => e.forked_from.as_ref().and_then(|f| f.message_uuid.as_deref()),
             _ => None,
         }
     }

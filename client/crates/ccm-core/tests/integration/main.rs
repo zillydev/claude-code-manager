@@ -9,6 +9,7 @@
 
 mod background;
 mod codex;
+mod fork;
 mod handshake;
 mod levels;
 #[path = "../shared/live_sandbox.rs"]
@@ -57,6 +58,7 @@ live! {
     codex_answers_an_approval_from_its_card => codex::approval_answered();
     codex_queues_and_steers_prompts_sent_mid_turn => codex::queue_and_steer();
     codex_forks_a_finished_reply_and_archives_its_parent => codex::fork_and_archive();
+    claude_forks_a_slash_command_whole_and_resumes_the_fork => fork::at_a_command();
     claude_titles_a_new_session_while_its_first_turn_runs => title::titled_while_the_first_turn_runs();
     claude_regenerates_a_sessions_title_with_no_host_and_no_file => retitle::regenerated_by_a_hostless_claude();
     agy_draws_a_reply_once_while_it_streams => stream::agy_reply_draws_once_while_it_streams();

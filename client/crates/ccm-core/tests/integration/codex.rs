@@ -9,8 +9,7 @@
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{PermissionKind, RequestAnswer, RequestBody};
 use ccm_domain::backend::settings::Config;
-use ccm_domain::backend::transcript::Turn;
-use ccm_domain::{Command, Event, Provider, SessionId};
+use ccm_domain::{Command, Event, Provider};
 
 use crate::rig::Rig;
 use crate::scenarios::{OK, answered, asked};
@@ -154,14 +153,9 @@ pub fn fork_and_archive() {
     let transcript = rig.transcript(1, "the reply's fork point", |t| t.turns.iter().any(|t| t.fork_uuid.is_some()));
     let point = transcript.turns.iter().rev().find_map(|t| t.fork_uuid.clone()).unwrap_or_default();
 
-    let forking = rig.mark();
-    rig.send(Command::Fork { session: parent.clone(), at_message: point, ask: 7 });
-    let at = rig.wait(forking, "the fork", |e| matches!(e, Event::Forked { ask: 7, .. }));
-    let Event::Forked { made, .. } = rig.seen[at].clone() else { panic!("not a Forked") };
-    let fork = made.unwrap_or_else(|e| panic!("the fork failed: {e}"));
+    let fork = rig.fork(&parent, point);
     assert_ne!(fork, parent, "Codex mints the fork's id");
-    crate::live_sandbox::record("sessions", &[fork.to_string()]);
-    let forked = opened(&mut rig, 2, &fork);
+    let forked = rig.opened(2, &fork);
     assert_eq!(forked, transcript.turns, "the fork opens with its parent's turns, once, and none of its own yet");
 
     let deleting = rig.mark();
@@ -180,16 +174,6 @@ pub fn fork_and_archive() {
     );
     eprintln!("live: codex forked {parent} into {fork}, then archived {parent}");
     rig.finish();
-}
-
-/// `session`'s transcript as a window opening it gets it.
-fn opened(rig: &mut Rig, view: u64, session: &SessionId) -> Vec<Turn> {
-    let from = rig.mark();
-    rig.send(Command::OpenTranscript { view, session: session.clone(), branch: None });
-    let at = rig.wait(from, "the fork's transcript", |e| matches!(e, Event::Transcript { view: v, .. } if *v == view));
-    let Event::Transcript { transcript, .. } = rig.seen[at].clone() else { panic!("not a Transcript") };
-    rig.send(Command::CloseTranscript { view });
-    transcript.turns
 }
 
 pub fn auto_titled() {

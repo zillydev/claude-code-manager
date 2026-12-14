@@ -5,18 +5,18 @@
 //! generated screenshots session at its prompt's images and at its tool result's, the thumbnails of the image files a
 //! reply names by `file://` link and bare path, and by paths relative to its session's folder beside example paths no
 //! file is at, a reply's Mermaid flowchart, prompts of images with no text, blank text and words, and slash commands (a
-//! skill's long prompt in a bubble under its `/name`, a setting and a bare one on one line) at rest and hovered, and a
-//! long `/compact` hovered.
+//! skill's long prompt in a bubble under its `/name`, a setting and a bare one on one line) at rest, hovered and with a
+//! setting's menu open, and a long `/compact` hovered.
 
 use super::{Case, plain};
-use crate::support::{Seed, TestApp, rect, rect_in, settle};
+use crate::support::{Seed, TestApp, rect, rect_in, right_click, settle};
 use crate::test_app::commands::{self, with_commands};
 use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
     with_relative_images, with_screenshots,
 };
 
-pub const CASES: [Case; 24] = [
+pub const CASES: [Case; 25] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -80,6 +80,16 @@ pub const CASES: [Case; 24] = [
         seed: commands_seed,
         setup: commands_hover,
         shows: &["command-pill", "actions", "copy-id"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-commands-menu",
+        seed: commands_seed,
+        setup: |app, _| {
+            at_top(app, commands::NAME);
+            right_click(&mut app.rt, &format!("turn:{}", uuid(commands::LINES[1])));
+        },
+        shows: &["turn-menu", "turn-fork"],
         sidebar: false,
     },
     Case {

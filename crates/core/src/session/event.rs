@@ -183,6 +183,9 @@ pub struct SystemEvent {
     pub refusal_category: Option<String>,
     #[serde(default, rename = "apiRefusalExplanation", deserialize_with = "lenient")]
     pub refusal_explanation: Option<String>,
+    /// A ccm fork's stamp, when its last drawn line is a `local_command` one.
+    #[serde(default, rename = "forkedFrom", deserialize_with = "lenient")]
+    pub forked_from: Option<ForkedFrom>,
 }
 
 /// Why a compaction fired and how large the context was around it.

@@ -15,7 +15,7 @@ use crate::rig::{Ended, Rig};
 
 pub const OK: &str = "Reply with exactly: ok";
 pub const AFTER: &str = "Reply with exactly: after";
-const AGAIN: &str = "Reply with exactly: again";
+pub const AGAIN: &str = "Reply with exactly: again";
 pub const SLOW: &str = "Count slowly from 1 to 200, one number per line.";
 
 /// Whether `transcript` holds `prompt` as a user turn and, after it, a reply whose text holds `reply`.

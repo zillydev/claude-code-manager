@@ -472,6 +472,7 @@ mod tests {
     use super::super::testkit::*;
     use super::super::{discover, read_meta, sidecar, transcript};
     use super::*;
+    use crate::session::render::RenderedTurn;
     use rusqlite::Connection;
     use serde_json::json;
 
@@ -645,6 +646,22 @@ mod tests {
         assert_eq!(s.forked_from, Some(src.id.to_string()));
         let rendered = transcript::open(&new.db, String::new()).unwrap();
         assert_eq!(rendered.turns.len(), 4);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_fork_at_a_slash_command_ends_on_it() {
+        let root = temp_root("fork-command");
+        let cid = Uuid::new_v4();
+        let mut f = Fixture::new(&root, cid, "/work/app");
+        f.user("hi").planner("hello", &[]).user("/rename better name").planner("Renamed.", &[]);
+        let src = f.write();
+        let r = fork(&src.db, agy_step_uuid(cid, 2)).unwrap();
+        let new = SessionFiles::from_db(Path::new(&r.new_path)).unwrap();
+        assert_eq!(step_ids(&new.db), vec![0, 1, 2]);
+        let rendered = transcript::open(&new.db, String::new()).unwrap();
+        let last = rendered.turns.last().unwrap();
+        assert!(matches!(last, RenderedTurn::Command { command, .. } if command == "/rename better name"), "{last:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

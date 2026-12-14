@@ -1,17 +1,22 @@
 //! Slash commands through the real session file: one carrying a prompt draws as a prompt's bubble under its `/name`
 //! pill, a setting or bare one on one line with what it printed under `⎿`; Find paints a match across the pill and the
-//! bubble at each one's own bytes; both kinds show the head's hover actions, with no Fork from here, and a long
-//! command in a narrow pane wraps short of them.
+//! bubble at each one's own bytes; both kinds show the head's hover actions, and Fork from here copies a command whole
+//! (its skill body or what it printed) and nothing after it; a long command in a narrow pane wraps short of them.
 
+use ccm_core::Command;
+use ccm_domain::backend::transcript::TurnKind;
 use ccm_ui::State;
+use ccm_ui::state::Preview;
+use ccm_ui::state::transcript::RowKind;
 use ccm_ui::state::turn_menu::TurnAction;
 use rune::{ElementInfo, Runtime};
 
 use super::find::{find, marks};
 use super::opened;
-use crate::support::{NARROW, Seed, rect, rect_in, reveal_turn};
+use crate::support::{NARROW, Seed, click, rect, rect_in, reveal_turn, right_click, settle};
 use crate::test_app::commands::{COMPACT, LINES, LONG_COMPACT_LINE, MODEL, MODEL_SET_OPENS, NAME, PLAN, SWARM, with_commands};
 use crate::test_app::screenshots::uuid;
+use crate::test_app::session_file;
 
 fn window() -> crate::support::TestApp {
     opened(with_commands(Seed::new()), NAME)
@@ -107,16 +112,74 @@ fn both_kinds_of_command_show_the_heads_hover_actions() {
 }
 
 #[test]
-fn a_commands_menu_offers_no_fork_where_a_replys_does() {
+fn every_commands_menu_offers_fork_from_here() {
     let app = window();
-    let rt = &app.rt;
     let [swarm, model, compact, plan] = LINES;
     for n in [swarm, model, compact, plan, LONG_COMPACT_LINE] {
-        let offered = rt.state.turn_actions(&row(n));
-        assert!(!offered.contains(&TurnAction::Fork), "line {n}: {offered:?}");
-        assert!(offered.contains(&TurnAction::CopyImage), "line {n} keeps its other actions: {offered:?}");
+        let offered = app.rt.state.turn_actions(&row(n));
+        assert!(offered.contains(&TurnAction::Fork) && offered.contains(&TurnAction::CopyImage), "line {n}: {offered:?}");
     }
-    assert!(rt.state.turn_actions(&row(swarm + 2)).contains(&TurnAction::Fork), "the reply under /swarm forks");
+}
+
+/// What a fork made at a command holds: its file's uuids, its last turn, and the parent's preview of the message the
+/// origin row under that turn names.
+struct Forked {
+    uuids: Vec<String>,
+    last: TurnKind,
+    origin: String,
+}
+
+/// Takes Fork from here on line `n`'s command through its menu.
+fn forked_at(n: u32) -> Forked {
+    let mut app = window();
+    let from = app.sid(NAME);
+    reveal_turn(&mut app.rt, &row(n));
+    right_click(&mut app.rt, &row(n));
+    click(&mut app.rt, "turn-fork");
+    let opened = |rt: &Runtime<State>| rt.state.active_id().is_some_and(|s| *s != from) && !rt.state.transcript_view().turns().is_empty();
+    app.pump_until("the fork", opened);
+    settle(&mut app.rt);
+    let made = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("nothing open"));
+    let text = std::fs::read_to_string(session_file(&app.root, made.as_str())).unwrap_or_else(|e| panic!("the fork's file: {e}"));
+    let uuids =
+        text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?.get("uuid")?.as_str().map(str::to_owned)).collect();
+    let tv = app.rt.state.transcript_view();
+    let last = tv.turns().last().map(|t| t.kind.clone()).unwrap_or_else(|| panic!("the fork shows no turn"));
+
+    let rows = tv.rows();
+    let Some(at) = rows.iter().position(|r| matches!(r.kind, RowKind::Origin { .. })) else { panic!("no origin row: {rows:#?}") };
+    let RowKind::Origin { message: Some(message), .. } = &rows[at].kind else { panic!("the origin names no message: {:?}", rows[at]) };
+    let under = at.checked_sub(1).and_then(|a| rows.get(a)).map(|r| &tv.turns()[r.turn].kind);
+    assert!(matches!(under, Some(TurnKind::Command { .. })), "the origin row sits under the command: {under:?}");
+
+    let message = message.clone();
+    app.rt.state.shared().send(Command::MessagePreviews { session: from.clone(), messages: vec![message.clone()] });
+    let ready = |rt: &Runtime<State>| matches!(rt.state.data().previews.get(&from).and_then(|p| p.get(&message)), Some(Preview::Ready(_)));
+    app.pump_until("the origin's preview", ready);
+    let Some(Preview::Ready(preview)) = app.rt.state.data().previews.get(&from).and_then(|p| p.get(&message)).cloned() else {
+        panic!("no preview of {message}")
+    };
+    Forked { uuids, last, origin: preview.text }
+}
+
+#[test]
+fn forking_a_skill_takes_its_body_but_not_the_reply_after_it() {
+    let swarm = LINES[0];
+    let fork = forked_at(swarm);
+    assert_eq!(fork.uuids, [uuid(swarm), uuid(swarm + 1)]);
+    assert!(matches!(fork.last, TurnKind::Command { ref command, .. } if command.starts_with("/swarm")), "{:?}", fork.last);
+    assert!(fork.origin.starts_with("/swarm"), "the parent's message reads as the command: {:?}", fork.origin);
+}
+
+#[test]
+fn forking_a_setting_takes_what_it_printed_but_not_the_next_command() {
+    let model = LINES[1];
+    let fork = forked_at(model);
+    assert_eq!(fork.uuids.last(), Some(&uuid(model + 1)), "ends on the printed line: {:?}", fork.uuids);
+    let TurnKind::Command { command, output } = fork.last else { panic!("{:?}", fork.last) };
+    assert_eq!(command, MODEL);
+    assert!(output.is_some_and(|o| o.starts_with(MODEL_SET_OPENS)));
+    assert_eq!(fork.origin, MODEL, "the parent's message reads as the command");
 }
 
 #[test]

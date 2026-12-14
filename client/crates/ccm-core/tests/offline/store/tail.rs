@@ -243,6 +243,37 @@ fn a_bang_command_keeps_stdout_and_stderr_apart_whether_its_output_lands_with_it
     assert_eq!(done.uuids, [u(4), u(5)]);
 }
 
+/// A command turn's name, output and the cut a fork there takes, as `fork_from` reads it: its fork line, else its head.
+fn command_turn(turn: &Turn) -> (&str, Option<&str>, &str) {
+    let TurnKind::Command { command, output } = &turn.kind else { panic!("{turn:?}") };
+    (command.as_str(), output.as_deref(), turn.fork_uuid.as_deref().unwrap_or(&turn.uuid))
+}
+
+/// The cut stays on the echo, whose preview reads as the command; core's clone takes the output after it.
+#[test]
+fn a_commands_fork_cut_stays_on_its_echo_whether_its_output_lands_with_it_or_later() {
+    let (_tmp, root) = temp();
+    let echo = |name: &str| {
+        user(&format!("<command-name>/{name}</command-name>\n<command-message>{name}</command-message>\n<command-args></command-args>"))
+    };
+    let out = |text: &str| user(&format!("<local-command-stdout>{text}</local-command-stdout>"));
+    let both = line(echo("model"), ID, 2, Some(1), 1) + &line(out("Set model to opus"), ID, 3, Some(2), 2);
+    let path = write_session(&root, "-work-app", ID, &(line(user("one"), ID, 1, None, 0) + &both));
+    let (shown, mut tail) = opened(&claude_file(&path));
+    let [_, model] = shown.as_slice() else { panic!("{shown:?}") };
+    assert_eq!(command_turn(model), ("/model", Some("Set model to opus"), u(2).as_str()));
+
+    append(&path, &line(echo("usage"), ID, 4, Some(3), 3));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    let [waiting] = d.turns.as_slice() else { panic!("{d:?}") };
+    assert_eq!(command_turn(waiting), ("/usage", None, u(4).as_str()));
+
+    append(&path, &line(out("80% left"), ID, 5, Some(4), 4));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    let [done] = d.turns.as_slice() else { panic!("{d:?}") };
+    assert_eq!(command_turn(done), ("/usage", Some("80% left"), u(4).as_str()), "the later output leaves the cut on the echo");
+}
+
 /// agy grows its planner row as the reply streams (status 8, generating, on 1.5.25). A view whose window draws that
 /// stream itself (`Generating::Leave`, while this app hosts the session) never shows the row until agy finishes it, so
 /// the reply draws once; a view of a session run elsewhere (`Draw`) shows it as far as written.

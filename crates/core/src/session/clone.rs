@@ -9,11 +9,13 @@
 //!    denormalized onto each line, and two files claiming one id would make
 //!    `claude --resume <id>` ambiguous. This is what forces a parse-and-rewrite
 //!    pass at all.
-//! 2. **`forkedFrom`** is stamped on the cut line only — enough for
+//! 2. **`forkedFrom`** is stamped on one line, the last copied line a
+//!    transcript turn draws, naming the line the caller cut at — enough for
 //!    [`summary`](super::summary) to resolve both the source session (first
-//!    occurrence) and the branch point (last occurrence). It is needed because
-//!    uuid-overlap lineage inference explicitly rejects a candidate sharing the
-//!    descendant's head, and a prefix copy always shares its source's head.
+//!    occurrence) and the branch point (last occurrence), and for the copy's
+//!    origin row to sit under that turn. It is needed because uuid-overlap
+//!    lineage inference explicitly rejects a candidate sharing the descendant's
+//!    head, and a prefix copy always shares its source's head.
 //! 3. A fresh **`last-prompt`** trailer is appended so the copy's leaf
 //!    resolves against itself.
 //! 4. A **synthesized `tool_result`** is appended ONLY when the copy would
@@ -32,6 +34,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::event::raw_line_hidden_from_transcript;
+use super::local_command;
 use super::raw::RawLine;
 use crate::store::paths;
 
@@ -121,16 +125,44 @@ fn trailing_unanswered(values: &[&Value]) -> Vec<String> {
     open
 }
 
-/// Position of the last line to copy: `cut`'s own index in FILE order, extended
-/// forward over the `tool_result` lines that answer it. The extension keeps a
-/// tool call together with its result without reordering or rewriting anything
-/// — the copy simply ends a line or two later than the clicked message.
+/// Last line to copy: `cut`'s own index, extended over the rest of its turn
+/// (a command's output and skill body, a call's `tool_result` lines).
 fn cut_index(lines: &[RawLine], cut: Uuid) -> Option<usize> {
     let mut idx = lines.iter().position(|l| l.uuid == Some(cut))?;
+    let at = &lines[idx].value;
+    if local_command::echoed(at).is_some() || local_command::follows_command(at) {
+        idx = command_end(lines, idx);
+    }
     while idx + 1 < lines.len() && is_pure_tool_result(&lines[idx + 1]) {
         idx += 1;
     }
     Some(idx)
+}
+
+/// The last line of the command at `idx`: each later line that hangs under the
+/// one before it and belongs to the command joins it.
+fn command_end(lines: &[RawLine], mut idx: usize) -> usize {
+    let mut tip = lines[idx].uuid;
+    for (j, l) in lines.iter().enumerate().skip(idx + 1) {
+        if l.uuid.is_none() {
+            continue;
+        }
+        if l.parent != tip || !local_command::follows_command(&l.value) {
+            break;
+        }
+        (idx, tip) = (j, l.uuid);
+    }
+    idx
+}
+
+/// Whether line `l` is one a transcript turn draws: the summary takes the stamped line as the copy's fork boundary,
+/// where its origin row goes. A meta line (a skill body) belongs to no row.
+fn drawn(l: &RawLine) -> bool {
+    match l.kind.as_str() {
+        "user" | "assistant" => !l.value.get("isMeta").and_then(Value::as_bool).unwrap_or(false),
+        "system" => l.value.get("subtype").and_then(Value::as_str) == Some("local_command"),
+        _ => false,
+    }
 }
 
 /// Copy `lines[..=cut]` (file order) as a new session. See the module docs for
@@ -151,10 +183,7 @@ pub fn clone_prefix(
         .find_map(|l| l.value.get("sessionId").and_then(Value::as_str))
         .map(str::to_string);
 
-    // The deepest copied MESSAGE line is the branch point `forkedFrom` records.
-    let branch_at = slice
-        .iter()
-        .rposition(|l| l.kind == "user" || l.kind == "assistant");
+    let branch_at = slice.iter().rposition(drawn);
 
     let mut values: Vec<Value> = slice.iter().map(|l| l.value.clone()).collect();
     for (i, v) in values.iter_mut().enumerate() {
@@ -166,9 +195,7 @@ pub fn clone_prefix(
             if let Some(src) = &source_session {
                 let mut ff = serde_json::Map::new();
                 ff.insert("sessionId".into(), Value::String(src.clone()));
-                if let Some(mu) = slice[i].uuid {
-                    ff.insert("messageUuid".into(), Value::String(mu.to_string()));
-                }
+                ff.insert("messageUuid".into(), Value::String(cut.to_string()));
                 obj.insert("forkedFrom".into(), Value::Object(ff));
             }
         }
@@ -249,7 +276,7 @@ pub fn clone_prefix(
 /// Best-effort "last user message text" for the last-prompt bookmark.
 fn last_user_text(values: &[Value]) -> String {
     for v in values.iter().rev() {
-        if v.get("type").and_then(Value::as_str) != Some("user") {
+        if v.get("type").and_then(Value::as_str) != Some("user") || raw_line_hidden_from_transcript(v) {
             continue;
         }
         let content = v.pointer("/message/content");
@@ -467,6 +494,154 @@ mod tests {
         assert_eq!(s.forked_from_message.as_deref(), Some(C));
         std::fs::remove_file(&src).ok();
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    const E: &str = "00000000-0000-0000-0000-0000000000e5";
+    const ECHO: &str = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>";
+
+    /// A session line of `kind` with `uuid` under `parent`, carrying `extra`.
+    fn line(kind: &str, uuid: &str, parent: Option<&str>, extra: Value) -> String {
+        let mut v = json!({ "type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "OLD", "timestamp": "2026-01-01T00:00:00.000Z" });
+        if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+            o.extend(e);
+        }
+        v.to_string()
+    }
+
+    fn said(text: &str) -> Value {
+        json!({ "message": { "role": "user", "content": text } })
+    }
+
+    fn uuids_of(out: &[RawLine]) -> Vec<String> {
+        out.iter().filter_map(|l| l.uuid.map(|u| u.to_string())).collect()
+    }
+
+    #[test]
+    fn a_commands_fork_takes_its_echo_alone_when_nothing_follows_it() {
+        let body = [
+            line("user", A, None, said("hi")),
+            line("user", B, Some(A), said(ECHO)),
+            line("user", C, Some(B), said("next")),
+        ]
+        .join("\n");
+        assert_eq!(uuids_of(&clone_to_lines(&body, B, "echo")), [A, B]);
+    }
+
+    #[test]
+    fn a_commands_fork_takes_what_it_printed_and_stops_before_the_next_prompt() {
+        let printed = said("<local-command-stdout>Set model to opus</local-command-stdout>");
+        let body = [
+            line("user", A, None, said("hi")),
+            line("user", B, Some(A), said(ECHO)),
+            line("user", C, Some(B), printed),
+            r#"{"type":"file-history-snapshot","messageId":"x"}"#.to_owned(),
+            line("user", D, Some(C), said("next")),
+        ]
+        .join("\n");
+        for cut in [B, C] {
+            let out = clone_to_lines(&body, cut, &format!("printed-{cut}"));
+            assert_eq!(uuids_of(&out), [A, B, C], "cut at {cut}");
+            let ff = out.iter().rev().find_map(|l| l.value.get("forkedFrom")).unwrap();
+            assert_eq!(ff.get("messageUuid").and_then(Value::as_str), Some(cut), "the branch point is the cut asked for");
+        }
+    }
+
+    #[test]
+    fn a_commands_fork_takes_its_skill_body_but_not_the_reply_after_it() {
+        let skill = json!({ "isMeta": true, "message": { "role": "user", "content": [{ "type": "text", "text": "Base directory for this skill: /s" }] } });
+        let reply = json!({ "message": { "id": "m1", "role": "assistant", "content": [{ "type": "text", "text": "on it" }] } });
+        let body = [
+            line("user", A, None, said(ECHO)),
+            line("user", B, Some(A), skill),
+            line("attachment", C, Some(B), json!({})),
+            line("assistant", D, Some(C), reply),
+        ]
+        .join("\n");
+        let out = clone_to_lines(&body, A, "skill");
+        assert_eq!(uuids_of(&out), [A, B]);
+        let trailer = out.last().unwrap();
+        assert_eq!(trailer.value.get("lastPrompt").and_then(Value::as_str), Some(ECHO), "not the skill body");
+    }
+
+    #[test]
+    fn a_local_command_lines_fork_stops_before_the_caveat_heading_the_next_command() {
+        let caveat = json!({ "isMeta": true, "message": { "role": "user", "content": "<local-command-caveat>Caveat</local-command-caveat>" } });
+        let body = [
+            line("user", A, None, said("hi")),
+            line("system", B, Some(A), local(FOCUS)),
+            line("system", C, Some(B), local("<local-command-stdout>Focus view needs the fullscreen renderer.</local-command-stdout>")),
+            line("user", D, Some(C), caveat),
+            line("user", E, Some(D), said(ECHO)),
+        ]
+        .join("\n");
+        let out = clone_to_lines(&body, B, "local");
+        assert_eq!(uuids_of(&out), [A, B, C]);
+        let tagged: Vec<&RawLine> = out.iter().filter(|l| l.value.get("forkedFrom").is_some()).collect();
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged[0].uuid, Some(C.parse().unwrap()), "the command's last drawn line carries the stamp");
+        assert_eq!(tagged[0].value.pointer("/forkedFrom/messageUuid").and_then(Value::as_str), Some(B), "naming the command's line");
+    }
+
+    /// The parent, branch point and boundary the summary reads off a fork of `body` cut at `cut`.
+    fn fork_summary(body: &str, cut: &str, tag: &str) -> (Option<String>, Option<String>, Option<String>) {
+        use crate::session::{parse::parse_file, summary::summarize};
+        let src = write_tmp(tag, body);
+        let root = tmp_root(tag);
+        let res = clone_prefix(&root, &read_raw(&src).unwrap(), cut.parse().unwrap(), &opts()).unwrap();
+        let path = std::path::PathBuf::from(&res.new_path);
+        let events = parse_file(&path).unwrap().events;
+        let s = summarize(&events, res.new_session_id.parse().unwrap(), path, "p".into(), std::time::UNIX_EPOCH);
+        std::fs::remove_file(&src).ok();
+        std::fs::remove_dir_all(&root).ok();
+        (s.forked_from, s.forked_from_message, s.fork_boundary)
+    }
+
+    fn local(content: &str) -> Value {
+        json!({ "subtype": "local_command", "content": content })
+    }
+
+    const FOCUS: &str = "<command-name>/focus</command-name>\n<command-message>focus</command-message>\n<command-args></command-args>";
+
+    #[test]
+    fn a_skill_fork_bounds_at_its_echo_not_the_meta_body_no_row_draws() {
+        let skill = json!({ "isMeta": true, "message": { "role": "user", "content": "Base directory for this skill: /s" } });
+        let body = [line("user", A, None, said("hi")), line("user", B, Some(A), said(ECHO)), line("user", C, Some(B), skill)].join("\n");
+        let parent = Some("OLD".to_owned());
+        assert_eq!(fork_summary(&body, B, "sum-skill"), (parent, Some(B.to_owned()), Some(B.to_owned())));
+    }
+
+    #[test]
+    fn a_tui_commands_fork_bounds_at_its_printed_line_past_the_reply_before_it() {
+        let reply = json!({ "message": { "id": "m1", "role": "assistant", "content": [{ "type": "text", "text": "ready" }] } });
+        let shown = json!({ "isMeta": true, "message": { "role": "user", "content": "## Context Usage" } });
+        let body = [
+            line("user", A, None, said("hi")),
+            line("assistant", B, Some(A), reply),
+            line("system", C, Some(B), local(FOCUS)),
+            line("system", D, Some(C), local("<local-command-stdout>Focus</local-command-stdout>")),
+            line("user", E, Some(D), shown),
+        ]
+        .join("\n");
+        let parent = Some("OLD".to_owned());
+        assert_eq!(fork_summary(&body, C, "sum-tui"), (parent, Some(C.to_owned()), Some(D.to_owned())));
+    }
+
+    #[test]
+    fn a_fork_of_only_local_command_lines_is_still_stamped() {
+        let body = [
+            line("system", A, None, local(FOCUS)),
+            line("system", B, Some(A), local("<local-command-stdout>Focus</local-command-stdout>")),
+        ]
+        .join("\n");
+        let parent = Some("OLD".to_owned());
+        assert_eq!(fork_summary(&body, A, "sum-system"), (parent, Some(A.to_owned()), Some(B.to_owned())));
+    }
+
+    #[test]
+    fn a_prompts_fork_does_not_take_the_meta_line_under_it() {
+        let meta = json!({ "isMeta": true, "message": { "role": "user", "content": "[Image: source: /tmp/a.png]" } });
+        let body = [line("user", A, None, said("look")), line("user", B, Some(A), meta)].join("\n");
+        assert_eq!(uuids_of(&clone_to_lines(&body, A, "prompt-meta")), [A]);
     }
 
     #[test]

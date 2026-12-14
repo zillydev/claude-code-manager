@@ -1,10 +1,10 @@
-//! A turn's actions: Fork from here (not on a slash command), Bookmark or Remove bookmark, and Copy as image, under the
-//! ⋯ on a prompt's, a reply's or a command's head or at a right-click on any turn (another says `No actions`); and the
-//! head's `copy id`. The menu captures its row at the press and every item reads only that.
+//! A turn's actions: Fork from here, Bookmark or Remove bookmark, and Copy as image, under the ⋯ on a prompt's, a reply's
+//! or a command's head or at a right-click on any turn (another says `No actions`); and the head's `copy id`. The menu
+//! captures its row at the press and every item reads only that.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::MetaCommand;
-use ccm_domain::backend::transcript::{Turn, TurnKind};
+use ccm_domain::backend::transcript::Turn;
 use ccm_domain::marks::bookmark_toggles;
 use rune::{KeyEvent, Tx};
 
@@ -104,11 +104,9 @@ impl State {
         let Some(turn) = self.acting_turn(row) else { return Vec::new() };
         let marked = self.bookmarks().iter().any(|b| *b == turn.uuid || turn.uuids.contains(b));
         let bookmark = if marked { TurnAction::RemoveBookmark } else { TurnAction::Bookmark };
-        // A CLI that forks its own sessions cuts only where the turn names its fork point (a Codex turn that ended). A
-        // command's cut would drop its skill body and printed output, which follow its echo, so it offers no fork.
+        // A CLI that forks its own sessions cuts only where the turn names its fork point (a Codex turn that ended).
         let native = self.shown_provider().is_some_and(Provider::forks_natively);
-        let command = matches!(turn.kind, TurnKind::Command { .. });
-        let fork = (!command && (!native || turn.fork_uuid.is_some())).then_some(TurnAction::Fork);
+        let fork = (!native || turn.fork_uuid.is_some()).then_some(TurnAction::Fork);
         fork.into_iter().chain([bookmark, TurnAction::CopyImage]).collect()
     }
 

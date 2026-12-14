@@ -1,6 +1,8 @@
 //! A local slash command's lines in a session file and on the wire: the command and its printed output.
 
-use super::display::command_label;
+use serde_json::Value;
+
+use super::display::{UserText, classify_user_text, command_label};
 
 /// What a local command printed: the inside of a `<local-command-stdout>…</local-command-stdout>` line (a
 /// `system/local_command` line, a user line, or the wire's replay), trimmed; `None` for any other text.
@@ -21,10 +23,51 @@ pub fn command(text: &str) -> Option<String> {
     (!name.is_empty() && !name.contains(['/', '<']) && !name.contains(char::is_whitespace)).then(|| bare.to_string())
 }
 
+/// The text of a raw user line or `system/local_command` line; `None` for any other line.
+pub fn raw_text(v: &Value) -> Option<String> {
+    match v.get("type").and_then(Value::as_str)? {
+        "system" if v.get("subtype").and_then(Value::as_str) == Some("local_command") => {
+            v.get("content").and_then(Value::as_str).map(str::to_string)
+        }
+        "user" => match v.pointer("/message/content")? {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(blocks) => Some(blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_meta(v: &Value) -> bool {
+    v.get("isMeta").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The `/name args` raw line `v` echoes, when it is the line a transcript draws as a slash command's turn.
+pub fn echoed(v: &Value) -> Option<String> {
+    let text = raw_text(v).filter(|_| !is_meta(v))?;
+    if v.get("type").and_then(Value::as_str) == Some("system") {
+        return command(&text);
+    }
+    match classify_user_text(&text) {
+        UserText::Command(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether raw line `v` belongs to the command it hangs under: what the command printed, or the skill body it injected.
+/// A `<local-command-caveat>` is meta too, but it heads the next command rather than closing this one.
+pub fn follows_command(v: &Value) -> bool {
+    let Some(text) = raw_text(v) else { return false };
+    let text = text.trim_start();
+    if text.starts_with("<local-command-stdout>") || text.starts_with("<local-command-stderr>") {
+        return true;
+    }
+    is_meta(v) && v.get("type").and_then(Value::as_str) == Some("user") && !text.starts_with("<local-command-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
@@ -54,21 +97,6 @@ mod tests {
         crate::session::wire_corpus::stream(&crate::session::wire_corpus::rows(name), stream)
     }
 
-    /// The text of a user line or a `system/local_command` line.
-    fn text_of(v: &Value) -> Option<String> {
-        match v.get("type").and_then(Value::as_str)? {
-            "system" if v.get("subtype").and_then(Value::as_str) == Some("local_command") => {
-                v.get("content").and_then(Value::as_str).map(str::to_string)
-            }
-            "user" => match v.pointer("/message/content")? {
-                Value::String(s) => Some(s.clone()),
-                Value::Array(blocks) => Some(blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     fn uuid(v: &Value) -> &str {
         v.get("uuid").and_then(Value::as_str).unwrap_or_default()
     }
@@ -78,17 +106,14 @@ mod tests {
         let lines = recorded(name, "file");
         let mut commands = BTreeMap::new();
         for v in &lines {
-            let Some(text) = text_of(v) else { continue };
-            let is_system = v.get("type").and_then(Value::as_str) == Some("system");
-            let named = if is_system { command(&text) } else { command_label(&text) };
-            if let Some(c) = named {
+            if let Some(c) = echoed(v) {
                 commands.insert(uuid(v).to_string(), c);
             }
         }
         lines
             .iter()
             .filter_map(|v| {
-                let out = output(&text_of(v)?)?.to_string();
+                let out = output(&raw_text(v)?)?.to_string();
                 let parent = v.get("parentUuid").and_then(Value::as_str).unwrap_or_default();
                 let command = commands.get(parent).unwrap_or_else(|| panic!("{name}: output {} is not under a command line: {out:?}", uuid(v)));
                 Some((command.clone(), out))
@@ -130,8 +155,8 @@ mod tests {
             let echoes: Vec<&Value> = lines
                 .iter()
                 .filter(|v| v.get("type").and_then(Value::as_str) == Some("user"))
-                .filter(|v| text_of(v).and_then(|t| command_label(&t)).is_some())
-                .filter(|v| lines.iter().any(|o| o.get("parentUuid") == v.get("uuid") && text_of(o).is_some_and(|t| output(&t).is_some())))
+                .filter(|v| raw_text(v).and_then(|t| command_label(&t)).is_some())
+                .filter(|v| lines.iter().any(|o| o.get("parentUuid") == v.get("uuid") && raw_text(o).is_some_and(|t| output(&t).is_some())))
                 .collect();
             assert!(!echoes.is_empty(), "{name}");
             for v in echoes {
