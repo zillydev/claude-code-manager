@@ -130,7 +130,7 @@ impl Shared {
         self.views.close(view);
         let Some(row) = self.row(session) else {
             if self.watch.created(session).is_none() || branch.is_some() {
-                return self.failed("open transcript", format!("no session {session} is listed"));
+                return self.push([Event::TranscriptFailed { view, error: format!("no session {session} is listed") }]);
             }
             let fresh = Event::Transcript { view, transcript: Transcript::fresh(session.clone(), self.hosts.provider(session)) };
             self.views.show(&self.outbox, view, fresh, Some(session.clone()));
@@ -138,7 +138,7 @@ impl Shared {
         };
         let opened = match self.store.open(&SessionFile::from(&row), branch, generating(&self.hosts, session)) {
             Ok(opened) => opened,
-            Err(error) => return self.failed("open transcript", error),
+            Err(error) => return self.push([Event::TranscriptFailed { view, error: error.to_string() }]),
         };
         self.hosts.before_disk_delta(session);
         let shown = Event::Transcript { view, transcript: opened.transcript };

@@ -85,6 +85,8 @@ pub struct TranscriptView {
     session: Option<SessionId>,
     /// The view asked for a rewound branch, which its answer names.
     branched: bool,
+    /// The backend could not open the view: no transcript is coming.
+    failed: bool,
     transcript: Option<Transcript>,
     /// Each turn's key on the page (`rows::row_keys`) and the revision of its content.
     keys: Vec<String>,
@@ -199,6 +201,11 @@ impl TranscriptView {
         self.branched
     }
 
+    /// A view is open whose transcript has not landed and still may.
+    pub fn loading(&self) -> bool {
+        self.view.is_some() && self.transcript.is_none() && !self.failed
+    }
+
     /// Row `key`'s hover opacity, when it is a prompt or a reply.
     pub fn hover(&self, key: &str) -> Option<&rune::Live<f32>> {
         self.hovers.get(key)
@@ -289,6 +296,13 @@ impl TranscriptView {
         let kept = self.session.as_ref().filter(|_| !self.branched).and_then(|s| self.memory.get(s));
         self.land.get_or_insert(kept.unwrap_or(Land::Bottom));
         true
+    }
+
+    /// The backend could not open `view`; true when it is the live one.
+    fn open_failed(&mut self, view: u64) -> bool {
+        let live = self.view == Some(view);
+        self.failed |= live;
+        live
     }
 
     /// A delta for `view`, folded in when it is the live one. True when it landed.

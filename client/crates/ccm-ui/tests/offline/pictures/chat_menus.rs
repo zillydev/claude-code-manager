@@ -169,7 +169,8 @@ fn assert_levels_fit(app: &TestApp, levels: &[&str]) {
     }
 }
 
-/// Fable at medium saved by ⌘↵, then ⌥P again: the footer names what new sessions start on.
+/// Fable one step above the medium the session ran at, saved by ⌘↵, then ⌥P again: the footer names what new
+/// sessions start on.
 fn default_footer(app: &mut TestApp, _: (f32, f32)) {
     command_session(app);
     option_p(app);
@@ -180,7 +181,7 @@ fn default_footer(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
     option_p(app);
     settle(&mut app.rt);
-    assert_eq!(elements(&app.rt).text("default-text"), Some("Fable 5.2 · medium"));
+    assert_eq!(elements(&app.rt).text("default-text"), Some("Fable 5.2 · high"));
 }
 
 /// An Antigravity session after its first reply, ⌥P: its CLI's models one row each, the ticked one's levels below.

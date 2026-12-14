@@ -217,6 +217,7 @@ impl State {
             WindowEvent::FindRefused(errors) => self.find_refused(errors),
             WindowEvent::Transcript { view, transcript } => self.transcript_opened(view, *transcript),
             WindowEvent::TranscriptDelta { view, delta } => self.transcript_delta(view, delta),
+            WindowEvent::TranscriptFailed { view } => self.transcript_failed(view),
         }
     }
 }

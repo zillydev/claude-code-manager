@@ -32,7 +32,7 @@ fn drafts_and_picks_survive_a_restart_and_the_rev_moves_only_with_the_file() {
 
     let restarted = ComposerStore::new(&path).load(NOW + 1_000).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(restarted.doc.draft("s1"), "half a thought");
-    assert_eq!(restarted.doc.pick_for("s9", Provider::Claude), Some(&pick));
+    assert_eq!(restarted.doc.pick_for("s9", Provider::Claude, None), Some(&pick));
     let on_disk: serde_json::Value = serde_json::from_str(&read(&path)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(on_disk["drafts"]["s1"]["text"], "half a thought");
 }

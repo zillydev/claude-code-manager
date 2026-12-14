@@ -2,8 +2,8 @@
 //! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
 //! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
 //! Claude one, Codex's permission cards (a patch to approve, and a command with words typed in the box, which Codex's
-//! answer cannot carry), its question card and a secret one typed into, and a prompt on Codex's queue in the
-//! tray while a turn runs.
+//! answer cannot carry), its question card and a secret one typed into, a prompt on Codex's queue in the tray while a
+//! turn runs, and the model panel of a session another client ran, at the effort its rollout records.
 
 use base64::Engine;
 use serde_json::json;
@@ -13,7 +13,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 17] = [
+pub const CASES: [Case; 18] = [
     Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
     Case {
         name: "codex-web-expanded",
@@ -92,7 +92,22 @@ pub const CASES: [Case; 17] = [
         shows: &["queue-tray", "composer", "chat-action"],
         sidebar: false,
     },
+    Case {
+        name: "chat-model-codex-external",
+        seed: crate::chat::external_effort::external,
+        setup: external_panel,
+        shows: &["model-chip", "chip-text", "model-menu", "model-strip", "level-high"],
+        sidebar: false,
+    },
 ];
+
+/// A Codex session another client ran at `high`, its panel open from ⌥P over the chip naming what it ran on.
+fn external_panel(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::external_effort::shown(app);
+    assert_eq!(app.rt.state.chat_chip(false), crate::chat::external_effort::RAN);
+    crate::support::press(&mut app.rt, rune::Key::Text("p".into()), rune::Mods { alt: true, ..rune::Mods::default() });
+    settle(&mut app.rt);
+}
 
 /// A new session's first Codex turn running, a second prompt waiting on Codex's queue in the tray.
 fn queued(app: &mut TestApp, _: (f32, f32)) {

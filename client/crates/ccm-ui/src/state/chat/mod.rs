@@ -34,6 +34,7 @@ pub use menus::Slash;
 use super::State;
 use super::catalog::SessionChat;
 use super::moment::{self, Moment};
+use super::shared::Ran;
 use crate::chat::activity::row_line;
 use crate::chat::attach::decoded_len;
 use crate::chat::keys::Held;
@@ -275,7 +276,8 @@ impl State {
     /// `command` to the shown session's host, from this window.
     pub(super) fn send_chat(&mut self, command: ChatCommand) {
         if let Some(session) = self.active.clone() {
-            self.shared.send_chat(&session, &self.key, command);
+            let ran = if matches!(command, ChatCommand::Send { .. }) { self.ran_for_send() } else { Ran::Known(None) };
+            self.shared.send_chat(&session, &self.key, command, ran);
         }
     }
 

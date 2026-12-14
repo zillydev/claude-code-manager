@@ -46,7 +46,7 @@ fn a_transcript_opens_live_or_on_a_rewound_branch_and_an_unknown_one_fails() {
     assert_eq!(transcript.branch, Some(u(7)), "a rewound branch is read-only");
     rig.send(Command::CloseTranscript { view: 1 });
     rig.send(Command::OpenTranscript { view: 3, session: sid("99999999-9999-4999-8999-999999999999"), branch: None });
-    rig.until("the failed open", |e| failed(e, "open transcript"));
+    rig.until("view 3's failed open", |e| matches!(e, Event::TranscriptFailed { view: 3, .. }));
 }
 
 #[test]

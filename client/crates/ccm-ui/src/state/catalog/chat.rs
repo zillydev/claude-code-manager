@@ -3,8 +3,8 @@
 //! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId, PromptStage, ReturnedPrompt,
-    RunState, TurnFailure,
+    Activity, Applied, ChatCommand, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId, PromptStage,
+    ReturnedPrompt, RunState, TurnFailure,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
@@ -79,6 +79,9 @@ pub struct SessionChat {
     pub needs_snapshot: bool,
     /// The stored model pick went to the host ahead of this run's first prompt.
     pub replayed: bool,
+    /// Prompts drawn but not yet sent, each with the window that sent it: their pick waits on the transcript that says
+    /// what the session last ran on (`Shared::release_held`).
+    pub held: Vec<(WindowKey, ChatCommand)>,
     /// The `rev` the failure or exit notice last changed at: a dismissed notice stays dismissed until it does again.
     pub notice_at: u64,
     /// The info is the session's own CLI's, not the provider's cached list standing in.

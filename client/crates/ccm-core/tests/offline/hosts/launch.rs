@@ -155,6 +155,19 @@ fn ultracode_the_cli_turns_off_stays_off_at_the_next_start_and_an_effort_move_cl
 }
 
 #[test]
+fn a_level_set_before_any_ultracode_choice_leaves_the_clis_own_setting_alone() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("high".into()) });
+    h.send(&s, MAIN, "go");
+    let first = next(&started);
+    assert_eq!(first.spec.effort.as_deref(), Some("high"));
+    assert_eq!(first.spec.ultracode, None, "no ultracode override on the command line");
+}
+
+#[test]
 fn an_agy_model_keeps_the_effort_and_a_leveled_id_is_its_base_at_that_level() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);

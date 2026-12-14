@@ -5,13 +5,14 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
-use ccm_domain::backend::composer::{ComposerCommand, default_key};
+use ccm_domain::backend::composer::{ComposerCommand, Pick, default_key};
 
 use crate::chat::keys::Press;
 use crate::chat::model::{
     self, Change, Menu, MenuAction, ModelRow, Shown, current_row, default_text, live, menu_key, menu_rows, reduce, saved,
 };
 use crate::state::State;
+use crate::state::shared::Ran;
 
 impl State {
     pub(crate) fn chat_models(&self) -> &[ModelChoice] {
@@ -24,8 +25,24 @@ impl State {
         (menu_rows(self.chat_models(), shown.model.as_deref()), shown)
     }
 
+    /// What the shown session's own file says it last ran on (`model::ran`); none on a start screen or a rewound branch.
+    pub(in crate::state) fn ran_pick(&self) -> Option<Pick> {
+        if self.start_tab().is_some() {
+            return None;
+        }
+        let transcript = self.transcript().filter(|t| t.branch.is_none() && Some(&t.session) == self.active.as_ref())?;
+        model::ran(&transcript.turns, self.chat_models())
+    }
+
+    /// `ran_pick` for a send: `Opening` while the shown session's transcript has not landed and still may.
+    pub(super) fn ran_for_send(&self) -> Ran {
+        let opening = self.chat.fresh.is_none() && self.transcript.loading() && self.transcript.session() == self.active.as_ref();
+        if opening { Ran::Opening } else { Ran::Known(self.ran_pick()) }
+    }
+
     /// What answers the shown session next: the change its host has not answered yet, else its host's settings, else
-    /// its stored pick (a start screen's tab's), else the CLI's default.
+    /// its stored pick (a start screen's tab's), else what it last ran on, else the provider's default pick, else the
+    /// CLI's default.
     pub fn model_shown(&self) -> Shown {
         let (Some(key), Some(provider)) = (self.pick_key(), self.chat_provider()) else { return Shown::default() };
         let doc = self.shared.composer_doc();
@@ -35,7 +52,10 @@ impl State {
         let default_model = self.chat_info().and_then(|i| i.default_model.clone());
         let mut shown = match &chosen {
             Some(pick) => model::chosen(pick),
-            None => model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider)),
+            None => {
+                let ran = self.ran_pick();
+                model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider, ran.as_ref()))
+            }
         };
         // Codex's configured thread model can differ from model/list's default. Replay picks with the model offering the level.
         if provider == Provider::Codex && shown.model.is_none() {

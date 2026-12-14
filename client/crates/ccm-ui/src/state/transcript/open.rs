@@ -55,6 +55,7 @@ impl State {
     pub(in crate::state) fn open_transcript_at(&mut self, branch: Option<String>) {
         self.overlays.close_where(|s| matches!(s, Surface::TurnMenu(_) | Surface::Lightbox(_)));
         let next = self.active.clone().map(|session| (self.shared.claim_view(&self.key), session));
+        let left = self.transcript.session().filter(|s| next.as_ref().is_none_or(|(_, n)| n != *s)).cloned();
         let old = match &next {
             Some((view, session)) => self.transcript.opening(*view, session.clone(), branch.is_some()),
             None => self.transcript.closing(),
@@ -65,6 +66,9 @@ impl State {
         }
         if let Some((view, session)) = next {
             self.shared.send(Command::OpenTranscript { view, session, branch });
+        }
+        if let Some(left) = left {
+            self.shared.release_held(&left, None);
         }
     }
 
@@ -81,6 +85,18 @@ impl State {
             self.rebuild_rows();
             self.hand_over_live();
             self.take_handoff();
+            if let Some(session) = self.transcript.session().cloned() {
+                self.shared.release_held(&session, self.ran_pick().as_ref());
+            }
+        }
+    }
+
+    /// The backend could not open `view`: prompts held for it leave on what is stored.
+    pub(in crate::state) fn transcript_failed(&mut self, view: u64) {
+        if self.transcript.open_failed(view)
+            && let Some(session) = self.transcript.session().cloned()
+        {
+            self.shared.release_held(&session, None);
         }
     }
 

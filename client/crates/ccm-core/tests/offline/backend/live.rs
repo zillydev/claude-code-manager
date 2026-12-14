@@ -16,7 +16,7 @@ use ccm_domain::{Command, Event, Provider, SessionId, SessionState};
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
 use serde_json::Value;
 
-use super::{Rig, claude, failed, turn_lines};
+use super::{Rig, claude, turn_lines};
 use crate::store::{RICH, RICH_ID, append, line, text_reply, user, write_session};
 use crate::{MAIN, NEVER, ended, sid};
 
@@ -132,7 +132,7 @@ fn a_new_claude_session_opens_empty_and_follows_its_file_once_listed() {
         panic!()
     };
     assert!(says(&transcript, "hello there", "General Kenobi"), "{transcript:#?}");
-    assert!(!rig.seen.iter().any(|e| failed(e, "open transcript")), "{:#?}", rig.seen);
+    assert!(!rig.seen.iter().any(|e| matches!(e, Event::TranscriptFailed { .. })), "{:#?}", rig.seen);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn a_new_agy_session_opens_under_its_minted_id_and_again_after_the_rekey() {
     }
     rig.backend.poll_now();
     rig.drain();
-    assert!(!rig.seen.iter().any(|e| failed(e, "open transcript")), "{:#?}", rig.seen);
+    assert!(!rig.seen.iter().any(|e| matches!(e, Event::TranscriptFailed { .. })), "{:#?}", rig.seen);
 }
 
 fn status(path: &Path) -> Option<(u64, Value)> {

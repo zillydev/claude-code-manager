@@ -63,13 +63,16 @@ fn a_pick_stays_where_the_draft_moves_from() {
 }
 
 #[test]
-fn a_sessions_pick_wins_over_its_providers_default() {
+fn a_sessions_pick_wins_over_what_it_ran_on_which_wins_over_its_providers_default() {
     let doc = ComposerDoc::default()
         .edited(ComposerCommand::SetPick { key: default_key(Provider::Claude), pick: Some(pick("opus", 1)) }, 1)
         .edited(ComposerCommand::SetPick { key: "s1".into(), pick: Some(pick("haiku", 2)) }, 2);
-    assert_eq!(doc.pick_for("s1", Provider::Claude).and_then(|p| p.model.as_deref()), Some("haiku"));
-    assert_eq!(doc.pick_for("s2", Provider::Claude).and_then(|p| p.model.as_deref()), Some("opus"));
-    assert_eq!(doc.pick_for("s2", Provider::Agy), None);
+    let ran = pick("fable", 0);
+    let model = |key: &str, provider, ran| doc.pick_for(key, provider, ran).and_then(|p| p.model.clone());
+    assert_eq!(model("s1", Provider::Claude, Some(&ran)).as_deref(), Some("haiku"), "the session's own pick");
+    assert_eq!(model("s2", Provider::Claude, Some(&ran)).as_deref(), Some("fable"), "what its file says it ran on");
+    assert_eq!(model("s2", Provider::Claude, None).as_deref(), Some("opus"), "the provider's default");
+    assert_eq!(model("s2", Provider::Agy, None), None);
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn a_start_screen_opens_on_the_tab_whose_pick_changed_last_and_each_tab_falls_ba
     assert_eq!(doc.start_provider("/elsewhere"), None, "per folder");
     let doc = doc.edited(at(start_key("/w", Provider::Claude), "fable", 9), 9);
     assert_eq!(doc.start_provider("/w"), Some(Provider::Claude));
-    let agy = doc.pick_for(&start_key("/elsewhere", Provider::Agy), Provider::Agy).and_then(|p| p.model.as_deref());
+    let agy = doc.pick_for(&start_key("/elsewhere", Provider::Agy), Provider::Agy, None).and_then(|p| p.model.as_deref());
     assert_eq!(agy, Some("gemini-4-neon"), "an untouched tab reads its provider's default");
 }
 

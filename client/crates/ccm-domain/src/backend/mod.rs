@@ -178,6 +178,11 @@ pub enum Event {
         view: u64,
         delta: TranscriptDelta,
     },
+    /// `view` never opened: its session is not listed, or its file could not be read.
+    TranscriptFailed {
+        view: u64,
+        error: String,
+    },
     SessionCreated {
         session: SessionId,
         cwd: String,

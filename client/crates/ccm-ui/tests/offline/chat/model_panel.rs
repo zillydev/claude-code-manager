@@ -62,16 +62,17 @@ fn a_model_an_effort_and_ultracode_reach_the_running_cli_as_they_are_pressed() {
     option_p(&mut app);
     key(&mut app, Key::Right);
     assert!(open(&app), "an effort leaves it open");
-    assert_eq!(session_pick(&app).and_then(|p| p.effort).as_deref(), Some("medium"), "a first step lands on medium");
-    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"medium\""), 1);
+    let effort = session_pick(&app).and_then(|p| p.effort);
+    assert_eq!(effort.as_deref(), Some("high"), "a step up from medium, the level its file says it ran at");
+    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"high\""), 1);
     key(&mut app, Key::Text("u".into()));
     assert_eq!(session_pick(&app).and_then(|p| p.ultracode), Some(true));
     assert_eq!(on_wire(&mut app, HOSTED, "\"ultracode\":true"), 1);
     assert!(app.rt.find("ultracode-on").is_some(), "the toggle shows it at once");
     key(&mut app, Key::Right);
-    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"high\""), 1);
+    assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"xhigh\""), 1);
     assert_eq!(on_wire(&mut app, HOSTED, "\"ultracode\":true"), 2, "sent again after the effort, which turns it off");
-    assert_eq!(app.rt.state.chat_chip(false), "Fable 5.2 · high · ultracode");
+    assert_eq!(app.rt.state.chat_chip(false), "Fable 5.2 · xhigh · ultracode");
     assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "no mode, ever");
 }
 
@@ -130,7 +131,7 @@ fn save_as_default_keeps_the_sessions_choice_and_provider_for_new_sessions() {
     let saved = app.rt.state.shared().composer_doc().picks.get(&default_key(Provider::Claude)).cloned();
     let fable = Pick {
         model: Some("fable".into()),
-        effort: Some("medium".into()),
+        effort: Some("high".into()),
         ultracode: Some(false),
         at_ms: saved.as_ref().map_or(0, |p| p.at_ms),
     };
@@ -141,7 +142,7 @@ fn save_as_default_keeps_the_sessions_choice_and_provider_for_new_sessions() {
         ConfigStore::new(config.config_json()).load().ui.default_new_provider == Provider::Claude
     });
     option_p(&mut app);
-    assert_eq!(text_of(&app.rt, "default-text").as_deref(), Some("Fable 5.2 · medium"), "the footer names it");
+    assert_eq!(text_of(&app.rt, "default-text").as_deref(), Some("Fable 5.2 · high"), "the footer names it");
 }
 
 #[test]

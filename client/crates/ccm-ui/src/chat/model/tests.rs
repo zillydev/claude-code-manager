@@ -3,7 +3,8 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Applied, CLAUDE_EFFORTS, ChatCommand, ChatInfo, ModelChoice};
-use ccm_domain::backend::composer::Pick;
+use ccm_domain::backend::composer::{ComposerDoc, Pick, default_key};
+use ccm_domain::backend::transcript::{Turn, TurnKind};
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
 
 use super::*;
@@ -419,4 +420,76 @@ fn slash_model_and_effort_open_the_panel_and_its_words() {
     assert_eq!(no_effort_line("Haiku 4.5"), "Haiku 4.5 has no effort setting");
     assert_eq!(no_models_line(A), "Antigravity hasn't reported its models yet. Send a message, then try again.");
     assert_eq!(no_models_line(X), "Codex hasn't reported its models yet. Send a message, then try again.");
+}
+
+fn reply(model: Option<&str>, effort: Option<&str>) -> Turn {
+    let kind = TurnKind::Assistant { model: model.map(str::to_owned), effort: effort.map(str::to_owned), blocks: Vec::new() };
+    Turn {
+        uuid: String::new(),
+        uuids: Vec::new(),
+        sent_as: None,
+        merged_uuids: Vec::new(),
+        message_ids: Vec::new(),
+        fork_uuid: None,
+        at_ms: Some(7),
+        kind,
+    }
+}
+
+fn ran_parts(turns: &[Turn], models: &[ModelChoice]) -> Option<(Option<String>, Option<String>)> {
+    ran(turns, models).map(|p| (p.model, p.effort))
+}
+
+fn parts(model: &str, effort: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    Some((Some(model.to_owned()), effort.map(str::to_owned)))
+}
+
+#[test]
+fn a_session_ran_on_its_last_replys_model_and_effort_as_the_list_names_them() {
+    let codex = [reply(Some("gpt-5.6-luna"), Some("low")), reply(None, None), reply(Some("gpt-6.2-sol"), Some("xhigh"))];
+    assert_eq!(ran_parts(&codex, &codex_models()), parts("gpt-6.2-sol", Some("xhigh")), "the last reply naming a model");
+    let at = ran(&codex, &codex_models()).map(|p| (p.ultracode, p.at_ms));
+    assert_eq!(at, Some((None, 7)), "nothing said about ultracode");
+    let claude = [reply(Some("claude-opus-5-5"), Some("high"))];
+    assert_eq!(ran_parts(&claude, &models()), parts("opus", Some("high")), "Claude's full id as its row stores it");
+    assert_eq!(ran_parts(&[reply(Some("claude-fable-5-2"), None)], &models()), parts("fable", None), "an older line: no effort");
+    let agy = [reply(Some("gemini-4-carbon"), Some("high"))];
+    assert_eq!(ran_parts(&agy, &agy_models()), parts("gemini-4-carbon", Some("high")));
+    assert_eq!(ran_parts(&[], &models()), None, "nothing replied yet");
+    assert_eq!(ran_parts(&[reply(None, Some("high")), reply(Some(""), None)], &models()), None, "no reply names its model");
+}
+
+#[test]
+fn a_ran_effort_fits_its_model_and_an_unlisted_model_keeps_its_own() {
+    let opus_46 = [reply(Some("claude-opus-4-6"), Some("xhigh"))];
+    assert_eq!(ran_parts(&opus_46, &models()), parts("claude-opus-4-6", Some("high")), "the highest it takes at or below");
+    let haiku = [reply(Some("claude-haiku-4-5-20251001"), Some("high"))];
+    assert_eq!(ran_parts(&haiku, &models()), parts("claude-haiku-4-5-20251001", None), "a model with no levels takes none");
+    let orchestrator = [reply(Some("gemini-pro-orchestrator-neon"), Some("high"))];
+    assert_eq!(ran_parts(&orchestrator, &agy_models()), parts("gemini-pro-orchestrator-neon", None));
+    let retired = [reply(Some("gpt-6.3-astra"), Some("high"))];
+    assert_eq!(ran_parts(&retired, &codex_models()), parts("gpt-6.3-astra", Some("high")), "unlisted: kept as the CLI ran it");
+    assert_eq!(ran_parts(&retired, &[]), parts("gpt-6.3-astra", Some("high")), "before any list");
+    let rows = menu_rows(&codex_models(), Some("gpt-6.3-astra"));
+    assert!(rows.iter().any(|r| r.custom && r.value == "gpt-6.3-astra"), "the panel adds it as a custom row");
+}
+
+#[test]
+fn an_unhosted_session_shows_what_it_ran_on_over_its_providers_default_and_its_own_pick_over_both() {
+    let m = codex_models();
+    let ran = ran(&[reply(Some("gpt-5.6-luna"), Some("high"))], &m);
+    let default = pick(Some("gpt-6.2-sol"), Some("medium"));
+    let mut doc = ComposerDoc::default();
+    doc.picks.insert(default_key(X), default);
+    let chip = |doc: &ComposerDoc, ran: Option<&Pick>| {
+        let s = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, doc.pick_for("s", X, ran)) };
+        chip_text(&m, &s.with_default_effort(&m), false)
+    };
+    assert_eq!(chip(&doc, ran.as_ref()), "GPT-5.6-Luna · high", "not the provider's default at medium");
+    assert_eq!(chip(&doc, None), "GPT-6.2-Sol · medium", "with nothing on file, the provider's default");
+    doc.picks.insert("s".into(), pick(Some("gpt-6.2-sol"), Some("low")));
+    assert_eq!(chip(&doc, ran.as_ref()), "GPT-6.2-Sol · low", "the user's pick for the session wins");
+    let applied = Applied { model: Some("gpt-5.6-luna".into()), effort: Some("max".into()), ..Applied::default() };
+    let hosted = shown(X, Some(&applied), doc.pick_for("s", X, ran.as_ref())).with_default_effort(&m);
+    assert_eq!(chip_text(&m, &hosted, false), "GPT-5.6-Luna · max", "a running host's settings win over all");
 }

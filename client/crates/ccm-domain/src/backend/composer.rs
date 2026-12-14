@@ -94,9 +94,10 @@ impl ComposerDoc {
         self.drafts.get(key).map_or("", |d| d.text.as_str())
     }
 
-    /// The pick a send under `key` replays: its own, else `provider`'s default.
-    pub fn pick_for(&self, key: &str, provider: Provider) -> Option<&Pick> {
-        self.picks.get(key).or_else(|| self.picks.get(&default_key(provider)))
+    /// The pick a send under `key` replays: its own, else `ran` (what the session's file says it last ran on), else
+    /// `provider`'s default, so a session started elsewhere keeps its model and effort.
+    pub fn pick_for<'a>(&'a self, key: &str, provider: Provider, ran: Option<&'a Pick>) -> Option<&'a Pick> {
+        self.picks.get(key).or(ran).or_else(|| self.picks.get(&default_key(provider)))
     }
 
     /// The provider whose start pick in `cwd` changed last, which a start screen there opens on.

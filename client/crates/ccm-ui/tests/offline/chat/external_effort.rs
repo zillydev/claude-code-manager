@@ -1,0 +1,199 @@
+//! A Codex session another client ran (`codex-wire/resume-queued-0.175.0`'s rollout, its turn at `high`) with a Codex
+//! default saved at `gpt-6.2-astra · medium`: the chip and panel show what its file says it ran on, its first send from
+//! here resumes it on that (one sent before its transcript opens waits for it; one whose transcript cannot open goes on
+//! the default), and a pick made for the session wins over both.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use ccm_core::persist::InfoStore;
+use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+use ccm_domain::backend::composer::{Pick, default_key, session_key};
+use ccm_domain::{Provider, SessionId};
+use rune::{Key, Mods, TextEdit};
+
+use super::codex::seed;
+use super::enter;
+use crate::support::{Replay, Seed, TestApp, click, press, reveal, settle, type_text};
+use crate::test_app::NOW_MS;
+use crate::test_app::fixtures::FIXTURES;
+
+/// The thread the rollout records.
+const THREAD: &str = "01a26510-15ff-7160-8698-8dd2d6221bdf";
+pub const RAN: &str = "GPT-6.2-Sol · high";
+
+/// Each host resuming the session, played loosely so the wire shows what was sent.
+fn host() -> Replay {
+    Replay::new("codex-wire/resume-queued-0.175.0").flags(&["--proc", "b"])
+}
+
+/// `external` with Codex's models probed when the session opens, ahead of its hosts.
+pub fn external() -> Seed {
+    session(seed(Replay::new("codex-wire/model-list-0.175.0").then(host())))
+}
+
+/// `play` with the rollout in a folder that exists here (a host starts in its session's folder), its turn moved to
+/// `high`, and the saved Codex default.
+fn session(play: Seed) -> Seed {
+    play.copy(|root, _| {
+        let work = root.join("codex-work");
+        std::fs::create_dir_all(&work).and_then(|()| std::fs::create_dir_all(day(root))).unwrap_or_else(|e| panic!("{e}"));
+        let rollout =
+            std::fs::read_to_string(format!("{FIXTURES}/codex-wire/resume-queued-0.175.0.rollout.jsonl")).unwrap_or_else(|e| panic!("{e}"));
+        let rollout = rollout.replace("/sandbox/work", &work.display().to_string());
+        assert_eq!(rollout.matches(r#""effort":"low""#).count(), 1, "the effort of the rollout's one turn_context");
+        let rollout = rollout.replace(r#""effort":"low""#, r#""effort":"high""#);
+        std::fs::write(rollout_path(root), rollout).unwrap_or_else(|e| panic!("{e}"));
+    })
+    .files(|config, _| {
+        let default = serde_json::json!({ "model": "gpt-6.2-astra", "effort": "medium", "at_ms": NOW_MS });
+        let doc = serde_json::json!({ "version": 1, "picks": { default_key(Provider::Codex): default } });
+        std::fs::write(config.composer_json(), doc.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    })
+}
+
+fn day(root: &Path) -> PathBuf {
+    root.join("codex/sessions/2026/12/11")
+}
+
+fn rollout_path(root: &Path) -> PathBuf {
+    day(root).join(format!("rollout-2026-12-11T12-15-17-{THREAD}.jsonl"))
+}
+
+/// `external` with Codex's models cached, so no probe runs and the first send's host is Codex's only run.
+fn cached() -> Seed {
+    session(seed(host())).files(|config, _| {
+        let level = |id: &str, label: &str| ModelChoice {
+            id: id.into(),
+            label: label.into(),
+            efforts: ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_owned).to_vec(),
+            description: None,
+            resolved: None,
+            default_effort: Some("low".into()),
+        };
+        let models = vec![level("gpt-6.2-sol", "GPT-6.2-Sol"), level("gpt-6.2-astra", "GPT-6.2-Astra")];
+        let info = ChatInfo { provider: Provider::Codex, models, default_model: Some("gpt-6.2-sol".into()), ..ChatInfo::default() };
+        let store = InfoStore::new(config.path().join("chat-info.json"));
+        store.save(&BTreeMap::from([(Provider::Codex, info)])).unwrap_or_else(|e| panic!("{e}"));
+    })
+}
+
+/// The session shown, its models probed, the caret in its box.
+pub fn shown(app: &mut TestApp) {
+    let key = format!("session:{THREAD}");
+    reveal(&mut app.rt, &key);
+    click(&mut app.rt, &key);
+    app.until_shown(&thread());
+    app.pump_until("Codex's models", |rt| rt.state.chat_info().is_some_and(|i| i.models.iter().any(|m| m.id == "gpt-6.2-sol")));
+    click(&mut app.rt, "composer");
+    settle(&mut app.rt);
+}
+
+fn thread() -> SessionId {
+    SessionId::new(THREAD.to_owned()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// What the `codex app-server` replays read.
+fn wire(app: &TestApp) -> String {
+    std::fs::read_to_string(app.config.path().join("cli/stdin-codex.log")).unwrap_or_default()
+}
+
+/// The `turn/start` the first send made, once the host sent it.
+fn sent_turn(app: &mut TestApp, text: &str) -> String {
+    type_text(&mut app.rt, text);
+    enter(&mut app.rt);
+    turn_start(app)
+}
+
+fn turn_start(app: &mut TestApp) -> String {
+    let config = app.config.clone();
+    let started = move || std::fs::read_to_string(config.path().join("cli/stdin-codex.log")).unwrap_or_default();
+    app.pump_until("the resumed turn/start", move |_| started().contains("\"method\":\"turn/start\""));
+    let log = wire(app);
+    let line = log.lines().find(|l| l.contains("\"method\":\"turn/start\""));
+    line.unwrap_or_else(|| panic!("{log}")).to_owned()
+}
+
+fn session_pick(app: &TestApp) -> Option<Pick> {
+    app.rt.state.shared().composer_doc().picks.get(&session_key(&thread())).cloned()
+}
+
+#[test]
+fn an_external_sessions_chip_and_first_send_keep_what_it_ran_on_not_the_providers_default() {
+    let mut app = external().start();
+    shown(&mut app);
+    assert!(app.rt.state.chat().is_some_and(|c| !c.hosted()), "no host runs yet");
+    assert_eq!(app.rt.state.chat_chip(false), RAN, "not the saved default, `GPT-6.2-Astra · medium`");
+    let (rows, shown) = app.rt.state.model_rows();
+    let ticked = app.rt.state.model_ticked(&rows, &shown).and_then(|t| rows.get(t)).map(|r| r.value.clone());
+    assert_eq!((ticked.as_deref(), shown.level()), (Some("gpt-6.2-sol"), Some("high")), "the panel ticks the same");
+    assert_eq!(session_pick(&app), None, "nothing is stored for the session until the user picks");
+
+    let turn = sent_turn(&mut app, "Go on.");
+    assert!(turn.contains(r#""model":"gpt-6.2-sol""#) && turn.contains(r#""effort":"high""#), "resumed as it ran: {turn}");
+    assert!(wire(&app).contains("\"method\":\"thread/resume\""), "{}", wire(&app));
+}
+
+#[test]
+fn a_pick_made_for_the_session_wins_over_what_it_ran_on() {
+    let mut app = external().start();
+    shown(&mut app);
+    press(&mut app.rt, Key::Text("p".into()), Mods { alt: true, ..Mods::default() });
+    settle(&mut app.rt);
+    press(&mut app.rt, Key::Left, Mods::default());
+    settle(&mut app.rt);
+    let pick = session_pick(&app).map(|p| (p.model, p.effort));
+    assert_eq!(pick, Some((Some("gpt-6.2-sol".into()), Some("medium".into()))), "one step down from high, on its model");
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.2-Sol · medium");
+    press(&mut app.rt, Key::Escape, Mods::default());
+    settle(&mut app.rt);
+
+    let turn = sent_turn(&mut app, "Go on.");
+    assert!(turn.contains(r#""effort":"medium""#), "the session's pick: {turn}");
+}
+
+/// Shows the session and sends from its box in one update, before any frame can fold the transcript's answer in.
+fn sent_while_opening(app: &mut TestApp) {
+    let id = thread();
+    app.rt.update(move |s, _| {
+        s.select(&id);
+        assert!(s.transcript_view().loading(), "its transcript has not landed");
+        s.chat.draft = TextEdit::new("Go on.");
+        assert!(s.submit(false).is_some(), "sent");
+    });
+}
+
+fn held(app: &TestApp) -> usize {
+    app.rt.state.shared().chat_now(&thread()).map_or(0, |c| c.held.len())
+}
+
+#[test]
+fn a_send_before_the_transcript_opens_waits_for_what_the_session_ran_on() {
+    let mut app = cached().start();
+    sent_while_opening(&mut app);
+    assert_eq!(held(&app), 1, "held until the transcript says what it ran on");
+    let turn = turn_start(&mut app);
+    assert!(turn.contains(r#""model":"gpt-6.2-sol""#) && turn.contains(r#""effort":"high""#), "not the default: {turn}");
+    assert_eq!(held(&app), 0);
+    assert!(app.rt.state.transcript().is_some_and(|t| !t.turns.is_empty()));
+}
+
+#[test]
+fn a_transcript_that_cannot_open_lets_a_held_send_go_on_the_default() {
+    let mut app = cached().start();
+    let rollout = rollout_path(&app.root);
+    chmod(&rollout, 0o000);
+    sent_while_opening(&mut app);
+    // A fresh list (the resumed host's) clears the notice, so it is read as it lands.
+    app.pump_until("the failed open's notice", |rt| rt.state.data().failure.as_ref().is_some_and(|f| f.what == "open transcript"));
+    assert!(!app.rt.state.transcript_view().loading(), "the view knows no transcript is coming");
+    let turn = turn_start(&mut app);
+    chmod(&rollout, 0o644);
+    assert!(turn.contains(r#""model":"gpt-6.2-astra""#) && turn.contains(r#""effort":"medium""#), "the default: {turn}");
+    assert_eq!(held(&app), 0, "nothing stays held");
+}
+
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}

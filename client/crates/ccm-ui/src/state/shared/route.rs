@@ -32,6 +32,9 @@ pub enum WindowEvent {
         view: u64,
         delta: TranscriptDelta,
     },
+    TranscriptFailed {
+        view: u64,
+    },
     /// A page of this window's global find.
     FindResults(FindPage),
     /// This window's global find had errors and never ran.
@@ -56,6 +59,7 @@ impl Registry {
                 (self.views.get(&view).cloned(), WindowEvent::Transcript { view, transcript: Box::new(transcript) })
             }
             Event::TranscriptDelta { view, delta } => (self.views.get(&view).cloned(), WindowEvent::TranscriptDelta { view, delta }),
+            Event::TranscriptFailed { view, .. } => (self.views.get(&view).cloned(), WindowEvent::TranscriptFailed { view }),
             Event::FindResults(page) => {
                 let at = self.finds.iter().position(|(_, query, p)| *query == page.query && *p == page.page)?;
                 (Some(self.finds.remove(at).0), WindowEvent::FindResults(page))

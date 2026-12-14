@@ -104,6 +104,23 @@ fn keys(tv: &TranscriptView) -> Vec<&str> {
 }
 
 #[test]
+fn a_view_loads_until_its_answer_lands_or_its_own_open_fails() {
+    let mut tv = TranscriptView::default();
+    assert!(!tv.loading(), "no view, nothing coming");
+    tv.opening(1, sid(1), false);
+    assert!(tv.loading());
+    assert!(tv.opened(1, transcript(1, vec![user("u1", "hi")])));
+    assert!(!tv.loading(), "landed");
+    tv.opening(2, sid(2), false);
+    assert!(!tv.open_failed(1), "a closed view's failure is not this one's");
+    assert!(tv.loading());
+    assert!(tv.open_failed(2));
+    assert!(!tv.loading(), "no transcript is coming");
+    tv.opening(3, sid(2), false);
+    assert!(tv.loading(), "a new open may land again");
+}
+
+#[test]
 fn a_fresh_view_replaces_the_last_and_a_stale_answer_drops() {
     let mut tv = TranscriptView::default();
     assert_eq!(tv.opening(1, sid(1), false), None);

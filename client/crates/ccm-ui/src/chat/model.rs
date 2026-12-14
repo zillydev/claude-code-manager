@@ -1,11 +1,12 @@
 //! The model chip and the ⌥P panel's words: one row per model, the session's model's efforts on one strip, Claude's
 //! ultracode where its CLI offers it. The chip names what answers next by the model's resolved name: the host's
-//! settings, else the pick a send replays (the session's, else the provider's default, `ComposerDoc::pick_for`), at the
-//! picked level, else the level the model runs at unpicked (Codex's). The rows are in `rows`, the panel's keys in
-//! `menu`, what a change writes and sends in `apply`.
+//! settings, else the pick a send replays (the session's, else what its file says it last ran on, else the provider's
+//! default, `ComposerDoc::pick_for`), at the picked level, else the level the model runs at unpicked (Codex's). The
+//! rows are in `rows`, the panel's keys in `menu`, what a change writes and sends in `apply`, the file's pick in `ran`.
 
 mod apply;
 mod menu;
+mod ran;
 mod rows;
 
 use ccm_domain::Provider;
@@ -16,6 +17,7 @@ use ccm_domain::details::{model_name, short_model};
 
 pub use apply::{Change, Live, live, saved};
 pub use menu::{Menu, MenuAction, menu_key, reduce};
+pub use ran::ran;
 pub use rows::{ModelRow, current_row, menu_rows, visible_count};
 
 /// The glyph each of `EFFORTS` draws with.

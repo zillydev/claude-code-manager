@@ -49,6 +49,8 @@ pub const SETTINGS_FAILURE: &str = "save settings";
 pub const META_FAILURE: &str = "meta";
 /// `Event::Failed`'s `what` for a drafts or picks write.
 const COMPOSER_FAILURE: &str = "composer";
+/// The failure an `Event::TranscriptFailed` shows.
+const OPEN_FAILURE: &str = "open transcript";
 /// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
 const FORKS_KEPT: usize = 16;
 /// How many delete answers the catalog keeps for its windows to read: more than ever arrive between two frames.
@@ -320,6 +322,11 @@ impl Data {
                 }
                 self.failure = Some(Failure { what, error });
                 v.failure += 1;
+            }
+            Event::TranscriptFailed { view, error } => {
+                self.failure = Some(Failure { what: OPEN_FAILURE.into(), error: error.clone() });
+                v.failure += 1;
+                return Some(Event::TranscriptFailed { view, error });
             }
             addressed @ (Event::OpenSession { .. }
             | Event::FindResults(_)

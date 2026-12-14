@@ -13,6 +13,7 @@ pub mod codex_queue;
 pub mod codex_secret;
 mod deny_words;
 mod elsewhere;
+pub mod external_effort;
 mod faults;
 mod handover;
 pub mod images;

@@ -92,7 +92,8 @@ impl Wants {
             }
             DriverInput::SetEffort { effort } => {
                 // Claude's CLI turns ultracode off when the level moves; a kept toggle follows as its own SetUltracode.
-                if provider == Provider::Claude && *effort != next.effort {
+                // One never chosen stays unsaid, so a replayed level adds no override of the CLI's own setting.
+                if provider == Provider::Claude && *effort != next.effort && next.ultracode == Some(true) {
                     next.ultracode = Some(false);
                 }
                 next.effort.clone_from(effort);
