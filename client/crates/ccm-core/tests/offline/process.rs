@@ -10,10 +10,10 @@ use ccm_core::process::{ChildGroup, Spawned, group_alive, wait_group_gone};
 
 use crate::NEVER;
 
-/// `sh` that starts a grandchild in the same group, prints its pid, then waits for input forever.
+// The grandchild announces itself and blocks on the CLI's open stdin so it stays alive for sampling.
 fn tree() -> Command {
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "sh -c 'read _' </dev/null >/dev/null & echo $!; read _"]);
+    command.args(["-c", "sh -c 'echo $$; read _'; read _"]);
     command
 }
 
@@ -229,11 +229,17 @@ fn a_groups_footprint_counts_every_member() {
     let mut pid = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(spawned.stdout), &mut pid).unwrap_or_else(|e| panic!("{e}"));
     let grandchild: i32 = pid.trim().parse().unwrap_or_else(|e| panic!("{pid:?}: {e}"));
-    let leader = ccm_core::process::phys_footprint(i32::try_from(spawned.group.pid()).unwrap_or(0)).unwrap_or(0);
-    let group = spawned.group.footprint().unwrap_or_else(|| panic!("no footprint for a live group"));
-    let one = ccm_core::process::phys_footprint(grandchild).unwrap_or(0);
-    assert!(group >= leader + one && one > 0, "group {group} counts leader {leader} and grandchild {one}");
-    spawned.group.terminate();
+    let cli = i32::try_from(spawned.group.pid()).unwrap();
+    assert_eq!(ccm_core::process::parent_pid(grandchild), Some(cli));
+    let watchdog = ccm_core::process::phys_footprint(spawned.group.pgid()).expect("live watchdog");
+    let leader = ccm_core::process::phys_footprint(cli).expect("live CLI");
+    let one = ccm_core::process::phys_footprint(grandchild).expect("live grandchild");
+    let group = spawned.group.footprint().expect("live group");
+    assert!(
+        group >= watchdog + leader + one && watchdog > 0 && leader > 0 && one > 0,
+        "group {group} counts watchdog {watchdog}, leader {leader} and grandchild {one}"
+    );
+    assert!(spawned.group.terminate().is_some());
     assert_group_gone(spawned.group.pgid());
     assert_eq!(ccm_core::process::group_footprint(spawned.group.pgid()), None, "an empty group costs nothing");
 }

@@ -238,15 +238,16 @@ pub fn parent_pid(pid: i32) -> Option<i32> {
     proc_stat_field(pid, 4)?.parse().ok()
 }
 
-/// What process `pid` costs in memory, in bytes: the footprint Activity Monitor shows, compressed and swapped pages
-/// included; `None` where the system will not say.
+/// The live process's footprint in bytes, including compressed and swapped pages.
+/// Returns `None` once it exits or the system cannot report its usage.
 #[cfg(target_os = "macos")]
 pub fn phys_footprint(pid: i32) -> Option<u64> {
     // SAFETY: an all-zero rusage_info_v4 is a valid out-parameter for proc_pid_rusage(2).
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     // SAFETY: for RUSAGE_INFO_V4, proc_pid_rusage(2) writes one rusage_info_v4 into `info`, which lives for the call.
     let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast()) };
-    (rc == 0).then_some(info.ri_phys_footprint)
+    // macOS also returns cached usage for zombies. Only a live sample has no exit timestamp.
+    (rc == 0 && info.ri_proc_exit_abstime == 0).then_some(info.ri_phys_footprint)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -279,10 +280,8 @@ fn proc_stat_field(pid: i32, n: usize) -> Option<String> {
 #[cfg(target_os = "macos")]
 const PROC_PGRP_ONLY: u32 = 2;
 
-/// What every process in group `pgid` costs in memory, in bytes (`phys_footprint` summed over its members): a CLI with
-/// the tools, MCP servers and shells it started. `None` once the group is empty or where the system will not say.
 #[cfg(target_os = "macos")]
-pub fn group_footprint(pgid: i32) -> Option<u64> {
+fn group_pids(pgid: i32) -> Option<Vec<i32>> {
     let pgrp = u32::try_from(pgid).ok()?;
     // SAFETY: with a null buffer, proc_listpids(2) only answers how many bytes the list needs.
     let bytes = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgrp, std::ptr::null_mut(), 0) };
@@ -292,8 +291,15 @@ pub fn group_footprint(pgid: i32) -> Option<u64> {
     // SAFETY: proc_listpids(2) writes at most `size` bytes into `pids`, which lives for the call.
     let wrote = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgrp, pids.as_mut_ptr().cast(), size) };
     let count = usize::try_from(wrote).ok()? / std::mem::size_of::<i32>();
-    let sizes: Vec<u64> = pids.iter().take(count).filter(|&&p| p > 0).filter_map(|&p| phys_footprint(p)).collect();
-    (!sizes.is_empty()).then(|| sizes.iter().sum())
+    pids.truncate(count);
+    pids.retain(|&pid| pid > 0);
+    Some(pids)
+}
+
+/// Sums the CLI and its tools' memory in bytes. Returns `None` if no live member reports a footprint.
+#[cfg(target_os = "macos")]
+pub fn group_footprint(pgid: i32) -> Option<u64> {
+    group_pids(pgid)?.into_iter().filter_map(phys_footprint).reduce(|total, bytes| total + bytes)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -301,8 +307,13 @@ pub fn group_footprint(_pgid: i32) -> Option<u64> {
     None
 }
 
-/// Whether any process (a zombie not yet reaped included) is still in process group `pgid`.
+/// Whether any member of process group `pgid` is visible, including unreaped zombies where available.
 pub fn group_alive(pgid: i32) -> bool {
+    // Group signals miss macOS zombies, while a sandbox can deny enumeration of live members.
+    #[cfg(target_os = "macos")]
+    if group_pids(pgid).is_some_and(|pids| !pids.is_empty()) {
+        return true;
+    }
     // SAFETY: signal 0 only checks that the group exists and may be signalled.
     unsafe { libc::kill(-pgid, 0) == 0 }
 }
@@ -364,6 +375,26 @@ mod tests {
     #[test]
     fn parent_pid_of_no_process_is_none() {
         assert_eq!(parent_pid(-1), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unreaped_group_member_has_no_live_footprint() {
+        use std::os::unix::process::CommandExt;
+
+        let mut child =
+            std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).process_group(0).spawn().unwrap_or_else(|e| panic!("{e}"));
+        let pgid = i32::try_from(child.id()).unwrap_or_else(|e| panic!("{e}"));
+        super::wait_no_reap(child.id());
+        let group = super::group_footprint(pgid);
+        let process = super::phys_footprint(pgid);
+        let listed = super::group_alive(pgid);
+        child.wait().unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!(group, None, "a zombie's cached usage is not a live group measurement");
+        assert_eq!(process, None, "ignore the exit snapshot from proc_pid_rusage");
+        assert!(listed, "wait for the last member to be reaped even when group signals miss it");
+        assert!(!super::group_alive(pgid));
     }
 
     #[cfg(target_os = "macos")]
