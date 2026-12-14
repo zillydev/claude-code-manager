@@ -8,6 +8,7 @@ use crate::store::lineage::DerivedFork;
 use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
 use super::render::Heading;
+use super::tree;
 
 /// One row of the sessions list.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -75,7 +76,6 @@ pub fn summarize(
     project_label: String,
     mtime: SystemTime,
 ) -> SessionSummary {
-    let mut total_tokens: u64 = 0;
     let mut cwd: Option<String> = None;
     let mut git_branch: Option<String> = None;
     let mut forked_from: Option<String> = None;
@@ -118,21 +118,19 @@ pub fn summarize(
                 git_branch = Some(b.to_string());
             }
         }
-        match ev {
-            Event::Assistant(a)
-                if a.message.model.as_deref() != Some("<synthetic>") => {
-                    // The current context-window size as Claude Code's TUI shows it, not a sum of every turn's input.
-                    if let Some(n) = a.context_tokens() {
-                        total_tokens = n;
-                    }
-                    // A subagent's reply runs on its own model, not the session's.
-                    if let Some(model) = a.message.model.as_deref().filter(|m| !m.is_empty() && !a.is_sidechain) {
-                        ran = Some((model.to_string(), a.turn_effort().map(str::to_string)));
-                    }
-                }
-            _ => {}
+        // A subagent's reply runs on its own model, not the session's.
+        if let Event::Assistant(a) = ev {
+            if let Some(model) = a.message.model.as_deref().filter(|m| !m.is_empty() && *m != "<synthetic>" && !a.is_sidechain) {
+                ran = Some((model.to_string(), a.turn_effort().map(str::to_string)));
+            }
         }
     }
+    // The context size the transcript's stats show: the active branch's, since its last compaction.
+    let total_tokens = tree::latest_on_active_path(events, |ev| match ev {
+        Event::Assistant(a) => a.context_tokens(),
+        _ => None,
+    })
+    .unwrap_or(0);
 
     let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
     let heading = Naming::of(events).heading();
@@ -1043,9 +1041,67 @@ mod tests {
 
     #[test]
     fn an_all_zero_usage_line_keeps_the_last_context_size() {
-        let s = summarize_events(&[assistant_with_usage(10, 5, 700), assistant_with_usage(0, 0, 0)]);
+        let s = summarize_events(&[linked("reply", 1, None, 715), linked("reply", 2, Some(1), 0)]);
         assert_eq!(s.total_tokens, 715);
         assert_eq!(summarize_events(&[assistant_with_usage(0, 0, 0)]).total_tokens, 0);
+    }
+
+    /// A line `n` hanging off line `parent` (`None` for a root), shaped as Claude Code writes it.
+    fn linked(kind: &str, n: u8, parent: Option<u8>, context: u64) -> Event {
+        let id = |n: u8| format!("\"00000000-0000-0000-0000-0000000000{n:02x}\"");
+        let parent = parent.map_or("null".to_string(), id);
+        let head = format!(r#""uuid":{},"parentUuid":{parent},"timestamp":"2026-12-15T10:00:00Z""#, id(n));
+        let line = match kind {
+            "prompt" => format!(r#"{{"type":"user",{head},"message":{{"role":"user","content":"go on"}}}}"#),
+            "boundary" => format!(r#"{{"type":"system","subtype":"compact_boundary",{head},"content":"Conversation compacted"}}"#),
+            "summary" => format!(
+                r#"{{"type":"user",{head},"isCompactSummary":true,"message":{{"role":"user","content":"This session is being continued"}}}}"#
+            ),
+            _ => format!(
+                r#"{{"type":"assistant",{head},"message":{{"role":"assistant","model":"claude-opus-5-5","content":[],"usage":{{"input_tokens":{context},"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}}}}"#
+            ),
+        };
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn a_compaction_with_no_measured_reply_yet_holds_no_context() {
+        let before = [linked("prompt", 1, None, 0), linked("reply", 2, Some(1), 150_000)];
+        let compacted = [linked("boundary", 3, None, 0), linked("summary", 4, Some(3), 0)];
+        let events: Vec<Event> = before.iter().chain(&compacted).cloned().collect();
+        assert_eq!(summarize_events(&events).total_tokens, 0, "the transcript's active segment has no reply yet");
+        let mut zero = events.clone();
+        zero.extend([linked("prompt", 5, Some(4), 0), linked("reply", 6, Some(5), 0)]);
+        assert_eq!(summarize_events(&zero).total_tokens, 0, "an all-zero reply measures nothing after the boundary either");
+    }
+
+    #[test]
+    fn a_measured_reply_after_a_compaction_sets_the_context() {
+        let events = [
+            linked("prompt", 1, None, 0),
+            linked("reply", 2, Some(1), 150_000),
+            linked("boundary", 3, None, 0),
+            linked("summary", 4, Some(3), 0),
+            linked("prompt", 5, Some(4), 0),
+            linked("reply", 6, Some(5), 12_000),
+        ];
+        assert_eq!(summarize_events(&events).total_tokens, 12_000);
+    }
+
+    #[test]
+    fn a_rewind_reads_the_active_branch_not_the_abandoned_one() {
+        let base = [linked("prompt", 1, None, 0), linked("reply", 2, Some(1), 40_000)];
+        // The abandoned branch is written first; the rewound one re-prompts off reply 2.
+        let abandoned = [linked("prompt", 3, Some(2), 0), linked("reply", 4, Some(3), 90_000)];
+        let active = linked("prompt", 5, Some(2), 0);
+        let mut events: Vec<Event> = base.iter().chain(&abandoned).cloned().collect();
+        events.push(active.clone());
+        assert_eq!(summarize_events(&events).total_tokens, 40_000, "before the new branch's reply, the fork point's");
+        events.push(linked("reply", 6, Some(5), 55_000));
+        assert_eq!(summarize_events(&events).total_tokens, 55_000);
+        // An abandoned branch's line written after the active reply never outranks the leaf's branch.
+        events.extend([linked("reply", 7, Some(4), 95_000), linked("prompt", 8, Some(6), 0)]);
+        assert_eq!(summarize_events(&events).total_tokens, 55_000);
     }
 
     #[test]

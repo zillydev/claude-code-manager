@@ -53,6 +53,26 @@ pub fn current_path(events: &[Event], leaf: Uuid) -> Vec<&Event> {
     path
 }
 
+/// The first `pick` answer on [`current_path`] from [`resolve_leaf`], newest first: what the transcript's active
+/// segment ends with. One reverse pass needs no map and usually stops near the end of the file.
+pub fn latest_on_active_path<T>(events: &[Event], mut pick: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+    let mut want: Option<Uuid> = None;
+    for ev in events.iter().rev() {
+        let Some(u) = ev.uuid() else { continue };
+        if want.is_some_and(|w| w != u) {
+            continue;
+        }
+        if let Some(found) = pick(ev) {
+            return Some(found);
+        }
+        // A root ends the walk as it ends the active segment: nothing before a compaction counts.
+        want = Some(ev.parent_uuid()?);
+    }
+    // The pass missed a parent written after its child, or one the file lacks; the map walk handles both.
+    want?;
+    current_path(events, resolve_leaf(events)?).into_iter().rev().find_map(pick)
+}
+
 /// A line a turn starts at: a prompt (a queued one included), a local command or a reply's line. Every other line
 /// either answers a call or shows in no turn (hooks, context, bookkeeping).
 pub fn starts_turn(e: &Event) -> bool {
@@ -317,6 +337,33 @@ mod tests {
             merged_send_uuids: Vec::new(),
             version: None,
         })
+    }
+
+    #[test]
+    fn the_active_path_walk_matches_current_path() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000000{n:02x}");
+        let ids = |events: &[Event]| {
+            let mut seen = Vec::new();
+            latest_on_active_path(events, |e| {
+                seen.push(e.uuid());
+                None::<()>
+            });
+            let path: Vec<_> = resolve_leaf(events).map_or(Vec::new(), |l| current_path(events, l)).iter().rev().map(|e| e.uuid()).collect();
+            (seen, path)
+        };
+        // A rewound branch (3) sits between the leaf's branch and its fork point.
+        let rewound = [user(&id(1), None), user(&id(2), Some(&id(1))), user(&id(3), Some(&id(2))), user(&id(4), Some(&id(2)))];
+        let (seen, path) = ids(&rewound);
+        assert_eq!(seen, path);
+        // A line written ahead of its parent: the reverse pass misses 5 and the map walk takes over, so the path
+        // repeats its first steps and then finishes.
+        let ahead = [user(&id(1), None), user(&id(6), Some(&id(5))), user(&id(5), Some(&id(1))), user(&id(7), Some(&id(6)))];
+        let (seen, path) = ids(&ahead);
+        assert_eq!(seen[seen.len() - path.len()..], path[..], "the map walk visits the whole path: {seen:?}");
+        assert_eq!(latest_on_active_path(&ahead, |e| (e.uuid() == id(1).parse().ok()).then_some(())), Some(()));
+        // A compaction starts a new root: the walk stops there.
+        let compacted = [user(&id(1), None), user(&id(2), None), user(&id(3), Some(&id(2)))];
+        assert_eq!(latest_on_active_path(&compacted, |e| (e.uuid() == id(1).parse().ok()).then_some(())), None);
     }
 
     #[test]

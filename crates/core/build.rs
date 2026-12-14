@@ -14,6 +14,7 @@ const SOURCES: &[&str] = &[
     "src/session/parse.rs",
     "src/session/display.rs",
     "src/session/status.rs",
+    "src/session/tree.rs",
     "src/store/claude_discover.rs",
     "src/store/lineage.rs",
     "src/store/paths.rs",
