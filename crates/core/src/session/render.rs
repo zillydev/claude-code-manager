@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::display::{BashBlock, UserText};
-use super::event::{Block, Event, MessageContent, Usage, UserBlock};
+use super::event::{Block, Event, MessageContent, UserBlock};
 use super::local_command;
 use super::usage::UsageOnce;
 use super::file_changes::FileChanges;
@@ -602,7 +602,7 @@ fn render_turns_with_results(
                         fork_uuid: uuid.clone(),
                         uuids: vec![uuid],
                         message_ids: a.message.id.clone().into_iter().collect(),
-                        context_tokens: a.message.usage.as_ref().map(Usage::context).filter(|&n| n > 0),
+                        context_tokens: a.context_tokens(),
                         editable,
                     },
                 );
@@ -880,11 +880,8 @@ impl SessionStats {
                     t.cache_creation = t.cache_creation.saturating_add(cache_creation);
                     t.cache_read = t.cache_read.saturating_add(cache_read);
                 }
-                if let Some(usage) = &a.message.usage {
-                    // Current context-window size = the last real turn's full input.
-                    if a.message.model.as_deref() != Some("<synthetic>") {
-                        self.context_tokens = usage.context();
-                    }
+                if let Some(n) = a.context_tokens() {
+                    self.context_tokens = n;
                 }
             }
         }
@@ -2798,6 +2795,21 @@ mod stats_tests {
         let stats = tailed(&all[..2], &[&all[2..]]);
         assert_eq!(stats, compute_stats(&refs(&all)));
         assert_eq!((stats.context_tokens, stats.duration_secs), (1005, Some(90)));
+    }
+
+    /// A real reply line whose usage Claude Code wrote as all zeros.
+    fn zero_usage(uuid: u8, parent: u8) -> Event {
+        line(&format!(
+            r#"{{"type":"assistant","uuid":"00000000-0000-0000-0000-0000000000{uuid:02x}","parentUuid":"00000000-0000-0000-0000-0000000000{parent:02x}","timestamp":"2026-09-18T10:01:40Z","message":{{"role":"assistant","model":"claude-opus-5","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}}}}"#
+        ))
+    }
+
+    #[test]
+    fn an_all_zero_usage_line_keeps_the_last_context_size() {
+        let all = vec![user(1, None, "10:00:00"), assistant(2, 1, "10:00:05", 10, 200, 900), zero_usage(3, 2)];
+        assert_eq!(compute_stats(&refs(&all)).context_tokens, 1010);
+        assert_eq!(tailed(&all[..2], &[&all[2..]]).context_tokens, 1010, "a zero line read by the live tail");
+        assert_eq!(compute_stats(&refs(&[user(1, None, "10:00:00"), zero_usage(2, 1)])).context_tokens, 0);
     }
 
     /// One content block of API message `msg`, carrying the whole message's usage as Claude Code writes it.

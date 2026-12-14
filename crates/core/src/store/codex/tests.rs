@@ -349,3 +349,30 @@ fn an_mcp_tool_call_is_a_call_carrying_its_item_id_and_a_raw_call_of_that_id_dra
     let reply = r.doc.turns.iter().position(|t| t.kind == Kind::Assistant).unwrap();
     assert!(r.turns[reply].items.iter().any(|id| id == "exec-cdd8d465"), "the turn carries the item's id: {:?}", r.turns[reply].items);
 }
+
+/// The `commands` rollout with each usage record passed through `edit` and one all-zero record appended after the last.
+fn with_zero_usage(tmp: &Root, edit: impl Fn(&mut Value)) -> Reading {
+    let path = tmp.rollout("01a24c05-d534");
+    let mut lines: Vec<Value> = std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    lines.iter_mut().filter(|v| v["type"] == "token_usage_record").for_each(&edit);
+    let last = lines.iter().rposition(|v| v["type"] == "token_usage_record").unwrap();
+    let mut zero = lines[last].clone();
+    zero["payload"]["response_id"] = "resp_zero".into();
+    zero["payload"]["usage"] = serde_json::json!({ "input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0 });
+    lines.insert(last + 1, zero);
+    std::fs::write(&path, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    read(&path).unwrap()
+}
+
+#[test]
+fn an_all_zero_usage_record_keeps_the_last_context_size() {
+    let tmp = Root::of(&["commands"]);
+    let r = with_zero_usage(&tmp, |_| {});
+    assert_eq!(r.context, 103354, "the last record that measured an input");
+    let reply = r.turns.iter().rfind(|t| t.usage.is_some()).unwrap();
+    assert_eq!(reply.context, Some(103354));
+
+    let tmp = Root::of(&["commands"]);
+    let r = with_zero_usage(&tmp, |v| v["payload"]["usage"]["input_tokens"] = 0.into());
+    assert_eq!(r.context, 0, "no record ever measured an input");
+}

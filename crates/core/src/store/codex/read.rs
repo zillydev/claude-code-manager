@@ -266,11 +266,12 @@ impl Builder {
             ("token_usage_record", _) => {
                 let (Some(t), Some(r)) = (s("turn_id"), s("response_id")) else { return };
                 if self.responses.insert(r) {
-                    let input = p.pointer("/usage/input_tokens").and_then(Value::as_u64);
-                    self.context = input.unwrap_or(self.context);
+                    // A record with no input measured nothing and keeps the last context size.
+                    let input = p.pointer("/usage/input_tokens").and_then(Value::as_u64).filter(|&n| n > 0);
                     let i = self.assistant(&t, at);
                     self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
-                    if let Some(n) = input.filter(|&n| n > 0) {
+                    if let Some(n) = input {
+                        self.context = n;
                         self.info[i].context = Some(n);
                     }
                 }

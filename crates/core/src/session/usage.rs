@@ -2,7 +2,16 @@
 
 use std::collections::HashMap;
 
-use super::event::AssistantEvent;
+use super::event::{AssistantEvent, Usage};
+
+impl AssistantEvent {
+    /// The context window this reply's request filled. Claude Code also writes all-zero usage mid-reply and on
+    /// `<synthetic>` lines, which measure nothing and must not replace the last real figure.
+    pub fn context_tokens(&self) -> Option<u64> {
+        let real = self.message.model.as_deref() != Some("<synthetic>");
+        self.message.usage.as_ref().map(Usage::context).filter(|&n| n > 0 && real)
+    }
+}
 
 /// Input, output, cache-write and cache-read tokens.
 pub type Tokens = [u64; 4];

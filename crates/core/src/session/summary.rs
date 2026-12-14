@@ -120,14 +120,10 @@ pub fn summarize(
         }
         match ev {
             Event::Assistant(a)
-                // Report the current context-window size, not a cumulative sum:
-                // the LAST real assistant turn's full request input
-                // (fresh input + cache writes + cache reads). This matches the
-                // token count Claude Code's TUI shows ("how big is this
-                // conversation now"), rather than total tokens ever processed.
                 if a.message.model.as_deref() != Some("<synthetic>") => {
-                    if let Some(u) = &a.message.usage {
-                        total_tokens = u.context();
+                    // The current context-window size as Claude Code's TUI shows it, not a sum of every turn's input.
+                    if let Some(n) = a.context_tokens() {
+                        total_tokens = n;
                     }
                     // A subagent's reply runs on its own model, not the session's.
                     if let Some(model) = a.message.model.as_deref().filter(|m| !m.is_empty() && !a.is_sidechain) {
@@ -1043,6 +1039,13 @@ mod tests {
             UNIX_EPOCH,
         );
         assert_eq!(s.total_tokens, 715);
+    }
+
+    #[test]
+    fn an_all_zero_usage_line_keeps_the_last_context_size() {
+        let s = summarize_events(&[assistant_with_usage(10, 5, 700), assistant_with_usage(0, 0, 0)]);
+        assert_eq!(s.total_tokens, 715);
+        assert_eq!(summarize_events(&[assistant_with_usage(0, 0, 0)]).total_tokens, 0);
     }
 
     #[test]
