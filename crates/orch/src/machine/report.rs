@@ -1,12 +1,11 @@
-//! What a woken `wait` tells its caller about each session, and the `ls` rows: the state, the turn's capped reply with
-//! where to read the rest, an open card as text, the turn's notes, background work and a quiet turn's silence.
+//! Session summaries for `wait` and `ls`.
 
 use std::collections::BTreeMap;
 
 use super::Millis;
 use super::answer::card_view;
 use super::session::{Outcome, Session};
-use crate::protocol::{NoteView, REPLY_CAP, Row, SessionReport, WaitReport, Wake};
+use crate::protocol::{NoteView, Row, SessionReport, WaitReport, Wake};
 
 /// The report for `woke` (each session with its wake); its code is the most pressing wake's: a question or note (2),
 /// then a failure (3), then quiet or a timeout (124), else done (0).
@@ -37,12 +36,6 @@ pub fn wait_report(
 }
 
 fn session_report(s: &Session, wake: Wake, now: Millis) -> SessionReport {
-    let (reply, truncated) = match &s.reply {
-        Some(text) if text.chars().count() > REPLY_CAP => {
-            (Some(text.chars().take(REPLY_CAP).collect()), true)
-        }
-        other => (other.clone(), false),
-    };
     let failure = match &s.outcome {
         Outcome::Failed(why) | Outcome::HostDied(why) => Some(why.clone()),
         Outcome::Done | Outcome::None => s.failure.clone(),
@@ -52,8 +45,6 @@ fn session_report(s: &Session, wake: Wake, now: Millis) -> SessionReport {
         provider: s.provider,
         state: s.state,
         wake,
-        reply,
-        truncated,
         read: format!("ccm session read {} --last", s.id),
         failure,
         card: s.cards.first().map(|c| card_view(c, &s.request_id(c))),

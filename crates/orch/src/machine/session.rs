@@ -91,7 +91,6 @@ pub struct Session {
     /// qualified by it (`request_id`) and one from an earlier host reads as stale.
     pub started: Millis,
     pub outcome: Outcome,
-    pub reply: Option<String>,
     pub failure: Option<String>,
     /// Every card the CLI is parked on, oldest first: a subagent's ask can open beside the main one.
     pub cards: Vec<RequestCard>,
@@ -129,7 +128,6 @@ impl Session {
             since: now,
             started: now,
             outcome: Outcome::None,
-            reply: None,
             failure: None,
             cards: Vec::new(),
             notes: Vec::new(),
@@ -189,10 +187,8 @@ impl Session {
         action
     }
 
-    /// What the last turn said is no longer news once another begins.
     fn begin_turn(&mut self, now: Millis) {
         self.outcome = Outcome::None;
-        self.reply = None;
         self.failure = None;
         self.notes.clear();
         self.last_wire = now;
@@ -288,8 +284,7 @@ impl Session {
         said: &mut Vec<Said>,
     ) {
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-            said.push((WatchKind::Reply, text.clone()));
-            self.reply = Some(text);
+            said.push((WatchKind::Reply, text));
         }
         self.cards.clear();
         self.open_tool = None;

@@ -182,9 +182,8 @@ fn journaled() -> impl Strategy<Value = Journaled> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
 
-    /// A daemon restarted on the journal says of every quiet session what the live one did: how `wait` would end and
-    /// why it failed, the last reply, and the model and effort its next start asks for. A note not yet reported and a prompt waiting in
-    /// the CLI's queue are not journaled, so a session holding either is left out.
+    /// Recovery preserves wait outcomes, failures and launch settings for quiet sessions.
+    /// Undelivered notes and queued prompts exist only in memory.
     #[test]
     fn a_restart_recovers_what_every_quiet_session_reports(ops in prop::collection::vec(journaled(), 1..50)) {
         use super::super::record::{Record, fold};
@@ -231,7 +230,6 @@ proptest! {
             prop_assert!(back.is_some(), "{} was not recovered", live.id);
             let back = back.unwrap_or(live);
             prop_assert_eq!(verdict(live, false, quiet, now).code(), verdict(back, false, quiet, now).code(), "{:?} vs {:?}", live, back);
-            prop_assert_eq!(&live.reply, &back.reply);
             let why = |o: &super::super::Outcome| match o {
                 super::super::Outcome::Failed(why) | super::super::Outcome::HostDied(why) => Some(why.clone()),
                 super::super::Outcome::Done | super::super::Outcome::None => None,

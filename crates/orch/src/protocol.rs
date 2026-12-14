@@ -277,11 +277,7 @@ pub struct SessionReport {
     pub provider: Provider,
     pub state: State,
     pub wake: Wake,
-    /// The turn's final reply, capped (`REPLY_CAP` characters).
-    pub reply: Option<String>,
-    #[serde(default)]
-    pub truncated: bool,
-    /// Where to read the whole turn: `ccm session read <id> --from <turn>`.
+    /// Read from the last prompt with `--from`, or use `--last` when the turn number is unavailable.
     pub read: String,
     pub failure: Option<String>,
     pub card: Option<CardView>,
@@ -293,9 +289,6 @@ pub struct SessionReport {
     pub silent_ms: Option<u64>,
     pub open_tool: Option<String>,
 }
-
-/// How many characters of a reply a wait report carries.
-pub const REPLY_CAP: usize = 2000;
 
 /// A question or permission the CLI is parked on, as text an agent can answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

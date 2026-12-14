@@ -2,7 +2,34 @@
 # text picks what the turn does: `ask` parks on a Bash permission, `hang` runs until interrupted, `crash` exits 7, and
 # anything else is answered `echo: <prompt>`.
 import json
+import os
+import re
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+
+flag = "--resume" if "--resume" in sys.argv else "--session-id"
+session = sys.argv[sys.argv.index(flag) + 1]
+cwd = os.getcwd()
+project = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+transcript = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
+transcript.parent.mkdir(parents=True, exist_ok=True)
+
+
+def append_message(uid, role, **fields):
+    row = {
+        "type": role,
+        "uuid": uid,
+        "sessionId": session,
+        "cwd": cwd,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "isSidechain": False,
+        "message": {"role": role, **fields},
+    }
+    with transcript.open("a") as file:
+        print(json.dumps(row), file=file)
 
 
 def out(obj):
@@ -27,6 +54,7 @@ def reply(uid, text):
         {"type": "message_stop"},
     ):
         out({"type": "stream_event", "event": event, "parent_tool_use_id": None, "api_message_id": msg})
+    append_message(str(uuid4()), "assistant", model="stand-in", content=[{"type": "text", "text": text}])
     out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text, "stop_reason": "end_turn"})
     end(uid)
 
@@ -60,6 +88,7 @@ for line in sys.stdin:
         reply(uid, "allowed" if allowed else "denied")
     elif kind == "user":
         uid, text = m["uuid"], text_of(m["message"]).strip()
+        append_message(uid, "user", content=text)
         if text == "crash":
             sys.exit(7)
         out({"type": "system", "subtype": "session_state_changed", "state": "running"})

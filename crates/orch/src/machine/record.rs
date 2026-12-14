@@ -127,7 +127,6 @@ pub struct Recovered {
     pub parent: Option<String>,
     /// The last state journaled.
     pub last: State,
-    pub reply: Option<String>,
     pub failure: Option<String>,
     /// When the last record was written.
     pub at_ms: Millis,
@@ -153,7 +152,6 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                 effort: None,
                 parent: None,
                 last: State::Cold,
-                reply: None,
                 failure: None,
                 at_ms: record.at_ms,
             });
@@ -169,16 +167,13 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
             } => (r.model, r.effort, r.parent) = (model.clone(), effort.clone(), parent.clone()),
             Entry::State { state } => {
                 r.last = *state;
-                // A turn starting makes the last one's reply and failure old news, as it does live.
-                if matches!(state, State::Starting | State::Running) {
-                    (r.failure, r.reply) = (None, None);
-                }
-                // Only a turn that ended well lands in these: whatever failed before it is over.
-                if matches!(state, State::Idle | State::BackgroundWork) {
+                if matches!(
+                    state,
+                    State::Starting | State::Running | State::Idle | State::BackgroundWork
+                ) {
                     r.failure = None;
                 }
             }
-            Entry::Reply { text } => r.reply = Some(text.clone()),
             Entry::Failed { why } => r.failure = Some(why.clone()),
             Entry::Sent { model, effort, .. } => {
                 if model.is_some() {

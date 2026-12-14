@@ -18,10 +18,9 @@ fn a_wait_after_the_turn_ended_answers_at_once_and_send_then_wait_never_races() 
     r.ended(&s, "all done");
     assert_eq!(r.wakes(early), Some((code::DONE, vec![Wake::Done])));
     let late = r.wait(&[&s], |_| {});
-    let report = r.report(late).unwrap();
     assert_eq!(
-        (report.code, report.sessions[0].reply.as_deref()),
-        (code::DONE, Some("all done")),
+        r.wakes(late),
+        Some((code::DONE, vec![Wake::Done])),
         "level-triggered: the end is still there"
     );
 
@@ -45,10 +44,7 @@ fn a_wait_after_the_turn_ended_answers_at_once_and_send_then_wait_never_races() 
         "a wait right after a send waits for the new turn"
     );
     r.ended(&s, "second");
-    assert_eq!(
-        r.report(after).unwrap().sessions[0].reply.as_deref(),
-        Some("second")
-    );
+    assert_eq!(r.wakes(after), Some((code::DONE, vec![Wake::Done])));
 }
 
 #[test]
@@ -465,7 +461,6 @@ fn a_restarted_daemon_marks_a_journaled_running_turn_interrupted_and_never_repla
         effort: None,
         parent: None,
         last,
-        reply: Some("earlier".into()),
         failure: None,
         at_ms: 0,
     };
@@ -551,10 +546,7 @@ fn a_prompt_queued_behind_the_turn_holds_the_wait_until_its_own_turn_ends() {
     r.fact(&s, Fact::Running);
     r.fact(&s, Fact::Waiting(0));
     r.ended(&s, "reply b");
-    assert_eq!(
-        r.report(w).unwrap().sessions[0].reply.as_deref(),
-        Some("reply b")
-    );
+    assert_eq!(r.wakes(w), Some((code::DONE, vec![Wake::Done])));
 
     r.request(send(&s, "c", false));
     r.fact(&s, Fact::Waiting(1));

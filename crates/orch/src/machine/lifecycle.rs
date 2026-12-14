@@ -177,7 +177,7 @@ impl Machine {
     pub(super) fn recover(&mut self, found: Vec<Recovered>, now: Millis, out: &mut Vec<Effect>) {
         for r in found {
             let mut s = Session::new(r.session.clone(), r.provider, r.cwd, now);
-            (s.model, s.effort, s.parent, s.reply) = (r.model, r.effort, r.parent, r.reply);
+            (s.model, s.effort, s.parent) = (r.model, r.effort, r.parent);
             s.outcome = if r.last.busy() {
                 out.push(Effect::Journal {
                     session: r.session.clone(),

@@ -19,6 +19,7 @@ use ccm_core::real::{APP_OWNER, EnvRoots, LoginEnv, RealConfig, host_kit, wall_c
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
+use claude_code_manager_core::session::reader::{Kind, address};
 use claude_code_manager_orch::clock::SystemClock;
 use claude_code_manager_orch::config::OrchConfig;
 use claude_code_manager_orch::journal::Journal;
@@ -86,6 +87,30 @@ impl Live {
             Response::Waited(report) => report,
             other => panic!("{other:?}"),
         }
+    }
+
+    fn wait_for_reply(&self, session: &str, word: &str) {
+        let report = self.wait(session, false);
+        assert_eq!(report.code, code::DONE, "{report:?}");
+        let doc = address::open(&daemon::disk::roots(&self.cfg), session)
+            .unwrap()
+            .doc;
+        let prompt = doc
+            .turns
+            .iter()
+            .rposition(|t| t.kind == Kind::User)
+            .unwrap();
+        assert_eq!(
+            report.sessions[0].read,
+            format!("ccm session read {session} --from {}", doc.turns[prompt].n)
+        );
+        let replies = &doc.turns[prompt + 1..];
+        assert!(
+            replies
+                .iter()
+                .any(|t| t.kind == Kind::Assistant && t.prose().to_lowercase().contains(word)),
+            "expected {word} in the on-disk reply after the last prompt: {replies:?}"
+        );
     }
 
     fn send(&self, session: &str, prompt: &str) -> SendAction {
@@ -206,15 +231,7 @@ fn lifecycle(provider: Provider) {
     if let Some(pgid) = live.pgid(&session) {
         record("groups", &[pgid.to_string()]);
     }
-    let first = live.wait(&session, false);
-    assert_eq!(first.code, code::DONE, "{first:?}");
-    assert!(
-        first.sessions[0]
-            .reply
-            .as_deref()
-            .is_some_and(|r| r.to_lowercase().contains("ready")),
-        "{first:?}"
-    );
+    live.wait_for_reply(&session, "ready");
 
     live.app_is_refused(&session, &cwd);
 
@@ -222,15 +239,7 @@ fn lifecycle(provider: Provider) {
         live.send(&session, "Reply with only the word again."),
         SendAction::Started
     );
-    let second = live.wait(&session, false);
-    assert_eq!(second.code, code::DONE, "{second:?}");
-    assert!(
-        second.sessions[0]
-            .reply
-            .as_deref()
-            .is_some_and(|r| r.to_lowercase().contains("again")),
-        "{second:?}"
-    );
+    live.wait_for_reply(&session, "again");
 
     live.send(&session, background_prompt(provider));
     let turn = live.wait(&session, false);

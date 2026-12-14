@@ -20,7 +20,7 @@ EOF
 # shorter than your shell tool's limit and re-issue on exit 124 (level-triggered, safe to re-issue).
 ccm session wait "$ID" --json
 # Single-ID and multi-ID `wait --json` both return `sessions[]`. Inspect exit code AND every entry:
-#   done      -> check reply (capped at 2,000 chars; use `read <id> --last` when truncated); if `background > 0`, re-run `wait --idle` before `close`
+#   done      -> use the session's `read` command for the reply. If `background > 0`, run `wait --idle` before `close`
 #   question  -> answer via `ccm session answer <id> <card.request> ...` (or escalate), then `wait` again
 #   note      -> read Codex async note once; steer via `send --now` if needed, then `wait` again
 #   failed / host_died -> check `failure` and `session-read` before sending a recovery prompt
@@ -56,7 +56,7 @@ Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap
 
 | Exit | Means | Then |
 |---|---|---|
-| `0` | Turn finished (or interrupted via `stop`) | Inspect `reply` (truncated at 2,000 chars → `read <id> --last`); if `background > 0`, re-`wait --idle` before closing; otherwise `close` one-shots |
+| `0` | Turn finished (or interrupted via `stop`) | Use the reported `read` command for the exchange or `ccm session read <id> --last` for just the reply. If `background > 0`, run `wait --idle` before closing. Otherwise `close` one-shots. |
 | `2` | Blocking question/approval, or Codex async note | For a card, run `answer <id> <card.request> ...` (inspect grant options before `--allow`, which may pick allow-always); for a note, `send --now` or ignore; `wait` again |
 | `3` | Turn failed, host died, or daemon died mid-turn (recovered on re-`wait`; never auto-replayed) | Check `failure` and `session-read` before deciding whether to `send` a recovery prompt |
 | `124` | Silent for `--quiet` (default `5m`, fires once per interval) or `--timeout` passed; worker still running | Inspect `open_tool`/`silent_ms` or `ls`; re-`wait` or `stop` |

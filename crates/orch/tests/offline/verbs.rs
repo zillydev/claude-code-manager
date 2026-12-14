@@ -37,6 +37,20 @@ fn last_prompt(host: &Scripted) -> ccm_domain::backend::chat::PromptId {
         .unwrap()
 }
 
+fn watch_session(rig: &Rig, s: &str) -> claude_code_manager_orch::client::Responses {
+    let mut watch = rig.open(Request::Watch {
+        sessions: vec![s.to_owned()],
+        tools_only: false,
+    });
+    assert_eq!(
+        watch.next().unwrap().unwrap(),
+        Response::Watching {
+            sessions: vec![s.to_owned()]
+        }
+    );
+    watch
+}
+
 #[test]
 fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
     let rig = Rig::start();
@@ -48,16 +62,7 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
         "Claude starts under the id the daemon minted"
     );
 
-    let mut watch = rig.open(Request::Watch {
-        sessions: vec![s.clone()],
-        tools_only: false,
-    });
-    assert_eq!(
-        watch.next().unwrap().unwrap(),
-        Response::Watching {
-            sessions: vec![s.clone()]
-        }
-    );
+    let mut watch = watch_session(&rig, &s);
     let mut pending = rig.open(wait(&[&s]));
     host.say(ChatEvent::BlockStart {
         message_id: "m".into(),
@@ -71,10 +76,10 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
     assert_eq!(
         (
             report.code,
-            report.sessions[0].reply.as_deref(),
+            report.sessions[0].wake,
             report.sessions[0].state
         ),
-        (code::DONE, Some("built it"), State::Idle)
+        (code::DONE, Wake::Done, State::Idle)
     );
     assert_eq!(
         report.sessions[0].read,
@@ -503,10 +508,11 @@ fn a_crash_fails_the_wait_with_3() {
 }
 
 #[test]
-fn a_claude_turn_reports_its_last_streamed_text_block_as_the_reply() {
+fn watch_reports_the_last_streamed_text_block_of_a_claude_turn() {
     use ccm_domain::backend::chat::BlockKind;
     let rig = Rig::start();
     let (s, host) = rig.spawn(Provider::Claude, None);
+    let mut watch = watch_session(&rig, &s);
     let block = |index, kind| ChatEvent::BlockStart {
         message_id: "m1".into(),
         index,
@@ -532,11 +538,12 @@ fn a_claude_turn_reports_its_last_streamed_text_block_as_the_reply() {
         local: false,
         text: None,
     });
-    let report = waited(rig.one(wait(&[&s])));
+    let Response::Watch(line) = watch.next().unwrap().unwrap() else {
+        panic!("expected a watch line");
+    };
     assert_eq!(
-        report.sessions[0].reply.as_deref(),
-        Some("All done."),
-        "Claude's result carries no text for a model turn"
+        (line.kind, line.text.as_str()),
+        (WatchKind::Reply, "All done.")
     );
 }
 
@@ -551,7 +558,7 @@ fn probe(rig: &Rig, s: &str) -> Wake {
 }
 
 #[test]
-fn a_wait_after_a_queued_or_interrupting_send_returns_the_new_turns_reply() {
+fn a_wait_after_a_queued_or_interrupting_send_wakes_when_the_new_turn_ends() {
     for now in [false, true] {
         let rig = Rig::start();
         let (s, host) = rig.spawn(Provider::Claude, None);
@@ -610,8 +617,8 @@ fn a_wait_after_a_queued_or_interrupting_send_returns_the_new_turns_reply() {
         });
         let report = waited(pending.next().unwrap().unwrap());
         assert_eq!(
-            (report.code, report.sessions[0].reply.as_deref()),
-            (code::DONE, Some("reply b")),
+            (report.code, report.sessions[0].wake),
+            (code::DONE, Wake::Done),
             "now={now}"
         );
     }
@@ -621,27 +628,7 @@ fn a_wait_after_a_queued_or_interrupting_send_returns_the_new_turns_reply() {
 fn a_session_resumed_from_disk_reads_as_interrupted_after_a_daemon_restart() {
     let rig = Rig::start();
     let id = "5c6d7e8f-0000-4000-8000-00000000beef";
-    let line = |kind: &str, n: u32, message: serde_json::Value| {
-        serde_json::json!({ "type": kind, "uuid": format!("00000000-0000-4000-8000-{n:012}"), "sessionId": id, "cwd": rig.work(),
-            "timestamp": "2026-12-13T10:00:00Z", "isSidechain": false, "message": message })
-        .to_string()
-    };
-    let file = rig.cfg.claude_root.join(format!("projects/-w/{id}.jsonl"));
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let text = serde_json::json!([{ "type": "text", "text": "earlier" }]);
-    let body = [
-        line(
-            "user",
-            1,
-            serde_json::json!({ "role": "user", "content": "hi" }),
-        ),
-        line(
-            "assistant",
-            2,
-            serde_json::json!({ "role": "assistant", "model": "m", "content": text }),
-        ),
-    ];
-    std::fs::write(&file, body.join("\n") + "\n").unwrap();
+    claude_session_file(&rig, id);
 
     assert_eq!(
         rig.one(send(id, "more", false)),
@@ -672,6 +659,10 @@ fn a_session_resumed_from_disk_reads_as_interrupted_after_a_daemon_restart() {
         .unwrap()
         .unwrap();
     let report = waited(answer);
+    assert_eq!(
+        report.sessions[0].read,
+        format!("ccm session read {id} --from 1")
+    );
     assert_eq!(
         (report.code, report.sessions[0].wake),
         (code::FAILED, Wake::HostDied),

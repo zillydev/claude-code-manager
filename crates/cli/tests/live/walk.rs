@@ -11,6 +11,18 @@ fn report(response: Response) -> claude_code_manager_orch::protocol::WaitReport 
     }
 }
 
+fn assert_read(env: &Env, command: &str, id: &str, turn: usize, reply: &str) {
+    assert_eq!(command, format!("ccm session read {id} --from {turn}"));
+    let args: Vec<_> = command.split_whitespace().skip(1).collect();
+    let read = env.run(&args);
+    assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+    assert!(
+        stdout(&read).contains(reply),
+        "{command}: {}",
+        stdout(&read)
+    );
+}
+
 #[test]
 fn spawn_wait_send_answer_stop_and_close_leave_their_exit_codes() {
     let env = Env::sandboxed();
@@ -30,11 +42,22 @@ fn spawn_wait_send_answer_stop_and_close_leave_their_exit_codes() {
     assert_eq!(id.len(), 36, "spawn prints the session id alone: {id:?}");
     assert!(stderr(&spawn).contains(&format!("next: ccm session wait {id}")));
 
-    let (code, waited) = env.json(&["session", "wait", &id]);
-    let r = report(waited);
-    assert_eq!(
-        (code, r.sessions[0].reply.as_deref(), r.sessions[0].state),
-        (0, Some("echo: hello"), State::Idle)
+    let waited = env.run(&["session", "wait", &id, "--json"]);
+    assert_eq!(waited.status.code(), Some(0), "{}", stderr(&waited));
+    let json: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
+    let session = &json["sessions"][0];
+    assert_eq!(session["state"], "idle");
+    assert_eq!(session["wake"], "done");
+    assert_read(
+        &env,
+        session["read"].as_str().unwrap(),
+        &id,
+        1,
+        "echo: hello",
+    );
+    assert!(
+        session.get("reply").is_none() && session.get("truncated").is_none(),
+        "wait must omit both preview fields, even when a reply is available: {json}"
     );
 
     let sent = env.run_with_stdin(&["session", "send", &id, "-"], "from stdin\n");
@@ -44,12 +67,12 @@ fn spawn_wait_send_answer_stop_and_close_leave_their_exit_codes() {
     );
     let waited = env.run(&["session", "wait", &id]);
     assert_eq!(waited.status.code(), Some(0));
-    assert!(
-        stdout(&waited).contains("echo: from stdin"),
-        "{}",
-        stdout(&waited)
-    );
-    assert!(stdout(&waited).contains(&format!("read: ccm session read {id}")));
+    let human = stdout(&waited);
+    let command = human
+        .strip_prefix(&format!("{id} · claude · idle — turn done\n  read: "))
+        .unwrap()
+        .trim_end();
+    assert_read(&env, command, &id, 3, "echo: from stdin");
 
     std::fs::write(env.path("ask.txt"), "ask").unwrap();
     let (_, sent) = env.json(&[
@@ -87,10 +110,9 @@ fn spawn_wait_send_answer_stop_and_close_leave_their_exit_codes() {
         )
     );
     let (code, waited) = env.json(&["session", "wait", &id]);
-    assert_eq!(
-        (code, report(waited).sessions[0].reply.clone()),
-        (0, Some("allowed".into()))
-    );
+    let r = report(waited);
+    assert_eq!((code, r.sessions[0].wake), (0, Wake::Done));
+    assert_read(&env, &r.sessions[0].read, &id, 5, "allowed");
 
     env.run(&["session", "send", &id, "hang"]);
     let (code, waited) = env.json(&["session", "wait", &id, "--timeout", "300ms"]);

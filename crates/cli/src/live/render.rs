@@ -102,14 +102,6 @@ fn session_block(s: &SessionReport) -> String {
         state_text(s.state),
         wake_text(s.wake)
     );
-    if let Some(reply) = &s.reply {
-        for line in reply.lines() {
-            let _ = writeln!(out, "  {line}");
-        }
-        if s.truncated {
-            out.push_str("  …\n");
-        }
-    }
     if let Some(card) = &s.card {
         let _ = writeln!(out, "  {} {}: {}", card.kind, card.request, card.text);
         for option in &card.options {
@@ -345,8 +337,6 @@ mod tests {
             provider: Provider::Claude,
             state: State::AwaitingInput,
             wake: Wake::Question,
-            reply: None,
-            truncated: false,
             read: "ccm session read s --last".into(),
             failure: None,
             card: Some(card),
