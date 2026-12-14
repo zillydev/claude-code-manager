@@ -124,7 +124,7 @@ pub struct State {
     visible: Vec<usize>,
     list_version: u64,
     /// The open session, unread when it opened or its window came to the front: reading it leaves it among the unread.
-    held: Option<SessionId>,
+    held: Option<Held>,
     pub list_scroll: session_list::ListScroll,
     /// The open session's transcript: its view, turns, rows, folds and scroll.
     transcript: TranscriptView,
@@ -142,6 +142,12 @@ pub struct State {
     pub view_stats: ViewStats,
     /// The chat pane's box, menus and lines in this window.
     pub chat: chat::ChatPane,
+}
+
+/// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
+struct Held {
+    id: SessionId,
+    mark: (u64, Option<i64>),
 }
 
 impl State {
@@ -387,9 +393,10 @@ impl State {
     }
 
     fn list(&mut self, always: bool) {
-        let unheld = |id: &SessionId| {
-            Some(id) != self.active.as_ref()
-                || self.data.row(id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running))
+        let unheld = |held: &Held| {
+            Some(&held.id) != self.active.as_ref()
+                || self.turn_mark(&held.id) != held.mark
+                || self.data.row(&held.id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running))
         };
         if self.held.as_ref().is_some_and(unheld) {
             self.held = None;
@@ -415,13 +422,24 @@ impl State {
     /// Holds the open session among the unread while it reads as unread, before it is marked read.
     fn hold_active(&mut self) {
         if let Some(id) = self.active.as_ref().filter(|id| self.data.row(id).is_some_and(|r| self.status_tier(r) == Tier::Unread)) {
-            self.held = Some(id.clone());
+            self.held = Some(Held { id: id.clone(), mark: self.turn_mark(id) });
         }
+    }
+
+    /// A turn on the held session since it was held, which may have run whole between this window's frames.
+    fn held_turned(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| self.turn_mark(&held.id) != held.mark)
+    }
+
+    /// Moves with every turn `id` takes: its fold's count of prompts sent and turns started anywhere in the app, and its
+    /// row's last turn, which a CLI outside the app moves too.
+    fn turn_mark(&self, id: &SessionId) -> (u64, Option<i64>) {
+        (self.data.chat_of(id).map_or(0, |c| c.turns), self.data.row(id).map(last_turn_ms))
     }
 
     fn tier_of(&self, row: &SessionRow) -> Tier {
         match self.status_tier(row) {
-            Tier::Other if self.held.as_ref() == Some(&row.id) => Tier::Unread,
+            Tier::Other if self.held.as_ref().is_some_and(|held| held.id == row.id) => Tier::Unread,
             live => live,
         }
     }

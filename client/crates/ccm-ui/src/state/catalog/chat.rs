@@ -38,6 +38,9 @@ impl Handed {
 pub struct SessionChat {
     /// The live stream and the prompts sent, until the transcript holds them.
     pub live: LiveTurn,
+    /// Bumps at each prompt any window sends and each turn the host starts: a window holding the session among the
+    /// unread lets go when it moves, though the whole turn ran between two of its frames.
+    pub turns: u64,
     /// The cards the CLI is parked on and the one answer in flight: one per session app-wide, so a second Enter in any
     /// window meets the flight.
     pub lock: RequestLock,
@@ -122,6 +125,7 @@ impl SessionChat {
             ChatEvent::Prompt { ref prompt, stage } => {
                 if matches!(stage, PromptStage::Started | PromptStage::Steered) {
                     (self.failure, self.folder) = (None, None);
+                    self.turns += u64::from(stage == PromptStage::Started);
                     // Taken into a turn: a Withdraw that raced the CLI gets nothing back.
                     self.away.remove(prompt);
                 }

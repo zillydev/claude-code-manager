@@ -243,16 +243,46 @@ fn a_prompt_to_the_open_unread_session_lets_it_go_once_its_turn_ends() {
 #[test]
 fn a_turn_entirely_between_frames_also_releases_the_open_unread_session() {
     let mut app = draft_in_open_unread_session();
+    between_frames(&mut app, enter);
+    assert_released(app, "sidebar-turn-between-frames");
+}
+
+#[test]
+fn a_turn_another_window_sends_between_frames_releases_the_unread_session_held_here() {
+    let mut app = draft_in_open_unread_session();
+    let (_, mut other) = app.second_window(Some(app.sid("inbox/notes")));
+    let opened = |rt: &Runtime<State>| rt.state.transcript_view().rows().len() > 1;
+    app.pump_with(&mut [&mut other], "notes open in the other window", |_, others| opened(others[0]));
+    settle(&mut other);
+    click(&mut other, "composer");
+    type_text(&mut other, "And then?");
+    between_frames(&mut app, |_| enter(&mut other));
+    assert_released(app, "sidebar-turn-from-another-window");
+}
+
+#[test]
+fn a_turn_from_outside_the_app_releases_the_open_unread_session() {
+    let mut app = every_status(inbox().size(TALL));
+    crate::transcript::open(&mut app, "inbox/notes");
+    assert!(at(&app, "inbox/notes") < at(&app, "inbox/login"), "read, held among the unread");
+    app.advance_clock(60_000);
+    app.land_turn("inbox/notes");
+    settle(&mut app.rt);
+    assert_eq!(status_of(&app, "inbox/notes"), "idle", "the reply is read as it lands in the focused window");
+    assert!(at(&app, "inbox/notes") > at(&app, "inbox/login"), "a turn no window saw running still lets the row go");
+}
+
+/// `send` presses Enter, then the whole replayed turn folds before `app`'s window draws again, so it never sees a
+/// running host.
+fn between_frames(app: &mut TestApp, send: impl FnOnce(&mut Runtime<State>)) {
     let notes = app.sid("inbox/notes");
-    app.rt.state.shared().hold_events_for_test(true);
-    enter(&mut app.rt);
-    let shared = app.rt.state.shared();
+    let shared = std::sync::Arc::clone(app.rt.state.shared());
+    shared.hold_events_for_test(true);
+    send(&mut app.rt);
     shared.hold_events_for_test(false);
-    // Fold the entire replay before the window can observe a running host.
     let ended = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
         shared.absorb_checking(None);
         shared.chat_now(&notes).is_some_and(|chat| chat.live.has_ended() && chat.run == RunState::Idle)
     });
     assert!(ended, "the replay must finish before the next sidebar frame");
-    assert_released(app, "sidebar-turn-between-frames");
 }

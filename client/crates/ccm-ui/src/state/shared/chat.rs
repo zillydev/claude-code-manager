@@ -88,6 +88,7 @@ impl Shared {
             let chat = catalog.chat_mut(session);
             let behind = chat.busy() || chat.queued().next().is_some();
             chat.live.sent(prompt.clone(), text.clone(), images.clone(), behind);
+            chat.turns += 1;
             chat.asked.insert(prompt.clone(), window.clone());
             match ran {
                 Ran::Opening if unborn.is_none() && (!chat.held.is_empty() || awaits_ran(chat, &doc, session)) => {

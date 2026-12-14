@@ -152,7 +152,7 @@ impl State {
         let listed = now.sessions != was.sessions || now.meta != was.meta;
         if listed || seeded.is_some() {
             self.relist();
-        } else if now.activity != was.activity || now.viewed != was.viewed {
+        } else if now.activity != was.activity || now.viewed != was.viewed || self.held_turned() {
             self.regroup();
         }
         if listed || remoded || now.pictures != was.pictures {
