@@ -1,6 +1,6 @@
-//! A turn's actions: Fork from here, Bookmark or Remove bookmark, and Copy as image, under the ⋯ on a prompt's or a
-//! reply's head or at a right-click on any turn (one that is neither says `No actions`); and the head's `copy id`. The
-//! menu captures its row at the press and every item reads only that.
+//! A turn's actions: Fork from here (not on a slash command), Bookmark or Remove bookmark, and Copy as image, under the
+//! ⋯ on a prompt's, a reply's or a command's head or at a right-click on any turn (another says `No actions`); and the
+//! head's `copy id`. The menu captures its row at the press and every item reads only that.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::MetaCommand;
@@ -13,7 +13,7 @@ use super::menus::navigate;
 use super::moment::{self, Moment};
 use super::overlays::Surface;
 use super::row_menu::{MenuAnchor, POINT_KEY};
-use super::transcript::RowKind;
+use super::transcript::{RowKind, acts};
 use super::{State, keys};
 use crate::tokens::transcript::delay;
 
@@ -92,21 +92,23 @@ impl State {
         })
     }
 
-    /// Row `row`'s turn when it is a prompt or a reply: the turns with actions.
+    /// Row `row`'s turn when it is one with actions (`transcript::acts`).
     pub fn acting_turn(&self, row: &str) -> Option<&Turn> {
         let tv = &self.transcript;
         let r = tv.rows().iter().find(|r| r.key == row).filter(|r| matches!(r.kind, RowKind::Turn(_)))?;
-        tv.turns().get(r.turn).filter(|t| matches!(t.kind, TurnKind::User { .. } | TurnKind::Assistant { .. }))
+        tv.turns().get(r.turn).filter(|t| acts(&t.kind))
     }
 
-    /// What row `row`'s menu offers; nothing for a turn that is neither a prompt nor a reply.
+    /// What row `row`'s menu offers; nothing for a turn without actions.
     pub fn turn_actions(&self, row: &str) -> Vec<TurnAction> {
         let Some(turn) = self.acting_turn(row) else { return Vec::new() };
         let marked = self.bookmarks().iter().any(|b| *b == turn.uuid || turn.uuids.contains(b));
         let bookmark = if marked { TurnAction::RemoveBookmark } else { TurnAction::Bookmark };
-        // A CLI that forks its own sessions cuts only where the turn names its fork point (a Codex turn that ended).
+        // A CLI that forks its own sessions cuts only where the turn names its fork point (a Codex turn that ended). A
+        // command's cut would drop its skill body and printed output, which follow its echo, so it offers no fork.
         let native = self.shown_provider().is_some_and(Provider::forks_natively);
-        let fork = (!native || turn.fork_uuid.is_some()).then_some(TurnAction::Fork);
+        let command = matches!(turn.kind, TurnKind::Command { .. });
+        let fork = (!command && (!native || turn.fork_uuid.is_some())).then_some(TurnAction::Fork);
         fork.into_iter().chain([bookmark, TurnAction::CopyImage]).collect()
     }
 

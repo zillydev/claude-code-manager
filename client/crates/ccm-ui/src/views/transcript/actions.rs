@@ -1,8 +1,8 @@
-//! A prompt's or a reply's hover actions: ⋯ opening Fork from here, Bookmark and Copy as image, how the last copy went
-//! (`image copied ✓`, `copy failed`), and `copy id`. Pinned out of the head's flow in a slot that keeps the strip's
-//! height at rest too, so hiding them moves nothing and the head's gap sits under them; they draw at the row's live
-//! hover opacity, and an element at none takes no press. They show whole, and take keyboard focus, only while their
-//! menu is open, their fork or copy runs, or a copy's outcome or `copied ✓` shows.
+//! A prompt's, a reply's or a slash command's hover actions: ⋯ opening Fork from here, Bookmark and Copy as image, how
+//! the last copy went (`image copied ✓`, `copy failed`), and `copy id`. Pinned out of the head's flow in a slot that
+//! keeps the strip's height at rest too, so hiding them moves nothing and the head's gap sits under them; they draw at
+//! the row's live hover opacity, and an element at none takes no press. They show whole, and take keyboard focus, only
+//! while their menu is open, their fork or copy runs, or a copy's outcome or `copied ✓` shows.
 
 use rune::{El, Tx, el, row, text};
 
@@ -23,7 +23,7 @@ pub fn chrome(s: &State, row: &str) -> (bool, bool, Option<bool>, bool) {
     (menu, busy, s.captured(row).map(Result::is_ok), s.id_copied(row))
 }
 
-/// Row `row`'s actions, when it is a prompt or a reply.
+/// Row `row`'s actions, when its turn has them (`transcript::acts`).
 pub fn actions(s: &State, row_: &Row, cx: &RowCtx) -> Option<El> {
     let live = s.transcript_view().hover(&row_.key)?;
     let uuid = s.acting_turn(&row_.key)?.uuid.clone();

@@ -375,3 +375,38 @@ fn a_saved_screenshot_pairs_with_the_path_its_tool_said() {
     assert_eq!(saved.get("/tmp/one.png"), Some(&img("1")));
     assert_eq!(saved.len(), 1, "two paths for one image pair with neither");
 }
+
+#[test]
+fn a_command_carries_a_prompt_when_it_has_arguments_and_is_not_one_of_the_clis_settings() {
+    use super::command::prompted;
+    let swarm = "/swarm I want you to audit\n\nthen compare the two";
+    let Some(split) = prompted(swarm) else { panic!("{swarm:?} carries a prompt") };
+    assert_eq!((&swarm[split.name.clone()], &swarm[split.prompt.clone()]), ("/swarm", "I want you to audit\n\nthen compare the two"));
+    for (command, name, prompt) in [
+        ("/plan tighten the cache", "/plan", "tighten the cache"),
+        ("/grill-me\n\n  ask me first ", "/grill-me", "ask me first"),
+        ("/anthropic-skills:docs x", "/anthropic-skills:docs", "x"),
+        ("/btw is it done?", "/btw", "is it done?"),
+    ] {
+        let Some(split) = prompted(command) else { panic!("{command:?} carries a prompt") };
+        assert_eq!((&command[split.name], &command[split.prompt]), (name, prompt), "{command:?}");
+    }
+    for command in ["/compact", "/clear", "/context", "/swarm", "/swarm  \n", "/model opus", "/effort high", "/rename better name"] {
+        assert_eq!(prompted(command), None, "{command:?} draws on one line");
+    }
+    for command in ["/compact keep the auth bits", "/add-dir /work/other", "swarm audit it", "/ audit it", ""] {
+        assert_eq!(prompted(command), None, "{command:?} draws on one line");
+    }
+}
+
+#[test]
+fn a_command_prints_nothing_for_an_empty_output_or_compacts_compacted() {
+    use super::command::output;
+    assert_eq!(output("/model opus", Some("  Set model to opus\n")), Some("Set model to opus"));
+    assert_eq!(output("/clear", Some(" \n")), None);
+    assert_eq!(output("/compact", Some("Compacted")), None);
+    assert_eq!(output("/compact keep the auth bits", Some("Compacted")), None);
+    assert_eq!(output("/context", Some("Compacted")), Some("Compacted"));
+    assert_eq!(output("/compact-notes", Some("Compacted")), Some("Compacted"), "another command named like it");
+    assert_eq!(output("/swarm audit", None), None);
+}

@@ -169,6 +169,11 @@ impl Palette {
         Pair { ink: self.muted, edge: self.border }
     }
 
+    /// A slash command's `/name` pill over the prompt it carries.
+    pub fn command_pair(&self) -> Pair {
+        Pair { ink: self.accent, edge: self.chip_border(ChipTone::Running) }
+    }
+
     /// A peer sender's chip, all in the sender's colour.
     pub fn peer_pair(&self, session: bool, team: Option<&str>) -> Pair {
         let c = self.peer(session, team);

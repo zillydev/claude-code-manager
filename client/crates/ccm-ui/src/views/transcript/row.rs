@@ -27,7 +27,7 @@ pub fn build(row: &Row, turn: &Turn, cx: &RowCtx, embed: &dyn Embed) -> El {
             let body = reply::body(row, tr, blocks, 0, cx, embed);
             reply::reply(row, tr, model.as_deref(), effort.as_deref(), body, cx, embed)
         }
-        TurnKind::Command { command, output } => user::command(row, tr, command, output.as_deref(), cx),
+        TurnKind::Command { command, output } => user::command(row, tr, command, output.as_deref(), cx, embed),
         TurnKind::Bash { command, output, stderr } => user::bash(row, tr, command, output.as_deref(), stderr.as_deref(), cx),
         TurnKind::System { text } => notes::system(tr, text, cx),
         TurnKind::TaskNotification { text, status, summary } => notes::task(row, tr, text, status.as_deref(), summary.as_deref(), cx),

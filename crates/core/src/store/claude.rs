@@ -11,14 +11,19 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{
-    one_line_truncated, paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Hits,
-    MessageFilters, MessageHit, MessagePreview, PreviewRole, SearchFile, ToolPreview,
+    paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Hits, MessageFilters, MessageHit,
+    SearchFile, ToolPreview,
 };
 use crate::session::display::strip_ansi;
-use crate::session::event::{Block, Event, MessageContent, UserBlock};
+use crate::session::event::Event;
 use crate::session::parse::{last_activity, parse_file};
 use crate::session::render::{render_session, RenderedTurn};
 use crate::session::{tree, Session};
+
+mod preview;
+
+pub(super) use preview::message_previews;
+use preview::{message_snippets, preview_from_scan, shown_text, turn_scan};
 
 /// Cheap activity probe: `(session id, last real-event time, awaiting_input)` for every session whose file was
 /// modified within `recent_secs`, the only ones that could be running. Older files cost one stat each.
@@ -97,163 +102,6 @@ pub(super) fn signature(root: &Path) -> u64 {
         }
     }
     signature_of(entries)
-}
-
-/// One-line previews for specific message uuids in one session file, parsed once: those that resolve to a
-/// non-empty text turn. Labels fork/copy branch points in the lineage tree.
-pub(super) fn message_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, String> {
-    let mut out = HashMap::new();
-    if wanted.is_empty() {
-        return out;
-    }
-    let outcome = match parse_file(path) {
-        Ok(o) => o,
-        Err(_) => return out,
-    };
-    for ev in &outcome.events {
-        let id = match ev.uuid() {
-            Some(id) => id,
-            None => continue,
-        };
-        if !wanted.contains(&id) || out.contains_key(&id) {
-            continue;
-        }
-        if let Some(text) = preview_text(ev) {
-            let line = one_line_truncated(&text, 60);
-            if !line.is_empty() {
-                out.insert(id, line);
-            }
-        }
-    }
-    out
-}
-
-/// [`message_snippets`] plus each message's timestamp — for views that show a
-/// preview with its time without opening the session (the bookmark browser).
-pub(super) fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, MessagePreview> {
-    let mut out = HashMap::new();
-    if wanted.is_empty() {
-        return out;
-    }
-    let outcome = match parse_file(path) {
-        Ok(o) => o,
-        Err(_) => return out,
-    };
-    for (i, ev) in outcome.events.iter().enumerate() {
-        let Some(id) = ev.uuid() else { continue };
-        if !wanted.contains(&id) || out.contains_key(&id) {
-            continue;
-        }
-        if let Some((text, tool, role)) = preview_for_turn(&outcome.events, i) {
-            let line = one_line_truncated(&text, 60);
-            if !line.is_empty() {
-                out.insert(id, MessagePreview { snippet: line, ts: ev.timestamp(), tool, role: Some(role) });
-            }
-        }
-    }
-    out
-}
-
-/// What a turn-level consumer needs from the reply anchored at `events[i]`: its texts, tool calls and first
-/// thinking snippet. Walks over interleaved tool results and attachments, stopping at a real user prompt.
-struct TurnScan {
-    texts: Vec<String>,
-    tools: Vec<ToolPreview>,
-    thinking: Option<String>,
-}
-
-fn turn_scan(events: &[Event], i: usize) -> TurnScan {
-    let mut scan = TurnScan { texts: Vec::new(), tools: Vec::new(), thinking: None };
-    // A user head is its own single-event turn.
-    if let Event::User(_) = &events[i] {
-        if let Some(t) = preview_text(&events[i]) {
-            scan.texts.push(t);
-        }
-        return scan;
-    }
-    if !matches!(events[i], Event::Assistant(_)) {
-        return scan;
-    }
-    for ev in events[i..].iter() {
-        match ev {
-            Event::Assistant(a) => {
-                for b in &a.message.content {
-                    match b {
-                        Block::Text { text } if !text.trim().is_empty() => {
-                            scan.texts.push(strip_ansi(text).into_owned());
-                        }
-                        Block::ToolUse { name, input, .. } => scan.tools.push(ToolPreview {
-                            name: name.clone(),
-                            summary: crate::session::display::tool_input_summary(name, input),
-                        }),
-                        Block::Thinking { thinking: th, .. }
-                            if scan.thinking.is_none() && !th.trim().is_empty() =>
-                        {
-                            scan.thinking = Some(th.trim().to_string());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Event::User(u) => {
-                let pure_result = matches!(
-                    &u.message.content,
-                    MessageContent::Blocks(bs)
-                        if !bs.is_empty()
-                            && bs.iter().all(|b| matches!(b, UserBlock::ToolResult { .. }))
-                );
-                if !pure_result {
-                    break; // a real prompt ends the reply
-                }
-            }
-            _ => {} // attachments/system interleave within a reply
-        }
-    }
-    scan
-}
-
-/// Label for a turn with no matched text: first text, else thinking, else a tool call —
-/// the one named by `prefer` (a `tool:` filter) when present, else the first.
-fn preview_from_scan(scan: &TurnScan, prefer: Option<&str>) -> Option<(String, Option<ToolPreview>)> {
-    if let Some(t) = scan.texts.first().or(scan.thinking.as_ref()) {
-        return Some((t.clone(), None));
-    }
-    let call = pick_tool(&scan.tools, prefer)?;
-    Some((tool_line(call), Some(call.clone())))
-}
-
-/// Preview for the REPLY anchored at `events[i]` — see [`turn_scan`] — and who wrote it (a scan reads the reply).
-fn preview_for_turn(events: &[Event], i: usize) -> Option<(String, Option<ToolPreview>, PreviewRole)> {
-    if let Some(t) = preview_text(&events[i]) {
-        let role = if matches!(events[i], Event::User(_)) { PreviewRole::User } else { PreviewRole::Assistant };
-        return Some((t, None, role));
-    }
-    preview_from_scan(&turn_scan(events, i), None).map(|(t, tool)| (t, tool, PreviewRole::Assistant))
-}
-
-/// A user line's text as its turn shows it: a peer message is its sender and body, never its preamble.
-fn shown_text(s: &str) -> Cow<'_, str> {
-    match crate::session::display::parse_peer_message(s) {
-        Some(p) => Cow::Owned(format!("{}: {}", p.from, p.body)),
-        None => strip_ansi(s),
-    }
-}
-
-fn preview_text(ev: &Event) -> Option<String> {
-    match ev {
-        Event::User(u) => match &u.message.content {
-            MessageContent::Text(t) => Some(shown_text(t).into_owned()),
-            MessageContent::Blocks(bs) => bs.iter().find_map(|b| match b {
-                UserBlock::Text { text } => Some(strip_ansi(text).into_owned()),
-                _ => None,
-            }),
-        },
-        Event::Assistant(a) => a.message.content.iter().find_map(|b| match b {
-            Block::Text { text } => Some(strip_ansi(text).into_owned()),
-            _ => None,
-        }),
-        _ => None,
-    }
 }
 
 /// Labels for fork and copy points in this session, and whether its transcript shows each. A
@@ -602,7 +450,7 @@ fn message_hit(
 mod tests {
     use super::*;
     use crate::store::paths::Roots;
-    use crate::store::{search_messages, DiscoverCache, Discovery, ToolCount};
+    use crate::store::{search_messages, DiscoverCache, Discovery, PreviewRole, ToolCount};
 
     /// Discovery of a Claude root on its own, through the same entry point the app uses.
     fn discover_with(root: &Path, cache: &DiscoverCache) -> Result<Discovery> {
@@ -1052,6 +900,39 @@ mod tests {
         assert_eq!(p.role, Some(PreviewRole::User));
         let reply = got.get(&Uuid::parse_str(u2).unwrap()).unwrap();
         assert_eq!((reply.snippet.as_str(), reply.role), ("bookmarked", Some(PreviewRole::Assistant)));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_commands_preview_is_its_name_and_arguments_from_its_echo_or_local_command_line() {
+        use std::collections::HashSet;
+        let root = std::env::temp_dir().join(format!("cm-prev-cmd-{}", std::process::id()));
+        let proj = root.join("projects").join("-tmp-proj");
+        fs::create_dir_all(&proj).unwrap();
+        let path = proj.join("c.jsonl");
+        let echo = "00000000-0000-0000-0000-0000000000c1";
+        let local = "00000000-0000-0000-0000-0000000000c2";
+        let out = "00000000-0000-0000-0000-0000000000c3";
+        let swarm = "<command-message>swarm</command-message>\n<command-name>/swarm</command-name>\n\
+                     <command-args>audit the browser skill</command-args>";
+        let login = "<command-name>/login</command-name>\n<command-message>login</command-message>\n<command-args></command-args>";
+        let printed = "<local-command-stdout>/login isn't available in this environment.</local-command-stdout>";
+        let lines = [
+            serde_json::json!({ "type": "user", "uuid": echo, "timestamp": "2026-08-05T10:00:00Z",
+                "message": { "role": "user", "content": swarm } }),
+            serde_json::json!({ "type": "system", "subtype": "local_command", "uuid": local, "parentUuid": echo,
+                "timestamp": "2026-08-05T10:00:01Z", "content": login }),
+            serde_json::json!({ "type": "system", "subtype": "local_command", "uuid": out, "parentUuid": local,
+                "timestamp": "2026-08-05T10:00:02Z", "content": printed }),
+        ];
+        fs::write(&path, lines.map(|l| l.to_string() + "\n").concat()).unwrap();
+
+        let wanted: HashSet<Uuid> = [echo, local, out].map(|u| Uuid::parse_str(u).unwrap()).into_iter().collect();
+        let got = message_previews(&path, &wanted);
+        let preview = |u: &str| got.get(&Uuid::parse_str(u).unwrap()).map(|p| (p.snippet.as_str(), p.role));
+        assert_eq!(preview(echo), Some(("/swarm audit the browser skill", Some(PreviewRole::User))));
+        assert_eq!(preview(local), Some(("/login", Some(PreviewRole::User))));
+        assert_eq!(preview(out), None, "a command's printed output is not a preview of its own");
         std::fs::remove_dir_all(&root).ok();
     }
 

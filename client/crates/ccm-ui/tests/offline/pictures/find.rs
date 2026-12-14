@@ -1,16 +1,17 @@
 //! The header's and find's picture cases: the find bar over a session of thirty exchanges with its matches painted and
 //! the ruler beside the scroll; find inside a card's output (tool calls included) and on an edit's diff line, selected; the
-//! Details popover with the transcript's figures for a Claude and an Agy session; and the lineage tree from the
-//! captured family's root and from a fork of a fork.
+//! Details popover with the transcript's figures for a Claude and an Agy session; the lineage tree from the captured
+//! family's root and from a fork of a fork; and a match running from a slash command's `/name` pill into its bubble.
 
 use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
-use super::transcript::{AGY, CLAUDE, long_seed, open};
+use super::transcript::{AGY, CLAUDE, at_top, commands_seed, long_seed, open};
 use super::{Case, plain};
 use crate::support::{TestApp, click, settle};
+use crate::test_app::commands;
 
-pub const CASES: [Case; 8] = [
+pub const CASES: [Case; 9] = [
     Case { name: "find-long", seed: plain, setup: find_long, shows: &["find-bar", "find-ruler", "find-bar-index"], sidebar: false },
     Case { name: "find-card", seed: plain, setup: find_card, shows: &["find-bar", "find-ruler"], sidebar: false },
     Case { name: "find-diff", seed: plain, setup: find_diff, shows: &["find-bar", "find-ruler"], sidebar: false },
@@ -25,6 +26,13 @@ pub const CASES: [Case; 8] = [
     Case { name: "details-agy", seed: plain, setup: details_agy, shows: &["details", "details-lifetime"], sidebar: false },
     Case { name: "lineage-family", seed: plain, setup: lineage, shows: &["lineage", "you"], sidebar: false },
     Case { name: "lineage-deep", seed: plain, setup: lineage_deep, shows: &["lineage", "you"], sidebar: false },
+    Case {
+        name: "find-command",
+        seed: commands_seed,
+        setup: find_command,
+        shows: &["find-bar", "command-pill", "find-active"],
+        sidebar: false,
+    },
 ];
 
 /// ⌘F, `query`, and the typing pause.
@@ -42,6 +50,13 @@ fn next(rt: &mut Runtime<State>, n: usize) {
         rt.frame(0.0);
         settle(rt);
     }
+}
+
+/// The slash-commands session at its top, Find on a match from `/swarm`'s pill into its bubble.
+fn find_command(app: &mut TestApp, _: (f32, f32)) {
+    at_top(app, commands::NAME);
+    find(&mut app.rt, "swarm I want");
+    next(&mut app.rt, 1);
 }
 
 /// `shapes/long-line`'s thirty exchanges, each prompt and reply saying "Then this.".

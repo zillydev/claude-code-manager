@@ -30,7 +30,7 @@ pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
         LiveRow::Output { text } => user::outcome(user::printed(text, cx), cx),
         LiveRow::Command { command, output, lifted } => {
             let tr = TurnRow { lifted: lifted.clone(), ..turn_row(Vec::new()) };
-            user::command(row_, &tr, command, Some(output), cx)
+            user::command(row_, &tr, command, Some(output), cx, embed)
         }
         LiveRow::Stopped => notes::interrupted(cx),
     }

@@ -42,7 +42,7 @@ pub use diffs::{Diffs, FoundLine, changes_key, diff_key, open_diffs};
 pub use folds::{FoldKey, Folds, Part};
 pub use found::{Found, Hit, Query, Search};
 pub use heights::{Heights, Tops};
-pub use hovers::Hovers;
+pub use hovers::{Hovers, acts};
 pub use images::{Images, Pic, Thumb};
 use landing::Landing;
 pub use lane::{LaneMark, LaneTick};

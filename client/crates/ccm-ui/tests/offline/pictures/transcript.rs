@@ -4,16 +4,19 @@
 //! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, the
 //! generated screenshots session at its prompt's images and at its tool result's, the thumbnails of the image files a
 //! reply names by `file://` link and bare path, and by paths relative to its session's folder beside example paths no
-//! file is at, a reply's Mermaid flowchart, and prompts of images with no text, blank text and words.
+//! file is at, a reply's Mermaid flowchart, prompts of images with no text, blank text and words, and slash commands (a
+//! skill's long prompt in a bubble under its `/name`, a setting and a bare one on one line) at rest and hovered, and a
+//! long `/compact` hovered.
 
 use super::{Case, plain};
-use crate::support::{Seed, TestApp, rect, settle};
+use crate::support::{Seed, TestApp, rect, rect_in, settle};
+use crate::test_app::commands::{self, with_commands};
 use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
     with_relative_images, with_screenshots,
 };
 
-pub const CASES: [Case; 21] = [
+pub const CASES: [Case; 24] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -63,6 +66,27 @@ pub const CASES: [Case; 21] = [
         seed: || with_image_only(Seed::new()),
         setup: |app, _| image_only(app),
         shows: &["images"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-commands",
+        seed: commands_seed,
+        setup: |app, _| at_top(app, commands::NAME),
+        shows: &["command-pill", "bubble", "prompt-mark", "outcome-mark"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-commands-hover",
+        seed: commands_seed,
+        setup: commands_hover,
+        shows: &["command-pill", "actions", "copy-id"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-commands-long-hover",
+        seed: commands_seed,
+        setup: long_command_hover,
+        shows: &["prompt-mark", "actions", "copy-id"],
         sidebar: false,
     },
 ];
@@ -130,6 +154,28 @@ fn image_only(app: &mut TestApp) {
     crate::support::reveal_turn(&mut app.rt, &format!("turn:{}", uuid(IMAGE_ONLY_PROMPTS[0])));
 }
 
+pub(super) fn commands_seed() -> Seed {
+    with_commands(Seed::new())
+}
+
+/// The slash-commands session at its end, the pointer on the long `/compact` that wraps short of its actions.
+fn long_command_hover(app: &mut TestApp, _: (f32, f32)) {
+    open(app, commands::NAME);
+    let row = format!("turn:{}", uuid(commands::LONG_COMPACT_LINE));
+    let [x, y, w, _] = rect_in(&app.rt, &row, "command");
+    app.rt.pointer_move(x + w / 2.0, y + 2.0);
+    app.rt.frame(0.0);
+}
+
+/// The slash-commands session at its top, the pointer on the skill's head.
+fn commands_hover(app: &mut TestApp, _: (f32, f32)) {
+    at_top(app, commands::NAME);
+    let row = format!("turn:{}", uuid(commands::LINES[0]));
+    let [x, y, w, _] = rect_in(&app.rt, &row, "head");
+    app.rt.pointer_move(x + w / 2.0, y + 2.0);
+    app.rt.frame(0.0);
+}
+
 fn long(app: &mut TestApp, _: (f32, f32)) {
     open(app, "long");
 }
@@ -154,7 +200,7 @@ pub(super) fn at(app: &mut TestApp, name: &str, needle: &str) {
     to_text(app, needle);
 }
 
-fn at_top(app: &mut TestApp, name: &str) {
+pub(super) fn at_top(app: &mut TestApp, name: &str) {
     open(app, name);
     for _ in 0..TRIES {
         if app.rt.state.transcript_view().scroll.at_top() {

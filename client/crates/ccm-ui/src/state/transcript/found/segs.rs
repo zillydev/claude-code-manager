@@ -10,10 +10,11 @@ use super::super::folds::Part;
 use super::super::parts::TurnParts;
 use super::super::rows::drawn_blocks;
 use crate::transcript::cards::Field as CardField;
+use crate::transcript::command;
 use crate::transcript::find::{Field, SegId, Text};
 use crate::transcript::inline::paragraphs;
 use crate::transcript::insight::{Segment, split};
-use crate::transcript::{command_output, peer_opens, task_report};
+use crate::transcript::{peer_opens, task_report};
 
 /// One piece: where it draws, its text, and the parts of its block find opens to show it.
 #[derive(Clone, Debug)]
@@ -39,7 +40,7 @@ pub fn segments(turn: &Turn, mode: &Mode, parts: Option<&TurnParts>, tools: bool
         TurnKind::User { text, .. } => put(None, Field::User, 0, plain(text), &[]),
         TurnKind::Command { command, output } => {
             put(None, Field::Command, 0, plain(command), &[]);
-            if let Some(out) = command_output(command, output.as_deref()) {
+            if let Some(out) = command::output(command, output.as_deref()) {
                 let text = if ansi::has_escapes(out) { Text::Plain(ansi::strip(out)) } else { Text::markdown(out) };
                 put(None, Field::Output, 0, text, BODY);
             }

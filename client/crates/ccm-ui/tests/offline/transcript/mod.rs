@@ -6,6 +6,7 @@ mod actions;
 mod branches;
 mod capture;
 mod cards;
+mod commands;
 mod deltas;
 mod diagrams;
 mod diffs;

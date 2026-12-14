@@ -185,7 +185,7 @@ fn links_session(dir: &Path) -> String {
 }
 
 /// Line `n` of session `id`, after line `parent`.
-fn line(id: &str, n: u32, parent: Option<u32>, body: serde_json::Value) -> String {
+pub(super) fn line(id: &str, n: u32, parent: Option<u32>, body: serde_json::Value) -> String {
     let mut v = json!({
         "uuid": uuid(n),
         "parentUuid": parent.map(uuid),

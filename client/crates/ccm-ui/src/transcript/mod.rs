@@ -5,6 +5,7 @@
 //! Terminal output's styled runs are the domain's (`ccm_domain::ansi`).
 
 pub mod cards;
+pub mod command;
 pub mod find;
 pub mod inline;
 pub mod insight;
@@ -20,11 +21,6 @@ use crate::tokens::transcript::{CAPTURE_MIN_SCALE, CAPTURE_SCALE, PEER_INLINE_CH
 /// A peer message's text opens on a press when it runs past one short line; a short one draws whole in its head.
 pub fn peer_opens(body: &str) -> bool {
     body.contains('\n') || body.chars().count() > PEER_INLINE_CHARS
-}
-
-/// What a slash command printed, as its row draws it: nothing for an empty output or `/compact`'s `Compacted`.
-pub fn command_output<'a>(command: &str, output: Option<&'a str>) -> Option<&'a str> {
-    output.map(str::trim).filter(|o| !o.is_empty() && !(command.starts_with("/compact") && *o == "Compacted"))
 }
 
 /// A task's result is an agent's or workflow's report, drawn as Markdown, by the summary line over it.

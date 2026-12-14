@@ -6,6 +6,7 @@
 //! next wake, moved to on Rune's virtual clock (no sleeps); and the backend shuts down when the `TestApp` drops. A CLI
 //! starts only where the `Seed` named a recorded trace for it (`replay`); agy is otherwise refused a home.
 
+pub mod commands;
 pub mod fixtures;
 pub mod replay;
 pub mod screenshots;
