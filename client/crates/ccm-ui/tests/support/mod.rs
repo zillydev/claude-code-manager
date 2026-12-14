@@ -569,9 +569,8 @@ impl TestApp {
         assert!(self.holding.remove(name).is_some(), "hold {name:?} is not held");
     }
 
-    /// Frames until `done` holds. Between frames it takes a backend event that arrives within `QUIET`; else, when a
-    /// window waits on a timer (a typing pause, a clock), it moves every window's clock and the backend's to that wake;
-    /// else it waits for the backend.
+    /// Checks `done` after every frame. After `QUIET` without a backend event, the next timer advances all clocks
+    /// before the check. With no timer, the pump waits for the backend.
     pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
         assert!(self.try_pump_until(done), "no {what} within {NEVER:?}");
     }
@@ -628,6 +627,9 @@ impl TestApp {
                 rt.frame(step);
             });
             self.advance_clock((step * 1_000.0).round() as i64);
+            if done(&self.rt, others) {
+                return true;
+            }
         }
     }
 

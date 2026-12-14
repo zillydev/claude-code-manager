@@ -136,12 +136,31 @@ fn the_clock_menu_keeps_sessions_whose_last_turn_falls_within_its_window() {
     assert_eq!(app.rt.state.visible_len(), all);
 }
 
-#[test]
-fn the_time_filter_lets_a_row_go_once_it_ages_out_of_the_window() {
+fn last_day() -> TestApp {
     let mut app = tall(inbox());
     click(&mut app.rt, "filter-time");
     let day = menu_item(&app.rt, "Last 24 hours");
     click(&mut app.rt, &day);
+    app
+}
+
+#[test]
+fn pump_until_checks_the_timer_frame_before_the_list_refreshes() {
+    let mut app = last_day();
+    let before = app.rt.state.visible_len();
+    let oldest = app.rt.state.visible().map(last_turn_ms).min().expect("a session in the last day");
+    // The timer frame renders before the backend clock advances. The next poll sees the expiry and drops the row.
+    app.pump_until("the oldest row to expire", |rt| {
+        assert_eq!(rt.state.visible_len(), before, "pump_until must check the timer frame before rendering another frame");
+        !TimeWindow::Day.admits(oldest, rt.state.shared().now_ms())
+    });
+    app.rt.frame(0.0);
+    assert!(app.rt.state.visible_len() < before);
+}
+
+#[test]
+fn the_time_filter_lets_a_row_go_once_it_ages_out_of_the_window() {
+    let mut app = last_day();
     let before = app.rt.state.visible_len();
     assert_eq!(before, within(&app, TimeWindow::Day));
     app.advance_clock(DAY);
