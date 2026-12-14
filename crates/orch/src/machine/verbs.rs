@@ -124,6 +124,7 @@ impl Machine {
             out,
             conn,
             Response::Hello {
+                checks_roots: true,
                 build: self.build.clone(),
                 retiring: self.retiring,
                 busy: self.busy(),

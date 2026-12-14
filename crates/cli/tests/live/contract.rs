@@ -56,6 +56,68 @@ fn ls_with_no_daemon_reads_the_journal_and_starts_nothing() {
 }
 
 #[test]
+fn handshake_refuses_a_sandbox_on_the_same_socket() {
+    let env = Env::sandboxed();
+    let close = ["session", "close", "--all", "--json"];
+    assert!(env.run(&close).status.success());
+    for key in [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "CCM_AGY_HOME",
+        "CCM_AGY_ROOT",
+        "HOME",
+        "CLAUDE_CODE_MANAGER_CONFIG_DIR",
+        "CCM_ORCH_STATE_DIR",
+    ] {
+        let out = env
+            .ccm(&close)
+            .env(key, env.path("sandbox"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{key}: {out:?}");
+        let error: Response = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            matches!(&error, Response::Error { message, code: 1 } if message.contains("CCM_ORCH_RUNTIME_DIR")),
+            "{key}: {error:?}"
+        );
+    }
+    let out = env
+        .ccm(&["session", "ls"])
+        .env("CODEX_HOME", env.path("sandbox"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(stderr(&out).contains("CCM_ORCH_RUNTIME_DIR"), "{out:?}");
+    assert!(env.run(&close).status.success());
+}
+
+#[test]
+fn handshake_compares_relative_overrides_in_each_callers_working_directory() {
+    let env = Env::sandboxed();
+    let close = ["session", "close", "--all"];
+    let mut caller = env.ccm(&close);
+    caller.env("CODEX_HOME", "store");
+    assert!(caller.output().unwrap().status.success());
+
+    caller.current_dir(env.path("home"));
+    let out = caller.output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(stderr(&out).contains("CCM_ORCH_RUNTIME_DIR"), "{out:?}");
+
+    let work = env.path("work");
+    let alias = env.path("alias");
+    std::os::unix::fs::symlink(&work, &alias).unwrap();
+    for store in [
+        work.canonicalize().unwrap().join("store"),
+        env.path("work").join("store"),
+        alias.join("store"),
+    ] {
+        let out = caller.env("CODEX_HOME", &store).output().unwrap();
+        assert!(out.status.success(), "{store:?}: {out:?}");
+    }
+}
+
+#[test]
 fn every_live_verbs_json_reads_back_as_the_daemons_response() {
     let env = Env::sandboxed();
     let (code, spawned) = env.json(&["session", "spawn", "--provider", "claude", "hello"]);
@@ -334,7 +396,7 @@ fn a_watch_whose_daemon_goes_away_exits_1() {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             reader.read_line(&mut request).ok();
             let reply = if request.contains("\"hello\"") {
-                r#"{"type":"hello","build":"other","retiring":false,"busy":true}"#
+                r#"{"type":"hello","build":"other","retiring":false,"busy":true,"checks_roots":true}"#
             } else {
                 r#"{"type":"watching","sessions":[]}"#
             };

@@ -230,7 +230,7 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
         stdout.flush()?;
     }
     if !answered {
-        bail!("the daemon closed the connection without answering; run the command again");
+        bail!(client::NO_ANSWER);
     }
     // A watch ends only when its daemon does: that is no success.
     if matches!(request, Request::Watch { .. }) && exit == code::DONE {
@@ -382,6 +382,8 @@ fn ls(cfg: &OrchConfig, json: bool) -> Result<ExitCode> {
     };
     if json {
         println!("{}", line(&response));
+    } else if let Response::Error { message, .. } = &response {
+        eprintln!("error: {message}");
     } else {
         print!("{}", render::human(&response));
     }

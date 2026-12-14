@@ -6,6 +6,8 @@ use ccm_domain::backend::chat::AsyncQuestion;
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
+use crate::config::SessionRoots;
+
 /// `wait`'s exit codes, which `ccm session wait` exits with.
 pub mod code {
     /// Every session waited on finished its turn (or was already done).
@@ -22,10 +24,12 @@ pub mod code {
     pub const USAGE: i32 = 64;
 }
 
-/// One request with the client's build, so a daemon of another build replaces itself.
+/// Each verb uses a fresh connection, so the daemon accepting it must check the roots again after hello.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub build: String,
+    #[serde(default)]
+    pub roots: Option<Box<SessionRoots>>,
     pub request: Request,
 }
 
@@ -127,6 +131,9 @@ pub enum AnswerSpec {
 pub enum Response {
     Hello {
         build: String,
+        /// Older daemons ignore the roots in the envelope.
+        #[serde(default)]
+        checks_roots: bool,
         /// The daemon is of another build than the client and will exit once its sessions are idle.
         retiring: bool,
         /// A turn, question or background work keeps it: a retiring daemon that is not busy exits at once.

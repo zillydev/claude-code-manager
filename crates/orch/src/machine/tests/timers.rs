@@ -395,6 +395,7 @@ fn a_client_of_another_build_retires_an_idle_daemon_at_once_and_a_busy_one_after
     assert_eq!(
         r.replies(conn),
         [Response::Hello {
+            checks_roots: true,
             build: "build-a".into(),
             retiring: true,
             busy: false

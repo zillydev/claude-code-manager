@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod handshake;
 mod locks;
 mod script;
 mod stand_in;

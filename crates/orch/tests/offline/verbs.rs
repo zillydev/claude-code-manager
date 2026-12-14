@@ -499,27 +499,6 @@ fn a_reaped_session_resumes_under_its_id_on_the_next_send() {
 }
 
 #[test]
-fn a_client_of_another_build_replaces_an_idle_daemon() {
-    let mut rig = Rig::start();
-    let mut other = rig.cfg.clone();
-    other.build_id = "newer".into();
-    let hello = claude_code_manager_orch::client::request(&other, &Request::Hello, None)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        hello,
-        Response::Hello {
-            build: "test".into(),
-            retiring: true,
-            busy: false
-        }
-    );
-    rig.exited();
-}
-
-#[test]
 fn a_crash_fails_the_wait_with_3() {
     let rig = Rig::start();
     let (s, host) = rig.spawn(Provider::Claude, None);

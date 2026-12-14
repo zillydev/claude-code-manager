@@ -177,7 +177,26 @@ impl Daemon {
     }
 
     /// A request, with every session it names that the machine does not know found on disk first.
-    fn request(&mut self, conn: ConnId, Envelope { build, mut request }: Envelope) {
+    fn request(&mut self, conn: ConnId, envelope: Envelope) {
+        let Envelope {
+            build,
+            roots,
+            mut request,
+        } = envelope;
+        // A legacy hello can retire an idle daemon, but no verb may use unverified stores.
+        match roots {
+            Some(roots) if *roots != self.cfg.session_roots() => {
+                return self.reply(conn, Response::error(
+                    "the running daemon uses different session roots. Set CCM_ORCH_RUNTIME_DIR to a separate directory for this environment"
+                ), true);
+            }
+            None if !matches!(request, Request::Hello) => {
+                return self.reply(conn, Response::error(
+                    "this client did not send its session roots. Update ccm or set CCM_ORCH_RUNTIME_DIR to a separate directory"
+                ), true);
+            }
+            _ => {}
+        }
         if matches!(request, Request::Ls) {
             let listing = self.listing();
             return self.reply(conn, Response::Listing(listing), true);

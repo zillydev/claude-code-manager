@@ -1,6 +1,4 @@
-//! A client of the daemon: connects to its socket (starting it when absent and the verb may), checks the daemon's
-//! build, sends one request and reads its response lines. A socket an OS sandbox will not let this process reach fails
-//! at once with why, rather than starting a daemon that could not serve it either.
+//! A client checks the daemon's build and session roots before sending a verb on its own connection.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -14,6 +12,8 @@ use crate::protocol::{Envelope, Request, Response, line};
 /// What a daemon prints on stdout once its socket is up, or instead when it could not start.
 pub const READY: &str = "ccm-daemon: ready";
 pub const FAILED: &str = "ccm-daemon: error: ";
+pub const NO_ANSWER: &str =
+    "the daemon closed the connection without answering; run the command again";
 
 /// How long a client waits for an outdated, idle daemon to exit before it starts the new one.
 const RETIRE: Duration = Duration::from_secs(10);
@@ -62,50 +62,47 @@ pub fn request(
     request: &Request,
     start: Option<Starter<'_>>,
 ) -> Result<Responses, String> {
-    let mut stream = connect(cfg, start)?;
-    if let Some(start) = start {
-        let hello = roundtrip(&mut stream, cfg, &Request::Hello)?;
-        if let Some(Response::Hello {
+    let stream = connect(cfg, start)?;
+    let Some(start) = start else {
+        return send(stream, cfg, request);
+    };
+    let hello = send(stream, cfg, &Request::Hello)?
+        .next()
+        .transpose()?
+        .ok_or(NO_ANSWER)?;
+    match hello {
+        Response::Hello {
             build, busy: false, ..
-        }) = hello
-            && build != cfg.build_id
-        {
-            drop(stream);
+        } if build != cfg.build_id => {
             if !crate::lock::await_exit(cfg, RETIRE) {
                 return Err(format!(
                     "the daemon of build {build} did not exit to make way for {}",
                     cfg.build_id
                 ));
             }
-            stream = connect(cfg, Some(start))?;
-        } else {
-            stream = connect(cfg, Some(start))?;
         }
+        Response::Hello {
+            checks_roots: true, ..
+        } => {}
+        Response::Hello { .. } => {
+            return Err("the daemon cannot verify session roots. Wait for it to exit or set CCM_ORCH_RUNTIME_DIR to a separate directory".into());
+        }
+        Response::Error { message, .. } => return Err(message),
+        _ => return Err("unexpected response to the daemon handshake".into()),
     }
-    send(stream, cfg, request)
+    send(connect(cfg, Some(start))?, cfg, request)
 }
 
 fn send(mut stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {
     let envelope = Envelope {
         build: cfg.build_id.clone(),
+        roots: Some(Box::new(cfg.session_roots())),
         request: request.clone(),
     };
     writeln!(stream, "{}", line(&envelope)).map_err(|e| format!("writing to the daemon: {e}"))?;
     Ok(Responses {
         reader: BufReader::new(stream),
     })
-}
-
-/// One request and its first response line.
-fn roundtrip(
-    stream: &mut UnixStream,
-    cfg: &OrchConfig,
-    request: &Request,
-) -> Result<Option<Response>, String> {
-    let copy = stream
-        .try_clone()
-        .map_err(|e| format!("the daemon's socket: {e}"))?;
-    send(copy, cfg, request)?.next().transpose()
 }
 
 /// Whether a daemon listens now; an error when this process may not even ask (a sandbox).

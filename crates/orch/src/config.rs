@@ -26,9 +26,22 @@ pub struct OrchConfig {
     pub home: Option<PathBuf>,
     /// The PATH each CLI is looked up on and runs with.
     pub path: Option<String>,
-    /// What a client and its daemon compare: a daemon of another build replaces itself (`protocol::Hello`).
+    /// A daemon of another build retires once idle.
     pub build_id: String,
     pub timers: Timers,
+}
+
+/// The stores, launch homes, locks and journal that must agree even when callers share a socket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRoots {
+    claude_root: PathBuf,
+    claude_config_dir: PathBuf,
+    agy_root: PathBuf,
+    agy_home: Option<PathBuf>,
+    codex_root: PathBuf,
+    home: Option<PathBuf>,
+    config_dir: PathBuf,
+    state_dir: PathBuf,
 }
 
 /// Every wall-clock duration the daemon keeps, on its injected `Clock`.
@@ -66,23 +79,19 @@ fn ms(d: Duration) -> u64 {
 const SOCKET: &str = "daemon.sock";
 
 impl OrchConfig {
-    /// The user's own: the runtime dir `$CCM_ORCH_RUNTIME_DIR`, else a per-user folder in the temp dir; the Manager's
-    /// config dir as the app resolves it; the state dir as `state_dir` resolves it; the CLI roots as the app resolves
-    /// them; the PATH this process runs with.
+    /// Anchor relative roots before passing the config to a daemon that serves callers in other directories.
     pub fn from_env() -> Result<OrchConfig, String> {
         let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-        let home = var("HOME").map(PathBuf::from);
+        let home = var("HOME").map(absolute).transpose()?;
         let roots = ccm_core::real::EnvRoots::resolve(var, home.as_deref())?;
-        let config_dir = ccm_core::persist::ConfigDir::from_process_env()
-            .path()
-            .to_path_buf();
+        let config_dir = absolute(ccm_core::persist::ConfigDir::from_process_env().path())?;
         // SAFETY: getuid(2) takes no arguments and cannot fail.
         let uid = unsafe { libc::getuid() };
         let runtime_dir = var("CCM_ORCH_RUNTIME_DIR").map_or_else(
             || std::env::temp_dir().join(format!("ccm-{uid}")),
             PathBuf::from,
         );
-        let state_dir = state_dir(var, &config_dir);
+        let state_dir = absolute(state_dir(var, &config_dir))?;
         Ok(OrchConfig {
             runtime_dir,
             state_dir,
@@ -117,6 +126,23 @@ impl OrchConfig {
         }
     }
 
+    pub(crate) fn session_roots(&self) -> SessionRoots {
+        SessionRoots {
+            claude_root: comparison_path(&self.claude_root),
+            claude_config_dir: comparison_path(
+                self.claude_config_dir
+                    .as_deref()
+                    .unwrap_or(&self.claude_root),
+            ),
+            agy_root: comparison_path(&self.agy_root),
+            agy_home: self.agy_home.as_deref().ok().map(comparison_path),
+            codex_root: comparison_path(&self.codex_root),
+            home: self.home.as_deref().map(comparison_path),
+            config_dir: comparison_path(&self.config_dir),
+            state_dir: comparison_path(&self.state_dir),
+        }
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime_dir.join(SOCKET)
     }
@@ -138,6 +164,28 @@ impl OrchConfig {
 
 /// `sizeof(sockaddr_un.sun_path)` on macOS (Linux allows 108): a socket path must be shorter, its NUL included.
 pub const SOCKET_PATH_MAX: usize = 104;
+
+// A store may not exist until its first session. Resolve aliases in the existing prefix only for the handshake.
+fn comparison_path(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(mut resolved) = ancestor.canonicalize()
+            && let Ok(tail) = path.strip_prefix(ancestor)
+        {
+            resolved.extend(tail.components());
+            return resolved;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn absolute(path: impl AsRef<Path>) -> Result<PathBuf, String> {
+    std::path::absolute(path.as_ref()).map_err(|e| {
+        format!(
+            "cannot resolve {} against the current directory: {e}",
+            path.as_ref().display()
+        )
+    })
+}
 
 /// The journal's folder: `$CCM_ORCH_STATE_DIR`; else, beside a runtime dir `$CCM_ORCH_RUNTIME_DIR` moved, its own
 /// `<runtime>/state`, so a daemon run apart from the user's (a test, a second instance) never shares or rewrites the
@@ -190,9 +238,10 @@ mod tests {
                 .current_dir(dir.path())
                 .env_clear()
                 .env(CHILD, "1")
-                .env("HOME", dir.path().join("home"))
+                .env("HOME", "home")
                 .env("CCM_ORCH_RUNTIME_DIR", sandbox.runtime_dir)
-                .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", sandbox.config_dir)
+                .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", "config")
+                .env("CCM_ORCH_STATE_DIR", "state")
                 .env("CLAUDE_CONFIG_DIR", "claude")
                 .env("CODEX_HOME", "codex")
                 .env("CCM_AGY_ROOT", "store")
@@ -204,6 +253,9 @@ mod tests {
 
         let cwd = std::env::current_dir()?;
         let cfg = OrchConfig::from_env()?;
+        assert_eq!(cfg.home, Some(cwd.join("home")));
+        assert_eq!(cfg.config_dir, cwd.join("config"));
+        assert_eq!(cfg.state_dir, cwd.join("state"));
         assert_eq!(cfg.claude_root, cwd.join("claude"));
         assert_eq!(cfg.claude_config_dir.as_ref(), Some(&cfg.claude_root));
         assert_eq!(cfg.codex_root, cwd.join("codex"));
