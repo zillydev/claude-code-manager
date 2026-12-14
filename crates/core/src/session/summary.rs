@@ -270,7 +270,7 @@ pub fn latest_custom_title(events: &[Event]) -> Option<String> {
 
 /// The prompt a line carries, in the form Claude Code's `lastPrompt` uses; `None` for a line that
 /// isn't one (machinery, a subagent's or compaction's line, a tool result).
-fn prompt_of(ev: &Event) -> Option<String> {
+pub(crate) fn prompt_of(ev: &Event) -> Option<String> {
     match ev {
         Event::User(u) => {
             if u.is_meta.unwrap_or(false) || u.is_compact_summary.unwrap_or(false) || u.is_sidechain {

@@ -27,6 +27,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **A quick reply leaves the unread group.** When you open an unread session and send a prompt, its row settles below running sessions even if the reply finishes before the sidebar redraws.
 - **`ccm session show --grep` keeps trailing context across pages.** With `-C`, the continuation includes lines after a match on the preceding page and respects the original `--lines` range. Overlapping context windows visit each line once.
+- **A forked Claude Code session records a readable last prompt.** A fork that ends on a slash command lists it as `/model opus` in `claude --resume`, not as raw `<command-name>` markup, and a shell command's output, a subagent's prompt or a compaction summary never stands in for what you last asked.
 - **`ccm session wait` reports Antigravity’s error message** when a turn fails. The session journal keeps the same message.
 - **`ccm session wait` keeps a turn's error when its CLI exits mid-turn.** For example, if Antigravity quits while waiting to retry a “Requested entity was not found” error, the report shows that error before the exit status (`Requested entity was not found; exit status 1`), not just the exit status. An earlier turn's error never shows up on a later exit.
 - **`ccm session read` finds Antigravity sessions started with `CCM_AGY_HOME` alone.** An explicit `CCM_AGY_ROOT` still takes precedence.

@@ -34,9 +34,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::event::raw_line_hidden_from_transcript;
+use super::event::Event;
 use super::local_command;
 use super::raw::RawLine;
+use super::summary::prompt_of;
 use crate::store::paths;
 
 /// A problem a fork found and repaired, which the result banner lists.
@@ -247,7 +248,7 @@ pub fn clone_prefix(
             json!({
                 "type": "last-prompt",
                 "leafUuid": leaf.to_string(),
-                "lastPrompt": last_user_text(&values),
+                "lastPrompt": last_prompt(&values),
                 "sessionId": new_session.to_string(),
             })
             .to_string(),
@@ -273,27 +274,14 @@ pub fn clone_prefix(
     })
 }
 
-/// Best-effort "last user message text" for the last-prompt bookmark.
-fn last_user_text(values: &[Value]) -> String {
-    for v in values.iter().rev() {
-        if v.get("type").and_then(Value::as_str) != Some("user") || raw_line_hidden_from_transcript(v) {
-            continue;
-        }
-        let content = v.pointer("/message/content");
-        if let Some(s) = content.and_then(Value::as_str) {
-            return s.to_string();
-        }
-        if let Some(arr) = content.and_then(Value::as_array) {
-            for b in arr {
-                if b.get("type").and_then(Value::as_str) == Some("text") {
-                    if let Some(t) = b.get("text").and_then(Value::as_str) {
-                        return t.to_string();
-                    }
-                }
-            }
-        }
-    }
-    String::new()
+/// The copy's last prompt, read the way [`summary`](super::summary) reads one so the two cannot disagree.
+fn last_prompt(values: &[Value]) -> String {
+    values
+        .iter()
+        .rev()
+        .filter_map(|v| serde_json::from_value::<Event>(v.clone()).ok())
+        .find_map(|ev| prompt_of(&ev))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -560,7 +548,7 @@ mod tests {
         let out = clone_to_lines(&body, A, "skill");
         assert_eq!(uuids_of(&out), [A, B]);
         let trailer = out.last().unwrap();
-        assert_eq!(trailer.value.get("lastPrompt").and_then(Value::as_str), Some(ECHO), "not the skill body");
+        assert_eq!(trailer.value.get("lastPrompt").and_then(Value::as_str), Some("/model opus"), "not the skill body");
     }
 
     #[test]
@@ -642,6 +630,27 @@ mod tests {
         let meta = json!({ "isMeta": true, "message": { "role": "user", "content": "[Image: source: /tmp/a.png]" } });
         let body = [line("user", A, None, said("look")), line("user", B, Some(A), meta)].join("\n");
         assert_eq!(uuids_of(&clone_to_lines(&body, A, "prompt-meta")), [A]);
+    }
+
+    #[test]
+    fn the_last_prompt_skips_lines_that_are_not_prompts() {
+        let not_prompts = [
+            json!({ "type": "user", "message": { "role": "user", "content": "<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>" } }),
+            json!({ "type": "user", "isSidechain": true, "message": { "role": "user", "content": "subagent prompt" } }),
+            json!({ "type": "user", "isCompactSummary": true, "message": { "role": "user", "content": "This session is being continued" } }),
+            json!({ "type": "user", "message": { "role": "user", "content": "<local-command-stdout>Set model</local-command-stdout>" } }),
+            json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": "Base directory for this skill" } }),
+        ];
+        for line in not_prompts {
+            let values = [json!({ "type": "user", "message": { "role": "user", "content": "first question" } }), line.clone()];
+            assert_eq!(last_prompt(&values), "first question", "for {line}");
+        }
+    }
+
+    #[test]
+    fn the_last_prompt_names_a_command_as_its_slash_form() {
+        let values = [json!({ "type": "user", "message": { "role": "user", "content": ECHO } })];
+        assert_eq!(last_prompt(&values), "/model opus");
     }
 
     #[test]
