@@ -19,13 +19,14 @@ use crate::store::Provider;
 /// swarm `add`'s `"conversation_id"`), else by the call id its meta records; a forked skill by the `Skill` call whose
 /// result forked it, else by its launch's turn.
 pub fn links(doc: &Doc, family: &Family) -> HashMap<String, (usize, usize)> {
-    static NAMED: OnceLock<Regex> = OnceLock::new();
-    let named = NAMED.get_or_init(|| {
-        Regex::new(r#"\bagent(?:Id|_id):\s*"?(a[\w-]+)|Run ID:\s*(wf_[\w-]+)|"conversation(?:Id|_id)"\s*:\s*"([0-9a-fA-F-]{36})""#)
-            .expect("valid regex")
-    });
-    static ADDED: OnceLock<Regex> = OnceLock::new();
-    let added = ADDED.get_or_init(|| Regex::new(r#""status"\s*:\s*"added""#).expect("valid regex"));
+    static NAMED: OnceLock<Option<Regex>> = OnceLock::new();
+    let named = NAMED
+        .get_or_init(|| {
+            Regex::new(r#"\bagent(?:Id|_id):\s*"?(a[\w-]+)|Run ID:\s*(wf_[\w-]+)|"conversation(?:Id|_id)"\s*:\s*"([0-9a-fA-F-]{36})""#).ok()
+        })
+        .as_ref();
+    static ADDED: OnceLock<Option<Regex>> = OnceLock::new();
+    let added = ADDED.get_or_init(|| Regex::new(r#""status"\s*:\s*"added""#).ok()).as_ref();
     let mut out: HashMap<String, (usize, usize)> = HashMap::new();
     if family.is_empty() {
         return out;
@@ -39,13 +40,16 @@ pub fn links(doc: &Doc, family: &Family) -> HashMap<String, (usize, usize)> {
                 // A workflow document's agent calls are its own agents, whose results quote any text.
                 Some(Op::Agent | Op::Workflow) => c.name != WORKFLOW_AGENT,
                 // Other swarm calls (`swarm_wait`, a roster listing) name workers they did not start.
-                Some(Op::Swarm) => c.name == "swarm" && added.is_match(text),
+                Some(Op::Swarm) => c.name == "swarm" && added.is_some_and(|re| re.is_match(text)),
                 _ => false,
             };
             if !spawns {
                 continue;
             }
-            let ids = named.captures_iter(text).filter_map(|m| m.iter().skip(1).flatten().next().map(|g| g.as_str()));
+            let ids = named
+                .into_iter()
+                .flat_map(|re| re.captures_iter(text))
+                .filter_map(|m| m.iter().skip(1).flatten().next().map(|g| g.as_str()));
             for id in ids.chain(by_call.get(c.id.as_str()).copied()) {
                 // A workflow agent is started by its run, never by a call; its agentId can also name a subagent.
                 let linkable = |ch: &&Child| ch.kind != DocKind::WorkflowAgent && ch.id.eq_ignore_ascii_case(id);
@@ -100,8 +104,8 @@ struct Forks {
 }
 
 fn forks(path: &Path) -> Forks {
-    static LAUNCH: OnceLock<Regex> = OnceLock::new();
-    let launch = LAUNCH.get_or_init(|| Regex::new(r"<forked-skill-launch>(\{.*?\})</forked-skill-launch>").expect("valid regex"));
+    static LAUNCH: OnceLock<Option<Regex>> = OnceLock::new();
+    let launch = LAUNCH.get_or_init(|| Regex::new(r"<forked-skill-launch>(\{.*?\})</forked-skill-launch>").ok()).as_ref();
     let mut out = Forks::default();
     let Ok(file) = std::fs::File::open(path) else { return out };
     for line in BufReader::new(file).lines().map_while(Result::ok) {
@@ -120,7 +124,7 @@ fn forks(path: &Path) -> Forks {
         }
         let Some(content) = v.get("content").and_then(Value::as_str).filter(|_| launched) else { continue };
         let uuids: Vec<String> = ["parentUuid", "uuid"].iter().filter_map(|k| v.get(*k)?.as_str().map(str::to_string)).collect();
-        for m in launch.captures_iter(content) {
+        for m in launch.into_iter().flat_map(|re| re.captures_iter(content)) {
             let id = serde_json::from_str::<Value>(&m[1]).ok().and_then(|o| o.get("agentId")?.as_str().map(str::to_string));
             out.launches.extend(id.map(|id| (id, uuids.clone())));
         }

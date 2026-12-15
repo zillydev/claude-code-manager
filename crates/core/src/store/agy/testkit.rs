@@ -1,6 +1,9 @@
 //! Builds an Agy root the way `agy` 1.5.15–1.5.25 lays one out, for tests: a real SQLite database with
 //! protobuf blobs per session, its JSONL export, and `conversation_summaries.db`.
 
+// Fixture builders run only in tests (here and through other crates' `testkit` feature): a bad fixture panics.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};

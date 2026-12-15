@@ -1,6 +1,9 @@
 //! Codex roots for tests: copies of the sanitized fixtures under `testdata/codex/`, with sessions and spawned agents
 //! added beside them as Codex writes them.
 
+// Fixture builders run only in tests (here and through other crates' `testkit` feature): a bad fixture panics.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};

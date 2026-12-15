@@ -382,21 +382,16 @@ fn render_turns_with_results(
     let mut turns: Vec<RenderedTurn> = Vec::new();
     let on_path: HashSet<Uuid> = path.iter().filter_map(|e| e.uuid()).collect();
 
-    // Per-event message index over ALL user/assistant events on this path.
-    let msg_index: Vec<Option<usize>> = {
-        let mut out = Vec::with_capacity(path.len());
-        let mut m = 0usize;
-        for ev in path.iter() {
-            match ev {
-                Event::User(_) | Event::Assistant(_) => {
-                    out.push(Some(m));
-                    m += 1;
-                }
-                _ => out.push(None),
-            }
-        }
-        out
-    };
+    // Each event's message index: how many user/assistant events precede it on this path.
+    let is_message = |ev: &Event| matches!(ev, Event::User(_) | Event::Assistant(_));
+    let msg_index: Vec<usize> = path
+        .iter()
+        .scan(0usize, |m, ev| {
+            let at = *m;
+            *m += usize::from(is_message(ev));
+            Some(at)
+        })
+        .collect();
 
     let render_assistant_blocks = |a: &super::event::AssistantEvent| -> Vec<RenderedBlock> {
         let mut blocks = Vec::new();
@@ -439,8 +434,8 @@ fn render_turns_with_results(
             if let (Some(RenderedTurn::Assistant { uuids, fork_uuid, fork_index, .. }), Some(u)) = (turns.last_mut(), ev.uuid()) {
                 uuids.push(u.to_string());
                 *fork_uuid = u.to_string();
-                if let Some(m) = msg_index[i] {
-                    *fork_index = m;
+                if is_message(ev) {
+                    *fork_index = msg_index[i];
                 }
             }
             i += 1;
@@ -548,7 +543,7 @@ fn render_turns_with_results(
                     i += consumed;
                     continue;
                 }
-                let idx = msg_index[i].expect("user event has a message index");
+                let idx = msg_index[i];
                 let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
                 push_turn(
                     &mut turns,
@@ -587,7 +582,7 @@ fn render_turns_with_results(
                     continue;
                 }
                 let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
-                let idx = msg_index[i].expect("assistant event has a message index");
+                let idx = msg_index[i];
                 push_turn(
                     &mut turns,
                     RenderedTurn::Assistant {

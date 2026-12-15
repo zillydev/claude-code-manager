@@ -16,7 +16,7 @@ pub use line::{Media, StepLine, ToolCallLine};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -644,11 +644,11 @@ pub fn summaries(root: &Path) -> Result<Arc<Summaries>, String> {
         return Ok(Arc::default());
     }
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((_, cached)) = cache.lock().unwrap().get(root).filter(|(s, _)| *s == sig) {
+    if let Some((_, cached)) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(root).filter(|(s, _)| *s == sig) {
         return Ok(cached.clone());
     }
     let read = Arc::new(read_summaries(&db).map_err(|e| format!("{}: {e}", db.display()))?);
-    cache.lock().unwrap().insert(root.to_path_buf(), (sig, read.clone()));
+    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(root.to_path_buf(), (sig, read.clone()));
     Ok(read)
 }
 

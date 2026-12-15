@@ -408,11 +408,11 @@ impl Doc {
         }
         let last = self.turns.len() - 1;
         let (st, slo) = match from {
-            Some(a) => (a.turn, a.call.map_or(0, |k| self.unit_lo(a.turn, k))),
+            Some(a) => (a.turn, a.call.map_or(Ok(0), |k| self.unit_lo(a.turn, k))?),
             None => (0, 0),
         };
         let (et, ehi) = match to {
-            Some(a) => (a.turn, a.call.map_or(self.turns[a.turn].parts.len(), |k| self.unit_hi(a.turn, k))),
+            Some(a) => (a.turn, a.call.map_or(Ok(self.turns[a.turn].parts.len()), |k| self.unit_hi(a.turn, k))?),
             None => (last, self.turns[last].parts.len()),
         };
         if st > et || (st == et && slo > ehi) {
@@ -427,27 +427,24 @@ impl Doc {
             .collect())
     }
 
-    fn call_index(&self, turn: usize, k: usize) -> usize {
-        self.turns[turn]
-            .parts
-            .iter()
-            .position(|p| matches!(p, Part::Call(c) if c.k == k))
-            .expect("call numbers are validated by resolve")
+    fn call_index(&self, turn: usize, k: usize) -> Result<usize> {
+        let t = &self.turns[turn];
+        t.parts.iter().position(|p| matches!(p, Part::Call(c) if c.k == k)).ok_or_else(|| anyhow!("{} has no call {k}", t.addr()))
     }
 
-    fn unit_lo(&self, turn: usize, k: usize) -> usize {
+    fn unit_lo(&self, turn: usize, k: usize) -> Result<usize> {
         if k <= 1 {
-            0
+            Ok(0)
         } else {
-            self.call_index(turn, k - 1) + 1
+            Ok(self.call_index(turn, k - 1)? + 1)
         }
     }
 
-    fn unit_hi(&self, turn: usize, k: usize) -> usize {
+    fn unit_hi(&self, turn: usize, k: usize) -> Result<usize> {
         if k == self.turns[turn].call_count() {
-            self.turns[turn].parts.len()
+            Ok(self.turns[turn].parts.len())
         } else {
-            self.call_index(turn, k) + 1
+            Ok(self.call_index(turn, k)? + 1)
         }
     }
 
@@ -463,10 +460,9 @@ impl Doc {
                     lo = i + 1;
                 }
             }
-            if out.len() > first {
-                out.last_mut().expect("just pushed").hi = s.hi;
-            } else {
-                out.push(Unit { turn: s.turn, lo: s.lo, hi: s.hi, call: None });
+            match out[first..].last_mut() {
+                Some(last) => last.hi = s.hi,
+                None => out.push(Unit { turn: s.turn, lo: s.lo, hi: s.hi, call: None }),
             }
         }
         out
@@ -787,6 +783,7 @@ mod tests {
         let to3 = doc.slices(None, Some(doc.resolve("2.3").unwrap())).unwrap();
         assert_eq!(parts(to3.last().unwrap()), (1, 0, 6));
         assert!(doc.slices(Some(doc.resolve("3").unwrap()), Some(doc.resolve("2").unwrap())).is_err());
+        assert!(doc.slices(Some(Addr { turn: 1, call: Some(9) }), None).is_err(), "an unresolved call number errs");
     }
 
     #[test]

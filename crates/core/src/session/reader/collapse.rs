@@ -38,17 +38,17 @@ fn quiet(doc: &Doc, t: &Turn, c: &Call) -> bool {
 }
 
 fn role(doc: &Doc, t: &Turn) -> Role {
-    static WAKE: OnceLock<Regex> = OnceLock::new();
-    static LATEST: OnceLock<Regex> = OnceLock::new();
-    let wake = WAKE.get_or_init(|| Regex::new(r"^\[swarm\] new board message #(\d+)$").expect("valid regex"));
-    let latest = LATEST.get_or_init(|| Regex::new(r"^\[board\] the latest message is #\d+").expect("valid regex"));
+    static WAKE: OnceLock<Option<Regex>> = OnceLock::new();
+    static LATEST: OnceLock<Option<Regex>> = OnceLock::new();
+    let wake = WAKE.get_or_init(|| Regex::new(r"^\[swarm\] new board message #(\d+)$").ok()).as_ref();
+    let latest = LATEST.get_or_init(|| Regex::new(r"^\[board\] the latest message is #\d+").ok()).as_ref();
     match t.kind {
         Kind::System => {
             let text = t.prose();
             let text = text.trim();
-            match wake.captures(text).and_then(|c| c[1].parse().ok()) {
+            match wake.and_then(|re| re.captures(text)).and_then(|c| c[1].parse().ok()) {
                 Some(n) => Role::Wake(n),
-                None if latest.is_match(text) => Role::Quiet,
+                None if latest.is_some_and(|re| re.is_match(text)) => Role::Quiet,
                 None => Role::Other,
             }
         }

@@ -10,7 +10,7 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) 
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
-    let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    let mut out: Vec<(usize, R)> = Vec::with_capacity(items.len());
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -25,12 +25,11 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) 
             })
             .collect();
         for handle in handles {
-            for (i, r) in handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
-                out[i] = Some(r);
-            }
+            out.extend(handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
         }
     });
-    out.into_iter().map(|r| r.expect("every item is mapped")).collect()
+    out.sort_unstable_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]

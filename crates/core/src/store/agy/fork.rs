@@ -211,7 +211,7 @@ fn subagents(conn: &Connection, steps: &BTreeMap<u64, DbStep>, src: &SessionFile
         .filter(|m| m.spawn_step.is_some_and(|s| s <= k))
         .filter_map(|m| Uuid::parse_str(&m.conversation).ok())
         .collect();
-    let named = regex::bytes::Regex::new(r#""conversationId":\s*"([0-9a-fA-F-]{36})""#).expect("valid regex");
+    let named = regex::bytes::Regex::new(r#""conversationId":\s*"([0-9a-fA-F-]{36})""#)?;
     let results = steps.iter().filter(|(idx, s)| **idx <= k && s.call.as_ref().is_some_and(|c| tool_name(&c.name) == SPAWN_TOOL));
     for (idx, _) in results {
         let payload: Option<Vec<u8>> = conn.query_row("SELECT step_payload FROM steps WHERE idx = ?1", [*idx as i64], |r| r.get(0))?;

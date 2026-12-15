@@ -475,7 +475,7 @@ pub fn show(doc: &Doc, addr: Addr, filter: &LineFilter, o: &Opts) -> Result<Stri
         let slices = doc.slices(Some(whole), Some(whole))?;
         return Ok(read(doc, &slices, Some(whole), &Opts { detail: Detail::Full, ..o.clone() }));
     };
-    let c = turn.calls().find(|c| c.k == k).expect("resolve validated the call number");
+    let Some(c) = turn.calls().find(|c| c.k == k) else { bail!("{} has no call {k}", turn.addr()) };
     let me = format!("{}.{k}", turn.addr());
     let mark = doc.origin.marks.spawn(turn.n, k);
     let mut out = format!("── #{} {} {} · call {k} of {} · {}{mark}", turn.n, turn.kind.label(), turn.addr(), turn.call_count(), c.name);

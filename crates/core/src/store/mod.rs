@@ -433,11 +433,11 @@ pub(crate) fn snippet_excerpts(text: &str, query_lower: &str) -> (String, usize)
         parts.push(chars[start..end].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "));
     }
     let mut out = String::new();
-    if windows[0].0 > 0 {
+    if windows.first().is_some_and(|w| w.0 > 0) {
         out.push('…');
     }
     out.push_str(&parts.join(" … "));
-    if windows.last().unwrap().1 < chars.len() {
+    if windows.last().is_some_and(|w| w.1 < chars.len()) {
         out.push('…');
     }
     (out, positions.len())

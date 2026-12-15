@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use anyhow::{anyhow, Result};
@@ -209,11 +209,11 @@ type FactsCache = HashMap<PathBuf, (FileSig, Arc<Facts>)>;
 fn facts(files: &SessionFiles, sig: FileSig) -> Arc<Facts> {
     static CACHE: OnceLock<Mutex<FactsCache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((_, cached)) = cache.lock().unwrap().get(&files.db).filter(|(s, _)| *s == sig) {
+    if let Some((_, cached)) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&files.db).filter(|(s, _)| *s == sig) {
         return cached.clone();
     }
     let loaded = Arc::new(load_facts(files));
-    cache.lock().unwrap().insert(files.db.clone(), (sig, loaded.clone()));
+    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(files.db.clone(), (sig, loaded.clone()));
     loaded
 }
 

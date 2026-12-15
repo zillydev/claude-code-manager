@@ -34,23 +34,19 @@ pub fn system_body(content: &str) -> &str {
 
 /// The messages a system step delivers. A step with none is a reminder to the model.
 pub(super) fn notices(content: &str) -> Vec<Notice<'_>> {
-    static HEADER: OnceLock<Regex> = OnceLock::new();
-    let header = HEADER.get_or_init(|| {
-        Regex::new(r"(?m)^\[Message\]\s+timestamp=(\S+)\s+sender=(\S+)\s+priority=(\S+)\s+content=").expect("valid regex")
-    });
+    static HEADER: OnceLock<Option<Regex>> = OnceLock::new();
+    let header =
+        HEADER.get_or_init(|| Regex::new(r"(?m)^\[Message\]\s+timestamp=(\S+)\s+sender=(\S+)\s+priority=(\S+)\s+content=").ok()).as_ref();
     let inner = system_body(content);
-    let heads: Vec<regex::Captures<'_>> = header.captures_iter(inner).collect();
+    let heads: Vec<regex::Captures<'_>> = header.into_iter().flat_map(|re| re.captures_iter(inner)).collect();
+    let starts = heads.iter().skip(1).map(|next| next.get_match().start()).chain([inner.len()]);
     heads
         .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let whole = c.get(0).expect("group 0 always matches");
-            let end = heads.get(i + 1).map_or(inner.len(), |next| next.get(0).expect("group 0").start());
-            Notice {
-                timestamp: c.get(1).and_then(|t| t.as_str().parse().ok()),
-                sender: c.get(2).map_or("", |s| s.as_str()),
-                body: inner[whole.end()..end].trim(),
-            }
+        .zip(starts)
+        .map(|(c, end)| Notice {
+            timestamp: c.get(1).and_then(|t| t.as_str().parse().ok()),
+            sender: c.get(2).map_or("", |s| s.as_str()),
+            body: inner[c.get_match().end()..end].trim(),
         })
         .collect()
 }
@@ -73,11 +69,9 @@ pub(super) fn task_step(sender: &str) -> Option<u64> {
 
 /// Whether a background task's notice reports failure: a nonzero exit code.
 pub(super) fn task_failed(body: &str) -> bool {
-    static EXIT: OnceLock<Regex> = OnceLock::new();
-    let exit = EXIT.get_or_init(|| {
-        Regex::new(r"(?i)exit(?:ed)?(?:\s+with)?\s+(?:code|status)\s*[:=]?\s*(-?\d+)").expect("valid regex")
-    });
-    exit.captures(body).and_then(|c| c[1].parse::<i64>().ok()).is_some_and(|code| code != 0)
+    static EXIT: OnceLock<Option<Regex>> = OnceLock::new();
+    let exit = EXIT.get_or_init(|| Regex::new(r"(?i)exit(?:ed)?(?:\s+with)?\s+(?:code|status)\s*[:=]?\s*(-?\d+)").ok()).as_ref();
+    exit.and_then(|re| re.captures(body)).and_then(|c| c[1].parse::<i64>().ok()).is_some_and(|code| code != 0)
 }
 
 #[cfg(test)]

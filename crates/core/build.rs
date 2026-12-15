@@ -2,6 +2,9 @@
 //! (src/store/discover_cache), so a build that summarises sessions differently never serves another build's rows.
 //! `discover_cache::tests` checks the list covers every module those sources import.
 
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io;
 use std::path::Path;
 
 /// Paths relative to the crate root. render.rs is left out on purpose: summary.rs takes only its `Heading` struct,
@@ -23,7 +26,7 @@ const SOURCES: &[&str] = &[
 /// Crates whose version can change what a parse returns; their Cargo.lock entries are fingerprinted too.
 const PARSE_CRATES: &[&str] = &["chrono", "serde", "serde_json", "uuid"];
 
-fn main() {
+fn main() -> io::Result<()> {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for b in bytes {
@@ -33,7 +36,7 @@ fn main() {
     for src in SOURCES {
         println!("cargo:rerun-if-changed={src}");
         let text = std::fs::read(src)
-            .unwrap_or_else(|e| panic!("{src}: {e}; build.rs fingerprints it for the discovery cache, so update SOURCES"));
+            .map_err(|e| io::Error::other(format!("{src}: {e}; build.rs fingerprints it for the discovery cache, so update SOURCES")))?;
         eat(src.as_bytes());
         eat(&[0]);
         eat(&text);
@@ -50,6 +53,7 @@ fn main() {
             }
         }
     }
-    let out = Path::new(&std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("parser_fp.rs");
-    std::fs::write(out, format!("\"{hash:016x}\"")).expect("write parser_fp.rs");
+    let out_dir = std::env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is unset: run build.rs through cargo"))?;
+    let out = Path::new(&out_dir).join("parser_fp.rs");
+    std::fs::write(&out, format!("\"{hash:016x}\"")).map_err(|e| io::Error::other(format!("{}: {e}", out.display())))
 }

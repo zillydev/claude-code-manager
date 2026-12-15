@@ -236,7 +236,7 @@ pub fn clone_prefix(
         // can't be the thing that makes the file undiscoverable.
         for key in ["timestamp", "cwd", "gitBranch"] {
             if let Some(val) = last.and_then(|l| l.value.get(key)).cloned() {
-                synth.as_object_mut().unwrap().insert(key.into(), val);
+                synth[key] = val;
             }
         }
         out_lines.push(synth.to_string());
