@@ -2,9 +2,9 @@
 //! what a press on it does, the placeholder, the model chip, the context figure, the activity row, the notice over the
 //! box, the queue tray's rows and the start screen's facts. The words are `crate::chat`'s; this joins them to the state.
 
+use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{PromptId, PromptStage};
 use ccm_domain::machines::queue::Capabilities;
-use ccm_domain::{Provider, SessionId};
 use rune::{FileDialogOptions, Tx};
 
 use crate::chat::activity::{RowLine, row_line, steered};
@@ -20,8 +20,8 @@ use crate::state::{State, display_name};
 use crate::tokens::Theme;
 use crate::tokens::chat::RECENT_SESSIONS;
 
-/// A queue tray's row: the prompt, its text, whether the CLI is taking it now, whether it is an Agy steer agy holds
-/// until its next model call (agy gives none back), and whether a window asked for it back (Edit, Withdraw or ↑) and
+/// A queue tray's row: the prompt, its text, whether it is on its way, whether it is a steer the CLI holds until its
+/// next model step (never given back on request), and whether a window asked for it back (Edit, Withdraw or ↑) and
 /// waits for the host's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -44,10 +44,11 @@ pub struct Start {
 }
 
 impl State {
-    /// An Agy from 1.5 takes a mid-turn prompt into the running turn.
+    /// The session's CLI takes a steer into the running turn: Claude, Codex, Agy from 1.5.
     pub fn chat_steers(&self) -> bool {
-        let version = self.chat_info().and_then(|i| i.version.as_deref());
-        self.chat_provider() == Some(Provider::Agy) && Capabilities::for_provider(Provider::Agy, version).writes_mid_turn
+        let Some(provider) = self.chat_provider() else { return false };
+        let caps = self.chat_info().filter(|i| i.provider == provider).map_or(Capabilities::for_provider(provider, None), Capabilities::of);
+        caps.steers
     }
 
     /// The waiting card's words for the box, while one waits.
@@ -56,22 +57,26 @@ impl State {
         Some(answering(card, state, &self.chat.draft.text))
     }
 
-    /// The box's one button as it draws now.
+    /// The box's primary button as it draws now.
     pub fn chat_button(&self) -> Button {
-        let has_text = !self.chat.draft.text.trim().is_empty() || !self.chat.attachments.is_empty();
+        let has_text = self.box_has_content();
         let answering = self.chat_answering();
         let running = self.chat().is_some_and(|c| c.busy());
-        let role = button::role(running, has_text, answering.as_ref(), self.chat_steers());
-        button::button(role, has_text, answering.as_ref())
+        button::button(button::role(running, has_text, answering.as_ref()), has_text, answering.as_ref())
+    }
+
+    /// The buttons beside the primary one as they draw now: Interrupt and Steer beside Queue, glyphs alone if `compact`.
+    pub fn chat_side_buttons(&self, compact: bool) -> Vec<Button> {
+        button::beside(self.chat_button().role, self.chat_steers(), compact)
     }
 
     /// A press on the button that drew as `role`: the role it showed when pressed is the one that acts.
     pub fn press_chat_button(&mut self, role: Role) {
         self.chat.draft.focused = true;
-        match role {
-            Role::Stop => drop(self.stop()),
-            Role::Answer => drop(self.card_submit()),
-            Role::Send | Role::Queue | Role::Steer => drop(self.submit(false)),
+        match role.mode() {
+            Some(mode) => drop(self.submit_as(mode, false)),
+            None if role == Role::Stop => drop(self.stop()),
+            None => drop(self.card_submit()),
         }
     }
 
@@ -79,7 +84,7 @@ impl State {
     pub fn chat_placeholder(&self) -> String {
         let Some(provider) = self.chat_provider() else { return String::new() };
         let running = self.chat().is_some_and(|c| c.busy());
-        placeholder(provider, running, self.chat_steers(), self.chat_answering().as_ref())
+        placeholder(provider, running, self.chat_answering().as_ref())
     }
 
     /// The activity row's line now, by the backend's clock.
@@ -88,7 +93,7 @@ impl State {
         row_line(chat.activity.as_ref(), chat.phase, chat.run, provider, self.shared.now_ms())
     }
 
-    /// How many prompts an Agy steer took into the running turn, while it runs.
+    /// How many prompts a steer took into the running turn, while it runs.
     pub fn chat_steered(&self) -> Option<String> {
         let chat = self.chat().filter(|c| c.busy())?;
         steered(chat.live.prompts().iter().filter(|p| p.is_taken() && p.stage == PromptStage::Steered).count())
@@ -112,13 +117,12 @@ impl State {
     /// The queue tray's rows, oldest first.
     pub fn chat_queued(&self) -> Vec<Queued> {
         let Some(chat) = self.chat() else { return Vec::new() };
-        let agy = self.chat_provider() == Some(Provider::Agy);
         chat.queued()
             .map(|p| Queued {
                 prompt: p.prompt.clone(),
                 text: p.text.clone(),
                 sending: p.stage == PromptStage::Sending,
-                steering: agy && p.stage == PromptStage::Queued,
+                steering: p.stage == PromptStage::Steering,
                 taking: chat.taking.contains(&p.prompt),
             })
             .collect()
@@ -168,10 +172,11 @@ impl State {
         self.chat.drop_hover = over;
     }
 
-    /// The size of the pane below the header as laid out; the view runs again only when the dock's caps or narrowness
-    /// change with it.
+    /// The size of the pane below the header as laid out; the view runs again only when the dock's caps, narrowness or
+    /// labelled actions change with it.
     pub fn chat_pane_laid(&mut self, rect: [f32; 4], t: &Theme, tx: &mut Tx) {
-        let caps = |[_, _, w, h]: [f32; 4]| (t.chat_narrow(w), t.composer_max_h(h).round(), t.dock_max_h(h).round());
+        let caps =
+            |[_, _, w, h]: [f32; 4]| (t.chat_narrow(w), t.chat_compact_actions(w), t.composer_max_h(h).round(), t.dock_max_h(h).round());
         if caps(rect) == caps(self.chat.pane) {
             tx.live_only();
         }

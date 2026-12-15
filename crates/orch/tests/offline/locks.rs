@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc};
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::ReturnedStore;
 use ccm_core::session_lock::LockDir;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, SendMode};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
 use claude_code_manager_orch::protocol::{Request, Response, SendAction};
@@ -67,6 +67,7 @@ impl App {
                 prompt,
                 text: "from the app".into(),
                 images: Vec::new(),
+                mode: SendMode::Queue,
             },
         });
     }

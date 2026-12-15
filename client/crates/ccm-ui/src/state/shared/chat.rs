@@ -78,7 +78,7 @@ impl Shared {
             return self.answer(session, window, &step);
         }
         let mut out = Vec::new();
-        if let ChatCommand::Send { prompt, text, images } = &command {
+        if let ChatCommand::Send { prompt, text, images, .. } = &command {
             let mut catalog = lock(&self.catalog);
             let unborn = catalog.created.get(session).filter(|c| !c.sent).and_then(|c| c.provider);
             out.extend(unborn.map(|provider| (window.clone(), ChatCommand::SetProvider { provider })));

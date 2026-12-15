@@ -58,10 +58,10 @@ impl Scripted {
         self.inputs.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// The prompts written so far: `(text, behind)`.
+    /// The prompts written so far: `(text, written behind a running turn)`.
     pub fn prompts(&self) -> Vec<(String, bool)> {
         let prompts = self.inputs().into_iter().filter_map(|i| match i {
-            DriverInput::Prompt { text, behind, .. } => Some((text, behind)),
+            DriverInput::Prompt { text, place, .. } => Some((text, !place.starts_turn())),
             _ => None,
         });
         prompts.collect()

@@ -1,12 +1,12 @@
 //! An Agy steer through the hosts layer, scripted as agy 1.5.27 runs one: the steered-over prompt RPC hands over at
 //! once, agy streams the rest of its reply (or finishes the running tool), writes the steer's user step, and only then
-//! answers it. The steer waits as agy's (`Queued`, never withdrawable) until a read finds the user step saying exactly
+//! answers it. The steer waits as agy's (`Steering`, never withdrawable) until a read finds the user step saying exactly
 //! what it said; it is taken in there, between the reply it steered and its own. One agy never wrote goes back to the
 //! box, after a last read, at the turn's end or a Close, and never takes another prompt's step; a step no prompt of a
 //! turn took is never the next turn's.
 
 use ccm_domain::backend::chat::{
-    BlockKind, ChatCommand, ChatEvent, ImageAttachment, PromptId, PromptStage, RunState, StepBlock, returned_texts,
+    BlockKind, ChatCommand, ChatEvent, ImageAttachment, PromptId, PromptStage, RunState, SendMode, StepBlock, returned_texts,
 };
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::machines::host::{LiveTurn, ViewItem};
@@ -85,7 +85,7 @@ fn steered_as(text: &str, images: Vec<ImageAttachment>) -> Steered {
     });
     user(&db, 1, "go");
     let steer = PromptId(uuid::Uuid::new_v4().to_string());
-    h.chat(&s, MAIN, ChatCommand::Send { prompt: steer.clone(), text: text.into(), images });
+    h.chat(&s, MAIN, ChatCommand::Send { prompt: steer.clone(), text: text.into(), images, mode: SendMode::Steer });
     assert_eq!(host.prompts(), [("go".to_owned(), false), (text.to_owned(), true)], "written at once, never held");
     Steered { h, s, db, first, steer, host }
 }
@@ -121,12 +121,12 @@ fn a_steer_sent_while_streaming_is_taken_in_below_the_rest_of_the_reply_and_abov
     let mut t = steered();
     start(&t.host, 0, BlockKind::Text, None);
     delta(&t.host, 0, "1\n2\n");
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     // The handoff reply ends nothing; the old reply streams on.
     delta(&t.host, 0, "3\n4");
     let queued = t.fold();
     let pending = queued.prompts().iter().find(|p| p.prompt == t.steer).unwrap_or_else(|| panic!("the steer"));
-    assert!(!pending.is_taken() && pending.stage == PromptStage::Queued, "a queue row until agy takes it in: {pending:?}");
+    assert!(!pending.is_taken() && pending.stage == PromptStage::Steering, "a queue row until agy takes it in: {pending:?}");
     assert_eq!(drawn(&queued), ["prompt go", "Text 1\n2\n3\n4"], "the steer is not in the transcript yet");
     assert!(t.position(&staged(&t.steer, PromptStage::Steered)).is_none());
 
@@ -159,7 +159,7 @@ fn a_steer_sent_during_a_tool_is_taken_in_after_the_tool_and_above_its_reply() {
     delta(&t.host, 0, r#"{"CommandLine":"sleep 6"}"#);
     stop(&t.host, 0);
     planner(&t.db, 2, &[StepBlock::Call("call_1".into())]);
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     // The tool finishes on the wire a moment before agy writes its result and the steer's step.
     t.host.say(ChatEvent::ToolDone { tool_id: "call_1".into(), is_error: false });
     assert!(t.position(&staged(&t.steer, PromptStage::Steered)).is_none(), "no user step yet");
@@ -187,7 +187,7 @@ fn a_steer_agy_never_wrote_goes_back_and_never_takes_another_prompts_step() {
     let mut t = steered();
     start(&t.host, 0, BlockKind::Text, None);
     delta(&t.host, 0, "1\n2");
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     t.h.chat(&t.s, MAIN, ChatCommand::Stop);
     stop(&t.host, 0);
     step(&t.db, 2, 15, 6);
@@ -205,7 +205,7 @@ fn a_steer_agy_never_wrote_goes_back_and_never_takes_another_prompts_step() {
 
     // Ended as done with no step of its own: it never shares the turn's first, and the next turn's prompt takes its own.
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     start(&t.host, 0, BlockKind::Text, None);
     delta(&t.host, 0, "done");
     stop(&t.host, 0);
@@ -230,11 +230,11 @@ fn a_steer_agy_never_wrote_goes_back_and_never_takes_another_prompts_step() {
 #[test]
 fn a_pending_steer_is_agys_and_never_withdrawable_until_taken_in() {
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     let (s, steer) = (t.s.clone(), t.steer.clone());
     t.h.chat(&s, MAIN, ChatCommand::Withdraw { prompt: steer.clone() });
     let events = t.h.chats(&s);
-    let offered = events.iter().any(|e| matches!(e, ChatEvent::Withdrawable { prompts } if prompts.contains(&steer)));
+    let offered = events.iter().any(|e| matches!(e, ChatEvent::Withdrawable { prompts, .. } if prompts.contains(&steer)));
     assert!(!offered, "agy gives no steer back: {events:#?}");
     assert!(t.h.returned_texts(&s).is_empty() && t.host.prompts().len() == 2, "a withdraw does nothing");
     user(&t.db, 2, "stop counting");
@@ -256,9 +256,9 @@ fn a_steer_whose_step_landed_before_agy_said_it_holds_it_is_heard_queued_then_st
     let mut t = steered();
     start(&t.host, 0, BlockKind::Text, None);
     user(&t.db, 2, "stop counting");
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     let steer = t.steer.clone();
-    let queued = t.position(&staged(&steer, PromptStage::Queued));
+    let queued = t.position(&staged(&steer, PromptStage::Steering));
     assert!(queued.is_some() && queued < t.position(&staged(&steer, PromptStage::Steered)), "{:#?}", t.h.chats(&t.s.clone()));
     assert!(taken_by(&mut t, &steer, 2));
     let live = t.fold();
@@ -274,7 +274,7 @@ fn a_steer_whose_step_landed_before_agy_said_it_holds_it_is_heard_queued_then_st
 #[test]
 fn a_steer_is_taken_in_only_by_a_step_saying_exactly_what_it_said() {
     let mut t = steered_as("continue", Vec::new());
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     user(&t.db, 2, "do not continue");
     start(&t.host, 0, BlockKind::Text, None);
     let steer = t.steer.clone();
@@ -285,7 +285,7 @@ fn a_steer_is_taken_in_only_by_a_step_saying_exactly_what_it_said() {
 
     // agy keeps a prompt's text as sent: line ends and edge spaces compare as the same words.
     let mut t = steered_as("  line one\r\nline two  \n", Vec::new());
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     user(&t.db, 2, "line one\nline two");
     start(&t.host, 0, BlockKind::Text, None);
     let steer = t.steer.clone();
@@ -295,7 +295,7 @@ fn a_steer_is_taken_in_only_by_a_step_saying_exactly_what_it_said() {
 #[test]
 fn an_image_only_steer_is_taken_in_only_by_a_step_of_as_many_images_and_no_text() {
     let mut t = steered_as("", vec![image()]);
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     user(&t.db, 2, "look at this");
     images_only(&t.db, 3, 2);
     start(&t.host, 0, BlockKind::Text, None);
@@ -307,10 +307,10 @@ fn an_image_only_steer_is_taken_in_only_by_a_step_of_as_many_images_and_no_text(
 
     // agy may write two steers' steps in either order: each takes its own.
     let mut t = steered_as("", vec![image()]);
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     let (s, pictured) = (t.s.clone(), t.steer.clone());
-    let worded = t.h.send(&s, MAIN, "and this");
-    t.host.say(staged(&worded, PromptStage::Queued));
+    let worded = t.h.steer(&s, MAIN, "and this");
+    t.host.say(staged(&worded, PromptStage::Steering));
     user(&t.db, 2, "and this");
     images_only(&t.db, 3, 1);
     start(&t.host, 0, BlockKind::Text, None);
@@ -335,7 +335,7 @@ fn file(s: &SessionId, users: &[(u64, &str)]) -> Vec<Turn> {
 #[test]
 fn a_user_step_no_prompt_of_a_stopped_turn_took_is_never_the_next_turns() {
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     t.h.chat(&t.s.clone(), MAIN, ChatCommand::Stop);
     user(&t.db, 2, "something else entirely");
     t.host.say(ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
@@ -364,7 +364,7 @@ fn a_user_step_no_prompt_of_a_stopped_turn_took_is_never_the_next_turns() {
 #[test]
 fn a_steer_whose_step_lands_as_its_turn_ends_is_taken_in_not_handed_back() {
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     t.host.say(ended());
     t.host.say(staged(&t.first, PromptStage::Completed));
     user(&t.db, 2, "stop counting");
@@ -378,7 +378,7 @@ fn a_steer_whose_step_lands_as_its_turn_ends_is_taken_in_not_handed_back() {
 #[test]
 fn a_close_or_quit_takes_in_a_steer_agy_already_wrote_rather_than_handing_it_back() {
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     user(&t.db, 2, "stop counting");
     let s = t.s.clone();
     t.h.chat(&s, MAIN, ChatCommand::Close { force: true });
@@ -387,7 +387,7 @@ fn a_close_or_quit_takes_in_a_steer_agy_already_wrote_rather_than_handing_it_bac
     assert!(t.h.returned_texts(&s).is_empty(), "the file holds it: it is not handed back too");
 
     let mut t = steered();
-    t.host.say(staged(&t.steer, PromptStage::Queued));
+    t.host.say(staged(&t.steer, PromptStage::Steering));
     user(&t.db, 2, "stop counting");
     let s = t.s.clone();
     t.h.hosts.shutdown();
@@ -401,9 +401,9 @@ fn a_close_or_quit_takes_in_a_steer_agy_already_wrote_rather_than_handing_it_bac
 fn steers_agy_never_took_go_back_together_in_the_order_they_were_sent() {
     let mut t = steered_as("first", Vec::new());
     let s = t.s.clone();
-    let second = t.h.send(&s, MAIN, "second");
-    t.host.say(staged(&t.steer, PromptStage::Queued));
-    t.host.say(staged(&second, PromptStage::Queued));
+    let second = t.h.steer(&s, MAIN, "second");
+    t.host.say(staged(&t.steer, PromptStage::Steering));
+    t.host.say(staged(&second, PromptStage::Steering));
     t.h.chat(&s, MAIN, ChatCommand::Stop);
     t.host.say(ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
     t.host.say(staged(&t.first, PromptStage::Cancelled));

@@ -193,7 +193,7 @@ impl Machine {
             HostCmd::Send {
                 session: id.clone(),
                 prompt: prompt.clone(),
-                now: now_flag,
+                mode: action.mode(),
                 model,
                 effort,
             }

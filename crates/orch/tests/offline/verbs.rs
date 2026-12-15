@@ -1,7 +1,7 @@
 //! Every live verb through the socket, the daemon's loop and ccm-core's `Hosts`, with scripted CLIs and virtual time.
 
 use ccm_core::agy::{Output, Translator};
-use ccm_core::driver::DriverInput;
+use ccm_core::driver::{DriverInput, Placement};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, AsyncQuestion, ChatEvent, PromptStage, RunState};
 use ccm_domain::backend::request::{
@@ -236,35 +236,33 @@ fn send_now_interrupts_claude_steers_codex_and_is_agys_plain_steer() {
             },
             "{provider:?}"
         );
-        assert_eq!(
-            host.prompts()[1..],
-            [("plain".to_string(), true), ("urgent".to_string(), true)],
-            "{provider:?}: both written mid-turn"
-        );
-        let urgent = last_prompt(&host);
-        host.say(ChatEvent::Prompt {
-            prompt: urgent,
-            stage: if provider == Provider::Agy {
-                PromptStage::Steered
-            } else {
-                PromptStage::Queued
-            },
+        let written: Vec<(String, Placement)> = host.places()[1..].to_vec();
+        let stopped = host.inputs().into_iter().find_map(|i| match i {
+            DriverInput::Interrupt { hold_queue, .. } => Some(hold_queue),
+            _ => None,
         });
-        let send_now = host
-            .inputs()
-            .iter()
-            .any(|i| matches!(i, DriverInput::SendNow));
+        let (want, stop) = match provider {
+            // Both wait in the client: plain for the turn's end, urgent for the stop it asked for.
+            Provider::Claude => (Vec::new(), Some(true)),
+            Provider::Codex => (
+                vec![
+                    ("plain".to_string(), Placement::Queue),
+                    ("urgent".to_string(), Placement::Steer),
+                ],
+                None,
+            ),
+            Provider::Agy => (
+                vec![
+                    ("plain".to_string(), Placement::Steer),
+                    ("urgent".to_string(), Placement::Steer),
+                ],
+                None,
+            ),
+        };
+        assert_eq!(written, want, "{provider:?}: what reached the CLI mid-turn");
         assert_eq!(
-            send_now,
-            provider != Provider::Agy,
-            "{provider:?}: Send now reaches Claude (interrupt) and Codex (steer) only"
-        );
-        assert!(
-            !host
-                .inputs()
-                .iter()
-                .any(|i| matches!(i, DriverInput::Interrupt { .. })),
-            "{provider:?}: no stop"
+            stopped, stop,
+            "{provider:?}: only Claude's --now stops the turn"
         );
     }
 }
@@ -304,14 +302,9 @@ fn a_codex_async_note_wakes_wait_once_with_2_and_send_now_steers_the_turn() {
             action: SendAction::Steered
         }
     );
-    host.say(ChatEvent::Prompt {
-        prompt: last_prompt(&host),
-        stage: PromptStage::Queued,
-    });
-    assert!(
-        host.inputs()
-            .iter()
-            .any(|i| matches!(i, DriverInput::SendNow)),
+    assert_eq!(
+        host.places().last(),
+        Some(&("use pg".to_string(), Placement::Steer)),
         "Codex steers the running turn with it"
     );
     host.turn_ended("migrated to pg");
@@ -692,14 +685,25 @@ fn a_wait_after_a_queued_or_interrupting_send_wakes_when_the_new_turn_ends() {
                 action
             }
         );
-        let b = last_prompt(&host);
-        host.say(ChatEvent::Prompt {
-            prompt: b.clone(),
-            stage: PromptStage::Queued,
-        });
+        assert_eq!(
+            last_prompt(&host),
+            a,
+            "Claude's b waits in the client for a's turn to end"
+        );
+        let stops = |host: &Scripted| {
+            host.inputs()
+                .iter()
+                .filter(|i| matches!(i, DriverInput::Interrupt { .. }))
+                .count()
+        };
+        assert_eq!(
+            stops(&host),
+            usize::from(now),
+            "now={now}: --now stops a's turn"
+        );
         let mut pending = rig.open(wait(&[&s]));
         host.say(ChatEvent::Prompt {
-            prompt: a,
+            prompt: a.clone(),
             stage: if now {
                 PromptStage::Cancelled
             } else {
@@ -713,10 +717,12 @@ fn a_wait_after_a_queued_or_interrupting_send_wakes_when_the_new_turn_ends() {
             text: Some("reply a".into()),
         });
         rig.sync();
+        let b = last_prompt(&host);
+        assert_ne!(b, a, "now={now}: b written once a's turn ended");
         assert_eq!(
             probe(&rig, &s),
             Wake::Timeout,
-            "now={now}: turn a ended, but b has yet to run"
+            "now={now}: turn a ended, and b is written but has yet to start"
         );
         host.say(ChatEvent::Prompt {
             prompt: b.clone(),

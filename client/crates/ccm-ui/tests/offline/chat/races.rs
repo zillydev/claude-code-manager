@@ -1,9 +1,9 @@
 //! Races the box wins only by its order: a Stop while the host starts keeps the draft and hands the prompt back ahead of
 //! it; a new session's first prompt its CLI never took goes back to its folder's draft once the session is left and
 //! the failure known (also when the start screen's snapshot lands after the send), with the draft typed behind it,
-//! while a draft behind a turn the CLI took stays the session's; ⌃↩ with text queues it and interrupts the reply so it
-//! runs, also before the CLI says its turn runs; and a command the CLI does not list is refused until Send anyway. The
-//! recorded `queue-send-now` trace expects the queued prompt and then the interrupt, in that order.
+//! while a draft behind a turn the CLI took stays the session's; ⌃↩ with text interrupts the reply and holds the
+//! prompt for after it, also before the CLI says its turn runs; and a command the CLI does not list is refused until
+//! Send anyway.
 
 use ccm_core::Command;
 use ccm_domain::SessionId;
@@ -139,14 +139,18 @@ fn a_draft_typed_behind_a_new_sessions_first_turn_stays_with_the_session_when_le
     assert_eq!(drafts(&app, &fresh, &cwd), (String::new(), "and then this".into()), "no other session in the folder gets it");
 }
 
+/// Interrupt & send: ⌃Enter with text stops the running turn at once and holds the prompt until the stopped turn
+/// ends, so it never lands in Claude's queue ahead of the stop.
 #[test]
-fn ctrl_enter_with_text_while_a_turn_runs_queues_it_and_sends_it_now() {
+fn ctrl_enter_with_text_while_a_turn_runs_interrupts_it_and_holds_the_prompt_for_after() {
     let mut app = sent(Seed::new(), Replay::new(QUEUE), FIRST, Running);
     type_text(&mut app.rt, NOW);
     press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
-    assert!(stopped, "⌃↩ sends it now: {}", app.wire(HOSTED));
-    assert_eq!(on_wire(&mut app, HOSTED, PROMPT), 2, "the first prompt and the one sent now");
+    assert!(stopped, "⌃↩ stops the turn: {}", app.wire(HOSTED));
+    assert_eq!(on_wire(&mut app, HOSTED, PROMPT), 1, "the prompt waits for the stopped turn's end: {}", app.wire(HOSTED));
+    let rows = app.rt.state.chat_queued();
+    assert_eq!((rows.len(), rows.first().map(|r| r.sending)), (1, Some(true)), "on its way, not offered back: {rows:?}");
 }
 
 #[test]
@@ -156,7 +160,7 @@ fn ctrl_enter_before_the_cli_says_its_turn_runs_still_sends_it_now() {
     press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
     app.release("running");
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
-    assert!(stopped, "⌃↩ on the turn on its way sends it now: {}", app.wire(HOSTED));
+    assert!(stopped, "⌃↩ on the turn on its way stops it: {}", app.wire(HOSTED));
 }
 
 /// A turn on the session's own host, so it knows the commands that CLI listed; a word it does not list is refused.

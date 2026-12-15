@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use ccm_core::agy::AgyDriverFactory;
-use ccm_core::driver::{ChatDriver, DriverFactory, DriverInput, DriverSpec};
+use ccm_core::driver::{ChatDriver, DriverFactory, DriverInput, DriverSpec, Placement};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use ccm_domain::session::SessionId;
@@ -107,7 +107,8 @@ impl Run {
     }
 
     fn prompt(&mut self, id: &str, text: &str, behind: bool) {
-        self.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind });
+        let place = if behind { Placement::Steer } else { Placement::Turn };
+        self.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), place });
     }
 
     fn turn_ended(&mut self) -> ChatEvent {

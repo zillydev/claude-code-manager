@@ -18,6 +18,8 @@ const PICKED_ALPHA: f32 = 0.14;
 const ASK_LINE_ALPHA: f32 = 0.12;
 /// The ★ Insight callout's rules.
 const INSIGHT_RULE_ALPHA: f32 = 0.5;
+/// The composer's Interrupt pill under the pointer.
+const DANGER_HOVER_ALPHA: f32 = 0.12;
 
 impl Palette {
     /// A status chip's border in `tone`'s colour.
@@ -38,6 +40,15 @@ impl Palette {
             ChipTone::Completed => self.assistant,
             ChipTone::Other => self.muted,
         }
+    }
+
+    /// The composer's Interrupt pill: its border, as a failed chip's, and its fill under the pointer.
+    pub fn interrupt_border(&self) -> Color {
+        self.danger.alpha(CHIP_BORDER_ALPHA)
+    }
+
+    pub fn interrupt_hover(&self) -> Color {
+        self.danger.alpha(DANGER_HOVER_ALPHA)
     }
 
     pub fn ask_picked(&self) -> Color {

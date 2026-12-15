@@ -138,7 +138,7 @@ fn exhausted_or_unrelated_errors_surface_once_on_the_users_prompt() {
 fn stop_during_backoff_ends_the_turn_without_writing_continue() {
     let mut run = start(true, &[Some(MISSING), None], AGY_RETRY);
     retry(&mut run, 1, Duration::from_millis(1500));
-    run.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    run.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     assert!(matches!(run.turn_ended(), ChatEvent::TurnEnded { interrupted: true, .. }));
     idle(&mut run);
     run.prompt("p2", "next", false);
@@ -189,7 +189,7 @@ fn stop_after_the_rpc_reply_before_reconciliation_keeps_the_404_and_releases_the
         })
     });
     reply.recv_timeout(NEVER).unwrap();
-    run.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    run.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     resume.send(()).unwrap();
     idle(&mut run);
     assert_eq!(prompts(&run), ["go"], "Stop must inhibit retries even before the timer exists");

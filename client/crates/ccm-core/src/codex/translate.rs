@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::probe::models_page;
 use super::rpc::{self, Incoming, RpcError};
 use super::title::{Source, Title};
-use crate::driver::{DriverError, DriverInput, DriverSpec, Permissions, Titled};
+use crate::driver::{DriverError, DriverInput, DriverSpec, Permissions, Placement, Titled};
 pub use crate::line_driver::Output;
 use crate::line_driver::Wire;
 use crate::util::str_at;
@@ -55,7 +55,7 @@ enum Pending {
     QueueAdd(PromptId),
     QueueDelete(PromptId, queue::Unqueue),
     QueueStart,
-    /// A row off the queue steering the running turn, and whether this is its second try.
+    /// A steer into the running turn, and whether this is its second try.
     Steer(Box<queue::Row>, bool),
     /// `thread/name/set` with a title Claude made.
     Name,
@@ -363,12 +363,17 @@ impl Translator {
             return Ok(out);
         };
         match input {
-            DriverInput::Prompt { prompt, text, images, .. } => self.prompt(&mut out, &thread, prompt, text, images, now_ms),
-            DriverInput::Interrupt { .. } => {
+            DriverInput::Prompt { prompt, text, images, place } => {
+                let row = queue::Row::new(prompt, text, images);
+                self.prompt(&mut out, &thread, row, place, now_ms);
+            }
+            DriverInput::Interrupt { hold_queue, .. } => {
                 self.withdraw_asks(&mut out);
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.hold_queue = hold_queue;
+                }
                 self.interrupt(&mut out, &thread);
             }
-            DriverInput::SendNow => self.send_now(&mut out, &thread),
             DriverInput::Withdraw { prompt } => self.withdraw(&mut out, &prompt),
             DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
             DriverInput::SetModel { model } => {
@@ -382,19 +387,30 @@ impl Translator {
         Ok(out)
     }
 
-    /// A prompt starts a turn, or, while one runs or rows wait, waits on the thread's queue behind them. A CLI with no
-    /// queue (the host holds what is sent mid-turn) gives one that raced its `Info` back.
-    fn prompt(&mut self, out: &mut Output, thread: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>, now_ms: i64) {
-        if self.turn.is_none() && !self.queued.busy() {
-            self.start_turn(out, thread, prompt, text, &images);
-            return self.activity(out, Some("requesting"), now_ms);
+    /// A prompt goes where the host placed it: a turn of its own (ahead of rows a stop left paused), a steer into the
+    /// running turn, or the thread's queue. A turn Codex started meanwhile puts a turn's prompt on the queue behind it;
+    /// a CLI with no queue (the host holds what is queued) gives one that raced its `Info` back.
+    fn prompt(&mut self, out: &mut Output, thread: &str, row: queue::Row, place: Placement, now_ms: i64) {
+        match place {
+            Placement::Steer => {
+                out.events.push(stage(row.prompt.clone(), PromptStage::Steering));
+                return self.steer(out, row, false);
+            }
+            Placement::Turn | Placement::Ahead if self.turn.is_none() && !self.queued.starting => {
+                self.start_turn(out, thread, row.prompt, row.text, &row.images);
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.ahead = place == Placement::Ahead;
+                }
+                return self.activity(out, Some("requesting"), now_ms);
+            }
+            Placement::Turn | Placement::Ahead | Placement::Queue => {}
         }
         if self.queued.missing {
-            out.events.push(stage(prompt, PromptStage::Cancelled));
+            out.events.push(stage(row.prompt, PromptStage::Cancelled));
             let reason = "this Codex has no queue: send it again once the reply ends".to_owned();
             return out.events.push(ChatEvent::Refused { what: "send".into(), reason });
         }
-        self.enqueue(out, thread, prompt, text, images);
+        self.enqueue(out, thread, row);
     }
 
     /// `turn/start` for `prompt`, with the model and effort chosen last.
@@ -457,7 +473,7 @@ impl Translator {
         out.events.push(ChatEvent::RequestSettled { request: asked.card.id, ok: true, error: None });
         self.run_after_asks(out);
         if let RequestAnswer::Dismiss { interrupt: true, .. } = answer {
-            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
+            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }, now_ms)?);
         }
         Ok(())
     }

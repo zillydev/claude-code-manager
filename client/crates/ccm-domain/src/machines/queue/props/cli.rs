@@ -2,6 +2,7 @@
 
 use super::{Harness, Wire};
 use crate::backend::chat::{ChatEvent, PromptStage, RunState};
+use crate::machines::queue::Placement;
 
 impl Harness {
     /// Agy's session opened: it sends the prompts it held, in order, the first as the turn and the rest as steers.
@@ -12,12 +13,12 @@ impl Harness {
         }
     }
 
-    /// The CLI starts the i-th written prompt (Agy steers in one written behind while its turn runs).
+    /// The CLI starts the i-th written prompt (Agy and Codex steer in a steer while their turn runs).
     pub(super) fn start(&mut self, i: usize) {
-        let (id, behind) = (self.written[i].id.clone(), self.written[i].behind);
+        let (id, place) = (self.written[i].id.clone(), self.written[i].place);
         self.written[i].wire = Wire::Started;
         self.consumed.insert(id.clone());
-        let steer = (self.agy || self.codex) && behind && self.running;
+        let steer = (self.agy || self.codex) && place == Placement::Steer && self.running;
         if self.detached && !steer {
             self.detached = false;
             self.feed(ChatEvent::Detached { active: false });
@@ -33,10 +34,19 @@ impl Harness {
         self.stage(id, if steer { PromptStage::Steered } else { PromptStage::Started });
     }
 
-    /// The interrupt as each CLI takes it. Agy before its session opened drops what it held; Agy with no prompt RPC
-    /// open cancels its detached card and work and goes idle; otherwise the open RPC replies later.
-    pub(super) fn interrupted(&mut self) {
+    /// The interrupt as each CLI takes it. Claude asked to cancels every steer it holds; an Interrupt's waits for the
+    /// stopped turn. Agy before its session opened drops what it held; Agy with no prompt RPC open cancels its detached
+    /// card and work and goes idle; otherwise the open RPC replies later.
+    pub(super) fn interrupted(&mut self, cancel_steers: bool, hold_queue: bool) {
         if !self.agy {
+            if cancel_steers && !self.codex {
+                while let Some(i) = self.pick(0, |w| w.place == Placement::Steer && w.wire != Wire::Started) {
+                    let w = self.written.remove(i);
+                    self.turn.retain(|t| t != &w.id);
+                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
+                }
+            }
+            self.cancel_sent = hold_queue;
             return;
         }
         if !self.open {
@@ -57,19 +67,26 @@ impl Harness {
         self.cancel_sent = self.rpc_open();
     }
 
-    /// The running turn ends: Claude starts a starter it has not yet reported, Agy reports each steer's fate, the
-    /// started prompts complete, Agy's starters are answered by the prompt RPC's reply, then `TurnEnded`. The model
-    /// withdraws a detached card with the turn that ran over it.
+    /// The running turn ends: Claude starts a starter it has not yet reported, Codex drops the steers it never showed,
+    /// Agy reports each steer's fate (a dropped one after `TurnEnded`), the started prompts complete, Agy's starters are answered by the prompt RPC's
+    /// reply, then `TurnEnded`. The model withdraws a detached card with the turn that ran over it.
     pub(super) fn end_turn(&mut self, interrupted: bool) {
         if !self.agy {
-            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && !w.behind) {
+            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && !w.behind()) {
                 self.start(i);
             }
+            if self.codex {
+                while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.place == Placement::Steer) {
+                    let w = self.written.remove(i);
+                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
+                }
+            }
         } else {
-            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.behind) {
+            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.behind()) {
                 let w = self.written.remove(i);
                 if interrupted {
-                    self.stage(w.id, PromptStage::Cancelled);
+                    // agy names what it never took only after the turn's end, as its prompt RPCs reply.
+                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
                 } else {
                     self.running = true;
                     self.consumed.insert(w.id.clone());
@@ -83,7 +100,7 @@ impl Harness {
             let w = self.written.remove(i);
             self.stage(w.id, PromptStage::Completed);
         }
-        while let Some(i) = self.pick(0, |w| w.wire == Wire::Sent && !w.behind) {
+        while let Some(i) = self.pick(0, |w| w.wire == Wire::Sent && !w.behind()) {
             let w = self.written.remove(i);
             self.consumed.insert(w.id);
         }
@@ -91,6 +108,10 @@ impl Harness {
         self.turn_open = false;
         self.card = false;
         self.cancel_sent = false;
+        let fates = std::mem::take(&mut self.later);
         self.feed(ChatEvent::TurnEnded { ok: !interrupted, interrupted, local: false, text: None });
+        for event in fates {
+            self.feed(event);
+        }
     }
 }

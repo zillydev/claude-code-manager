@@ -2,7 +2,7 @@
 //! `Response` lines until the daemon closes (one for most verbs, a stream for `watch`). Additive: every field added
 //! later is serde-defaulted, so an older client and a newer daemon still read each other while one replaces the other.
 
-use ccm_domain::backend::chat::AsyncQuestion;
+use ccm_domain::backend::chat::{AsyncQuestion, SendMode};
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -204,12 +204,23 @@ pub enum SendAction {
     Started,
     /// The session was cold: its CLI resumes it by id, then runs the prompt.
     Resumed,
-    /// Waits behind the running turn (Claude, Codex).
+    /// Waits until the running turn ends, then runs as its own (Claude, Codex).
     Queued,
-    /// Joins the running turn (Agy always; Codex with `--now`).
+    /// Joins the running turn at its next model step (Agy always; Codex with `--now`).
     Steered,
-    /// The running turn was interrupted so the prompt runs now (Claude with `--now`).
+    /// The running turn was stopped so the prompt runs next (Claude with `--now`).
     Interrupted,
+}
+
+impl SendAction {
+    /// The send mode that does this mid-turn; a prompt that starts a turn goes as any send does.
+    pub fn mode(self) -> SendMode {
+        match self {
+            SendAction::Steered => SendMode::Steer,
+            SendAction::Interrupted => SendMode::Interrupt,
+            SendAction::Started | SendAction::Resumed | SendAction::Queued => SendMode::Queue,
+        }
+    }
 }
 
 /// Where a session is, as `ls`, `wait` and the journal name it.

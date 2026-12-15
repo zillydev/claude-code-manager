@@ -72,7 +72,7 @@ fn stop_over_an_open_card_cancels_it_before_the_turn_ends() {
     let mut run = Run::replay("acp-elicitation", &[]);
     run.prompt("p1", "ask two questions", false);
     let card = card(&mut run);
-    run.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    run.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     run.until("RequestCancelled", |e| matches!(e, ChatEvent::RequestCancelled { request } if *request == card.id));
     run.turn_ended();
     run.written_until("the cancel", |l| l["method"] == "session/cancel" && l.get("id").is_none());

@@ -1,6 +1,6 @@
 //! The answers to the control requests ccm wrote, read by `request_id`.
 
-use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase};
+use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, PromptId, PromptStage};
 use serde_json::Value;
 
 use super::{Translator, run_state};
@@ -22,7 +22,8 @@ pub(super) enum Own {
     /// `apply_flag_settings` carrying `ultracode` alone.
     SetUltracode,
     SetMode(String),
-    Withdraw,
+    /// An interrupt with `cancel_queued`: its answer settles the taken steers whose `cancelled` waited for it.
+    CancelQueued,
     /// `generate_session_title`: its answer is the title Claude wrote, or none.
     Title,
     /// An interrupt, or a subtype written around the translator: its answer changes nothing here.
@@ -43,6 +44,22 @@ impl Translator {
             .then(|| str_at(response, "error").unwrap_or("Claude refused the request").to_string());
         let refused = |what: &str, reason: String| ChatEvent::Refused { what: what.to_string(), reason };
         match (own, refusal) {
+            (Own::CancelQueued, refusal) => {
+                // Listed as cancelled or put back: it went back on Claude's queue unread, so it never ran.
+                let listed = |key: &str| body.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+                let unread: Vec<&str> =
+                    if refusal.is_none() { listed("cancelled").chain(listed("put_back")).collect() } else { Vec::new() };
+                self.cancel_unanswered = false;
+                for uuid in std::mem::take(&mut self.deferred) {
+                    let prompt = PromptId(uuid.clone());
+                    if unread.contains(&uuid.as_str()) {
+                        out.push(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Steering });
+                    }
+                    self.steers.remove(&uuid);
+                    self.taken_steers.remove(&uuid);
+                    out.push(ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled });
+                }
+            }
             (Own::Initialize, refusal) => {
                 self.live = true;
                 out.push(ChatEvent::Phase { phase: HostPhase::Live });
@@ -87,9 +104,6 @@ impl Translator {
                 self.mode = Some(str_at(body, "mode").map_or(mode, str::to_string));
                 out.push(self.settings());
             }
-            (Own::Withdraw, None) if body.get("cancelled").and_then(Value::as_bool) == Some(false) => {
-                out.push(refused("withdraw", "Claude had already taken the prompt".to_string()));
-            }
             // Refused or not, the settings skipped while it was unanswered are read again.
             (Own::SetModel { reread }, refusal) => {
                 if let Some(reason) = refusal {
@@ -102,7 +116,6 @@ impl Translator {
             (Own::SetEffort, Some(reason)) => out.push(refused("set effort", reason)),
             (Own::SetUltracode, Some(reason)) => out.push(refused("set ultracode", reason)),
             (Own::SetMode(_), Some(reason)) => out.push(refused("set mode", reason)),
-            (Own::Withdraw, Some(reason)) => out.push(refused("withdraw", reason)),
             // Never shown: the session goes by its prompt until a later turn's ask names it.
             (Own::Title, refusal) => self.title.answered(str_at(body, "title"), refusal.is_some()),
             _ => {}

@@ -40,7 +40,7 @@ fn a_new_agy_steers_an_old_one_holds_and_a_cancel_holds_until_its_reply() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     let (s, host) = running(&mut h, &started, "1.5.22");
-    let steer = h.send(&s, MAIN, "steer");
+    let steer = h.steer(&s, MAIN, "steer");
     assert_eq!(host.prompts(), [("first".to_string(), false), ("steer".to_string(), true)]);
     host.say(ChatEvent::Prompt { prompt: steer, stage: PromptStage::Steered });
 
@@ -72,7 +72,11 @@ fn a_stop_reaches_agys_detached_work_and_one_before_the_session_opened_holds_not
     host.say(ChatEvent::Run { run: RunState::Idle });
     host.say(ChatEvent::Detached { active: true });
     h.chat(&s, MAIN, ChatCommand::Stop);
-    assert_eq!(host.inputs().last(), Some(&DriverInput::Interrupt { for_prompts: Vec::new() }), "the background work is stopped");
+    assert_eq!(
+        host.inputs().last(),
+        Some(&DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }),
+        "the background work is stopped"
+    );
     h.send(&s, MAIN, "next");
     assert_eq!(host.prompts().len(), 2, "no prompt RPC was open, so nothing waits for a reply");
 
@@ -105,7 +109,7 @@ fn a_fresh_session_follows_the_id_agy_minted() {
     assert_eq!(last, Some(&ChatEvent::Run { run: RunState::Running }), "later events name agy's id");
     assert!(matches!(chats.last(), Some(ChatEvent::Activity { activity }) if activity.turn_since_ms.is_some()), "the turn's clock");
     assert_eq!(h.hosts.activity()[0].session, agys);
-    h.send(&agys, MAIN, "steer");
+    h.steer(&agys, MAIN, "steer");
     assert_eq!(host.prompts().len(), 2, "the queue moved with it");
     h.chat(&agys, MAIN, ChatCommand::Snapshot);
     let snap = h.chat_until(&agys, "the snapshot", |e| matches!(e, ChatEvent::Snapshot { .. }));
@@ -230,8 +234,8 @@ fn a_steer_is_named_by_its_own_user_step_and_a_crash_still_names_what_ran() {
     host.say(info("1.5.22", None));
     host.say(ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
-    let steer = h.send(&s, MAIN, "steer");
-    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Queued });
+    let steer = h.steer(&s, MAIN, "steer");
+    host.say(ChatEvent::Prompt { prompt: steer.clone(), stage: PromptStage::Steering });
     user(&db, 1, "first");
     step(&db, 2, 15, 3);
     user(&db, 3, "steer");

@@ -1,7 +1,7 @@
 //! Codex's queue in the window over traces recorded on 0.175.0 (`codex-wire/queue-*`), with Claude's keys: Enter
 //! while a turn runs puts the prompt on the thread's queue (`thread/queue/add`) as a tray row that the next turn
-//! takes; ↑ in an empty box takes it back (`thread/queue/delete`) into the box; ⌃Enter steers what waits into the
-//! running turn (`turn/steer`); and a Stop leaves the queue to run next (`thread/queue/start`). After an app crash, a
+//! takes; ↑ in an empty box takes it back (`thread/queue/delete`) into the box; ⌘Enter steers the running turn
+//! (`turn/steer`) with no stop on the queue; and a Stop leaves the queue to run next (`thread/queue/start`). After an app crash, a
 //! prompt left on Codex's queue comes back to the box and Enter sends it again on a host that takes exactly its row off
 //! (`codex-wire/resume-queued-0.175.0`, a real close and resume, played as a contract by `ccm-replay --strict` after
 //! the model probe opening the session runs).
@@ -85,17 +85,22 @@ fn up_in_an_empty_box_takes_a_codex_queue_row_back_into_the_box() {
 }
 
 #[test]
-fn ctrl_enter_steers_every_waiting_row_into_the_running_turn_oldest_first() {
+fn cmd_enter_steers_the_running_turn_straight_away() {
     let mut app = running(Replay::new("codex-wire/queue-steer-0.175.0"), SLEEP_6);
-    queue(&mut app, "Also say: two");
-    type_text(&mut app.rt, "Also say: three");
-    press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
-    assert!(wired(&app, "\"method\":\"turn/steer\""), "⌃Enter steers: {}", wire(&app));
+    for text in ["Also say: two", "Also say: three"] {
+        type_text(&mut app.rt, text);
+        press(&mut app.rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
+    }
+    assert!(wired(&app, "Also say: three"), "⌘Enter steers: {}", wire(&app));
+    let rows = app.rt.state.chat_queued();
+    assert!(rows.iter().all(|q| q.steering || q.sending), "steering, never offered back: {rows:?}");
+    assert!(app.rt.state.chat().is_some_and(|c| c.withdrawable().is_empty()));
     idle(&mut app);
     let log = wire(&app);
     let steers: Vec<&str> = log.lines().filter(|l| l.contains("\"method\":\"turn/steer\"")).collect();
     assert_eq!(steers.len(), 2, "{log}");
-    assert!(steers[0].contains("Also say: two") && steers[1].contains("Also say: three"), "oldest first: {steers:?}");
+    assert!(steers[0].contains("Also say: two") && steers[1].contains("Also say: three"), "in send order: {steers:?}");
+    assert!(!log.contains("thread/queue/add") && !log.contains("thread/queue/delete"), "no detour through the queue: {log}");
     assert_eq!(log.matches("\"method\":\"turn/start\"").count(), 1, "one turn took all three");
 }
 

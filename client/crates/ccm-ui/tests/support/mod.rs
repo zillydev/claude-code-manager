@@ -25,7 +25,7 @@ use ccm_core::Command;
 use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
 use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_core::store::{DiscoverCache, Generating, OpenCache, Roots, SessionFile, Store as SessionStore};
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{SessionId, SessionRow};
@@ -415,7 +415,7 @@ impl TestApp {
     pub fn send_in(&self, window: &ccm_domain::WindowKey, name: &str, text: &str) -> PromptId {
         let session = self.sid(name);
         let prompt = PromptId(format!("p-{}-{}", session, self.now_ms()));
-        let send = ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() };
+        let send = ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new(), mode: SendMode::Queue };
         self.backend.send(Command::Chat { session, window: window.to_string(), command: send });
         prompt
     }

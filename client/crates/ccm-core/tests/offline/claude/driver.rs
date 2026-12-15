@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use ccm_core::claude::{ClaudeDriver, ClaudeDriverFactory};
-use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, TitleHint};
+use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Placement, TitleHint};
 use ccm_core::process::wait_group_gone;
 use ccm_core::timing::poll_until;
 use ccm_domain::backend::chat::{ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
@@ -116,7 +116,8 @@ impl Host {
 
     pub(super) fn send(&mut self, text: &str, behind: bool) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
-        let input = DriverInput::Prompt { prompt: prompt.clone(), text: text.into(), images: Vec::new(), behind };
+        let place = if behind { Placement::Steer } else { Placement::Turn };
+        let input = DriverInput::Prompt { prompt: prompt.clone(), text: text.into(), images: Vec::new(), place };
         self.driver.input(input).unwrap_or_else(|e| panic!("send {text:?}: {e}"));
         prompt
     }
@@ -287,7 +288,7 @@ fn an_interrupt_stops_the_turn_it_names() {
     let mut host = Host::replay("turn-interrupt-text", &[]);
     let prompt = host.send("rivers", false);
     host.until("half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
-    host.input(DriverInput::Interrupt { for_prompts: vec![prompt.clone()] });
+    host.input(DriverInput::Interrupt { for_prompts: vec![prompt.clone()], cancel_steers: false, hold_queue: false });
     let rest = host.until("the turn's end", ended);
     assert!(matches!(rest.last(), Some(ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, .. })), "{rest:?}");
     host.until("the prompt cancelled", stage(&prompt, PromptStage::Cancelled));
@@ -299,8 +300,8 @@ fn a_prompt_sent_behind_a_turn_waits_then_runs() {
     let first = host.send("sleep", false);
     host.until("half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
     let second = host.send("after the interrupt", true);
-    host.until("the second prompt queued", stage(&second, PromptStage::Queued));
-    host.input(DriverInput::Interrupt { for_prompts: vec![first.clone()] });
+    host.until("the second prompt steering", stage(&second, PromptStage::Steering));
+    host.input(DriverInput::Interrupt { for_prompts: vec![first.clone()], cancel_steers: false, hold_queue: false });
     let rest = host.until("the second prompt done", stage(&second, PromptStage::Completed));
     let at = |want: &dyn Fn(&ChatEvent) -> bool| rest.iter().position(want);
     let cancelled = at(&stage(&first, PromptStage::Cancelled));
@@ -377,7 +378,8 @@ fn a_large_prompt_never_blocks_the_caller() {
     let (done, sent) = mpsc::channel();
     let driver = host.driver;
     let writer = std::thread::spawn(move || {
-        let input = DriverInput::Prompt { prompt: PromptId("big".into()), text: "x".repeat(1 << 20), images: Vec::new(), behind: false };
+        let input =
+            DriverInput::Prompt { prompt: PromptId("big".into()), text: "x".repeat(1 << 20), images: Vec::new(), place: Placement::Turn };
         done.send(driver.input(input)).ok();
         driver
     });

@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
 use ccm_core::agy::Reconciled;
-use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Sink};
+use ccm_core::driver::{
+    ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Placement, Sink,
+};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo, HostExit, PromptStage, RunState};
 
@@ -104,11 +106,19 @@ impl Scripted {
             .clone()
     }
 
-    /// The prompts written so far: `(text, behind)`.
+    /// The prompts written so far: `(text, written behind a running turn)`.
     pub fn prompts(&self) -> Vec<(String, bool)> {
+        let places = self.places().into_iter();
+        places
+            .map(|(text, place)| (text, !place.starts_turn()))
+            .collect()
+    }
+
+    /// The prompts written so far and where each went.
+    pub fn places(&self) -> Vec<(String, Placement)> {
         let prompts = self.inputs().into_iter().filter_map(|i| {
-            if let DriverInput::Prompt { text, behind, .. } = i {
-                Some((text, behind))
+            if let DriverInput::Prompt { text, place, .. } = i {
+                Some((text, place))
             } else {
                 None
             }

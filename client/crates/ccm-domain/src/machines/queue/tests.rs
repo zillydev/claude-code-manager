@@ -1,13 +1,17 @@
 use super::*;
-use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, ReturnedPrompt, RunState};
+use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, ReturnedPrompt, RunState, SendMode};
 use crate::backend::transcript::{Turn, TurnKind};
 
 fn id(raw: &str) -> PromptId {
     PromptId(raw.to_string())
 }
 
+fn send(q: &mut Queue, raw: &str, mode: SendMode) -> Vec<QueueEffect> {
+    q.apply(QueueInput::Submit { prompt: id(raw), text: format!("text {raw}"), images: Vec::new(), mode }, 1)
+}
+
 fn submit(q: &mut Queue, raw: &str) -> Vec<QueueEffect> {
-    q.apply(QueueInput::Submit { prompt: id(raw), text: format!("text {raw}"), images: Vec::new() }, 1)
+    send(q, raw, SendMode::Queue)
 }
 
 fn event(q: &mut Queue, event: ChatEvent) -> Vec<QueueEffect> {
@@ -22,14 +26,26 @@ fn turn_ended() -> ChatEvent {
     ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None }
 }
 
+fn stopped() -> ChatEvent {
+    ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None }
+}
+
 fn exit() -> ChatEvent {
     ChatEvent::Exit {
         exit: HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: true, spawn_failed: false },
     }
 }
 
-fn write(raw: &str, behind: bool) -> QueueEffect {
-    QueueEffect::Write { prompt: id(raw), text: format!("text {raw}"), images: Vec::new(), behind }
+fn write(raw: &str, place: Placement) -> QueueEffect {
+    QueueEffect::Write { prompt: id(raw), text: format!("text {raw}"), images: Vec::new(), place }
+}
+
+fn announced(raw: &str, stage: PromptStage) -> QueueEffect {
+    QueueEffect::Announce { prompt: id(raw), stage }
+}
+
+fn interrupt(names: &[&str], cancel_steers: bool, hold_queue: bool) -> QueueEffect {
+    QueueEffect::Interrupt { for_prompts: names.iter().map(|r| id(r)).collect(), cancel_steers, hold_queue }
 }
 
 fn returned(raws: &[&str]) -> QueueEffect {
@@ -43,14 +59,182 @@ fn shot(n: &str) -> ImageAttachment {
     ImageAttachment { media_type: "image/png".into(), base64: n.into() }
 }
 
-#[test]
-fn claude_writes_behind_a_running_turn() {
-    let mut q = Queue::new(Capabilities::claude());
-    assert_eq!(submit(&mut q, "a"), vec![write("a", false)]);
-    assert_eq!(submit(&mut q, "b"), vec![write("b", true)], "a prompt not yet taken is ahead of it");
+/// A queue with `a` running as its turn.
+fn running(caps: Capabilities) -> Queue {
+    let mut q = Queue::new(caps);
+    assert_eq!(submit(&mut q, "a"), vec![write("a", Placement::Turn)]);
     stage(&mut q, "a", PromptStage::Started);
+    q
+}
+
+fn shown(q: &Queue, raw: &str) -> Option<PromptStage> {
+    q.prompts().iter().find(|p| p.id == id(raw)).and_then(|p| q.shown(p))
+}
+
+#[test]
+fn idle_every_mode_starts_a_turn() {
+    for mode in [SendMode::Queue, SendMode::Steer, SendMode::Interrupt] {
+        for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.0")), Capabilities::agy(None), Capabilities::codex()] {
+            let mut q = Queue::new(caps);
+            assert_eq!(send(&mut q, "a", mode), vec![write("a", Placement::Turn)], "{mode:?} on {caps:?}");
+        }
+    }
+}
+
+/// Queue waits for the whole turn on every CLI: held by the client (Claude, Agy, a Codex with no queue), or on Codex's
+/// own queue; each runs as a turn of its own, oldest first.
+#[test]
+fn a_queued_prompt_waits_for_the_whole_turn_then_runs_as_its_own() {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None)] {
+        let mut q = running(caps);
+        assert_eq!(submit(&mut q, "b"), vec![announced("b", PromptStage::Queued)], "held, shown queued: {caps:?}");
+        assert_eq!(submit(&mut q, "c"), vec![announced("c", PromptStage::Queued)]);
+        assert_eq!(shown(&q, "b"), Some(PromptStage::Queued));
+        assert_eq!(q.withdrawable(), vec![id("b"), id("c")]);
+        assert_eq!(
+            event(
+                &mut q,
+                ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![id("a")], settles_each: false }
+            ),
+            Vec::new()
+        );
+        assert_eq!(event(&mut q, turn_ended()), vec![write("b", Placement::Turn)], "never folded into the running turn");
+        stage(&mut q, "a", PromptStage::Completed);
+        stage(&mut q, "b", PromptStage::Started);
+        assert_eq!(event(&mut q, turn_ended()), vec![write("c", Placement::Turn)], "one turn each");
+    }
+    let mut q = running(Capabilities::codex());
+    assert_eq!(submit(&mut q, "b"), vec![write("b", Placement::Queue)], "thread/queue/add");
     stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(submit(&mut q, "c"), vec![write("c", true)]);
+    assert_eq!(q.withdrawable(), vec![id("b")]);
+}
+
+/// Steer joins the running turn on every CLI that can, and is never given back on request; where the CLI cannot steer
+/// (Agy before 1.5) it waits as a queued prompt.
+#[test]
+fn a_steer_joins_the_running_turn_and_is_never_withdrawable() {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::codex()] {
+        let mut q = running(caps);
+        submit(&mut q, "queued");
+        assert_eq!(send(&mut q, "b", SendMode::Steer), vec![write("b", Placement::Steer)], "passes what is queued: {caps:?}");
+        assert_eq!(shown(&q, "b"), Some(PromptStage::Steering));
+        stage(&mut q, "b", PromptStage::Steering);
+        assert_eq!(shown(&q, "b"), Some(PromptStage::Steering));
+        assert!(!q.withdrawable().contains(&id("b")));
+        assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 3), Vec::new());
+        stage(&mut q, "b", PromptStage::Steered);
+        let b = |q: &Queue| q.prompts().iter().find(|p| p.id == id("b")).map(|p| p.stage);
+        assert_eq!(b(&q), Some(Stage::Taken));
+        stage(&mut q, "b", PromptStage::Queued);
+        assert_eq!(b(&q), Some(Stage::Taken), "a late word never puts a steer back");
+    }
+    let mut old = running(Capabilities::agy(Some("1.4.2")));
+    assert_eq!(send(&mut old, "b", SendMode::Steer), vec![announced("b", PromptStage::Queued)], "held as queued");
+    assert_eq!(old.withdrawable(), vec![id("b")]);
+    assert_eq!(event(&mut old, turn_ended()), vec![write("b", Placement::Turn)]);
+}
+
+/// Codex refuses a steer for a turn that takes none (a review, a compaction) and queues it: a normal queued row.
+#[test]
+fn a_steer_codex_queued_instead_is_a_queued_row() {
+    let mut q = running(Capabilities::codex());
+    send(&mut q, "b", SendMode::Steer);
+    stage(&mut q, "b", PromptStage::Steering);
+    assert!(q.withdrawable().is_empty());
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(shown(&q, "b"), Some(PromptStage::Queued));
+    assert_eq!(q.withdrawable(), vec![id("b")]);
+    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 3), vec![QueueEffect::Withdraw { prompt: id("b") }]);
+}
+
+/// Interrupt & send stops the turn and runs next, ahead of the queue, which keeps its prompts to run after it.
+#[test]
+fn an_interrupt_stops_the_turn_and_runs_ahead_of_the_queue() {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None)] {
+        let mut q = running(caps);
+        submit(&mut q, "b");
+        assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![interrupt(&["a"], false, true)], "{caps:?}");
+        assert!(q.cancelling());
+        assert_eq!(shown(&q, "now"), Some(PromptStage::Sending));
+        assert_eq!(q.withdrawable(), vec![id("b")], "an Interrupt's prompt is never taken back");
+        let written = |effects: &[QueueEffect]| effects.iter().any(|e| matches!(e, QueueEffect::Write { .. }));
+        assert!(!written(&send(&mut q, "steer", SendMode::Steer)), "nothing is written while the cancel settles");
+        assert_eq!(q.apply(QueueInput::Stop, 3), Vec::new(), "one cancel");
+        let ids: Vec<&str> = q.prompts().iter().map(|p| p.id.0.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "now", "steer"], "kept in send order, which the box gets them back in");
+        let after = event(&mut q, stopped());
+        assert_eq!(after[0], write("now", Placement::Turn), "{caps:?}");
+        stage(&mut q, "a", PromptStage::Cancelled);
+        stage(&mut q, "now", PromptStage::Started);
+        assert!(q.prompts().iter().any(|p| p.id == id("b") && p.stage == Stage::Held), "the queue runs after it");
+    }
+}
+
+/// On Codex the Interrupt's prompt goes ahead of the rows its stop left paused on Codex's queue.
+#[test]
+fn a_codex_interrupt_runs_ahead_of_its_paused_queue() {
+    let mut q = running(Capabilities::codex());
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![interrupt(&["a"], false, true)]);
+    assert_eq!(event(&mut q, stopped()), vec![write("now", Placement::Turn)], "b still waits on Codex's queue");
+    assert_eq!(q.withdrawable(), vec![id("b")]);
+}
+
+/// A steer the CLI has not read when a stop lands is cancelled back to the box (Claude's `cancel_queued`; Agy and Codex
+/// drop it themselves), so nothing runs ahead of an Interrupt's prompt.
+#[test]
+fn a_stop_cancels_unread_steers_back_to_the_box() {
+    let mut q = running(Capabilities::claude());
+    send(&mut q, "s", SendMode::Steer);
+    stage(&mut q, "s", PromptStage::Steering);
+    assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![interrupt(&["a"], true, true)]);
+    assert_eq!(stage(&mut q, "s", PromptStage::Cancelled), vec![returned(&["s"])]);
+    assert_eq!(event(&mut q, stopped()), vec![write("now", Placement::Turn)]);
+
+    let mut q = running(Capabilities::claude());
+    send(&mut q, "s", SendMode::Steer);
+    submit(&mut q, "b");
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&["a"], true, false)]);
+    assert!(!q.cancelling(), "Claude's plain Stop waits for nothing");
+    stage(&mut q, "s", PromptStage::Cancelled);
+    assert_eq!(event(&mut q, stopped()), vec![write("b", Placement::Turn)], "the queue runs after a Stop");
+}
+
+/// Send now is Interrupt & send for the oldest queued prompt: the client's own goes as an Interrupt's, and Codex's queue
+/// starts once the stopped turn ends.
+#[test]
+fn send_now_interrupts_for_the_oldest_queued_prompt() {
+    let mut q = running(Capabilities::claude());
+    assert_eq!(q.apply(QueueInput::SendNow, 2), Vec::new(), "nothing queued");
+    submit(&mut q, "b");
+    submit(&mut q, "c");
+    assert_eq!(q.apply(QueueInput::SendNow, 2), vec![interrupt(&["a"], false, true), announced("b", PromptStage::Sending)]);
+    assert_eq!(q.withdrawable(), vec![id("c")]);
+    assert_eq!(event(&mut q, stopped()), vec![write("b", Placement::Turn)]);
+
+    let mut q = running(Capabilities::codex());
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(q.apply(QueueInput::SendNow, 2), vec![interrupt(&["a"], false, false)], "Codex starts its queue after the stop");
+}
+
+/// What `ccm session wait` reads: a queued prompt and an Interrupt's still have a turn to run until the CLI starts
+/// them, even once written; a steer joins the running turn.
+#[test]
+fn waiting_turns_count_queued_and_interrupt_prompts_until_they_start() {
+    let mut q = running(Capabilities::claude());
+    submit(&mut q, "b");
+    send(&mut q, "s", SendMode::Steer);
+    assert_eq!(q.waiting_turns(), 1, "b; the steer joins a's turn");
+    send(&mut q, "now", SendMode::Interrupt);
+    assert_eq!(q.waiting_turns(), 2);
+    event(&mut q, stopped());
+    stage(&mut q, "a", PromptStage::Cancelled);
+    stage(&mut q, "s", PromptStage::Cancelled);
+    assert_eq!(q.waiting_turns(), 2, "now is written but not started: its turn is still to come");
+    stage(&mut q, "now", PromptStage::Started);
+    assert_eq!(q.waiting_turns(), 1);
 }
 
 #[test]
@@ -58,30 +242,29 @@ fn stop_names_the_running_turns_newest_prompts_and_keeps_the_draft() {
     let mut q = Queue::new(Capabilities::claude());
     for n in 0..10 {
         let raw = format!("p{n}");
-        submit(&mut q, &raw);
+        send(&mut q, &raw, SendMode::Steer);
         stage(&mut q, &raw, PromptStage::Started);
     }
     submit(&mut q, "waiting");
     q.apply(QueueInput::EditDraft { text: "half typed".into() }, 3);
     let names: Vec<PromptId> = (2..10).map(|n| id(&format!("p{n}"))).collect();
-    assert_eq!(q.apply(QueueInput::Stop, 4), vec![QueueEffect::Interrupt { for_prompts: names }]);
+    let stop = QueueEffect::Interrupt { for_prompts: names, cancel_steers: true, hold_queue: false };
+    assert_eq!(q.apply(QueueInput::Stop, 4), vec![stop], "steers Claude took may be put back: cancelled too");
     assert_eq!(q.draft(), "half typed");
     assert!(!q.cancelling(), "Claude never waits for the stopped turn before writing");
 }
 
 #[test]
 fn stop_after_a_turn_ended_still_names_that_turn_so_the_next_one_is_spared() {
-    let mut q = Queue::new(Capabilities::claude());
-    submit(&mut q, "a");
-    submit(&mut q, "b");
-    stage(&mut q, "a", PromptStage::Started);
-    stage(&mut q, "b", PromptStage::Queued);
+    let mut q = running(Capabilities::claude());
+    send(&mut q, "b", SendMode::Steer);
+    stage(&mut q, "b", PromptStage::Steering);
     event(&mut q, turn_ended());
     assert_eq!(q.apply(QueueInput::Stop, 3), Vec::new(), "nothing runs: b waits for its start");
     event(&mut q, ChatEvent::Run { run: RunState::Running });
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&["a"], true, false)]);
     stage(&mut q, "b", PromptStage::Started);
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: vec![id("b")] }]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&["b"], true, false)], "b may still be put back");
 }
 
 #[test]
@@ -91,55 +274,34 @@ fn idle_stop_does_nothing() {
 }
 
 #[test]
-fn send_now_fires_only_with_a_queued_prompt_and_an_armed_one_on_its_queued() {
-    let mut q = Queue::new(Capabilities::claude());
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
-    assert_eq!(q.apply(QueueInput::SendNow, 2), Vec::new());
+fn a_withdrawn_queue_row_returns_once_codex_cancels_it() {
+    let mut q = running(Capabilities::codex());
     submit(&mut q, "b");
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("b") }, 2), Vec::new());
-    assert_eq!(q.armed(), Some(&id("b")));
-    assert_eq!(stage(&mut q, "b", PromptStage::Queued), vec![QueueEffect::SendNow]);
-    assert_eq!(q.armed(), None);
-    assert_eq!(q.apply(QueueInput::SendNow, 2), vec![QueueEffect::SendNow]);
-    stage(&mut q, "b", PromptStage::Started);
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("b") }, 2), Vec::new(), "a taken prompt never stops its own turn");
-
-    submit(&mut q, "c");
-    q.apply(QueueInput::Arm { prompt: id("c") }, 2);
-    stage(&mut q, "c", PromptStage::Started);
-    assert_eq!(q.armed(), None, "taken before Claude said it queued it");
-    assert_eq!(stage(&mut q, "c", PromptStage::Queued), Vec::new(), "its put-back fires nothing");
-}
-
-#[test]
-fn a_withdrawn_prompt_returns_once_claude_cancels_it() {
-    let mut q = Queue::new(Capabilities::claude());
-    submit(&mut q, "a");
-    submit(&mut q, "b");
-    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), Vec::new(), "still sending: not Claude's to give back");
+    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), Vec::new(), "still sending: not Codex's to give back");
     stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(q.withdrawable(), vec![id("b")]);
     assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![QueueEffect::Withdraw { prompt: id("b") }]);
     assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), Vec::new(), "one withdraw in flight");
-    // Claude started it first (`cancelled: false`), then put it back: it can be withdrawn again.
-    stage(&mut q, "b", PromptStage::Started);
-    stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![QueueEffect::Withdraw { prompt: id("b") }]);
     q.apply(QueueInput::EditDraft { text: "mine".into() }, 3);
     assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![returned(&["b"])]);
     assert_eq!(q.draft(), "text b\n\nmine");
 }
 
 #[test]
+fn a_held_prompt_withdraws_at_once() {
+    let mut q = running(Capabilities::claude());
+    submit(&mut q, "b");
+    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![returned(&["b"])]);
+    assert_eq!(q.draft(), "text b");
+    assert_eq!(event(&mut q, turn_ended()), Vec::new(), "nothing left to write");
+}
+
+#[test]
 fn a_crash_returns_every_untaken_prompt_in_order_including_a_put_back() {
-    let mut q = Queue::new(Capabilities::claude());
-    for raw in ["a", "b", "c"] {
-        submit(&mut q, raw);
-    }
-    stage(&mut q, "a", PromptStage::Started);
+    let mut q = running(Capabilities::claude());
+    send(&mut q, "b", SendMode::Steer);
+    submit(&mut q, "c");
     stage(&mut q, "b", PromptStage::Started);
-    stage(&mut q, "b", PromptStage::Queued);
+    stage(&mut q, "b", PromptStage::Steering);
     assert_eq!(event(&mut q, exit()), vec![returned(&["b", "c"])]);
     assert!(q.prompts().is_empty());
     assert_eq!(event(&mut q, exit()), Vec::new(), "returned exactly once");
@@ -148,11 +310,10 @@ fn a_crash_returns_every_untaken_prompt_in_order_including_a_put_back() {
 /// A prompt goes back with its images beside its text; one with an image alone goes back too, leaving the draft as it was.
 #[test]
 fn a_returned_prompt_carries_its_images_and_an_image_alone_still_returns() {
-    let mut q = Queue::new(Capabilities::claude());
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
-    q.apply(QueueInput::Submit { prompt: id("b"), text: "with a shot".into(), images: vec![shot("one"), shot("two")] }, 1);
-    q.apply(QueueInput::Submit { prompt: id("c"), text: String::new(), images: vec![shot("alone")] }, 1);
+    let mut q = running(Capabilities::codex());
+    let mode = SendMode::Queue;
+    q.apply(QueueInput::Submit { prompt: id("b"), text: "with a shot".into(), images: vec![shot("one"), shot("two")], mode }, 1);
+    q.apply(QueueInput::Submit { prompt: id("c"), text: String::new(), images: vec![shot("alone")], mode }, 1);
     stage(&mut q, "b", PromptStage::Queued);
     stage(&mut q, "c", PromptStage::Queued);
     q.apply(QueueInput::EditDraft { text: "mine".into() }, 3);
@@ -179,106 +340,81 @@ fn close_and_quit_return_waiting_prompts_synchronously() {
     }
 }
 
-#[test]
-fn agy_steers_from_1_5_0_and_holds_before() {
-    let mut new = Queue::new(Capabilities::agy(None));
-    event(&mut new, ChatEvent::Info { info: ChatInfo { provider: Provider::Agy, version: Some("1.5.21".into()), ..ChatInfo::default() } });
-    submit(&mut new, "a");
-    assert_eq!(submit(&mut new, "b"), vec![write("b", true)]);
-    stage(&mut new, "b", PromptStage::Steered);
-    assert_eq!(new.prompts()[1].stage, Stage::Taken);
-
-    let mut old = Queue::new(Capabilities::agy(Some("1.4.2")));
-    submit(&mut old, "a");
-    assert_eq!(submit(&mut old, "b"), Vec::new());
-    assert_eq!(submit(&mut old, "c"), Vec::new());
-    stage(&mut old, "a", PromptStage::Started);
-    assert_eq!(event(&mut old, turn_ended()), vec![write("b", false)], "one turn at a time");
-    stage(&mut old, "a", PromptStage::Completed);
-    stage(&mut old, "b", PromptStage::Started);
-    assert_eq!(event(&mut old, turn_ended()), vec![write("c", false)]);
-}
-
-/// A steer is agy's from its send: nothing takes it back while agy holds it, and one agy never took in (`Cancelled`
-/// before `Steered`) returns to the box.
-#[test]
-fn an_agy_steer_agy_holds_is_never_withdrawable_and_comes_back_if_never_taken_in() {
-    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
-    assert_eq!(submit(&mut q, "b"), vec![write("b", true)], "written mid-turn at once");
-    stage(&mut q, "b", PromptStage::Queued);
-    assert!(q.withdrawable().is_empty());
-    assert!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 3).is_empty(), "no withdraw reaches agy");
-    stage(&mut q, "b", PromptStage::Steered);
-    assert!(q.withdrawable().is_empty());
-
-    submit(&mut q, "c");
-    stage(&mut q, "c", PromptStage::Queued);
-    event(&mut q, turn_ended());
-    stage(&mut q, "a", PromptStage::Cancelled);
-    stage(&mut q, "b", PromptStage::Cancelled);
-    assert!(stage(&mut q, "c", PromptStage::Cancelled).is_empty(), "back with the rest of its turn's, once idle");
-    assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["c"])], "only the steer agy never took");
-}
-
-/// A `Queued` heard after a prompt's `Steered` (the reconciler took the steer in on the read its queuing ran) never puts
-/// it back: it is the turn's.
-#[test]
-fn a_steer_heard_queued_after_it_was_steered_stays_the_turns() {
-    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
-    submit(&mut q, "b");
-    stage(&mut q, "b", PromptStage::Steered);
-    stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(q.prompts()[1].stage, Stage::Taken);
-    event(&mut q, turn_ended());
-    stage(&mut q, "a", PromptStage::Completed);
-    assert!(event(&mut q, ChatEvent::Run { run: RunState::Idle }).is_empty());
-    assert!(q.prompts().is_empty(), "nothing of the turn is left waiting: {:?}", q.prompts());
-
-    // Claude still puts a started prompt back behind the turn.
-    let mut q = Queue::new(Capabilities::claude());
-    submit(&mut q, "a");
-    submit(&mut q, "b");
-    stage(&mut q, "b", PromptStage::Started);
-    stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(q.prompts()[1].stage, Stage::Queued);
-}
-
-/// Agy names each prompt of an ended turn in its own event: two steers it never took go back as one hand-back, oldest
-/// first, ahead of the draft, never the later one first.
+/// Agy names each prompt of an ended turn in its own event, after `TurnEnded`: two steers it never took go back as one
+/// hand-back, oldest first, ahead of the draft, never the later one first, also when an Interrupt's prompt is written
+/// as their fates arrive.
 #[test]
 fn agy_steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
-    let mut q = Queue::new(Capabilities::agy(Some("1.5.27")));
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
-    for raw in ["first", "second"] {
-        submit(&mut q, raw);
-        stage(&mut q, raw, PromptStage::Queued);
+    for interrupt in [false, true] {
+        let mut q = running(Capabilities::agy(Some("1.5.27")));
+        for raw in ["first", "second"] {
+            send(&mut q, raw, SendMode::Steer);
+            stage(&mut q, raw, PromptStage::Steering);
+        }
+        q.apply(QueueInput::EditDraft { text: "typing".into() }, 3);
+        if interrupt {
+            send(&mut q, "now", SendMode::Interrupt);
+            q.apply(QueueInput::EditDraft { text: "typing".into() }, 3);
+        }
+        let want = if interrupt { vec![write("now", Placement::Turn)] } else { Vec::new() };
+        assert_eq!(event(&mut q, stopped()), want, "steers agy dropped with the turn never hold the Interrupt's prompt");
+        for raw in ["a", "first", "second"] {
+            assert!(stage(&mut q, raw, PromptStage::Cancelled).is_empty(), "{raw}");
+        }
+        assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["first", "second"])]);
+        assert_eq!(q.draft(), "text first\n\ntext second\n\ntyping");
     }
-    q.apply(QueueInput::EditDraft { text: "typing".into() }, 3);
-    event(&mut q, ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
-    for raw in ["a", "first", "second"] {
-        assert!(stage(&mut q, raw, PromptStage::Cancelled).is_empty(), "{raw}");
-    }
-    assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["first", "second"])]);
-    assert_eq!(q.draft(), "text first\n\ntext second\n\ntyping");
-    assert!(q.prompts().is_empty());
+}
+
+/// `queue-fold` (lines 120–134): a steer Claude took is put back on its queue by the stop and starts at once, ahead of
+/// what the stop made way for, unless the stop cancels it too.
+#[test]
+fn a_claude_interrupt_cancels_a_steer_claude_may_put_back() {
+    let mut q = running(Capabilities::claude());
+    send(&mut q, "steer", SendMode::Steer);
+    stage(&mut q, "steer", PromptStage::Steering);
+    stage(&mut q, "steer", PromptStage::Started);
+    assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![interrupt(&["a", "steer"], true, true)]);
+    // Claude puts it back (`put_back`), stops a's turn, and the stop's `cancel_queued` cancels it.
+    assert!(stage(&mut q, "steer", PromptStage::Steering).is_empty());
+    assert!(event(&mut q, stopped()).is_empty(), "the put-back steer would run ahead of now");
+    stage(&mut q, "a", PromptStage::Cancelled);
+    assert_eq!(stage(&mut q, "steer", PromptStage::Cancelled), vec![returned(&["steer"]), write("now", Placement::Turn)]);
+}
+
+/// Two Interrupts in a row: the first goes `Ahead`, so Codex keeps its queue paused until the second has run.
+#[test]
+fn a_second_interrupt_keeps_codex_s_queue_paused_behind_the_first() {
+    let mut q = running(Capabilities::codex());
+    submit(&mut q, "b");
+    stage(&mut q, "b", PromptStage::Queued);
+    assert_eq!(send(&mut q, "one", SendMode::Interrupt), vec![interrupt(&["a"], false, true)]);
+    assert!(send(&mut q, "two", SendMode::Interrupt).is_empty(), "one stop for both");
+    assert_eq!(event(&mut q, stopped()), vec![write("one", Placement::Ahead)]);
+    stage(&mut q, "a", PromptStage::Completed);
+    stage(&mut q, "one", PromptStage::Started);
+    assert_eq!(event(&mut q, turn_ended()), vec![write("two", Placement::Turn)], "the last goes as a plain turn");
+    assert_eq!(q.withdrawable(), vec![id("b")], "b still waits on Codex's queue");
+}
+
+/// A steer the turn took keeps its stage in a snapshot, so a window attaching mid-turn counts it steered in.
+#[test]
+fn a_snapshot_shows_a_taken_steer_steered() {
+    let mut q = running(Capabilities::codex());
+    send(&mut q, "s", SendMode::Steer);
+    stage(&mut q, "s", PromptStage::Steered);
+    assert_eq!((shown(&q, "a"), shown(&q, "s")), (Some(PromptStage::Started), Some(PromptStage::Steered)));
 }
 
 #[test]
 fn agy_stop_writes_nothing_until_the_prompt_replies() {
-    let mut q = Queue::new(Capabilities::agy(Some("1.5.0")));
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
+    let mut q = running(Capabilities::agy(Some("1.5.0")));
     q.apply(QueueInput::EditDraft { text: "draft".into() }, 2);
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&["a"], false, false)]);
     assert_eq!(q.apply(QueueInput::Stop, 3), Vec::new(), "one cancel per turn");
-    assert_eq!(submit(&mut q, "b"), Vec::new());
+    assert_eq!(send(&mut q, "b", SendMode::Steer), Vec::new());
     assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Running }), Vec::new(), "the turn's card cancelled, its RPC still open");
-    assert_eq!(event(&mut q, ChatEvent::TurnEnded { ok: false, interrupted: true, local: false, text: None }), vec![write("b", false)]);
+    assert_eq!(event(&mut q, stopped()), vec![write("b", Placement::Turn)]);
     assert_eq!(q.draft(), "", "the submit emptied it; the stop left it");
 }
 
@@ -286,17 +422,17 @@ fn agy_stop_writes_nothing_until_the_prompt_replies() {
 fn an_agy_stop_with_no_prompt_rpc_open_never_holds_the_next_prompt() {
     // Before the session opened: agy drops the held prompt and no RPC will reply.
     let mut q = Queue::new(Capabilities::agy(Some("1.6.0")));
-    assert_eq!(submit(&mut q, "a"), vec![write("a", false)]);
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }]);
+    assert_eq!(submit(&mut q, "a"), vec![write("a", Placement::Turn)]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)]);
     assert_eq!(stage(&mut q, "a", PromptStage::Cancelled), vec![returned(&["a"])]);
     assert!(!q.cancelling(), "nothing is left to reply");
-    assert_eq!(submit(&mut q, "b"), vec![write("b", false)]);
+    assert_eq!(submit(&mut q, "b"), vec![write("b", Placement::Turn)]);
     // A detached card: agy cancels it and goes idle with no `TurnEnded`.
     let mut q = Queue::new(Capabilities::agy(Some("1.6.0")));
     event(&mut q, ChatEvent::Run { run: RunState::RequiresAction });
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)]);
     event(&mut q, ChatEvent::Run { run: RunState::Idle });
-    assert_eq!(submit(&mut q, "b"), vec![write("b", false)]);
+    assert_eq!(submit(&mut q, "b"), vec![write("b", Placement::Turn)]);
 }
 
 #[test]
@@ -304,40 +440,27 @@ fn a_stop_reaches_agys_detached_work_and_waits_for_no_reply() {
     let mut q = Queue::new(Capabilities::agy(Some("1.6.0")));
     assert_eq!(q.apply(QueueInput::Stop, 3), Vec::new(), "nothing runs");
     event(&mut q, ChatEvent::Detached { active: true });
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)]);
     assert!(!q.cancelling(), "no prompt RPC will reply");
-    assert_eq!(submit(&mut q, "a"), vec![write("a", false)]);
+    assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![write("now", Placement::Turn)], "detached work is no turn to stop");
     event(&mut q, ChatEvent::Detached { active: false });
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }], "the prompt's own turn");
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)], "the prompt's own turn");
     event(&mut q, ChatEvent::Detached { active: true });
-    assert_eq!(event(&mut q, exit()), vec![returned(&["a"])]);
+    assert_eq!(event(&mut q, exit()), vec![returned(&["now"])]);
     assert_eq!(q.apply(QueueInput::Stop, 3), Vec::new(), "the host that worked is gone");
 }
 
 #[test]
-fn agy_send_now_stops_the_turn_and_sends_the_held_prompt_after() {
-    let mut q = Queue::new(Capabilities::agy(Some("1.2.0")));
-    submit(&mut q, "a");
-    assert_eq!(q.apply(QueueInput::SendNow, 2), Vec::new(), "nothing held");
-    submit(&mut q, "b");
-    stage(&mut q, "a", PromptStage::Started);
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("a") }, 2), Vec::new(), "⌃Enter on the running prompt stops nothing");
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("b") }, 2), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
-    assert_eq!(event(&mut q, turn_ended()), vec![write("b", false)]);
-}
-
-#[test]
-fn claudes_next_prompt_is_never_armed_withdrawn_or_named_before_it_starts() {
+fn claudes_next_prompt_is_never_withdrawn_or_named_before_it_starts() {
     let mut q = Queue::new(Capabilities::claude());
     submit(&mut q, "a");
     // Claude says `queued` for every prompt it reads, the one it runs next included.
     stage(&mut q, "a", PromptStage::Queued);
     assert!(q.turn_active(), "Stop still has a's turn to stop");
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("a") }, 2), Vec::new(), "Send now would stop its own turn");
-    assert_eq!(q.armed(), None);
+    assert_eq!(q.apply(QueueInput::SendNow, 2), Vec::new(), "Send now would stop its own turn");
     assert_eq!(q.withdrawable(), Vec::<PromptId>::new());
     assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("a") }, 2), Vec::new());
-    assert_eq!(q.apply(QueueInput::Stop, 2), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }]);
+    assert_eq!(q.apply(QueueInput::Stop, 2), vec![interrupt(&[], false, false)]);
 }
 
 #[test]
@@ -345,35 +468,16 @@ fn a_turn_claude_runs_of_its_own_does_not_take_the_prompt_waiting_for_it() {
     let mut q = Queue::new(Capabilities::claude());
     submit(&mut q, "a");
     event(&mut q, ChatEvent::Run { run: RunState::Running });
-    assert_eq!(q.apply(QueueInput::Stop, 2), vec![QueueEffect::Interrupt { for_prompts: Vec::new() }], "naming a would spare it");
+    assert_eq!(q.apply(QueueInput::Stop, 2), vec![interrupt(&[], false, false)], "naming a would spare it");
     event(&mut q, turn_ended());
     assert_eq!(q.prompts()[0].stage, Stage::Sending);
     assert_eq!(event(&mut q, exit()), vec![returned(&["a"])]);
 }
 
 #[test]
-fn a_held_agy_prompt_withdraws_at_once() {
-    let mut q = Queue::new(Capabilities::agy(None));
-    submit(&mut q, "a");
-    submit(&mut q, "b");
-    assert_eq!(q.withdrawable(), vec![id("b")]);
-    assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![returned(&["b"])]);
-    assert_eq!(q.draft(), "text b");
-
-    // Agy has no queue to withdraw from: a written prompt is never the driver's to cancel.
-    let mut steer = Queue::new(Capabilities::agy(Some("1.5.0")));
-    submit(&mut steer, "a");
-    submit(&mut steer, "b");
-    stage(&mut steer, "b", PromptStage::Queued);
-    assert_eq!(steer.apply(QueueInput::Withdraw { prompt: id("b") }, 2), Vec::new());
-}
-
-#[test]
 fn a_stop_names_no_stale_turn_once_idle_or_a_stream_of_claudes_own_begins() {
-    let mut q = Queue::new(Capabilities::claude());
-    let bare = vec![QueueEffect::Interrupt { for_prompts: Vec::new() }];
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
+    let mut q = running(Capabilities::claude());
+    let bare = vec![interrupt(&[], false, false)];
     event(&mut q, ChatEvent::Run { run: RunState::Idle });
     event(&mut q, ChatEvent::Run { run: RunState::Running });
     assert_eq!(q.apply(QueueInput::Stop, 2), bare, "idle ended a's turn though no TurnEnded came");
@@ -390,21 +494,21 @@ fn a_stop_names_no_stale_turn_once_idle_or_a_stream_of_claudes_own_begins() {
 fn a_streamed_prompt_the_cli_cancels_before_it_starts_leaves_the_turn() {
     let mut q = Queue::new(Capabilities::claude());
     submit(&mut q, "a");
-    submit(&mut q, "b");
+    send(&mut q, "b", SendMode::Steer);
     stage(&mut q, "a", PromptStage::Started);
     event(
         &mut q,
         ChatEvent::StreamStart { message_id: "m".into(), model: None, effort: None, prompts: vec![id("a"), id("b")], settles_each: false },
     );
     assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![returned(&["b"])]);
-    assert_eq!(q.apply(QueueInput::Stop, 2), vec![QueueEffect::Interrupt { for_prompts: vec![id("a")] }]);
+    assert_eq!(q.apply(QueueInput::Stop, 2), vec![interrupt(&["a"], false, false)]);
 }
 
 #[test]
 fn a_cli_cancelled_prompt_that_never_started_returns_and_a_started_one_does_not() {
     let mut q = Queue::new(Capabilities::claude());
     submit(&mut q, "a");
-    submit(&mut q, "b");
+    send(&mut q, "b", SendMode::Steer);
     stage(&mut q, "a", PromptStage::Started);
     assert_eq!(stage(&mut q, "a", PromptStage::Cancelled), Vec::new());
     assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), vec![returned(&["b"])]);
@@ -412,10 +516,11 @@ fn a_cli_cancelled_prompt_that_never_started_returns_and_a_started_one_does_not(
 
 #[test]
 fn versions_compare_by_major_and_minor() {
-    let steers = |v: &str| Capabilities::agy(Some(v)).writes_mid_turn;
+    let steers = |v: &str| Capabilities::agy(Some(v)).steers;
     assert!(steers("1.5.0") && steers("1.5.21") && steers("agy 1.6") && steers("v2.0.0") && steers("1.10.0-beta"));
     assert!(!steers("1.4.99") && !steers("0.9") && !steers("") && !steers("dev"));
-    assert!(!Capabilities::agy(None).writes_mid_turn && Capabilities::claude().writes_mid_turn);
+    assert!(!Capabilities::agy(None).steers && Capabilities::claude().steers && Capabilities::codex().steers);
+    assert!(Capabilities::codex().queues && !Capabilities::claude().queues && !Capabilities::agy(Some("1.6")).queues);
 }
 
 #[test]
@@ -470,37 +575,8 @@ fn recall_steps_through_history_until_the_text_is_edited() {
 }
 
 #[test]
-fn codex_queues_behind_steers_on_send_now_and_keeps_its_queue_across_a_stop() {
-    let mut q = Queue::new(Capabilities::codex());
-    assert_eq!(submit(&mut q, "a"), vec![write("a", false)]);
-    stage(&mut q, "a", PromptStage::Started);
-    assert_eq!(submit(&mut q, "b"), vec![write("b", true)], "thread/queue/add");
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("c") }, 2), Vec::new());
-    submit(&mut q, "c");
-    assert_eq!(q.apply(QueueInput::Arm { prompt: id("c") }, 2), Vec::new(), "armed until Codex names its queue row");
-    stage(&mut q, "b", PromptStage::Queued);
-    assert_eq!(stage(&mut q, "c", PromptStage::Queued), vec![QueueEffect::SendNow], "⌃Enter steers what waits");
-    stage(&mut q, "b", PromptStage::Steered);
-    stage(&mut q, "c", PromptStage::Steered);
-    assert_eq!(q.withdrawable(), Vec::<PromptId>::new(), "a steered prompt is the turn's");
-
-    submit(&mut q, "d");
-    stage(&mut q, "d", PromptStage::Queued);
-    assert_eq!(q.apply(QueueInput::Stop, 3), vec![QueueEffect::Interrupt { for_prompts: vec![id("a"), id("b"), id("c")] }]);
-    event(&mut q, ChatEvent::TurnEnded { ok: true, interrupted: true, local: false, text: None });
-    for raw in ["a", "b", "c"] {
-        stage(&mut q, raw, PromptStage::Completed);
-    }
-    event(&mut q, ChatEvent::Run { run: RunState::Idle });
-    assert_eq!(q.withdrawable(), vec![id("d")], "a Stop leaves the queue to run next");
-    assert_eq!(stage(&mut q, "d", PromptStage::Started), Vec::new());
-}
-
-#[test]
 fn a_codex_withdraw_that_lost_to_the_drain_is_taken_not_returned() {
-    let mut q = Queue::new(Capabilities::codex());
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
+    let mut q = running(Capabilities::codex());
     submit(&mut q, "b");
     stage(&mut q, "b", PromptStage::Queued);
     assert_eq!(q.apply(QueueInput::Withdraw { prompt: id("b") }, 2), vec![QueueEffect::Withdraw { prompt: id("b") }]);
@@ -512,23 +588,29 @@ fn a_codex_withdraw_that_lost_to_the_drain_is_taken_not_returned() {
 }
 
 #[test]
-fn a_codex_without_a_queue_holds_mid_turn_prompts_until_the_turn_ends() {
-    let mut q = Queue::new(Capabilities::codex());
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
+fn a_codex_without_a_queue_holds_queued_prompts_and_still_steers() {
+    let mut q = running(Capabilities::codex());
     let info = ChatInfo { provider: Provider::Codex, mid_turn: Some(false), ..ChatInfo::default() };
     event(&mut q, ChatEvent::Info { info });
-    assert!(!q.capabilities().writes_mid_turn);
-    assert_eq!(submit(&mut q, "b"), Vec::new(), "held");
+    assert!(!q.capabilities().queues && q.capabilities().steers);
+    assert_eq!(submit(&mut q, "b"), vec![announced("b", PromptStage::Queued)], "held");
+    assert_eq!(send(&mut q, "s", SendMode::Steer), vec![write("s", Placement::Steer)], "turn/steer needs no queue");
     assert_eq!(q.withdrawable(), vec![id("b")]);
-    assert_eq!(event(&mut q, turn_ended()), vec![write("b", false)], "sent as the next turn once the turn ends");
+    stage(&mut q, "s", PromptStage::Steered);
+    assert_eq!(event(&mut q, turn_ended()), vec![write("b", Placement::Turn)], "sent as the next turn once the turn ends");
+}
+
+#[test]
+fn a_detached_agy_card_does_not_hold_back_a_new_turn() {
+    let mut q = Queue::new(Capabilities::agy(Some("1.5.30")));
+    event(&mut q, ChatEvent::Detached { active: true });
+    event(&mut q, ChatEvent::Run { run: RunState::RequiresAction });
+    assert_eq!(submit(&mut q, "next"), vec![write("next", Placement::Turn)], "no turn runs: starts immediately");
 }
 
 #[test]
 fn codex_queue_rows_return_to_the_box_when_its_host_exits() {
-    let mut q = Queue::new(Capabilities::codex());
-    submit(&mut q, "a");
-    stage(&mut q, "a", PromptStage::Started);
+    let mut q = running(Capabilities::codex());
     submit(&mut q, "b");
     stage(&mut q, "b", PromptStage::Queued);
     submit(&mut q, "c");

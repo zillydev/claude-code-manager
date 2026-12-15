@@ -20,7 +20,7 @@ use std::sync::{Arc, mpsc};
 
 use ccm_core::persist::{ConfigDir, ConfigStore, Opener, RecordingOpener};
 use ccm_core::real::{LoginEnv, RealBackend, RealConfig, agy_store};
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId, SendMode};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow, SessionState};
 
@@ -206,7 +206,7 @@ impl Rig {
 
     pub fn prompt(&self, session: &SessionId, text: &str) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
-        self.chat(session, ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() });
+        self.chat(session, ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new(), mode: SendMode::Queue });
         prompt
     }
 

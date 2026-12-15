@@ -59,7 +59,7 @@ fn any_cli_that_names_its_own_session_is_followed_there() {
     host.say(ChatEvent::Run { run: RunState::Running });
     assert!(h.chats(&to).contains(&ChatEvent::Run { run: RunState::Running }), "later events name the CLI's id");
     assert_eq!(h.hosts.activity()[0].session, to);
-    h.send(&to, MAIN, "more");
+    h.steer(&to, MAIN, "more");
     assert_eq!(host.prompts().len(), 2, "the queue moved with it");
 }
 

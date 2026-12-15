@@ -3,7 +3,7 @@
 
 mod answers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{Applied, ChatEvent, ChatInfo, PromptId, PromptStage, RunState};
@@ -16,7 +16,7 @@ use super::requests::{self, Requests};
 use super::stream::Stream;
 use super::title::Title;
 use super::wire;
-use crate::driver::{DriverError, DriverInput};
+use crate::driver::{DriverError, DriverInput, Placement};
 use crate::util::str_at;
 use answers::Own;
 
@@ -53,6 +53,15 @@ pub struct Translator {
     held: Vec<(PromptId, String)>,
     /// Held prompts a Stop cancelled, reported once a line is read (no event leaves before one is).
     cancelled: Vec<PromptId>,
+    /// The steers written and not yet answered: Claude says `queued` of them as of any prompt, which a window reads as
+    /// `Steering`.
+    steers: HashSet<String>,
+    /// Of `steers`, those Claude took into the turn: a stop before the model read one puts it back on Claude's queue.
+    taken_steers: HashSet<String>,
+    /// An interrupt with `cancel_queued` is unanswered: a taken steer's `cancelled` waits for its answer, which says
+    /// whether the stop put the steer back (it never ran) or the turn had it (it ran).
+    cancel_unanswered: bool,
+    deferred: Vec<String>,
     applied: Applied,
     mode: Option<String>,
     stream: Stream,
@@ -84,6 +93,10 @@ impl Translator {
             info: None,
             held: Vec::new(),
             cancelled: Vec::new(),
+            steers: HashSet::new(),
+            taken_steers: HashSet::new(),
+            cancel_unanswered: false,
+            deferred: Vec::new(),
             applied: Applied::default(),
             mode: None,
             stream: Stream::default(),
@@ -136,9 +149,13 @@ impl Translator {
     /// `initialize` and the first `get_settings`; a Stop before them cancels the waiting prompts instead of interrupting.
     pub fn input(&mut self, input: DriverInput) -> Result<Vec<String>, DriverError> {
         let lines = match input {
-            DriverInput::Prompt { prompt, text, images, behind } => {
+            DriverInput::Prompt { prompt, text, images, place } => {
                 self.title.prompt(&prompt, &text);
-                let line = wire::user(&prompt, &self.session, &text, &images, behind);
+                let steer = place == Placement::Steer;
+                if steer {
+                    self.steers.insert(prompt.0.clone());
+                }
+                let line = wire::user(&prompt, &self.session, &text, &images, steer);
                 if !self.ready() {
                     self.held.push((prompt, line));
                     return Ok(self.start());
@@ -149,9 +166,14 @@ impl Translator {
                 self.cancelled.extend(self.held.drain(..).map(|(prompt, _)| prompt));
                 Vec::new()
             }
-            DriverInput::Interrupt { for_prompts } => vec![wire::interrupt(&self.ask(Own::Quiet), &for_prompts)],
-            DriverInput::SendNow => vec![wire::send_now(&self.ask(Own::Quiet))],
-            DriverInput::Withdraw { prompt } => vec![wire::cancel_async_message(&self.ask(Own::Withdraw), &prompt)],
+            DriverInput::Interrupt { for_prompts, cancel_steers, .. } => {
+                let own = if cancel_steers { Own::CancelQueued } else { Own::Quiet };
+                self.cancel_unanswered |= cancel_steers;
+                vec![wire::interrupt(&self.ask(own), &for_prompts, cancel_steers)]
+            }
+            DriverInput::Withdraw { .. } => {
+                return Err(DriverError::Unsupported("withdraw: Claude's queued prompts wait in the client".into()));
+            }
             DriverInput::Answer { card, answer } => vec![self.requests.answer(&card, &answer)?],
             // Settings read before Claude answers `set_model` can name the old model, so the re-read waits for it.
             DriverInput::SetModel { model } => vec![wire::set_model(&self.ask(Own::SetModel { reread: true }), model.as_deref())],
@@ -194,7 +216,6 @@ impl Translator {
                     Some("set_permission_mode") => {
                         Own::SetMode(v.get("request").and_then(|r| str_at(r, "mode")).unwrap_or_default().to_string())
                     }
-                    Some("cancel_async_message") => Own::Withdraw,
                     _ => Own::Quiet,
                 };
                 self.own.insert(id.to_string(), own);
@@ -257,6 +278,23 @@ impl Translator {
                     _ => return fed,
                 };
                 if let Some(uuid) = str_at(&v, "command_uuid") {
+                    if stage == PromptStage::Cancelled && self.cancel_unanswered && self.taken_steers.contains(uuid) {
+                        self.deferred.push(uuid.to_string());
+                        return fed;
+                    }
+                    let stage = match stage {
+                        PromptStage::Queued if self.steers.contains(uuid) => PromptStage::Steering,
+                        PromptStage::Started if self.steers.contains(uuid) => {
+                            self.taken_steers.insert(uuid.to_string());
+                            stage
+                        }
+                        PromptStage::Completed | PromptStage::Cancelled => {
+                            self.steers.remove(uuid);
+                            self.taken_steers.remove(uuid);
+                            stage
+                        }
+                        _ => stage,
+                    };
                     out.push(ChatEvent::Prompt { prompt: PromptId(uuid.to_string()), stage });
                     if stage == PromptStage::Started {
                         let description = self.title.started(uuid);

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId, ReturnedPrompt};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId, ReturnedPrompt, SendMode};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
@@ -49,8 +49,8 @@ impl Step<'_> {
 
     pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
         match command {
-            ChatCommand::Send { prompt, text, images } => self.send(session, window, prompt, text, images),
-            ChatCommand::SendNow { prompt } => self.queue(session, prompt.map_or(QueueInput::SendNow, |prompt| QueueInput::Arm { prompt })),
+            ChatCommand::Send { prompt, text, images, mode } => self.send(session, window, prompt, text, images, mode),
+            ChatCommand::SendNow => self.queue(session, QueueInput::SendNow),
             ChatCommand::Withdraw { prompt } => self.queue(session, QueueInput::Withdraw { prompt }),
             ChatCommand::Stop => self.queue(session, QueueInput::Stop),
             ChatCommand::Answer { request, answer } => self.answer_card(session, window, request, answer),
@@ -77,7 +77,7 @@ impl Step<'_> {
 
     /// A prompt from any open window: it spawns the session's host or hands it to the running one, and the window
     /// becomes the host's home.
-    fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
+    fn send(&mut self, session: &SessionId, window: &str, prompt: PromptId, text: String, images: Vec<ImageAttachment>, mode: SendMode) {
         if self.st.quitting {
             return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, "the app is quitting", false);
         }
@@ -96,7 +96,7 @@ impl Step<'_> {
                 self.st.generations.insert(host, session.clone());
                 self.router(RouterInput::HostStarted { session: session.clone(), window });
                 let started = self.start(session, host);
-                self.submit(session, prompt, text, images);
+                self.queue(session, QueueInput::Submit { prompt, text, images, mode });
                 if let Err(why) = started {
                     // Nothing ran, so nothing was written: a new session may still go to the other provider.
                     if let Some(minted) = self.st.minted.get_mut(session) {
@@ -115,7 +115,7 @@ impl Step<'_> {
             }
             Claim::Reuse { .. } => {
                 self.router(RouterInput::HostTouched { session: session.clone(), window });
-                self.submit(session, prompt, text, images);
+                self.queue(session, QueueInput::Submit { prompt, text, images, mode });
             }
             Claim::Wait => {
                 let back = ReturnedPrompt { text, images };
@@ -176,10 +176,6 @@ impl Step<'_> {
             s.held = held;
         }
         Ok(())
-    }
-
-    fn submit(&mut self, session: &SessionId, prompt: PromptId, text: String, images: Vec<ImageAttachment>) {
-        self.queue(session, QueueInput::Submit { prompt, text, images });
     }
 
     fn queue(&mut self, session: &SessionId, input: QueueInput) {

@@ -6,6 +6,7 @@ use ccm_core::driver::DriverInput;
 use ccm_core::real::scratch::Scratch;
 use ccm_domain::backend::chat::{
     Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, HeldPrompt, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState,
+    SendMode,
 };
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
@@ -280,7 +281,7 @@ fn a_window_attaching_mid_turn_gets_the_turn_so_far_at_the_seq_it_covers() {
     h.window(MAIN);
     let s = h.session(Provider::Claude);
     let (prompt, images) = (PromptId("p-go".into()), vec![ImageAttachment { media_type: "image/png".into(), base64: "iVBO".into() }]);
-    h.chat(&s, MAIN, ChatCommand::Send { prompt: prompt.clone(), text: "go".into(), images: images.clone() });
+    h.chat(&s, MAIN, ChatCommand::Send { prompt: prompt.clone(), text: "go".into(), images: images.clone(), mode: SendMode::Queue });
     let host = next(&started);
     host.say(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use ccm_core::codex::Translator;
-use ccm_core::driver::{DriverInput, DriverSpec, TitleAsk, TitleAsker, TitleFrom, TitleHint, Titled};
+use ccm_core::driver::{DriverInput, DriverSpec, Placement, TitleAsk, TitleAsker, TitleFrom, TitleHint, Titled};
 use ccm_core::store::SessionFile;
 use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::{ChatEvent, PromptId};
@@ -33,7 +33,7 @@ fn titled_spec(resume: bool, asker: TitleAsker) -> DriverSpec {
 }
 
 fn send(open: &mut Open, id: &str, text: &str) {
-    open.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind: false });
+    open.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), place: Placement::Turn });
 }
 
 fn turn_ends(open: &mut Open) {
@@ -180,7 +180,8 @@ fn an_empty_name_or_another_thread_s_names_nothing_and_a_refused_set_is_never_sa
 fn a_prompt_held_until_the_thread_opens_asks_once_it_has() {
     let mut t = Translator::new(titled_spec(false, asker(&[])));
     let mut written = lines(&t.start());
-    let early = t.input(DriverInput::Prompt { prompt: PromptId("early".into()), text: LONG.into(), images: Vec::new(), behind: false }, 0);
+    let early =
+        t.input(DriverInput::Prompt { prompt: PromptId("early".into()), text: LONG.into(), images: Vec::new(), place: Placement::Turn }, 0);
     assert!(early.unwrap_or_else(|e| panic!("{e}")).title.is_none(), "no thread to name yet");
     let mut asked = Vec::new();
     for (method, result) in [

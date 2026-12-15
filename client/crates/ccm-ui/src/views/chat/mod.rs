@@ -47,6 +47,7 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
     let [_, _, w, h] = s.chat.pane();
     // Before the pane's first layout its size is unknown: the dock draws wide, the box at its usual cap.
     let narrow = w > size::ZERO && t.chat_narrow(w);
+    let compact = w > size::ZERO && t.chat_compact_actions(w);
     let max_h = if h > size::ZERO { t.composer_max_h(h) } else { t.em(COMPOSER_MAX_EMS) };
     let dock_h = (h > size::ZERO).then(|| t.dock_max_h(h));
     let notices = notice::notices(s, t).map(|n| n.on_layout_tx(laid(DockPart::Notices)));
@@ -69,7 +70,7 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
         .children(card)
         .children(tray)
         .child(activity::activity(s, narrow, t))
-        .child(composer::composer(s, narrow, max_h, box_floor, t));
+        .child(composer::composer(s, (narrow, compact), max_h, box_floor, t));
     let slots = match t.dock_max_w() {
         Some(w) => slots.max_w(w),
         None => slots,

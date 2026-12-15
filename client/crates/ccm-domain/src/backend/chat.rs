@@ -1,5 +1,5 @@
-//! The unified chat contract for both CLIs: what the composer and cards send a session's host, and the events a host
-//! reports. Claude (`claude -p` stream-json) and Agy (`agy acp`) differ only in which events they can produce.
+//! The unified chat contract for every CLI: what the composer and cards send a session's host, and the events a host
+//! reports. Claude, Agy and Codex differ only in which events they can produce.
 
 use serde::{Deserialize, Serialize};
 
@@ -44,19 +44,32 @@ pub fn returned_texts(returned: &[ReturnedPrompt]) -> Vec<String> {
     returned.iter().map(|r| r.text.clone()).collect()
 }
 
+/// What a prompt sent while a turn runs does; idle, every mode starts a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// Waits until the whole running turn ends, then runs as a turn of its own (Enter).
+    #[default]
+    Queue,
+    /// Joins the running turn at its next model step, its tools left running (⌘Enter).
+    Steer,
+    /// Stops the running turn and runs next, ahead of what is queued (⌃Enter).
+    Interrupt,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChatCommand {
-    /// Send a prompt: starts the host when none runs, queues (Claude) or steers (Agy >= 1.5.0) mid-turn.
+    /// Send a prompt: starts the host when none runs; mid-turn it goes as `mode` says.
     Send {
         prompt: PromptId,
         text: String,
         images: Vec<ImageAttachment>,
+        #[serde(default)]
+        mode: SendMode,
     },
-    /// Stop the running turn so the waiting prompts run now (Claude `send_now`); `prompt` arms one not yet queued.
-    SendNow {
-        prompt: Option<PromptId>,
-    },
+    /// Send now: stop the running turn so the oldest queued prompt runs next.
+    SendNow,
     /// Take back a prompt still waiting; its text returns to the composer (`ChatEvent::Returned`).
     Withdraw {
         prompt: PromptId,
@@ -154,9 +167,11 @@ pub enum RunState {
 pub enum PromptStage {
     /// Written to the CLI, not yet taken.
     Sending,
-    /// Waiting behind the running turn (Claude's queue).
+    /// Waiting until the running turn ends: held by the client, or on Codex's queue.
     Queued,
-    /// Taken into the running turn by an Agy steer.
+    /// A steer the CLI holds until the running turn's next model step; never given back on request.
+    Steering,
+    /// Taken into the running turn by a steer.
     Steered,
     Started,
     Completed,
@@ -189,8 +204,8 @@ pub struct ChatInfo {
     /// started without `--model`, agy's `session/new` before any pick is set. Its user and project settings decide it.
     #[serde(default)]
     pub default_model: Option<String>,
-    /// `Some(false)` when the CLI cannot take a prompt mid-turn though its provider's can (a Codex without
-    /// `thread/queue/*`): the client holds such prompts until the turn ends.
+    /// `Some(false)` when the CLI has no queue of its own though its provider's does (a Codex without
+    /// `thread/queue/*`): the client holds queued prompts until the turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid_turn: Option<bool>,
 }
@@ -381,9 +396,12 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prompts: Vec<PromptId>,
     },
-    /// The waiting prompts ↑ can take back now, oldest first, whenever the host's list changes.
+    /// The waiting prompts ↑ can take back now, oldest first, whenever the host's list changes; `waiting` counts every
+    /// prompt still to run as a turn of its own (held, on its way, or on Codex's queue), withdrawable or not.
     Withdrawable {
         prompts: Vec<PromptId>,
+        #[serde(default)]
+        waiting: u32,
     },
     /// `Close` without `force` on a session that awaits the user, or a busy session.
     CloseRefused {

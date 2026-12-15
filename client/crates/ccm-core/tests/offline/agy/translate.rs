@@ -1,7 +1,7 @@
 //! The sans-IO translator against scripted lines: what it writes and reports for each, with no process.
 
 use ccm_core::agy::{Output, Translator};
-use ccm_core::driver::{DriverError, DriverInput};
+use ccm_core::driver::{DriverError, DriverInput, Placement};
 use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, RunState};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ pub(super) fn line(v: Value) -> String {
 }
 
 pub(super) fn prompt(id: &str, text: &str) -> DriverInput {
-    DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind: false }
+    DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), place: Placement::Turn }
 }
 
 /// A translator through the handshake, as agy `version` answers it: on model `m` at `high`.
@@ -62,7 +62,8 @@ fn the_handshake_never_offers_file_writes_and_resumes_without_replay() {
 fn cancel_waits_for_the_prompt_reply() {
     let mut t = opened("1.5.22");
     input(&mut t, prompt("p1", "hi"));
-    let cancel = input(&mut t, DriverInput::Interrupt { for_prompts: vec![PromptId("p1".into())] });
+    let cancel =
+        input(&mut t, DriverInput::Interrupt { for_prompts: vec![PromptId("p1".into())], cancel_steers: false, hold_queue: false });
     assert_eq!(parsed(&cancel.lines), [json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}})]);
     assert!(cancel.events.is_empty(), "the turn goes on until the prompt replies: {:?}", cancel.events);
     assert!(t.in_turn());
@@ -85,7 +86,7 @@ fn a_steer_needs_agy_1_5_and_replies_can_come_in_any_order() {
     let steer = input(&mut t, prompt("p2", "more"));
     assert_eq!(
         steer.events,
-        [ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Queued }],
+        [ChatEvent::Prompt { prompt: PromptId("p2".into()), stage: PromptStage::Steering }],
         "agy holds a steer until its next model call: only its user step takes it in (reconcile)"
     );
     // The newer prompt answers first here; the turn ends only with the last reply.
@@ -371,7 +372,7 @@ fn a_detached_card_outlives_the_next_turn_and_its_answer_leaves_the_run_idle() {
 #[test]
 fn stop_cancels_a_detached_card_after_the_next_turn_ends() {
     let (mut t, card) = detached_card_after_turn();
-    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new() });
+    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     let lines = parsed(&stop.lines);
     assert_eq!(lines[0]["method"], "session/cancel");
     assert_eq!(lines[0]["params"]["sessionId"], "s-1");
@@ -385,7 +386,7 @@ fn stop_over_an_open_form_cancels_it_and_the_turn_runs_on() {
     input(&mut t, prompt("p1", "hi"));
     let params = json!({"mode": "form", "requestedSchema": {"type": "object", "properties": {"q1": {"type": "string", "title": "Why?"}}}});
     t.on_line(&line(json!({"jsonrpc": "2.0", "id": "2", "method": "elicitation/create", "params": params})), 0);
-    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new() });
+    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     let lines = parsed(&stop.lines);
     assert_eq!(lines[0]["method"], "session/cancel");
     assert_eq!((&lines[1]["id"], &lines[1]["result"]), (&json!("2"), &json!({"action": "cancel"})));

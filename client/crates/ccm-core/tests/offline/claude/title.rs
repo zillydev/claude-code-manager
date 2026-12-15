@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use ccm_core::claude::{Translator, title_hint};
-use ccm_core::driver::{DriverInput, DriverSpec, TitleHint};
+use ccm_core::driver::{DriverInput, DriverSpec, Placement, TitleHint};
 use ccm_domain::backend::chat::PromptId;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ fn answer(id: &str, body: Value) -> String {
 }
 
 fn prompt(t: &mut Translator, id: &str, text: &str) {
-    let input = DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), behind: false };
+    let input = DriverInput::Prompt { prompt: PromptId(id.into()), text: text.into(), images: Vec::new(), place: Placement::Turn };
     let lines = t.input(input).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(lines.len(), 1, "ready: the prompt goes straight out: {lines:?}");
 }

@@ -14,6 +14,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
+pub use ccm_domain::machines::queue::Placement;
 use ccm_domain::session::SessionId;
 
 /// Where a driver reports, from its reader and waiter threads. Events of one driver arrive in wire order; the last one a
@@ -121,22 +122,24 @@ pub enum Titled {
 /// What the host manager tells a driver to write, after the machines decided it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriverInput {
-    /// A prompt. `behind` is the queue machine's verdict that a turn is running: Claude writes it with
-    /// `requeue_if_interrupted_within_ms`, Agy sends it as a mid-turn steer.
+    /// A prompt, written where the queue machine placed it: a turn of its own, a steer into the running turn (Claude's
+    /// requeue-flagged line, Agy's concurrent `session/prompt`, Codex's `turn/steer`), or Codex's queue.
     Prompt {
         prompt: PromptId,
         text: String,
         images: Vec<ImageAttachment>,
-        behind: bool,
+        place: Placement,
     },
     /// Stop the running turn. Claude names the turn's newest prompts (`for_user_message_uuids`) so a Stop never lands
-    /// on the next turn; Agy sends `session/cancel` and waits for the prompt RPC's reply.
+    /// on the next turn; Agy sends `session/cancel` and waits for the prompt RPC's reply. `cancel_steers`: Claude
+    /// cancels the steers it has not read (`cancel_queued`). `hold_queue`: Codex leaves its queue paused, since an
+    /// Interrupt's prompt runs next.
     Interrupt {
         for_prompts: Vec<PromptId>,
+        cancel_steers: bool,
+        hold_queue: bool,
     },
-    /// Stop the turn so the waiting prompts run now (Claude `send_now`).
-    SendNow,
-    /// Withdraw a prompt still waiting (Claude `cancel_async_message`).
+    /// Withdraw a prompt still queued (Codex's `thread/queue/delete`).
     Withdraw {
         prompt: PromptId,
     },
@@ -166,7 +169,7 @@ pub enum DriverError {
     Spawn(String),
     /// The CLI has exited; nothing more can be written.
     Gone,
-    /// The input makes no sense for this CLI (`SendNow` to Agy, an answer to a card it never sent).
+    /// The input makes no sense for this CLI (a withdraw to Agy, an answer to a card it never sent).
     Unsupported(String),
     /// The CLI ran and refused a call; the text is what the user reads.
     Refused(String),

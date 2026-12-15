@@ -1,8 +1,8 @@
 //! The queue tray over the activity row: a dashed card per prompt waiting behind the running turn, oldest first,
 //! `Queued` (or `Sending…`) over its text, clamped to two lines until a press opens it, and its ghost buttons: Send now
-//! on the first row while no card waits, Edit, Withdraw. An Agy steer agy holds reads `Steering…` with no buttons: it
-//! is agy's, which gives none back. Each row is a focus stop Shift+Tab reaches, whose keys are the
-//! queue layer's (`chat::keys::row_key`).
+//! (Interrupt & send) on the oldest queued row while no card waits, Edit, Withdraw. A steer the CLI holds until its next step
+//! reads `Steering…` with no buttons on every CLI: it is never given back on request. Each row is a focus stop
+//! Shift+Tab reaches, whose keys are the queue layer's (`chat::keys::row_key`).
 
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, KeyEvent, Tx, col, row, text};
@@ -21,7 +21,12 @@ pub(super) fn tray(s: &State, t: &Theme) -> Option<El> {
         return None;
     }
     let request = s.chat().is_some_and(|c| c.lock.head().is_some());
-    let rows = rows.into_iter().enumerate().map(|(at, q)| queued(s, q, at == 0 && !request, t));
+    // Send now acts on the oldest prompt it can run next, which a steer ahead of it never is.
+    let first = s.chat().and_then(|c| c.withdrawable().into_iter().next()).filter(|_| !request);
+    let rows = rows.into_iter().map(|q| {
+        let send_now = first.as_ref() == Some(&q.prompt);
+        queued(s, q, send_now, t)
+    });
     // The tray gives way first when the pane is short, scrolling under its own bar.
     let rows = col().key("queue-tray").w_full().gap(t.space.xs).children(rows);
     Some(hard_scrolling(rows, t).w_full().shrink().min_h(size::ZERO))
@@ -49,7 +54,10 @@ fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
     // A row asked back waits for the host, dimmed, its buttons off.
     let live = |b: El, press: Box<dyn Fn(&mut State)>| if q.taking { b.disabled(true) } else { b.on_press(move |s: &mut State| press(s)) };
     if send_now {
-        actions = actions.child(live(ghost("queued-send-now", "Send now (⌃Enter)", &CORNER_DOWN_LEFT, t), Box::new(State::queue_send_now)));
+        actions = actions.child(live(
+            ghost("queued-send-now", "Interrupt and send now (⌃Enter)", &CORNER_DOWN_LEFT, t),
+            Box::new(State::queue_send_now),
+        ));
     }
     let (edit, withdraw, keyed) = (q.prompt.clone(), q.prompt.clone(), q.prompt.clone());
     actions = actions

@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use ccm_core::codex::Translator;
-use ccm_core::driver::{DriverInput, DriverSpec};
+use ccm_core::driver::{DriverInput, DriverSpec, Placement};
 use ccm_core::store::{DiscoverCache, Generating, Roots, Store};
 use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard};
@@ -47,7 +47,7 @@ pub(super) const QUEUE_TRACES: [(&str, &str); 5] = [
 
 /// The prompts a trace's `ui` records send, in order.
 pub(super) fn sent_prompts(name: &str) -> Vec<(PromptId, String)> {
-    let prompts = fixture(name).into_iter().filter(|r| r["dir"] == "ui" && r["input"] == "prompt");
+    let prompts = fixture(name).into_iter().filter(|r| r["dir"] == "ui" && matches!(r["input"].as_str(), Some("prompt" | "steer")));
     prompts
         .map(|r| (PromptId(r["prompt"].as_str().unwrap_or_default().to_owned()), r["text"].as_str().unwrap_or_default().to_owned()))
         .collect()
@@ -147,9 +147,9 @@ pub(super) fn replay(name: &str) -> Replayed {
                 }
                 Some("turn/start") => {
                     let text = msg["params"]["input"][0]["text"].as_str().unwrap_or_default().to_owned();
-                    Some(DriverInput::Prompt { prompt: PromptId(PROMPT.into()), text, images: Vec::new(), behind: false })
+                    Some(DriverInput::Prompt { prompt: PromptId(PROMPT.into()), text, images: Vec::new(), place: Placement::Turn })
                 }
-                Some("turn/interrupt") => Some(DriverInput::Interrupt { for_prompts: Vec::new() }),
+                Some("turn/interrupt") => Some(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }),
                 _ => None,
             };
             if let Some(input) = input {
@@ -171,17 +171,21 @@ pub(super) fn replay(name: &str) -> Replayed {
     replayed
 }
 
-/// The input a `ui` record names: a prompt (Enter), a withdraw, Send now (⌃Enter) or a Stop.
+/// The input a `ui` record names: a prompt (a turn, or a queue row while one runs), a steer (⌘Enter), a withdraw or a
+/// Stop.
 fn ui_input(record: &Value) -> DriverInput {
     let prompt = PromptId(record["prompt"].as_str().unwrap_or_default().to_owned());
     match record["input"].as_str() {
         Some("prompt") => {
             let text = record["text"].as_str().unwrap_or_default().to_owned();
-            DriverInput::Prompt { prompt, text, images: Vec::new(), behind: false }
+            DriverInput::Prompt { prompt, text, images: Vec::new(), place: Placement::Turn }
+        }
+        Some("steer") => {
+            let text = record["text"].as_str().unwrap_or_default().to_owned();
+            DriverInput::Prompt { prompt, text, images: Vec::new(), place: Placement::Steer }
         }
         Some("withdraw") => DriverInput::Withdraw { prompt },
-        Some("send_now") => DriverInput::SendNow,
-        Some("stop") => DriverInput::Interrupt { for_prompts: Vec::new() },
+        Some("stop") => DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false },
         other => panic!("no ui input {other:?}"),
     }
 }

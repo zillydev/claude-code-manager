@@ -107,29 +107,23 @@ pub fn set_mode(request_id: &str, mode: &str) -> String {
 
 /// A Stop naming the turn it means (`for_user_message_uuids`, each of `for_prompts`, which the queue machine caps at
 /// `ccm_domain::machines::queue::STOP_NAMES`): one naming none of the running turn's prompts is spared. With no prompts
-/// it is bare and stops whatever runs.
-pub fn interrupt(request_id: &str, for_prompts: &[PromptId]) -> String {
+/// it is bare and stops whatever runs. `cancel_queued` also cancels every prompt still queued (each answers a
+/// `cancelled` lifecycle) instead of starting them once the turn stops.
+pub fn interrupt(request_id: &str, for_prompts: &[PromptId], cancel_queued: bool) -> String {
     let mut body = json!({ "subtype": "interrupt" });
     if !for_prompts.is_empty() {
         let names: Vec<&str> = for_prompts.iter().map(|p| p.0.as_str()).collect();
         body["for_user_message_uuids"] = json!(names);
     }
+    if cancel_queued {
+        body["cancel_queued"] = json!(true);
+    }
     request(request_id, body)
 }
 
-/// Stops the turn so what is queued runs now; a running foreground tool moves to the background instead.
-pub fn send_now(request_id: &str) -> String {
-    request(request_id, json!({ "subtype": "interrupt", "send_now": true }))
-}
-
-/// Takes back a prompt still queued; answered `{cancelled, message_uuid}`, then its `cancelled` lifecycle.
-pub fn cancel_async_message(request_id: &str, prompt: &PromptId) -> String {
-    request(request_id, json!({ "subtype": "cancel_async_message", "message_uuid": prompt.0 }))
-}
-
-/// A prompt typed by a person; its uuid becomes the line's uuid in the session file. One written `behind` a running
-/// turn goes back in the queue if a Stop crosses Claude taking it into that turn.
-pub fn user(prompt: &PromptId, session: &str, text: &str, images: &[ImageAttachment], behind: bool) -> String {
+/// A prompt typed by a person; its uuid becomes the line's uuid in the session file. A `steer` into a running turn goes
+/// back in the queue if a Stop crosses Claude taking it into that turn.
+pub fn user(prompt: &PromptId, session: &str, text: &str, images: &[ImageAttachment], steer: bool) -> String {
     let content = if images.is_empty() {
         json!(text)
     } else {
@@ -147,7 +141,7 @@ pub fn user(prompt: &PromptId, session: &str, text: &str, images: &[ImageAttachm
         "message": { "role": "user", "content": content },
         "origin": { "kind": "human" },
     });
-    if behind {
+    if steer {
         line["requeue_if_interrupted_within_ms"] = json!(REQUEUE_MS);
     }
     line.to_string()

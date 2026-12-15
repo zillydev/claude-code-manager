@@ -4,19 +4,16 @@ use ccm_domain::Provider;
 
 pub const KEYS_TITLE: &str = "Keys in a chat session";
 
-/// Each row's keys and what they do, in the sheet's order. Agy from 1.5 steers the running reply rather than queueing.
+/// Each row's keys and what they do, in the sheet's order; the same for every CLI (an Agy before 1.5 queues a steer).
 pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
     let w = provider.who();
-    let enter = match provider {
-        Provider::Claude | Provider::Codex => format!("Send, or queue while {w} works"),
-        Provider::Agy => format!("Send, or steer the reply while {w} works"),
-    };
     vec![
-        ("Enter", enter),
+        ("Enter", format!("Send, or queue while {w} works")),
+        ("⌘Enter", format!("Steer the running reply: {w} reads it at its next step")),
+        ("⌃Enter", "Interrupt and send now, or run the queued messages".into()),
         ("Shift+Enter, ⌥Enter, ⌃J", "A new line".into()),
         ("\\ then Enter", "A new line, in place of the \\".into()),
         ("↑ / ↓ in an empty box", "Take back queued messages, else step through your earlier messages".into()),
-        ("⌃Enter", "Send now: stop the reply and send what is queued".into()),
         ("Esc, ⌘.", "Stop the reply; the box keeps its text".into()),
         ("⌃C", "Stop the reply, from the box, the transcript, a card or a queued message".into()),
         ("PageUp / PageDown", "Scroll the transcript from the box".into()),

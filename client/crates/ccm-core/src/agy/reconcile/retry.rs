@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak, mpsc};
 use ccm_domain::backend::chat::{Activity, ChatEvent, PromptId, PromptStage, RunState, TurnFailure};
 
 use super::{Shared, steps};
-use crate::driver::{ChatDriver, DriverInput};
+use crate::driver::{ChatDriver, DriverInput, Placement};
 use crate::util::thread;
 
 #[derive(Default)]
@@ -79,7 +79,7 @@ impl Retry {
         // Check ownership again under the input lock: a prompt or close can win even after the timeout elapsed.
         let Some(pending) = self.pending.take_if(|p| p.id == id) else { return Vec::new() };
         if !pending.stopped {
-            let input = DriverInput::Prompt { prompt: id.clone(), text: "continue".into(), images: Vec::new(), behind: false };
+            let input = DriverInput::Prompt { prompt: id.clone(), text: "continue".into(), images: Vec::new(), place: Placement::Turn };
             if let Some(wire) = self.wire.as_ref().and_then(Weak::upgrade)
                 && wire.input(input).is_ok()
             {

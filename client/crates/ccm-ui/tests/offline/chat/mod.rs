@@ -122,6 +122,11 @@ pub fn enter(rt: &mut Runtime<State>) {
     press(rt, Key::Enter, Mods::default());
 }
 
+/// ⌘Enter: a steer into the running turn.
+pub fn steer(rt: &mut Runtime<State>) {
+    press(rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
+}
+
 /// A key as Rune delivers it, without running a frame: several in a row land in one frame.
 pub fn queue_key(rt: &mut Runtime<State>, key: Key) {
     rt.key(KeyEvent { key, mods: Mods::default() });

@@ -1,6 +1,8 @@
 //! The `/` menu under a command word in the box (ranked rows, ↑/↓, Enter runs one, Tab completes it); it and the model
 //! panel (`model`) are never open at once.
 
+use ccm_domain::backend::chat::SendMode;
+
 use crate::chat::keys::Press;
 use crate::chat::slash::{self, Row, SlashKey, active_row, complete, ghost, menu_query, rank, slash_key, step_row, with_command};
 use crate::state::State;
@@ -85,9 +87,9 @@ impl State {
                 }
                 true
             }
-            SlashKey::Pick { ctrl } => {
+            SlashKey::Pick(mode) => {
                 let Some(name) = active else { return false };
-                self.pick_slash(&name, ctrl);
+                self.pick_slash(&name, mode);
                 true
             }
             SlashKey::Complete => {
@@ -105,12 +107,10 @@ impl State {
         }
     }
 
-    /// A row run from the `/` menu (Enter or a click): the box's command word becomes it and the box is sent; ⌃ sends it
-    /// now when a turn runs.
-    pub fn pick_slash(&mut self, name: &str, ctrl: bool) {
+    /// A row run from the `/` menu (Enter or a click): the box's command word becomes it and the box is sent in `mode`.
+    pub fn pick_slash(&mut self, name: &str, mode: SendMode) {
         let text = with_command(&self.chat.draft.text, name);
         self.set_box(text);
-        let running = self.chat().is_some_and(|c| c.busy());
-        if ctrl && running { self.send_now(true) } else { drop(self.submit(false)) }
+        drop(self.submit_as(mode, false));
     }
 }

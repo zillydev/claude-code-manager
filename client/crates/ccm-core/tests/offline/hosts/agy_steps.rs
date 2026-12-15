@@ -264,7 +264,7 @@ fn a_prompt_sent_as_a_turn_ends_is_named_and_classified_with_its_own_turn() {
     let (s, db, first, host) = running(&mut h, &started);
     step(&db, 1, 14, 3);
     step(&db, 2, 15, 3);
-    let second = h.send(&s, MAIN, "second");
+    let second = h.steer(&s, MAIN, "second");
     assert_eq!(host.prompts(), [("go".to_string(), false), ("second".to_string(), true)], "the queue saw the turn running");
     for event in [
         ended(),

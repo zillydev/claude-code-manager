@@ -73,7 +73,7 @@ fn the_recorded_session_plays_turn_by_turn_through_the_driver() {
     run.until("Started p4", stage("p4", PromptStage::Started));
     run.until("half a reply", delta);
     run.prompt("p5", "steer", true);
-    run.until("Queued p5", stage("p5", PromptStage::Queued));
+    run.until("Steering p5", stage("p5", PromptStage::Steering));
     run.until("Completed p5", stage("p5", PromptStage::Completed));
     assert_eq!(turn_ends(&run), 4, "the steer joins p4's turn: {:#?}", run.seen);
     assert_eq!((run.count(stage("p5", PromptStage::Steered)), run.count(stage("p4", PromptStage::Completed))), (1, 1));
@@ -87,7 +87,7 @@ fn the_recorded_session_plays_turn_by_turn_through_the_driver() {
     run.prompt("p6", "count to 300", false);
     run.until("Started p6", stage("p6", PromptStage::Started));
     run.until("half a reply", delta);
-    run.input(DriverInput::Interrupt { for_prompts: vec![PromptId("p6".into())] });
+    run.input(DriverInput::Interrupt { for_prompts: vec![PromptId("p6".into())], cancel_steers: false, hold_queue: false });
     let ended = run.turn_ended();
     assert!(matches!(ended, ChatEvent::TurnEnded { ok: true, interrupted: true, .. }), "{ended:?}");
     run.until("Cancelled", stage("p6", PromptStage::Cancelled));
@@ -125,7 +125,10 @@ fn a_crash_mid_turn_is_an_exit_during_the_turn() {
     assert_eq!(exit.stderr_tail, ["ccm-replay: exiting 3 on purpose"]);
     assert_eq!(run.text(), "ok", "every line written before the exit is reported before it");
     assert_eq!(run.driver.pgid(), None);
-    assert!(run.driver.input(DriverInput::Interrupt { for_prompts: Vec::new() }).is_err(), "nothing is written after the exit");
+    assert!(
+        run.driver.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }).is_err(),
+        "nothing is written after the exit"
+    );
 }
 
 #[test]

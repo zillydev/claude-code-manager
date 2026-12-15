@@ -131,16 +131,18 @@ impl SessionChat {
                 }
                 // The host answered the ask, or the CLI took the prompt: should Claude put it back, it is the user's to
                 // ask for again, as the host's queue says.
-                if !matches!(stage, PromptStage::Queued | PromptStage::Sending) {
+                let waiting = matches!(stage, PromptStage::Queued | PromptStage::Steering | PromptStage::Sending);
+                if !waiting {
                     self.taking.remove(prompt);
                 }
                 if stage == PromptStage::Completed {
                     self.asked.remove(prompt);
                 }
-                if !matches!(stage, PromptStage::Queued | PromptStage::Sending) {
+                // A steer is never given back on request, whatever the host listed before it said so.
+                if !waiting || stage == PromptStage::Steering {
                     self.withdrawable.retain(|p| p != prompt);
                 }
-                let live = matches!(stage, PromptStage::Sending | PromptStage::Queued | PromptStage::Started | PromptStage::Steered);
+                let live = waiting || matches!(stage, PromptStage::Started | PromptStage::Steered);
                 if live && !self.live.prompts().iter().any(|p| p.prompt == *prompt) {
                     self.needs_snapshot = true;
                 }
@@ -184,7 +186,7 @@ impl SessionChat {
                 self.live.apply(&event);
             }
             ChatEvent::Returned { returned, prompts } => self.returned(returned, &prompts, now_ms),
-            ChatEvent::Withdrawable { prompts } => self.withdrawable = prompts,
+            ChatEvent::Withdrawable { prompts, .. } => self.withdrawable = prompts,
             ChatEvent::CloseRefused { reason } => self.say(reason),
             ChatEvent::Refused { reason, .. } => {
                 self.chosen = None;

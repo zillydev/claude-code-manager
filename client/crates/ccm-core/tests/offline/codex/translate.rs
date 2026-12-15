@@ -5,7 +5,7 @@
 
 use ccm_core::codex::Translator;
 use ccm_core::codex::translate::Output;
-use ccm_core::driver::{DriverInput, DriverSpec, Permissions, TitleAsk};
+use ccm_core::driver::{DriverInput, DriverSpec, Permissions, Placement, TitleAsk};
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId, PromptStage};
 use serde_json::{Value, json};
 
@@ -83,7 +83,11 @@ impl Open {
     }
 
     pub(super) fn prompt(&mut self, id: &str) {
-        self.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: format!("{id} text"), images: Vec::new(), behind: false });
+        self.send(id, Placement::Turn);
+    }
+
+    pub(super) fn send(&mut self, id: &str, place: Placement) {
+        self.input(DriverInput::Prompt { prompt: PromptId(id.into()), text: format!("{id} text"), images: Vec::new(), place });
     }
 
     /// Runs a turn up to its `turn/started`.
@@ -122,7 +126,8 @@ fn a_resumed_thread_keeps_its_id_and_asks_with_the_user_s_permissions() {
 fn a_prompt_sent_before_the_thread_opens_goes_once_it_and_the_models_are_in() {
     let mut t = Translator::new(spec());
     let mut written = lines(&t.start());
-    let out = t.input(DriverInput::Prompt { prompt: PromptId("early".into()), text: "hi".into(), images: Vec::new(), behind: false }, 0);
+    let out =
+        t.input(DriverInput::Prompt { prompt: PromptId("early".into()), text: "hi".into(), images: Vec::new(), place: Placement::Turn }, 0);
     assert!(out.unwrap_or_else(|e| panic!("{e}")).lines.is_empty(), "held");
     let init = written[0]["id"].clone();
     written.extend(lines(&t.on_line(&json!({"id": init, "result": {}}).to_string(), 0)));
@@ -156,7 +161,7 @@ fn a_model_and_effort_chosen_between_turns_ride_the_next_turn_start() {
 fn a_stop_before_codex_names_the_turn_goes_once_it_does() {
     let mut open = Open::new(spec());
     open.prompt("p1");
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     assert!(!open.written.iter().any(|l| l["method"] == "turn/interrupt"), "no turn id yet");
     open.reply("turn/start", json!({"turn": {"id": TURN}}));
     assert_eq!(sent(&open.written, "turn/interrupt")["params"], json!({"threadId": THREAD, "turnId": TURN}));
@@ -267,10 +272,10 @@ fn a_request_the_client_does_not_serve_is_refused_by_its_id() {
 fn a_stop_codex_refused_can_be_asked_again() {
     let mut open = Open::new(spec());
     open.running();
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     open.refuse("turn/interrupt", "turn not found");
     assert!(open.events.iter().any(|e| matches!(e, ChatEvent::Refused { what, .. } if what == "stop")));
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     let asked = open.written.iter().filter(|l| l["method"] == "turn/interrupt").count();
     assert_eq!(asked, 2, "the second Stop asks again: {:?}", open.written);
 }

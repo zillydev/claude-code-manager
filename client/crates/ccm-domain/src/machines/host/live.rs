@@ -285,8 +285,8 @@ impl LiveTurn {
                 self.prompts.remove(at);
                 return;
             }
-            // A steer is the turn's for good: a late `Queued` never puts it back in the queue.
-            PromptStage::Queued if self.prompts[at].stage == PromptStage::Steered => return,
+            // A steer is the turn's for good: a late `Queued` or `Steering` never puts it back in the queue.
+            PromptStage::Queued | PromptStage::Steering if self.prompts[at].stage == PromptStage::Steered => return,
             PromptStage::Started | PromptStage::Steered if self.prompts[at].taken.is_none() => {
                 let (order, turn) = (self.next_order(), self.turn);
                 let p = &mut self.prompts[at];
@@ -295,7 +295,7 @@ impl LiveTurn {
             }
             // Put back behind the turn (a Stop requeued it), or sent as the next turn's start while an earlier prompt of
             // that turn was already taken: it waits behind, a queue row again.
-            PromptStage::Queued if self.prompts[at].stage == PromptStage::Started || self.taken_behind(at) => {
+            PromptStage::Queued | PromptStage::Steering if self.prompts[at].stage == PromptStage::Started || self.taken_behind(at) => {
                 let p = &mut self.prompts[at];
                 p.taken = None;
                 p.mid_turn = false;

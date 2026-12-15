@@ -1,10 +1,10 @@
-//! The translator's queue against scripted `codex app-server` lines: a prompt sent mid-turn waits on the thread's
-//! queue and its drained turn takes it, a withdraw returns it unless Codex already started it, Send now steers what
-//! waits oldest first and falls back where Codex refuses the steer, a stopped turn starts the queue, a CLI with no
-//! queue says so, a resumed thread drops only the rows naming a prompt the host handed back, and a closing driver
-//! takes its rows back off.
+//! The translator's queue and steers against scripted `codex app-server` lines: a queued prompt waits on the thread's
+//! queue and its drained turn takes it, a withdraw returns it unless Codex already started it, a steer goes straight to
+//! the running turn (once it is named) and falls back to the queue where Codex refuses it, a stopped turn starts the
+//! queue unless it made way for an Interrupt's prompt, a CLI with no queue says so, a resumed thread drops only the
+//! rows naming a prompt the host handed back, and a closing driver takes its rows back off.
 
-use ccm_core::driver::{DriverInput, DriverSpec};
+use ccm_core::driver::{DriverInput, DriverSpec, Placement};
 use ccm_core::line_driver::Wire;
 use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
 use serde_json::{Value, json};
@@ -48,7 +48,7 @@ fn queued(ids: &[&str]) -> Open {
     let mut open = Open::new(spec());
     open.running();
     for (n, id) in ids.iter().enumerate() {
-        open.prompt(id);
+        open.send(id, Placement::Queue);
         reply_nth(&mut open, "thread/queue/add", n, json!({"queuedSubmission": {"id": format!("sub-{id}"), "clientUserMessageId": id}}));
     }
     open
@@ -109,20 +109,17 @@ fn a_withdraw_before_codex_named_the_row_deletes_it_once_named() {
 }
 
 #[test]
-fn send_now_steers_every_waiting_row_into_the_running_turn_oldest_first() {
-    let mut open = queued(&["p2", "p3"]);
+fn a_steer_goes_straight_to_the_running_turn_and_is_taken_once_codex_shows_it() {
+    let mut open = Open::new(spec());
+    open.running();
     open.take();
-    open.input(DriverInput::SendNow);
-    assert_eq!(count(&open, "thread/queue/delete"), 1, "one row off the queue at a time");
-    assert_eq!(last(&open, "thread/queue/delete")["params"]["queuedSubmissionId"], json!("sub-p2"));
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
-    let steer = last(&open, "turn/steer").clone();
-    assert_eq!(steer["params"]["expectedTurnId"], json!(TURN));
-    assert_eq!(steer["params"]["clientUserMessageId"], json!("p2"));
-    assert_eq!(last(&open, "thread/queue/delete")["params"]["queuedSubmissionId"], json!("sub-p3"));
-    reply_nth(&mut open, "thread/queue/delete", 1, json!({"deleted": true}));
+    open.send("p2", Placement::Steer);
+    open.send("p3", Placement::Steer);
+    assert_eq!(count(&open, "thread/queue/add") + count(&open, "thread/queue/delete"), 0, "no detour through the queue");
     let steers: Vec<&Value> = open.written.iter().filter(|l| l["method"] == "turn/steer").collect();
     assert_eq!(steers.iter().map(|s| s["params"]["clientUserMessageId"].clone()).collect::<Vec<_>>(), [json!("p2"), json!("p3")]);
+    assert_eq!(steers[0]["params"]["expectedTurnId"], json!(TURN));
+    assert!(open.events.contains(&staged("p2", PromptStage::Steering)) && open.events.contains(&staged("p3", PromptStage::Steering)));
     reply_nth(&mut open, "turn/steer", 0, json!({"turnId": TURN}));
     reply_nth(&mut open, "turn/steer", 1, json!({"turnId": TURN}));
     assert!(!open.events.contains(&staged("p2", PromptStage::Steered)), "taken once Codex shows it");
@@ -138,50 +135,144 @@ fn send_now_steers_every_waiting_row_into_the_running_turn_oldest_first() {
 }
 
 #[test]
-fn a_steer_codex_cannot_take_waits_on_the_queue_again_and_a_stale_one_starts_its_turn() {
-    let mut open = queued(&["p2"]);
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
+fn a_steer_codex_cannot_take_waits_on_the_queue_and_a_stale_one_starts_its_turn() {
+    let mut open = Open::new(spec());
+    open.running();
+    open.send("p2", Placement::Steer);
     let busy = json!({"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "review"}}});
     refuse_with(&mut open, "turn/steer", -32600, "the active turn cannot be steered", busy);
-    assert_eq!(count(&open, "thread/queue/add"), 2, "back on the queue");
-    reply_nth(&mut open, "thread/queue/add", 1, json!({"queuedSubmission": {"id": "sub-p2-again"}}));
-    assert_eq!(open.events.iter().filter(|e| **e == staged("p2", PromptStage::Queued)).count(), 2);
+    assert_eq!(last(&open, "thread/queue/add")["params"]["clientUserMessageId"], json!("p2"), "on the queue instead");
+    reply_nth(&mut open, "thread/queue/add", 0, json!({"queuedSubmission": {"id": "sub-p2"}}));
+    assert!(open.events.contains(&staged("p2", PromptStage::Queued)), "a normal queued row now");
 
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 1, json!({"deleted": true}));
+    open.send("p3", Placement::Steer);
     open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "completed"}}));
     refuse_with(&mut open, "turn/steer", -32600, "no active turn to steer", Value::Null);
     let start = last(&open, "turn/start");
-    assert_eq!(start["params"]["clientUserMessageId"], json!("p2"), "the turn ended: p2 starts its own");
-    assert!(open.events.contains(&staged("p2", PromptStage::Started)));
+    assert_eq!(start["params"]["clientUserMessageId"], json!("p3"), "the turn ended: p3 starts its own");
+    assert!(open.events.contains(&staged("p3", PromptStage::Started)));
 }
 
 #[test]
-fn a_send_now_before_the_turn_is_named_steers_once_it_is() {
+fn a_steer_a_codex_with_no_queue_cannot_take_goes_back_to_the_box() {
+    let mut open = Open::new(spec());
+    refuse_with(&mut open, "thread/queue/list", -32601, "unknown method thread/queue/list", Value::Null);
+    open.running();
+    open.send("p2", Placement::Steer);
+    let busy = json!({"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "compact"}}});
+    refuse_with(&mut open, "turn/steer", -32600, "the active turn cannot be steered", busy);
+    assert_eq!(count(&open, "thread/queue/add"), 0);
+    assert!(open.events.contains(&staged("p2", PromptStage::Cancelled)));
+    assert!(open.events.iter().any(|e| matches!(e, ChatEvent::Refused { what, .. } if what == "steer")));
+}
+
+#[test]
+fn a_steer_before_the_turn_is_named_goes_once_it_is() {
     let mut open = Open::new(spec());
     open.prompt("p1");
-    open.prompt("p2");
-    reply_nth(&mut open, "thread/queue/add", 0, json!({"queuedSubmission": {"id": "sub-p2"}}));
-    open.input(DriverInput::SendNow);
-    assert_eq!(count(&open, "thread/queue/delete"), 0);
+    open.send("p2", Placement::Steer);
+    assert_eq!(count(&open, "turn/steer"), 0, "no turn id to name yet");
+    assert!(open.events.contains(&staged("p2", PromptStage::Steering)));
     open.reply("turn/start", json!({"turn": {"id": TURN}}));
-    assert_eq!(last(&open, "thread/queue/delete")["params"]["queuedSubmissionId"], json!("sub-p2"));
+    let steer = last(&open, "turn/steer");
+    assert_eq!((&steer["params"]["expectedTurnId"], &steer["params"]["clientUserMessageId"]), (&json!(TURN), &json!("p2")));
+}
+
+#[test]
+fn a_steer_waiting_for_a_turn_codex_refused_goes_back_to_the_box() {
+    let mut open = Open::new(spec());
+    open.prompt("p1");
+    open.send("p2", Placement::Steer);
+    open.refuse("turn/start", "the model is unavailable");
+    assert_eq!(count(&open, "turn/steer"), 0);
+    assert!(open.events.contains(&staged("p2", PromptStage::Cancelled)));
 }
 
 #[test]
 fn a_stopped_turn_starts_the_queue_it_paused() {
     let mut open = queued(&["p2"]);
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     assert_eq!(count(&open, "thread/queue/start"), 0, "not before the turn ends");
     open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "interrupted"}}));
     assert_eq!(last(&open, "thread/queue/start")["params"], json!({"threadId": THREAD}));
-    open.prompt("p3");
+    open.send("p3", Placement::Queue);
     assert_eq!(last(&open, "thread/queue/add")["params"]["clientUserMessageId"], json!("p3"), "behind what the queue starts");
     open.reply("thread/queue/start", json!({"turn": {"id": NEXT}}));
     open.hear("turn/started", json!({"threadId": THREAD, "turn": {"id": NEXT}}));
     open.hear("item/started", user_message("p2", NEXT));
     assert!(open.events.contains(&staged("p2", PromptStage::Started)));
+}
+
+/// Interrupt & send: the stop leaves the queue paused, the prompt starts its own turn ahead of the rows, and the queue
+/// starts once that turn ends.
+#[test]
+fn an_interrupt_s_prompt_runs_ahead_of_the_queue_its_stop_paused() {
+    let mut open = queued(&["p2"]);
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: true });
+    open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "interrupted"}}));
+    assert_eq!(count(&open, "thread/queue/start"), 0, "the queue waits for the Interrupt's prompt");
+    open.prompt("now");
+    assert_eq!(last(&open, "turn/start")["params"]["clientUserMessageId"], json!("now"), "a turn of its own, not a queue row");
+    open.reply("turn/start", json!({"turn": {"id": NEXT}}));
+    open.hear("turn/started", json!({"threadId": THREAD, "turn": {"id": NEXT}}));
+    assert_eq!(count(&open, "thread/queue/start"), 0);
+    open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": NEXT, "status": "completed"}}));
+    assert_eq!(count(&open, "thread/queue/start"), 1, "the queue runs after it");
+}
+
+fn stop(hold_queue: bool) -> DriverInput {
+    DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue }
+}
+
+fn completed(turn: &str, status: &str) -> Value {
+    json!({"threadId": THREAD, "turn": {"id": turn, "status": status}})
+}
+
+/// Two Interrupts in a row: the first starts `Ahead`, so no queued row runs between the two, and the queue runs after
+/// the second.
+#[test]
+fn two_interrupts_in_a_row_keep_the_queue_paused_until_the_last_has_run() {
+    const SECOND: &str = "019-second-turn";
+    let mut open = queued(&["p2"]);
+    open.input(stop(true));
+    open.hear("turn/completed", completed(TURN, "interrupted"));
+    open.send("one", Placement::Ahead);
+    open.reply("turn/start", json!({"turn": {"id": NEXT}}));
+    open.hear("turn/started", json!({"threadId": THREAD, "turn": {"id": NEXT}}));
+    open.hear("turn/completed", completed(NEXT, "completed"));
+    assert_eq!(count(&open, "thread/queue/start"), 0, "no row between the two Interrupts");
+    open.send("two", Placement::Turn);
+    assert_eq!(last(&open, "turn/start")["params"]["clientUserMessageId"], json!("two"));
+    open.reply("turn/start", json!({"turn": {"id": SECOND}}));
+    open.hear("turn/started", json!({"threadId": THREAD, "turn": {"id": SECOND}}));
+    open.hear("turn/completed", completed(SECOND, "completed"));
+    assert_eq!(count(&open, "thread/queue/start"), 1, "the queue runs after the last");
+}
+
+/// A row Codex names only after the stopped turn ended waits behind the Interrupt's prompt the stop made way for.
+#[test]
+fn a_row_named_after_an_interrupts_stop_waits_for_its_prompt() {
+    let mut open = Open::new(spec());
+    open.running();
+    open.send("p2", Placement::Queue);
+    open.input(stop(true));
+    open.hear("turn/completed", completed(TURN, "interrupted"));
+    reply_nth(&mut open, "thread/queue/add", 0, json!({"queuedSubmission": {"id": "sub-p2"}}));
+    assert_eq!(count(&open, "thread/queue/start"), 0, "paused for the Interrupt's prompt");
+    open.prompt("now");
+    assert_eq!(last(&open, "turn/start")["params"]["clientUserMessageId"], json!("now"));
+}
+
+/// An Interrupt's `turn/start` Codex refuses never runs: the queue it paused runs instead of staying stranded.
+#[test]
+fn a_refused_interrupt_turn_lets_the_paused_queue_run() {
+    let mut open = queued(&["p2"]);
+    open.input(stop(true));
+    open.hear("turn/completed", completed(TURN, "interrupted"));
+    open.prompt("now");
+    open.refuse("turn/start", "the model is unavailable");
+    assert!(open.events.contains(&staged("now", PromptStage::Cancelled)));
+    assert_eq!(count(&open, "thread/queue/start"), 1);
 }
 
 #[test]
@@ -295,16 +386,17 @@ mod traces {
 
     #[test]
     fn each_queued_prompt_is_taken_or_given_back_once_as_codex_said() {
-        use PromptStage::{Cancelled, Completed, Queued, Started, Steered};
+        use PromptStage::{Cancelled, Completed, Queued, Started, Steered, Steering};
         let run = |name: &str| replay(&format!("queue-{name}-0.175.0")).events;
         let drain = run("drain");
         assert_eq!(stages(&drain, P2), [Queued, Started, Completed], "drained into a turn of its own");
         assert_eq!(ended(&drain), [false, false]);
         assert_eq!(stages(&run("withdraw"), P2), [Queued, Cancelled]);
         let steer = run("steer");
-        assert_eq!((stages(&steer, P2), stages(&steer, P3)), (vec![Queued, Steered, Completed], vec![Queued, Steered, Completed]));
+        let steered = vec![Steering, Steered, Completed];
+        assert_eq!((stages(&steer, P2), stages(&steer, P3)), (steered.clone(), steered));
         assert_eq!(ended(&steer), [false], "one turn took all three");
-        assert_eq!(stages(&run("stale"), P2), [Queued, Started, Completed], "the turn had ended: it started its own");
+        assert_eq!(stages(&run("stale"), P2), [Steering, Started, Completed], "the turn had ended: it started its own");
         let stop = run("stop");
         assert_eq!(stages(&stop, P2), [Queued, Started, Completed]);
         assert_eq!(ended(&stop), [true, false], "the stop paused the queue; the client started it");
@@ -392,15 +484,15 @@ fn a_prompt_withdrawn_while_its_add_was_out_goes_back_when_codex_refuses_the_add
 
 #[test]
 fn a_steer_stopped_before_codex_shows_its_prompt_goes_back_to_the_box() {
-    let mut open = queued(&["p2", "p3"]);
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
-    reply_nth(&mut open, "thread/queue/delete", 1, json!({"deleted": true}));
+    let mut open = Open::new(spec());
+    open.running();
+    open.send("p2", Placement::Steer);
+    open.send("p3", Placement::Steer);
     reply_nth(&mut open, "turn/steer", 0, json!({"turnId": TURN}));
     reply_nth(&mut open, "turn/steer", 1, json!({"turnId": TURN}));
     // Codex shows p2 in the turn; p3 is still pending input when the Stop ends it.
     open.hear("item/started", user_message("p2", TURN));
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "interrupted"}}));
     assert!(open.events.contains(&staged("p2", PromptStage::Steered)));
     assert!(open.events.contains(&staged("p2", PromptStage::Completed)));
@@ -411,9 +503,9 @@ fn a_steer_stopped_before_codex_shows_its_prompt_goes_back_to_the_box() {
 
 #[test]
 fn a_steer_codex_showed_before_its_reply_is_the_turn_s() {
-    let mut open = queued(&["p2"]);
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
+    let mut open = Open::new(spec());
+    open.running();
+    open.send("p2", Placement::Steer);
     open.hear("item/started", user_message("p2", TURN));
     open.hear("item/completed", user_message("p2", TURN));
     reply_nth(&mut open, "turn/steer", 0, json!({"turnId": TURN}));
@@ -460,7 +552,7 @@ fn a_row_codex_names_after_its_turn_ended_is_started() {
     let mut open = Open::new(spec());
     open.running();
     open.prompt("p2");
-    open.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    open.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "interrupted"}}));
     assert_eq!(count(&open, "thread/queue/start"), 0, "no row is named yet");
     reply_nth(&mut open, "thread/queue/add", 0, json!({"queuedSubmission": {"id": "sub-p2"}}));
@@ -492,40 +584,17 @@ fn a_row_codex_drained_itself_before_the_start_is_not_run_twice() {
     assert_eq!(last(&open, "turn/start")["params"]["clientUserMessageId"], json!("p3"), "later sends still flow");
 }
 
-/// Codex refuses a steer into a turn that takes none, and the row goes back on the queue under a new id: a withdraw
-/// meanwhile waits for that id, never deletes the old one.
 #[test]
-fn a_withdraw_while_a_refused_steer_is_queued_again_deletes_the_new_row() {
-    let mut open = queued(&["p2"]);
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
+fn a_withdraw_of_a_refused_steer_on_the_queue_waits_for_its_row_id() {
+    let mut open = Open::new(spec());
+    open.running();
+    open.send("p2", Placement::Steer);
     let busy = json!({"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "review"}}});
     refuse_with(&mut open, "turn/steer", -32600, "the active turn cannot be steered", busy);
     open.input(DriverInput::Withdraw { prompt: pid("p2") });
-    assert_eq!(count(&open, "thread/queue/delete"), 1, "the old row is gone: wait for the new id");
-    reply_nth(&mut open, "thread/queue/add", 1, json!({"queuedSubmission": {"id": "sub-p2-again"}}));
-    assert_eq!(last(&open, "thread/queue/delete")["params"]["queuedSubmissionId"], json!("sub-p2-again"));
-    reply_nth(&mut open, "thread/queue/delete", 1, json!({"deleted": true}));
-    assert_eq!(open.events.iter().filter(|e| **e == staged("p2", PromptStage::Cancelled)).count(), 1);
-}
-
-/// A withdraw that reaches a row Send now is steering is honoured wherever the row is: off the queue it goes back
-/// instead of steering, and a steer Codex refuses does not queue it again.
-#[test]
-fn a_withdraw_while_send_now_steers_a_row_returns_it() {
-    let mut open = queued(&["p2"]);
-    open.input(DriverInput::SendNow);
-    open.input(DriverInput::Withdraw { prompt: pid("p2") });
+    assert_eq!(count(&open, "thread/queue/delete"), 0, "no id to delete yet");
+    reply_nth(&mut open, "thread/queue/add", 0, json!({"queuedSubmission": {"id": "sub-p2"}}));
+    assert_eq!(last(&open, "thread/queue/delete")["params"]["queuedSubmissionId"], json!("sub-p2"));
     reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
-    assert_eq!(count(&open, "turn/steer"), 0, "withdrawn before it steered");
     assert_eq!(open.events.iter().filter(|e| **e == staged("p2", PromptStage::Cancelled)).count(), 1);
-
-    let mut open = queued(&["p3"]);
-    open.input(DriverInput::SendNow);
-    reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
-    open.input(DriverInput::Withdraw { prompt: pid("p3") });
-    let busy = json!({"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "review"}}});
-    refuse_with(&mut open, "turn/steer", -32600, "the active turn cannot be steered", busy);
-    assert_eq!(count(&open, "thread/queue/add"), 1, "not queued again");
-    assert_eq!(open.events.iter().filter(|e| **e == staged("p3", PromptStage::Cancelled)).count(), 1);
 }

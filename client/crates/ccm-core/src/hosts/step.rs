@@ -205,11 +205,13 @@ impl<'a> Step<'a> {
     pub(super) fn queue_effects(&mut self, session: &SessionId, effects: Vec<QueueEffect>) {
         for effect in effects {
             match effect {
-                QueueEffect::Write { prompt, text, images, behind } => {
-                    self.input(session, "send", DriverInput::Prompt { prompt, text, images, behind })
+                QueueEffect::Write { prompt, text, images, place } => {
+                    self.input(session, "send", DriverInput::Prompt { prompt, text, images, place })
                 }
-                QueueEffect::Interrupt { for_prompts } => self.input(session, "stop", DriverInput::Interrupt { for_prompts }),
-                QueueEffect::SendNow => self.input(session, "send now", DriverInput::SendNow),
+                QueueEffect::Interrupt { for_prompts, cancel_steers, hold_queue } => {
+                    self.input(session, "stop", DriverInput::Interrupt { for_prompts, cancel_steers, hold_queue })
+                }
+                QueueEffect::Announce { prompt, stage } => self.note(session, ChatEvent::Prompt { prompt, stage }),
                 QueueEffect::Withdraw { prompt } => self.input(session, "withdraw", DriverInput::Withdraw { prompt }),
                 QueueEffect::ReturnToComposer { prompts, returned } => self.give_back(session, returned, prompts),
             }

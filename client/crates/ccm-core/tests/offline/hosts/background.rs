@@ -2,7 +2,7 @@
 //! session reads running, and the window and quit guards hold, until the background set empties or the host ends.
 
 use ccm_core::claude::Translator;
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
 use ccm_domain::session::{Provider, SessionId, SessionState};
 use ccm_domain::window::BlockReason;
 use ccm_domain::{CloseDecision, Event};
@@ -40,7 +40,7 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
     h.hosts.learn(&[row(&s, Provider::Claude, &h.work())]);
     let Some(user) = rec.stdin().find(|v| v["type"] == "user") else { panic!("background: no prompt") };
     let (prompt, text) = (PromptId(user["uuid"].as_str().unwrap_or_default().into()), user["message"]["content"].as_str());
-    h.chat(&s, MAIN, ChatCommand::Send { prompt, text: text.unwrap_or_default().into(), images: Vec::new() });
+    h.chat(&s, MAIN, ChatCommand::Send { prompt, text: text.unwrap_or_default().into(), images: Vec::new(), mode: SendMode::Queue });
     let host = next(&started);
 
     let mut t = Translator::new(&s, None);

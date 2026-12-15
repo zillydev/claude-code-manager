@@ -1,10 +1,10 @@
 //! A steer into a running Agy turn, on the installed CLI: agy hands the turn over at once but answers the steer only at
 //! its next model call (after the rest of a streaming reply, or after a running tool), writing its user step first. The
-//! steer waits as agy's (`Queued`) until that step is read, is taken in there (`Steered`, named by its own step), and
+//! steer, sent with ⌘Enter, waits as agy's (`Steering`) until that step is read, is taken in there (`Steered`, named by its own step), and
 //! a window draws it below everything the steered reply streamed and above its own reply, as the file holds them.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId, PromptStage};
+use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId, PromptStage, SendMode};
 use ccm_domain::backend::transcript::{Transcript, TurnKind};
 use ccm_domain::machines::host::ViewItem;
 
@@ -43,8 +43,8 @@ fn steer_into(name: &'static str, first: &str, ready: impl Fn(&ChatEvent) -> boo
     rig.chat_wait(from, "the turn underway", ready);
     rig.note_group();
     let sent = rig.mark();
-    let steered = rig.prompt(steer);
-    let (queued, _) = rig.chat_wait_at(sent, "the steer agy holds", staged(&steered, PromptStage::Queued));
+    let steered = rig.prompt_as(steer, SendMode::Steer);
+    let (queued, _) = rig.chat_wait_at(sent, "the steer agy holds", staged(&steered, PromptStage::Steering));
     let end = rig.turn_end(from);
     assert!(end.ok && !end.interrupted, "the turn failed: {:#?}", rig.chats(from));
     let (taken, _) = rig.chat_wait_at(sent, "the steer taken in", staged(&steered, PromptStage::Steered));

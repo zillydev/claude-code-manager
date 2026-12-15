@@ -23,7 +23,7 @@ fn a_hold_before_the_initialize_answer_lets_a_stop_cancel_the_unread_prompt() {
     let mut host = Host::replay("turn-reply", &hold(INIT_ANSWER, &release));
     let prompt = host.send("never read", false);
     let held = at_hold(&release);
-    host.input(DriverInput::Interrupt { for_prompts: Vec::new() });
+    host.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     drop(held);
     let events = host.until("the cancel", stage(&prompt, PromptStage::Cancelled));
     assert!(events.contains(&ChatEvent::Phase { phase: HostPhase::Live }), "{events:?}");
@@ -43,7 +43,7 @@ fn an_exit_code_before_the_result_is_a_crash_during_the_turn() {
     let exit = host.exit();
     assert!(!exit.closed && !exit.at_start && exit.during_turn, "{exit:?}");
     assert_eq!((exit.code, exit.stderr_tail), (Some(1), vec!["ccm-replay: exiting 1 on purpose".to_owned()]));
-    assert_eq!(host.driver.input(DriverInput::SendNow), Err(DriverError::Gone));
+    assert_eq!(host.driver.input(DriverInput::SetMode { mode: "plan".into() }), Err(DriverError::Gone));
 }
 
 #[test]

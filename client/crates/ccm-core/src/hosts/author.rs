@@ -82,19 +82,19 @@ impl Step<'_> {
         }
     }
 
-    /// Tells the windows each session's withdrawable prompts whenever its queue's list changes: ↑ takes back exactly
-    /// what the queue would withdraw (agy < 1.5's held prompts included).
+    /// Tells the windows each session's withdrawable prompts, and how many still wait to run as turns of their own,
+    /// whenever either changes: ↑ takes back exactly what the queue would withdraw.
     pub(super) fn sync_withdrawable(&mut self) {
         let mut changed = Vec::new();
         for (id, s) in &mut self.st.sessions {
-            let now = s.queue.withdrawable();
+            let now = (s.queue.withdrawable(), u32::try_from(s.queue.waiting_turns()).unwrap_or(u32::MAX));
             if now != s.withdrawable {
                 s.withdrawable.clone_from(&now);
                 changed.push((id.clone(), now));
             }
         }
-        for (session, prompts) in changed {
-            self.note(&session, ChatEvent::Withdrawable { prompts });
+        for (session, (prompts, waiting)) in changed {
+            self.note(&session, ChatEvent::Withdrawable { prompts, waiting });
         }
     }
 

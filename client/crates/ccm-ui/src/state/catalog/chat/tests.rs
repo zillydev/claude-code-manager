@@ -290,7 +290,7 @@ fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
     let (Some(main), Some(other)) = (main, other) else { panic!("keys") };
     data.chat_mut(&sid("s")).live.sent(pid("p1"), "later".into(), Vec::new(), true);
     data.absorb(at(0, 1, ChatEvent::Prompt { prompt: pid("p1"), stage: PromptStage::Queued }));
-    data.absorb(at(0, 2, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
+    data.absorb(at(0, 2, ChatEvent::Withdrawable { prompts: vec![pid("p1")], waiting: 1 }));
     let chat = data.chat_mut(&sid("s"));
     assert!(chat.claim(&pid("p1"), &main, false), "the first ask");
     assert!(!chat.claim(&pid("p1"), &other, true), "a second window's ask meets the first");
@@ -299,7 +299,7 @@ fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
     for (seq, stage) in [(3, PromptStage::Started), (4, PromptStage::Queued)] {
         data.absorb(at(0, seq, ChatEvent::Prompt { prompt: pid("p1"), stage }));
     }
-    data.absorb(at(0, 5, ChatEvent::Withdrawable { prompts: vec![pid("p1")] }));
+    data.absorb(at(0, 5, ChatEvent::Withdrawable { prompts: vec![pid("p1")], waiting: 1 }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert_eq!(chat.withdrawable(), [pid("p1")], "taken, then put back: the user's to ask for again");
 }

@@ -174,7 +174,7 @@ fn a_stop_cancels_a_prompt_still_waiting_for_a_model_change() {
     let mut t = opened("1.5.27");
     input(&mut t, DriverInput::SetModel { model: Some("gemini-4-carbon".into()) });
     input(&mut t, prompt("p1", "hi"));
-    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new() });
+    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
     assert!(stop.events.iter().any(|e| matches!(e, ChatEvent::Prompt { stage: PromptStage::Cancelled, .. })), "{:?}", stop.events);
     assert_eq!(prompts_sent(&model_set(&mut t, 3, "gemini-4-carbon", Some("high"))), 0, "the cancelled prompt never goes");
 }

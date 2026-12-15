@@ -203,7 +203,7 @@ fn send_now_names_what_each_provider_does_mid_turn() {
         assert!(r.effects.contains(&Effect::Host(HostCmd::Send {
             session: s.clone(),
             prompt: "urgent".into(),
-            now: true,
+            mode: now.mode(),
             model: None,
             effort: None
         })));

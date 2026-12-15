@@ -1,12 +1,12 @@
 //! Codex on the installed `codex app-server`, in a sandbox `CODEX_HOME` signed in by a copy of the user's access token
 //! alone (`live_sandbox`): a model and an effort picked before the first send are what the rollout's turn runs on
 //! (`ultra` and `persistent` included), an approval asked with Auto-approve off is answered from its card, a prompt sent mid-turn queues
-//! and drains as a turn of its own while ⌃Enter steers the running turn with the rows queued ahead of it, and a finished
+//! and drains as a turn of its own while ⌘Enter steers the running turn straight away, and a finished
 //! reply forks into the thread Codex mints while Delete moves the parent to Codex's archive, and a new session is named
 //! by a hostless Claude into Codex's own `session_index.jsonl` without the user. Without a Codex sign-in (no `codex`,
 //! or none in `~/.codex`) `live_sandbox::tally` skips each test and says so.
 
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, PromptStage, RunState};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, PromptStage, RunState, SendMode};
 use ccm_domain::backend::request::{PermissionKind, RequestAnswer, RequestBody};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider};
@@ -121,24 +121,21 @@ pub fn queue_and_steer() {
 
     let queued = rig.prompt("Reply with exactly: bee");
     staged(&mut rig, from, &queued, PromptStage::Queued);
-    let steered = rig.prompt("Also say: sea");
-    rig.chat(ChatCommand::SendNow { prompt: Some(steered.clone()) });
-    staged(&mut rig, from, &queued, PromptStage::Steered);
+    let steered = rig.prompt_as("Also say: sea", SendMode::Steer);
+    staged(&mut rig, from, &steered, PromptStage::Steering);
     staged(&mut rig, from, &steered, PromptStage::Steered);
-    let next = rig.prompt("Reply with exactly: dee");
-    staged(&mut rig, from, &next, PromptStage::Queued);
 
     let end = rig.turn_end(from);
     assert!(end.ok && !end.interrupted, "the steered turn failed: {:#?}", rig.chats(from));
     rig.note_group();
-    staged(&mut rig, end.at, &next, PromptStage::Started);
+    staged(&mut rig, end.at, &queued, PromptStage::Started);
     let drained = rig.turn_end(end.at + 1);
     assert!(drained.ok, "the drained turn failed: {:#?}", rig.chats(end.at));
-    let transcript = rig.transcript(1, "every prompt and the drained reply", |t| answered(t, "Reply with exactly: dee", "dee"));
-    for text in ["Reply with exactly: bee", "Also say: sea", "Reply with exactly: dee"] {
+    let transcript = rig.transcript(1, "every prompt and the drained reply", |t| answered(t, "Reply with exactly: bee", "bee"));
+    for text in ["Reply with exactly: bee", "Also say: sea"] {
         assert_eq!(asked(&transcript, text), 1, "{text:?} is asked once: {:#?}", transcript.turns);
     }
-    eprintln!("live: codex steered two prompts into a running turn and drained a third as its own turn");
+    eprintln!("live: codex took a steer into a running turn and drained a queued prompt as its own turn");
     rig.finish();
 }
 

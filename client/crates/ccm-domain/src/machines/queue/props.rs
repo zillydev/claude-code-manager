@@ -1,17 +1,17 @@
-//! Random interleavings of user inputs and CLI events, for Claude, for Agy before and from 1.5.0 and for Codex with
-//! and without `thread/queue/*`, through `Queue::apply`, against a model CLI that only ever speaks of prompts it was
-//! written. Every invariant is checked after every step. The model Agy holds what it is written until its session
-//! opens, and works detached or asks on a card with no prompt RPC open, so a Stop there gets no `TurnEnded`. The model
-//! Codex queues what it is written behind, steers a waiting prompt into the running turn, starts one as a turn of its
-//! own (its queue draining), cancels one a withdraw took off its queue, drops a steer a stopped turn never showed, and
-//! may say mid-run that it has no queue.
+//! Random interleavings of user inputs in every send mode and CLI events, for Claude, for Agy before and from 1.5.0
+//! and for Codex with and without `thread/queue/*`, through `Queue::apply`, against a model CLI that only ever speaks
+//! of prompts it was written. Every invariant is checked after every step. The model Agy holds what it is written until
+//! its session opens, and works detached or asks on a card with no prompt RPC open, so a Stop there gets no
+//! `TurnEnded`. The model Claude cancels the steers it holds on an interrupt that asks it to. The model Codex queues a
+//! queue row, steers a steer into the running turn, starts a row as a turn of its own (its queue draining), cancels one
+//! a withdraw took off its queue, drops a steer a stopped turn never showed, and may say mid-run that it has no queue.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 
 use super::*;
-use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, RunState};
+use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, RunState, SendMode};
 
 mod checks;
 mod cli;
@@ -29,23 +29,24 @@ enum Cli {
 enum Op {
     Submit {
         blank: bool,
+        mode: SendMode,
     },
     /// More prompts in a row than a Stop names.
     Flood,
     SendNow,
-    Arm(usize),
     Withdraw(usize),
     Stop,
     Edit(usize),
     Close,
     Quit,
-    /// Claude queues the n-th prompt written and not yet heard of (it says `queued` for every prompt it reads).
+    /// The CLI says it holds the n-th prompt written and not yet heard of (Claude says it of every prompt it reads):
+    /// `Steering` for a steer, else `Queued`.
     CliQueue(usize),
     /// The CLI starts (or Agy steers in) the n-th waiting prompt.
     CliStart(usize),
     /// The CLI takes every waiting prompt into the turn at once (Claude at a tool's end, or merged at a turn's start).
     CliTakeAll,
-    /// Claude puts a started prompt written behind back in its queue.
+    /// Claude puts a started steer back in its queue.
     CliPutBack(usize),
     /// Claude cancels the n-th prompt it holds (a withdraw's answer, a failed turn); Agy cancels only at a turn's end.
     CliCancel(usize),
@@ -54,7 +55,8 @@ enum Op {
         interrupted: bool,
     },
     CliIdle,
-    /// Claude runs a turn of its own (a background task's end) with no prompt of ours: running, a stream, `TurnEnded`.
+    /// The CLI runs a turn of its own (Claude's background task's end, a row Codex drains) with no prompt of ours:
+    /// running, a stream, `TurnEnded`.
     CliOwnTurn,
     CliExit,
     /// Agy's `session/new|resume` replied: it takes the prompts written so far, in order.
@@ -82,14 +84,22 @@ enum Wire {
 struct Written {
     id: PromptId,
     wire: Wire,
-    behind: bool,
+    place: Placement,
+}
+
+impl Written {
+    fn behind(&self) -> bool {
+        !self.place.starts_turn()
+    }
 }
 
 struct Harness {
     agy: bool,
     codex: bool,
-    /// The CLI takes a prompt written behind: always Claude, Agy that steers, Codex with a queue.
+    /// The CLI takes a steer into the running turn: Claude, Agy that steers, Codex.
     steers: bool,
+    /// The CLI keeps its own queue: Codex with `thread/queue/*`.
+    queues: bool,
     q: Queue,
     // The model CLI.
     written: Vec<Written>,
@@ -102,14 +112,14 @@ struct Harness {
     card: bool,
     /// Agy: detached work runs.
     detached: bool,
-    /// Agy: an interrupt was written; it waits for a `TurnEnded` while a prompt RPC is open.
+    /// An interrupt was written that the client waits out: Agy's while a prompt RPC is open, an Interrupt's while a turn
+    /// runs or a prompt is on its way.
     cancel_sent: bool,
     /// What the CLI says about an input, heard once the input's own effects are carried out.
     later: Vec<ChatEvent>,
-    /// The input being applied is the user's Send now or ⌃Enter, not a CLI event.
-    user_send_now: bool,
     // The ledger.
     submitted: Vec<(PromptId, String)>,
+    modes: BTreeMap<PromptId, SendMode>,
     ever_written: BTreeSet<PromptId>,
     consumed: BTreeSet<PromptId>,
     returned: Vec<PromptId>,
@@ -121,12 +131,13 @@ impl Harness {
         let (caps, agy, steers) = match cli {
             Cli::Claude => (Capabilities::claude(), false, true),
             Cli::Agy(_, steers) => (Capabilities::agy(None), true, steers),
-            Cli::Codex(queues) => (Capabilities::codex(), false, queues),
+            Cli::Codex(_) => (Capabilities::codex(), false, true),
         };
         let mut h = Harness {
             agy,
             codex: matches!(cli, Cli::Codex(_)),
             steers,
+            queues: matches!(cli, Cli::Codex(_)),
             q: Queue::new(caps),
             written: Vec::new(),
             running: false,
@@ -137,8 +148,8 @@ impl Harness {
             detached: false,
             cancel_sent: false,
             later: Vec::new(),
-            user_send_now: false,
             submitted: Vec::new(),
+            modes: BTreeMap::new(),
             ever_written: BTreeSet::new(),
             consumed: BTreeSet::new(),
             returned: Vec::new(),
@@ -171,9 +182,9 @@ impl Harness {
         self.feed(ChatEvent::Prompt { prompt: id, stage });
     }
 
-    /// Codex says it has no queue: what it holds stays its own, later prompts wait for the turn's end.
+    /// Codex says it has no queue: what it holds stays its own, later queued prompts wait for the turn's end.
     fn no_queue(&mut self) {
-        self.steers = false;
+        self.queues = false;
         let info = ChatInfo { provider: Provider::Codex, mid_turn: Some(false), ..ChatInfo::default() };
         self.feed(ChatEvent::Info { info });
     }
@@ -184,7 +195,7 @@ impl Harness {
 
     /// A turn runs or its first prompt is on its way.
     fn turn_running(&self) -> bool {
-        self.running || self.written.iter().any(|w| w.wire != Wire::Started && !w.behind)
+        self.running || self.written.iter().any(|w| w.wire != Wire::Started && !w.behind())
     }
 
     fn cli_turn_active(&self) -> bool {
@@ -196,9 +207,10 @@ impl Harness {
         self.agy && self.open && (self.running || self.written.iter().any(|w| w.wire != Wire::Started))
     }
 
-    /// Agy's cancel waits for a reply.
+    /// The client waits out a cancel: Agy's for its prompt RPC's reply, an Interrupt's for the stopped turn's end.
     fn awaiting_end(&self) -> bool {
-        self.cancel_sent && self.rpc_open()
+        let open = if self.agy { self.rpc_open() } else { self.running || self.written.iter().any(|w| w.wire != Wire::Started) };
+        self.cancel_sent && open
     }
 
     fn pick(&self, n: usize, keep: impl Fn(&Written) -> bool) -> Option<usize> {
@@ -228,31 +240,22 @@ impl Harness {
         let closed = self.agy && !self.open;
         let chosen = |n: usize| (!self.submitted.is_empty()).then(|| self.submitted[n % self.submitted.len()].0.clone());
         match *op {
-            Op::Submit { blank } => {
+            Op::Submit { blank, mode } => {
                 let n = self.submitted.len();
                 let (id, text) = (PromptId(format!("q{n}")), if blank { "  ".to_string() } else { format!("p{n}") });
                 self.submitted.push((id.clone(), text.clone()));
+                self.modes.insert(id.clone(), mode);
                 self.draft.clear();
                 let images = images_of(&id, &text);
-                self.input(QueueInput::Submit { prompt: id, text, images });
+                self.input(QueueInput::Submit { prompt: id, text, images, mode });
             }
             Op::Flood => {
-                for _ in 0..=STOP_NAMES {
-                    self.step(&Op::Submit { blank: false });
+                for n in 0..=STOP_NAMES {
+                    let mode = if n % 2 == 0 { SendMode::Steer } else { SendMode::Queue };
+                    self.step(&Op::Submit { blank: false, mode });
                 }
             }
-            Op::SendNow => {
-                self.user_send_now = true;
-                self.input(QueueInput::SendNow);
-                self.user_send_now = false;
-            }
-            Op::Arm(n) => {
-                if let Some(prompt) = chosen(n) {
-                    self.user_send_now = true;
-                    self.input(QueueInput::Arm { prompt });
-                    self.user_send_now = false;
-                }
-            }
+            Op::SendNow => self.input(QueueInput::SendNow),
             Op::Withdraw(n) => {
                 if let Some(prompt) = chosen(n) {
                     self.input(QueueInput::Withdraw { prompt });
@@ -289,7 +292,7 @@ impl Harness {
             }
             Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
             Op::CliSteerLost(n) if self.codex && self.running => {
-                let Some(i) = self.pick(n, |w| w.wire == Wire::Queued && w.behind) else { return };
+                let Some(i) = self.pick(n, |w| w.wire != Wire::Started && w.place == Placement::Steer) else { return };
                 let w = self.written.remove(i);
                 self.end_turn(true);
                 self.stage(w.id, PromptStage::Cancelled);
@@ -297,7 +300,8 @@ impl Harness {
             Op::CliQueue(n) if !self.agy => {
                 let Some(i) = self.pick(n, |w| w.wire == Wire::Sent) else { return };
                 self.written[i].wire = Wire::Queued;
-                self.stage(self.written[i].id.clone(), PromptStage::Queued);
+                let said = if self.written[i].place == Placement::Steer { PromptStage::Steering } else { PromptStage::Queued };
+                self.stage(self.written[i].id.clone(), said);
             }
             Op::CliStart(n) => {
                 if let Some(i) = self.pick(n, |w| w.wire != Wire::Started) {
@@ -310,12 +314,12 @@ impl Harness {
                 }
             }
             Op::CliPutBack(n) if !self.agy && !self.codex && self.running => {
-                let Some(i) = self.pick(n, |w| w.wire == Wire::Started && w.behind) else { return };
+                let Some(i) = self.pick(n, |w| w.wire == Wire::Started && w.place == Placement::Steer) else { return };
                 let id = self.written[i].id.clone();
                 self.written[i].wire = Wire::Queued;
                 self.consumed.remove(&id);
                 self.turn.retain(|t| t != &id);
-                self.stage(id, PromptStage::Queued);
+                self.stage(id, PromptStage::Steering);
             }
             Op::CliCancel(n) if !self.agy => {
                 let Some(i) = self.pick(n, |_| true) else { return };
@@ -323,7 +327,15 @@ impl Harness {
                 if w.wire != Wire::Started {
                     self.turn.retain(|t| t != &w.id);
                 }
-                self.stage(w.id, PromptStage::Cancelled);
+                // Codex refusing a turn's start also gives back the steers that waited for its id.
+                let refused = self.codex && w.place.starts_turn() && w.wire != Wire::Started && !self.running;
+                let mut dropped = vec![w.id];
+                while let Some(i) = self.pick(0, |s| refused && s.place == Placement::Steer && s.wire != Wire::Started) {
+                    dropped.push(self.written.remove(i).id);
+                }
+                for id in dropped {
+                    self.stage(id, PromptStage::Cancelled);
+                }
             }
             Op::CliStream if self.running => self.feed(ChatEvent::StreamStart {
                 message_id: "m".into(),
@@ -348,7 +360,17 @@ impl Harness {
                     prompts: Vec::new(),
                     settles_each: false,
                 });
+                // Any turn's end settles an Interrupt's cancel, though the turn was the CLI's own.
+                self.cancel_sent = false;
+                // Codex drops a steer the turn never showed, after its end.
+                let mut dropped = Vec::new();
+                while let Some(i) = self.pick(0, |w| self.codex && w.place == Placement::Steer && w.wire != Wire::Started) {
+                    dropped.push(self.written.remove(i).id);
+                }
                 self.feed(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
+                for id in dropped {
+                    self.stage(id, PromptStage::Cancelled);
+                }
                 if !self.turn_open {
                     self.turn.clear();
                 }
@@ -373,11 +395,10 @@ impl Harness {
 fn op() -> impl Strategy<Value = Op> {
     let n = 0..8usize;
     prop_oneof![
-        4 => Just(Op::Submit { blank: false }),
-        1 => Just(Op::Submit { blank: true }),
+        6 => mode().prop_map(|mode| Op::Submit { blank: false, mode }),
+        1 => mode().prop_map(|mode| Op::Submit { blank: true, mode }),
         1 => Just(Op::Flood),
         1 => Just(Op::SendNow),
-        1 => n.clone().prop_map(Op::Arm),
         1 => n.clone().prop_map(Op::Withdraw),
         2 => Just(Op::Stop),
         1 => n.clone().prop_map(Op::Edit),
@@ -397,6 +418,10 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::CliNoQueue),
         1 => n.prop_map(Op::CliSteerLost),
     ]
+}
+
+fn mode() -> impl Strategy<Value = SendMode> {
+    prop_oneof![3 => Just(SendMode::Queue), 2 => Just(SendMode::Steer), 1 => Just(SendMode::Interrupt)]
 }
 
 fn cli() -> impl Strategy<Value = Cli> {

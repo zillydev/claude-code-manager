@@ -39,7 +39,7 @@ fn a_send_or_answer_from_another_window_reaches_the_host_and_moves_its_home_and_
     h.cmd(Command::WindowFocused { key: OTHER.into() });
     assert_eq!(home(&mut h, &s).as_deref(), Some(MAIN), "peeking from another window leaves the badge on its Space");
 
-    h.send(&s, OTHER, "from elsewhere");
+    h.steer(&s, OTHER, "from elsewhere");
     assert!(started.try_recv().is_err(), "one host per session app-wide");
     assert_eq!(host.prompts().len(), 2, "the other window's send reaches the host");
     assert!(h.refusals(&s).is_empty(), "{:?}", h.refusals(&s));

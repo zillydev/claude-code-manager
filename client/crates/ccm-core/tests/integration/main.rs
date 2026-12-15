@@ -11,6 +11,7 @@ mod background;
 mod codex;
 mod fork;
 mod handshake;
+mod interrupt;
 mod levels;
 #[path = "../shared/live_sandbox.rs"]
 mod live_sandbox;
@@ -57,6 +58,8 @@ live! {
     codex_runs_the_picked_model_at_persistent => codex::model_and_effort("persistent");
     codex_answers_an_approval_from_its_card => codex::approval_answered();
     codex_queues_and_steers_prompts_sent_mid_turn => codex::queue_and_steer();
+    codex_interrupts_a_turn_and_runs_ahead_of_its_queue => interrupt::codex();
+    claude_interrupts_a_turn_runs_ahead_of_the_queue_and_never_loses_a_taken_steer => interrupt::claude();
     codex_forks_a_finished_reply_and_archives_its_parent => codex::fork_and_archive();
     claude_forks_a_slash_command_whole_and_resumes_the_fork => fork::at_a_command();
     claude_titles_a_new_session_while_its_first_turn_runs => title::titled_while_the_first_turn_runs();

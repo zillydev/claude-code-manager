@@ -95,7 +95,7 @@ impl State {
 
     /// The first queue row's Send now: the reply stops so the queue runs.
     pub fn queue_send_now(&mut self) {
-        self.send_chat(ChatCommand::SendNow { prompt: None });
+        self.send_chat(ChatCommand::SendNow);
     }
 
     /// A key on `prompt`'s queue row while it has focus: ↑/↓ move to the row before or after it, and after a Withdraw

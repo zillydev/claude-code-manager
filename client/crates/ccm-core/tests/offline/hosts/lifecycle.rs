@@ -49,7 +49,7 @@ fn a_host_spawns_on_the_first_send_only_and_every_send_after_reaches_it() {
     assert_eq!(host.prompts(), [("one".to_string(), false)]);
     assert!(h.chats(&s).contains(&ChatEvent::Phase { phase: HostPhase::Starting }));
 
-    h.send(&s, MAIN, "two");
+    h.steer(&s, MAIN, "two");
     assert!(started.try_recv().is_err(), "one host per session app-wide");
     assert_eq!(host.prompts().len(), 2, "a later send reaches the same host");
     let activity = h.hosts.activity();

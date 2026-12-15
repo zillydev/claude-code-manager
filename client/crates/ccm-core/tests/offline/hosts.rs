@@ -27,7 +27,9 @@ use ccm_core::agy::steps::conversation_db;
 use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{HostStores, Hosts, Launch};
 use ccm_core::persist::{InfoStore, PendingStore, ReturnedStore};
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, ModelChoice, PromptId, ReturnedPrompt};
+use ccm_domain::backend::chat::{
+    ChatCommand, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, ModelChoice, PromptId, ReturnedPrompt, SendMode,
+};
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use ccm_domain::{Command, Event};
 
@@ -133,8 +135,17 @@ impl Harness {
     }
 
     pub fn send(&mut self, session: &SessionId, window: &str, text: &str) -> PromptId {
+        self.send_as(session, window, text, SendMode::Queue)
+    }
+
+    /// ⌘Enter: a steer into the running turn.
+    pub fn steer(&mut self, session: &SessionId, window: &str, text: &str) -> PromptId {
+        self.send_as(session, window, text, SendMode::Steer)
+    }
+
+    pub fn send_as(&mut self, session: &SessionId, window: &str, text: &str, mode: SendMode) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
-        self.chat(session, window, ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() });
+        self.chat(session, window, ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new(), mode });
         prompt
     }
 

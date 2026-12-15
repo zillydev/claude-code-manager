@@ -128,9 +128,13 @@ fn the_snapshot_names_the_withdrawable_prompts_and_a_failure_carries_its_texts()
     host.say(taken(&one));
     host.say(ChatEvent::Run { run: RunState::Running });
     let two = h.send(&s, MAIN, "two");
-    assert!(snapshot(&mut h, &s).withdrawable.is_empty(), "still sending");
-    host.say(ChatEvent::Prompt { prompt: two.clone(), stage: PromptStage::Queued });
-    assert_eq!(snapshot(&mut h, &s).withdrawable, [two]);
+    let held = snapshot(&mut h, &s);
+    assert_eq!(held.withdrawable, std::slice::from_ref(&two), "the client holds it until the turn ends");
+    assert_eq!(held.prompts.iter().find(|p| p.prompt == two).map(|p| p.stage), Some(PromptStage::Queued));
+    let steer = h.steer(&s, MAIN, "three");
+    let steering = snapshot(&mut h, &s);
+    assert_eq!(steering.withdrawable, [two], "a steer is never given back on request");
+    assert_eq!(steering.prompts.iter().find(|p| p.prompt == steer).map(|p| p.stage), Some(PromptStage::Steering));
 
     let failure = TurnFailure {
         kind: "server_error".into(),

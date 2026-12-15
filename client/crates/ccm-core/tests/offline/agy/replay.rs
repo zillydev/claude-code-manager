@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use ccm_core::agy::{FORBIDDEN_MODES, Translator};
-use ccm_core::driver::DriverInput;
+use ccm_core::driver::{DriverInput, Placement};
 use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, split_level};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{
@@ -62,9 +62,10 @@ pub(super) fn replay(name: &str, proc: &str, resume: bool) -> Replayed {
                 "session/prompt" => {
                     let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string();
                     let prompt = PromptId(format!("p{}", msg["id"]));
-                    Some(DriverInput::Prompt { prompt, text, images: Vec::new(), behind: t.in_turn() })
+                    let place = if t.in_turn() { Placement::Steer } else { Placement::Turn };
+                    Some(DriverInput::Prompt { prompt, text, images: Vec::new(), place })
                 }
-                "session/cancel" => Some(DriverInput::Interrupt { for_prompts: Vec::new() }),
+                "session/cancel" => Some(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }),
                 "session/set_model" => Some(DriverInput::SetModel { model: msg["params"]["modelId"].as_str().map(str::to_string) }),
                 "session/set_config_option" => Some(DriverInput::SetEffort { effort: msg["params"]["value"].as_str().map(str::to_string) }),
                 "session/set_mode" => Some(DriverInput::SetMode { mode: msg["params"]["modeId"].as_str().unwrap_or_default().into() }),
@@ -179,7 +180,7 @@ fn a_recorded_session_replays_turn_by_turn() {
     assert!(ends[3].2.as_deref().is_some_and(|t| t.ends_with("steered")), "{:?}", ends[3]);
     assert_eq!((ends[4].0, ends[4].1), (true, true), "the cancel");
     let staged = |stage: PromptStage| run.events.iter().filter(|e| matches!(e, ChatEvent::Prompt { stage: s, .. } if *s == stage)).count();
-    assert_eq!((staged(PromptStage::Queued), staged(PromptStage::Steered)), (1, 0), "the wire alone never takes a steer in");
+    assert_eq!((staged(PromptStage::Steering), staged(PromptStage::Steered)), (1, 0), "the wire alone never takes a steer in");
     assert!(!run.events.iter().any(|e| matches!(e, ChatEvent::Detached { .. })), "every update came with a prompt in flight");
     let cards: Vec<_> = run.events.iter().filter_map(|e| if let ChatEvent::Request { card } = e { Some(card) } else { None }).collect();
     assert_eq!(cards.len(), 1);

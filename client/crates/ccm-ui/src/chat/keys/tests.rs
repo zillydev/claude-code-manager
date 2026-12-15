@@ -1,6 +1,7 @@
 //! The chat pane's key tables, input → expected: the box, a waiting card, the dock's menus and the queue tray's rows.
 
 use ccm_domain::Provider;
+use ccm_domain::backend::chat::SendMode;
 use ccm_domain::machines::focus::escape::{KeyFocus, StopChord};
 use ccm_domain::machines::request::CardKey;
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
@@ -54,7 +55,7 @@ fn composer_keys_send_break_lines_and_recall() {
 }
 
 #[test]
-fn queue_keys_take_back_and_send_now() {
+fn queue_keys_take_back_steer_interrupt_and_send_now() {
     let cx = |running, queued, request| QueueCtx { running, queued, request };
     let k = |key: Key, mods: Mods, empty: bool, c: QueueCtx| queue_key(&press(&ev(key, mods)), empty, c);
     assert_eq!(k(Key::Up, NONE, true, cx(true, 2, false)), Some(QueueKey::TakeBack));
@@ -71,18 +72,24 @@ fn queue_keys_take_back_and_send_now() {
     }
     let up = ev(Key::Up, NONE);
     assert_eq!(queue_key(&ime(&up), true, cx(true, 2, false)), None);
-    assert_eq!(k(Key::Enter, CTRL, false, cx(true, 0, false)), Some(QueueKey::SubmitSendNow));
-    assert_eq!(k(Key::Enter, CTRL, true, cx(true, 1, false)), Some(QueueKey::SendNow));
+    let interrupt = Some(QueueKey::Submit(SendMode::Interrupt));
+    assert_eq!(k(Key::Enter, CTRL, false, cx(true, 0, false)), interrupt);
+    assert_eq!(k(Key::Enter, CMD, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Steer)));
+    assert_eq!(k(Key::Enter, Mods { logo: true, ..NONE }, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Steer)));
+    assert_eq!(k(Key::Enter, CTRL, true, cx(true, 1, false)), Some(QueueKey::SendNow), "an empty box: the oldest queued runs now");
     assert_eq!(k(Key::Enter, CTRL, true, cx(true, 0, false)), None);
+    assert_eq!(k(Key::Enter, CMD, true, cx(true, 1, false)), None, "nothing to steer with");
     let ctrl_enter = ev(Key::Enter, CTRL);
     assert_eq!(queue_key(&ime(&ctrl_enter), false, cx(true, 1, false)), None);
-    for mods in [CMD, Mods { alt: true, ..CTRL }, Mods { shift: true, ..CTRL }, NONE] {
+    for mods in [Mods { ctrl: true, ..CMD }, Mods { alt: true, ..CTRL }, Mods { shift: true, ..CTRL }, Mods { shift: true, ..CMD }, NONE] {
         assert_eq!(k(Key::Enter, mods, false, cx(true, 1, false)), None, "{mods:?}");
     }
     for (empty, queued) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
-        assert_eq!(k(Key::Enter, CTRL, empty, cx(true, queued, true)), Some(QueueKey::Swallow), "a waiting card owns the text");
+        for mods in [CTRL, CMD] {
+            assert_eq!(k(Key::Enter, mods, empty, cx(true, queued, true)), Some(QueueKey::Swallow), "a waiting card owns the text");
+        }
     }
-    assert_eq!(k(Key::Enter, CTRL, false, cx(false, 0, false)), Some(QueueKey::Submit));
+    assert_eq!(k(Key::Enter, CTRL, false, cx(false, 0, false)), interrupt, "idle, it starts a turn as any send does");
     assert_eq!(k(Key::Enter, CTRL, true, cx(false, 1, false)), None);
     for key in [text("a"), Key::Escape, Key::Tab, text(" "), Key::Backspace] {
         assert_eq!(k(key, NONE, true, cx(true, 1, false)), None);
@@ -96,8 +103,9 @@ fn request_keys_send_through_the_lock_and_never_pick_from_digits() {
     assert_eq!(k(Key::Enter, NONE, "2"), Some(RequestKey::Enter), "a number is text, sent as the answer");
     assert_eq!(k(Key::Enter, NONE, "/model opus"), Some(RequestKey::Enter));
     assert_eq!(k(Key::Enter, CTRL, "teal"), Some(RequestKey::Waiting));
+    assert_eq!(k(Key::Enter, CMD, "teal"), Some(RequestKey::Waiting), "⌘Enter never steers past the card");
     assert_eq!(k(Key::Enter, CTRL, " "), None, "a blank ⌃Enter goes on to the queue, which swallows it");
-    for mods in [SHIFT, ALT, CMD] {
+    for mods in [SHIFT, ALT] {
         assert_eq!(k(Key::Enter, mods, "x"), None);
     }
     for (key, card) in [

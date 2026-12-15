@@ -134,7 +134,7 @@ impl State {
         self.sync_secret_box();
     }
 
-    /// The queue's layer: take-back on ↑, and ⌃Enter's Send now.
+    /// The queue's layer: take-back on ↑, ⌘Enter's steer, ⌃Enter's interrupt and, in an empty box, its Send now.
     fn queue_press(&mut self, p: &Press) -> Option<bool> {
         let chat = self.chat();
         let cx = QueueCtx {
@@ -142,19 +142,15 @@ impl State {
             queued: chat.map_or(0, |c| c.withdrawable().len()),
             request: chat.is_some_and(|c| !c.lock.may_close_idle()),
         };
-        match queue_key(p, self.chat.draft.text.trim().is_empty(), cx)? {
+        match queue_key(p, !self.box_has_content(), cx)? {
             QueueKey::TakeBack => Some(self.take_back()),
             QueueKey::Swallow => Some(true),
-            QueueKey::SubmitSendNow => {
-                self.send_now(true);
-                Some(true)
-            }
-            QueueKey::Submit => {
-                self.submit(false);
+            QueueKey::Submit(mode) => {
+                self.submit_as(mode, false);
                 Some(true)
             }
             QueueKey::SendNow => {
-                self.send_now(false);
+                self.queue_send_now();
                 Some(true)
             }
         }

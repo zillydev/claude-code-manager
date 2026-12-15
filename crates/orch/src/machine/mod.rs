@@ -18,6 +18,7 @@ mod wait;
 
 use std::collections::BTreeMap;
 
+use ccm_domain::backend::chat::SendMode;
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::session::Provider;
 
@@ -117,10 +118,11 @@ pub enum HostCmd {
         env: Vec<(String, String)>,
         prompt: String,
     },
+    /// A prompt to a warm host, sent as `mode` says should a turn run.
     Send {
         session: String,
         prompt: String,
-        now: bool,
+        mode: SendMode,
         model: Option<String>,
         effort: Option<String>,
     },

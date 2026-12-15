@@ -16,7 +16,7 @@ use std::time::Duration;
 use ccm_core::hosts::{HostStores, Hosts};
 use ccm_core::persist::{ConfigDir, ReturnedStore};
 use ccm_core::real::{APP_OWNER, EnvRoots, LoginEnv, RealConfig, host_kit, wall_clock};
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, SendMode};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
 use claude_code_manager_core::session::reader::{Kind, address};
@@ -173,6 +173,7 @@ impl Live {
             prompt: PromptId("app".into()),
             text: "from the app".into(),
             images: Vec::new(),
+            mode: SendMode::Queue,
         };
         hosts.handle(Command::Chat {
             session: id,

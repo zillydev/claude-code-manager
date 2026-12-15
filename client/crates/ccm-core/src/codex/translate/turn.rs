@@ -5,6 +5,7 @@
 use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage, RunState, TurnFailure};
 use serde_json::Value;
 
+use super::queue::Row;
 use super::{Output, Translator, stage};
 use crate::codex::rpc::RpcError;
 use crate::util::str_at;
@@ -27,13 +28,28 @@ pub(in crate::codex) struct Turn {
     pub(super) interrupting: bool,
     /// Output tokens over its responses.
     pub(super) tokens: u64,
-    /// A Send now came before the turn had an id: it steers once it has one.
-    pub(super) steer_asked: bool,
+    /// Steers sent before `turn/start` named the turn: each goes as `turn/steer` once it has an id.
+    pub(super) waiting: Vec<Row>,
+    /// Its stop makes way for an Interrupt's prompt: Codex's queue stays paused until that prompt's turn ends.
+    pub(super) hold_queue: bool,
+    /// An Interrupt's prompt started it with another still to follow: the queue stays paused past its end.
+    pub(super) ahead: bool,
 }
 
 impl Turn {
     pub(super) fn new(id: Option<String>, prompts: Vec<(PromptId, String)>) -> Turn {
-        Turn { id, prompts, steered: Vec::new(), answer: None, failed: false, interrupting: false, tokens: 0, steer_asked: false }
+        Turn {
+            id,
+            prompts,
+            steered: Vec::new(),
+            answer: None,
+            failed: false,
+            interrupting: false,
+            tokens: 0,
+            waiting: Vec::new(),
+            hold_queue: false,
+            ahead: false,
+        }
     }
 
     fn ids(&self) -> Vec<PromptId> {
@@ -64,16 +80,25 @@ impl Translator {
                     turn.id = result.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned);
                 }
                 self.stop_if_asked(out);
-                self.steer_if_asked(out);
+                self.steer_waiting(out);
             }
             Err(err) => {
                 let Some(turn) = self.turn.take() else { return };
+                let ahead = turn.ahead;
                 out.events.push(failure("invalid_request", None, err.message, turn.ids(), turn.texts()));
                 out.events.push(ChatEvent::TurnEnded { ok: false, interrupted: false, local: false, text: None });
-                // Codex wrote nothing of a turn it refused: the notice's Edit gives the text back.
+                // Codex wrote nothing of a turn it refused: the notice's Edit gives the text back, and its steers go back.
                 out.events.extend(turn.ids().into_iter().map(|p| stage(p, PromptStage::Cancelled)));
+                out.events.extend(turn.waiting.into_iter().map(|r| stage(r.prompt, PromptStage::Cancelled)));
                 out.events.push(ChatEvent::Run { run: RunState::Idle });
                 self.activity(out, None, 0);
+                // An Interrupt's turn Codex refused never runs: the queue it paused runs, unless another is to follow.
+                if !ahead
+                    && std::mem::take(&mut self.queued.paused)
+                    && let Some(thread) = self.thread.clone()
+                {
+                    self.start_queue(out, &thread);
+                }
             }
         }
     }
@@ -94,7 +119,7 @@ impl Translator {
             Some(turn) if turn.id.is_none() => {
                 turn.id = id;
                 self.stop_if_asked(out);
-                self.steer_if_asked(out);
+                self.steer_waiting(out);
             }
             Some(_) => {}
             None => {
@@ -159,14 +184,23 @@ impl Translator {
         // Codex wrote each prompt as its turn began, a stopped or failed turn's too.
         out.events.extend(turn.ids().into_iter().map(|p| stage(p, PromptStage::Completed)));
         // A steer Codex took as pending input but never showed in the turn was dropped with it: it goes back to the box.
-        out.events.extend(turn.steered.into_iter().map(|(p, _)| stage(p, PromptStage::Cancelled)));
+        let dropped = turn.steered.into_iter().map(|(p, _)| p).chain(turn.waiting.into_iter().map(|r| r.prompt));
+        out.events.extend(dropped.map(|p| stage(p, PromptStage::Cancelled)));
         out.events.push(ChatEvent::Run { run: RunState::Idle });
         self.activity(out, None, 0);
         if let Some(source) = self.title.turn_ended() {
             self.ask_title(out, source);
         }
-        // A stop pauses Codex's queue; what waits runs next, as after any other turn.
-        if interrupted && let Some(thread) = self.thread.clone() {
+        // A stop pauses Codex's queue; what waits runs next, as after any other turn, unless the stop made way for an
+        // Interrupt's prompt: the queue then runs after that prompt's turn, and after the last one's when several follow.
+        let hold = interrupted && turn.hold_queue;
+        let resume = match (interrupted, turn.ahead) {
+            (true, _) => !hold,
+            (false, true) => false,
+            (false, false) => std::mem::take(&mut self.queued.paused),
+        };
+        self.queued.paused |= hold;
+        if resume && let Some(thread) = self.thread.clone() {
             self.start_queue(out, &thread);
         }
     }

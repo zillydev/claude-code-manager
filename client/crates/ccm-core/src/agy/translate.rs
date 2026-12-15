@@ -1,7 +1,7 @@
 //! The sans-IO half of `AgyDriver`: `start`, `on_line` and `input` turn ACP lines and the host's `DriverInput`s into
 //! `ChatEvent`s and the lines to write, with no process, clock or thread. A turn is running while any `session/prompt`
 //! RPC is in flight: a steer adds a second one, `session/cancel` only asks, and the turn ends when the last one replies.
-//! A steer waits as agy's (`Queued`) until agy writes its user step: `Reconciled` reads that step and takes it in.
+//! A steer waits as agy's (`Steering`) until agy writes its user step: `Reconciled` reads that step and takes it in.
 
 mod ask;
 mod update;
@@ -285,7 +285,6 @@ impl Translator {
                     self.run_after_asks(&mut out);
                 }
             }
-            DriverInput::SendNow => return Err(DriverError::Unsupported("send now: agy steers a running turn instead".into())),
             DriverInput::Withdraw { .. } => return Err(DriverError::Unsupported("withdraw: agy keeps no queue".into())),
             DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
             // The base model keeps the session's thinking level (agy fits it to the model); a leveled id sets both.
@@ -350,7 +349,7 @@ impl Translator {
             // The earlier RPC's `end_turn` only hands the turn over: agy streams the rest of its reply and takes the steer
             // in at its next model call, so until its user step is read it is agy's, and agy gives none back.
             self.steer_sent(out);
-            out.events.push(stage(prompt, PromptStage::Queued));
+            out.events.push(stage(prompt, PromptStage::Steering));
         } else {
             // The turn takes over from any detached stretch: its updates are the turn's, in the turn's own message.
             self.end_message(out);
@@ -379,7 +378,7 @@ impl Translator {
         out.events.push(ChatEvent::RequestSettled { request: ask.card.id, ok: true, error: None });
         self.run_after_asks(out);
         if let RequestAnswer::Dismiss { interrupt: true, .. } = answer {
-            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new() }, now_ms)?);
+            out.merge(self.input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }, now_ms)?);
         }
         Ok(())
     }

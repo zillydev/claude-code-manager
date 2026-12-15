@@ -105,7 +105,10 @@ fn a_stop_refuses_every_open_ask_before_it_interrupts_and_settles_on_the_interru
         "isOther": true, "isSecret": false, "options": [{"label": "Rust", "description": "r"}]}]}});
     open.asked(question);
     open.take();
-    let out = open.t.input(DriverInput::Interrupt { for_prompts: Vec::new() }, 0).unwrap_or_else(|e| panic!("{e}"));
+    let out = open
+        .t
+        .input(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }, 0)
+        .unwrap_or_else(|e| panic!("{e}"));
     let written = lines(&out);
     open.keep(out);
     assert_eq!(written[0], json!({"id": 0, "result": {"decision": "cancel"}}));

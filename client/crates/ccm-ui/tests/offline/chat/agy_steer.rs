@@ -1,6 +1,6 @@
 //! An Agy steer in the dock, over agy 1.5.22's recorded steer (`acp-session`'s counting turn, cut to its handshake and
-//! that turn): sent mid-reply, it waits in the tray as `Steering…` with no Send now, Edit or Withdraw, since agy gives
-//! none back, while the reply it steered streams on. This replay writes no steps, so no user step ever holds the
+//! that turn): sent mid-reply with ⌘Enter, it waits in the tray as `Steering…` with no Send now, Edit or Withdraw,
+//! since agy gives none back, while the reply it steered streams on. This replay writes no steps, so no user step ever holds the
 //! steer: it is never taken in, and comes back to the box when the turn ends. Taking one in where its user step lands
 //! is ccm-core's (`hosts::agy_steer`, `agy::driver`).
 
@@ -44,7 +44,11 @@ fn an_agy_steer_waits_in_the_tray_as_agys_and_comes_back_if_agy_never_takes_it_i
     app.pump_until("the reply streaming", |rt| busy(rt) && rt.state.chat().is_some_and(|c| !c.live.blocks().is_empty()));
     assert!(app.rt.state.chat_steers(), "agy 1.5 steers");
     type_text(&mut app.rt, STEER);
-    press(&mut app.rt, Key::Enter, Mods::default());
+    let tree = elements(&app.rt);
+    let labels: Vec<Option<&str>> = ["chat-interrupt", "chat-steer", "chat-action"].iter().map(|k| tree.label(k)).collect();
+    let want = [Some("Interrupt and send now (⌃Enter)"), Some("Steer the running reply (⌘Enter)"), Some("Queue (Enter)")];
+    assert_eq!(labels, want, "agy 1.5 offers all three beside the box");
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
 
     app.pump_until("the steer in the tray", |rt| rt.state.chat_queued().iter().any(|q| q.steering));
     // agy has handed the turn over and holds the rest of the steered reply: the steer is still agy's.

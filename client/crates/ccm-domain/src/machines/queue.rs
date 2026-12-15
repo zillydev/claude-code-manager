@@ -1,11 +1,13 @@
 //! Queue, steer and interrupt: one session's composer draft and the prompts it sent that the CLI has not yet taken.
 //!
-//! `Queue::apply` takes what the user did and what the driver reported, and answers what to tell the driver. Mid-turn
-//! sends queue on Claude and Codex and steer on Agy >= 1.5.0; an older Agy, or a Codex without a queue, gets them one
-//! turn at a time. Stop interrupts the running turn by name and never touches the draft or what waits; on Agy it waits
-//! for the reply of a prompt RPC open or on its way before writing again, and with no turn running it ends Agy's
-//! detached work. Every prompt the CLI never took goes back into the draft exactly once, oldest first, when the host
-//! exits, is closed or the app quits, so a prompt is never lost and never both answered and returned.
+//! `Queue::apply` takes what the user did and what the driver reported, and answers what to tell the driver. A prompt
+//! sent mid-turn goes as its `SendMode` says, the same on every CLI: Queue waits for the whole turn to end (held by the
+//! client, or on Codex's own queue), Steer joins the running turn (held like Queue where the CLI cannot steer), and
+//! Interrupt stops the turn and runs next, ahead of what is queued. Stop interrupts the running turn by name and keeps
+//! the draft and the queue; a steer the CLI has not read yet comes back to the box. While a cancel settles (always on
+//! Agy, and for an Interrupt) nothing is written until the stopped turn ends. Every prompt the CLI never took goes back
+//! into the draft exactly once, oldest first, when the host exits, is closed or the app quits, so a prompt is never
+//! lost and never both answered and returned.
 
 mod compose;
 mod reducer;
@@ -18,7 +20,7 @@ mod tests;
 pub use compose::{Direction, Recall, RecallStep, Timed, history_entries, recall_step, return_to_box, session_prompts};
 pub use reducer::Queue;
 
-use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId, ReturnedPrompt};
+use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId, PromptStage, ReturnedPrompt, SendMode};
 use crate::session::Provider;
 
 /// How many of the running turn's prompts an interrupt names (Claude's `for_user_message_uuids`).
@@ -28,26 +30,27 @@ pub const STOP_NAMES: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub provider: Provider,
-    /// A prompt written mid-turn is taken by the CLI: Claude queues it, Agy >= 1.5.0 steers the turn with it. Without
-    /// it the client holds the prompt until the turn ends.
-    pub writes_mid_turn: bool,
+    /// The CLI takes a prompt into the running turn at its next model step: Claude, Codex, Agy >= 1.5.0. Without it a
+    /// steer waits for the turn's end like a queued prompt.
+    pub steers: bool,
+    /// The CLI keeps a queue of its own that starts a prompt once the running turn ends (Codex's `thread/queue/*`);
+    /// without one the client holds queued prompts until then.
+    pub queues: bool,
 }
 
 impl Capabilities {
-    /// Claude queues every mid-turn prompt itself.
     pub fn claude() -> Capabilities {
-        Capabilities { provider: Provider::Claude, writes_mid_turn: true }
+        Capabilities { provider: Provider::Claude, steers: true, queues: false }
     }
 
     /// Agy steers from 1.5.0 on; an unknown or unreadable version is held to the older, one-turn-at-a-time rule.
     pub fn agy(version: Option<&str>) -> Capabilities {
-        Capabilities { provider: Provider::Agy, writes_mid_turn: version.is_some_and(|v| at_least(v, (1, 5))) }
+        Capabilities { provider: Provider::Agy, steers: version.is_some_and(|v| at_least(v, (1, 5))), queues: false }
     }
 
-    /// Codex queues a mid-turn prompt on its thread (`thread/queue/add`), starts it as the next turn, and steers the
-    /// running turn with what Send now delivers (`turn/steer`).
+    /// Codex steers the running turn (`turn/steer`) and queues on its thread (`thread/queue/add`).
     pub fn codex() -> Capabilities {
-        Capabilities { provider: Provider::Codex, writes_mid_turn: true }
+        Capabilities { provider: Provider::Codex, steers: true, queues: true }
     }
 
     /// The capabilities of `provider` at `version`, before its CLI said more.
@@ -59,11 +62,10 @@ impl Capabilities {
         }
     }
 
-    /// The capabilities a CLI's `ChatInfo` names: its provider's at its version, unless it said it takes nothing
-    /// mid-turn.
+    /// The capabilities a CLI's `ChatInfo` names: its provider's at its version, without a queue if it said it has none.
     pub fn of(info: &ChatInfo) -> Capabilities {
         let caps = Capabilities::for_provider(info.provider, info.version.as_deref());
-        Capabilities { writes_mid_turn: caps.writes_mid_turn && info.mid_turn != Some(false), ..caps }
+        Capabilities { queues: caps.queues && info.mid_turn != Some(false), ..caps }
     }
 }
 
@@ -82,11 +84,11 @@ fn at_least(version: &str, (major, minor): (u64, u64)) -> bool {
 /// Where a prompt is, as the queue sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Kept client-side: an Agy turn runs that cannot be steered, or an Agy cancel awaits its prompt's reply.
+    /// Kept client-side: queued until the running turn ends, or waiting for a cancel to settle.
     Held,
     /// Written to the CLI, nothing heard of it yet.
     Sending,
-    /// Waiting behind the running turn in Claude's queue (also after a put-back).
+    /// In the CLI's hands behind the running turn: on Codex's queue, or a steer not yet read (also after a put-back).
     Queued,
     /// The CLI took it: started its turn, joined the running one, or steered it.
     Taken,
@@ -102,7 +104,9 @@ pub struct Pending {
     pub text: String,
     pub images: Vec<ImageAttachment>,
     pub stage: Stage,
-    /// Written while a turn ran or another prompt waited: a queue row (Claude) or a steer (Agy), not a turn's start.
+    /// What it does mid-turn, as sent; a steer Codex refused for its turn becomes a queued prompt.
+    pub mode: SendMode,
+    /// Written while a turn ran or another prompt waited: a steer or a queue row, not a turn's start.
     pub behind: bool,
     /// When the CLI took it, epoch ms: at its write when it starts a turn, else at its `Started`. A put-back clears it.
     pub taken_ms: Option<u64>,
@@ -110,20 +114,42 @@ pub struct Pending {
     pub steered: bool,
     /// A withdraw is in flight, so a second one sends nothing.
     pub withdrawing: bool,
+    /// The windows were last told it waits as `Queued`, which no CLI says of a prompt the client holds.
+    pub announced: bool,
+}
+
+/// Where a prompt written to the CLI goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// A turn of its own: nothing runs, or the running turn was stopped for it.
+    Turn,
+    /// A turn of its own written while another Interrupt's prompt still waits to follow it: Codex keeps its queue
+    /// paused through it, so no queued row runs between the two.
+    Ahead,
+    /// Into the running turn at its next model step (Claude's requeue-flagged line, Agy's concurrent prompt, Codex's
+    /// `turn/steer`).
+    Steer,
+    /// Onto the CLI's own queue behind the running turn (Codex's `thread/queue/add`).
+    Queue,
+}
+
+impl Placement {
+    /// It starts a turn of its own rather than joining or waiting behind one.
+    pub fn starts_turn(self) -> bool {
+        matches!(self, Placement::Turn | Placement::Ahead)
+    }
 }
 
 /// What the queue is told: the user's actions and the driver's events.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueueInput {
-    /// The composer's text was sent as `prompt`: the draft empties.
-    Submit { prompt: PromptId, text: String, images: Vec<ImageAttachment> },
-    /// Send now: stop the turn so the waiting prompts run now. Nothing when nothing waits.
+    /// The composer's text was sent as `prompt`, to go as `mode` says: the draft empties.
+    Submit { prompt: PromptId, text: String, images: Vec<ImageAttachment>, mode: SendMode },
+    /// Send now: stop the turn so the oldest queued prompt runs next. Nothing when nothing is queued.
     SendNow,
-    /// ⌃Enter sent `prompt`: Send now as soon as it waits in the queue. A prompt that starts its own turn is never armed.
-    Arm { prompt: PromptId },
-    /// Take back a prompt still waiting; its text returns to the draft once the CLI lets it go.
+    /// Take back a prompt still queued; its text returns to the draft once the CLI lets it go.
     Withdraw { prompt: PromptId },
-    /// Stop, Esc, `⌘.`, `⌃C`: interrupt the running turn. The draft and the waiting prompts are kept.
+    /// Stop, Esc, `⌘.`, `⌃C`: interrupt the running turn. The draft and the queue are kept.
     Stop,
     /// The user typed: the draft is now `text`.
     EditDraft { text: String },
@@ -135,17 +161,19 @@ pub enum QueueInput {
     Event(ChatEvent),
 }
 
-/// What the queue tells the host manager to do. Every variant but `ReturnToComposer` is one `ccm_core` `DriverInput`.
+/// What the queue tells the host manager to do. `Write`, `Interrupt` and `Withdraw` are each one `ccm_core` `DriverInput`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueueEffect {
-    /// `DriverInput::Prompt`. `behind`: a turn runs or a prompt waits, so Claude flags it for requeue and Agy steers.
-    Write { prompt: PromptId, text: String, images: Vec<ImageAttachment>, behind: bool },
-    /// `DriverInput::Interrupt`, naming at most `STOP_NAMES` of the running turn's newest started prompts (none when unknown).
-    Interrupt { for_prompts: Vec<PromptId> },
-    /// `DriverInput::SendNow` (Claude only).
-    SendNow,
-    /// `DriverInput::Withdraw` (Claude's `cancel_async_message`).
+    /// `DriverInput::Prompt`.
+    Write { prompt: PromptId, text: String, images: Vec<ImageAttachment>, place: Placement },
+    /// `DriverInput::Interrupt`, naming at most `STOP_NAMES` of the running turn's newest started prompts (none when
+    /// unknown). `cancel_steers`: steers the CLI has not read yet are cancelled back to the box (Claude's
+    /// `cancel_queued`). `hold_queue`: an Interrupt's prompt runs next, so Codex leaves its queue paused.
+    Interrupt { for_prompts: Vec<PromptId>, cancel_steers: bool, hold_queue: bool },
+    /// `DriverInput::Withdraw` (Codex's `thread/queue/delete`).
     Withdraw { prompt: PromptId },
+    /// The windows hear `prompt` is at `stage`, which no CLI will say (a prompt the client holds queued).
+    Announce { prompt: PromptId, stage: PromptStage },
     /// These prompts never ran: their texts and images, oldest first, the texts already joined ahead of the draft
     /// (`ChatEvent::Returned`).
     ReturnToComposer { prompts: Vec<PromptId>, returned: Vec<ReturnedPrompt> },

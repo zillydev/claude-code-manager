@@ -1,11 +1,11 @@
 //! Synthetic lines for the edges no recording reaches: a block of a type ccm does not draw, a held line settled by the
 //! next message, the result or the exit, unstreamed messages, how a result reads as a Stop or a failure, the answers to ccm's
-//! own requests, and the activity row's retries and compaction.
+//! own requests, a steer a cancelling stop gave back, and the activity row's retries and compaction.
 
 use ccm_core::claude::Translator;
-use ccm_core::driver::DriverInput;
+use ccm_core::driver::{DriverInput, Placement};
 use ccm_core::store::{Generating, tool_summary};
-use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, TurnFailure};
+use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, TurnFailure};
 use ccm_domain::backend::transcript::{Block, TurnKind};
 use ccm_domain::machines::host::{LiveTurn, ViewItem};
 use serde_json::{Value, json};
@@ -385,12 +385,8 @@ fn the_answers_to_ccms_own_requests_say_what_changed() {
     let events = feed(&mut t, &[answer(&id(&lines, 0), json!({}))]);
     assert!(matches!(events.as_slice(), [ChatEvent::Settings(Applied { mode: Some(m), .. })] if m == "plan"), "{events:?}");
 
-    let withdraw = |t: &mut Translator| t.input(DriverInput::Withdraw { prompt: PromptId("p1".into()) }).unwrap_or_else(|e| panic!("{e}"));
-    let lines = withdraw(&mut t);
-    assert!(feed(&mut t, &[answer(&id(&lines, 0), json!({ "cancelled": true, "message_uuid": "p1" }))]).is_empty());
-    let lines = withdraw(&mut t);
-    let events = feed(&mut t, &[answer(&id(&lines, 0), json!({ "cancelled": false, "message_uuid": "p1" }))]);
-    assert!(matches!(events.as_slice(), [ChatEvent::Refused { what, .. }] if what == "withdraw"), "{events:?}");
+    // Claude's queued prompts wait in the client, which takes them back itself: no withdraw reaches Claude.
+    assert!(t.input(DriverInput::Withdraw { prompt: PromptId("p1".into()) }).is_err());
 }
 
 /// An activity row's label and retry.
@@ -486,4 +482,30 @@ fn a_message_carries_the_effort_the_last_settings_applied() {
     let lines = t.input(DriverInput::SetEffort { effort: None }).unwrap_or_else(|e| panic!("{e}"));
     feed(&mut t, &[answer(&id(&lines, 1), json!({ "applied": { "model": "m", "effort": null } }))]);
     assert_eq!(effort_of(feed(&mut t, &[message("m3")])), None, "a model without effort names none");
+}
+
+fn lifecycle(uuid: &str, state: &str) -> Value {
+    json!({ "type": "command_lifecycle", "command_uuid": uuid, "state": state })
+}
+
+/// Claude 2.1.346, live: a steer taken in at a tool's end, then an interrupt with `cancel_queued` before the model read
+/// it. Claude says `cancelled` of the steer before the interrupt's answer, which lists it: the stop put it back unread,
+/// so it is the box's again (`Steering`, then `Cancelled`). A taken steer cancelled with the turn's own end ran.
+#[test]
+fn a_taken_steer_a_cancelling_stop_put_back_is_reported_unread() {
+    let mut t = translator();
+    feed(&mut t, &[answer("ccm-1", json!({})), answer("ccm-2", json!({}))]);
+    for steer in ["put-back", "ran"] {
+        let input = DriverInput::Prompt { prompt: PromptId(steer.into()), text: steer.into(), images: Vec::new(), place: Placement::Steer };
+        t.input(input).unwrap_or_else(|e| panic!("{e}"));
+        feed(&mut t, &[lifecycle(steer, "queued"), lifecycle(steer, "started")]);
+    }
+    let stop = DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: true, hold_queue: true };
+    let lines = t.input(stop).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parsed(&lines[0])["request"]["cancel_queued"], json!(true));
+    assert!(feed(&mut t, &[lifecycle("put-back", "cancelled")]).is_empty(), "held for the interrupt's answer");
+    let staged = |id: &str, stage| ChatEvent::Prompt { prompt: PromptId(id.into()), stage };
+    let answered = feed(&mut t, &[answer(&id(&lines, 0), json!({ "still_queued": [], "cancelled": ["put-back"] }))]);
+    assert_eq!(answered, [staged("put-back", PromptStage::Steering), staged("put-back", PromptStage::Cancelled)]);
+    assert_eq!(feed(&mut t, &[lifecycle("ran", "cancelled")]), [staged("ran", PromptStage::Cancelled)], "the turn's own");
 }

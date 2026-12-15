@@ -7,6 +7,7 @@ mod dock;
 mod pane;
 mod sheet;
 
+use ccm_domain::backend::chat::SendMode;
 use ccm_domain::machines::request::CardKey;
 use rune::{Key, KeyEvent, PhysicalKeyCode};
 
@@ -135,6 +136,11 @@ impl<'a> Press<'a> {
         let m = self.ev.mods;
         self.enter() && m.ctrl && !m.cmd && !m.alt && !m.shift && !m.logo
     }
+
+    fn cmd_enter(&self) -> bool {
+        let m = self.ev.mods;
+        self.enter() && (m.cmd || m.logo) && !m.ctrl && !m.alt && !m.shift
+    }
 }
 
 fn one_char(t: &str) -> Option<char> {
@@ -153,7 +159,7 @@ pub enum BoxKey {
     /// ↑ / ↓ with no modifier: recall (`queue::recall_step`), else the caret moves.
     Up,
     Down,
-    /// ⌘Enter, and ⌃Enter that no queue rule took: nothing, where Rune would submit.
+    /// ⌘Enter and ⌃Enter that no queue rule took: nothing, where Rune would submit.
     Swallow,
 }
 
@@ -188,10 +194,9 @@ pub enum QueueKey {
     TakeBack,
     /// A card waits: it owns the box's text.
     Swallow,
-    /// Send the box, then Send now once it waits.
-    SubmitSendNow,
-    Submit,
-    /// Stop the turn so the queued prompts run now.
+    /// Send the box as the mode says: ⌘Enter steers, ⌃Enter interrupts (idle, either starts a turn).
+    Submit(SendMode),
+    /// ⌃Enter in an empty box: stop the turn so the oldest queued prompt runs now.
     SendNow,
 }
 
@@ -210,14 +215,17 @@ pub fn queue_key(p: &Press, box_empty: bool, cx: QueueCtx) -> Option<QueueKey> {
     if p.is(&Key::Up) && p.no_mods() {
         return (box_empty && cx.queued > 0).then_some(QueueKey::TakeBack);
     }
-    if !p.ctrl_enter() {
+    let mode = if p.ctrl_enter() {
+        SendMode::Interrupt
+    } else if p.cmd_enter() {
+        SendMode::Steer
+    } else {
         return None;
-    }
+    };
     match (cx.request, box_empty, cx.running) {
         (true, _, _) => Some(QueueKey::Swallow),
-        (false, false, true) => Some(QueueKey::SubmitSendNow),
-        (false, false, false) => Some(QueueKey::Submit),
-        (false, true, true) if cx.queued > 0 => Some(QueueKey::SendNow),
+        (false, false, _) => Some(QueueKey::Submit(mode)),
+        (false, true, true) if mode == SendMode::Interrupt && cx.queued > 0 => Some(QueueKey::SendNow),
         _ => None,
     }
 }
@@ -229,7 +237,7 @@ pub enum RequestKey {
     Enter,
     /// An arrow or Space with an empty box moves on the card.
     Card(CardKey),
-    /// ⌃Enter with text: refused with `card::waiting_line`.
+    /// ⌃Enter or ⌘Enter with text: refused with `card::waiting_line`, never sent past the card.
     Waiting,
 }
 
@@ -238,7 +246,7 @@ pub fn request_key(p: &Press, box_text: &str, menu_open: bool) -> Option<Request
         return None;
     }
     let blank = box_text.trim().is_empty();
-    if p.ctrl_enter() {
+    if p.ctrl_enter() || p.cmd_enter() {
         return (!blank).then_some(RequestKey::Waiting);
     }
     if p.plain_enter() {

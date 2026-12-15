@@ -64,7 +64,7 @@ Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap
 
 ## Traps
 
-- **One milestone per worker (Codex `--now` hazard):** On Codex, `send --now` attempts to steer every waiting queued entry oldest-first. Never pre-queue future milestones behind an active turn.
+- **One milestone per worker:** a queued `send` runs only after the whole running turn ends, and `--now` steers (Codex) or interrupts (Claude) with that one prompt alone; never pre-queue future milestones behind an active turn.
 - **No per-spawn sandbox flag:** `spawn` inherits provider/CCM defaults (no `--readonly` or `--permissions` flag). Read-only intent must be stated explicitly in the worker's brief.
 - **Brief passing & full IDs:** Use stdin (`- <<'EOF'`) or `--file` in a temp/scratch dir outside the repo (never write brief files into the git working tree), and pass the full ID printed by `spawn` (Codex UUIDv7 IDs minted close together share their first 8 hex chars). Shell variables do not persist across separate tool calls.
 - **Claude notes:** Claude accepts any `--model` string at handshake and fails turn 1 (`wait` exits `3`) if invalid. Under `wait --idle`, Claude may start a follow-up turn shortly after a background command completes—re-`wait` to capture it.

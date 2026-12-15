@@ -1,8 +1,9 @@
-//! What leaves the box: a prompt (after the `/` verdict, `/model` and `/effort` opening the menu instead), a line break,
-//! ↑/↓ recall, pasted and dropped images, the queue's take-back and Send now, and a failure notice's actions.
+//! What leaves the box: a prompt in a send mode (after the `/` verdict, `/model` and `/effort` opening the menu
+//! instead), a line break, ↑/↓ recall, pasted and dropped images, the queue's take-back and Send now, and a failure
+//! notice's actions.
 
 use ccm_core::hosts::new_prompt_id;
-use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, SendMode};
 use ccm_domain::machines::queue::{Direction, history_entries, recall_step, session_prompts};
 
 use super::{Attached, Line};
@@ -14,9 +15,19 @@ use crate::state::State;
 use crate::state::catalog::Picture;
 
 impl State {
-    /// Enter in the box with no card to answer: `/model` and `/effort` open the menu, a refused command says why on the
-    /// line, anything else is sent. Returns the prompt sent, if one was.
-    pub fn submit(&mut self, anyway: bool) -> Option<ccm_domain::backend::chat::PromptId> {
+    /// The box holds something to send: text, or an image alone.
+    pub fn box_has_content(&self) -> bool {
+        !self.chat.draft.text.trim().is_empty() || !self.chat.attachments.is_empty()
+    }
+
+    /// Enter in the box with no card to answer: the box goes as Queue (`submit_as`).
+    pub fn submit(&mut self, anyway: bool) -> Option<PromptId> {
+        self.submit_as(SendMode::Queue, anyway)
+    }
+
+    /// The box sent in `mode` with no card to answer: `/model` and `/effort` open the menu, a refused command says why on
+    /// the line, anything else is sent. Returns the prompt sent, if one was.
+    pub fn submit_as(&mut self, mode: SendMode, anyway: bool) -> Option<PromptId> {
         // A waiting card owns the box (`QueueKey::Swallow`), so no path (a single-line secret's Shift+Enter) sends it.
         if self.chat().is_some_and(|c| !c.lock.may_close_idle()) {
             return None;
@@ -29,7 +40,7 @@ impl State {
             self.open_model_menu();
             return None;
         }
-        if text.is_empty() && self.chat.attachments.is_empty() {
+        if !self.box_has_content() {
             return None;
         }
         if !anyway && let Verdict::Refuse(refusal) = verdict(&text, self.chat_commands().as_ref(), provider) {
@@ -40,7 +51,7 @@ impl State {
         self.chat.recall = None;
         self.set_box(String::new());
         self.store_draft();
-        Some(self.send_prompt(text, images))
+        Some(self.send_prompt(text, images, mode))
     }
 
     /// The line's Send anyway: the box goes as typed.
@@ -49,20 +60,16 @@ impl State {
         self.submit(true);
     }
 
-    /// `text` to the shown session as a new prompt; the start screen is done with, though the session's texts stay its
-    /// folder's until its CLI takes a prompt.
-    fn send_prompt(
-        &mut self,
-        text: String,
-        images: Vec<ccm_domain::backend::chat::ImageAttachment>,
-    ) -> ccm_domain::backend::chat::PromptId {
+    /// `text` to the shown session as a new prompt in `mode`; the start screen is done with, though the session's texts
+    /// stay its folder's until its CLI takes a prompt.
+    fn send_prompt(&mut self, text: String, images: Vec<ImageAttachment>, mode: SendMode) -> PromptId {
         let prompt = new_prompt_id();
         if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
             fresh.sent = true;
             self.shared.first_send(&fresh.session, &fresh.cwd, fresh.tab);
         }
         self.chat.line = None;
-        self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images });
+        self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images, mode });
         prompt
     }
 
@@ -111,15 +118,6 @@ impl State {
         let any = !taken.is_empty();
         self.chat.taking.extend(taken);
         any
-    }
-
-    /// ⌃Enter: stop the reply so the queued prompts run now; with text, send it first and run it the moment it queues.
-    pub fn send_now(&mut self, with_text: bool) {
-        let armed = if with_text { self.submit(false) } else { None };
-        if with_text && armed.is_none() {
-            return;
-        }
-        self.send_chat(ChatCommand::SendNow { prompt: armed });
     }
 
     /// An image's bytes pasted or read from a dropped file: attached, or the line says why not.
@@ -171,7 +169,7 @@ impl State {
 
     /// A failure notice's Retry: the turn goes again as `continue`, the draft left alone and the box focused.
     pub fn retry(&mut self) {
-        self.send_prompt(RETRY_PROMPT.to_owned(), Vec::new());
+        self.send_prompt(RETRY_PROMPT.to_owned(), Vec::new(), SendMode::Queue);
         self.chat.draft.focused = true;
     }
 

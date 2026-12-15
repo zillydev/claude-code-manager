@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{EventSink, HostStores, Hosts, Launch, new_prompt_id};
-use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
+use ccm_domain::backend::chat::{
+    BlockKind, ChatCommand, ChatEvent, PromptStage, RunState, SendMode,
+};
 use ccm_domain::session::SessionId;
 use ccm_domain::{Command, Event, ansi};
 
@@ -91,7 +93,7 @@ impl Host {
                 self.hosts.mint(id.clone(), provider, cwd);
                 self.hosts.set_env(&id, env);
                 self.settings(&id, model, effort);
-                self.send(&id, prompt, false);
+                self.send(&id, prompt, SendMode::Queue);
             }
             HostCmd::Resume {
                 session,
@@ -110,12 +112,12 @@ impl Host {
                 }
                 self.hosts.set_env(&id, env);
                 self.settings(&id, model, effort);
-                self.send(&id, prompt, false);
+                self.send(&id, prompt, SendMode::Queue);
             }
             HostCmd::Send {
                 session,
                 prompt,
-                now,
+                mode,
                 model,
                 effort,
             } => {
@@ -123,7 +125,7 @@ impl Host {
                     return;
                 };
                 self.settings(&id, model, effort);
-                self.send(&id, prompt, now);
+                self.send(&id, prompt, mode);
             }
             HostCmd::Answer {
                 session,
@@ -149,25 +151,18 @@ impl Host {
         }
     }
 
-    /// A prompt; with `now`, armed so it runs at once (`SendNow`): Claude interrupts, Codex steers, Agy steers anyway.
-    fn send(&self, id: &SessionId, text: String, now: bool) {
+    /// A prompt, sent as `mode` says should a turn run (the machine's `SendAction::mode`).
+    fn send(&self, id: &SessionId, text: String, mode: SendMode) {
         let prompt = new_prompt_id();
         self.chat(
             id.as_str(),
             ChatCommand::Send {
-                prompt: prompt.clone(),
+                prompt,
                 text,
                 images: Vec::new(),
+                mode,
             },
         );
-        if now {
-            self.chat(
-                id.as_str(),
-                ChatCommand::SendNow {
-                    prompt: Some(prompt),
-                },
-            );
-        }
     }
 
     fn chat(&self, session: &str, command: ChatCommand) {
@@ -288,11 +283,7 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
             stage: PromptStage::Started | PromptStage::Steered,
             ..
         } => vec![Fact::Running],
-        ChatEvent::Withdrawable { prompts } => {
-            vec![Fact::Waiting(
-                u32::try_from(prompts.len()).unwrap_or(u32::MAX),
-            )]
-        }
+        ChatEvent::Withdrawable { waiting, .. } => vec![Fact::Waiting(waiting)],
         ChatEvent::TurnEnded {
             ok,
             interrupted,

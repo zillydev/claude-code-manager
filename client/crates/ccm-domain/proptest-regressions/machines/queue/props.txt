@@ -1,0 +1,16 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d9002e1cd65dad21d9f57d48ef1060ac87d29a5f4eb494451dad32a8334b09f7 # shrinks to cli = Claude, ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Interrupt }], end = Close
+cc 5679bf3fa9fc49983d1ff6a46d9d39f0d854948ecb13c2c0e2d5e148e35301b2 # shrinks to cli = Claude, ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Interrupt }, Submit { blank: false, mode: Interrupt }, CliEnd { interrupted: false }], end = Close
+cc 1734580449a9b11c14e480e06ef1b9ec0dd4576fe67b18ea630bbe30097a5ede # shrinks to cli = Claude, ops = [Flood, CliEnd { interrupted: false }, SendNow], end = Close
+cc 4aeff4bb0f914d64e72306aa2f974998378c97a88c2fe13315e21a6c09008a7b # shrinks to cli = Claude, ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Interrupt }, CliOwnTurn], end = Close
+cc cfaa9e67b3009b7becb953783f557902f2db403fb95a9d459d2acf63e044ce54 # shrinks to cli = Agy(Some("1.4.3"), false), ops = [Submit { blank: false, mode: Queue }, Flood, SendNow], end = Close
+cc dbf53b07828e1aff2d4e13856f378033adf5ef043976ca2afce0b31389b40170 # shrinks to cli = Codex(false), ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, CliPutBack(0), Submit { blank: false, mode: Steer }, Submit { blank: false, mode: Interrupt }, CliStart(2), Submit { blank: false, mode: Steer }, CliSteerLost(0)], end = Close
+cc 6c4ae1bb9354ef5d0afce23049c91a541bb6189726ada73983b54d3ecad5d252 # shrinks to cli = Agy(Some("1.5.21"), true), ops = [CliOpen, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Steer }, Stop, Submit { blank: false, mode: Steer }, CliEnd { interrupted: true }], end = Close
+cc 734b526c54bbbc2ae605681586172bd02319b7e2e861dd080fe66c2e9f77fb8a # shrinks to cli = Codex(true), ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, CliEnd { interrupted: false }, Flood, Submit { blank: false, mode: Interrupt }], end = Close
+cc 170f4a892ad2d2cc3c14bcef796b3f9847140f4fed93a032538a97ec232d9198 # shrinks to cli = Codex(true), ops = [CliNoQueue, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Steer }, CliCancel(6)], end = Close
+cc 3a6ecb2ebb05aa45bd41601b39b028aa981ff6d8ef42a65c5b7dff2685e1da00 # shrinks to cli = Codex(true), ops = [Submit { blank: false, mode: Queue }, Submit { blank: false, mode: Queue }, CliEnd { interrupted: false }, Submit { blank: false, mode: Steer }, CliOwnTurn, Submit { blank: false, mode: Interrupt }], end = Close

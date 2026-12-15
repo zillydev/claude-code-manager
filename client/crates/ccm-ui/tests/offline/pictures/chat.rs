@@ -1,12 +1,12 @@
 //! The chat dock's picture cases over hosts `ccm-replay` plays: a prompt sent with an image before its CLI runs (the
 //! image under the live prompt), a Claude reply streaming
 //! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, a streaming reply's
-//! Mermaid fence open on its header (an empty place, not its source), prompts queued behind
-//! a running turn, a rate limit's and a crash's notices, a crash handing back two queued prompts' images (one an image
+//! Mermaid fence open on its header (an empty place, not its source), text typed mid-turn beside Interrupt, Steer and
+//! Queue, prompts queued behind a running turn, a held prompt `Queued` beside a steer `Steering…`, a rate limit's and a crash's notices, a crash handing back two queued prompts' images (one an image
 //! alone) to the box's attachments beside the text, a draft past
 //! the box's cap beside its scroll bar, and (`SHORT`, at the smallest and the narrow window) the header and the box on
 //! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen;
-//! and (`NARROW_PANE`) the chip and the model panel in a narrow pane. A new session's start screen is `chat_menus`'.
+//! and (`NARROW_PANE`) the chip, the model panel and the mid-turn buttons as glyphs in a narrow pane. A new session's start screen is `chat_menus`'.
 
 use ccm_domain::SessionState::{AwaitingInput, Idle, Running};
 use ccm_ui::State;
@@ -14,10 +14,10 @@ use rune::Runtime;
 
 use super::{Case, plain};
 use crate::chat::images::{attached, paste};
-use crate::chat::{HOSTED, enter, show, text_of};
+use crate::chat::{HOSTED, enter, show, steer, text_of};
 use crate::support::{BEFORE_RESULT, BEFORE_RUNNING, Replay, Seed, TestApp, click, settle, type_text};
 
-pub const CASES: [Case; 9] = [
+pub const CASES: [Case; 11] = [
     Case { name: "chat-sent-image", seed: sending, setup: sent_image, shows: &["images", "image-0"], sidebar: false },
     Case {
         name: "chat-streaming-claude",
@@ -28,7 +28,21 @@ pub const CASES: [Case; 9] = [
     },
     Case { name: "chat-writing", seed: streaming, setup: writing, shows: &["dock", "activity-writing"], sidebar: false },
     Case { name: "chat-mermaid-open", seed: mermaid_open, setup: fence_open, shows: &["dock", "activity-mark"], sidebar: false },
+    Case {
+        name: "chat-mid-turn",
+        seed: streaming,
+        setup: mid_turn,
+        shows: &["chat-interrupt", "chat-steer", "chat-action", "context"],
+        sidebar: false,
+    },
     Case { name: "chat-queued", seed: streaming, setup: queued, shows: &["queue-tray", "queued-text"], sidebar: false },
+    Case {
+        name: "chat-steering",
+        seed: sleeping,
+        setup: queued_and_steering,
+        shows: &["queue-tray", "queued-label", "queued-actions"],
+        sidebar: false,
+    },
     Case { name: "chat-rate-limit", seed: rate_limited, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
     Case { name: "chat-crash", seed: crashing, setup: crash, shows: &["chat-notice", "notice-detail"], sidebar: false },
     Case {
@@ -63,7 +77,14 @@ pub const SHORT: [Case; 3] = [
 /// At the smallest window in 16 pt type, where the pane is under 30 em (`Theme::chat_narrow`): the chip's tail, the
 /// context figure and the activity row's tokens and cause drop out, while a turn runs and once it ended; and the model
 /// panel over that chip.
-pub const NARROW_PANE: [Case; 4] = [
+pub const NARROW_PANE: [Case; 5] = [
+    Case {
+        name: "chat-narrow-mid-turn",
+        seed: || large(streaming()),
+        setup: narrow_mid_turn,
+        shows: &["chat-interrupt", "chat-steer", "chat-action", "chip-text"],
+        sidebar: false,
+    },
     Case {
         name: "chat-narrow-running",
         seed: || large(streaming()),
@@ -112,6 +133,13 @@ pub(super) fn assert_narrow(app: &TestApp) {
 fn narrow_streaming(app: &mut TestApp, size: (f32, f32)) {
     claude_streaming(app, size);
     assert_narrow(app);
+}
+
+fn narrow_mid_turn(app: &mut TestApp, size: (f32, f32)) {
+    mid_turn(app, size);
+    assert_narrow(app);
+    let side = app.rt.state.chat_side_buttons(true);
+    assert!(side.iter().all(|b| b.label.is_none()), "glyphs alone beside Queue: {side:?}");
 }
 
 fn narrow_ended(app: &mut TestApp, _: (f32, f32)) {
@@ -203,6 +231,37 @@ fn writing(app: &mut TestApp, size: (f32, f32)) {
     click(&mut app.rt, "composer");
     settle(&mut app.rt);
     assert_eq!(text_of(&app.rt, "activity-phrase").as_deref(), Some("Writing"));
+}
+
+/// Text typed while the reply streams: Interrupt and Steer beside Queue.
+fn mid_turn(app: &mut TestApp, size: (f32, f32)) {
+    claude_streaming(app, size);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "Actually, skip the slow integration tests");
+    settle(&mut app.rt);
+}
+
+/// `HOSTED` running `sleep 20` (`interrupt-queued`), which says `queued` of the one prompt written behind it.
+fn sleeping() -> Seed {
+    Seed::new().replay(HOSTED, Replay::new("claude-wire/interrupt-queued"))
+}
+
+/// A prompt the client holds `Queued`, with its buttons, over a steer Claude holds, `Steering…` with none.
+fn queued_and_steering(app: &mut TestApp, _: (f32, f32)) {
+    show(app, HOSTED);
+    type_text(&mut app.rt, "Run the bash command `sleep 20` and then say done.");
+    enter(&mut app.rt);
+    app.until_host(HOSTED, Running);
+    type_text(&mut app.rt, "Then the docs.");
+    enter(&mut app.rt);
+    type_text(&mut app.rt, "Skip the slow integration tests.");
+    steer(&mut app.rt);
+    let both = |rt: &Runtime<State>| {
+        let rows = rt.state.chat_queued();
+        rows.len() == 2 && !rows[0].sending && !rows[0].steering && rows[1].steering
+    };
+    app.pump_until("a queued row over a steering one", both);
+    settle(&mut app.rt);
 }
 
 /// Three prompts behind the running reply.

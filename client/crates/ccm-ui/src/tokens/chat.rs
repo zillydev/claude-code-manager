@@ -27,8 +27,10 @@ pub const DOCK_TRANSCRIPT_MIN_SHARE: f32 = 0.25;
 pub const REQUEST_MAX_SHARE: f32 = 0.5;
 /// Under this pane width the chip shows only its model, and the context figure and the row's tokens and cause hide.
 pub const NARROW_EMS: f32 = 30.0;
+/// Under this pane width Interrupt and Steer beside Queue show their glyphs alone, so the model chip keeps its room.
+pub const LABELLED_ACTIONS_EMS: f32 = 46.0;
 
-/// The one button: round Send and Stop, their glyphs, and a pill's ⏎.
+/// The action buttons: round Send and Stop (and a narrow pane's Interrupt and Steer), their glyphs, and a pill's ⏎.
 pub const SEND: f32 = 28.0;
 pub const SEND_ICON: f32 = 15.0;
 pub const STOP_ICON: f32 = 10.0;
@@ -155,6 +157,10 @@ impl Theme {
     /// A pane narrower than this hides the chip's tail, the context figure and the row's tokens and cause.
     pub fn chat_narrow(&self, pane_w: f32) -> bool {
         pane_w < self.em(NARROW_EMS)
+    }
+
+    pub fn chat_compact_actions(&self, pane_w: f32) -> bool {
+        pane_w < self.em(LABELLED_ACTIONS_EMS)
     }
 
     /// A pill button's sides (`px-2.5`) and a card's top and bottom (`py-2.5`).

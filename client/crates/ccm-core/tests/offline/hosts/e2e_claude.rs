@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::claude::ClaudeDriverFactory;
 use ccm_core::hosts::Cli;
 use ccm_core::process::wait_group_gone;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptStage};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptStage, SendMode};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::session::{Provider, SessionId};
 
@@ -31,19 +31,19 @@ fn streamed(h: &mut Harness, session: &SessionId) -> String {
     h.chats(session).into_iter().filter_map(|e| if let ChatEvent::Delta { text, .. } = e { Some(text) } else { None }).collect()
 }
 
+/// Interrupt & send: the turn stops, then the prompt is written as a turn of its own, as `interrupt-queue-model`
+/// recorded it.
 #[test]
-fn a_claude_session_stops_its_turn_runs_the_queued_prompt_and_ends_with_its_group() {
-    let mut h = harness("interrupt-queued", |_| Vec::new());
+fn a_claude_session_interrupts_its_turn_for_a_prompt_runs_it_next_and_ends_with_its_group() {
+    let mut h = harness("interrupt-queue-model", |_| Vec::new());
     h.window(MAIN);
     let s = h.session(Provider::Claude);
-    h.send(&s, MAIN, "sleep");
-    h.chat_until(&s, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
-    let queued = h.send(&s, MAIN, "after the interrupt");
-    h.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
-    h.chat(&s, MAIN, ChatCommand::Stop);
+    let first = h.send(&s, MAIN, "sleep");
+    h.chat_until(&s, "the running turn", |e| *e == ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Started });
+    let now = h.send_as(&s, MAIN, "still here", SendMode::Interrupt);
     h.chat_until(&s, "the stopped turn", |e| matches!(e, ChatEvent::TurnEnded { interrupted: true, .. }));
-    h.chat_until(&s, "the queued prompt's turn", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Completed });
-    assert!(streamed(&mut h, &s).contains("after the interrupt"));
+    h.chat_until(&s, "the interrupt's prompt's turn", |e| *e == ChatEvent::Prompt { prompt: now.clone(), stage: PromptStage::Completed });
+    assert!(streamed(&mut h, &s).contains("still here"));
 
     let pgid = h.hosts.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     h.hosts.shutdown();

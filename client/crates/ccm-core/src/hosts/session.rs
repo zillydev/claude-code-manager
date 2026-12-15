@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, PromptId, PromptStage, RunState, TurnFailure,
+    Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, PromptId, RunState, TurnFailure,
 };
 use ccm_domain::machines::host::{LiveTurn, TurnClock};
-use ccm_domain::machines::queue::{Capabilities, Pending, Queue, Stage};
+use ccm_domain::machines::queue::{Capabilities, Pending, Queue};
 use ccm_domain::machines::request::RequestLock;
 use ccm_domain::session::{Provider, SessionState};
 
@@ -41,8 +41,8 @@ pub(super) struct Session {
     pub(super) returned: u32,
     /// The prompts `pending.json` holds for this session: those the queue has and the CLI never took.
     pub(super) pended: BTreeSet<PromptId>,
-    /// The withdrawable prompts the windows were last told.
-    pub(super) withdrawable: Vec<PromptId>,
+    /// The withdrawable prompts and the count still to run as turns that the windows were last told.
+    pub(super) withdrawable: (Vec<PromptId>, u32),
     pub(super) settings: Applied,
     pub(super) info: Option<ChatInfo>,
     /// Model, effort, mode and ultracode chosen before a host runs, applied when it starts.
@@ -78,7 +78,7 @@ impl Session {
             exit: None,
             returned: 0,
             pended: BTreeSet::new(),
-            withdrawable: Vec::new(),
+            withdrawable: (Vec::new(), 0),
             settings: Applied::default(),
             info: None,
             wants: Wants::default(),
@@ -137,7 +137,7 @@ impl Session {
     pub(super) fn snapshot(&self, phase: HostPhase, cached: Option<&ChatInfo>) -> ChatSnapshot {
         let held = |p: &Pending| {
             let (prompt, text, images) = (p.id.clone(), p.text.clone(), p.images.clone());
-            Some(HeldPrompt { prompt, text, images, stage: stage(p.stage)? })
+            Some(HeldPrompt { prompt, text, images, stage: self.queue.shown(p)? })
         };
         let prompts: Vec<_> = self.queue.prompts().iter().filter_map(held).collect();
         let mut stream = stream(&self.live);
@@ -157,16 +157,6 @@ impl Session {
             returned: self.returned,
             withdrawable: self.queue.withdrawable(),
         }
-    }
-}
-
-/// A prompt's stage as a snapshot lists it; none for one on its way back to the box.
-fn stage(stage: Stage) -> Option<PromptStage> {
-    match stage {
-        Stage::Held | Stage::Sending => Some(PromptStage::Sending),
-        Stage::Queued => Some(PromptStage::Queued),
-        Stage::Taken => Some(PromptStage::Started),
-        Stage::Returning => None,
     }
 }
 

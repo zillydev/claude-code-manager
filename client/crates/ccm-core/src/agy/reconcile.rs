@@ -4,7 +4,7 @@
 //! upstream errors as `end_turn`, and a `refusal`'s reset time is only in its error step). `Reconciled` wraps the wire
 //! driver, so its sink only ever hears `PromptSettled`, `Settled`, `Failure` and `TurnEnded` already reconciled.
 //!
-//! A steer is agy's (`Queued`) from its send until agy writes it as a user step: agy streams the rest of the running
+//! A steer is agy's (`Steering`) from its send until agy writes it as a user step: agy streams the rest of the running
 //! reply first, so the steer is taken in (`Steered`, then named) only when a read finds a user step written after it
 //! that says exactly what it said (agy may write two steers' steps in either order), between the reply's blocks and its
 //! own. One no step ever held goes back to the box when its turn ends (`Cancelled`), after a last read: it is never
@@ -261,7 +261,7 @@ impl Steps {
         if let Some(prompt) = self.unwritten_steer(&event, &mut out) {
             event = ChatEvent::Prompt { prompt, stage: PromptStage::Cancelled };
         }
-        if let ChatEvent::Prompt { prompt, stage: PromptStage::Queued } = &event {
+        if let ChatEvent::Prompt { prompt, stage: PromptStage::Steering } = &event {
             if let Some((said, after)) = self.sent.remove(prompt) {
                 self.steers.push(Steer { prompt: prompt.clone(), said, after });
             }

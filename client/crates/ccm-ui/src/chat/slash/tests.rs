@@ -2,7 +2,7 @@
 //! recorded (`ccm-core/tests/fixtures/claude-wire/slash-commands.jsonl`).
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatInfo, SlashCommand};
+use ccm_domain::backend::chat::{ChatInfo, SendMode, SlashCommand};
 use serde_json::Value;
 
 use super::*;
@@ -337,8 +337,9 @@ fn the_open_menus_keys() {
         |key: Key, mods: Mods, in_word: bool, hi: bool| slash_key(&crate::chat::keys::Press::bare(&KeyEvent { key, mods }), in_word, hi);
     assert_eq!(k(Key::Down, none, true, false), Some(SlashKey::Step(true)));
     assert_eq!(k(Key::Up, none, true, true), Some(SlashKey::Step(false)));
-    assert_eq!(k(Key::Enter, none, true, true), Some(SlashKey::Pick { ctrl: false }));
-    assert_eq!(k(Key::Enter, Mods { ctrl: true, ..none }, true, true), Some(SlashKey::Pick { ctrl: true }), "⌃Enter: send now");
+    assert_eq!(k(Key::Enter, none, true, true), Some(SlashKey::Pick(SendMode::Queue)));
+    assert_eq!(k(Key::Enter, Mods { ctrl: true, ..none }, true, true), Some(SlashKey::Pick(SendMode::Interrupt)), "⌃Enter interrupts");
+    assert_eq!(k(Key::Enter, Mods { cmd: true, ..none }, true, true), Some(SlashKey::Pick(SendMode::Steer)), "⌘Enter steers");
     assert_eq!(k(Key::Enter, none, true, false), Some(SlashKey::Close), "nothing highlighted: the text goes as typed");
     assert_eq!(k(Key::Tab, none, true, false), Some(SlashKey::Complete));
     assert_eq!(k(Key::Enter, Mods { shift: true, ..none }, true, true), None, "⇧Enter is the box's newline");

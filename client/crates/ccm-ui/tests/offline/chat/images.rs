@@ -1,6 +1,6 @@
 //! Images into a prompt, onto the CLI's stdin: one pasted into the box (a clipboard image, as a screenshot copies) and
 //! one dropped from a file, each a chip over the field, go out as image blocks beside the text; an image alone goes
-//! out with no text, and its live row draws no empty bubble.
+//! out with no text, its live row draws no empty bubble, and mid-turn ⌘Enter steers and ⌃Enter interrupts with it.
 
 use std::path::PathBuf;
 
@@ -11,8 +11,10 @@ use ccm_ui::state::transcript::live::LiveRow;
 use rune::{ClipboardContent, ClipboardImage, Runtime};
 use serde_json::Value;
 
-use super::{HOSTED, enter, hosting, show};
-use crate::support::{BEFORE_RUNNING, Replay, Seed, TestApp, elements, rect, settle, type_text};
+use ccm_domain::SessionState::Running;
+
+use super::{HOSTED, enter, hosting, sent, show, steer};
+use crate::support::{BEFORE_RUNNING, INTERRUPT, Replay, Seed, TestApp, elements, press, rect, settle, type_text};
 
 /// A 48×32 checkerboard PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAR0lEQVR42mOIWPYfK6p73o4V0Vo9w6iDRh006qAR56CBshiX+lEHjTpo1EEjz0GjJfWog0YdNOqg0fbQaNUx6qBRB41wBwEA7O67prJEjSgAAAAASUVORK5CYII=";
@@ -119,4 +121,27 @@ fn an_image_alone_goes_out_with_no_text() {
     let sent = prompts(&mut app);
     let [content] = sent.as_slice() else { panic!("one prompt: {sent:?}") };
     assert_eq!((text(content).as_str(), images(content).len()), ("", 1), "{content}");
+}
+
+/// An image alone is something to send: ⌘Enter steers the running turn with it, and ⌃Enter interrupts the turn for it
+/// rather than taking it for an empty box's Send now; neither leaves it on the box.
+#[test]
+fn an_image_alone_steers_with_cmd_enter_and_interrupts_with_ctrl_enter() {
+    let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
+    paste(&mut app, 2);
+    attached(&mut app, 1);
+    steer(&mut app.rt);
+    app.pump_until("the steer on the wire", |_| true);
+    let steered = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).matches("\"type\":\"user\"").count() == 2);
+    assert!(steered, "the image went as a steer: {}", app.wire(HOSTED));
+    assert!(app.rt.state.chat.attachments.is_empty(), "the image left the box");
+
+    paste(&mut app, 2);
+    attached(&mut app, 1);
+    press(&mut app.rt, rune::Key::Enter, rune::Mods { ctrl: true, ..rune::Mods::default() });
+    let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
+    assert!(stopped, "⌃Enter stopped the turn for it: {}", app.wire(HOSTED));
+    assert!(app.rt.state.chat.attachments.is_empty(), "the image left the box");
+    let rows = app.rt.state.chat_queued();
+    assert!(rows.iter().any(|q| q.text.is_empty() && q.sending), "held for after the stop: {rows:?}");
 }

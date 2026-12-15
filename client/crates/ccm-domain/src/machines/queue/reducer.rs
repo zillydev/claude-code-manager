@@ -1,8 +1,8 @@
 //! The queue's one transition function.
 
 use super::compose::{Direction, Recall, recall_step, return_to_box};
-use super::{Capabilities, Pending, QueueEffect, QueueInput, STOP_NAMES, Stage};
-use crate::backend::chat::{ChatEvent, PromptId, PromptStage, ReturnedPrompt, RunState, returned_texts};
+use super::{Capabilities, Pending, Placement, QueueEffect, QueueInput, STOP_NAMES, Stage};
+use crate::backend::chat::{ChatEvent, ImageAttachment, PromptId, PromptStage, ReturnedPrompt, RunState, SendMode, returned_texts};
 use crate::session::Provider;
 
 /// One session's composer draft and unanswered prompts. Pure: the host manager feeds it inputs and carries out the
@@ -15,7 +15,7 @@ pub struct Queue {
     /// Oldest first; answered prompts leave it, waiting ones keep their place across a put-back.
     prompts: Vec<Pending>,
     running: bool,
-    /// Agy: `session/cancel` was sent and the prompt RPC has not replied, so nothing is written.
+    /// A cancel awaits the stopped turn's end (Agy's prompt RPC reply, an Interrupt's stop), so nothing is written.
     cancelling: bool,
     /// Agy works with no prompt RPC open (`ChatEvent::Detached`): a Stop still reaches it.
     detached: bool,
@@ -23,8 +23,8 @@ pub struct Queue {
     turn: Vec<PromptId>,
     /// `turn`'s turn ended and no later one has been seen to start.
     turn_ended: bool,
-    /// The prompt ⌃Enter sent: Send now once Claude queues it.
-    armed: Option<PromptId>,
+    /// Agy: a turn ended and its prompts' fates (`Cancelled` for what it never took) are still arriving, until `Idle`.
+    fates: bool,
 }
 
 impl Queue {
@@ -40,7 +40,7 @@ impl Queue {
             detached: false,
             turn: Vec::new(),
             turn_ended: false,
-            armed: None,
+            fates: false,
         }
     }
 
@@ -64,20 +64,47 @@ impl Queue {
         self.running || self.prompts.iter().any(starts_turn)
     }
 
-    /// Agy is cancelling: nothing is written until the prompt RPC open or on its way replies.
+    /// A cancel settles: nothing is written until the stopped turn ends.
     pub fn cancelling(&self) -> bool {
         self.cancelling
     }
 
-    /// The prompt ⌃Enter armed, until it is queued.
-    pub fn armed(&self) -> Option<&PromptId> {
-        self.armed.as_ref()
+    /// What `p` does mid-turn now: a steer the CLI cannot take waits as a queued prompt.
+    pub fn mode(&self, p: &Pending) -> SendMode {
+        if p.mode == SendMode::Steer && !self.caps.steers && !p.behind { SendMode::Queue } else { p.mode }
     }
 
-    /// The prompts ↑ in an empty composer takes back, oldest first: those still the client's or waiting in Claude's
-    /// queue and not already being withdrawn. A prompt still sending is not the CLI's to give back yet.
+    /// How a window draws `p`; none for one on its way back to the box.
+    pub fn shown(&self, p: &Pending) -> Option<PromptStage> {
+        let mode = self.mode(p);
+        Some(match p.stage {
+            Stage::Held if mode == SendMode::Queue => PromptStage::Queued,
+            Stage::Held => PromptStage::Sending,
+            Stage::Sending | Stage::Queued if p.behind && mode == SendMode::Steer => PromptStage::Steering,
+            Stage::Sending => PromptStage::Sending,
+            Stage::Queued => PromptStage::Queued,
+            Stage::Taken if p.steered => PromptStage::Steered,
+            Stage::Taken => PromptStage::Started,
+            Stage::Returning => return None,
+        })
+    }
+
+    /// The prompts ↑ in an empty composer takes back, oldest first: the queued ones still the client's or on the CLI's
+    /// queue and not already being withdrawn. A steer or an Interrupt's prompt is never given back on request.
     pub fn withdrawable(&self) -> Vec<PromptId> {
         self.prompts.iter().filter(|p| self.can_withdraw(p)).map(|p| p.id.clone()).collect()
+    }
+
+    /// How many prompts are still to run as a turn of their own: held, on the CLI's queue, or written as the next turn
+    /// and not started while no turn has ended since. A steer joins the running turn, so it is none.
+    pub fn waiting_turns(&self) -> usize {
+        let own = |p: &&Pending| match p.stage {
+            Stage::Taken | Stage::Returning => false,
+            Stage::Held => true,
+            _ if p.behind => self.mode(p) != SendMode::Steer,
+            Stage::Sending | Stage::Queued => !self.turn_ended,
+        };
+        self.prompts.iter().filter(own).count()
     }
 
     /// ↑ or ↓ through `entries` (`history_entries`/`session_prompts`) with the caret at byte `selection`: true when
@@ -93,36 +120,43 @@ impl Queue {
     pub fn apply(&mut self, input: QueueInput, now_ms: u64) -> Vec<QueueEffect> {
         let mut out = Vec::new();
         match input {
-            QueueInput::Submit { prompt, text, images } => {
-                self.draft.clear();
-                self.recall = None;
-                let pending = Pending {
-                    id: prompt,
-                    text,
-                    images,
-                    stage: Stage::Held,
-                    behind: false,
-                    taken_ms: None,
-                    steered: false,
-                    withdrawing: false,
-                };
-                self.prompts.push(pending);
-            }
-            QueueInput::SendNow => self.send_now(None, &mut out),
-            QueueInput::Arm { prompt } => self.send_now(Some(prompt), &mut out),
+            QueueInput::Submit { prompt, text, images, mode } => self.submit(prompt, text, images, mode, &mut out),
+            QueueInput::SendNow => self.send_now(&mut out),
             QueueInput::Withdraw { prompt } => self.withdraw(&prompt, &mut out),
-            QueueInput::Stop => self.stop(&mut out),
+            QueueInput::Stop => self.stop(false, &mut out),
             QueueInput::EditDraft { text } => self.draft = text,
             QueueInput::Close | QueueInput::Quit => self.end_host(&mut out),
             QueueInput::Event(event) => self.event(event, now_ms, &mut out),
         }
-        // Agy's cancel ends with its prompt RPC's reply; with none open or on its way (a Stop before the session opened,
-        // on a detached card) nothing will reply, and the next prompt must not wait for it.
+        // A cancel ends with the stopped turn; with no turn running nor a prompt on its way (a Stop before Agy's session
+        // opened, on a detached card) nothing will end, and the next prompt must not wait for it.
         if !self.running && !self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued)) {
             self.cancelling = false;
         }
         self.flush(now_ms, &mut out);
+        self.announce(&mut out);
         out
+    }
+
+    fn submit(&mut self, id: PromptId, text: String, images: Vec<ImageAttachment>, mode: SendMode, out: &mut Vec<QueueEffect>) {
+        self.draft.clear();
+        self.recall = None;
+        let pending = Pending {
+            id,
+            text,
+            images,
+            stage: Stage::Held,
+            mode,
+            behind: false,
+            taken_ms: None,
+            steered: false,
+            withdrawing: false,
+            announced: false,
+        };
+        self.prompts.push(pending);
+        if mode == SendMode::Interrupt && self.turn_active() {
+            self.stop(true, out);
+        }
     }
 
     fn event(&mut self, event: ChatEvent, now_ms: u64, out: &mut Vec<QueueEffect>) {
@@ -132,12 +166,15 @@ impl Queue {
                 self.running = false;
                 self.turn.clear();
                 self.turn_ended = false;
+                self.fates = false;
                 // Idle means no turn: nothing taken can be put back any more, and what Agy let go goes back together.
                 let (returning, rest) = std::mem::take(&mut self.prompts).into_iter().partition(|p| p.stage == Stage::Returning);
                 self.prompts = rest;
                 self.prompts.retain(|p| p.stage != Stage::Taken);
                 self.give_back(returning, out);
             }
+            // Detached work asking a question runs with no prompt RPC, so a queued send still starts a new turn.
+            ChatEvent::Run { run: RunState::RequiresAction } if self.detached && !self.running => {}
             ChatEvent::Run { .. } => self.running = true,
             ChatEvent::Prompt { prompt, stage } => self.stage(&prompt, stage, now_ms, out),
             // Names only: a stream with no prompt RPC behind it (Agy's detached work) must not hold prompts back.
@@ -152,6 +189,7 @@ impl Queue {
             ChatEvent::TurnEnded { .. } => {
                 self.running = false;
                 self.turn_ended = true;
+                self.fates = self.caps.provider == Provider::Agy;
                 self.cancelling = false;
                 // Agy's prompt RPC replies with the turn's end, even when nothing said its prompt started. Claude always reports
                 // `Started`, and a turn of its own (a background task's) ends with the next prompt still waiting.
@@ -173,8 +211,8 @@ impl Queue {
         match stage {
             PromptStage::Sending => {}
             // A steer is the turn's for good: a `Queued` heard after it (a host's late word) never puts it back.
-            PromptStage::Queued if self.prompts[at].steered => {}
-            PromptStage::Queued => {
+            PromptStage::Queued | PromptStage::Steering if self.prompts[at].steered => {}
+            PromptStage::Queued | PromptStage::Steering => {
                 let p = &mut self.prompts[at];
                 if p.stage == Stage::Taken {
                     // A put-back (Claude requeues only prompts written behind): waiting again, no longer one of the turn's.
@@ -182,9 +220,9 @@ impl Queue {
                     self.turn.retain(|t| t != id);
                 }
                 p.stage = Stage::Queued;
-                if self.armed.as_ref() == Some(id) {
-                    self.armed = None;
-                    out.push(QueueEffect::SendNow);
+                // Codex refused the steer for its turn (a review, a compaction) and queued it instead.
+                if stage == PromptStage::Queued && p.behind && p.mode == SendMode::Steer {
+                    p.mode = SendMode::Queue;
                 }
             }
             PromptStage::Started | PromptStage::Steered => {
@@ -194,22 +232,19 @@ impl Queue {
                 p.withdrawing = false;
                 p.taken_ms.get_or_insert(now_ms);
                 self.running = true;
-                self.disarm(id);
                 self.join_turn(std::slice::from_ref(id));
             }
             PromptStage::Completed => {
                 self.prompts.remove(at);
-                self.disarm(id);
             }
-            // Agy names each prompt of an ended turn on its own: those it never took go back together once it is idle.
-            PromptStage::Cancelled if self.caps.provider == Provider::Agy && self.turn_ended && self.prompts[at].stage != Stage::Taken => {
+            // Agy names each prompt of an ended turn on its own: those it never took go back together once it is idle, though
+            // an Interrupt's prompt was written meanwhile.
+            PromptStage::Cancelled if self.fates && self.prompts[at].stage != Stage::Taken => {
                 self.prompts[at].stage = Stage::Returning;
-                self.disarm(id);
             }
             PromptStage::Cancelled => {
                 let p = self.prompts.remove(at);
-                self.disarm(id);
-                // Cancelled before it ever started (a withdraw, a cancelled queue): the user gets it back.
+                // Cancelled before it ever started (a withdraw, a steer a stop dropped): the user gets it back.
                 if p.stage != Stage::Taken {
                     self.give_back(vec![p], out);
                 }
@@ -217,27 +252,16 @@ impl Queue {
         }
     }
 
-    fn send_now(&mut self, arm: Option<PromptId>, out: &mut Vec<QueueEffect>) {
-        match self.caps.provider {
-            // Claude stops the turn so its queue runs; Codex steers what waits into the running turn.
-            Provider::Claude | Provider::Codex => {
-                // Only a prompt waiting behind is armed: a Send now for a turn's own prompt (sent idle, or taken) would stop it.
-                let stage = |id: &PromptId| self.prompts.iter().find(|p| &p.id == id && p.behind).map(|p| p.stage);
-                match arm {
-                    Some(id) if stage(&id) == Some(Stage::Sending) => self.armed = Some(id),
-                    Some(id) if stage(&id) == Some(Stage::Queued) => out.push(QueueEffect::SendNow),
-                    Some(_) => {}
-                    None if self.prompts.iter().any(|p| p.stage == Stage::Queued) => out.push(QueueEffect::SendNow),
-                    None => {}
-                }
-            }
-            // Agy has no queue to deliver: Send now stops the turn, and the held prompts go once its prompt replies.
-            Provider::Agy => {
-                let held = self.prompts.iter().any(|p| p.stage == Stage::Held && arm.as_ref().is_none_or(|id| &p.id == id));
-                if held {
-                    self.stop(out);
-                }
-            }
+    /// The oldest queued prompt runs next: the client's own goes as an Interrupt would, and Codex's queue starts once
+    /// the stopped turn ends.
+    fn send_now(&mut self, out: &mut Vec<QueueEffect>) {
+        let Some(at) = self.prompts.iter().position(|p| self.can_withdraw(p)) else { return };
+        if self.prompts[at].stage != Stage::Held {
+            return self.stop(false, out);
+        }
+        self.prompts[at].mode = SendMode::Interrupt;
+        if self.turn_active() {
+            self.stop(true, out);
         }
     }
 
@@ -255,53 +279,106 @@ impl Queue {
         }
     }
 
+    /// A steer written into the running turn that the CLI holds unread.
+    fn unread_steer(&self, p: &Pending) -> bool {
+        p.behind && self.mode(p) == SendMode::Steer && matches!(p.stage, Stage::Sending | Stage::Queued)
+    }
+
     fn can_withdraw(&self, p: &Pending) -> bool {
+        let queued = self.mode(p) == SendMode::Queue;
         match p.stage {
-            Stage::Held => true,
-            // Claude queues every prompt it reads; one sent idle is its next turn, not a queue row to take back.
-            Stage::Queued => self.caps.provider != Provider::Agy && p.behind && !p.withdrawing,
+            Stage::Held => queued,
+            // On the CLI's queue; one sent idle is its next turn, not a queue row to take back.
+            Stage::Queued => queued && p.behind && !p.withdrawing,
             Stage::Sending | Stage::Taken | Stage::Returning => false,
         }
     }
 
-    fn stop(&mut self, out: &mut Vec<QueueEffect>) {
+    /// Interrupts the running turn; `urgent` for an Interrupt's prompt, which runs before anything else is written.
+    fn stop(&mut self, urgent: bool, out: &mut Vec<QueueEffect>) {
         if self.cancelling {
             return;
         }
         if !self.turn_active() {
             // Agy's background work outlived its turn: `session/cancel` stops it, and no prompt RPC will reply to it.
             if self.detached {
-                out.push(QueueEffect::Interrupt { for_prompts: Vec::new() });
+                out.push(QueueEffect::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false });
             }
             return;
         }
         let from = self.turn.len().saturating_sub(STOP_NAMES);
-        out.push(QueueEffect::Interrupt { for_prompts: self.turn[from..].to_vec() });
+        // A steer Claude took into the turn goes back on its queue if the stop lands before the model read it, and would
+        // then run ahead of what the stop made way for.
+        let put_back = |p: &Pending| self.caps.provider == Provider::Claude && p.stage == Stage::Taken;
+        let cancel_steers = self.prompts.iter().any(|p| self.unread_steer(p) || (p.behind && p.mode == SendMode::Steer && put_back(p)));
+        // Any stop while an Interrupt's prompt is held makes way for it: Codex's queue stays paused and nothing is written
+        // until the stopped turn ends.
+        let urgent = urgent || self.prompts.iter().any(|p| p.stage == Stage::Held && p.mode == SendMode::Interrupt);
+        out.push(QueueEffect::Interrupt { for_prompts: self.turn[from..].to_vec(), cancel_steers, hold_queue: urgent });
         // Agy's `wait-for-prompt`: the turn is over only when its prompt RPC replies.
-        self.cancelling = self.caps.provider == Provider::Agy;
+        self.cancelling = urgent || self.caps.provider == Provider::Agy;
     }
 
-    /// Writes held prompts, oldest first, as far as the CLI can take them now.
+    /// Writes held prompts as far as the CLI can take them now: an Interrupt's first, as soon as the stopped turn ended
+    /// and ahead of the CLI's own queue, and nothing else while one waits; then the rest oldest first. A steer passes queued prompts; queued prompts keep
+    /// their order, each a turn of its own.
     fn flush(&mut self, now_ms: u64, out: &mut Vec<QueueEffect>) {
-        for at in 0..self.prompts.len() {
-            if self.prompts[at].stage != Stage::Held {
+        let urgent = |p: &Pending| p.mode == SendMode::Interrupt;
+        let order: Vec<usize> = (0..self.prompts.len())
+            .filter(|&at| urgent(&self.prompts[at]))
+            .chain((0..self.prompts.len()).filter(|&at| !urgent(&self.prompts[at])))
+            .collect();
+        for at in order {
+            if self.prompts[at].stage != Stage::Held || self.cancelling {
                 continue;
             }
-            let behind = self.running || self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued));
-            if self.cancelling || (behind && !self.caps.writes_mid_turn) {
-                return;
+            // Nothing passes an Interrupt's prompt still held: it runs next.
+            let first = (0..self.prompts.len()).find(|&o| self.prompts[o].stage == Stage::Held && urgent(&self.prompts[o]));
+            if first.is_some_and(|o| o != at) && !urgent(&self.prompts[at]) {
+                continue;
             }
+            // Once nothing runs, an Agy or Codex steer still unread is the ended turn's, dropped with it; Claude runs its next.
+            let dropped = |p: &Pending| !self.running && self.caps.provider != Provider::Claude && self.unread_steer(p);
+            let busy = self.running || self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued) && !dropped(p));
+            // An Interrupt's prompt waits only for the stopped turn and for steers the CLI still holds, which would run
+            // ahead of it; never for the CLI's own queue, which stays paused.
+            let clear = !self.running && !self.prompts.iter().any(|p| starts_turn(p) || (self.unread_steer(p) && !dropped(p)));
+            let place = match self.mode(&self.prompts[at]) {
+                _ if !busy => Placement::Turn,
+                // A steer needs a turn to join; with none running or on its way it waits in the client for one to start.
+                SendMode::Steer if self.turn_active() => Placement::Steer,
+                SendMode::Queue if self.caps.queues => Placement::Queue,
+                SendMode::Interrupt if clear => Placement::Turn,
+                SendMode::Queue | SendMode::Steer | SendMode::Interrupt => continue,
+            };
+            let more = (0..self.prompts.len()).any(|o| o != at && self.prompts[o].stage == Stage::Held && urgent(&self.prompts[o]));
+            let place = if place == Placement::Turn && urgent(&self.prompts[at]) && more { Placement::Ahead } else { place };
             let p = &mut self.prompts[at];
             p.stage = Stage::Sending;
-            p.behind = behind;
-            if !behind {
-                // Nothing runs and nothing waits: this prompt is the next turn, taken as it is sent. Until it starts, a Stop is
-                // a bare interrupt: naming it would spare a turn the CLI runs of its own meanwhile.
+            p.behind = !place.starts_turn();
+            if place.starts_turn() {
+                // This prompt is the next turn, taken as it is sent. Until it starts, a Stop is a bare interrupt: naming it
+                // would spare a turn the CLI runs of its own meanwhile.
                 p.taken_ms = Some(now_ms);
                 self.turn.clear();
                 self.turn_ended = false;
             }
-            out.push(QueueEffect::Write { prompt: p.id.clone(), text: p.text.clone(), images: p.images.clone(), behind });
+            out.push(QueueEffect::Write { prompt: p.id.clone(), text: p.text.clone(), images: p.images.clone(), place });
+        }
+    }
+
+    /// Tells the windows what a prompt the client holds waits as, which no CLI says: `Queued` once, and `Sending` once
+    /// Send now chose it to run next.
+    fn announce(&mut self, out: &mut Vec<QueueEffect>) {
+        for at in 0..self.prompts.len() {
+            let p = &self.prompts[at];
+            let queued = self.mode(p) == SendMode::Queue;
+            if p.stage != Stage::Held || p.announced == queued {
+                continue;
+            }
+            let stage = if queued { PromptStage::Queued } else { PromptStage::Sending };
+            out.push(QueueEffect::Announce { prompt: p.id.clone(), stage });
+            self.prompts[at].announced = queued;
         }
     }
 
@@ -314,7 +391,7 @@ impl Queue {
         self.detached = false;
         self.turn.clear();
         self.turn_ended = false;
-        self.armed = None;
+        self.fates = false;
     }
 
     fn give_back(&mut self, prompts: Vec<Pending>, out: &mut Vec<QueueEffect>) {
@@ -338,12 +415,6 @@ impl Queue {
             if !self.turn.contains(id) {
                 self.turn.push(id.clone());
             }
-        }
-    }
-
-    fn disarm(&mut self, id: &PromptId) {
-        if self.armed.as_ref() == Some(id) {
-            self.armed = None;
         }
     }
 }

@@ -5,7 +5,7 @@
 
 use ccm_core::hosts::{NO_PROVIDER, PROVIDER_FIXED};
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, SendMode};
 
 use crate::rig::Rig;
 use crate::scenarios::OK;
@@ -18,7 +18,7 @@ pub fn chosen_at_send(provider: Provider) {
     let mut rig = Rig::minted("provider at send", provider);
     let early = rig.mark();
     let prompt = PromptId(uuid::Uuid::new_v4().to_string());
-    rig.chat(ChatCommand::Send { prompt: prompt.clone(), text: "too early".into(), images: Vec::new() });
+    rig.chat(ChatCommand::Send { prompt: prompt.clone(), text: "too early".into(), images: Vec::new(), mode: SendMode::Queue });
     assert_eq!(rig.refused(early, "send"), NO_PROVIDER);
     let back = rig.chat_wait(early, "the prompt handed back", |e| matches!(e, ChatEvent::Returned { .. }));
     assert_eq!(back.event, ChatEvent::Returned { returned: vec!["too early".to_owned().into()], prompts: vec![prompt] });

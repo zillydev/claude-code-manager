@@ -13,7 +13,7 @@ use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::{LoginEnv, RealBackend, RealConfig};
 use ccm_core::timing;
-use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapshot, PromptId, SendMode};
 use ccm_domain::backend::transcript::{Transcript, Turn};
 use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::{Command, Event, Provider, SessionId};
@@ -243,10 +243,14 @@ impl Rig {
     }
 
     pub fn prompt(&mut self, text: &str) -> PromptId {
+        self.prompt_as(text, SendMode::Queue)
+    }
+
+    pub fn prompt_as(&mut self, text: &str, mode: SendMode) -> PromptId {
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
         let at = self.mark();
         self.sends.push(Sent { at, prompt: prompt.clone(), text: text.to_owned(), when: Instant::now() });
-        self.chat(ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new() });
+        self.chat(ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new(), mode });
         prompt
     }
 
