@@ -248,3 +248,15 @@ be the NSStatusBarWindow, and an Objective-C exception from it inside winit's us
 (__rust_foreign_exception). Bring a window forward with AppHandle::open() (or activate(token)), which acts on
 Rune's own window.
 """
+
+[[rule]]
+id = "cargo-install-git-names-the-cli"
+# Raw, so a comment quoting the command is held to it too.
+pattern = '''cargo install\b[^\n]*\s--git\b(?![^\n]*\sclaude-code-manager-cli(?![\w-]))'''
+raw = true
+include = ["**/*.md", "Makefile", ".github/**", "crates/**", "skills/**"]
+message = """
+cargo install --git searches the whole repo and refuses when more than one package has a binary (ccm-app,
+ccm-core's ccm-replay and the CLI here), so name the CLI's package:
+cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
+"""

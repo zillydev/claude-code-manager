@@ -160,6 +160,26 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_a_git_install_names_the_cli_package(self) -> None:
+        self.use_repo_rule("cargo-install-git-names-the-cli")
+        url = "https://github.com/zillydev/claude-code-manager"
+        offenders = {
+            "README.md": f"cargo install --git {url} --locked\n",
+            "crates/cli/README.md": f"cargo install --locked --git {url}\n",
+            "skills/x/SKILL.md": f"cargo install --git {url} --locked claude-code-manager-cli-extra\n",
+        }
+        for path, text in offenders.items():
+            self.write(path, text)
+        out = self.run_check()
+        self.assert_hits(out, *(f"{path}:1" for path in offenders), "--locked claude-code-manager-cli")
+
+        for path in offenders:
+            (self.root / path).unlink()
+        self.write("README.md", f"cargo install --git {url} --locked claude-code-manager-cli\n")
+        self.write(".github/workflows/ci.yml", f'run: cargo install --git "file://$W" --locked claude-code-manager-cli\n')
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_the_orchestrator_resolves_its_dirs_only_through_its_config(self) -> None:
         self.use_repo_rule("orch-runtime-dir")
         offenders = {

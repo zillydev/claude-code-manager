@@ -811,7 +811,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_held_lock_reads_as_running_or_parked_by_the_recorded_run_state() {
         use std::os::unix::io::AsRawFd;

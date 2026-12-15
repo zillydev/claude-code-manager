@@ -1,4 +1,4 @@
-//! The `claude-code-manager` CLI, also installed as `ccm`: what the `session-read` skill drives.
+//! The `ccm` CLI: what the `session-read` and `session-run` skills drive.
 //! `session` reads one conversation and runs live ones (`live`); `sessions` asks across all of them.
 
 mod live;
@@ -19,7 +19,8 @@ use claude_code_manager_core::store::paths::{self, Roots};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "claude-code-manager",
+    name = "ccm",
+    version,
     about = "Read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
 )]
 struct Cli {

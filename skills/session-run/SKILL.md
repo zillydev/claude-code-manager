@@ -5,9 +5,9 @@ description: Use when spawning a worker, delegating to Claude Code, Antigravity 
 
 # Running live sessions (`ccm session`)
 
-Use `ccm` (fallback: `claude-code-manager`; if neither exists, tell the user to run `cargo install --path crates/cli` in a `claude-manager` checkout and stop).
+Use `ccm`; if it is missing, tell the user to run `cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli` and stop.
 
-Workers are ordinary native sessions backed by one shared, auto-started, idle-exiting Unix-socket daemon (`ccm _daemon`). Each opens at `claude-code-manager://session/<id>`, appears in `Claude Code Manager.app`, and works with `session-read` (`ccm session read` / `ccm sessions`).
+Workers are ordinary native sessions backed by one shared, auto-started, idle-exiting Unix-socket daemon (`ccm _daemon`). Each works with `session-read` (`ccm session read` / `ccm sessions`) and, where `Claude Code Manager.app` is installed, appears there and opens at `claude-code-manager://session/<id>`.
 
 ## Control loop
 

@@ -2,19 +2,14 @@
 name = "claude-code-manager-cli"
 version = "0.1.5"
 edition = "2021"
-description = "The `claude-code-manager` CLI (`ccm`): read and rewrite Claude Code session files."
+description = "`ccm`: read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones."
 license = "MIT"
 repository = "https://github.com/zillydev/claude-code-manager"
 
-# The binary names are load-bearing: the skills in skills/ resolve `ccm` and
-# `claude-code-manager` on PATH. Do not rename either without updating skills/*/SKILL.md.
-[[bin]]
-name = "claude-code-manager"
-path = "src/main.rs"
-
+# The skills in skills/ resolve `ccm` on PATH; renaming it means updating skills/*/SKILL.md.
 [[bin]]
 name = "ccm"
-path = "src/bin/ccm.rs"
+path = "src/main.rs"
 
 [dependencies]
 claude-code-manager-core = { path = "../core" }

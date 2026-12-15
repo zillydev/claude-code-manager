@@ -47,8 +47,8 @@ test: lint
 	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the current recordings are not from the installed claude"
 	@+$(MAKE) --no-print-directory test-client
 
-# `cargo install --path crates/cli` must build the CLI with no Rune: its one way into client/ is crates/orch, to the
-# Rune-free ccm-core and ccm-domain (client/scripts/check-structure.sh holds that edge).
+# Installing claude-code-manager-cli (`cargo install`, by git or path) must build `ccm` with no Rune: its one way into
+# client/ is crates/orch, to the Rune-free ccm-core and ccm-domain (client/scripts/check-structure.sh holds that edge).
 cli-rune-free:
 	@tree="$$(cargo tree -p claude-code-manager-cli -e normal,build --target all --prefix none --format '{p}' --locked)" || exit 1; \
 	rune="$$(printf '%s\n' "$$tree" | awk '$$1 ~ /^rune/ { print $$1 }' | sort -u)"; \

@@ -814,7 +814,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_open_session_forks_as_of_its_last_commit() {
         use std::os::unix::io::AsRawFd;

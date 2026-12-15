@@ -248,7 +248,7 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_open_session_is_not_deleted() {
         use std::os::unix::io::AsRawFd;

@@ -6,6 +6,17 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 > **Safety first:** every fork writes a **new** session file. Your original transcripts are never mutated.
 
+## The `ccm` CLI on its own (macOS and Linux)
+
+The repo also ships `ccm`, a standalone command line tool that reads Claude Code, Antigravity CLI and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It needs neither the app nor Rune, only [Rust](https://rustup.rs):
+
+```bash
+cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
+npx skills add zillydev/claude-code-manager   # the session-read and session-run skills that drive it
+```
+
+See [`crates/cli/README.md`](crates/cli/README.md) for its commands, and [Skills](#skills) for installing the skills by hand.
+
 ## What it does
 
 **Browse & read**
@@ -111,15 +122,22 @@ Skills ship in [`skills/`](skills/), driving the CLI:
 - **`session-read`** — answer any question about a session from its id (or about a range from two message ids) without loading the transcript: size it, then read only the turns, tool calls or search hits needed. A session too long for one context is read in chunks by a workflow that ships with the skill. It also answers questions across sessions (what keeps failing, what you keep typing or correcting, how something was done before) with the `ccm sessions` commands.
 - **`session-run`** — spawn, steer, wait on (at zero tokens), answer, watch, and close live Claude Code, Antigravity CLI, and Codex CLI sessions through `ccm session`.
 
-To use them, symlink them into your skills directory and make the binary reachable (put `session-run` in `~/.gemini/config/skills/` instead of `~/.agents/skills/` if only Antigravity should orchestrate):
+Install the binary and the skills:
+
+```bash
+cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
+npx skills add zillydev/claude-code-manager                        # both skills
+npx skills add zillydev/claude-code-manager --skill session-read   # or just one
+```
+
+From a checkout, `cargo install --path crates/cli --locked` builds the same binary, and symlinking works in place of `npx skills` (put `session-run` in `~/.gemini/config/skills/` instead of `~/.agents/skills/` if only Antigravity should orchestrate):
 
 ```bash
 ln -s "$PWD/skills/session-read" ~/.agents/skills/session-read
 ln -s "$PWD/skills/session-run" ~/.gemini/config/skills/session-run
-cargo install --path crates/cli
 ```
 
-The `cargo install` puts the binary on your PATH under two names, `ccm` and `claude-code-manager`, which is what the skill calls. It reads Claude Code and Antigravity CLI sessions alike, and is useful without the skill too:
+The binary is `ccm`, which is what the skills call. It reads Claude Code, Antigravity CLI and Codex CLI sessions alike, and is useful without the skills too:
 
 ```bash
 ccm session info <session-id>              # how big it is, and which command to read it with
@@ -155,14 +173,14 @@ Two Cargo workspaces. All session logic lives in the shared crates, so the app a
 | `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
 | `crates/query` | The cross-session store: every session's rows in SQLite, synced per file, with the views, reports and search behind `ccm sessions` |
 | `crates/orch` | Rune-free cross-CLI orchestration state machine and auto-started Unix-socket daemon (`ccm _daemon`) behind live `ccm session` verbs |
-| `crates/cli` | The `claude-code-manager` binary (`ccm`) — read-only and live `session` commands plus `sessions` queries, driven by the `session-read` and `session-run` skills |
+| `crates/cli` | The `ccm` binary — read-only and live `session` commands plus `sessions` queries, driven by the `session-read` and `session-run` skills |
 | `client/` | The app, its own workspace on a pinned Rune: `ccm-domain` (pure state machines), `ccm-core` (the backend over `crates/core` and the CLIs), `ccm-ui` (the Rune views) and `ccm-app` (the binary) — see [`client/README.md`](client/README.md) |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
 
 ## Development
 
-`make test` runs every offline gate: `scripts/check` (the `checks.toml` rules), clippy and the tests of the shared crates, the scripts' own tests, then `make test-client` (the app's fmt, clippy, offline tests and headless app tests). CI runs the shared crates' clippy and tests and the checker; the app's gates draw on the GPU, so they run locally. The app never opens a window under test: `client/scripts/app-tests.sh` runs it headless.
+`make test` runs every offline gate: `scripts/check` (the `checks.toml` rules), clippy and the tests of the shared crates, the scripts' own tests, then `make test-client` (the app's fmt, clippy, offline tests and headless app tests). CI runs the shared crates' clippy and tests on macOS and Linux, and the checker; the app's gates draw on the GPU, so they run locally. The app never opens a window under test: `client/scripts/app-tests.sh` runs it headless.
 
 The shared crates are hand-formatted, so `cargo fmt` is not enforced there; the app's workspace is (`cd client && cargo fmt --check`).
 

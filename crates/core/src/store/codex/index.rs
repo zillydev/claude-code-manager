@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -71,19 +71,27 @@ impl Index {
     }
 }
 
-#[derive(Default)]
+/// What was last found under a root, the directory times it was found at, and when that walk began.
 struct Walked {
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
     files: Vec<PathBuf>,
+    began: SystemTime,
 }
+
+/// How much older than its walk a walked directory's time must be to vouch for it: Linux stamps a directory from a
+/// coarse clock, so a rollout added in the same tick as the walk leaves the time the walk saw unchanged.
+const SETTLE: Duration = Duration::from_secs(1);
 
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl Walked {
+    /// Still what the root holds: every walked directory was older than `SETTLE` when walked and kept its time.
     fn fresh(&self) -> bool {
-        self.dirs.iter().all(|(dir, time)| time.is_some() && mtime(dir) == *time)
+        self.dirs.iter().all(|(dir, time)| {
+            time.is_some_and(|t| t.checked_add(SETTLE).is_some_and(|t| t <= self.began) && mtime(dir) == Some(t))
+        })
     }
 
     fn visit(&mut self, dir: &Path, depth: u8) {
@@ -112,13 +120,17 @@ impl Walked {
 }
 
 fn walked(dir: &Path) -> Arc<Walked> {
+    walked_at(dir, SystemTime::now())
+}
+
+fn walked_at(dir: &Path, began: SystemTime) -> Arc<Walked> {
     static WALKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Walked>>>> = OnceLock::new();
     let walks = WALKS.get_or_init(Default::default);
     let cached = walks.lock().ok().and_then(|w| w.get(dir).cloned());
     if let Some(walk) = cached.filter(|w| w.fresh()) {
         return walk;
     }
-    let mut walk = Walked::default();
+    let mut walk = Walked { dirs: Vec::new(), files: Vec::new(), began };
     walk.visit(dir, 0);
     walk.files.sort();
     let walk = Arc::new(walk);
@@ -236,11 +248,28 @@ pub fn spawn_calls(spawner: &Path) -> HashMap<String, String> {
     out
 }
 
-#[test]
-fn a_warm_index_reuses_the_walk_when_directory_entries_are_unchanged() {
-    let root = super::testkit::Root::of(&["commands", "fork"]);
-    let dir = sessions_dir(&root.dir);
-    let first = walked(&dir);
-    assert_eq!(first.files.len(), 3);
-    assert!(Arc::ptr_eq(&first, &walked(&dir)), "unchanged directory times must reuse the cached walk");
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    #[test]
+    fn a_warm_index_reuses_the_walk_when_directory_entries_are_unchanged() {
+        let root = super::super::testkit::Root::of(&["commands", "fork"]);
+        let dir = sessions_dir(&root.dir);
+        let first = walked_at(&dir, SystemTime::now() + SETTLE);
+        assert_eq!(first.files.len(), 3);
+        assert!(Arc::ptr_eq(&first, &walked(&dir)), "unchanged directory times must reuse the cached walk");
+    }
+
+    #[test]
+    fn a_walk_is_trusted_only_once_its_directories_are_older_than_a_clock_tick() {
+        let root = super::super::testkit::Root::of(&["commands", "fork"]);
+        let dir = sessions_dir(&root.dir);
+        let same_tick = walked_at(&dir, SystemTime::now());
+        assert!(!same_tick.fresh(), "a rollout added in the walk's tick leaves this time as it was");
+        let settled = walked_at(&dir, SystemTime::now() + SETTLE);
+        assert!(settled.fresh());
+        let stale = Walked { dirs: vec![(dir, Some(SystemTime::UNIX_EPOCH))], files: vec![], began: SystemTime::now() };
+        assert!(!stale.fresh(), "a changed time is a stale walk");
+    }
 }
