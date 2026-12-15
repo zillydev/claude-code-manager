@@ -16,7 +16,7 @@
       "send": "request",
       "request": {
         "subtype": "generate_session_title",
-        "description": "Opening request: Fix the flaky open snapshot wait in the Rune client tests\n\nLatest reply: The wait now polls the view until the snapshot lands.",
+        "description": "Opening request: Rune client open snapshot wait\n\nLatest reply: The wait now polls the view until the snapshot lands.",
         "persist": false
       }
     }
