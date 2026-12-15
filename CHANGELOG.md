@@ -25,6 +25,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A prompt that opens with pasted Claude Code markup keeps its question.** A message like `<bash-stderr>err</bash-stderr> why did this happen?`, or one that opens with a slash-command echo or task notice and goes on, shows in the transcript, the session's name and its preview as the prompt you typed, rather than as shell output, a command or a hidden notice.
 - **A quick reply leaves the unread group.** When you open an unread session and it takes a new turn, its row settles where its status puts it, in every window, even if the reply finishes before the sidebar redraws. This holds whether the prompt came from that window, another window, or the CLI outside the app.
 - **A sent prompt no longer jumps as its session file catches up.** A new session's first prompt, and a prompt sent right under a compaction divider, keep their spacing from the moment they draw, so the transcript stays still when the file takes them over.
 - **`ccm session ls` shows `-` for memory once the last process exits.** On macOS, a session waiting for cleanup could briefly show `0 B`.

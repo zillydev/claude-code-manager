@@ -86,6 +86,57 @@ fn a_tag_quoted_later_in_a_prompt_stays_the_users() {
 }
 
 #[test]
+fn prose_after_a_leading_machinery_tag_keeps_the_line_a_prompt() {
+    for text in [
+        "<bash-stderr>err</bash-stderr> why did this happen?",
+        "<bash-input>ls</bash-input> what does this do?",
+        "<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>\nwhy is stderr empty?",
+        "<command-name>/clear</command-name> explain this",
+        "<command-message>x</command-message> what is this echo?",
+        "<command-name>/x</command-name> explain <command-args>y</command-args>",
+        "<task-notification><status>failed</status></task-notification> why did this fail?",
+        "<local-command-stdout>Set model</local-command-stdout> which model is that?",
+        "<local-command-caveat>Caveat</local-command-caveat>\n\nwhat is this caveat?",
+        "<bash-stdout>ok</bash-stdout><command-name>/x</command-name>",
+        "<command-name>/clear</command-name> versus <command-name>/compact</command-name>",
+        "<bash-stdout>a</bash-stdout> differs from <bash-stdout>b</bash-stdout>",
+        "<task-notification><status>failed</status></task-notification> vs <task-notification><status>killed</status></task-notification>",
+    ] {
+        assert_eq!(UserLine::classify(Claude, text), UserLine::Prompt(text.to_owned()), "for {text:?}");
+    }
+}
+
+#[test]
+fn claude_codes_own_multi_tag_lines_stay_machinery() {
+    let cases = [
+        ("<bash-stdout>a</bash-stdout>\n<bash-stderr>b</bash-stderr>\n", UserLine::Machinery(Machinery::ShellOutput)),
+        ("<bash-stderr>b</bash-stderr><bash-stdout>a</bash-stdout>", UserLine::Machinery(Machinery::ShellOutput)),
+        ("<bash-input>git log &amp;&amp; ls</bash-input>", UserLine::Shell("git log && ls".into())),
+        (
+            "<command-message>review</command-message>\n<command-name>/review</command-name>\n<skill-format>true</skill-format>",
+            UserLine::Command("/review".into()),
+        ),
+        (
+            "<command-message>m</command-message>\n<command-name>/model</command-name>\n<command-args>sonnet</command-args>",
+            UserLine::Command("/model sonnet".into()),
+        ),
+        ("<command-message>x</command-message>\n<command-args></command-args>", UserLine::Machinery(Machinery::CommandEcho)),
+        (
+            "<local-command-stdout>Running as @review</local-command-stdout>\n<forked-skill-launch>{}</forked-skill-launch>",
+            UserLine::Machinery(Machinery::LocalCommand),
+        ),
+        (
+            "<local-command-stdout>a review quoting </local-command-stdout> mid-output</local-command-stdout>",
+            UserLine::Machinery(Machinery::LocalCommand),
+        ),
+        ("<task-notification>\n<status>completed</status>\n</task-notification>\n", UserLine::Machinery(Machinery::TaskNotification)),
+    ];
+    for (text, want) in cases {
+        assert_eq!(UserLine::classify(Claude, text), want, "for {text:?}");
+    }
+}
+
+#[test]
 fn the_title_prefers_rename_then_ai_title_then_prompt_then_the_record() {
     let rename = NameLine::Rename("renamed");
     let ai = NameLine::AiTitle("Generated name");

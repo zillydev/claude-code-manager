@@ -472,10 +472,8 @@ pub const USER_BLOCKING_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode", "a
 /// that ran. Search consults this too, so it never offers a result that has
 /// nothing to scroll to.
 pub fn user_text_hidden_from_transcript(text: &str) -> bool {
-    if text.starts_with("<local-command-") {
-        return true;
-    }
-    text.starts_with("<command-") && super::display::command_label(text).is_none()
+    use super::display::{command_label, is_command_echo, is_local_command};
+    is_local_command(text) || (is_command_echo(text) && command_label(text).is_none())
 }
 
 /// The raw-line twin of [`Event::hidden_from_transcript`], for the paths that

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::display::{UserText, classify_user_text, command_label};
+use super::display::{UserText, classify_user_text, command_label, is_local_command};
 
 /// What a local command printed: the inside of a `<local-command-stdout>…</local-command-stdout>` line (a
 /// `system/local_command` line, a user line, or the wire's replay), trimmed; `None` for any other text.
@@ -59,7 +59,7 @@ pub fn echoed(v: &Value) -> Option<String> {
 pub fn follows_command(v: &Value) -> bool {
     let Some(text) = raw_text(v) else { return false };
     let text = text.trim_start();
-    if text.starts_with("<local-command-stdout>") || text.starts_with("<local-command-stderr>") {
+    if (text.starts_with("<local-command-stdout>") || text.starts_with("<local-command-stderr>")) && is_local_command(text) {
         return true;
     }
     is_meta(v) && v.get("type").and_then(Value::as_str) == Some("user") && !text.starts_with("<local-command-")
@@ -91,6 +91,13 @@ mod tests {
         for not in ["/usr/bin", "/", "hello", "<local-command-stdout>/login isn't available</local-command-stdout>", "/a\nb", ""] {
             assert_eq!(command(not), None, "{not:?}");
         }
+    }
+
+    #[test]
+    fn a_typed_prompt_quoting_command_output_does_not_follow_the_command() {
+        let user = |text: &str| serde_json::json!({"type": "user", "message": {"role": "user", "content": text}});
+        assert!(follows_command(&user("<local-command-stdout>Compacted</local-command-stdout>")));
+        assert!(!follows_command(&user("<local-command-stdout>Compacted</local-command-stdout> what got dropped?")));
     }
 
     fn recorded(name: &str, stream: &str) -> Vec<Value> {

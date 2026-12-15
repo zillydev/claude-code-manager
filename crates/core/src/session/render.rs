@@ -636,11 +636,7 @@ fn render_turns_with_results(
                     }
                     // A block-list prompt (text + pasted image) contributes its text blocks.
                     let text = match att.get("prompt") {
-                        Some(serde_json::Value::String(t))
-                            if !t.trim_start().starts_with("<task-notification>") =>
-                        {
-                            Some(t.clone())
-                        }
+                        Some(serde_json::Value::String(t)) => Some(t.clone()),
                         Some(serde_json::Value::Array(blocks)) => {
                             let joined: Vec<&str> = blocks
                                 .iter()
@@ -1413,6 +1409,12 @@ mod render_tests {
             })
             .collect();
         assert_eq!(notices, vec![(c, "completed", "Agent \"probe\" finished", "found & fixed")]);
+
+        let quoted = "<task-notification><status>failed</status></task-notification> why did this fail?";
+        let r = render_session(&sess(vec![uev(a, None, "start"), mk_att(b, a, quoted)]));
+        let users: Vec<&str> =
+            r.turns.iter().filter_map(|t| if let RenderedTurn::User { text, .. } = t { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(users, vec!["start", quoted], "a queued prompt quoting a notice is the user's");
     }
 
     #[test]

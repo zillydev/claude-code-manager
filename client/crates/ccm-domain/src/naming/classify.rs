@@ -40,8 +40,8 @@ const AGY_ENVELOPE: [(&str, &str); 2] =
     [("<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>"), ("<USER_SETTINGS_CHANGE>", "</USER_SETTINGS_CHANGE>")];
 
 impl UserLine {
-    /// Sorts `text` by `provider`'s markup. Agy's envelope is stripped first; Claude's tags count only at the start,
-    /// so a prompt that quotes one is still a prompt.
+    /// Sorts `text` by `provider`'s markup. Agy's envelope is stripped first; Claude's tags count only when they fill
+    /// the line, so a prompt that quotes one is still a prompt.
     pub fn classify(provider: Provider, text: &str) -> UserLine {
         match provider {
             Provider::Claude => classify_claude(text.trim()),
@@ -76,21 +76,24 @@ fn classify_claude(t: &str) -> UserLine {
     if t.is_empty() {
         return UserLine::Machinery(Machinery::Empty);
     }
-    if t.starts_with("<local-command-") {
+    if t.starts_with("<local-command-") && machinery_only(t, |tag| tag.starts_with("local-command-") || tag == "forked-skill-launch") {
         return UserLine::Machinery(Machinery::LocalCommand);
     }
-    if t.starts_with("<command-") {
+    if t.starts_with("<command-") && machinery_only(t, |tag| tag.starts_with("command-") || tag == "skill-format") {
         return command_label(t).map_or(UserLine::Machinery(Machinery::CommandEcho), UserLine::Command);
     }
-    if t.starts_with("<bash-") {
-        if let Some(cmd) = extract_tag(t, "bash-input") {
-            return UserLine::Shell(unescape(cmd.trim()));
-        }
-        if extract_tag(t, "bash-stdout").is_some() || extract_tag(t, "bash-stderr").is_some() {
-            return UserLine::Machinery(Machinery::ShellOutput);
-        }
+    if t.starts_with("<bash-input>")
+        && machinery_only(t, |tag| tag == "bash-input")
+        && let Some(cmd) = extract_tag(t, "bash-input")
+    {
+        return UserLine::Shell(unescape(cmd.trim()));
     }
-    if t.starts_with("<task-notification>") {
+    if (t.starts_with("<bash-stdout>") || t.starts_with("<bash-stderr>"))
+        && machinery_only(t, |tag| matches!(tag, "bash-stdout" | "bash-stderr"))
+    {
+        return UserLine::Machinery(Machinery::ShellOutput);
+    }
+    if t.starts_with("<task-notification>") && machinery_only(t, |tag| tag == "task-notification") {
         return UserLine::Machinery(Machinery::TaskNotification);
     }
     if is_peer_message(t) {
@@ -114,6 +117,27 @@ fn typed_command(t: &str) -> Option<UserLine> {
     }
     let cmd = t.strip_prefix("! ")?.trim();
     (!cmd.is_empty()).then(|| UserLine::Shell(cmd.to_owned()))
+}
+
+/// Whether `t` is nothing but `<tag>…</tag>` blocks that `allowed` accepts: Claude's machinery fills its whole line, so a
+/// prompt that opens with a quoted tag and goes on is still a prompt. Core's `display::machinery_only` is the twin.
+fn machinery_only(t: &str, allowed: impl Fn(&str) -> bool) -> bool {
+    let mut rest = t.trim();
+    while let Some(name) = rest.strip_prefix('<').and_then(|r| r.split_once('>')).map(|(name, _)| name) {
+        if !allowed(name) {
+            return false;
+        }
+        let close = format!("</{name}>");
+        // Only a local command's printed output is unescaped and may quote its own close tag, so only it need just end the text.
+        let unescaped = matches!(name, "local-command-stdout" | "local-command-stderr");
+        if unescaped && rest.len() >= name.len() + 2 + close.len() && rest.ends_with(&close) {
+            return true;
+        }
+        let body = &rest[name.len() + 2..];
+        let Some(end) = body.find(&close) else { return false };
+        rest = body[end + close.len()..].trim_start();
+    }
+    rest.is_empty()
 }
 
 /// Inner text of the first `<tag>…</tag>` in `s`.

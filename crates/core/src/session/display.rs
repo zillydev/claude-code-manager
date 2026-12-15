@@ -10,10 +10,43 @@ pub(crate) fn extract_tag<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
     Some(&s[i..j])
 }
 
+/// Whether `text`, trimmed, is nothing but `<tag>…</tag>` blocks that `allowed` accepts. Claude Code's machinery
+/// fills its whole line, so a prompt that opens with a quoted tag and goes on is still a prompt.
+pub(crate) fn machinery_only(text: &str, allowed: impl Fn(&str) -> bool) -> bool {
+    let mut rest = text.trim();
+    while let Some(name) = rest.strip_prefix('<').and_then(|r| r.split_once('>')).map(|(name, _)| name) {
+        if !allowed(name) {
+            return false;
+        }
+        let close = format!("</{name}>");
+        // Only a local command's printed output is unescaped and may quote its own close tag, so only it need just end the text.
+        let unescaped = matches!(name, "local-command-stdout" | "local-command-stderr");
+        if unescaped && rest.len() >= name.len() + 2 + close.len() && rest.ends_with(&close) {
+            return true;
+        }
+        let body = &rest[name.len() + 2..];
+        let Some(end) = body.find(&close) else { return false };
+        rest = body[end + close.len()..].trim_start();
+    }
+    rest.is_empty()
+}
+
+/// A slash command's echo: `<command-name>`, `<command-message>` and `<command-args>`, a skill's `<skill-format>` beside them.
+pub(crate) fn is_command_echo(text: &str) -> bool {
+    text.trim_start().starts_with("<command-")
+        && machinery_only(text, |tag| tag.starts_with("command-") || tag == "skill-format")
+}
+
+/// A local command's `<local-command-stdout>`, `-stderr` or `-caveat`, a forked skill's `<forked-skill-launch>` beside it.
+pub(crate) fn is_local_command(text: &str) -> bool {
+    text.trim_start().starts_with("<local-command-")
+        && machinery_only(text, |tag| tag.starts_with("local-command-") || tag == "forked-skill-launch")
+}
+
 /// A slash-command echo (`<command-name>/x</command-name> <command-args>…`) as
 /// `/x args`. `None` if `text` is not a command echo.
 pub fn command_label(text: &str) -> Option<String> {
-    if !text.contains("<command-name>") {
+    if !is_command_echo(text) {
         return None;
     }
     let name = extract_tag(text, "command-name").map(str::trim)?;
@@ -42,8 +75,8 @@ pub fn classify_user_text(text: &str) -> UserText {
     if super::event::user_text_hidden_from_transcript(text) {
         return UserText::Hidden;
     }
-    if text.starts_with("<command-") {
-        return command_label(text).map_or(UserText::Hidden, UserText::Command);
+    if let Some(command) = command_label(text) {
+        return UserText::Command(command);
     }
     if let Some(block) = bash_block(text) {
         return UserText::Bash(block);
@@ -78,19 +111,19 @@ fn unescape(s: &str) -> String {
 
 /// Parse a `!` bash-mode message. `None` if `text` isn't one.
 pub fn bash_block(text: &str) -> Option<BashBlock> {
-    // Claude Code opens a bash-mode message with the tag; a prompt that quotes one mid-text is still a prompt.
     let text = text.trim_start();
     if text.starts_with("<bash-input>") {
-        return extract_tag(text, "bash-input").map(|cmd| BashBlock::Input(unescape(cmd.trim())));
+        return machinery_only(text, |tag| tag == "bash-input")
+            .then(|| extract_tag(text, "bash-input"))
+            .flatten()
+            .map(|cmd| BashBlock::Input(unescape(cmd.trim())));
     }
-    if !text.starts_with("<bash-stdout>") && !text.starts_with("<bash-stderr>") {
+    let output = |tag: &str| matches!(tag, "bash-stdout" | "bash-stderr");
+    if !(text.starts_with("<bash-stdout>") || text.starts_with("<bash-stderr>")) || !machinery_only(text, output) {
         return None;
     }
     let stdout = extract_tag(text, "bash-stdout");
     let stderr = extract_tag(text, "bash-stderr");
-    if stdout.is_none() && stderr.is_none() {
-        return None;
-    }
     Some(BashBlock::Output {
         stdout: unescape(stdout.unwrap_or("").trim_end()),
         stderr: unescape(stderr.unwrap_or("").trim_end()),
@@ -205,7 +238,7 @@ pub struct TaskNote {
 
 /// Parse a `<task-notification>…</task-notification>` message. `None` if not one.
 pub fn parse_task_notification(text: &str) -> Option<TaskNote> {
-    if !text.trim_start().starts_with("<task-notification>") {
+    if !text.trim_start().starts_with("<task-notification>") || !machinery_only(text, |tag| tag == "task-notification") {
         return None;
     }
     // Claude Code escapes the fields as XML, so a `&&` in a command arrives as `&amp;&amp;`.
@@ -645,6 +678,48 @@ mod tests {
         assert_eq!(bash_block(" \t<bash-stdout></bash-stdout><bash-stderr>denied</bash-stderr>"), output("", "denied"));
         assert_eq!(bash_block("<bash-stderr>only err</bash-stderr>"), output("", "only err"));
         assert!(matches!(classify_user_text("  <bash-stdout>x</bash-stdout>"), UserText::Bash(_)));
+    }
+
+    #[test]
+    fn prose_after_a_leading_machinery_tag_keeps_the_line_a_prompt() {
+        for text in [
+            "<bash-stderr>err</bash-stderr> why did this happen?",
+            "<bash-input>ls</bash-input> what does this do?",
+            "<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>\nwhy is stderr empty?",
+            "<command-name>/clear</command-name> explain this",
+            "<command-message>x</command-message> what is this echo?",
+            "<command-name>/x</command-name> explain <command-args>y</command-args>",
+            "<task-notification><status>failed</status></task-notification> why did this fail?",
+            "<local-command-stdout>Set model</local-command-stdout> which model is that?",
+            "<local-command-caveat>Caveat</local-command-caveat>\n\nwhat is this caveat?",
+            "<bash-stdout>ok</bash-stdout><command-name>/x</command-name>",
+            "<command-name>/clear</command-name> versus <command-name>/compact</command-name>",
+            "<bash-stdout>a</bash-stdout> differs from <bash-stdout>b</bash-stdout>",
+            "<task-notification><status>failed</status></task-notification> vs <task-notification><status>killed</status></task-notification>",
+        ] {
+            assert!(matches!(classify_user_text(text), UserText::Prompt), "for {text:?}");
+            assert!(!crate::session::event::user_text_hidden_from_transcript(text), "for {text:?}");
+            assert_eq!(bash_block(text), None, "for {text:?}");
+            assert_eq!(command_label(text), None, "for {text:?}");
+            assert!(parse_task_notification(text).is_none(), "for {text:?}");
+        }
+    }
+
+    #[test]
+    fn claude_codes_own_multi_tag_lines_stay_machinery() {
+        let output = |stdout: &str, stderr: &str| Some(BashBlock::Output { stdout: stdout.into(), stderr: stderr.into() });
+        assert_eq!(bash_block("<bash-stdout>a</bash-stdout>\n<bash-stderr>b</bash-stderr>\n"), output("a", "b"));
+        assert_eq!(bash_block("<bash-stderr>b</bash-stderr><bash-stdout>a</bash-stdout>"), output("a", "b"));
+        let skill = "<command-message>review</command-message>\n<command-name>/review</command-name>\n<skill-format>true</skill-format>";
+        assert_eq!(command_label(skill).as_deref(), Some("/review"));
+        let bundle = "<command-message>m</command-message>\n<command-name>/model</command-name>\n<command-args>sonnet</command-args>";
+        assert_eq!(command_label(bundle).as_deref(), Some("/model sonnet"));
+        let hidden = crate::session::event::user_text_hidden_from_transcript;
+        assert!(hidden("<command-message>x</command-message>\n<command-args></command-args>"));
+        assert!(hidden("<local-command-stdout>Running as @review</local-command-stdout>\n<forked-skill-launch>{}</forked-skill-launch>"));
+        assert!(hidden("<local-command-stdout>a review quoting </local-command-stdout> mid-output</local-command-stdout>"));
+        let tn = "<task-notification>\n<status>completed</status>\n<summary>did X</summary>\n</task-notification>\n";
+        assert!(matches!(classify_user_text(tn), UserText::Task(_)));
     }
 
     use super::*;
