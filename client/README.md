@@ -69,7 +69,7 @@ Run under the heavy-test lock, one test at a time, since load moves the gates. E
 
 - Bundle id `dev.zilly.claude-code-manager`, executable `ClaudeCodeManager`, icon `assets/AppIcon.icns`; it declares both `claude-code-manager://` and `ccm://`, reads `~/.claude`, `~/.gemini`, `~/.codex` and `~/.config/claude-code-manager`, and publishes `session-status.json` there when the setting is on.
 - Before the build it refuses any argument but `--dry-run` and any build-flag or profile override. It then checks the quit path (`orderly_exit()` before `app.run()`, `on_quit` calling `s.shutdown()`, `ccm-core`'s `TEARDOWN_TESTS` passing), that the release binary exits 2 on each of `--snap`, `--tree` and `--script`, and the ad-hoc signature.
-- `install-app.sh` refuses an agent session, a running installed copy and any other bundle id, and swaps the new bundle in atomically. A leftover `/Applications/Claude Code Manager Rune.app` only gets a one-line note; removing it is the user's call.
+- `install-app.sh` refuses an agent session and any other bundle id, and swaps the new bundle in atomically even while the installed copy is running (noting that the running process stays on the previous build until relaunched). A leftover `/Applications/Claude Code Manager Rune.app` only gets a one-line note; removing it is the user's call.
 
 ## Gates
 

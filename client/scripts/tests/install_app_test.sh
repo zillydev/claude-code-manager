@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # install-app.sh into a throwaway INSTALL_DIR with a prebuilt stub bundle (SKIP_BUILD=1) and codesign and mv stubs: it
-# refuses a Claude Code or Codex agent session, installs and reports build and commit, replaces in place, refuses while
-# the installed copy runs (also when it starts while the new copy verifies) or for another bundle (the retired Rune
-# bundle's id included), keeps the installed copy through a TERM during the swap, notes a leftover Claude Code Manager
-# Rune.app without touching it, leaves the installed copy alone when the new one doesn't verify, and builds into
-# client/build whatever BUNDLE_DIR says.
+# refuses a Claude Code or Codex agent session, installs and reports build and commit, replaces in place (including while
+# the installed copy runs or starts while the new copy verifies, noting that it stays on the previous build until
+# relaunched), refuses another bundle id (the retired Rune bundle's id included), keeps the installed copy through a TERM
+# during the swap, notes a leftover Claude Code Manager Rune.app without touching it, leaves the installed copy alone
+# when the new one doesn't verify, and builds into client/build whatever BUNDLE_DIR says.
 set -euo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")/.." && pwd -P)/install-app.sh"
@@ -76,28 +76,40 @@ bundle 43 def5678-dirty
 "$SCRIPT" >"$TMP/out" || fail "a reinstall fails"
 grep -q "build 43, commit def5678-dirty" "$TMP/out" || fail "a reinstall doesn't report the new build: $(cat "$TMP/out")"
 [[ "$(installed CCMCommit)" == def5678-dirty ]] || fail "a reinstall didn't replace the bundle"
+grep -qF "install-app: open it with: open '$dest'" "$TMP/out" || fail "a reinstall doesn't name its launch command: $(cat "$TMP/out")"
+! grep -q "still running" "$TMP/out" || fail "a reinstall while stopped claims the app is still running: $(cat "$TMP/out")"
 ! grep -q "Rune.app" "$TMP/out" || fail "a note about a Rune bundle that isn't there: $(cat "$TMP/out")"
 [[ "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] || fail "a reinstall left files beside the app: $(ls -A "$INSTALL_DIR")"
 
 "$dest/Contents/MacOS/ClaudeCodeManager" 60 &
 pid=$!
 bundle 44 0000000
-code=0; "$SCRIPT" >/dev/null 2>"$TMP/err" || code=$?
-[[ "$code" == 3 ]] || fail "an install over the running app exits $code, not 3"
-grep -q "quit it with ⌘Q first" "$TMP/err" || fail "the refusal doesn't say to quit the app: $(cat "$TMP/err")"
-[[ "$(installed CFBundleVersion)" == 43 ]] || fail "the running app was replaced"
+"$SCRIPT" >"$TMP/out" || fail "an install over the running app fails"
+kill -0 "$pid" 2>/dev/null || fail "an install over the running app ended the running process"
+[[ "$(installed CFBundleVersion)" == 44 && "$(installed CCMCommit)" == 0000000 ]] ||
+  fail "the running app was not replaced on disk"
+grep -qF "still running (pid $pid) on the previous build; quit it with ⌘Q and reopen it with: open '$dest'" "$TMP/out" ||
+  fail "an install over a running app doesn't note the relaunch: $(cat "$TMP/out")"
+! grep -q "^install-app: open it with:" "$TMP/out" || fail "an install over a running app also printed bare open: $(cat "$TMP/out")"
+[[ "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] ||
+  fail "an install over a running app left files beside the app: $(ls -A "$INSTALL_DIR")"
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=""
 
 bundle 48 4444444
-code=0; LAUNCH_ON_VERIFY="$dest/Contents/MacOS/ClaudeCodeManager" "$SCRIPT" >/dev/null 2>"$TMP/err" || code=$?
-[[ "$code" == 3 && "$(installed CFBundleVersion)" == 43 ]] ||
-  fail "an app started while the new copy verified was replaced (exit $code): $(cat "$TMP/err")"
-kill "$(cat "$TMP/launched")"
-wait "$(cat "$TMP/launched")" 2>/dev/null || true
+LAUNCH_ON_VERIFY="$dest/Contents/MacOS/ClaudeCodeManager" "$SCRIPT" >"$TMP/out" ||
+  fail "an install while the app starts during verify fails"
+launched="$(cat "$TMP/launched")"
+kill -0 "$launched" 2>/dev/null || fail "an app started during verify did not stay alive"
+[[ "$(installed CFBundleVersion)" == 48 ]] || fail "an install while the app started during verify didn't replace the bundle"
+grep -qF "still running (pid $launched) on the previous build" "$TMP/out" ||
+  fail "an app started during verify wasn't noted as running: $(cat "$TMP/out")"
+kill "$launched"
+wait "$launched" 2>/dev/null || true
 rm -f "$TMP/launched"
-[[ "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] || fail "a refused swap left files beside the app: $(ls -A "$INSTALL_DIR")"
+[[ "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] ||
+  fail "an install while the app started during verify left files beside the app: $(ls -A "$INSTALL_DIR")"
 
 bundle 49 5555555
 code=0; MV_TERMS_CALLER=1 "$SCRIPT" >/dev/null 2>"$TMP/err" || code=$?

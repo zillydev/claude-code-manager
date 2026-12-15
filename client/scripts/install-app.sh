@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # client/scripts/install-app.sh: builds client/build/Claude Code Manager.app (bundle-app.sh) and installs it as
-# $INSTALL_DIR/Claude Code Manager.app (default /Applications), refusing while the installed copy runs. The new bundle is
-# copied beside the old one, verified there and swapped in, so a failed copy or verification leaves the installed app as
-# it was. SKIP_BUILD=1 installs APP_SRC (default the last build) without building. It writes the user's Applications
-# folder, so only the user's own terminal runs it.
+# $INSTALL_DIR/Claude Code Manager.app (default /Applications). The new bundle is copied beside the old one, verified
+# there and swapped in, so a failed copy or verification leaves the installed app as it was. Replacing a running copy
+# leaves the running process on the previous build until relaunched. SKIP_BUILD=1 installs APP_SRC (default the last
+# build) without building. It writes the user's Applications folder, so only the user's own terminal runs it.
 set -euo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -27,14 +27,12 @@ plist_value() {
 
 # The pids running the installed bundle's executable. Anchored at argv[0], so a shell whose command line merely mentions
 # the path does not count; pgrep never lists itself.
-refuse_running() {
-  local exe pattern pids
-  [[ -d "$dest" ]] || return 0
-  exe="$(plist_value "$dest" CFBundleExecutable)"
-  exe="$dest/Contents/MacOS/${exe:-ClaudeCodeManager}"
+running_pids() {
+  local exe="$1" pattern pids
+  [[ -n "$exe" ]] || return 0
   pattern="$(printf '%s' "$exe" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   pids="$(pgrep -f "^$pattern( |\$)" | tr '\n' ' ' || true)"
-  [[ -z "${pids// /}" ]] || fail "$dest is running (pid ${pids% }): quit it with ⌘Q first, then run this again" 3
+  printf '%s' "${pids% }"
 }
 
 for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID; do
@@ -42,21 +40,22 @@ for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID; do
     fail "refusing to install ($name is set): only the user's own terminal installs into $INSTALL_DIR; agents run make build-client-app" 4
 done
 [[ -d "$INSTALL_DIR" && -w "$INSTALL_DIR" ]] || fail "$INSTALL_DIR is not a folder you can write to"
-refuse_running
 # APP_SRC names client/build, so the build goes there whatever BUNDLE_DIR the caller exports.
 [[ -n "${SKIP_BUILD:-}" ]] || env -u BUNDLE_DIR "$SCRIPTS/bundle-app.sh"
 
 [[ "$(plist_value "$APP_SRC" CFBundleIdentifier)" == "$BUNDLE_ID" ]] || fail "$APP_SRC is not a $BUNDLE_ID bundle"
 
-refuse_running
 new="$INSTALL_DIR/.$NAME.installing.$$"
 old="$INSTALL_DIR/.$NAME.replaced.$$"
 trap 'rm -rf "$new"' EXIT
 rm -rf "$new"
 ditto "$APP_SRC" "$new"
 codesign --verify --strict "$new" || fail "$APP_SRC does not verify; rebuild it (make build-client-app)"
-# The copy and the verify take seconds, long enough for the user to open the installed app.
-refuse_running
+old_exe=""
+if [[ -d "$dest" ]]; then
+  exe="$(plist_value "$dest" CFBundleExecutable)"
+  old_exe="$dest/Contents/MacOS/${exe:-ClaudeCodeManager}"
+fi
 if [[ -e "$dest" ]]; then
   # A ^C or TERM between the two moves would leave no app at $dest, so both run with INT and TERM ignored.
   trap '' INT TERM
@@ -69,6 +68,11 @@ else
 fi
 
 echo "install-app: installed $dest: build $(plist_value "$dest" CFBundleVersion), commit $(plist_value "$dest" CCMCommit)"
-echo "install-app: open it with: open '$dest'"
+pids="$(running_pids "$old_exe")"
+if [[ -n "$pids" ]]; then
+  echo "install-app: note: $dest is still running (pid $pids) on the previous build; quit it with ⌘Q and reopen it with: open '$dest'"
+else
+  echo "install-app: open it with: open '$dest'"
+fi
 [[ ! -e "$INSTALL_DIR/$RETIRED" ]] ||
   echo "install-app: note: $INSTALL_DIR/$RETIRED is still there; remove it once you run this app"
