@@ -10,7 +10,7 @@ use ccm_core::driver::DriverFactory;
 use ccm_core::hosts::{EventSink, HostStores, Hosts, Launch, new_prompt_id};
 use ccm_domain::backend::chat::{BlockKind, ChatCommand, ChatEvent, PromptStage, RunState};
 use ccm_domain::session::SessionId;
-use ccm_domain::{Command, Event};
+use ccm_domain::{Command, Event, ansi};
 
 use crate::machine::{Fact, HostCmd, Input};
 
@@ -333,13 +333,7 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
             ]
         }
         ChatEvent::Exit { exit } => {
-            // The stderr tail keeps blank lines, so a trailing one must not stand in for the reason.
-            let why = exit
-                .stderr_tail
-                .iter()
-                .map(|line| line.trim())
-                .rfind(|line| !line.is_empty())
-                .map(str::to_owned)
+            let why = ansi::last_drawn_line(&exit.stderr_tail)
                 .or_else(|| exit.code.map(|c| format!("exit status {c}")));
             vec![Fact::Exit {
                 closed: exit.closed,
@@ -401,5 +395,19 @@ mod tests {
         );
         assert_eq!(exit_why(Some(3), &[]), Some("exit status 3".to_owned()));
         assert_eq!(exit_why(None, &["", " "]), None);
+    }
+
+    #[test]
+    fn exit_why_reads_stderr_as_drawn() {
+        let why = |stderr: &[&str]| exit_why(Some(2), stderr);
+        assert_eq!(
+            why(&["bad config", "\x1b[0m"]),
+            Some("bad config".to_owned())
+        );
+        assert_eq!(why(&["\x1b[31m\x1b[0m"]), Some("exit status 2".to_owned()));
+        assert_eq!(
+            why(&["\x1b[31mbad config\x1b[0m"]),
+            Some("bad config".to_owned())
+        );
     }
 }

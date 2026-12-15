@@ -73,6 +73,14 @@ pub fn strip(raw: &str) -> String {
     parse(raw).text
 }
 
+/// The last of `lines` that draws visible text, stripped and trimmed; a line of escapes alone draws nothing.
+pub fn last_drawn_line<S: AsRef<str>>(lines: &[S]) -> Option<String> {
+    lines.iter().rev().find_map(|raw| {
+        let drawn = strip(raw.as_ref());
+        drawn.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_owned)
+    })
+}
+
 /// Whether `s` holds a terminal escape, so it draws as terminal output rather than Markdown.
 pub fn has_escapes(s: &str) -> bool {
     s.contains("\u{1b}[")

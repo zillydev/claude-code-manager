@@ -1,9 +1,9 @@
 //! The notice over the box when a turn failed or the CLI ended (`turn_notice`, `exit_notice`), in plain words naming
 //! who answers, with what the user can do about it. A usage limit's notice changes tense when it resets.
 
-use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostExit, TurnFailure};
 use ccm_domain::find::query::LocalDateTime;
+use ccm_domain::{Provider, ansi};
 
 use super::NEW_BUTTON;
 use crate::tokens::Tone;
@@ -158,9 +158,10 @@ pub fn exit_notice(exit: &HostExit, returned: u32, provider: Provider) -> Option
         return None;
     }
     let w = provider.who();
-    let lines: Vec<&str> = exit.stderr_tail.iter().flat_map(|l| l.lines()).collect();
-    let detail = lines.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_string);
-    let tail = lines.join("\n").trim().to_string();
+    // Each entry on its own, so an unterminated escape on one line can't swallow the lines after it.
+    let drawn: Vec<String> = exit.stderr_tail.iter().map(|l| ansi::strip(l)).collect();
+    let detail = ansi::last_drawn_line(&drawn);
+    let tail = drawn.join("\n").trim().to_string();
     let said = (detail, (!tail.is_empty()).then_some(tail));
     if exit.at_start {
         let back = if returned > 1 { "messages are" } else { "message is" };

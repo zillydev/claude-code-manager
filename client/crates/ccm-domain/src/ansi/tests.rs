@@ -1,4 +1,4 @@
-use super::{Ink, Run, Style, has_escapes, parse, strip};
+use super::{Ink, Run, Style, has_escapes, last_drawn_line, parse, strip};
 
 fn runs(raw: &str) -> Vec<(String, Style)> {
     let s = parse(raw);
@@ -50,4 +50,15 @@ fn a_redraw_drops_the_styled_runs_it_erases() {
     assert_eq!(s.text, "100%\ndone");
     assert_eq!(s.runs, [Run { start: 0, end: 4, style: Style { fg: Some(Ink::Slot(2)), ..Style::default() } }]);
     assert_eq!(runs("\u{1b}[31mok\r\n"), [("ok\n".into(), red)], "a \\r before the newline erases nothing");
+}
+
+#[test]
+fn the_last_drawn_line_skips_lines_of_escapes_alone() {
+    assert_eq!(last_drawn_line(&["bad config", "\u{1b}[0m"]).as_deref(), Some("bad config"));
+    assert_eq!(last_drawn_line(&["bad config", "\u{1b}[31m  \u{1b}[0m", ""]).as_deref(), Some("bad config"));
+    assert_eq!(last_drawn_line(&["\u{1b}[31mbad config\u{1b}[0m"]).as_deref(), Some("bad config"), "drawn, not raw");
+    assert_eq!(last_drawn_line(&["\u{1b}[31m\u{1b}[0m"]), None);
+    assert_eq!(last_drawn_line::<&str>(&[]), None);
+    assert_eq!(last_drawn_line(&["  padded  ", "first\nlast\n  "]).as_deref(), Some("last"), "a multi-line entry ends on its last");
+    assert_eq!(last_drawn_line(&["10%\r100%"]).as_deref(), Some("100%"), "a redrawn line keeps its last drawing");
 }

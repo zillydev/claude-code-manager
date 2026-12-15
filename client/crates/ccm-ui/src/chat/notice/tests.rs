@@ -206,6 +206,17 @@ fn a_crash_and_a_failed_start_put_back_what_they_returned() {
 }
 
 #[test]
+fn an_exit_notice_quotes_stderr_as_drawn() {
+    let said = |stderr: &[&str]| exit_notice(&exit(stderr, false, true), 0, C).map(|n| (n.detail, n.tooltip));
+    assert_eq!(said(&["bad config", "\u{1b}[0m"]), Some((Some("bad config".into()), None)));
+    assert_eq!(said(&["\u{1b}[31m\u{1b}[0m"]), Some((None, None)));
+    assert_eq!(said(&["\u{1b}[31mbad config\u{1b}[0m"]), Some((Some("bad config".into()), None)));
+    assert_eq!(said(&["\u{1b}[1mat x\u{1b}[0m", "\u{1b}[31mboom\u{1b}[0m"]), Some((Some("boom".into()), Some("at x\nboom".into()))));
+    let unfinished = said(&["\u{1b}]0;unfinished", "at x", "Error: boom"]);
+    assert_eq!(unfinished, Some((Some("Error: boom".into()), Some("at x\nError: boom".into()))), "an open escape ends with its line");
+}
+
+#[test]
 fn edit_puts_the_prompts_back_ahead_of_the_draft_once() {
     let texts = ["one".to_string(), "two".to_string()];
     let (first, caret) = edit_into("draft", &texts);
