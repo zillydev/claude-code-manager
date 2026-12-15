@@ -20,7 +20,7 @@ pub struct Follower {
     _watch: FileWatcher,
     stopped: Arc<AtomicBool>,
     wake: Sender<()>,
-    /// When a `refresh` asked for one more read, which the thread makes if no write wakes it first.
+    /// A refresh schedules a follow-up read even if a write wakes the thread first.
     again: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -95,7 +95,7 @@ fn next_change(rx: &Receiver<()>, due: &Mutex<Option<Instant>>) -> bool {
     match woke {
         Ok(()) => {}
         Err(RecvTimeoutError::Timeout) => {
-            *lock(due) = None;
+            retire_timeout(due, due_at);
             return true;
         }
         Err(RecvTimeoutError::Disconnected) => return false,
@@ -107,5 +107,37 @@ fn next_change(rx: &Receiver<()>, due: &Mutex<Option<Instant>>) -> bool {
             Err(RecvTimeoutError::Timeout) => return true,
             Err(RecvTimeoutError::Disconnected) => return false,
         }
+    }
+}
+
+fn retire_timeout(due: &Mutex<Option<Instant>>, observed: Option<Instant>) {
+    let mut current = lock(due);
+    if *current == observed {
+        *current = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_during_timeout_keeps_its_follow_up_read() {
+        let (wake, rx) = channel();
+        let replacement = Instant::now();
+        let due = Mutex::new(Some(replacement - Duration::from_millis(1)));
+        let observed = *lock(&due);
+        assert_eq!(rx.recv_timeout(Duration::ZERO), Err(RecvTimeoutError::Timeout));
+
+        // Refresh between the receive timing out and the follower reacquiring the lock.
+        *lock(&due) = Some(replacement);
+        assert!(wake.send(()).is_ok());
+        retire_timeout(&due, observed);
+        assert_eq!(*lock(&due), Some(replacement), "a timeout may only clear the deadline it waited for");
+
+        assert!(next_change(&rx, &due), "refresh wakes the follower");
+        assert_eq!(*lock(&due), Some(replacement));
+        assert!(next_change(&rx, &due), "the follow-up read fires without another wake");
+        assert_eq!(*lock(&due), None);
     }
 }
