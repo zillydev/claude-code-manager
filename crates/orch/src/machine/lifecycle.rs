@@ -8,7 +8,7 @@ use super::record::{Entry, Recovered};
 use super::session::{Outcome, Session};
 use super::verbs::reply;
 use super::{Effect, HostCmd, Machine, Millis};
-use crate::protocol::{Response, State};
+use crate::protocol::Response;
 
 impl Machine {
     /// The CLI's first `Info`: a spawn waiting on it answers with the session's id, or, when the CLI lists models and
@@ -172,25 +172,20 @@ impl Machine {
             .min()
     }
 
-    /// The sessions a previous daemon journaled: cold now, and a turn it left running reads as its host having died,
-    /// never replayed.
+    /// The sessions a previous daemon journaled, cold now: a turn or question it cut off reads as its host having
+    /// died, never replayed, and journals so; a finished turn keeps its outcome.
     pub(super) fn recover(&mut self, found: Vec<Recovered>, now: Millis, out: &mut Vec<Effect>) {
         for r in found {
-            let mut s = Session::new(r.session.clone(), r.provider, r.cwd, now);
-            (s.model, s.effort, s.parent) = (r.model, r.effort, r.parent);
-            s.outcome = if r.last.busy() {
+            if r.cut_off().is_some() {
                 out.push(Effect::Journal {
                     session: r.session.clone(),
                     entry: Entry::Interrupted,
                 });
-                Outcome::HostDied(super::record::INTERRUPTED.into())
-            } else if let Some(why) = r.failure {
-                Outcome::Failed(why)
-            } else if r.last == State::Failed {
-                Outcome::Failed("the turn failed".into())
-            } else {
-                Outcome::Done
-            };
+            }
+            let outcome = r.outcome();
+            let mut s = Session::new(r.session.clone(), r.provider, r.cwd, now);
+            s.outcome = outcome;
+            (s.model, s.effort, s.parent) = (r.model, r.effort, r.parent);
             self.sessions.entry(r.session).or_insert(s);
         }
     }

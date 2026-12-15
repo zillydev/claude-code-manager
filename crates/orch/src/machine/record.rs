@@ -5,6 +5,7 @@ use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
 use super::Millis;
+use super::session::Outcome;
 use crate::protocol::{SendAction, State, WatchKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +70,7 @@ pub enum Entry {
     Reaped,
     /// A daemon of an older build ended the host as it retired.
     Retired,
-    /// A restarted daemon found this turn running: it was not replayed.
+    /// A restarted daemon found this turn running or asking: it was not replayed.
     Interrupted,
     /// The turn failed or its CLI died, and why: what a restart reports for it.
     Failed {
@@ -114,8 +115,9 @@ fn state_of(name: &str) -> State {
     .unwrap_or_default()
 }
 
-/// Why a turn a restarted daemon found running reads as failed.
-pub const INTERRUPTED: &str = "the daemon stopped while this turn ran; it was not replayed";
+const TURN_CUT: &str = "the daemon stopped while this turn ran; it was not replayed";
+const CARD_CUT: &str =
+    "the daemon stopped while this session waited on an answer; its question was not replayed";
 
 /// A session's last known shape, from its journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,8 +131,33 @@ pub struct Recovered {
     /// The last state journaled.
     pub last: State,
     pub failure: Option<String>,
+    /// `failure` came from a restart cutting the turn off, which reads as the host dying.
+    pub died: bool,
     /// When the last record was written.
     pub at_ms: Millis,
+}
+
+impl Recovered {
+    /// Why a restart cuts this session off: a turn or question dies unreplayed, but background work outliving a
+    /// finished turn leaves that turn's outcome standing.
+    pub fn cut_off(&self) -> Option<&'static str> {
+        match self.last {
+            State::Starting | State::Running => Some(TURN_CUT),
+            State::AwaitingInput => Some(CARD_CUT),
+            State::BackgroundWork | State::Failed | State::Idle | State::Cold => None,
+        }
+    }
+
+    /// What `wait` reports for the session once a restarted daemon holds it.
+    pub fn outcome(&self) -> Outcome {
+        match (self.cut_off(), &self.failure) {
+            (Some(why), _) => Outcome::HostDied(why.to_owned()),
+            (None, Some(why)) if self.died => Outcome::HostDied(why.clone()),
+            (None, Some(why)) => Outcome::Failed(why.clone()),
+            (None, None) if self.last == State::Failed => Outcome::Failed("the turn failed".into()),
+            (None, None) => Outcome::Done,
+        }
+    }
 }
 
 /// Folds `session`'s records, oldest first; `None` when they never say which provider and folder it runs in.
@@ -154,6 +181,7 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                 parent: None,
                 last: State::Cold,
                 failure: None,
+                died: false,
                 at_ms: record.at_ms,
             });
         }
@@ -173,7 +201,7 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                     r.failure = None;
                 }
             }
-            Entry::Failed { why } => r.failure = Some(why.clone()),
+            Entry::Failed { why } => (r.failure, r.died) = (Some(why.clone()), false),
             Entry::FailureCleared => r.failure = None,
             Entry::Sent {
                 action,
@@ -181,9 +209,13 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                 effort,
                 ..
             } => {
-                // A detached card can keep the session AwaitingInput through the start of a turn.
-                if *action == SendAction::Started {
-                    r.failure = None;
+                // `Sent` is journaled before the state it moves to, so a daemon stopping between them still cuts the
+                // turn off; a detached card keeps the session AwaitingInput through the start of a turn.
+                match action {
+                    SendAction::Resumed => (r.last, r.failure) = (State::Starting, None),
+                    SendAction::Started if r.last == State::AwaitingInput => r.failure = None,
+                    SendAction::Started => (r.last, r.failure) = (State::Running, None),
+                    SendAction::Queued | SendAction::Steered | SendAction::Interrupted => {}
                 }
                 if model.is_some() {
                     r.model.clone_from(model);
@@ -192,9 +224,11 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                     r.effort.clone_from(effort);
                 }
             }
+            // An older daemon also cut off finished turns still running background work: their outcome stands.
             Entry::Interrupted => {
-                r.last = State::Failed;
-                r.failure = Some(INTERRUPTED.to_owned());
+                if let Some(why) = r.cut_off() {
+                    (r.last, r.failure, r.died) = (State::Failed, Some(why.to_owned()), true);
+                }
             }
             _ => {}
         }

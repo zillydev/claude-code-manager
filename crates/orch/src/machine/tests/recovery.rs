@@ -1,0 +1,258 @@
+//! A restarted daemon reading its journal: a turn or question it cut off reads as the host dying, a finished turn whose
+//! background work outlived it keeps its outcome, and a second restart reads the same.
+
+use ccm_domain::session::Provider;
+
+use super::super::record::{Entry, Recovered};
+use super::super::{Effect, Fact, Input, Outcome};
+use super::{Rig, exit, permission, question, send};
+use crate::protocol::{Request, SendAction, State, Wake, code};
+
+const TURN_CUT: &str = "the daemon stopped while this turn ran; it was not replayed";
+const CARD_CUT: &str =
+    "the daemon stopped while this session waited on an answer; its question was not replayed";
+
+fn restart(before: &Rig) -> (Rig, Vec<Effect>) {
+    let mut after = Rig::new();
+    after.effects = before
+        .effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Journal { .. }))
+        .cloned()
+        .collect();
+    let journaled = after.input(Input::Recovered(before.recovered()));
+    (after, journaled)
+}
+
+fn interrupted(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::Journal {
+                    entry: Entry::Interrupted,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+fn check_restarts(r: &Rig, s: &str, last: State, cut: bool, outcome: &Outcome, wake: Wake) {
+    assert_eq!(r.state(s), last);
+    let (mut first, journaled) = restart(r);
+    assert_eq!(interrupted(&journaled), usize::from(cut), "{last:?}");
+    assert!(
+        !journaled.iter().any(|e| matches!(e, Effect::Host(_))),
+        "nothing is replayed"
+    );
+    let (mut second, again) = restart(&first);
+    assert_eq!(interrupted(&again), 0, "a second restart cuts nothing off");
+    for rig in [&mut first, &mut second] {
+        let back = rig.m.session(s).unwrap();
+        assert_eq!(
+            (back.state, &back.outcome),
+            (State::Cold, outcome),
+            "{last:?}"
+        );
+        let w = rig.wait(&[s], |_| {});
+        assert_eq!(rig.wakes(w), Some((wake.code(), vec![wake])), "{last:?}");
+    }
+}
+
+fn turn_cut() -> Outcome {
+    Outcome::HostDied(TURN_CUT.into())
+}
+
+#[test]
+fn a_restart_cuts_off_a_running_turn() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    check_restarts(&r, &s, State::Running, true, &turn_cut(), Wake::HostDied);
+    r.fact(&s, Fact::Background(2));
+    check_restarts(&r, &s, State::Running, true, &turn_cut(), Wake::HostDied);
+}
+
+#[test]
+fn a_restart_cuts_off_a_question_whether_or_not_its_turn_had_ended() {
+    let died = Outcome::HostDied(CARD_CUT.into());
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.fact(&s, Fact::Card(permission("p1")));
+    check_restarts(&r, &s, State::AwaitingInput, true, &died, Wake::HostDied);
+
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    r.ended(&s, "done");
+    let mut card = question("q");
+    card.detached = true;
+    r.fact(&s, Fact::Card(card));
+    check_restarts(&r, &s, State::AwaitingInput, true, &died, Wake::HostDied);
+}
+
+#[test]
+fn a_restart_keeps_a_finished_turns_outcome_behind_background_work() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.fact(&s, Fact::Background(1));
+    r.ended(&s, "started the job");
+    check_restarts(
+        &r,
+        &s,
+        State::BackgroundWork,
+        false,
+        &Outcome::Done,
+        Wake::Done,
+    );
+
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    r.fact(&s, Fact::Background(1));
+    r.fact(
+        &s,
+        Fact::Failure {
+            message: "rate limited".into(),
+        },
+    );
+    r.fact(
+        &s,
+        Fact::TurnEnded {
+            ok: false,
+            interrupted: false,
+            text: None,
+        },
+    );
+    let failed = Outcome::Failed("rate limited".into());
+    check_restarts(&r, &s, State::BackgroundWork, false, &failed, Wake::Failed);
+}
+
+#[test]
+fn a_restart_keeps_an_idle_sessions_outcome() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.ended(&s, "done");
+    check_restarts(&r, &s, State::Idle, false, &Outcome::Done, Wake::Done);
+}
+
+#[test]
+fn an_older_daemons_cut_off_background_work_keeps_its_turns_outcome() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.fact(&s, Fact::Background(1));
+    r.ended(&s, "started the job");
+    r.effects.push(Effect::Journal {
+        session: s.clone(),
+        entry: Entry::Interrupted,
+    });
+    let found = r.recovered().pop().unwrap();
+    assert_eq!(
+        (found.last, found.outcome()),
+        (State::BackgroundWork, Outcome::Done)
+    );
+}
+
+#[test]
+fn a_restart_journals_an_interruption_only_for_cut_off_sessions() {
+    let found = |last| Recovered {
+        session: format!("{last:?}"),
+        provider: Provider::Claude,
+        cwd: "/w".into(),
+        model: None,
+        effort: None,
+        parent: None,
+        last,
+        failure: None,
+        died: false,
+        at_ms: 0,
+    };
+    let mut r = Rig::new();
+    let all = [
+        State::Starting,
+        State::Running,
+        State::AwaitingInput,
+        State::BackgroundWork,
+        State::Idle,
+        State::Failed,
+        State::Cold,
+    ];
+    let effects = r.input(Input::Recovered(all.into_iter().map(found).collect()));
+    let cut: Vec<&str> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Journal {
+                session,
+                entry: Entry::Interrupted,
+            } => Some(session.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cut, ["Starting", "Running", "AwaitingInput"]);
+    let ids: Vec<String> = all.iter().map(|s| format!("{s:?}")).collect();
+    let w = r.wait(&ids.iter().map(String::as_str).collect::<Vec<_>>(), |s| {
+        s.all = true
+    });
+    use Wake::{Done, Failed, HostDied};
+    assert_eq!(
+        r.wakes(w),
+        Some((
+            code::FAILED,
+            vec![HostDied, HostDied, HostDied, Done, Done, Failed, Done]
+        ))
+    );
+}
+
+#[test]
+fn a_restart_cuts_off_a_turn_whose_send_was_journaled_before_its_state() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.fact(&s, Fact::Background(1));
+    r.fact(
+        &s,
+        Fact::Failure {
+            message: "rate limited".into(),
+        },
+    );
+    r.fact(
+        &s,
+        Fact::TurnEnded {
+            ok: false,
+            interrupted: false,
+            text: None,
+        },
+    );
+    assert_eq!(r.state(&s), State::BackgroundWork);
+    r.request(send(&s, "next", false));
+    assert_sent_cuts_off(&r, &s, SendAction::Started);
+
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.ended(&s, "done");
+    r.request(Request::Close {
+        sessions: vec![s.clone()],
+        all: false,
+    });
+    r.fact(&s, exit(true));
+    assert_eq!(r.state(&s), State::Cold);
+    r.request(send(&s, "again", false));
+    assert_sent_cuts_off(&r, &s, SendAction::Resumed);
+}
+
+fn assert_sent_cuts_off(r: &Rig, s: &str, action: SendAction) {
+    let sent = r
+        .effects
+        .iter()
+        .rposition(|e| matches!(e, Effect::Journal { entry: Entry::Sent { action: a, .. }, .. } if *a == action))
+        .unwrap();
+    let mut cut = Rig::new();
+    cut.effects = r.effects[..=sent].to_vec();
+    let (mut back, journaled) = restart(&cut);
+    assert_eq!(interrupted(&journaled), 1, "{action:?}");
+    let w = back.wait(&[s], |_| {});
+    assert_eq!(
+        back.wakes(w),
+        Some((code::FAILED, vec![Wake::HostDied])),
+        "{action:?}"
+    );
+    assert_eq!(back.m.session(s).unwrap().outcome, turn_cut(), "{action:?}");
+}

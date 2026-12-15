@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod props;
+mod recovery;
 mod timers;
 mod verbs;
 

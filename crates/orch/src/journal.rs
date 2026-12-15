@@ -89,23 +89,27 @@ impl Journal {
         found
     }
 
-    /// `ls` with no daemon running: every journaled session, cold; one whose turn was running when its daemon stopped
-    /// reads as failed, as a restarted daemon would mark it.
+    /// `ls` with no daemon running: every journaled session, cold; one whose turn or question its daemon cut off, or
+    /// whose last turn failed while its host still ran, reads as failed.
     pub fn offline(&self, now_ms: Millis) -> Listing {
         let sessions = self
             .load()
             .into_iter()
             .map(|r| Row {
+                // A reaped or closed failed session reads cold, as a live `ls` lists it.
+                state: if r.cut_off().is_some()
+                    || r.last == State::Failed
+                    || (r.last == State::BackgroundWork && r.failure.is_some())
+                {
+                    State::Failed
+                } else {
+                    State::Cold
+                },
                 session: r.session,
                 parent: r.parent,
                 provider: r.provider,
                 model: r.model,
                 effort: r.effort,
-                state: if r.last.busy() || r.last == State::Failed {
-                    State::Failed
-                } else {
-                    State::Cold
-                },
                 elapsed_ms: now_ms.saturating_sub(r.at_ms),
                 step: None,
                 background: 0,
@@ -133,5 +137,72 @@ impl Journal {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn offline_ls_reads_a_failed_turn_behind_background_work_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path());
+        let spawned = || Entry::Spawned {
+            provider: Provider::Claude,
+            cwd: "/w".into(),
+            model: None,
+            effort: None,
+            parent: None,
+        };
+        let state = |state| Entry::State { state };
+        let failed = || Entry::Failed {
+            why: "rate limited".into(),
+        };
+        let sessions = [
+            (
+                "done",
+                vec![state(State::Running), state(State::BackgroundWork)],
+            ),
+            (
+                "failed",
+                vec![
+                    state(State::Running),
+                    failed(),
+                    state(State::BackgroundWork),
+                ],
+            ),
+            (
+                "reaped",
+                vec![
+                    state(State::Running),
+                    failed(),
+                    state(State::Failed),
+                    Entry::Reaped,
+                    state(State::Cold),
+                ],
+            ),
+            ("running", vec![state(State::Running)]),
+        ];
+        for (id, entries) in sessions {
+            for entry in std::iter::once(spawned()).chain(entries) {
+                journal.append(id, 0, entry).unwrap();
+            }
+        }
+        let states: Vec<(String, State)> = journal
+            .offline(0)
+            .sessions
+            .into_iter()
+            .map(|row| (row.session, row.state))
+            .collect();
+        let want = [
+            ("done", State::Cold),
+            ("failed", State::Failed),
+            ("reaped", State::Cold),
+            ("running", State::Failed),
+        ];
+        assert_eq!(states, want.map(|(id, s)| (id.to_owned(), s)));
     }
 }

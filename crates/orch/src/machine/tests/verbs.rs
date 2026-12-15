@@ -4,7 +4,7 @@ use ccm_domain::backend::chat::AsyncQuestion;
 use ccm_domain::backend::request::{Answer, RequestAnswer};
 use ccm_domain::session::Provider;
 
-use super::super::record::{Entry, Recovered};
+use super::super::record::Entry;
 use super::super::{Effect, Fact, HostCmd, Input, Outcome};
 use super::{Rig, choose, exit, model, permission, question, send};
 use crate::protocol::{AnswerSpec, Request, Response, SendAction, State, Wake, code};
@@ -519,42 +519,6 @@ fn wait_all_waits_for_every_session_but_breaks_at_once_on_a_question() {
     assert_eq!(
         r.wakes(all),
         Some((code::INPUT, vec![Wake::Pending, Wake::Question]))
-    );
-}
-
-#[test]
-fn a_restarted_daemon_marks_a_journaled_running_turn_interrupted_and_never_replays_it() {
-    let mut r = Rig::new();
-    let found = |last| Recovered {
-        session: format!("{last:?}"),
-        provider: Provider::Claude,
-        cwd: "/w".into(),
-        model: None,
-        effort: None,
-        parent: None,
-        last,
-        failure: None,
-        at_ms: 0,
-    };
-    let effects = r.input(Input::Recovered(vec![
-        found(State::Running),
-        found(State::Idle),
-    ]));
-    assert_eq!(
-        effects,
-        [Effect::Journal {
-            session: "Running".into(),
-            entry: Entry::Interrupted
-        }]
-    );
-    assert!(
-        !effects.iter().any(|e| matches!(e, Effect::Host(_))),
-        "nothing is replayed"
-    );
-    let w = r.wait(&["Running", "Idle"], |s| s.all = true);
-    assert_eq!(
-        r.wakes(w),
-        Some((code::FAILED, vec![Wake::HostDied, Wake::Done]))
     );
 }
 
