@@ -1,6 +1,6 @@
 //! The answers to the control requests ccm wrote, read by `request_id`.
 
-use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, PromptId, PromptStage};
+use ccm_domain::backend::chat::{Applied, ChatEvent, HostPhase, PromptId, PromptStage, STOP_TASK};
 use serde_json::Value;
 
 use super::{Translator, run_state};
@@ -22,6 +22,8 @@ pub(super) enum Own {
     /// `apply_flag_settings` carrying `ultracode` alone.
     SetUltracode,
     SetMode(String),
+    /// `stop_task`: only a refusal says anything; the task's leaving the list is its stop.
+    StopTask,
     /// An interrupt with `cancel_queued`: its answer settles the taken steers whose `cancelled` waited for it.
     CancelQueued,
     /// `generate_session_title`: its answer is the title Claude wrote, or none.
@@ -116,6 +118,7 @@ impl Translator {
             (Own::SetEffort, Some(reason)) => out.push(refused("set effort", reason)),
             (Own::SetUltracode, Some(reason)) => out.push(refused("set ultracode", reason)),
             (Own::SetMode(_), Some(reason)) => out.push(refused("set mode", reason)),
+            (Own::StopTask, Some(reason)) => out.push(refused(STOP_TASK, reason)),
             // Never shown: the session goes by its prompt until a later turn's ask names it.
             (Own::Title, refusal) => self.title.answered(str_at(body, "title"), refusal.is_some()),
             _ => {}

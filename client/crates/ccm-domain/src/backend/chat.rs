@@ -8,9 +8,11 @@ use crate::session::{Provider, SessionId};
 
 mod levels;
 mod snapshot;
+mod tasks;
 
 pub use levels::{CLAUDE_EFFORTS, EFFORTS, collapse_levels, split_level, split_unlisted};
 pub use snapshot::{Activity, ChatSnapshot, HeldPrompt, HostExit, TurnEnd, TurnFailure, TurnOutcome};
+pub use tasks::{BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, STOP_TASK};
 
 /// A prompt's id: a UUID the client mints. Claude writes it as the prompt line's `uuid` in the session file, so a live
 /// prompt and its settled line match; Agy prompts keep it client-side only.
@@ -76,6 +78,10 @@ pub enum ChatCommand {
     },
     /// Stop the running turn (Stop, Esc, `⌘.`, `⌃C`). Drafts and waiting prompts are kept.
     Stop,
+    /// Stop one background task (`BackgroundTask::can_stop`), leaving the turn and every other task running.
+    StopTask {
+        task: String,
+    },
     /// Answer (or dismiss) the open question or permission card.
     Answer {
         request: String,
@@ -380,6 +386,10 @@ pub enum ChatEvent {
     /// Agy work that outlived its prompt (background command, subagent) is running (`true`) or ended on `usage_update`.
     Detached {
         active: bool,
+    },
+    /// Every task the CLI runs in the background now, whenever the set or what is known of one changes.
+    BackgroundTasks {
+        tasks: Vec<BackgroundTask>,
     },
     /// A note the CLI posts without parking the turn (Codex's `agentMessage` with `delivery: "async"`), optionally with
     /// questions the user may answer by sending a prompt; the turn runs on and no request card opens.

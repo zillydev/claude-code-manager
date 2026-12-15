@@ -497,7 +497,7 @@ fn the_context_size_agy_reports_is_never_the_activity_token_count() {
         _ => None,
     });
     let Some(activity) = activity else { panic!("a usage update mid-turn refreshes the activity: {:?}", out.events) };
-    assert_eq!(activity.label.as_deref(), Some("thinking"));
+    assert_eq!(activity.label.as_deref(), Some("requesting"), "the call that thought ended: the row waits on the next");
     assert_eq!(activity.tokens, None, "`used` is the whole context window, which the composer already shows");
 }
 
@@ -518,4 +518,28 @@ fn a_new_conversation_names_agys_default_model_and_a_resumed_one_does_not() {
     let models = json!({"currentModelId": "gemini-4-neon-medium", "availableModels": listed});
     assert_eq!(default_named(false, models.clone()).as_deref(), Some("gemini-4-neon"), "session/new answers before any pick");
     assert_eq!(default_named(true, models), None, "a resumed conversation's model is its own");
+}
+
+/// The labels the activity rows in `out` name, in order.
+fn labels(out: &Output) -> Vec<Option<String>> {
+    out.events.iter().filter_map(|e| if let ChatEvent::Activity { activity } = e { Some(activity.label.clone()) } else { None }).collect()
+}
+
+/// A call that ended reads as waiting for the next (so an open turn's background wait can say so); the last tool call
+/// completing reads so too, and the next chunk names the stream again though its block never closed.
+#[test]
+fn an_ended_call_and_a_finished_tool_read_as_waiting_until_the_stream_resumes() {
+    let mut t = opened("1.5.22");
+    input(&mut t, prompt("p1", "hi"));
+    let text = |s: &str| update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": s}}));
+    let l = |s: &str| Some(s.to_owned());
+    assert_eq!(labels(&t.on_line(&text("go"), 0)), [l("responding")]);
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "run_command", "status": "in_progress", "rawInput": {}});
+    assert_eq!(labels(&t.on_line(&update(call), 0)), [l("tool:run_command")]);
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+    assert_eq!(labels(&t.on_line(&update(done), 0)), [l("requesting")], "no call runs: the row stops naming it");
+    assert_eq!(labels(&t.on_line(&text("waiting"), 0)), [l("responding")]);
+    let usage = update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}));
+    assert_eq!(labels(&t.on_line(&usage, 0)), [l("requesting")], "the text block stays open across the ended call");
+    assert_eq!(labels(&t.on_line(&text(" still"), 0)), [l("responding")], "the next chunk names the stream again");
 }

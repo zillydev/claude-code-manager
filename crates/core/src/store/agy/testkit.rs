@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use super::proto::{encode, encode_timestamp, path_to_uri, uri_to_path, Field, Value};
 use super::transcript::system_body;
-use super::{user_text, SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, GENERIC, PLANNER_RESPONSE, SYSTEM_MESSAGE, USER_INPUT};
+use super::{
+    user_text, SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, GENERIC, PLANNER_RESPONSE, RUNNING, SYSTEM_MESSAGE, USER_INPUT,
+};
 
 pub fn temp_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("ccm-agy-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
@@ -49,6 +51,15 @@ pub struct Step {
     pub origin: Option<(Uuid, u64)>,
     /// A prompt sent into the reply under way.
     pub injected: bool,
+    /// The `task_details` of a command, timer or workflow agy runs in the background.
+    pub task: Option<Task>,
+}
+
+/// What `task_details` holds of a background task.
+pub struct Task {
+    pub description: String,
+    pub title: String,
+    pub daemon: bool,
 }
 
 pub struct Fixture {
@@ -128,8 +139,22 @@ impl Fixture {
             execution: self.execution,
             origin: None,
             injected: false,
+            task: None,
         });
         self
+    }
+
+    /// A `tool` call (`run_command`, `schedule`, `run_workflow`) agy still runs in the background: a generic row, running,
+    /// with its `task_details`, and no exported line yet.
+    pub fn background(&mut self, call_id: &str, tool: &str, task: Task) -> &mut Self {
+        self.push(GENERIC, "GENERIC", "MODEL", json!({}));
+        let args = json!({ "CommandLine": task.description });
+        self.step(|s| {
+            s.status = RUNNING;
+            s.line = None;
+            s.call = Some((call_id.to_string(), tool.to_string(), args));
+            s.task = Some(task);
+        })
     }
 
     /// A prompt, in the envelope `agy` stores around one.
@@ -328,6 +353,32 @@ impl Fixture {
         encode(&fields)
     }
 
+    /// `task_details` as agy 1.5.31 writes it: 1 `<trajectory>/task-<idx>`, 2 its log, 4 the description, 6 daemon, 7 the
+    /// title, 8 when it moved to the background (a second after the step began).
+    fn task_details(&self, idx: u64, task: &Task) -> Vec<u8> {
+        let (id, log) = (format!("{}/task-{idx}", self.trajectory_id), format!("file:///tmp/task-{idx}.log"));
+        let moved = encode_timestamp(self.created_at(idx) + Duration::seconds(1));
+        let mut fields = vec![bytes(1, id.as_bytes()), bytes(2, log.as_bytes()), bytes(4, task.description.as_bytes())];
+        if task.daemon {
+            fields.push(varint(6, 1));
+        }
+        fields.extend([bytes(7, task.title.as_bytes()), bytes(8, &moved)]);
+        encode(&fields)
+    }
+
+    /// The manifest agy writes under this session's brain for subagent `child`, spawned at step `spawned`.
+    pub fn subagent(&self, child: Uuid, type_name: &str, role: &str, spawned: u64) {
+        let dir = self.files().subagents_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "conversationId": child.to_string(),
+            "subagentDescriptor": { "typeName": type_name, "role": role },
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": spawned,
+        });
+        std::fs::write(dir.join(format!("{child}.json")), manifest.to_string()).unwrap();
+    }
+
     fn metadata_blob(&self) -> Vec<u8> {
         let uri = path_to_uri(&self.cwd);
         let mut workspace = vec![bytes(1, uri.as_bytes()), bytes(2, uri.as_bytes())];
@@ -380,10 +431,20 @@ impl Fixture {
         for (idx, step) in self.steps.iter().enumerate() {
             let metadata = self.metadata(idx as u64, step);
             let error = step.error.as_ref().map(|e| encode(&[bytes(2, e.as_bytes()), bytes(3, e.as_bytes())]));
+            let task = step.task.as_ref().map(|t| self.task_details(idx as u64, t));
             conn.execute(
-                "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, step_payload) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![idx as i64, step.step_type, step.status, step.has_subtrajectory, metadata, error, self.payload(step, &metadata)],
+                "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, step_payload, task_details) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    idx as i64,
+                    step.step_type,
+                    step.status,
+                    step.has_subtrajectory,
+                    metadata,
+                    error,
+                    self.payload(step, &metadata),
+                    task
+                ],
             )
             .unwrap();
         }
@@ -435,6 +496,7 @@ pub struct SummaryFixture<'a> {
     pub parent: Option<Uuid>,
     pub nesting_depth: i64,
     pub killed: bool,
+    pub not_fully_idle: bool,
 }
 
 impl Default for SummaryFixture<'_> {
@@ -448,25 +510,30 @@ impl Default for SummaryFixture<'_> {
             parent: None,
             nesting_depth: 0,
             killed: false,
+            not_fully_idle: false,
         }
     }
 }
 
 /// Write `<root>/conversation_summaries.db` holding exactly `rows`.
 pub fn write_summaries(root: &Path, rows: &[SummaryFixture<'_>]) {
+    let _ = std::fs::remove_file(root.join("conversation_summaries.db"));
+    add_summaries(root, rows);
+}
+
+/// Add `rows` to `<root>/conversation_summaries.db`, creating it when missing.
+pub fn add_summaries(root: &Path, rows: &[SummaryFixture<'_>]) {
     std::fs::create_dir_all(root).unwrap();
-    let path = root.join("conversation_summaries.db");
-    let _ = std::fs::remove_file(&path);
-    let conn = Connection::open(&path).unwrap();
+    let conn = Connection::open(root.join("conversation_summaries.db")).unwrap();
     conn.execute_batch(
-        r#"CREATE TABLE `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT "",`preview` text NOT NULL DEFAULT "",`step_count` integer NOT NULL DEFAULT 0,`last_modified_time` datetime NOT NULL,`workspace_uris` text NOT NULL,`status` text NOT NULL DEFAULT "",`source` text NOT NULL DEFAULT "",`project_id` text NOT NULL DEFAULT "",`agent_name` text NOT NULL DEFAULT "",`parent_conversation_id` text NOT NULL DEFAULT "",`nesting_depth` integer NOT NULL DEFAULT 0,`battle_id` text NOT NULL DEFAULT "",`winning_conversation_id` text NOT NULL DEFAULT "",`not_fully_idle` numeric NOT NULL DEFAULT false,`killed` numeric NOT NULL DEFAULT false,`last_user_input_time` datetime NOT NULL,`last_user_input_step_index` integer NOT NULL DEFAULT -1,`app_data_dir` text NOT NULL DEFAULT "",`raw_summary` blob,`group_id` text NOT NULL DEFAULT "",PRIMARY KEY (`conversation_id`));"#,
+        r#"CREATE TABLE IF NOT EXISTS `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT "",`preview` text NOT NULL DEFAULT "",`step_count` integer NOT NULL DEFAULT 0,`last_modified_time` datetime NOT NULL,`workspace_uris` text NOT NULL,`status` text NOT NULL DEFAULT "",`source` text NOT NULL DEFAULT "",`project_id` text NOT NULL DEFAULT "",`agent_name` text NOT NULL DEFAULT "",`parent_conversation_id` text NOT NULL DEFAULT "",`nesting_depth` integer NOT NULL DEFAULT 0,`battle_id` text NOT NULL DEFAULT "",`winning_conversation_id` text NOT NULL DEFAULT "",`not_fully_idle` numeric NOT NULL DEFAULT false,`killed` numeric NOT NULL DEFAULT false,`last_user_input_time` datetime NOT NULL,`last_user_input_step_index` integer NOT NULL DEFAULT -1,`app_data_dir` text NOT NULL DEFAULT "",`raw_summary` blob,`group_id` text NOT NULL DEFAULT "",PRIMARY KEY (`conversation_id`));"#,
     )
     .unwrap();
     for r in rows {
         conn.execute(
             "INSERT INTO conversation_summaries \
-             (conversation_id, title, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth, killed, last_user_input_time, app_data_dir) \
-             VALUES (?1, ?2, '2026-11-24 10:30:35.121913+00:00', ?3, ?4, ?5, ?6, ?7, '0001-01-01 00:00:00+00:00', ?8)",
+             (conversation_id, title, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth, killed, last_user_input_time, app_data_dir, not_fully_idle) \
+             VALUES (?1, ?2, '2026-11-24 10:30:35.121913+00:00', ?3, ?4, ?5, ?6, ?7, '0001-01-01 00:00:00+00:00', ?8, ?9)",
             params![
                 r.id.to_string(),
                 r.title,
@@ -476,6 +543,7 @@ pub fn write_summaries(root: &Path, rows: &[SummaryFixture<'_>]) {
                 r.nesting_depth,
                 r.killed,
                 r.app_data_dir,
+                r.not_fully_idle,
             ],
         )
         .unwrap();

@@ -25,6 +25,7 @@ pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
         ("Shift+Tab with messages queued", "Go to the queued messages; Enter edits one, Backspace withdraws it".into()),
         ("/ at the start", "Open the command menu; Enter runs a command, Tab completes it".into()),
         ("⌥P", "Choose the model and effort".into()),
+        ("⌥B", format!("Show what {w} runs in the background; ↑ / ↓ choose one, ⌘⌫ stops it")),
         ("⌥T, ⌥O", "Thinking and fast mode, as far as chat allows".into()),
         ("Any letter", "Types into the box from the transcript".into()),
         ("⌘F", "Find in this session".into()),

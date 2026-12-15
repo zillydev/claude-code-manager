@@ -7,6 +7,7 @@
 //! is logged, so a case counts what the CLI was sent: its answers and its prompts.
 
 mod agy_steer;
+mod agy_waiting;
 mod cards;
 pub mod codex;
 pub mod codex_queue;
@@ -26,6 +27,7 @@ mod restart;
 mod returned_images;
 mod returns;
 pub mod start_tabs;
+pub mod tasks;
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::RunState;

@@ -1,7 +1,9 @@
 //! The activity row's clock format and the line `row_line` reads for each step, retry and end of the host's `Activity`.
 
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnEnd, TurnOutcome};
+use ccm_domain::backend::chat::{
+    Activity, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, HostPhase, RunState, TurnEnd, TurnOutcome,
+};
 
 use super::*;
 
@@ -148,4 +150,42 @@ fn agy_work_after_its_reply_and_its_steers_have_their_own_words() {
     assert_eq!(steered(0), None);
     assert_eq!(steered(1).as_deref(), Some("1 message steered in"));
     assert_eq!(steered(3).as_deref(), Some("3 messages steered in"));
+}
+
+fn task(id: &str, relation: BackgroundTaskRelation) -> BackgroundTask {
+    BackgroundTask {
+        id: id.into(),
+        kind: BackgroundTaskKind::Shell,
+        title: format!("Task {id}"),
+        detail: None,
+        started_at_ms: Some(0),
+        relation,
+        can_stop: true,
+        tool_use_id: None,
+    }
+}
+
+#[test]
+fn named_background_tasks_leave_the_end_line_to_the_chip() {
+    let tasks = vec![task("a", BackgroundTaskRelation::Running)];
+    let between = Activity { background_tasks: tasks.clone(), ..ended(TurnOutcome::Done, 1) };
+    let idle = live(&between, RunState::Idle, 0).unwrap_or_else(|| panic!("a row"));
+    assert_eq!((idle.icon, idle.phrase.as_str(), idle.background), (Icon::Still, "Done in 1m 04s", None), "the chip names them");
+    // A stale `background` label (Agy's detached stretch) gives way to the end line once tasks are named.
+    let detached = Activity { label: Some("background".into()), background_tasks: tasks, ..ended(TurnOutcome::Done, 1) };
+    let row = row_line(Some(&detached), HostPhase::Live, RunState::Idle, Provider::Agy, 0).unwrap_or_else(|| panic!("a row"));
+    assert_eq!(row.phrase, "Done in 1m 04s");
+}
+
+#[test]
+fn an_open_agy_turn_says_what_it_waits_on() {
+    let waiting = |tasks: Vec<BackgroundTask>| {
+        let a = Activity { background_tasks: tasks, ..turn(None) };
+        row_line(Some(&a), HostPhase::Live, RunState::Running, Provider::Agy, 6000).map(|l| (l.icon, l.phrase))
+    };
+    let one = vec![task("a", BackgroundTaskRelation::Waiting), task("d", BackgroundTaskRelation::Daemon)];
+    assert_eq!(waiting(one), Some((Icon::Working, "Waiting on Task a".into())), "a daemon is not waited on");
+    let two = vec![task("a", BackgroundTaskRelation::Waiting), task("b", BackgroundTaskRelation::Waiting)];
+    assert_eq!(waiting(two), Some((Icon::Working, "Waiting on 2 tasks".into())));
+    assert_eq!(waiting(vec![task("d", BackgroundTaskRelation::Daemon)]), Some((Icon::Working, "Working".into())));
 }

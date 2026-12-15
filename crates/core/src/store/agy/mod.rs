@@ -8,15 +8,17 @@ pub mod line;
 pub mod payload;
 pub mod presence;
 pub mod proto;
+mod summary_db;
 pub mod swarm;
+pub mod tasks;
 pub mod transcript;
 pub use discover::cli_sessions;
+pub use summary_db::{summaries, ChildRow, Summaries, SummaryRow};
 pub(crate) use line::{for_each_line, lenient, lenient_each};
 pub use line::{Media, StepLine, ToolCallLine};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -38,6 +40,7 @@ pub const INVOKE_SUBAGENT: i64 = 127;
 pub const GENERIC: i64 = 132;
 
 /// `steps.status` values.
+pub const RUNNING: i64 = 2;
 pub const DONE: i64 = 3;
 pub const CANCELED: i64 = 6;
 pub const ERROR: i64 = 7;
@@ -256,7 +259,7 @@ impl DbStep {
 }
 
 /// `numeric` columns come back as whichever type the writer stored.
-fn truthy(v: rusqlite::types::Value) -> bool {
+pub(crate) fn truthy(v: rusqlite::types::Value) -> bool {
     use rusqlite::types::Value;
     match v {
         Value::Integer(n) => n != 0,
@@ -587,76 +590,14 @@ pub fn pick_title(name: Option<&str>, latest_prompt: Option<&str>) -> String {
     crate::session::summary::one_line(title.unwrap_or("(untitled)"))
 }
 
-/// A conversation's row in `conversation_summaries.db`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SummaryRow {
-    pub title: String,
-    /// The first workspace it was opened in.
-    pub workspace: Option<String>,
-    /// `agy` recorded it as mid-run. A process that died leaves this set.
-    pub running: bool,
-}
-
-/// `conversation_summaries.db`, as far as discovery and status read it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Summaries {
-    /// The conversations `agy` itself started in a terminal.
-    pub rows: HashMap<Uuid, SummaryRow>,
-    /// Conversations that are not sessions to list: the desktop app's, and subagents'.
-    pub excluded: HashSet<Uuid>,
-}
-
-fn read_summaries(db: &Path) -> rusqlite::Result<Summaries> {
-    let conn = open_db_ro(db)?;
-    let mut stmt = conn.prepare(
-        "SELECT conversation_id, title, workspace_uris, status, app_data_dir, parent_conversation_id, nesting_depth, killed \
-         FROM conversation_summaries",
-    )?;
-    let mut out = Summaries::default();
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let Some(id) = row.get::<_, Option<String>>(0)?.and_then(|s| Uuid::parse_str(&s).ok()) else { continue };
-        let text = |i: usize| row.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
-        let (app, parent) = (text(4)?, text(5)?);
-        let nested = row.get::<_, Option<i64>>(6)?.unwrap_or(0) > 0;
-        if (!app.is_empty() && app != "antigravity-cli") || !parent.is_empty() || nested {
-            out.excluded.insert(id);
-            continue;
-        }
-        let workspace = serde_json::from_str::<Vec<String>>(&text(2)?)
-            .ok()
-            .and_then(|uris| uris.first().and_then(|u| proto::uri_to_path(u)));
-        let running = text(3)?.ends_with("RUNNING") && !truthy(row.get(7)?);
-        out.rows.insert(id, SummaryRow { title: text(1)?, workspace, running });
-    }
-    Ok(out)
-}
-
-type SummariesCache = HashMap<PathBuf, ((Stat, Stat), Arc<Summaries>)>;
-
-/// `<root>/conversation_summaries.db`, re-read only when it or its WAL changed: `agy` rewrites a row on every
-/// run-state change, and a poll must not open SQLite for nothing. A root without one reads as empty.
-pub fn summaries(root: &Path) -> Result<Arc<Summaries>, String> {
-    static CACHE: OnceLock<Mutex<SummariesCache>> = OnceLock::new();
-    let db = root.join("conversation_summaries.db");
-    let sig = (stat(&db), stat(&sidecar(&db, "-wal")));
-    if sig.0.is_none() {
-        return Ok(Arc::default());
-    }
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some((_, cached)) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(root).filter(|(s, _)| *s == sig) {
-        return Ok(cached.clone());
-    }
-    let read = Arc::new(read_summaries(&db).map_err(|e| format!("{}: {e}", db.display()))?);
-    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(root.to_path_buf(), (sig, read.clone()));
-    Ok(read)
-}
-
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
     use super::testkit::*;
     use super::*;
 

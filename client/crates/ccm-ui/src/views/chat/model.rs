@@ -29,7 +29,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let (rows, shown) = s.model_rows();
     // Inset by the border, so a lit row's fill stays inside the outline.
     let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model").padding(size::BORDER);
-    let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP)));
+    let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP), State::close_model_menu));
     let surface = match room(s, cx, MODEL_CHIP) {
         Some(room) => surface.max_h(t.model_menu_h(room)),
         None => surface,
@@ -47,7 +47,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let label = ticked.and_then(|at| rows.get(at)).map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
     let efforts = ticked.and_then(|at| rows.get(at)).map(|r| r.efforts.as_slice()).unwrap_or_default();
     let rows = padded_scrolling(col().key("model-rows").w_full().children(list), t).w_full().shrink().min_h(size::ZERO);
-    let compact = t.model_compact(surface_w(MODEL_CHIP, s, cx, t), efforts.len());
+    let compact = t.model_compact(surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t), efforts.len());
     let toggle = shown.ultracode.filter(|_| provider == Provider::Claude).map(|on| ultracode_row(on, compact, t));
     let strip = strip(efforts, &label, &shown, compact, t);
     let settings = col().key("model-effort").w_full().border_sides(TOP_RULE, t.p.border).child(strip).children(toggle);
@@ -55,14 +55,18 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     Some(surface.child(rows).child(settings).child(footer(default_provider, starts, t)))
 }
 
-/// Closes the panel on a button going down outside it, watched passively so the press still reaches what it lands on
-/// (Stop, the draft's caret). The chip is left to its own toggle, which would otherwise reopen what this closed.
-fn close_outside(chip: Option<[f32; 4]>) -> impl Fn(&mut State, PointerButton, PointerEvent, &mut Tx) {
+/// Closes a dock panel with `close` on a button going down outside it, watched passively so the press still reaches
+/// what it lands on (Stop, the draft's caret). Its chip is left to its own toggle, which would otherwise reopen what this
+/// closed.
+pub(super) fn close_outside(
+    chip: Option<[f32; 4]>,
+    close: fn(&mut State) -> bool,
+) -> impl Fn(&mut State, PointerButton, PointerEvent, &mut Tx) {
     move |s, _, p, _| {
         let inside = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y);
         let on_chip = chip.is_some_and(|[x, y, w, h]| (x..=x + w).contains(&p.window_x) && (y..=y + h).contains(&p.window_y));
         if !inside && !on_chip {
-            s.close_model_menu();
+            close(s);
         }
     }
 }

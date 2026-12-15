@@ -39,6 +39,9 @@ fn composer_key_route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.chat.model.is_some() {
         return s.model_press(&p);
     }
+    if s.chat.tasks.is_some() && s.tasks_press(&p) {
+        return true;
+    }
     if s.chat.slash.is_some() && s.slash_press(&p) {
         return true;
     }
@@ -209,6 +212,9 @@ impl State {
         if !matches!(key, PaneKey::ModelMenu | PaneKey::Swallow | PaneKey::Escape | PaneKey::Stop(_)) {
             self.close_model_menu();
         }
+        if !matches!(key, PaneKey::TasksPanel | PaneKey::Swallow | PaneKey::Escape | PaneKey::Stop(_) | PaneKey::FocusComposer) {
+            self.close_tasks();
+        }
         match key {
             PaneKey::Stop(StopChord::CtrlC) => match stop_chord(StopChord::CtrlC, &self.esc_snapshot_at(tx)) {
                 EscAction::Nothing => None,
@@ -217,6 +223,10 @@ impl State {
             PaneKey::Escape | PaneKey::Stop(_) => None,
             PaneKey::KeysList => {
                 self.chat.keys_open = !self.chat.keys_open;
+                Some(true)
+            }
+            PaneKey::TasksPanel => {
+                self.toggle_tasks();
                 Some(true)
             }
             PaneKey::ModelMenu => {

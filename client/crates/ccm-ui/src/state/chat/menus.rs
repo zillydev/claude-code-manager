@@ -47,6 +47,7 @@ impl State {
         match (open, self.chat.slash.is_some()) {
             (true, false) => {
                 self.chat.model = None;
+                self.chat.tasks = None;
                 self.chat.slash = Some(Slash::default());
             }
             (false, true) => self.chat.slash = None,

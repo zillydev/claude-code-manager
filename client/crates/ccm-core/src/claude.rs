@@ -19,6 +19,7 @@ mod probe;
 mod requests;
 mod retitle;
 mod stream;
+mod tasks;
 mod title;
 mod translator;
 pub mod wire;

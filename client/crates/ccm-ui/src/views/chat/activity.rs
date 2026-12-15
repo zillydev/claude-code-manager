@@ -1,6 +1,7 @@
 //! The activity row over the box: its mark, what the turn is doing in the text colour (dim once it ended), its figures
-//! after ` · `, and the turn's clock at the right. The row keeps its height empty or not, so the box never jumps; a 1
-//! Hz wake (`State::flush_chat`) moves its clocks.
+//! after ` · `, the turn's clock at the right and, past it, the background tasks' chip, so ticking digits never move
+//! the chip under the pointer. The row keeps its height empty or not, so the box never jumps; a 1 Hz wake
+//! (`State::flush_chat`) moves its clocks.
 
 use ccm_domain::backend::chat::TurnOutcome;
 use rune::{El, el, row, text};
@@ -12,7 +13,8 @@ use crate::tokens::{Theme, radii, size};
 
 pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     let slot = row().key("activity").w_full().h(ACTIVITY_H).px(t.space.xs).gap(t.space.sm).center_y();
-    let Some(line) = s.chat_row_line() else { return slot };
+    let chip = super::tasks::slot(s.task_chip(narrow).as_ref(), s.chat.tasks.is_some(), t);
+    let Some(line) = s.chat_row_line() else { return slot.child(el().grow(size::FILL)).children(chip) };
     let p = t.p;
     let figure = |key: &str, says: &str| text(format!(" · {says}")).key(key).font(t.font.t.meta).color(p.muted);
     // Keyed by whether the turn ended, so a script can wait for the end.
@@ -32,7 +34,7 @@ pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     words = words.children(line.writing.then(|| marker("activity-writing")));
     words = words.children((line.ended == Some(TurnOutcome::Stopped)).then(|| marker("activity-stopped")));
     let clock = line.turn_time.map(|f| text(f).key("activity-turn").font(t.font.t.tabular).color(p.muted));
-    slot.child(mark(line.icon, t)).child(words).child(el().grow(size::FILL).min_w(size::ZERO)).children(clock)
+    slot.child(mark(line.icon, t)).child(words).child(el().grow(size::FILL).min_w(size::ZERO)).children(clock).children(chip)
 }
 
 /// A zero-size element that only carries `key`, for a script to wait on a state.

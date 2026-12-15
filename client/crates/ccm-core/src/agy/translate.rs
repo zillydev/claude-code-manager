@@ -298,6 +298,8 @@ impl Translator {
             DriverInput::SetEffort { effort: Some(effort) } => self.set_config(&mut out, &session, "thought_level", effort, SET_EFFORT),
             DriverInput::SetModel { model: None } | DriverInput::SetEffort { effort: None } => {}
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
+            // agy's ACP cancels only its whole tree (`session/cancel`).
+            DriverInput::StopTask { .. } => return Err(DriverError::Unsupported("stop task: Claude only".into())),
             DriverInput::SetMode { mode } => {
                 if FORBIDDEN_MODES.contains(&mode.as_str()) || !self.info.modes.contains(&mode) {
                     return Err(DriverError::Unsupported(format!("mode {mode}: agy offers {}", self.info.modes.join(", "))));

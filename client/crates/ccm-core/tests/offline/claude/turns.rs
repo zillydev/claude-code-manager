@@ -186,9 +186,10 @@ fn the_activity_row_follows_requests_blocks_retries_and_background_work() {
     assert_eq!(labels("api-retry"), [l("requesting"), l("retrying"), l("responding"), None]);
     let retry: Vec<_> = activities(&events(&recording("errors-overloaded"))).into_iter().filter_map(|a| a.retry).collect();
     assert_eq!(retry, [(1, 2), (2, 2)]);
-    let background = labels("background");
-    let after_turn = background.iter().position(|b| *b == l("background"));
-    assert!(after_turn.is_some_and(|at| background[at + 1].is_none()), "background work outlives its turn: {background:?}");
+    let background = activities(&events(&recording("background")));
+    assert!(background.iter().all(|a| a.label.as_deref() != Some("background")), "Claude's row names no step between turns");
+    let counts: Vec<u32> = background.iter().map(|a| a.background).collect();
+    assert!(counts.windows(2).any(|w| w == [1, 1]) && counts.last() == Some(&0), "background work outlives its turn: {counts:?}");
     let question = activities(&events(&recording("question")));
     assert_eq!(question[1].label.as_deref(), Some("tool:AskUserQuestion"));
     let thinking = question.iter().filter(|a| a.label.as_deref() == Some("thinking")).collect::<Vec<_>>();

@@ -15,10 +15,12 @@ pub enum PaneKey {
     Stop(StopChord),
     KeysList,
     ModelMenu,
+    /// ⌥B: the background tasks' panel.
+    TasksPanel,
     /// ⌥T and ⌥O: `THINKING_LINE` and `FAST_LINE`.
     Thinking,
     Fast,
-    /// A held ⌥P, ⌥T or ⌥O.
+    /// A held ⌥P, ⌥B, ⌥T or ⌥O.
     Swallow,
     PageUp,
     PageDown,
@@ -63,6 +65,7 @@ pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
         return Some(match (p.repeat, c) {
             (true, _) => PaneKey::Swallow,
             (false, 'p') => PaneKey::ModelMenu,
+            (false, 'b') => PaneKey::TasksPanel,
             (false, 't') => PaneKey::Thinking,
             (false, _) => PaneKey::Fast,
         });

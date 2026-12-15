@@ -3,8 +3,8 @@
 //! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
 
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatCommand, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId, PromptStage,
-    ReturnedPrompt, RunState, TurnFailure,
+    Activity, Applied, BackgroundTask, ChatCommand, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId,
+    PromptStage, ReturnedPrompt, RunState, STOP_TASK, TurnFailure,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
@@ -75,6 +75,8 @@ pub struct SessionChat {
     pub timed: Vec<Timed>,
     /// Why the last input did nothing, numbered so a window shows each line once.
     pub line: Option<(u64, String)>,
+    /// The `rev` of the last Stop on a background task the host refused: each window's panel drops its `Stopping…`.
+    pub stop_refused: u64,
     /// An answer that carried the box's text went through: a box still holding exactly it empties.
     pub clear_if: Option<(u64, String)>,
     /// The host named a prompt the fold never saw sent (a host started before this app drew it): only a snapshot has
@@ -188,7 +190,10 @@ impl SessionChat {
             ChatEvent::Returned { returned, prompts } => self.returned(returned, &prompts, now_ms),
             ChatEvent::Withdrawable { prompts, .. } => self.withdrawable = prompts,
             ChatEvent::CloseRefused { reason } => self.say(reason),
-            ChatEvent::Refused { reason, .. } => {
+            ChatEvent::Refused { what, reason } => {
+                if what == STOP_TASK {
+                    self.stop_refused = self.rev;
+                }
                 self.chosen = None;
                 self.say(reason);
             }
@@ -321,6 +326,11 @@ impl SessionChat {
     /// Work that outlived its turn runs on in the host: Claude's background tasks, Agy's detached work.
     pub fn outlived(&self) -> bool {
         self.hosted() && self.activity.as_ref().is_some_and(|a| a.background > 0)
+    }
+
+    /// What its live host runs in the background, oldest first; none once the host is gone.
+    pub fn background_tasks(&self) -> &[BackgroundTask] {
+        self.activity.as_ref().filter(|_| self.hosted()).map_or(&[], |a| a.background_tasks.as_slice())
     }
 
     /// The folder a new session's texts go back to: its CLI never took a prompt and none is on its way to it.

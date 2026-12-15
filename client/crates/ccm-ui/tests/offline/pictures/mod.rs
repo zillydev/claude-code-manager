@@ -1,6 +1,6 @@
 //! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at both window
 //! sizes and in both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the
-//! smallest window and the narrow one; `chat::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
+//! smallest window and the narrow one; `chat::NARROW_PANE` and `tasks::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
 //! at all three), brought to its state
 //! through Rune's real input and the hosts `ccm-replay` plays, settled, checked for the keys it must show and for every
 //! layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
@@ -25,6 +25,7 @@ mod notices;
 mod retitle;
 mod select;
 mod sidebar_states;
+mod tasks;
 mod transcript;
 
 use std::collections::BTreeMap;
@@ -64,6 +65,7 @@ const GROUPS: &[&[Case]] = &[
     &chat::CASES,
     &chat_cards::CASES,
     &chat_menus::CASES,
+    &tasks::CASES,
     &dialogs::CASES,
     &sidebar_states::CASES,
     &notices::CASES,
@@ -192,7 +194,7 @@ fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
         .flat_map(|group| group.iter())
         .flat_map(each(&SIZES))
         .chain(chat::SHORT.iter().flat_map(each(&SHORT_SIZES)))
-        .chain(chat::NARROW_PANE.iter().flat_map(each(&NARROW_PANE_SIZES)))
+        .chain(chat::NARROW_PANE.iter().chain(&tasks::NARROW_PANE).flat_map(each(&NARROW_PANE_SIZES)))
         .chain(chat_menus::EVERY_SIZE.iter().flat_map(each(&EVERY_SIZES)))
         .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
         .collect();

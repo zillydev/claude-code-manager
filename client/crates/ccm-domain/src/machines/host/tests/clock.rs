@@ -1,7 +1,11 @@
 //! The host's activity clock over a turn: when it began, how it ended and for
-//! how long, what a local command, an idle and an exit leave, and detached work counted with the background tasks.
+//! how long, what a local command, an idle and an exit leave, detached work counted with the background tasks, and the
+//! task inventory carried through every stamp until the host exits.
 
-use crate::backend::chat::{Activity, ChatEvent, HostExit, PromptId, PromptStage, RunState, TurnEnd, TurnOutcome};
+use crate::backend::chat::{
+    Activity, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, ChatEvent, HostExit, PromptId, PromptStage, RunState, TurnEnd,
+    TurnOutcome,
+};
 use crate::machines::host::{TurnClock, between_turns};
 
 fn run(run: RunState) -> ChatEvent {
@@ -78,4 +82,56 @@ fn between_turns_keeps_only_background_work() {
     assert_eq!(between_turns(&busy), Activity { background: 2, ..Activity::default() });
     let background = label("background");
     assert_eq!(between_turns(&background), background);
+}
+
+fn task(id: &str) -> BackgroundTask {
+    BackgroundTask {
+        id: id.into(),
+        kind: BackgroundTaskKind::Shell,
+        title: format!("Run {id}"),
+        detail: Some("npm run dev".into()),
+        started_at_ms: Some(50),
+        relation: BackgroundTaskRelation::Running,
+        can_stop: true,
+        tool_use_id: None,
+    }
+}
+
+#[test]
+fn the_task_inventory_rides_every_stamp_through_the_turns_end_and_an_exit_clears_it() {
+    let mut clock = TurnClock::new();
+    clock.event(&run(RunState::Running), 0);
+    let tasks = ChatEvent::BackgroundTasks { tasks: vec![task("a"), task("b")] };
+    assert!(clock.event(&tasks, 100), "a new inventory changes the row");
+    assert!(!clock.event(&tasks, 120), "the same one does not");
+    let mid = clock.stamp(label("thinking"));
+    assert_eq!((mid.background, mid.background_tasks.len()), (2, 2), "the count follows the list");
+    clock.event(&ended(true, false, false), 1_000);
+    // The host keeps the driver's step between turns; the tasks come from the clock, not the step.
+    let step = between_turns(&mid);
+    assert_eq!(step.background_tasks, mid.background_tasks, "between_turns keeps the tasks");
+    let after = clock.stamp(step);
+    assert_eq!((after.label, after.background, after.background_tasks.len()), (None, 2, 2));
+    assert!(after.ended.is_some(), "the end line draws beside the tasks");
+    let one = ChatEvent::BackgroundTasks { tasks: vec![task("b")] };
+    clock.event(&one, 1_500);
+    assert_eq!(clock.stamp(Activity::default()).background_tasks, vec![task("b")]);
+    let driver = Activity { background: 3, ..Activity::default() };
+    assert_eq!(clock.stamp(driver).background, 3, "a driver that counts more than it names keeps its count");
+    clock.event(&ChatEvent::Exit { exit: exit() }, 2_000);
+    let gone = clock.stamp(Activity::default());
+    assert_eq!((gone.background, gone.background_tasks.len()), (0, 0), "an exited host runs nothing");
+}
+
+#[test]
+fn an_activity_written_before_tasks_were_named_still_reads() {
+    let old = r#"{"label":null,"since_ms":null,"retry":null,"tokens":null,"background":1}"#;
+    let read: Activity = serde_json::from_str(old).unwrap_or_else(|e| panic!("old activity: {e}"));
+    assert_eq!((read.background, read.background_tasks.len()), (1, 0));
+    let t: BackgroundTask = serde_json::from_str(r#"{"id":"x","kind":"subagent","title":"Audit"}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((t.relation, t.can_stop, t.detail), (BackgroundTaskRelation::Running, false, None));
+}
+
+fn exit() -> HostExit {
+    HostExit { code: Some(1), stderr_tail: Vec::new(), closed: false, at_start: false, during_turn: false, spawn_failed: false }
 }

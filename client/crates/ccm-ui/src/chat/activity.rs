@@ -5,6 +5,7 @@
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnOutcome};
 
+use super::tasks::waiting_phrase;
 use crate::transcript::cards::pretty_name;
 
 /// The row's mark before its phrase.
@@ -75,12 +76,7 @@ impl RowLine {
         self.ticks
             .iter()
             .map(|tick| match *tick {
-                // `format_duration` rounds up, so a shown second ends just past each whole one.
-                Tick::Since(from) => {
-                    let elapsed = now_ms - from;
-                    let next = shown_secs(elapsed) * 1000 + 1;
-                    next - elapsed
-                }
+                Tick::Since(from) => since_tick_ms(from, now_ms),
                 Tick::Until(at) => {
                     let left = at - now_ms;
                     let shown = shown_secs(left);
@@ -89,6 +85,13 @@ impl RowLine {
             })
             .min()
     }
+}
+
+/// How long until a clock counting up from `from` shows another figure: `format_duration` rounds up, so a shown second
+/// ends just past each whole one.
+pub(crate) fn since_tick_ms(from: i64, now_ms: i64) -> i64 {
+    let elapsed = now_ms - from;
+    shown_secs(elapsed) * 1000 + 1 - elapsed
 }
 
 fn shown_secs(ms: i64) -> i64 {
@@ -150,11 +153,15 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
         (RunState::RequiresAction, _) => Some(Step::Waiting),
         (_, Some("retrying")) => Some(Step::Retrying),
         (_, Some("compacting")) => Some(Step::Phrase("Compacting the conversation".into())),
-        (_, Some("background")) => Some(Step::Phrase(format!("{} is working in the background", provider.who()))),
+        // Named tasks draw as the chip, beside the turn's end line.
+        (_, Some("background")) if a.background_tasks.is_empty() => {
+            Some(Step::Phrase(format!("{} is working in the background", provider.who())))
+        }
+        (_, Some("background")) => None,
         (_, Some("thinking")) => Some(Step::Thinking),
         (_, Some("responding")) => Some(Step::Writing),
         (_, Some(l)) if l.starts_with("tool:") => Some(Step::Phrase(format!("Running {}", pretty_name(&l["tool:".len()..])))),
-        _ if a.turn_since_ms.is_some() => Some(Step::Phrase("Working".into())),
+        _ if a.turn_since_ms.is_some() => Some(Step::Phrase(waiting_phrase(&a.background_tasks).unwrap_or_else(|| "Working".into()))),
         _ => None,
     };
     let Some(step) = step else { return ended(a, run) };
@@ -224,11 +231,12 @@ enum Step {
     Phrase(String),
 }
 
-/// Between turns: how the last one ended, and the work still running in the background.
+/// Between turns: how the last one ended, and the work still running in the background (named tasks in the chip).
 fn ended(a: &Activity, run: RunState) -> Option<RowLine> {
     let end = a.ended?;
     let background = (a.background > 0)
         .then(|| format!("{} {} running in the background", a.background, if a.background == 1 { "task" } else { "tasks" }));
+    let chip = !a.background_tasks.is_empty();
     let icon = match (&background, end.outcome) {
         (Some(_), _) if run == RunState::Running => Icon::Working,
         (Some(_), _) => Icon::Still,
@@ -236,7 +244,7 @@ fn ended(a: &Activity, run: RunState) -> Option<RowLine> {
         (None, _) => Icon::None,
     };
     let mut line = RowLine::new(icon, end_line(end.outcome, end.took_ms));
-    line.background = background;
+    line.background = background.filter(|_| !chip);
     line.ended = Some(end.outcome);
     Some(line)
 }

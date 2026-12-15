@@ -161,6 +161,10 @@ pub enum DriverInput {
     SetUltracode {
         on: bool,
     },
+    /// Stop one background task by the CLI's id (Claude's `stop_task`); the turn and other tasks run on.
+    StopTask {
+        task: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -5,6 +5,7 @@
 mod agy;
 mod agy_steer;
 mod agy_steps;
+mod agy_tasks;
 mod background;
 mod disk_sync;
 mod e2e_agy;

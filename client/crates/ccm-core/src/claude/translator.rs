@@ -14,6 +14,7 @@ use super::info;
 use super::outcome::{Outcome, text_blocks};
 use super::requests::{self, Requests};
 use super::stream::Stream;
+use super::tasks::Tasks;
 use super::title::Title;
 use super::wire;
 use crate::driver::{DriverError, DriverInput, Placement};
@@ -68,6 +69,7 @@ pub struct Translator {
     requests: Requests,
     outcome: Outcome,
     activity: Tracker,
+    tasks: Tasks,
     title: Title,
     /// The run was started with `--model`, so what its settings apply is the pick, never the CLI's default.
     model_flag: bool,
@@ -103,6 +105,7 @@ impl Translator {
             requests: Requests::default(),
             outcome: Outcome::default(),
             activity: Tracker::default(),
+            tasks: Tasks::default(),
             title: Title::default(),
             model_flag: false,
             skips_protected: false,
@@ -191,6 +194,7 @@ impl Translator {
                 wire::set_ultracode(&self.ask(Own::SetUltracode), on),
                 wire::get_settings(&self.ask(Own::GetSettings { first: false })),
             ],
+            DriverInput::StopTask { task } => vec![wire::stop_task(&self.ask(Own::StopTask), &task)],
         };
         let mut out = self.start();
         out.extend(lines);
@@ -213,6 +217,7 @@ impl Translator {
                     Some("set_model") => Own::SetModel { reread: false },
                     Some("apply_flag_settings") if v.pointer("/request/settings/effortLevel").is_none() => Own::SetUltracode,
                     Some("apply_flag_settings") => Own::SetEffort,
+                    Some("stop_task") => Own::StopTask,
                     Some("set_permission_mode") => {
                         Own::SetMode(v.get("request").and_then(|r| str_at(r, "mode")).unwrap_or_default().to_string())
                     }
@@ -254,6 +259,9 @@ impl Translator {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return fed };
         let out = &mut fed.events;
         let main = v.get("parent_tool_use_id").is_none_or(Value::is_null);
+        if str_at(&v, "type") == Some("assistant") {
+            self.tasks.assistant(&v);
+        }
         match str_at(&v, "type").unwrap_or_default() {
             "stream_event" if main => {
                 if let Some(event) = v.get("event") {
@@ -264,6 +272,7 @@ impl Translator {
             "user" if main => self.outcome.user(&v, out),
             "result" => {
                 self.waiting = false;
+                self.tasks.turn_ended();
                 self.stream.end_turn(out);
                 self.outcome.result(&v, out);
                 let description = self.title.turn_ended(&v);
@@ -418,6 +427,12 @@ impl Translator {
                 let info = self.info.get_or_insert_with(ChatInfo::default);
                 info.commands = info::commands(v.get("commands"));
                 out.push(ChatEvent::Info { info: info.clone() });
+            }
+            "background_tasks_changed" | "task_started" | "task_progress" => {
+                if let Some(tasks) = self.tasks.system(v, subtype, now_ms) {
+                    self.activity.background(u32::try_from(tasks.len()).unwrap_or(u32::MAX));
+                    out.push(ChatEvent::BackgroundTasks { tasks });
+                }
             }
             _ => self.activity.system(v, subtype, now_ms),
         }

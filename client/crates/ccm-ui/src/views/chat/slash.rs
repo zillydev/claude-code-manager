@@ -27,26 +27,33 @@ pub(super) fn room(s: &State, cx: &Cx<State>, anchor: &str) -> Option<f32> {
     (pane_h > size::ZERO).then_some(top - size::MENU_GAP - pane_top)
 }
 
-/// A dock menu's width when hung from `anchor`'s left edge: `menu_w`, never past the box's right edge.
-pub(super) fn surface_w(anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> f32 {
-    match (cx.layout(COMPOSER_BOX), cx.layout(anchor)) {
-        (Some([bx, _, bw, _]), Some([ax, ..])) => menu_w(s, t).min(bx + bw - ax),
+/// A dock menu's width when hung from `anchor`'s left edge (`Align::Start`): `menu_w`, never past the box's right
+/// edge; from its right edge (`Align::End`), never past the box's left.
+pub(super) fn surface_w(anchor: &str, align: Align, s: &State, cx: &Cx<State>, t: &Theme) -> f32 {
+    match (cx.layout(COMPOSER_BOX), cx.layout(anchor), align) {
+        (Some([bx, _, _, _]), Some([ax, _, aw, _]), Align::End) => menu_w(s, t).min(ax + aw - bx),
+        (Some([bx, _, bw, _]), Some([ax, ..]), _) => menu_w(s, t).min(bx + bw - ax),
         _ => menu_w(s, t),
     }
 }
 
-/// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), `surface_w` wide.
+/// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), `surface_w` wide, over `anchor`'s left edge.
 pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> El {
+    surface_at(key, anchor, Align::Start, s, cx, t)
+}
+
+/// `surface` lined up with `anchor`'s edge `align` names.
+pub(super) fn surface_at(key: &str, anchor: &str, align: Align, s: &State, cx: &Cx<State>, t: &Theme) -> El {
     col()
         .key(key)
-        .w(surface_w(anchor, s, cx, t))
+        .w(surface_w(anchor, align, s, cx, t))
         .radius(radii::CARD)
         .clip_rounded(radii::CARD)
         .fill(t.p.raised)
         .border(size::BORDER, t.p.border)
         .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
         .preserve_focus_on_press(true)
-        .anchored_fit(anchor, Side::Top, Align::Start, size::MENU_GAP)
+        .anchored_fit(anchor, Side::Top, align, size::MENU_GAP)
 }
 
 /// A dim line under or in place of the rows (`px-3 py-1.5 text-[11px]`).

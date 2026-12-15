@@ -67,3 +67,48 @@ fn append_db(whole: &Path, out: &Path, first: bool, rows: Range<u64>) -> rusqlit
     }
     Ok(())
 }
+
+/// What an agy session runs in the background, as `agy_background` writes it.
+pub enum AgyBackground<'a> {
+    /// `tool`'s call (`run_command`, `schedule`) still running `command`; a `daemon` is never waited on.
+    Task { tool: &'a str, command: &'a str, title: &'a str, daemon: bool },
+    /// A subagent still running.
+    Subagent { type_name: &'a str, role: &'a str },
+}
+
+/// Conversation `id`'s database under agy store `root` holding `items` as agy runs them, ten seconds apart from
+/// `start_ms` (epoch ms): running steps, and each subagent's manifest and summary row.
+pub fn agy_background(root: &Path, id: &str, cwd: &Path, items: &[AgyBackground], start_ms: i64) -> Result<(), String> {
+    use claude_code_manager_core::store::agy::testkit::{SummaryFixture, Task, add_summaries};
+    let cid = uuid::Uuid::parse_str(id).map_err(|e| format!("{id}: {e}"))?;
+    let mut session = Fixture::new(root, cid, &cwd.to_string_lossy());
+    let since_epoch = Duration::from_millis(u64::try_from(start_ms).map_err(|e| format!("{start_ms}: {e}"))?);
+    session.start = (SystemTime::UNIX_EPOCH + since_epoch).into();
+    let mut children = Vec::new();
+    for (n, item) in items.iter().enumerate() {
+        let call = format!("call_{n}");
+        match item {
+            AgyBackground::Task { tool, command, title, daemon } => {
+                let task = Task { description: (*command).to_owned(), title: (*title).to_owned(), daemon: *daemon };
+                session.background(&call, tool, task);
+            }
+            AgyBackground::Subagent { type_name, role } => {
+                let spawned = session.next();
+                session.background(&call, "invoke_subagent", Task { description: String::new(), title: (*role).to_owned(), daemon: false });
+                session.step(|s| s.task = None);
+                children.push((uuid::Uuid::new_v4(), *type_name, *role, spawned));
+            }
+        }
+    }
+    session.write();
+    let running = "CASCADE_RUN_STATUS_RUNNING";
+    let rows: Vec<SummaryFixture> = children
+        .iter()
+        .map(|(child, ..)| SummaryFixture { id: *child, parent: Some(cid), nesting_depth: 1, status: running, ..SummaryFixture::default() })
+        .collect();
+    for (child, type_name, role, spawned) in children {
+        session.subagent(child, type_name, role, spawned);
+    }
+    add_summaries(root, &rows);
+    Ok(())
+}

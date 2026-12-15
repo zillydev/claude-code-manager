@@ -101,6 +101,12 @@ pub fn set_ultracode(request_id: &str, on: bool) -> String {
     request(request_id, json!({ "subtype": "apply_flag_settings", "settings": { "ultracode": on } }))
 }
 
+/// Stops one background task. Claude answers `{}` even for an id it never knew: only its leaving
+/// `background_tasks_changed` says it stopped.
+pub fn stop_task(request_id: &str, task: &str) -> String {
+    request(request_id, json!({ "subtype": "stop_task", "task_id": task }))
+}
+
 pub fn set_mode(request_id: &str, mode: &str) -> String {
     request(request_id, json!({ "subtype": "set_permission_mode", "mode": mode }))
 }

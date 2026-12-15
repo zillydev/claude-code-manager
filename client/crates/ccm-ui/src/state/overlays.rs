@@ -78,6 +78,7 @@ const FIND_POPUP: u64 = u64::MAX;
 const SLASH_MENU: u64 = u64::MAX - 1;
 const MODEL_MENU: u64 = u64::MAX - 2;
 const KEYS_SHEET: u64 = u64::MAX - 3;
+const TASKS_PANEL: u64 = u64::MAX - 4;
 
 impl Overlays {
     /// Opens `surface` on top, or brings it there if open; its id.
@@ -138,7 +139,9 @@ impl State {
         let popup = self.find_popup_open().then_some(Overlay { kind: OverlayKind::Menu, id: FIND_POPUP });
         let layers = self.overlays.stack.iter().map(|l| Overlay { kind: l.surface.kind(), id: l.id });
         let menu = |open: bool, id| open.then_some(Overlay { kind: OverlayKind::Menu, id });
-        let dock = menu(self.chat.slash.is_some(), SLASH_MENU).into_iter().chain(menu(self.chat.model.is_some(), MODEL_MENU));
+        let dock =
+            [(self.chat.slash.is_some(), SLASH_MENU), (self.chat.model.is_some(), MODEL_MENU), (self.chat.tasks.is_some(), TASKS_PANEL)];
+        let dock = dock.into_iter().filter_map(|(open, id)| menu(open, id));
         let sheet = self.chat.keys_open.then_some(Overlay { kind: OverlayKind::Modal, id: KEYS_SHEET });
         // A rewound branch draws no card and has no turn of its own: Escape and the stop chords leave the tip's alone.
         let live = !self.transcript.branched();
@@ -204,6 +207,7 @@ impl State {
             EscAction::CloseMenu(FIND_POPUP) => self.dismiss_find_popup(),
             EscAction::CloseMenu(SLASH_MENU) => self.close_slash(),
             EscAction::CloseMenu(MODEL_MENU) => self.close_model_menu(),
+            EscAction::CloseMenu(TASKS_PANEL) => self.close_tasks(),
             EscAction::CloseModal(KEYS_SHEET) => std::mem::take(&mut self.chat.keys_open),
             EscAction::CloseModal(id) | EscAction::CloseMenu(id) => self.overlays.close(id),
             EscAction::ClearSelection(_) => {

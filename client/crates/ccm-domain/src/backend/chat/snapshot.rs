@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Applied, ChatEvent, ChatInfo, HostPhase, ImageAttachment, PromptId, PromptStage, RunState};
+use super::{Applied, BackgroundTask, ChatEvent, ChatInfo, HostPhase, ImageAttachment, PromptId, PromptStage, RunState};
 use crate::backend::request::RequestCard;
 
 /// Why a turn failed, as the notice and its Retry read it.
@@ -79,6 +79,9 @@ pub struct Activity {
     /// Tasks still running in the background, which outlive the turn (Claude's background tasks, Agy's detached work).
     #[serde(default)]
     pub background: u32,
+    /// What runs in the background, oldest first: the chip and panel's rows.
+    #[serde(default)]
+    pub background_tasks: Vec<BackgroundTask>,
 }
 
 /// How a turn ended and how long it took.

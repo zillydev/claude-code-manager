@@ -383,6 +383,7 @@ impl Translator {
             DriverInput::SetEffort { effort } => self.set(&mut out, Applied { effort, ..self.settings.clone() }),
             DriverInput::SetMode { mode } => return Err(DriverError::Unsupported(format!("mode {mode}: Codex takes no mode here"))),
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
+            DriverInput::StopTask { .. } => return Err(DriverError::Unsupported("stop task: Claude only".into())),
         }
         Ok(out)
     }

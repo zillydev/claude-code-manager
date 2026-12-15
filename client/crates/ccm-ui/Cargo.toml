@@ -17,6 +17,8 @@ serde_json.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
+# Agy store layouts (`ccm_core::testkit`) for the dock's background tasks.
+ccm-core = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # TestApp removes its shared fixture layout at exit (`atexit`).
 libc.workspace = true

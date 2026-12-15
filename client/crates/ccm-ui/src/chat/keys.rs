@@ -99,22 +99,22 @@ impl<'a> Press<'a> {
         }
     }
 
-    /// The P, T or O key held with ⌥ and neither ⌘ nor ⌃ (Shift allowed): by position,
+    /// The P, B, T or O key held with ⌥ and neither ⌘ nor ⌃ (Shift allowed): by position,
     /// since ⌥P types `π`; a key with no position (a script's) by its letter.
     fn option_key(&self) -> Option<char> {
-        const KEYS: [(PhysicalKeyCode, char); 3] =
-            [(PhysicalKeyCode::KeyP, 'p'), (PhysicalKeyCode::KeyT, 't'), (PhysicalKeyCode::KeyO, 'o')];
+        const KEYS: [(PhysicalKeyCode, char); 4] =
+            [(PhysicalKeyCode::KeyP, 'p'), (PhysicalKeyCode::KeyB, 'b'), (PhysicalKeyCode::KeyT, 't'), (PhysicalKeyCode::KeyO, 'o')];
         let m = self.ev.mods;
         if !m.alt || m.cmd || m.ctrl || m.logo {
             return None;
         }
         match self.code {
             Some(code) => KEYS.iter().find(|(k, _)| *k == code).map(|(_, c)| *c),
-            None => self.letter().filter(|c| matches!(c, 'p' | 't' | 'o')),
+            None => self.letter().filter(|c| matches!(c, 'p' | 'b' | 't' | 'o')),
         }
     }
 
-    /// ⌥P, ⌥T or ⌥O without Shift: the pane's chords.
+    /// ⌥P, ⌥B, ⌥T or ⌥O without Shift: the pane's chords.
     pub(crate) fn option_letter(&self) -> Option<char> {
         self.option_key().filter(|_| !self.ev.mods.shift)
     }

@@ -1,6 +1,6 @@
-//! The activity row: what the live turn is doing, from `system/status`, `thinking_tokens`, `api_retry`,
-//! `background_tasks_changed` and the stream's blocks. One `ChatEvent::Activity` follows a line's events, only when the
-//! row changed; deltas never change it.
+//! The activity row: what the live turn is doing, from `system/status`, `thinking_tokens`, `api_retry` and the
+//! stream's blocks, with the background tasks' count. One `ChatEvent::Activity` follows a line's events, only when the
+//! row changed; deltas never change it. Between turns no step shows: the row's end line draws beside the tasks' chip.
 
 use ccm_domain::backend::chat::{Activity, BlockKind, ChatEvent, RunState};
 use serde_json::Value;
@@ -10,9 +10,6 @@ use crate::util::str_at;
 #[derive(Default)]
 pub(super) struct Tracker {
     shown: Activity,
-    /// Backgrounded tasks still running (`background_tasks_changed`): they outlive the turn.
-    background: u32,
-    turn: bool,
 }
 
 impl Tracker {
@@ -23,7 +20,6 @@ impl Tracker {
         match subtype {
             "status" => match str_at(v, "status") {
                 Some("requesting") => {
-                    self.turn = true;
                     set(next, Some("requesting".into()), now_ms);
                     no_retry(next);
                 }
@@ -42,15 +38,6 @@ impl Tracker {
                 let delay = v.get("retry_delay_ms").and_then(Value::as_i64).unwrap_or(0);
                 next.retry_at_ms = Some(now_ms.saturating_add(delay));
             }
-            "background_tasks_changed" => {
-                let count = v.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
-                self.background = u32::try_from(count).unwrap_or(u32::MAX);
-                next.background = self.background;
-                if !self.turn {
-                    let label = (self.background > 0).then(|| "background".to_string());
-                    set(next, label, now_ms);
-                }
-            }
             _ => return,
         }
         self.shown = std::mem::take(next);
@@ -65,16 +52,10 @@ impl Tracker {
                 ChatEvent::BlockStart { block: BlockKind::ToolUse, tool_name, .. } => {
                     Some(format!("tool:{}", tool_name.as_deref().unwrap_or_default()))
                 }
-                ChatEvent::Run { run: RunState::Running } => {
-                    self.turn = true;
-                    continue;
-                }
                 ChatEvent::TurnEnded { .. } | ChatEvent::Run { run: RunState::Idle } => {
-                    self.turn = false;
-                    let label = (self.background > 0).then(|| "background".to_string());
                     let mut next = Activity { tokens: None, ..self.shown.clone() };
                     no_retry(&mut next);
-                    set(&mut next, label, now_ms);
+                    set(&mut next, None, now_ms);
                     self.shown = next;
                     continue;
                 }
@@ -88,6 +69,11 @@ impl Tracker {
             set(&mut next, label, now_ms);
             self.shown = next;
         }
+    }
+
+    /// How many backgrounded tasks run (`Tasks`): they outlive the turn.
+    pub(super) fn background(&mut self, count: u32) {
+        self.shown.background = count;
     }
 
     pub(super) fn shown(&self) -> &Activity {

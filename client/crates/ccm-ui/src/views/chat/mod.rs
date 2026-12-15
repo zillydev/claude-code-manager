@@ -1,7 +1,8 @@
 //! The chat dock under the transcript: a column centred to the reading column plus its padding, so its content lines up
 //! with the turns, never scrolling. Top to bottom: the notices, the waiting card, the queue tray, the activity row
-//! (always its height) and the composer box; over it hang the menus and the keys sheet. A new session's start screen
-//! holds the same dock between its folder's facts and its recent sessions until the first send.
+//! (always its height, its background tasks' chip at its right end) and the composer box; over it hang the menus, the
+//! tasks' panel and the keys sheet. A new session's start screen holds the same dock between its folder's facts and
+//! its recent sessions until the first send.
 
 mod activity;
 mod card;
@@ -12,6 +13,7 @@ mod notice;
 mod queue;
 mod slash;
 mod start;
+mod tasks;
 
 use rune::{Cx, El, Tx, col};
 
@@ -29,7 +31,8 @@ pub const COMPOSER_BOX: &str = "composer-box";
 /// The model chip, which its menu hangs over.
 pub const MODEL_CHIP: &str = "model-chip";
 
-/// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, and the ⌘/ sheet.
+/// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, the background
+/// tasks' panel over its chip, and the ⌘/ sheet.
 pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     if s.chat_provider().is_none() {
         return Vec::new();
@@ -37,6 +40,7 @@ pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     let mut out = slash::ghost(s, cx, t);
     out.extend(slash::menu(s, cx, t));
     out.extend(model::menu(s, cx, t));
+    out.extend(tasks::panel(s, cx, t));
     out.extend(keys::sheet(s, t));
     out
 }

@@ -10,6 +10,10 @@
 //! own. One no step ever held goes back to the box when its turn ends (`Cancelled`), after a last read: it is never
 //! named by another prompt's step. A user step no prompt of a turn took is dropped when the turn ends.
 //!
+//! The same reads keep the host's background tasks (`tasks::Inventory`): on a tool boundary, a turn's start or end, a
+//! detached stretch and, while anything could run, each disk sync and each move of the conversation's or the summaries'
+//! database (`watch_tasks`, which needs no transcript view); an exit drops them.
+//!
 //! Locks: `emit` is held from a read until the sink heard what it settled (the sink takes the hosts' lock), so a
 //! `sync_before_disk_delta` returns only once every settle read so far was heard. `state` is held only to compute;
 //! `input`, called under the hosts' lock, takes it alone and never `emit`.
@@ -18,15 +22,17 @@ mod retry;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ccm_domain::backend::chat::{AgyStep, BlockKind, ChatEvent, PromptId, PromptStage, StepBlock, TurnFailure};
 use ccm_domain::machines::host::{LiveBlock, LiveTurn, classify_agy_turn};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
+use claude_code_manager_core::store::watcher::DbStamp;
 
 use super::steps::{self, Said};
+use super::tasks::Inventory;
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec, Sink};
 use crate::hosts::{Clock, wall_clock};
 use crate::timing;
@@ -73,8 +79,46 @@ impl Reconciled {
         if wire.provider() == Provider::Agy {
             lock(&shared.state).retry.wire = Some(Arc::downgrade(&wire));
         }
+        watch_tasks(Arc::downgrade(&shared));
         Ok(Reconciled { wire, shared })
     }
+}
+
+/// Polls the databases the running tasks' rows live in while anything could run, so a step or a subagent that ends
+/// with no wire event (and no transcript view to sync) still leaves the list; ends with the host.
+fn watch_tasks(shared: Weak<Shared>) {
+    let spawned = std::thread::Builder::new().name("ccm-agy-tasks".into()).spawn(move || {
+        let mut last: Option<Vec<DbStamp>> = None;
+        loop {
+            timing::poll_interval(timing::AGY_TASKS_POLL);
+            let Some(shared) = shared.upgrade() else { return };
+            let dbs = match lock(&shared.state).watched() {
+                Watch::Gone => return,
+                Watch::Idle => {
+                    last = None;
+                    continue;
+                }
+                Watch::Dbs(dbs) => dbs,
+            };
+            let now: Vec<DbStamp> = dbs.iter().map(|db| DbStamp::of(db)).collect();
+            if last.as_ref() != Some(&now) {
+                last = Some(now);
+                shared.send(Steps::disk_moved);
+            }
+        }
+    });
+    if let Err(err) = spawned {
+        eprintln!("ccm-core: watching agy's background tasks: {err}");
+    }
+}
+
+/// What `watch_tasks` looks at now.
+enum Watch {
+    /// The host exited: nothing it ran runs on.
+    Gone,
+    /// No turn, detached work or task: nothing can end.
+    Idle,
+    Dbs([PathBuf; 2]),
 }
 
 impl Shared {
@@ -161,6 +205,10 @@ struct Steps {
     /// The failure the CLI reported for the running turn, which its steps may say more about.
     failure: Option<TurnFailure>,
     retry: Retry,
+    tasks: Inventory,
+    /// agy works with no prompt RPC open.
+    detached: bool,
+    exited: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +265,9 @@ impl Steps {
             unfinished: BTreeSet::new(),
             failure: None,
             retry: Retry::default(),
+            tasks: Inventory::default(),
+            detached: false,
+            exited: false,
         }
     }
 
@@ -230,7 +281,10 @@ impl Steps {
             let db = self.db();
             // A fresh conversation has no database yet: every step it gets is this host's.
             match if db.is_file() { steps::baseline(&db) } else { Ok(None) } {
-                Ok(read) => (self.begun, self.read) = (true, read),
+                Ok(read) => {
+                    (self.begun, self.read) = (true, read);
+                    self.tasks.begin(read);
+                }
                 Err(err) => eprintln!("ccm-core: reading agy's step baseline for {}: {err}", self.session),
             }
         }
@@ -245,7 +299,36 @@ impl Steps {
         if self.begun && (!self.unnamed.is_empty() || !self.steers.is_empty() || unsettled) {
             self.read(Read::Some, &mut out);
         }
+        if self.turn.is_some() || self.detached || !self.tasks.is_empty() {
+            self.refresh_tasks(&mut out);
+        }
         out
+    }
+
+    fn watched(&self) -> Watch {
+        if self.exited {
+            return Watch::Gone;
+        }
+        if !self.begun || !(self.turn.is_some() || self.detached || !self.tasks.is_empty()) {
+            return Watch::Idle;
+        }
+        Watch::Dbs([self.db(), self.root.join("conversation_summaries.db")])
+    }
+
+    /// A database the tasks live in moved.
+    fn disk_moved(&mut self) -> Vec<ChatEvent> {
+        let mut out = Vec::new();
+        if matches!(self.watched(), Watch::Dbs(_)) {
+            self.refresh_tasks(&mut out);
+        }
+        out
+    }
+
+    /// Reports the background tasks when they changed since the last read.
+    fn refresh_tasks(&mut self, out: &mut Vec<ChatEvent>) {
+        if let Some(tasks) = self.tasks.refresh(&self.root, &self.session) {
+            self.out(out, ChatEvent::BackgroundTasks { tasks });
+        }
     }
 
     /// A wire event, and what goes out for it: the steps agy wrote so far name the prompts and settle the blocks they
@@ -300,6 +383,14 @@ impl Steps {
         };
         if read != Read::No {
             self.read(read, &mut out);
+        }
+        if let ChatEvent::Detached { active } = event {
+            self.detached = active;
+        }
+        if matches!(event, ChatEvent::Exit { .. }) {
+            (self.tasks, self.exited) = (Inventory::default(), true);
+        } else if read != Read::No || matches!(event, ChatEvent::Detached { .. }) {
+            self.refresh_tasks(&mut out);
         }
         if matches!(event, ChatEvent::TurnEnded { .. } | ChatEvent::Exit { .. }) {
             // A user step the ended turn's prompts never took is no later prompt's.

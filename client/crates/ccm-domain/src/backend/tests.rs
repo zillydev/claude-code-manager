@@ -73,7 +73,10 @@ fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
 
 #[test]
 fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_defaulted() {
-    use super::chat::{Activity, Applied, ChatSnapshot, HostExit, PromptId, TurnEnd, TurnFailure, TurnOutcome};
+    use super::chat::{
+        Activity, Applied, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, ChatSnapshot, HostExit, PromptId, TurnEnd,
+        TurnFailure, TurnOutcome,
+    };
 
     let activity = Activity {
         label: Some("retrying".into()),
@@ -85,6 +88,16 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         retry_cause: Some("server".into()),
         retry_at_ms: Some(30_005),
         background: 2,
+        background_tasks: vec![BackgroundTask {
+            id: "b1".into(),
+            kind: BackgroundTaskKind::Timer,
+            title: "Every 5m · check CI".into(),
+            detail: Some("*/5 * * * *".into()),
+            started_at_ms: Some(3),
+            relation: BackgroundTaskRelation::Daemon,
+            can_stop: false,
+            tool_use_id: Some("call_1".into()),
+        }],
     };
     let exit = HostExit {
         code: Some(134),

@@ -10,6 +10,7 @@ mod recordings;
 mod requests;
 mod retitle;
 mod scripted;
+mod tasks;
 mod title;
 mod turns;
 mod wire;

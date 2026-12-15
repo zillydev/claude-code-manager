@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ccm_domain::Event;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId, ReturnedPrompt, SendMode};
+use ccm_domain::backend::chat::{
+    ChatCommand, ChatEvent, ChatSnapshot, HostExit, ImageAttachment, PromptId, ReturnedPrompt, STOP_TASK, SendMode,
+};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
@@ -53,6 +55,7 @@ impl Step<'_> {
             ChatCommand::SendNow => self.queue(session, QueueInput::SendNow),
             ChatCommand::Withdraw { prompt } => self.queue(session, QueueInput::Withdraw { prompt }),
             ChatCommand::Stop => self.queue(session, QueueInput::Stop),
+            ChatCommand::StopTask { task } => self.stop_task(session, task),
             ChatCommand::Answer { request, answer } => self.answer_card(session, window, request, answer),
             ChatCommand::SetModel { model } => self.set(session, "set model", DriverInput::SetModel { model }),
             ChatCommand::SetEffort { effort } => self.set(session, "set effort", DriverInput::SetEffort { effort }),
@@ -212,6 +215,14 @@ impl Step<'_> {
 
     /// A setting goes to the running CLI and is kept for every later start; with none running it is only kept, and
     /// the windows (and later snapshots) see the settings the next start asks for.
+    /// One background task stopped; with no live host there is none to stop.
+    fn stop_task(&mut self, session: &SessionId, task: String) {
+        match self.try_input(session, DriverInput::StopTask { task }) {
+            Ok(()) => {}
+            Err(err) => self.refuse(session, STOP_TASK, err.to_string()),
+        }
+    }
+
     fn set(&mut self, session: &SessionId, what: &str, input: DriverInput) {
         if let Err(why) = self.session(session) {
             return self.refuse(session, what, why);

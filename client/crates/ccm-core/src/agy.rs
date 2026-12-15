@@ -14,6 +14,7 @@ mod probe;
 mod reconcile;
 pub mod rpc;
 pub mod steps;
+mod tasks;
 pub mod translate;
 
 pub use driver::{AgyDriver, AgyDriverFactory};

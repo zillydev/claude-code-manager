@@ -13,6 +13,7 @@ mod model;
 pub mod reveal;
 mod secret;
 mod send;
+mod tasks;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -30,17 +31,19 @@ pub use dock::{Queued, Start};
 pub use floor::DockPart;
 pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, on_window_paste, queue_row};
 pub use menus::Slash;
+pub use tasks::TasksPanel;
 
 use super::State;
 use super::catalog::SessionChat;
 use super::moment::{self, Moment};
 use super::shared::Ran;
-use crate::chat::activity::row_line;
+use crate::chat::activity::{row_line, since_tick_ms};
 use crate::chat::attach::decoded_len;
 use crate::chat::keys::Held;
 use crate::chat::model::Menu as ModelMenu;
 use crate::chat::slash::CommandList;
 use crate::chat::take_back;
+use crate::chat::tasks::chip;
 use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE};
 
 /// An image waiting in the box for the next send.
@@ -98,6 +101,9 @@ pub struct ChatPane {
     /// back under its folder's key.
     fresh: Option<Fresh>,
     pub keys_open: bool,
+    /// The background tasks' panel over the activity row's chip, and the fold's last refused Stop it took.
+    pub tasks: Option<TasksPanel>,
+    stop_seen: u64,
     /// No control had focus when the frame began: a card arriving may give the box focus.
     pub(in crate::state) focus_free: bool,
     /// Shift+Tab gave the waiting card the keys.
@@ -332,6 +338,7 @@ impl State {
         }
         self.show_card(&session, &chat);
         self.chat_files();
+        self.follow_tasks();
         if self.chat.live_seen != Some(chat.rev) {
             self.chat.live_seen = Some(chat.rev);
             self.follow_live();
@@ -351,8 +358,9 @@ impl State {
             self.chat.draft.focused = true;
         }
         if head.is_some() && head != self.chat.shown_card {
-            // A typed `/co` is the card's write-in now, not a command to pick.
+            // A typed `/co` is the card's write-in now, not a command to pick; the card takes the dock's keys.
             self.chat.slash = None;
+            self.chat.tasks = None;
             // A reader with nothing focused (and nothing open) gets the box, which takes the card's keys.
             let open = !self.overlays.layers().is_empty() || self.chat.model.is_some() || self.chat.keys_open;
             if self.chat.focus_free && self.focus == KeyFocus::Body && !open {
@@ -386,9 +394,14 @@ impl State {
             let provider = self.chat_provider()?;
             row_line(c.activity.as_ref(), c.phase, c.run, provider, now_ms)?.next_tick_ms(now_ms)
         });
+        // A lone task's chip shows its clock between turns.
+        let chip = self.chat().and_then(|c| chip(c.background_tasks(), c.busy(), false, now_ms)?.since);
+        let next = [next, chip.map(|from| since_tick_ms(from, now_ms))].into_iter().flatten().min();
+        let (stop_expired, panel_at) = self.flush_tasks(now_ms);
+        changed |= stop_expired;
         let due = |at: Option<i64>| at.is_some_and(|at| now_ms >= at);
         changed |= due(self.chat.tick_at);
-        self.chat.tick_at = next.map(|ms| now_ms + ms);
+        self.chat.tick_at = [next.map(|ms| now_ms + ms), panel_at].into_iter().flatten().min();
         if due(self.chat.dwell_until) {
             self.chat.dwell_until = None;
             changed = true;

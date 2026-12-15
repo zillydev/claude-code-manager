@@ -38,7 +38,7 @@ fn is_session_file(path: &Path, id: &str) -> bool {
 
 /// How often [`watch_agy_session`] looks at the WAL: a step shows this soon after agy commits it. A look is a `stat`
 /// and a 96-byte read; a change costs the tail a render of the session (about 12 ms for a 200-turn one in release).
-const WAL_POLL: Duration = Duration::from_millis(250);
+pub const WAL_POLL: Duration = Duration::from_millis(250);
 
 /// Watches an `agy` session's files through directories `agy` already made: ccm never creates one in its tree.
 /// `agy` holds its WAL open, and macOS reports a file's writes only once it is closed, so the WAL and its WAL-index
@@ -80,7 +80,7 @@ const WAL_INDEX_HEADER: usize = 96;
 
 /// What [`poll_wal`] compares between looks: the WAL's size and mtime, and the WAL-index header in `-shm`, which SQLite
 /// writes through its memory map after the commit's last WAL write.
-#[derive(PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct WalStamp {
     wal: Option<(u64, SystemTime)>,
     index: Option<[u8; WAL_INDEX_HEADER]>,
@@ -94,6 +94,21 @@ impl WalStamp {
         });
         let wal = std::fs::metadata(wal).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
         WalStamp { wal, index }
+    }
+}
+
+/// A look at one of `agy`'s databases: its own size and mtime (a checkpoint, or a database not in WAL mode) and its
+/// [`WalStamp`]; a commit moves one or the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DbStamp {
+    db: Option<(u64, SystemTime)>,
+    wal: WalStamp,
+}
+
+impl DbStamp {
+    pub fn of(db: &Path) -> DbStamp {
+        let own = std::fs::metadata(db).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+        DbStamp { db: own, wal: WalStamp::of(&super::agy::sidecar(db, "-wal"), &super::agy::sidecar(db, "-shm")) }
     }
 }
 
@@ -147,6 +162,28 @@ impl AgyLogs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A commit moves a database's stamp whether or not it runs in WAL mode, and a stamp holds still with no commit.
+    #[test]
+    fn a_commit_moves_a_databases_stamp_in_either_journal_mode() {
+        let dir = std::env::temp_dir().join(format!("cm-db-stamp-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        for wal in [false, true] {
+            let db = dir.join(format!("steps-{wal}.db"));
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            if wal {
+                conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            }
+            conn.execute("CREATE TABLE steps (idx integer PRIMARY KEY, status integer)", []).unwrap();
+            conn.execute("INSERT INTO steps VALUES (1, 2)", []).unwrap();
+            let before = DbStamp::of(&db);
+            assert_eq!(DbStamp::of(&db), before, "no commit, no move (wal: {wal})");
+            std::thread::sleep(Duration::from_millis(5));
+            conn.execute("UPDATE steps SET status = 3 WHERE idx = 1", []).unwrap();
+            assert_ne!(DbStamp::of(&db), before, "a status flip moves it (wal: {wal})");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
     use std::fs;
     use std::sync::mpsc::channel;
     use std::time::Duration;

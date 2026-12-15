@@ -54,6 +54,17 @@ pub const CHIP_PY: f32 = 1.0;
 /// A focused control's ring in the model menu (`ring-2`).
 pub const RING_W: f32 = 2.0;
 
+/// The background tasks' chip at the activity row's right end: its height, widest and glyphs; the panel's Stop
+/// button and a row of it that ended, dimmed in place until the panel closes.
+pub const TASK_CHIP_H: f32 = 20.0;
+const TASK_CHIP_MAX_EMS: f32 = 18.0;
+pub const TASK_ICON: f32 = 13.0;
+pub const TASK_STOP: f32 = 22.0;
+pub const TASK_STOP_ICON: f32 = 9.0;
+pub const TASK_ENDED_OPACITY: f32 = 0.55;
+/// How long a Stop waits for its task to leave the list before its button comes back.
+pub const STOP_TASK_WAIT: Duration = Duration::from_secs(10);
+
 /// The slash and model menus over the box: their widest (`max-w-[32rem]`), a command name's widest, their tallest and
 /// a row, the fewest rows they ever shrink to, and the room they keep under the transcript's top.
 pub const DOCK_MENU_EMS: f32 = 32.0;
@@ -90,6 +101,11 @@ pub const CLOCK_TICK: Duration = Duration::from_secs(1);
 pub const DRAFT_SAVE: Duration = Duration::from_millis(400);
 
 impl Theme {
+    /// The task chip's widest: its title gives way before the row's phrase does.
+    pub fn task_chip_max_w(&self) -> f32 {
+        self.em(TASK_CHIP_MAX_EMS)
+    }
+
     /// The dock's widest: the reading column plus its padding either side, so its content lines up with the turns.
     pub fn dock_max_w(&self) -> Option<f32> {
         self.reading_w.map(|w| w + 2.0 * self.dock_pad_x())

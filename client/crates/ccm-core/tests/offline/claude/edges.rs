@@ -460,7 +460,8 @@ fn a_retry_names_its_cause_and_when_it_goes_out_and_background_tasks_are_counted
     t.feed(&message("m1").to_string(), 3_420);
     let streaming = row(&mut t, block(0, "text").to_string(), 3_420);
     assert_eq!((streaming.retry, streaming.retry_cause, streaming.retry_at_ms), (None, None, None), "the stream clears the retry");
-    let tasks = row(&mut t, system(json!({ "subtype": "background_tasks_changed", "tasks": [{}, {}] })), 3_500);
+    let listed = json!([{ "task_id": "a", "task_type": "local_bash" }, { "task_id": "b", "task_type": "local_agent" }]);
+    let tasks = row(&mut t, system(json!({ "subtype": "background_tasks_changed", "tasks": listed })), 3_500);
     assert_eq!(tasks.background, 2);
 }
 

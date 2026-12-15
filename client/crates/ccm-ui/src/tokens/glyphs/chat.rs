@@ -30,6 +30,18 @@ pub static PEN_LINE_THIN: Icon = line_icon!(
     "pen-line-thin",
     r#"<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>"#
 );
+/// A background task's kind in its chip and panel row: a shell, a subagent, a workflow; a timer takes `CLOCK`.
+pub static SQUARE_TERMINAL: Icon = line_icon!(
+    "square-terminal",
+    r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"#
+);
+pub static USER: Icon = line_icon!("user", r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#);
+pub static WORKFLOW: Icon = line_icon!(
+    "workflow",
+    r#"<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>"#
+);
+/// The task chip's opener.
+pub static CHEVRON_DOWN: Icon = line_icon!("chevron-down", r#"<path d="m6 9 6 6 6-6"/>"#);
 /// The start screen's branch, beside the folder.
 pub static GIT_BRANCH: Icon = line_icon!(
     "git-branch",

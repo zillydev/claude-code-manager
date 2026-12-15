@@ -1,8 +1,10 @@
 //! A Claude host whose backgrounded command outlives its turn, over the translator replaying `background.jsonl`: the
-//! session reads running, and the window and quit guards hold, until the background set empties or the host ends.
+//! session reads running, and the window and quit guards hold, until the background set empties or the host ends; the
+//! snapshot names the task beside the turn's end line, a Stop on it reaches the driver, and an exit clears it.
 
 use ccm_core::claude::Translator;
-use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
+use ccm_core::driver::DriverInput;
+use ccm_domain::backend::chat::{ChatCommand, PromptId, STOP_TASK, SendMode};
 use ccm_domain::session::{Provider, SessionId, SessionState};
 use ccm_domain::window::BlockReason;
 use ccm_domain::{CloseDecision, Event};
@@ -45,11 +47,15 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
 
     let mut t = Translator::new(&s, None);
     let mut seen = Vec::new();
+    let mut between = None;
     for (i, (pipe, line)) in rec.lines.iter().enumerate() {
         match pipe {
             Pipe::Stdin => t.sent(line),
             Pipe::Stdout => {
                 t.feed(line, i64::try_from(i).unwrap_or_default()).events.into_iter().for_each(|e| host.say(e));
+                if between.is_none() && system_note(line).as_deref() == Some("idle") {
+                    between = Some(snapshot(&mut h, &s).activity);
+                }
                 if let Some(note) = system_note(line) {
                     seen.push((note, state(&h, &s), h.hosts.guard(Some(MAIN)) == running(&s), h.hosts.guard(None) == running(&s)));
                 }
@@ -71,11 +77,22 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
         "the idle with a task still running reads running and guards the window and the quit"
     );
 
-    let more = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2"}]}"#;
+    let Some(between) = between else { panic!("no idle with the task running") };
+    let titles: Vec<&str> = between.background_tasks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["Run delayed echo in background"], "a window attaching between turns replays the task");
+    assert_eq!((between.label, between.background), (None, 1), "no step phrase hides the turn's end line");
+    assert!(between.ended.is_some(), "the end line draws beside the chip");
+
+    let more = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash"}]}"#;
     t.feed(more, 1_000).events.into_iter().for_each(|e| host.say(e));
     assert_eq!(state(&h, &s), Some(SessionState::Running), "a task backgrounded between turns");
+    h.chat(&s, MAIN, ChatCommand::StopTask { task: "b2".into() });
+    assert!(host.inputs().contains(&DriverInput::StopTask { task: "b2".into() }), "the Stop reaches the live driver");
     host.crash();
     h.until("no host left", |e| matches!(e, Event::Activity(a) if a.is_empty()));
     assert_eq!(h.hosts.guard(None), CloseDecision::Allow, "the tasks died with the CLI");
-    assert_eq!(snapshot(&mut h, &s).activity.background, 0, "a dead host counts no background work");
+    let after = snapshot(&mut h, &s).activity;
+    assert_eq!((after.background, after.background_tasks.len()), (0, 0), "a dead host counts and names no background work");
+    h.chat(&s, MAIN, ChatCommand::StopTask { task: "b2".into() });
+    h.until("the stop refused with no host", |e| matches!(e, Event::Chat(c) if matches!(&c.event, ccm_domain::backend::chat::ChatEvent::Refused { what, .. } if what == STOP_TASK)));
 }

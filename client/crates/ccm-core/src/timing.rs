@@ -65,6 +65,15 @@ pub const AGY_END_WRITES: Duration = Duration::from_millis(300);
 /// one read after them sees the whole turn.
 pub const TAIL_DEBOUNCE: Duration = Duration::from_millis(80);
 
+/// How often an Agy host looks whether its background tasks' databases moved (`agy::reconcile::watch_tasks`): as often
+/// as the transcript watcher looks at the WAL, so a task leaves the chip as soon as its step would draw.
+pub const AGY_TASKS_POLL: Duration = claude_code_manager_core::store::watcher::WAL_POLL;
+
+/// Waits out one interval of a poll whose interval is the requirement (nothing wakes it sooner).
+pub fn poll_interval(every: Duration) {
+    std::thread::sleep(every);
+}
+
 /// How often the backend's poller re-checks the session roots for a change nothing woke it for (a CLI outside the app
 /// writing its file). A host's state change wakes it at once.
 pub const DISCOVERY_POLL: Duration = Duration::from_secs(2);

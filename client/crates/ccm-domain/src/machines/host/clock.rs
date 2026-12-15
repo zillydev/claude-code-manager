@@ -1,8 +1,8 @@
-//! The host's half of the activity row: when the running turn began, how the last one ended and whether Agy's detached
-//! work runs, folded from the host's own events. The driver names the step; the host stamps every `Activity` with this,
-//! so a snapshot replays the row a live window drew.
+//! The host's half of the activity row: when the running turn began, how the last one ended, whether Agy's detached
+//! work runs and which tasks run in the background, folded from the host's own events. The driver names the step; the
+//! host stamps every `Activity` with this, so a snapshot replays the row a live window drew.
 
-use crate::backend::chat::{Activity, ChatEvent, PromptStage, RunState, TurnEnd, TurnOutcome};
+use crate::backend::chat::{Activity, BackgroundTask, ChatEvent, PromptStage, RunState, TurnEnd, TurnOutcome};
 
 /// The label a driver gives work that outlives its turn.
 pub const BACKGROUND: &str = "background";
@@ -12,6 +12,7 @@ pub struct TurnClock {
     since: Option<i64>,
     ended: Option<TurnEnd>,
     detached: bool,
+    tasks: Vec<BackgroundTask>,
 }
 
 impl TurnClock {
@@ -41,6 +42,7 @@ impl TurnClock {
                 }
             }
             ChatEvent::Detached { active } => self.detached = *active,
+            ChatEvent::BackgroundTasks { tasks } => self.tasks.clone_from(tasks),
             ChatEvent::Exit { .. } => *self = TurnClock::default(),
             _ => {}
         }
@@ -65,11 +67,12 @@ impl TurnClock {
         self.since.map_or(self.ended, |_| None)
     }
 
-    /// `activity` (the driver's step) as the row shows it: with the turn's clock and end, and detached work counted
-    /// among the background tasks.
+    /// `activity` (the driver's step) as the row shows it: with the turn's clock and end, the background tasks, and
+    /// detached work counted among them.
     pub fn stamp(&self, activity: Activity) -> Activity {
-        let background = activity.background.max(u32::from(self.detached));
-        Activity { turn_since_ms: self.since, ended: self.ended(), background, ..activity }
+        let listed = u32::try_from(self.tasks.len()).unwrap_or(u32::MAX);
+        let background = activity.background.max(listed).max(u32::from(self.detached));
+        Activity { turn_since_ms: self.since, ended: self.ended(), background, background_tasks: self.tasks.clone(), ..activity }
     }
 }
 
@@ -78,5 +81,11 @@ pub fn between_turns(activity: &Activity) -> Activity {
     let background = activity.label.as_deref() == Some(BACKGROUND);
     let label = background.then(|| BACKGROUND.to_owned());
     let since_ms = if background { activity.since_ms } else { None };
-    Activity { label, since_ms, background: activity.background, ..Activity::default() }
+    Activity {
+        label,
+        since_ms,
+        background: activity.background,
+        background_tasks: activity.background_tasks.clone(),
+        ..Activity::default()
+    }
 }

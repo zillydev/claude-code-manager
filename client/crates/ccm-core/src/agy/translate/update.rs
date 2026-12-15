@@ -37,10 +37,17 @@ impl Translator {
                 let Some(text) = update.get("content").filter(|c| str_at(c, "type") == Some("text")).and_then(|c| str_at(c, "text")) else {
                     return;
                 };
-                self.stream.call_ended = false;
+                let resumed = std::mem::take(&mut self.stream.call_ended);
                 let block = if kind == "agent_message_chunk" { BlockKind::Text } else { BlockKind::Thinking };
                 self.detach_if_idle(out, now_ms);
+                let opens = self.stream.block.is_none_or(|(_, open)| open != block);
                 let index = self.open_block(out, block, now_ms);
+                // A block of the same kind left open across the ended call takes the chunk without opening: the row
+                // names the stream again here.
+                if resumed && !opens {
+                    let label = self.label();
+                    self.activity(out, label, now_ms);
+                }
                 if block == BlockKind::Text
                     && let Some(turn) = self.turn.as_mut()
                 {
@@ -62,6 +69,11 @@ impl Translator {
                 if matches!(status, "completed" | "failed") && self.stream.done.insert(id.clone()) {
                     self.stop_tool(out, &id, None);
                     out.events.push(ChatEvent::ToolDone { tool_id: id, is_error: status == "failed" });
+                    // The last call running ended: the row stops naming it.
+                    if self.stream.tools.iter().all(|t| self.stream.done.contains(t)) {
+                        let label = self.label();
+                        self.activity(out, label, now_ms);
+                    }
                 }
             }
             // The plan lives in the session's database; the contract has no live surface for it.
@@ -131,8 +143,11 @@ impl Translator {
         }
     }
 
+    /// What the row names: a model call that ended with no stream since reads as waiting for the next one (so an open
+    /// turn waiting on background work says so), whatever block it left open.
     fn label(&self) -> Option<&'static str> {
         match self.stream.block {
+            _ if self.stream.call_ended && !self.continuation.is_detached() => Some("requesting"),
             Some((_, BlockKind::Thinking)) => Some("thinking"),
             Some((_, BlockKind::Text)) => Some("responding"),
             _ if self.continuation.is_detached() => Some("background"),
