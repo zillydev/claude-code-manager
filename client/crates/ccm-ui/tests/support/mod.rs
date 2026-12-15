@@ -40,6 +40,8 @@ pub use shared_append::append;
 pub const NEVER: Duration = Duration::from_secs(20);
 /// How long the backend must stay quiet before `pump_until` moves the clocks on to a timer.
 const QUIET: Duration = Duration::from_millis(25);
+/// A short frame in whole milliseconds so the backend clock keeps pace with Rune.
+const WAKE_STEP: Duration = Duration::from_millis(16);
 
 /// How many of each replay's last stdin lines, and how much of each, a timed-out wait on a host reports.
 const REPORT_LINES: usize = 40;
@@ -595,6 +597,7 @@ impl TestApp {
     /// `pump_with`'s frames: true once `done` holds, false at `NEVER`.
     fn pump_within(&mut self, others: &mut [&mut Runtime<State>], done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool) -> bool {
         let deadline = Instant::now() + NEVER;
+        let mut retried_due = vec![false; 1 + others.len()];
         loop {
             self.rt.frame(0.0);
             others.iter_mut().for_each(|rt| {
@@ -613,18 +616,37 @@ impl TestApp {
                 continue;
             }
             let windows = std::iter::once(&self.rt).chain(others.iter().map(|rt| &**rt));
-            let step = windows.filter_map(|rt| rt.wake_deadline().map(|due| due - rt.clock)).reduce(f64::min);
-            let Some(step) = step else {
-                if !self.wait(deadline) {
-                    return false;
+            let mut next: Option<f64> = None;
+            let mut due = false;
+            let mut retry = false;
+            // Each window gets one zero-time retry per clock value. Keep it recorded across gaps
+            // so windows taking turns waking immediately cannot starve a later timer.
+            for (rt, retried) in windows.zip(&mut retried_due) {
+                let Some(wake) = rt.wake_deadline() else { continue };
+                let delay = wake - rt.clock;
+                if delay <= 0.0 {
+                    due = true;
+                    retry |= !*retried;
+                    *retried = true;
+                } else {
+                    next = Some(next.map_or(delay, |t| t.min(delay)));
                 }
-                continue;
-            };
-            // The loop's frame(0.0) exposes a due wake to done before Rune can fold it into a later step.
-            // Each repeat still passes through the deadline check and QUIET wait.
-            if step <= 0.0 {
+            }
+            if retry {
                 continue;
             }
+            retried_due.fill(false);
+            let step = match next {
+                Some(delay) => delay,
+                // A recurring immediate wake can hide later timers in the same window.
+                None if due => WAKE_STEP.as_secs_f64(),
+                None => {
+                    if !self.wait(deadline) {
+                        return false;
+                    }
+                    continue;
+                }
+            };
             self.rt.frame(step);
             others.iter_mut().for_each(|rt| {
                 rt.frame(step);

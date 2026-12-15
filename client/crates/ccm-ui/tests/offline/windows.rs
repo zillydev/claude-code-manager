@@ -3,6 +3,7 @@
 //! router learns what each shows (a link for a session goes to the window opened for it). Whether Rune focuses a window
 //! or reports its number is a real-window check, not one these tests make.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use ccm_core::Command;
@@ -14,7 +15,7 @@ use crate::support::{Replay, Seed, TestApp, click, cmd, elements, escape, frames
 #[test]
 fn pump_checks_an_immediate_wake_with_a_quiet_backend() {
     let mut app = TestApp::read_only();
-    let checks = std::cell::Cell::new(0);
+    let checks = Cell::new(0);
     app.rt.update(|_, tx| tx.wake_after(Duration::ZERO));
     app.pump_until("the immediate wake", |rt| {
         checks.set(checks.get() + 1);
@@ -34,6 +35,102 @@ fn pump_observes_an_immediate_wake_before_another_windows_timer() {
 
     app.pump_with(&mut [&mut other], "the immediate wake", |_, others| others[0].wake_deadline().is_none());
     assert_eq!((app.rt.clock, other.clock, app.now_ms()), clocks, "check the due frame before advancing to a later timer");
+}
+
+// Rune polls are function pointers, so both windows read the test thread's frame count.
+thread_local! {
+    static PUMP_FRAME: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn pump_retries_a_wake_armed_during_another_windows_retry() {
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    app.quiet();
+    let clocks = (app.rt.clock, other.clock, app.now_ms());
+    PUMP_FRAME.set(0);
+    app.rt.update(|_, tx| tx.wake_after(Duration::ZERO));
+    other.poll = Some(|_, _, tx| {
+        if PUMP_FRAME.get() == 1 {
+            tx.wake_after(Duration::ZERO);
+        }
+        false
+    });
+
+    app.pump_with(&mut [&mut other], "both immediate wakes consumed", |rt, others| {
+        let armed = (rt.wake_deadline().is_some(), others[0].wake_deadline().is_some());
+        let frame = PUMP_FRAME.get();
+        PUMP_FRAME.set(frame + 1);
+        assert_eq!(armed, [(true, false), (false, true), (false, false)][frame]);
+        frame == 2
+    });
+    assert_eq!((app.rt.clock, other.clock, app.now_ms()), clocks, "each window needs its own zero-time retry");
+}
+
+#[test]
+fn pump_advances_when_windows_alternate_immediate_wakes() {
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    app.quiet();
+    let start = (app.rt.clock, other.clock, app.now_ms());
+    PUMP_FRAME.set(0);
+    app.rt.poll = Some(|_, _, tx| {
+        if PUMP_FRAME.get().is_multiple_of(2) {
+            tx.wake_after(Duration::ZERO);
+        }
+        false
+    });
+    other.poll = Some(|_, _, tx| {
+        if !PUMP_FRAME.get().is_multiple_of(2) {
+            tx.wake_after(Duration::ZERO);
+        }
+        false
+    });
+
+    app.pump_with(&mut [&mut other], "a positive frame", |rt, others| {
+        PUMP_FRAME.set(PUMP_FRAME.get() + 1);
+        assert!(PUMP_FRAME.get() <= 12, "keep each window's retry until the clock advances");
+        rt.clock > start.0 && others[0].clock > start.1
+    });
+    assert!(app.now_ms() > start.2);
+}
+
+fn wake_every_frame(_: &mut ccm_ui::State, _: f64, tx: &mut rune::Tx) -> bool {
+    tx.wake_after(Duration::ZERO);
+    false
+}
+
+#[test]
+fn pump_reaches_a_timer_while_another_window_keeps_waking_immediately() {
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    app.quiet();
+    let start = app.now_ms();
+    app.rt.update(|_, tx| tx.wake_after(Duration::from_secs(1)));
+    other.poll = Some(wake_every_frame);
+
+    let checks = Cell::new(0);
+    app.pump_with(&mut [&mut other], "the first window's timer", |rt, _| {
+        checks.set(checks.get() + 1);
+        assert!(checks.get() <= 12, "advance to the next visible deadline when an immediate wake keeps rearming");
+        rt.wake_deadline().is_none()
+    });
+    assert_eq!(app.now_ms() - start, 1_000, "stop at the timer's deadline");
+}
+
+#[test]
+fn pump_steps_a_frame_when_only_immediate_wakes_are_visible() {
+    let mut app = TestApp::read_only();
+    app.quiet();
+    let start = app.rt.clock;
+    app.rt.poll = Some(wake_every_frame);
+    let checks = Cell::new(0);
+    app.pump_until("a positive frame", |rt| {
+        checks.set(checks.get() + 1);
+        assert!(checks.get() <= 12, "step the clock even when a poll masks every later wake");
+        rt.clock > start
+    });
+    assert!(app.rt.clock - start <= 1.0 / 60.0, "keep the forced step within one frame");
 }
 
 #[test]
