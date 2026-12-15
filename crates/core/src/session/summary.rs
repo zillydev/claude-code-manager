@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
-use super::display::{classify_user_text, extract_tag, BashBlock, UserText};
+use super::display::{classify_user_text, command_label, BashBlock, UserText};
 use crate::store::lineage::DerivedFork;
 use crate::store::Provider;
 use super::event::{Event, MessageContent, UserBlock};
@@ -201,13 +201,11 @@ impl Naming {
         }
     }
 
-    /// Untruncated; a session with nothing to go by is `(untitled)`.
+    /// Untruncated; a session with nothing to go by is `(untitled)`. `prompt` is already display text: `prompt_text`
+    /// turned a command echo into `/x args` and kept prose that quotes command tags whole.
     pub fn heading(&self) -> Heading {
-        let title = self.rename.as_ref().or(self.ai_title.as_ref()).or(self.prompt.as_ref());
-        Heading {
-            title: title.cloned().map_or_else(|| "(untitled)".to_string(), strip_command_markup),
-            latest_prompt: self.prompt.clone().map(strip_command_markup),
-        }
+        let title = self.rename.as_deref().or(self.ai_title.as_deref()).map(title_text).or_else(|| self.prompt.clone());
+        Heading { title: title.unwrap_or_else(|| "(untitled)".to_string()), latest_prompt: self.prompt.clone() }
     }
 }
 
@@ -321,20 +319,24 @@ fn prompt_text(raw: &str) -> Option<String> {
     }
 }
 
-/// Slash-command echoes are wrapped in tags like
-/// `<command-message>foo</command-message> <command-name>/foo</command-name>
-/// <command-args>bar</command-args>`. When such markup appears, pull out the
-/// command name + args for display and drop the rest.
-fn strip_command_markup(s: String) -> String {
-    if !s.contains("<command-") && !s.contains("<local-command-") {
-        return s;
-    }
-    let name = extract_tag(&s, "command-name").map(str::trim);
-    let args = extract_tag(&s, "command-args").map(str::trim);
-    match (name, args) {
-        (Some(n), Some(a)) if !a.is_empty() => format!("{} {}", n, a),
-        (Some(n), _) => n.to_string(),
-        _ => s,
+/// A rename or AI title that is wholly a slash-command echo, as `/x args`; prose quoting the tags stays whole.
+fn title_text(title: &str) -> String {
+    let t = title.trim();
+    let echo = t.starts_with("<command-") && only_echo_tags(t);
+    echo.then(|| command_label(t)).flatten().unwrap_or_else(|| title.to_string())
+}
+
+/// Whether `s` is nothing but Claude Code's command-echo tag blocks (`<command-…>`, `<skill-format>`) and whitespace.
+fn only_echo_tags(mut s: &str) -> bool {
+    loop {
+        s = s.trim_start();
+        let Some(rest) = s.strip_prefix('<') else { return s.is_empty() };
+        let Some((tag, _)) = rest.split_once('>') else { return false };
+        if !tag.starts_with("command-") && tag != "skill-format" {
+            return false;
+        }
+        let Some(end) = rest.find(&format!("</{tag}>")) else { return false };
+        s = &rest[end + tag.len() + 3..];
     }
 }
 
@@ -1204,6 +1206,54 @@ mod tests {
             assert_eq!(title_of(&lines(&[&typed(text)])), text, "the only prompt");
             let s = fork_of(&[STAMP, &typed(text)]);
             assert_eq!(s.fork_label.as_deref(), Some(text), "a fork's first typed prompt");
+        }
+    }
+
+    fn heading_of(raw: &[&str]) -> (String, Option<String>) {
+        let h = Naming::of(&lines(raw)).heading();
+        (h.title, h.latest_prompt)
+    }
+
+    fn title_line(kind: &str, key: &str, text: &str) -> String {
+        serde_json::json!({ "type": kind, key: text }).to_string()
+    }
+
+    #[test]
+    fn a_command_echo_reads_as_the_command_in_prompts_and_titles() {
+        let echoes = [
+            ("<command-message>deploy</command-message>\n<command-name>/deploy</command-name>\n<command-args>gateway</command-args>", "/deploy gateway"),
+            ("<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>", "/clear"),
+            ("<command-message>swarm</command-message>\n<command-name>/swarm</command-name>\n<command-args>audit</command-args>\n<skill-format>true</skill-format>", "/swarm audit"),
+        ];
+        for (echo, want) in echoes {
+            assert_eq!(heading_of(&[&typed(echo)]), (want.to_string(), Some(want.to_string())), "a prompt: {echo}");
+            for (kind, key) in [("custom-title", "customTitle"), ("ai-title", "aiTitle")] {
+                let (title, _) = heading_of(&[PROMPT_A, &title_line(kind, key, echo)]);
+                assert_eq!(title, want, "a {kind}: {echo}");
+            }
+        }
+    }
+
+    #[test]
+    fn prose_quoting_command_tags_keeps_its_full_text() {
+        let quoting = [
+            "Compare <bash-stderr>err</bash-stderr> with <command-name>/clear</command-name>",
+            "what does <command-name>/clear</command-name> mean",
+            "  why <command-message>x</command-message> and <command-args>y</command-args>?",
+        ];
+        for text in quoting {
+            let t = text.trim().to_string();
+            assert_eq!(heading_of(&[&typed(text)]), (t.clone(), Some(t)), "a prompt: {text}");
+        }
+        let opens_with_echo = [
+            "<command-name>/clear</command-name> wipes the context, right?",
+            "<command-name>/clear</command-name><p>What does this do?</p>",
+        ];
+        for text in quoting.into_iter().chain(opens_with_echo) {
+            for (kind, key) in [("custom-title", "customTitle"), ("ai-title", "aiTitle")] {
+                let (title, prompt) = heading_of(&[PROMPT_A, &title_line(kind, key, text)]);
+                assert_eq!((title.as_str(), prompt.as_deref()), (text, Some("first question")), "a {kind}: {text}");
+            }
         }
     }
 
