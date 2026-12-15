@@ -274,6 +274,29 @@ fn a_commands_fork_cut_stays_on_its_echo_whether_its_output_lands_with_it_or_lat
     assert_eq!(command_turn(done), ("/usage", Some("80% left"), u(4).as_str()), "the later output leaves the cut on the echo");
 }
 
+/// A TUI forked skill's bare `/name args` line draws as a prompt until its launch output lands; a later batch holding that
+/// output redraws the file whole, as a cold open draws the pair.
+#[test]
+fn a_forked_skill_launchs_status_line_landing_in_a_later_batch_draws_as_a_cold_open_does() {
+    let (_tmp, root) = temp();
+    let path = write_session(&root, "-work-app", ID, &line(user("one"), ID, 1, None, 0));
+    let (_, mut tail) = opened(&claude_file(&path));
+
+    append(&path, &line(user("/code-review high x"), ID, 2, Some(1), 1));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    assert!(matches!(d.turns.as_slice(), [Turn { kind: TurnKind::User { text, .. }, .. }] if text == "/code-review high x"), "{d:?}");
+
+    let launch = "<local-command-stdout>Running in the background as @code-review</local-command-stdout>\n\
+                  <forked-skill-launch>{\"agentId\":\"a1\",\"skillName\":\"code-review\"}</forked-skill-launch>";
+    append(&path, &line(json!({ "type": "system", "subtype": "local_command", "content": launch }), ID, 3, Some(2), 2));
+    let d = step(&mut tail).unwrap_or_else(|| panic!("a delta"));
+    let (cold, _) = opened(&claude_file(&path));
+    assert_eq!((d.from, &d.turns), (0, &cold), "the view is replaced by the whole file's render");
+    let [_, launched] = cold.as_slice() else { panic!("{cold:?}") };
+    assert_eq!(command_turn(launched), ("/code-review high x", Some("Running in the background as @code-review"), u(2).as_str()));
+    assert_eq!(launched.uuids, [u(2), u(3)]);
+}
+
 /// agy grows its planner row as the reply streams (status 8, generating, on 1.5.25). A view whose window draws that
 /// stream itself (`Generating::Leave`, while this app hosts the session) never shows the row until agy finishes it, so
 /// the reply draws once; a view of a session run elsewhere (`Draw`) shows it as far as written.

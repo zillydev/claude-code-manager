@@ -26,6 +26,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **A skill launched in the background shows that it launched.** A Claude Code command that forks a skill, such as `/code-review high <url>`, reads as a command with its `Running in the background as @code-review` line under it. Fork from here on it keeps that line.
 - **Restored Codex sessions reappear on the next refresh**, even when they started on an earlier day.
 - **Terminal output no longer shows stray control-string text.** Bash output, search snippets and a CLI's exit reason drop terminal query and passthrough sequences (DCS, APC, PM, SOS) whole, so a reply to a terminal query such as `$qm` no longer appears in the text.
 - **Background work keeps a session alive after a failed turn.** `ccm session wait` reports the failure immediately. With `--idle`, it reports the same failure once the work finishes.

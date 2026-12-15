@@ -12,10 +12,12 @@ use super::Session;
 use crate::store::Provider;
 use uuid::Uuid;
 
+mod command;
 mod join;
 mod thinking;
 mod tail;
 pub(crate) use join::push_turn;
+use command::{bare_command, command_turn, printed, push_output};
 use thinking::render_thinking;
 pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
 
@@ -338,18 +340,6 @@ impl RenderedImage {
     }
 }
 
-/// A `<local-command-stdout>` line: its command's output when the turn before is that command, kept for the join when
-/// its command line is off this path (a tail batch starting with it), otherwise drawn nowhere.
-fn push_output(turns: &mut Vec<RenderedTurn>, ev: &Event, text: String, on_path: &HashSet<Uuid>) {
-    let Some(parent) = ev.parent_uuid() else { return };
-    let under = matches!(turns.last(), Some(RenderedTurn::Command { uuids, output: None, .. }) if uuids.first() == Some(&parent.to_string()));
-    if !under && on_path.contains(&parent) {
-        return;
-    }
-    let uuids = ev.uuid().map(|u| u.to_string()).into_iter().collect();
-    push_turn(turns, RenderedTurn::CommandOutput { timestamp: ev.timestamp(), parent: parent.to_string(), text, uuids });
-}
-
 /// Render one conversation path (a single tree's active path) into turns.
 /// `editable` marks whether these turns belong to the active segment.
 #[cfg(test)]
@@ -441,12 +431,7 @@ fn render_turns_with_results(
             i += 1;
             continue;
         }
-        let printed = match ev {
-            Event::User(u) if !u.is_meta.unwrap_or(false) => local_command::output(&u.message.content.text()).map(str::to_string),
-            Event::System(s) if s.subtype.as_deref() == Some("local_command") => local_command::output(&s.content).map(str::to_string),
-            _ => None,
-        };
-        if let Some(text) = printed {
+        if let Some(text) = printed(ev) {
             push_output(&mut turns, ev, text, &on_path);
             i += 1;
             continue;
@@ -484,15 +469,7 @@ fn render_turns_with_results(
                 let consumed = match crate::session::display::classify_user_text(&text) {
                     UserText::Hidden => 1,
                     UserText::Command(command) => {
-                        push_turn(
-                            &mut turns,
-                            RenderedTurn::Command {
-                                timestamp: ev.timestamp(),
-                                command,
-                                uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
-                                output: None,
-                            },
-                        );
+                        push_turn(&mut turns, command_turn(ev, command));
                         1
                     }
                     // `!` bash-mode: the command and its output arrive as two consecutive user messages, merged
@@ -537,7 +514,13 @@ fn render_turns_with_results(
                         turns.push(peer_turn(ev.timestamp(), ev.uuid().map(|u| u.to_string()).unwrap_or_default(), p));
                         1
                     }
-                    UserText::Prompt => 0,
+                    UserText::Prompt => match bare_command(ev, &text, path.get(i + 1)) {
+                        Some(command) => {
+                            push_turn(&mut turns, command_turn(ev, command));
+                            1
+                        }
+                        None => 0,
+                    },
                 };
                 if consumed > 0 {
                     i += consumed;
@@ -679,15 +662,7 @@ fn render_turns_with_results(
             Event::System(s) => {
                 // The TUI's echo of a command, or the bare `/name` of one Claude answered `unavailable_headless`.
                 if let Some(command) = (s.subtype.as_deref() == Some("local_command")).then(|| local_command::command(&s.content)).flatten() {
-                    push_turn(
-                        &mut turns,
-                        RenderedTurn::Command {
-                            timestamp: ev.timestamp(),
-                            command,
-                            uuids: ev.uuid().map(|u| u.to_string()).into_iter().collect(),
-                            output: None,
-                        },
-                    );
+                    push_turn(&mut turns, command_turn(ev, command));
                 }
                 i += 1;
             }
@@ -2617,6 +2592,23 @@ mod render_tests {
         ]));
         assert_eq!(commands(&r.turns), [("/clear".to_string(), None)], "only the line right under its command");
         assert!(r.turns.iter().all(|t| !matches!(t, RenderedTurn::CommandOutput { .. })), "{:?}", r.turns);
+    }
+
+    #[test]
+    fn a_forked_skill_launch_shows_its_status_line_under_its_command() {
+        let id = |n: u8| format!("00000000-0000-0000-0000-0000000009{n:02x}");
+        let (cmd, out) = (id(1), id(2));
+        let launch = r#"<local-command-stdout>Running in the background as @code-review</local-command-stdout>
+<forked-skill-launch>{"agentId":"as0000000000000001","skillName":"code-review","description":"/code-review high x"}</forked-skill-launch>"#;
+        let r = render_session(&sess(vec![uev(&cmd, None, "/code-review high x"), sysev(&out, Some(&cmd), launch)]));
+        assert_eq!(commands(&r.turns), [("/code-review high x".to_string(), Some("Running in the background as @code-review".to_string()))]);
+        assert_eq!(r.turns.len(), 1, "{:?}", r.turns);
+        assert_eq!(r.turns[0].uuids(), [cmd.clone(), out.clone()]);
+
+        let prose = launch.replace("</local-command-stdout>", "</local-command-stdout> and more");
+        let r = render_session(&sess(vec![uev(&cmd, None, "/code-review high x"), sysev(&out, Some(&cmd), &prose)]));
+        assert!(commands(&r.turns).is_empty(), "prose outside the tags is no output: {:?}", r.turns);
+        assert!(matches!(&r.turns[..], [RenderedTurn::User { text, .. }] if text == "/code-review high x"), "{:?}", r.turns);
     }
 
     #[test]

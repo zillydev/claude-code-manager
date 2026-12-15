@@ -10,7 +10,7 @@ use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, Turn, 
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::render::{
-    RenderedSession, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
+    RenderedSession, RenderedTurn, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
 };
 use claude_code_manager_core::session::summary::Naming;
 use claude_code_manager_core::store::{agy, codex, open_session};
@@ -87,6 +87,9 @@ impl ClaudeTail {
         let Some(rendered) = render_appended(&events, &mut self.seam) else {
             return self.reopen().map(Some);
         };
+        if self.answers_bare_command(&rendered) {
+            return self.reopen().map(Some);
+        }
         self.events += events.len();
         let before = self.naming.heading();
         self.naming.extend(&events);
@@ -112,6 +115,13 @@ impl ClaudeTail {
             latest_prompt: heading.and_then(|h| h.latest_prompt),
             stats: Some(turns::stats(&self.seam.stats, self.events)),
         }))
+    }
+
+    /// Whether the batch opens on the output of the shown bare `/name args` prompt (a TUI forked skill's), which a whole
+    /// render draws as a command turn holding it.
+    fn answers_bare_command(&self, rendered: &[RenderedTurn]) -> bool {
+        let Some(RenderedTurn::CommandOutput { parent, .. }) = rendered.first() else { return false };
+        matches!(&self.last, Some(Turn { uuid, kind: TurnKind::User { text, .. }, .. }) if uuid == parent && text.trim_start().starts_with('/'))
     }
 
     /// The file rendered whole, as a cold open draws it, once what it holds no longer carries the view on: every turn

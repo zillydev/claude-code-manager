@@ -131,13 +131,20 @@ fn trailing_unanswered(values: &[&Value]) -> Vec<String> {
 fn cut_index(lines: &[RawLine], cut: Uuid) -> Option<usize> {
     let mut idx = lines.iter().position(|l| l.uuid == Some(cut))?;
     let at = &lines[idx].value;
-    if local_command::echoed(at).is_some() || local_command::follows_command(at) {
+    if local_command::echoed(at).is_some() || local_command::follows_command(at) || prints_under(lines, idx) {
         idx = command_end(lines, idx);
     }
     while idx + 1 < lines.len() && is_pure_tool_result(&lines[idx + 1]) {
         idx += 1;
     }
     Some(idx)
+}
+
+/// Whether the next line hangs under `idx` and is a local command's output: a TUI forked skill's bare `/name args` line.
+fn prints_under(lines: &[RawLine], idx: usize) -> bool {
+    lines[idx + 1..].iter().find(|l| l.uuid.is_some()).is_some_and(|n| {
+        n.parent == lines[idx].uuid && local_command::raw_text(&n.value).is_some_and(|t| local_command::output(&t).is_some())
+    })
 }
 
 /// The last line of the command at `idx`: each later line that hangs under the
@@ -612,6 +619,21 @@ mod tests {
         .join("\n");
         let parent = Some("OLD".to_owned());
         assert_eq!(fork_summary(&body, C, "sum-tui"), (parent, Some(C.to_owned()), Some(D.to_owned())));
+    }
+
+    #[test]
+    fn a_forked_skill_launchs_fork_takes_its_status_line() {
+        let launch = local("<local-command-stdout>Running in the background as @code-review</local-command-stdout>\n<forked-skill-launch>{\"agentId\":\"a1\"}</forked-skill-launch>");
+        let body = [
+            line("user", A, None, said("hi")),
+            line("user", B, Some(A), said("/code-review high x")),
+            line("system", C, Some(B), launch),
+            line("user", D, Some(C), said("next")),
+        ]
+        .join("\n");
+        assert_eq!(uuids_of(&clone_to_lines(&body, B, "launch")), [A, B, C]);
+        let parent = Some("OLD".to_owned());
+        assert_eq!(fork_summary(&body, B, "sum-launch"), (parent, Some(B.to_owned()), Some(C.to_owned())));
     }
 
     #[test]

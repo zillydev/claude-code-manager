@@ -7,8 +7,21 @@ use super::display::{UserText, classify_user_text, command_label, is_local_comma
 /// What a local command printed: the inside of a `<local-command-stdout>…</local-command-stdout>` line (a
 /// `system/local_command` line, a user line, or the wire's replay), trimmed; `None` for any other text.
 pub fn output(text: &str) -> Option<&str> {
-    let inner = text.trim().strip_prefix("<local-command-stdout>")?.strip_suffix("</local-command-stdout>")?;
+    let inner = without_launch(text.trim()).strip_prefix("<local-command-stdout>")?.strip_suffix("</local-command-stdout>")?;
     Some(inner.trim())
+}
+
+/// `text` without the `<forked-skill-launch>{json}` block a forked skill's launch writes after its stdout. Its body must
+/// be a JSON object, since the unescaped stdout before it and the JSON's own strings may both quote the tags.
+fn without_launch(text: &str) -> &str {
+    const OPEN: &str = "<forked-skill-launch>";
+    text.strip_suffix("</forked-skill-launch>")
+        .and_then(|t| {
+            t.rmatch_indices(OPEN)
+                .find(|(i, _)| serde_json::from_str::<serde_json::Map<String, Value>>(&t[i + OPEN.len()..]).is_ok())
+                .map(|(i, _)| t[..i].trim_end())
+        })
+        .unwrap_or(text)
 }
 
 /// The `/name args` a `system/local_command` line runs: the TUI's `<command-name>` echo, or a bare `/name` (a
@@ -79,6 +92,26 @@ mod tests {
         assert_eq!(output("<local-command-caveat>The command below…</local-command-caveat>"), None);
         assert_eq!(output("<command-name>/context</command-name>"), None);
         assert_eq!(output("Compacted"), None);
+    }
+
+    #[test]
+    fn a_forked_skill_launch_prints_its_stdout_and_nothing_else() {
+        let launch = r#"<forked-skill-launch>{"agentId":"a1","skillName":"code-review","description":"/code-review high x"}</forked-skill-launch>"#;
+        let stdout = "<local-command-stdout>Running in the background as @code-review</local-command-stdout>";
+        assert_eq!(output(&format!("{stdout}\n{launch}")), Some("Running in the background as @code-review"));
+        assert_eq!(output(&format!("{stdout}{launch}\n")), Some("Running in the background as @code-review"));
+        let quoting = r#"<forked-skill-launch>{"agentId":"a1","description":"/x <forked-skill-launch> y"}</forked-skill-launch>"#;
+        assert_eq!(output(&format!("{stdout}\n{quoting}")), Some("Running in the background as @code-review"), "the JSON may quote the tag");
+        for not in [
+            format!("{stdout} see this\n{launch}"),
+            format!("{stdout}\n{launch} and then this"),
+            format!("{launch}\n{stdout}"),
+            launch.to_string(),
+            format!("hello {stdout}\n{launch}"),
+            format!("{stdout}\n<forked-skill-launch>and then this</forked-skill-launch>"),
+        ] {
+            assert_eq!(output(&not), None, "{not:?}");
+        }
     }
 
     #[test]
