@@ -306,12 +306,10 @@ fn kinds(turns: &[Turn]) -> Vec<&'static str> {
     turns.iter().map(|t| if matches!(t.kind, TurnKind::Assistant { .. }) { "assistant" } else { "user" }).collect()
 }
 
-/// A hosted Agy turn stopped: the reply its stream drew while the tail left it out (`Leave`) is in the database, and the
-/// stream has ended (`Draw` now), but nothing writes again for the watcher to see. `Follower::refresh` reads it anyway.
-/// The stopped reply's open, refreshed: `late` when the reply becomes drawable only after the refresh's first read.
 fn refreshed(late: bool) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::cell::Cell;
+    use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant};
 
     use ccm_core::store::Generating::{Draw, Leave};
     let (_tmp, root) = temp();
@@ -321,32 +319,37 @@ fn refreshed(late: bool) {
     let file = SessionFile { id: sid(&files.id.to_string()), provider: Provider::Agy, path: files.db.clone(), project: "app".to_owned() };
     let opened = store(None, None).open(&file, None, Leave).unwrap_or_else(|e| panic!("open: {e}"));
     assert_eq!(kinds(&opened.transcript.turns), ["user"], "streaming: the live fold draws the reply");
-    let streaming = Arc::new(AtomicBool::new(true));
-    // Each read asks how to render; the test hears every ask, so it ends the stream only after the follower's first read.
-    let (asked, asks) = channel();
+    // A late reply needs a follow-up even if the first refresh read runs past the deadline.
+    let (started, startup) = channel();
+    let visible_at = Arc::new(OnceLock::new());
     let generating = {
-        let streaming = Arc::clone(&streaming);
+        let visible_at = Arc::clone(&visible_at);
+        let reads = Cell::new(0);
         move || {
-            asked.send(()).ok();
-            if streaming.load(Ordering::SeqCst) { Leave } else { Draw }
+            let read = reads.get();
+            reads.set(read + 1);
+            match read {
+                0 => {
+                    started.send(()).ok();
+                    Leave
+                }
+                1 if late => Leave,
+                _ if late && visible_at.get().is_none_or(|at| Instant::now() < *at) => Leave,
+                _ => Draw,
+            }
         }
     };
     let (tx, rx) = channel();
     let tail = opened.tail.unwrap_or_else(|| panic!("a tail"));
     let follower = Follower::start(tail, generating, move |d| tx.send(d).is_ok()).unwrap_or_else(|e| panic!("follow: {e}"));
-    asks.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the follower never read: {e}"));
-
+    startup.recv_timeout(NEVER).expect("the follower's initial read");
+    let then = if late { Duration::from_millis(200) } else { Duration::ZERO };
     if late {
-        // What the refresh's first read sees has not changed yet (agy marks the row a moment after it answers the stop):
-        // only the read the refresh asked for later can show it.
-        follower.refresh(std::time::Duration::from_millis(200));
-        asks.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the refresh's first read never came: {e}"));
-        streaming.store(false, Ordering::SeqCst);
-    } else {
-        streaming.store(false, Ordering::SeqCst);
-        follower.refresh(std::time::Duration::ZERO);
+        visible_at.set(Instant::now() + then).expect("one visibility deadline per refresh");
     }
-    let d = rx.recv_timeout(NEVER).unwrap_or_else(|e| panic!("no delta after the refresh: {e}"));
+    follower.refresh(then);
+    let expected = if late { "the refresh's follow-up read" } else { "the refresh" };
+    let d = rx.recv_timeout(NEVER).unwrap_or_else(|e| panic!("no delta from {expected}: {e}"));
     assert_eq!((d.from, kinds(&d.turns)), (1, vec!["assistant"]), "the stopped reply draws as far as agy wrote it: {d:?}");
     drop(follower);
     ends(&rx);
