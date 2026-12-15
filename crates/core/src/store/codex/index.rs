@@ -71,15 +71,61 @@ impl Index {
     }
 }
 
-/// What was last found under each root, and the directory times it was found at.
+#[derive(Default)]
 struct Walked {
-    probe: Vec<(PathBuf, Option<SystemTime>)>,
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
     files: Vec<PathBuf>,
 }
 
-fn walks() -> &'static Mutex<HashMap<PathBuf, Arc<Walked>>> {
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+impl Walked {
+    fn fresh(&self) -> bool {
+        self.dirs.iter().all(|(dir, time)| time.is_some() && mtime(dir) == *time)
+    }
+
+    fn visit(&mut self, dir: &Path, depth: u8) {
+        // Snapshot before listing so a concurrent restore invalidates the next scan, even in an empty month or day.
+        let mut time = mtime(dir);
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    time = None;
+                    continue;
+                };
+                let path = entry.path();
+                if depth == 3 {
+                    if rollout_id(&path).is_some() {
+                        self.files.push(path);
+                    }
+                } else if path.is_dir() {
+                    self.visit(&path, depth + 1);
+                }
+            }
+        } else {
+            time = None;
+        }
+        self.dirs.push((dir.to_path_buf(), time));
+    }
+}
+
+fn walked(dir: &Path) -> Arc<Walked> {
     static WALKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Walked>>>> = OnceLock::new();
-    WALKS.get_or_init(Default::default)
+    let walks = WALKS.get_or_init(Default::default);
+    let cached = walks.lock().ok().and_then(|w| w.get(dir).cloned());
+    if let Some(walk) = cached.filter(|w| w.fresh()) {
+        return walk;
+    }
+    let mut walk = Walked::default();
+    walk.visit(dir, 0);
+    walk.files.sort();
+    let walk = Arc::new(walk);
+    if let Ok(mut all) = walks.lock() {
+        all.insert(dir.to_path_buf(), walk.clone());
+    }
+    walk
 }
 
 /// What a rollout's first line says of the thread that spawned it, and whether it has said it yet.
@@ -99,20 +145,8 @@ fn heads() -> &'static Mutex<HashMap<PathBuf, Head>> {
 }
 
 /// The rollouts under `root`, one per thread: reverting a thread writes it a new rollout, and the newest is the thread.
-/// Codex files a new rollout under today's date, so the directories on the newest path changing makes a walk stale, as
-/// does a walked rollout leaving an older date's folder (archived, deleted).
 pub fn index(root: &Path) -> Index {
-    let dir = sessions_dir(root);
-    let probe = probe(&dir);
-    let cached = walks().lock().ok().and_then(|w| w.get(&dir).filter(|w| w.probe == probe).cloned());
-    let cached = cached.filter(|w| w.files.iter().all(|p| p.exists()));
-    let walked = cached.unwrap_or_else(|| {
-        let w = Arc::new(Walked { probe, files: rollout_files(&dir) });
-        if let Ok(mut all) = walks().lock() {
-            all.insert(dir.clone(), w.clone());
-        }
-        w
-    });
+    let walked = walked(&sessions_dir(root));
     let mut heads = heads().lock().unwrap_or_else(|e| e.into_inner());
     let mut rollouts: Vec<Rollout> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -134,7 +168,6 @@ pub fn index(root: &Path) -> Index {
 
 /// Whether rollout `a` was written after `b`: by modification time, then by the time its name was given.
 fn newer(a: &Path, b: &Path) -> bool {
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     (mtime(a), a) > (mtime(b), b)
 }
 
@@ -151,40 +184,6 @@ fn head(heads: &mut HashMap<PathBuf, Head>, path: &Path) -> Option<String> {
     let parent = read.parent.clone();
     heads.insert(path.to_path_buf(), read);
     parent
-}
-
-/// `dir` and the newest entry at each of the three date levels below it, with their modification times.
-fn probe(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut out = vec![(dir.to_path_buf(), mtime(dir))];
-    let mut at = dir.to_path_buf();
-    for _ in 0..3 {
-        let Some(newest) = subdirs(&at).pop() else { break };
-        out.push((newest.clone(), mtime(&newest)));
-        at = newest;
-    }
-    out
-}
-
-fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    out.sort();
-    out
-}
-
-/// Every `rollout-*.jsonl` under `sessions/YYYY/MM/DD/`, in name order: oldest first.
-fn rollout_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for year in subdirs(dir) {
-        for month in subdirs(&year) {
-            for day in subdirs(&month) {
-                let files = std::fs::read_dir(&day).into_iter().flatten().flatten().map(|e| e.path());
-                out.extend(files.filter(|p| rollout_id(p).is_some()));
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 /// The thread that spawned the rollout's agent, read from its first line's head (`None` for a session's), and whether
@@ -235,4 +234,13 @@ pub fn spawn_calls(spawner: &Path) -> HashMap<String, String> {
         }
     }
     out
+}
+
+#[test]
+fn a_warm_index_reuses_the_walk_when_directory_entries_are_unchanged() {
+    let root = super::testkit::Root::of(&["commands", "fork"]);
+    let dir = sessions_dir(&root.dir);
+    let first = walked(&dir);
+    assert_eq!(first.files.len(), 3);
+    assert!(Arc::ptr_eq(&first, &walked(&dir)), "unchanged directory times must reuse the cached walk");
 }

@@ -310,12 +310,37 @@ fn a_parent_archived_from_an_older_day_is_found_in_the_archive_after_its_walk_wa
     let parent = move_into(&root.dir, "sessions/2026/12/01", &rollout(&root.dir, "01a24d62-881b"));
     let fork = rollout(&root.dir, "01a24d62-e411");
     assert_eq!(super::transcript::find_rollout(&root.dir, PARENT), Some(parent.clone()), "listed, and the walk cached");
-    // Archiving leaves the newest day's folder, which the walk's probe watches, untouched.
     let archived = move_into(&root.dir, "archived_sessions", &parent);
     assert_eq!(super::transcript::find_rollout(&root.dir, PARENT), Some(archived));
     assert!(index(&root.dir).get(PARENT).is_none(), "the stale walk is refreshed");
     let base = read(&fork).unwrap().meta.history_base.unwrap();
     assert!(fork_base(&fork, &base).is_some_and(|b| b.boundary.is_some()), "the fork still reads its parent's turns");
+}
+
+#[test]
+fn a_warm_index_lists_a_rollout_restored_to_an_existing_older_day() {
+    let root = Root::of(&["commands", "fork"]);
+    let original = root.rollout("01a24c05");
+    let id = rollout_id(&original).unwrap().to_string();
+    let archived = move_into(&root.dir, "archived_sessions", &original);
+    let cache = DiscoverCache::in_memory();
+    let discover = || store::discover(&roots(&root.dir), &cache).unwrap().sessions;
+    assert!(!discover().iter().any(|s| s.file_path == original));
+
+    std::fs::rename(archived, &original).unwrap();
+    assert!(discover().iter().any(|s| s.file_path == original), "unarchive changes only the older day's entries");
+    assert_eq!(index(&root.dir).get(&id).unwrap().path, original);
+}
+
+#[test]
+fn a_warm_index_finds_a_new_day_in_an_older_month() {
+    let root = Root::of(&["fork"]);
+    std::fs::create_dir_all(root.dir.join("sessions/2026/11/01")).unwrap();
+    let archived = move_into(&root.dir, "archived_sessions", &root.rollout(PARENT));
+    assert!(index(&root.dir).get(PARENT).is_none());
+
+    let added = move_into(&root.dir, "sessions/2026/11/02", &archived);
+    assert_eq!(index(&root.dir).get(PARENT).map(|r| r.path.clone()), Some(added), "a new day changes its containing month");
 }
 
 #[test]
