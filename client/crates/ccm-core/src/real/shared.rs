@@ -17,6 +17,7 @@ use crate::util::lock;
 
 use super::catalog::Catalog;
 use super::config::RealConfig;
+use super::executable::Search;
 use super::poller::Status;
 use super::programs::{Programs, RealFactory, STORE_ROOTS, scrubbed};
 use super::views::Views;
@@ -67,7 +68,7 @@ impl Shared {
                 ended.iter().for_each(|session| views.refresh(session));
             })
         };
-        let programs = programs(&cfg);
+        let programs = programs(&cfg, Search::APP);
         let returned = ReturnedStore::new(cfg.config_dir.returned_json());
         let pending = PendingStore::new(cfg.config_dir.pending_json());
         let stores = HostStores {
@@ -162,14 +163,15 @@ pub struct HostKit {
 
 /// `cfg`'s factory and launch under `settings` (`config.json`'s `sessions`), taking session locks as `owner`.
 pub fn host_kit(cfg: &RealConfig, settings: &Config, owner: &str) -> HostKit {
-    let programs = programs(cfg);
+    let programs = programs(cfg, Search::CLI);
     let mut launch = launch(cfg, owner);
     configure(&programs, &mut launch, settings);
     HostKit { factory: Arc::new(RealFactory { programs, clock: Arc::clone(&cfg.clock) }), launch }
 }
 
-fn programs(cfg: &RealConfig) -> Arc<Programs> {
+fn programs(cfg: &RealConfig, search: Search) -> Arc<Programs> {
     Arc::new(Programs {
+        search,
         claude: cfg.claude_binary.clone(),
         agy: Mutex::new(String::new()),
         codex: Mutex::new(String::new()),

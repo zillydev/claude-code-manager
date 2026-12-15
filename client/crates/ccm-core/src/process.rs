@@ -22,6 +22,8 @@ use crate::timing;
 use crate::util::{lock, wait};
 
 mod ask;
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 pub use ask::{AskError, Heard, ask_once, converse};
 
 /// The watchdog's script: ignore the catchable signals a group gets (only a SIGKILL ends it early, so `terminate`'s
@@ -223,7 +225,7 @@ pub fn process_started(pid: i32) -> Option<u64> {
 /// When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field).
 #[cfg(not(target_os = "macos"))]
 pub fn process_started(pid: i32) -> Option<u64> {
-    proc_stat_field(pid, 22)?.parse().ok()
+    proc_stat_field(&proc_dir(pid), 22)
 }
 
 /// The parent of process `pid`; `None` once it is gone or where the system will not say.
@@ -235,7 +237,7 @@ pub fn parent_pid(pid: i32) -> Option<i32> {
 /// The parent of process `pid` (`/proc/<pid>/stat`'s 4th field).
 #[cfg(not(target_os = "macos"))]
 pub fn parent_pid(pid: i32) -> Option<i32> {
-    proc_stat_field(pid, 4)?.parse().ok()
+    proc_stat_field(&proc_dir(pid), 4)
 }
 
 /// The live process's footprint in bytes, including compressed and swapped pages.
@@ -250,7 +252,13 @@ pub fn phys_footprint(pid: i32) -> Option<u64> {
     (rc == 0 && info.ri_proc_exit_abstime == 0).then_some(info.ri_phys_footprint)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Proportional resident bytes, falling back to RSS when the kernel restricts smaps.
+#[cfg(target_os = "linux")]
+pub fn phys_footprint(pid: i32) -> Option<u64> {
+    linux::footprint(&proc_dir(pid))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn phys_footprint(_pid: i32) -> Option<u64> {
     None
 }
@@ -268,12 +276,21 @@ fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     Some(unsafe { info.assume_init() })
 }
 
-/// Field `n` (1-based, as proc(5) counts) of `/proc/<pid>/stat`; split after the last `)` since the command name
-/// may hold spaces and parentheses.
 #[cfg(not(target_os = "macos"))]
-fn proc_stat_field(pid: i32, n: usize) -> Option<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?.1.split_whitespace().nth(n.checked_sub(3)?).map(str::to_owned)
+fn proc_dir(pid: i32) -> std::path::PathBuf {
+    std::path::Path::new("/proc").join(pid.to_string())
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn proc_stat_field<T: std::str::FromStr>(dir: &std::path::Path, n: usize) -> Option<T> {
+    stat_field(&std::fs::read(dir.join("stat")).ok()?, n)?.parse().ok()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn stat_field(stat: &[u8], n: usize) -> Option<&str> {
+    // The command (field 2) can contain spaces, parentheses and non-UTF-8 bytes.
+    let end = stat.iter().rposition(|&b| b == b')')?;
+    std::str::from_utf8(&stat[end + 1..]).ok()?.split_ascii_whitespace().nth(n.checked_sub(3)?)
 }
 
 /// `<libproc.h>`'s `PROC_PGRP_ONLY`, which the libc crate does not name: list the members of one process group.
@@ -302,7 +319,13 @@ pub fn group_footprint(pgid: i32) -> Option<u64> {
     group_pids(pgid)?.into_iter().filter_map(phys_footprint).reduce(|total, bytes| total + bytes)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The group's resident bytes, or `None` when no member reports a measurement.
+#[cfg(target_os = "linux")]
+pub fn group_footprint(pgid: i32) -> Option<u64> {
+    linux::group_footprint(std::path::Path::new("/proc"), pgid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn group_footprint(_pgid: i32) -> Option<u64> {
     None
 }
@@ -377,7 +400,7 @@ mod tests {
         assert_eq!(parent_pid(-1), None);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_unreaped_group_member_has_no_live_footprint() {
         use std::os::unix::process::CommandExt;
@@ -392,9 +415,18 @@ mod tests {
         child.wait().unwrap_or_else(|e| panic!("{e}"));
 
         assert_eq!(group, None, "a zombie's cached usage is not a live group measurement");
-        assert_eq!(process, None, "ignore the exit snapshot from proc_pid_rusage");
+        assert_eq!(process, None, "only a live process can report a footprint");
         assert!(listed, "wait for the last member to be reaped even when group signals miss it");
         assert!(!super::group_alive(pgid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_reports_this_process_and_its_group() {
+        // SAFETY: getpgrp(2) takes no arguments and cannot fail.
+        let pgid = unsafe { libc::getpgrp() };
+        assert!(super::phys_footprint(own_pid()).is_some_and(|bytes| bytes > 0));
+        assert!(super::group_footprint(pgid).is_some_and(|bytes| bytes > 0));
     }
 
     #[cfg(target_os = "macos")]

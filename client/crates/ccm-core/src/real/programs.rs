@@ -4,7 +4,6 @@
 //! only its own and never a store root the app resolved itself. The lookup is an explicit binary, else that PATH, else
 //! the usual install folders.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -16,9 +15,7 @@ use crate::util::lock;
 use crate::{agy, claude, codex};
 
 use super::config::RealConfig;
-
-/// Where a CLI is looked for once the login PATH has none (`~` is the user's home).
-pub const FALLBACK_DIRS: [&str; 3] = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
+use super::executable::{Found, Search, is_runnable};
 
 /// What the shell keeps about itself rather than the user's settings: never handed on from the probe.
 const SHELL_STATE: [&str; 4] = ["_", "OLDPWD", "PWD", "SHLVL"];
@@ -123,61 +120,6 @@ pub fn login_extras(login: &[(String, String)], provider: Provider, inherited: i
         .collect()
 }
 
-/// A CLI to run and the PATH to give it (`None` keeps the inherited one).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    pub program: PathBuf,
-    pub path: Option<String>,
-}
-
-/// Finds `name`: `explicit` (with `~/` expanded) when set, which must be runnable; else the first runnable `name` on
-/// `login_path`; else in `FALLBACK_DIRS`, whose folder then leads the PATH so what it shells out to resolves too.
-pub fn find_program(
-    name: &str,
-    explicit: &str,
-    home: Option<&Path>,
-    login_path: Option<&str>,
-    runnable: impl Fn(&Path) -> bool,
-) -> Result<Found, String> {
-    let explicit = explicit.trim();
-    if !explicit.is_empty() {
-        let program = expand_home(explicit, home);
-        if !runnable(&program) {
-            return Err(format!("{} is not an executable file. Fix it under Settings → Sessions.", program.display()));
-        }
-        return Ok(Found { program, path: login_path.map(str::to_owned) });
-    }
-    if let Some(path) = login_path
-        && let Some(program) = path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(name)).find(|p| runnable(p))
-    {
-        return Ok(Found { program, path: Some(path.to_owned()) });
-    }
-    for dir in FALLBACK_DIRS.iter().map(|d| expand_home(d, home)) {
-        let program = dir.join(name);
-        if runnable(&program) {
-            let base = login_path.unwrap_or("/usr/bin:/bin");
-            return Ok(Found { program, path: Some(format!("{}:{base}", dir.display())) });
-        }
-    }
-    Err(format!(
-        "couldn't find the `{name}` executable: looked on your login-shell PATH and in {}. Add its folder to PATH in \
-         ~/.zprofile, or set its path in Settings.",
-        FALLBACK_DIRS.join(", ")
-    ))
-}
-
-fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
-    match (path.strip_prefix("~/"), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(path),
-    }
-}
-
-/// A regular file someone may execute.
-pub fn is_runnable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 /// What a Claude Code session puts in its children's environment to tie them to it (the session keys it leaves out of a
 /// child's own configuration, the names its fresh-session launch deletes, an IDE terminal's port; claude 2.1.334). An
 /// app started from inside a session would otherwise hand them to its CLI, which would then act as that session's child.
@@ -216,6 +158,7 @@ pub fn scrubbed(inherited: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// What the lookup needs, some of it changed by Settings while the app runs.
 pub(super) struct Programs {
+    pub(super) search: Search,
     pub(super) claude: Option<PathBuf>,
     /// Settings → Sessions → Antigravity's binary path; empty looks agy up.
     pub(super) agy: Mutex<String>,
@@ -235,22 +178,15 @@ impl Programs {
     }
 
     fn find(&self, provider: Provider) -> Result<Found, String> {
-        let login = self.login.path();
-        match provider {
-            Provider::Claude => {
-                let explicit = self.claude.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                find_program("claude", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
-            }
+        let explicit = match provider {
+            Provider::Claude => self.claude.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             Provider::Agy => {
                 self.agy_home.as_ref().map_err(Clone::clone)?;
-                let explicit = lock(&self.agy).clone();
-                find_program("agy", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
+                lock(&self.agy).clone()
             }
-            Provider::Codex => {
-                let explicit = lock(&self.codex).clone();
-                find_program("codex", &explicit, self.home.as_deref(), login.as_deref(), is_runnable)
-            }
-        }
+            Provider::Codex => lock(&self.codex).clone(),
+        };
+        self.search.find(provider.as_str(), &explicit, self.home.as_deref(), self.login.path().as_deref(), is_runnable)
     }
 }
 
@@ -331,28 +267,6 @@ impl DriverFactory for RealFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn found(name: &str, explicit: &str, login: Option<&str>, present: &[&str]) -> Result<Found, String> {
-        find_program(name, explicit, Some(Path::new("/home/u")), login, |p| present.iter().any(|q| Path::new(q) == p))
-    }
-
-    #[test]
-    fn an_explicit_binary_wins_and_must_run() {
-        let got = found("agy", "~/bin/agy", Some("/a:/b"), &["/home/u/bin/agy", "/a/agy"]);
-        assert_eq!(got, Ok(Found { program: "/home/u/bin/agy".into(), path: Some("/a:/b".into()) }));
-        assert!(found("agy", "/nope/agy", Some("/a"), &["/a/agy"]).is_err_and(|e| e.contains("/nope/agy is not an executable")));
-    }
-
-    #[test]
-    fn the_login_path_comes_before_the_install_folders() {
-        let got = found("claude", "", Some("/x::/y"), &["/y/claude", "/opt/homebrew/bin/claude"]);
-        assert_eq!(got, Ok(Found { program: "/y/claude".into(), path: Some("/x::/y".into()) }));
-        let got = found("claude", "", Some("/x"), &["/opt/homebrew/bin/claude", "/home/u/.local/bin/claude"]);
-        assert_eq!(got, Ok(Found { program: "/home/u/.local/bin/claude".into(), path: Some("/home/u/.local/bin:/x".into()) }));
-        let got = found("claude", "", None, &["/usr/local/bin/claude"]);
-        assert_eq!(got, Ok(Found { program: "/usr/local/bin/claude".into(), path: Some("/usr/local/bin:/usr/bin:/bin".into()) }));
-        assert!(found("claude", "", None, &[]).is_err_and(|e| e.contains("couldn't find the `claude` executable")));
-    }
 
     #[test]
     fn only_inherited_claude_code_session_markers_are_scrubbed() {

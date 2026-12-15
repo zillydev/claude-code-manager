@@ -9,6 +9,7 @@
 mod catalog;
 mod config;
 mod delete;
+mod executable;
 mod find;
 pub mod live_log;
 mod poller;
@@ -31,7 +32,8 @@ use ccm_domain::{CloseDecision, SessionId};
 pub use crate::hosts::wall_clock;
 pub use config::{AGY_HOME_REFUSAL, EnvRoots, RealConfig, agy_store};
 pub use delete::BUSY;
-pub use programs::{FALLBACK_DIRS, Found, LoginEnv, find_program, is_runnable, scrubbed};
+pub use executable::{FALLBACK_DIRS, Found, find_program, is_runnable};
+pub use programs::{LoginEnv, scrubbed};
 pub use shared::{APP_OWNER, HostKit, host_kit};
 pub use zone::{OffsetAt, offset_at, os_offset_at};
 

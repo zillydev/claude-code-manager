@@ -151,6 +151,16 @@ fn spawn_wait_send_answer_stop_and_close_leave_their_exit_codes() {
         listing.contains(&id) && listing.contains("idle") && listing.contains("stand-in/high"),
         "{listing}"
     );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let (_, Response::Listing(live)) = env.json(&["session", "ls"]) else {
+            panic!("expected the live session listing");
+        };
+        assert!(
+            live.worker_bytes > 0 && live.sessions[0].rss_bytes == Some(live.worker_bytes),
+            "the only warm session's group must account for all worker memory: {live:?}"
+        );
+    }
     let (code, closed) = env.json(&["session", "close", "--all"]);
     assert_eq!(
         (code, closed),
@@ -197,7 +207,8 @@ fn a_cli_the_settings_name_but_that_is_not_there_fails_the_spawn_with_why() {
     let spawn = env.run(&["session", "spawn", "--provider", "codex", "hi"]);
     assert_eq!(spawn.status.code(), Some(1), "{}", stdout(&spawn));
     assert!(
-        stderr(&spawn).contains("/nonexistent/codex is not an executable file"),
+        stderr(&spawn).contains("/nonexistent/codex is not an executable file")
+            && !stderr(&spawn).contains("Settings"),
         "{}",
         stderr(&spawn)
     );
