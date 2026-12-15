@@ -44,6 +44,12 @@ pub fn age(s: &str) -> Option<Duration> {
     }
 }
 
+// Evaluated at compile time, so an out-of-range time of day fails the build rather than a run.
+const LAST_MILLI: NaiveTime = match NaiveTime::from_hms_milli_opt(23, 59, 59, 999) {
+    Some(t) => t,
+    None => panic!("23:59:59.999 is a time of day"),
+};
+
 /// The UTC timestamp for `--since` or `--until`: an age before `now`, or a local date or
 /// date-time. A bare date is the start of that day, or its end when `end_of_day`.
 pub fn parse_when(s: &str, end_of_day: bool, now: DateTime<Utc>) -> Result<String> {
@@ -52,8 +58,7 @@ pub fn parse_when(s: &str, end_of_day: bool, now: DateTime<Utc>) -> Result<Strin
         return Ok(iso(now - d));
     }
     let local = if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        let time = if end_of_day { NaiveTime::from_hms_milli_opt(23, 59, 59, 999) } else { NaiveTime::from_hms_opt(0, 0, 0) };
-        date.and_time(time.expect("a valid time of day"))
+        date.and_time(if end_of_day { LAST_MILLI } else { NaiveTime::MIN })
     } else {
         ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"]
             .iter()

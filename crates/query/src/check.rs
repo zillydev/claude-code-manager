@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use claude_code_manager_core::session::reader::{address, one_line, Doc};
 use claude_code_manager_core::store::paths::Roots;
@@ -154,26 +154,25 @@ pub fn check(sources: &mut Sources, text: &str) -> Result<Checked> {
             fixed.push('\n');
             continue;
         }
-        let parsed = serde_json::from_str::<Value>(line).ok().filter(Value::is_object);
-        let fields = parsed.as_ref().and_then(|v| Some((v.get("addr")?.as_str()?.to_string(), v.get("quote")?.as_str()?.to_string())));
+        let parsed = serde_json::from_str::<Map<String, Value>>(line).ok();
+        let fields = parsed.as_ref().and_then(|o| Some((o.get("addr")?.as_str()?.to_string(), o.get("quote")?.as_str()?.to_string())));
         let st = match &fields {
             Some((addr, quote)) => status(sources, addr, quote)?,
             None => Status::Invalid("not a JSON object with addr and quote".to_string()),
         };
         let mut out = line.to_string();
-        if let (Some(mut v), Some((addr, quote))) = (parsed, fields) {
-            let obj = v.as_object_mut().expect("filtered to objects");
+        if let (Some(mut obj), Some((addr, quote))) = (parsed, fields) {
             match &st {
                 Status::Ok | Status::Invalid(_) => {}
                 // A moved line gets its address; `--fix` never picks among several candidates.
                 Status::Moved(to) => {
                     obj.insert("addr".to_string(), json!(to));
                     obj.remove("check");
-                    out = v.to_string();
+                    out = serde_json::to_string(&obj)?;
                 }
                 Status::Ambiguous | Status::Missing => {
                     obj.insert("check".to_string(), json!(st.label()));
-                    out = v.to_string();
+                    out = serde_json::to_string(&obj)?;
                 }
             }
             if st != Status::Ok {

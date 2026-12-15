@@ -1,4 +1,4 @@
-# Test code may unwrap and expect; production src/ may not (each crate root's deny). These reach #[test] functions and
-# #[cfg(test)] modules; testkit modules and tests/ targets are neither, so each allows both lints itself.
+# Test code may unwrap and expect; production src/ may not (Cargo.toml's [workspace.lints]). These reach #[test]
+# functions and #[cfg(test)] modules; testkit modules and tests/ targets are neither, so each allows both lints itself.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

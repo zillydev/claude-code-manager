@@ -178,9 +178,16 @@ fn read_all(agents: &[&Child], provider: Provider) -> Vec<Option<Stats>> {
     std::thread::scope(|scope| {
         let chunks: Vec<_> = agents
             .chunks(agents.len().div_ceil(threads))
-            .map(|chunk| std::thread::Builder::new().name(name.clone()).spawn_scoped(scope, move || chunk.iter().map(read).collect::<Vec<_>>()))
+            .map(|chunk| (chunk, std::thread::Builder::new().name(name.clone()).spawn_scoped(scope, move || chunk.iter().map(read).collect::<Vec<_>>())))
             .collect();
-        chunks.into_iter().flat_map(|h| h.expect("spawn a reader thread").join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        // A chunk whose thread failed to spawn is read here instead.
+        chunks
+            .into_iter()
+            .flat_map(|(chunk, h)| match h {
+                Ok(h) => h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                Err(_) => chunk.iter().map(read).collect(),
+            })
+            .collect()
     })
 }
 
@@ -267,15 +274,15 @@ fn swarm_row(board: &Child) -> SwarmRow {
 }
 
 fn board_rows(board: &Child) -> Vec<BoardRow> {
-    static MENTION: OnceLock<Regex> = OnceLock::new();
-    let mention = MENTION.get_or_init(|| Regex::new(r"(?:^|[^\w@])@([\w-]+)").expect("valid regex"));
+    static MENTION: OnceLock<Option<Regex>> = OnceLock::new();
+    let mention = MENTION.get_or_init(|| Regex::new(r"(?:^|[^\w@])@([\w-]+)").ok()).as_ref();
     let mut posts = read_board(&board.path);
     posts.sort_by_key(|p| p.seq);
     posts
         .into_iter()
         .map(|p| {
             let mut names: Vec<&str> = Vec::new();
-            for m in mention.captures_iter(&p.text).filter_map(|m| m.get(1)) {
+            for m in mention.into_iter().flat_map(|re| re.captures_iter(&p.text)).filter_map(|m| m.get(1)) {
                 if !names.contains(&m.as_str()) {
                     names.push(m.as_str());
                 }

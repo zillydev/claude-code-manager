@@ -1,6 +1,8 @@
 //! Codex CLI sessions in the store, from the six sanitized fixtures under `crates/core/testdata/codex/` read as one
 //! Codex root: what each view holds for them, what stays empty, and that no usage is counted twice.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::Path;
 
 use rusqlite::types::Value as Sql;

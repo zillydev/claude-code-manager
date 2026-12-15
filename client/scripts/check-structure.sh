@@ -2,7 +2,7 @@
 # client/scripts/check-structure.sh: the client gates a line pattern can't express. The rune-free boundary of
 # ccm-domain and ccm-core and the domain's dependency allowlist (with every optional feature on), crates/core reached
 # only through ccm-core and only at ../crates/core, the root workspace reaching into client/ only from crates/orch and
-# only to ccm-core and ccm-domain, the unwrap/expect lint wiring, Rune's headless tooling staying
+# only to ccm-core and ccm-domain, both workspaces' unwrap/expect lint wiring, Rune's headless tooling staying
 # compiled into dev and test builds, and the build profiles, build flags and Rune features staying exactly as reviewed.
 set -euo pipefail
 
@@ -126,21 +126,25 @@ check_root_edges() {
   fi
 }
 
-# Workspace lints are what clippy enforces on every target; the crate-root attribute keeps the deny in place if a
-# crate drops `[lints] workspace = true`.
+# Workspace lints are what clippy enforces on every target, in client/ and the root workspace alike; client/'s
+# crate-root attribute also keeps the deny in place if a crate drops `[lints] workspace = true`.
 # Both read as TOML, so a dotted key counts and a `workspace = true` in another table does not.
 check_lints() {
-  local facts kind what crate root roots
-  if ! facts="$(python3 -I "$FACTS" "$CLIENT" lints)"; then
-    fail "reading the manifests' lints failed (the error is above), so the unwrap/expect wiring is unchecked"
-    facts=""
-  fi
-  while read -r kind what; do
-    case "$kind" in
-      workspace) fail "client/Cargo.toml's [workspace.lints.clippy] must set $what to \"deny\"" ;;
-      crate) fail "$what must inherit the workspace lints: add [lints] with workspace = true" ;;
-    esac
-  done <<<"$facts"
+  local ws prefix facts kind what crate root roots
+  for ws in "$CLIENT" "$(cd "$CLIENT/.." && pwd -P)"; do
+    prefix=""
+    [[ "$ws" == "$CLIENT" ]] && prefix="client/"
+    if ! facts="$(python3 -I "$FACTS" "$ws" lints)"; then
+      fail "reading ${prefix}Cargo.toml's lints failed (the error is above), so the unwrap/expect wiring is unchecked"
+      facts=""
+    fi
+    while read -r kind what; do
+      case "$kind" in
+        workspace) fail "${prefix}Cargo.toml's [workspace.lints.clippy] must set $what to \"deny\"" ;;
+        crate) fail "$prefix$what must inherit the workspace lints: add [lints] with workspace = true" ;;
+      esac
+    done <<<"$facts"
+  done
   for crate in "$CLIENT"/crates/*/; do
     crate="${crate%/}"
     roots=0

@@ -1,6 +1,8 @@
 //! The session status machine (`session::status`): one regression test per fix it absorbs, the
 //! statechart's arrows, and property tests over random input sequences.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use claude_code_manager_core::session::event::Event;
 use claude_code_manager_core::session::status::{
     step, verdict, ExternalState, FileTurn, Indicator, Input, Line, SessionState, Status,

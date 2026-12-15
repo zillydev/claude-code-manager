@@ -23,3 +23,6 @@ uuid = "1"
 claude-code-manager-core = { path = "../core", features = ["testkit"] }
 insta = "1"
 proptest = "1"
+
+[lints]
+workspace = true

@@ -29,3 +29,6 @@ libc = "0.2"
 [dev-dependencies]
 insta = "1"
 proptest = "1"
+
+[lints]
+workspace = true

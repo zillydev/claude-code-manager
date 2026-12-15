@@ -6,7 +6,7 @@
 # ccm-core's edge leading to a copy of it, the root workspace reaching into client/ from another crate than crates/orch,
 # an extra domain dependency (optional too), a crate root without the lint
 # attribute, a crate not inheriting the workspace lints or a workspace lint below deny (beside a look-alike key in
-# another table), rune's debug assertions turned off (as a table or a dotted key), a profile edit against the pin, and
+# another table; client/'s or the root workspace's), rune's debug assertions turned off (as a table or a dotted key), a profile edit against the pin, and
 # a profile or rustflags in a cargo config (client/'s own, a dotted key, or a crate's).
 set -Eeuo pipefail
 
@@ -171,9 +171,8 @@ crate_config() {
   printf '[build]\nrustflags = ["-C", "debug-assertions=off"]\n' >crates/ccm-app/.cargo/config.toml
 }
 
-# The CLI's shared query crate reaching into client/: only crates/orch may. The case's own copy of crates/ is edited,
-# never the repo's (the base links to it).
-root_reach() {
+# The case's own copy of crates/, so a root-crate mutation never edits the repo's (the base links to it).
+own_crates() {
   rm ../crates
   rsync -a --exclude target "$REPO/crates/" ../crates/
   local manifest
@@ -181,7 +180,20 @@ root_reach() {
     sed "s#$REPO/crates/core#$(cd .. && pwd -P)/crates/core#" "$manifest" >"$manifest.new"
     mv "$manifest.new" "$manifest"
   done
+}
+# The CLI's shared query crate reaching into client/: only crates/orch may.
+root_reach() {
+  own_crates
   add_line ../crates/query/Cargo.toml '[dependencies]' 'ccm-domain = { path = "../../client/crates/ccm-domain" }'
+}
+root_lints_not_inherited() {
+  own_crates
+  sed '/^\[lints\]$/d; /^workspace = true$/d' ../crates/query/Cargo.toml >../crates/query/Cargo.toml.new
+  mv ../crates/query/Cargo.toml.new ../crates/query/Cargo.toml
+}
+root_workspace_lint_warn() {
+  sed 's/^expect_used = "deny"$/expect_used = "warn"/' ../Cargo.toml >../Cargo.toml.new
+  mv ../Cargo.toml.new ../Cargo.toml
 }
 
 # Each case only reads the shared cargo caches, so they run side by side.
@@ -197,6 +209,8 @@ cases=(
   "stray-shared-core 1 stray_shared_core|ccm-core's claude-code-manager-core must be this checkout's $REPO/crates/core|fork-core|!only ccm-core may leave client/"
   "lints-not-inherited 1 lints_not_inherited|crates/ccm-ui/Cargo.toml must inherit the workspace lints|!crates/ccm-app/Cargo.toml"
   "workspace-lint-warn 1 workspace_lint_warn|must set unwrap_used to \"deny\"|!must set expect_used"
+  "root-lints-not-inherited 1 root_lints_not_inherited|crates/query/Cargo.toml must inherit the workspace lints|!client/crates/query"
+  "root-workspace-lint-warn 1 root_workspace_lint_warn|Cargo.toml's [workspace.lints.clippy] must set expect_used to \"deny\"|!client/Cargo.toml's|!must set unwrap_used"
   "lint-attr 1 lint_attr|crates/ccm-ui/src/lib.rs must carry the crate-level deny"
   "rune-debug-assertions-off 2 rune_debug_assertions_off|turns off debug assertions for rune|profile.dev.package.rune.debug-assertions = false"
   "dotted-debug-assertions-off 2 dotted_debug_assertions_off|turns off debug assertions for rune|profile.test.package.rune.debug-assertions = false"

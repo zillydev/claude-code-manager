@@ -1,4 +1,4 @@
-"""cargo_facts.py CLIENT COMMAND: what check-structure.sh reads from client/'s manifests and cargo configs, parsed
+"""cargo_facts.py WORKSPACE COMMAND: what check-structure.sh reads from client/'s manifests and cargo configs, parsed
 as TOML so a dotted key (profile.dev.debug-assertions = false) or an inline table counts like a [table] header.
 
   profile-inputs  every input that decides a test build's Rune tooling, one line each, for the profile pin
@@ -9,6 +9,7 @@ as TOML so a dotted key (profile.dev.debug-assertions = false) or an inline tabl
   root-edges      each root workspace member's path dependency into client/, by its canonical path (the root
                   workspace's cargo metadata JSON on stdin)
   lints           each workspace lint below deny of unwrap_used and expect_used, and each crate not inheriting them
+                  (client/ or the root workspace, whichever WORKSPACE is)
 """
 
 import json

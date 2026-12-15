@@ -1,6 +1,8 @@
 //! What a session started, in the store: its child conversations, workflow runs, swarm and board, the views over
 //! them and the session's rollups, and a sync that follows a child's files.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod kit;
 
 use std::io::Write;

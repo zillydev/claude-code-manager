@@ -1,5 +1,7 @@
 //! Token budgets and targets through the installed command shape, against isolated session fixtures.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::process::Command;
 
 use claude_code_manager_core::store::codex::testkit::Root;

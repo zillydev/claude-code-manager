@@ -9,6 +9,10 @@ members = [
 # client/ is its own workspace (the Rune app); neither claims the other.
 exclude = ["client"]
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
 # Line tables keep panic and backtrace file:line for our crates; dependencies carry no debuginfo.
 # Full debuginfo puts 20-38 GB in each worktree's target/.
 [profile.dev]

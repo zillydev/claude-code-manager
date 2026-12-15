@@ -2,8 +2,6 @@
 //! (src/store/discover_cache), so a build that summarises sessions differently never serves another build's rows.
 //! `discover_cache::tests` checks the list covers every module those sources import.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
-
 use std::io;
 use std::path::Path;
 

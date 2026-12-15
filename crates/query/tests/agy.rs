@@ -1,6 +1,8 @@
 //! Antigravity CLI sessions in the store: the same rows as Claude Code's for the same conversation, copies
 //! across forks, what is a session, and a sync that keeps up with how `agy` writes.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod kit;
 
 use std::path::Path;

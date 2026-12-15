@@ -253,7 +253,6 @@ fn question_rows(call: &CallRow, input: &Value, answers: Option<&[Option<String>
 /// Replies, and for each turn the trigger it answers; for each prompt, what it answers.
 fn link_replies(turns: &mut [TurnRow], closings: &[(Option<usize>, bool)], last_calls: &[Option<usize>]) -> Vec<ReplyRow> {
     let mut replies: Vec<ReplyRow> = Vec::new();
-    let mut open = false;
     // The reply since the last trigger: its last assistant turn (and whether that ended on text) and last call.
     let mut last_a: Option<(usize, bool)> = None;
     let mut last_call: Option<(usize, usize)> = None;
@@ -271,16 +270,15 @@ fn link_replies(turns: &mut [TurnRow], closings: &[(Option<usize>, bool)], last_
                 t.last_call = last_call;
             }
             replies.push(ReplyRow { n: t.n, trigger, turns: 0, calls: 0, failed: 0, out_tok: 0, duration_ms: None, closing_n: None });
-            (open, last_a, last_call, interrupted) = (true, None, None, false);
+            (last_a, last_call, interrupted) = (None, None, false);
             continue;
         }
         if t.interrupted && t.kind != "assistant" {
             interrupted = true;
         }
-        if !open {
+        let Some(reply) = replies.last_mut() else {
             continue;
-        }
-        let reply = replies.last_mut().expect("open means a reply was pushed");
+        };
         t.reply_n = Some(reply.n);
         if t.kind == "assistant" {
             reply.turns += 1;

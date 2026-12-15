@@ -1,6 +1,8 @@
 //! A Codex question answered `isSecret`, read through `ccm` from the rollout under `crates/core/testdata/codex/secret/`,
 //! which holds the answer in clear: reading and finding show the public answer beside it and never the secret.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

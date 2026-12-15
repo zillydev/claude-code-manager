@@ -1,5 +1,7 @@
 //! `ccm` processes started at once on a store that is not there yet, or was just dropped, all open it.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 
