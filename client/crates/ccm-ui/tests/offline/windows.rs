@@ -3,11 +3,38 @@
 //! router learns what each shows (a link for a session goes to the window opened for it). Whether Rune focuses a window
 //! or reports its number is a real-window check, not one these tests make.
 
+use std::time::Duration;
+
 use ccm_core::Command;
 use ccm_domain::SessionState::Idle;
 use ccm_ui::state::Tab;
 
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, escape, frames};
+
+#[test]
+fn pump_checks_an_immediate_wake_with_a_quiet_backend() {
+    let mut app = TestApp::read_only();
+    let checks = std::cell::Cell::new(0);
+    app.rt.update(|_, tx| tx.wake_after(Duration::ZERO));
+    app.pump_until("the immediate wake", |rt| {
+        checks.set(checks.get() + 1);
+        rt.wake_deadline().is_none()
+    });
+    assert_eq!(checks.get(), 2, "check the frame that arms the wake and the frame that consumes it");
+}
+
+#[test]
+fn pump_observes_an_immediate_wake_before_another_windows_timer() {
+    let mut app = TestApp::read_only();
+    let (_, mut other) = app.second_window(None);
+    app.quiet();
+    let clocks = (app.rt.clock, other.clock, app.now_ms());
+    app.rt.update(|_, tx| tx.wake_after(Duration::from_secs(1)));
+    other.update(|_, tx| tx.wake_after(Duration::ZERO));
+
+    app.pump_with(&mut [&mut other], "the immediate wake", |_, others| others[0].wake_deadline().is_none());
+    assert_eq!((app.rt.clock, other.clock, app.now_ms()), clocks, "check the due frame before advancing to a later timer");
+}
 
 #[test]
 fn cmd_n_opens_a_handle_keyed_by_the_next_nonce() {
@@ -85,7 +112,6 @@ fn a_window_opened_for_a_session_shows_it_and_takes_its_links() {
 fn a_closed_window_is_no_longer_woken_by_the_backend() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     let app = TestApp::read_only();
     let (_, mut other) = app.second_window(None);

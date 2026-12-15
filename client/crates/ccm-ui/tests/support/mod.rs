@@ -569,8 +569,8 @@ impl TestApp {
         assert!(self.holding.remove(name).is_some(), "hold {name:?} is not held");
     }
 
-    /// Checks `done` after every frame. After `QUIET` without a backend event, the next timer advances all clocks
-    /// before the check. With no timer, the pump waits for the backend.
+    /// Checks `done` after every frame. After `QUIET` without a backend event, all windows step to the earliest wake
+    /// or wait for the backend if none is scheduled.
     pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
         assert!(self.try_pump_until(done), "no {what} within {NEVER:?}");
     }
@@ -612,16 +612,19 @@ impl TestApp {
             if self.wakes.recv_timeout(QUIET.min(left)).is_ok() {
                 continue;
             }
-            // A window waiting on a timer (a typing pause, the activity clock, a card's dwell) moves every window and
-            // the backend's clock on to the soonest wake together, as wall time moves them in the app.
-            let windows = || std::iter::once(&self.rt).chain(others.iter().map(|rt| &**rt));
-            let step = windows().filter_map(|rt| rt.wake_deadline().map(|due| due - rt.clock)).filter(|dt| *dt > 0.0).reduce(f64::min);
+            let windows = std::iter::once(&self.rt).chain(others.iter().map(|rt| &**rt));
+            let step = windows.filter_map(|rt| rt.wake_deadline().map(|due| due - rt.clock)).reduce(f64::min);
             let Some(step) = step else {
                 if !self.wait(deadline) {
                     return false;
                 }
                 continue;
             };
+            // The loop's frame(0.0) exposes a due wake to done before Rune can fold it into a later step.
+            // Each repeat still passes through the deadline check and QUIET wait.
+            if step <= 0.0 {
+                continue;
+            }
             self.rt.frame(step);
             others.iter_mut().for_each(|rt| {
                 rt.frame(step);
