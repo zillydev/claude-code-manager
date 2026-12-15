@@ -189,19 +189,9 @@ fn escape_end(b: &[u8], i: usize) -> usize {
                 Some(_) => j,
             }
         }
-        Some(b']') => {
-            let mut j = i + 2;
-            while j < n {
-                if b[j] == 0x07 {
-                    return j + 1;
-                }
-                if b[j] == 0x1b && b.get(j + 1) == Some(&b'\\') {
-                    return j + 2;
-                }
-                j += 1;
-            }
-            n
-        }
+        Some(b']') => string_end(b, i + 2, true),
+        // DCS, SOS, PM and APC end only at ST, so a BEL or a lone ESC inside stays payload.
+        Some(b'P' | b'X' | b'^' | b'_') => string_end(b, i + 2, false),
         Some(c) if (0x20..=0x2f).contains(c) => {
             let mut j = i + 1;
             while j < n && (0x20..=0x2f).contains(&b[j]) {
@@ -215,6 +205,20 @@ fn escape_end(b: &[u8], i: usize) -> usize {
         Some(c) if (0x30..=0x7e).contains(c) => i + 2,
         Some(_) => i + 1,
     }
+}
+
+/// Index just past the string from `b[j]` to its ST (`ESC \`), or to a BEL when `bel`; an unterminated one runs to the end.
+fn string_end(b: &[u8], mut j: usize, bel: bool) -> usize {
+    while j < b.len() {
+        if bel && b[j] == 0x07 {
+            return j + 1;
+        }
+        if b[j] == 0x1b && b.get(j + 1) == Some(&b'\\') {
+            return j + 2;
+        }
+        j += 1;
+    }
+    b.len()
 }
 
 const SKILL_PROMPT_PREFIX: &str = "Base directory for this skill:";
@@ -640,6 +644,9 @@ mod tests {
         assert_eq!(strip_ansi("a\x1b[2Kb\x1b[1Ac\x1b[Gd\x1b(Be\x1b7f\x1b8g\x1b[?25lh"), "abcdefgh");
         assert_eq!(strip_ansi("see \x1b]8;;https://x\x07label\x1b]8;;\x07 here"), "see label here");
         assert_eq!(strip_ansi("st \x1b]8;;https://x\x1b\\label\x1b]8;;\x1b\\"), "st label");
+        assert_eq!(strip_ansi("a\x1bP$qm\x1b\\b\x1bXs\x1b\\c\x1b^p\x1b\\d\x1b_a\x1b\\e"), "abcde");
+        assert_eq!(strip_ansi("x\x1bPtmux;\x1b\x1b]0;t\x07\x1b\\y"), "xy", "a lone ESC or BEL stays inside a DCS");
+        assert_eq!(strip_ansi("cut\x1b_unterminated"), "cut");
         assert_eq!(strip_ansi("tail\x1b"), "tail");
         assert_eq!(strip_ansi("cut\x1b[3"), "cut");
         assert_eq!(strip_ansi("a\r\nb"), "a\nb");

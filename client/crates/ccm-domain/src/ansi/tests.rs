@@ -62,3 +62,19 @@ fn the_last_drawn_line_skips_lines_of_escapes_alone() {
     assert_eq!(last_drawn_line(&["  padded  ", "first\nlast\n  "]).as_deref(), Some("last"), "a multi-line entry ends on its last");
     assert_eq!(last_drawn_line(&["10%\r100%"]).as_deref(), Some("100%"), "a redrawn line keeps its last drawing");
 }
+
+#[test]
+fn control_strings_drop_through_their_st() {
+    assert_eq!(strip("before \u{1b}P$qm\u{1b}\\after"), "before after", "DCS");
+    assert_eq!(strip("before \u{1b}Xsos\u{1b}\\after"), "before after", "SOS");
+    assert_eq!(strip("before \u{1b}^pm\u{1b}\\after"), "before after", "PM");
+    assert_eq!(strip("before \u{1b}_apc\u{1b}\\after"), "before after", "APC");
+    assert_eq!(strip("a\u{1b}Pfoo\u{1b}bar\u{1b}\\b"), "ab", "a lone ESC stays payload");
+    assert_eq!(strip("a\u{1b}Ptmux;\u{1b}\u{1b}]0;t\u{7}\u{1b}\\b"), "ab", "tmux passthrough's doubled ESC and inner BEL stay payload");
+    assert_eq!(strip("a\u{1b}_x\u{7}y\u{1b}\\b"), "ab", "BEL ends an OSC, not an APC");
+    assert_eq!(strip("cut \u{1b}P$qm"), "cut ", "an unterminated DCS runs to the end");
+    assert_eq!(strip("cut \u{1b}_apc\u{1b}"), "cut ", "an unterminated APC runs to the end");
+    let red = Style { fg: Some(Ink::Slot(1)), ..Style::default() };
+    assert_eq!(runs("\u{1b}[31ma\u{1b}P1;2|x\u{1b}\\b"), [("ab".into(), red)], "a DCS leaves the style it crossed");
+    assert_eq!(last_drawn_line(&["bad config", "\u{1b}P$qm\u{1b}\\"]).as_deref(), Some("bad config"));
+}

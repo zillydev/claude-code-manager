@@ -26,6 +26,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Terminal output no longer shows stray control-string text.** Bash output, search snippets and a CLI's exit reason drop terminal query and passthrough sequences (DCS, APC, PM, SOS) whole, so a reply to a terminal query such as `$qm` no longer appears in the text.
 - **Background work keeps a session alive after a failed turn.** `ccm session wait` reports the failure immediately. With `--idle`, it reports the same failure once the work finishes.
 - **Closing a session with an open Antigravity question preserves the latest turn’s result.** If a later turn succeeds, `ccm session wait` clears the earlier failure, even after a daemon restart.
 - **`ccm session` protects running sessions when you change `CCM_ORCH_RUNTIME_DIR`.** A second daemon refuses to share an active `CCM_ORCH_STATE_DIR` so it can’t mark those sessions as interrupted.

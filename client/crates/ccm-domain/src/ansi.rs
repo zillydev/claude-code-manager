@@ -1,5 +1,5 @@
 //! Terminal output as styled runs: SGR styling kept, every other escape
-//! (CSI, OSC, the two-byte ones) dropped, and a line a carriage return redrew keeps only its last drawing. One
+//! (CSI, OSC, DCS/SOS/PM/APC strings, the two-byte ones) dropped, and a line a carriage return redrew keeps only its last drawing. One
 //! derivation for the views that colour it and for find, so the drawn text and its offsets agree.
 
 #[cfg(test)]
@@ -163,19 +163,9 @@ fn scan(raw: &[u8], i: usize) -> (usize, Option<std::ops::Range<usize>>) {
             let private = raw.get(i + 2).is_some_and(|b| b"<=>?".contains(b));
             (j + 1, (last == b'm' && !private).then_some(i + 2..j))
         }
-        b']' => {
-            let mut j = i + 2;
-            while j < n {
-                if raw[j] == BEL {
-                    return (j + 1, None);
-                }
-                if raw[j] == ESC && raw.get(j + 1) == Some(&b'\\') {
-                    return (j + 2, None);
-                }
-                j += 1;
-            }
-            (n, None)
-        }
+        b']' => (string_end(raw, i + 2, true), None),
+        // DCS, SOS, PM and APC end only at ST, so a BEL or a lone ESC inside stays payload.
+        b'P' | b'X' | b'^' | b'_' => (string_end(raw, i + 2, false), None),
         0x20..=0x2f => {
             let mut j = i + 1;
             while j < n && (0x20..=0x2f).contains(&raw[j]) {
@@ -186,6 +176,20 @@ fn scan(raw: &[u8], i: usize) -> (usize, Option<std::ops::Range<usize>>) {
         0x30..=0x7e => (i + 2, None),
         _ => (i + 1, None),
     }
+}
+
+/// The index just past the string from `raw[j]` to its ST (`ESC \`), or to a BEL when `bel`; an unterminated one runs to the end.
+fn string_end(raw: &[u8], mut j: usize, bel: bool) -> usize {
+    while j < raw.len() {
+        if bel && raw[j] == BEL {
+            return j + 1;
+        }
+        if raw[j] == ESC && raw.get(j + 1) == Some(&b'\\') {
+            return j + 2;
+        }
+        j += 1;
+    }
+    raw.len()
 }
 
 /// A 256-colour index: the 16 theme slots stay slots so a theme switch recolours them.
