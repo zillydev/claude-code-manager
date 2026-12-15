@@ -262,12 +262,12 @@ impl Theme {
     }
 
     /// Whether a session row's facts line in a sidebar `sidebar_w` wide has room for the model: its floor beside the
-    /// context size, the branch's floor when `branch`, and `marks` fork counts and note marks. Else the model yields.
-    pub fn row_model(&self, sidebar_w: f32, branch: bool, marks: usize) -> bool {
-        let floors = if branch { 2.0 } else { 1.0 } * self.min_text_w();
-        let mark = size::META_ICON + self.space.xxs + ROW_COUNT_EMS * self.font.caption.size;
-        let gaps = (usize::from(branch) + marks + 1) as f32 * self.space.sm;
-        floors + ROW_TOKENS_EMS * self.font.caption.size + marks as f32 * mark + gaps <= self.row_line(sidebar_w)
+    /// context size, the fork count when `forks` and the note mark when `note`. Else the model yields.
+    pub fn row_model(&self, sidebar_w: f32, forks: bool, note: bool) -> bool {
+        let fork = size::META_ICON + self.space.xxs + ROW_COUNT_EMS * self.font.caption.size + self.space.sm;
+        let note_mark = size::META_ICON + self.space.sm;
+        let marks = if forks { fork } else { 0.0 } + if note { note_mark } else { 0.0 };
+        self.min_text_w() + ROW_TOKENS_EMS * self.font.caption.size + self.space.sm + marks <= self.row_line(sidebar_w)
     }
 
     /// A session row's lines between the status gutter and its right padding, beside the list's scroll bar.

@@ -2,12 +2,11 @@
 //! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
 //! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out);
-//! `mt-0.5` lower the model and effort, the context size, the git branch in the soft accent, the fork count and the
-//! note mark; then, `mt-1` apart, the tag chips and where it was forked or copied from, each on a
-//! line of its own. The open row is tinted with the accent and edged in it on the left, a picked one tinted more
-//! faintly. Names and prompts lay out in their own direction, so a Hebrew or Arabic title never mirrors the row around
-//! it. A right-click or the ⋯ a hover reveals over the row's right edge opens the session's actions; the ⋯ takes no
-//! width from the row.
+//! `mt-0.5` lower the model and effort, the context size, the fork count and the note mark; then, `mt-1` apart, the
+//! tag chips and where it was forked or copied from, each on a line of its own. The open row is tinted with the accent
+//! and edged in it on the left, a picked one tinted more faintly. Names and prompts lay out in their own direction, so
+//! a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a hover reveals over the row's
+//! right edge opens the session's actions; the ⋯ takes no width from the row.
 
 use ccm_domain::SessionRow;
 use ccm_domain::lineage::parent_of;
@@ -141,29 +140,29 @@ fn more(s: &State, r: &SessionRow, t: &Theme) -> El {
     col().pin(None, Some(size::ZERO), Some(t.space.xs + t.space.xxs), Some(size::ZERO)).center().child(more)
 }
 
-/// The facts line: the model and effort (yielding first on a row too narrow for every floor), context size, the git
-/// branch (a long model or branch giving way to the rest), fork count and the note mark.
+/// The facts line: the model and effort on the left (giving way, and yielding on a row too narrow for every floor), and
+/// the fork count, note mark and context size aligned to the right edge under the timestamp.
 fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
     let context = s.live_context(&r.id).unwrap_or(r.total_tokens);
     let tokens = text(row_tokens_label(context)).key("tokens").font(t.font.caption).color(t.p.muted);
     let forks = s.children_of(&r.id);
     let note = s.data().meta.sessions.get(r.id.as_str()).is_some_and(|m| m.note.is_some());
-    let room = t.row_model(points(s.sidebar.width()), r.git_branch.is_some(), usize::from(forks > 0) + usize::from(note));
+    let room = t.row_model(points(s.sidebar.width()), forks > 0, note);
     let model = row_model_label(s.data(), r).filter(|_| room);
+    let has_model = model.is_some();
     let model = model.map(|m| giving_way(text(m.clone()), &m, t).key("model").font(t.font.caption).color(t.p.muted));
-    let mut facts = row().w_full().pt(t.space.xxs).gap(t.space.sm).center_y().children(model).child(tokens);
-    if let Some(branch) = &r.git_branch {
-        facts = facts.child(giving_way(text(branch.clone()), branch, t).key("branch").font(t.font.caption).color(t.p.accent_soft));
-    }
+    let mut right = row().gap(t.space.sm).center_y();
     if forks > 0 {
         let label = if forks == 1 { "1 fork or copy".to_owned() } else { format!("{forks} forks or copies") };
         let count = text(forks.to_string()).key("forks").label(label).font(t.font.caption).color(t.p.accent_soft);
-        facts = facts.child(lineage(glyph(&FORK, size::META_ICON).color(t.p.accent_soft), count, t));
+        right = right.child(lineage(glyph(&FORK, size::META_ICON).color(t.p.accent_soft), count, t));
     }
     if note {
-        facts = facts.child(glyph(&NOTE, size::META_ICON).color(t.p.muted).key("note").label("Has a note"));
+        right = right.child(glyph(&NOTE, size::META_ICON).color(t.p.muted).key("note").label("Has a note"));
     }
-    facts
+    right = right.child(tokens);
+    let spacer = el().grow(size::FILL).min_w(if has_model { t.space.sm } else { size::ZERO });
+    row().w_full().pt(t.space.xxs).center_y().children(model).child(spacer).child(right)
 }
 
 /// The tag chips' line (`mt-1`): as many as the sidebar's width leaves room for (`Theme::row_tags`), long names giving

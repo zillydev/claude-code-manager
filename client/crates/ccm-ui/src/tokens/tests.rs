@@ -9,7 +9,7 @@ use super::glyphs::{AGY, CLAUDE, Status, provider};
 use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
 use super::palette::{AA_MARK, AA_TEXT, contrast, drawn_over};
 use super::typography::{mono_family, ui_family};
-use super::{CHROME, Density, Theme, color_scheme, is_dark, palette, theme};
+use super::{CHROME, Density, color_scheme, is_dark, palette, theme};
 use rune::ColorScheme;
 
 fn config(edit: impl FnOnce(&mut Config)) -> Config {
@@ -123,7 +123,7 @@ fn a_rows_soft_accent_and_the_running_badge_read_at_aa_contrast() {
         for (ground, what) in [(p.surface, "surface"), (p.hover, "hover"), (tint(p.selection), "open row"), (tint(p.picked), "picked row")]
         {
             let ratio = contrast(p.accent_soft, ground);
-            assert!(ratio >= 4.5, "dark: {dark}: a branch on the {what} reads at {ratio:.2}, under AA's 4.5: darken accent_soft");
+            assert!(ratio >= 4.5, "dark: {dark}: a fork count on the {what} reads at {ratio:.2}, under AA's 4.5: darken accent_soft");
         }
         let badge = contrast(p.on_working, p.working);
         assert!(badge >= 4.5, "dark: {dark}: the running badge's count reads at {badge:.2}, under AA's 4.5");
@@ -167,15 +167,16 @@ fn a_row_draws_as_many_tag_chips_as_its_width_leaves_room_for() {
 fn a_rows_model_yields_only_where_its_floor_and_the_rest_of_the_line_would_not_fit() {
     let (min, max) = (SIDEBAR_MIN as f32, Config::default().ui.sidebar_width as f32);
     let (normal, large) = (theme(&Config::default(), true), theme(&config(|c| c.typography.font_size = 18), true));
-    for t in [normal, large] {
-        assert!(t.row_model(min, false, 0), "a plain row keeps its model at the narrowest");
-        assert!(t.row_model(max, true, 2), "the default width holds every fact");
-        assert!(!t.row_model(min, true, 2), "the narrowest drops it beside a branch, a fork count and a note");
-        let widths: Vec<bool> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_model(w as f32, true, 1)).collect();
+    let compact = theme(&config(|c| (c.typography.font_size, c.typography.density) = (18, "compact".into())), true);
+    assert!(normal.row_model(min, true, true), "default type keeps it at the narrowest beside a fork count and a note");
+    assert!(compact.row_model(min, true, true), "so does the largest type, compact: a note costs only its glyph");
+    assert!(!large.row_model(min, true, true), "the largest type at the default density drops it there");
+    for t in [&normal, &large, &compact] {
+        assert!(t.row_model(min, true, false) && t.row_model(min, false, true), "one mark never drops it");
+        assert!(t.row_model(max, true, true), "the default width holds every fact");
+        let widths: Vec<bool> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_model(w as f32, true, true)).collect();
         assert!(widths.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never drops it");
     }
-    let kept = |t: &Theme| (SIDEBAR_MIN..=SIDEBAR_MAX).filter(|w| t.row_model(*w as f32, true, 1)).count();
-    assert!(kept(&large) < kept(&normal), "larger type drops it at more widths");
 }
 
 #[test]

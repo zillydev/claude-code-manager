@@ -1,6 +1,6 @@
 //! A session row's anatomy: its name (alias, title, latest prompt), the prompt line only when it says something new,
 //! tags (three, then "+N"), the note mark, lineage badges (the origin opening its parent), the status dot and unread, the time since its last turn and
-//! its model and effort, context size and git branch; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
+//! its model and effort and context size, the git branch left to Session Details; right-to-left titles inside left-to-right rows; and a long list mounting only what shows.
 
 use std::path::Path;
 
@@ -58,35 +58,31 @@ fn the_model_and_effort_open_the_facts_line_named_as_the_chip_names_them() {
     assert_eq!(model("agy-tool-cards"), None, "steps only the database holds name no model");
     let on = app.row("inbox/login");
     let [mx, my, mw, mh] = rect_in(&app.rt, &on, "model");
-    let [kx, ky, _, kh] = rect_in(&app.rt, &on, "tokens");
+    let [kx, ky, kw, kh] = rect_in(&app.rt, &on, "tokens");
+    let [ux, _, uw, _] = rect_in(&app.rt, &on, "updated");
     assert!(mx + mw <= kx, "before the context size: {mx}+{mw} then {kx}");
     assert!((my + mh / 2.0 - (ky + kh / 2.0)).abs() < 1.0, "on its line: {my}+{mh} and {ky}+{kh}");
+    assert!((kx + kw - (ux + uw)).abs() < 1.0, "context size aligns to the right edge under the timestamp: {kx}+{kw} vs {ux}+{uw}");
     assert_eq!(found_in(&app.rt, &on, "model").text_color, Some(ccm_ui::tokens::palette(true).muted));
 }
 
-/// A row's third line: the context size, then the branch in the soft accent.
+/// The branch is a Session Details fact: a row whose session ran on one draws no branch beside its context size.
 #[test]
-fn the_git_branch_follows_the_context_size_in_the_soft_accent_and_only_when_known() {
+fn a_row_leaves_the_git_branch_to_session_details() {
     let app = Seed::new().size(TALL).start();
-    let (on, off) = (app.row("inbox/login"), app.row("claude-reasoning"));
+    assert_eq!(app.listed("inbox/login").git_branch.as_deref(), Some("main"), "the seed's session ran on a branch");
+    let on = app.row("inbox/login");
     let tree = elements(&app.rt);
-    assert_eq!(tree.text_in(&on, "branch"), Some("main"));
-    assert_eq!(tree.text_in(&off, "branch"), None, "a session run outside a branch: no text");
-    let [kx, ky, kw, kh] = rect_in(&app.rt, &on, "tokens");
-    let [bx, by, _, bh] = rect_in(&app.rt, &on, "branch");
-    assert!(bx >= kx + kw, "after the context size: {kx}+{kw} then {bx}");
-    assert!((ky + kh / 2.0 - (by + bh / 2.0)).abs() < 1.0, "on its line: {ky}+{kh} and {by}+{bh}");
-    let p = ccm_ui::tokens::palette(true);
-    let color = found_in(&app.rt, &on, "branch").text_color;
-    assert_eq!(color, Some(p.accent_soft), "the accent at 70%");
+    assert!(tree.text_in(&on, "tokens").is_some(), "the facts line is drawn");
+    assert_eq!(tree.text_in(&on, "branch"), None, "but names no branch");
+    assert!(!tree.texts_under(&on).contains(&"main"), "nor shows it under another key: {:?}", tree.texts_under(&on));
 }
 
-/// The narrowest sidebar cuts a long branch with an ellipsis inside the row's padding, at the default type and the
-/// largest; the model yields where its floor beside the branch's, the fork count and the note would not fit, and gives
-/// way where it shows. The context size, the fork count and the note mark stay whole, the note inside `pr-3`.
+/// The narrowest sidebar keeps the model beside the fork count, the note and the right-aligned context size up to 16pt,
+/// giving way before them, and drops it at the largest; the rest stays whole inside `pr-3`.
 #[test]
-fn a_long_branch_gives_way_inside_the_narrowest_row() {
-    for font_size in [Config::default().typography.font_size, FONT_SIZE_RANGE.1] {
+fn the_model_keeps_the_narrowest_row_beside_every_other_fact() {
+    for (font_size, shown) in [(Config::default().typography.font_size, true), (16, true), (FONT_SIZE_RANGE.1, false)] {
         let app = Seed::new()
             .copy(fork_long_names)
             .settings(move |c| {
@@ -101,21 +97,28 @@ fn a_long_branch_gives_way_inside_the_narrowest_row() {
         let key = app.row("inbox/long-names");
         let rt = &app.rt;
         let t = ccm_ui::tokens::theme(rt.state.config(), true);
+        assert_eq!(t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, true), shown, "{font_size}pt: the theme's budget");
         let [rx, _, rw, _] = crate::support::rect(rt, &key);
-        let branch = found_in(rt, &key, "branch");
-        assert!(branch.text_cut, "{font_size}pt: the branch ends in an ellipsis: {:?}", branch.rect);
+        let [ux, _, uw, _] = rect_in(rt, &key, "updated");
         let [nx, _, nw, _] = rect_in(rt, &key, "note");
-        assert!(branch.rect[0] + branch.rect[2] <= nx, "{font_size}pt: the branch stops before the note: {:?} {nx}", branch.rect);
-        assert!(nx + nw <= rx + rw - t.space.md, "{font_size}pt: the note keeps inside `pr-3`: {nx}+{nw} in {rx}+{rw}");
         let (tokens, forks) = (found_in(rt, &key, "tokens"), found_in(rt, &key, "forks"));
         assert!(!tokens.text_cut && !forks.text_cut, "{font_size}pt: {:?} {:?}", tokens.rect, forks.rect);
-        assert!(tokens.rect[0] + tokens.rect[2] <= branch.rect[0], "{:?} {:?}", tokens.rect, branch.rect);
-        let room = t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, 2);
+        assert!(
+            tokens.rect[0] + tokens.rect[2] <= rx + rw - t.space.md + 0.5,
+            "{font_size}pt: tokens keep inside `pr-3`: {:?} in {rx}+{rw}",
+            tokens.rect
+        );
+        assert!(
+            (tokens.rect[0] + tokens.rect[2] - (ux + uw)).abs() < 1.0,
+            "{font_size}pt: tokens align under updated: {:?} vs {ux}+{uw}",
+            tokens.rect
+        );
+        assert!(forks.rect[0] + forks.rect[2] <= nx && nx + nw <= tokens.rect[0], "{font_size}pt: forks -> note -> tokens order");
         let model =
             rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&format!("/{key}/")) && e.key.as_deref() == Some("model"));
-        assert_eq!(model.is_some(), room, "{font_size}pt: the model shows only with room for every floor");
+        assert_eq!(model.is_some(), shown, "{font_size}pt: the model shows only with room for every floor");
         if let Some(model) = model {
-            assert!(model.rect[0] >= rx && model.rect[0] + model.rect[2] <= tokens.rect[0], "{:?} {:?}", model.rect, tokens.rect);
+            assert!(model.rect[0] >= rx && model.rect[0] + model.rect[2] <= forks.rect[0], "{:?} {:?}", model.rect, forks.rect);
         }
     }
 }

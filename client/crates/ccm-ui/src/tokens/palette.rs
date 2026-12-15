@@ -37,7 +37,7 @@ pub struct Palette {
     pub selection: Color,
     /// A picked row in the sessions list (the accent at 9%).
     pub picked: Color,
-    /// A quieter accent for a row's branch and fork count, opaque so it reads at AA contrast on every row's ground.
+    /// A quieter accent for a row's fork count, opaque so it reads at AA contrast on every row's ground.
     pub accent_soft: Color,
     /// Selected text, in a field or a selectable value; visible on every surface of its appearance.
     pub text_selection: Color,
