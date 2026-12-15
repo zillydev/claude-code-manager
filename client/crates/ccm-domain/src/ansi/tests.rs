@@ -78,3 +78,20 @@ fn control_strings_drop_through_their_st() {
     assert_eq!(runs("\u{1b}[31ma\u{1b}P1;2|x\u{1b}\\b"), [("ab".into(), red)], "a DCS leaves the style it crossed");
     assert_eq!(last_drawn_line(&["bad config", "\u{1b}P$qm\u{1b}\\"]).as_deref(), Some("bad config"));
 }
+
+#[test]
+fn any_escape_without_a_csi_still_reads_as_terminal_output() {
+    let cases = [
+        ("\u{1b}]0;title\u{7}after", "after", "OSC ended by BEL"),
+        ("\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{1b}\\", "link", "OSC 8 hyperlink"),
+        ("before \u{1b}P$qm\u{1b}\\after", "before after", "DCS"),
+        ("before \u{1b}_apc\u{1b}\\after", "before after", "APC"),
+        ("a\u{1b}(Bb\u{1b}7c\u{1b}=d", "abcd", "two-byte escapes"),
+        ("trailing\u{1b}", "trailing", "a lone ESC at the end"),
+    ];
+    for (raw, drawn, what) in cases {
+        assert!(has_escapes(raw), "{what} has no CSI but must not render as Markdown");
+        assert_eq!(strip(raw), drawn, "{what}");
+    }
+    assert!(!has_escapes("[31m no ESC, so plain"));
+}

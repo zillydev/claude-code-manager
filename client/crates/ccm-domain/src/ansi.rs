@@ -83,7 +83,7 @@ pub fn last_drawn_line<S: AsRef<str>>(lines: &[S]) -> Option<String> {
 
 /// Whether `s` holds a terminal escape, so it draws as terminal output rather than Markdown.
 pub fn has_escapes(s: &str) -> bool {
-    s.contains("\u{1b}[")
+    s.contains('\u{1b}')
 }
 
 #[derive(Default)]

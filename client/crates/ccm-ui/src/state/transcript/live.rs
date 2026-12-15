@@ -34,8 +34,8 @@ pub enum LiveRow {
     /// A reply's blocks so far, the index in its turn the first of them will settle at, and (by that index on) the
     /// parts of them that draw open or lifted and each drawn call's card.
     Reply { blocks: Vec<LivePiece>, base: usize, open: Vec<Slot>, lifted: Vec<Slot>, cards: Vec<(usize, CardRef)> },
-    /// A local slash command's printed output with no prompt of its own in the tail.
-    Output { text: String },
+    /// A local slash command's printed output with no prompt of its own in the tail, and whether the reader lifted it.
+    Output { text: String, lifted: Vec<Slot> },
     /// A local slash command and what it printed, as the file's command row draws them (one row, `› /cmd` over `⎿`),
     /// and whether the reader lifted its clamped output.
     Command { command: String, output: String, lifted: Vec<Slot> },
@@ -311,7 +311,9 @@ impl TranscriptView {
                     }
                     _ => {
                         let key = format!("live:out:{}", o.uuid.clone().unwrap_or_else(|| at.to_string()));
-                        built.push(Built::new(key, None, LiveRow::Output { text: o.text.clone() }));
+                        let mut b = Built::new(key, None, LiveRow::Output { text: o.text.clone(), lifted: Vec::new() });
+                        b.slots.insert((None, Part::Body), true);
+                        built.push(b);
                     }
                 },
             }
@@ -335,8 +337,8 @@ impl TranscriptView {
         for b in &mut built {
             match &mut b.row {
                 LiveRow::Reply { open, lifted, .. } => (*open, *lifted) = chosen(&b.id, &b.slots, &self.folds),
-                LiveRow::Command { lifted, .. } => *lifted = chosen(&b.id, &b.slots, &self.folds).1,
-                LiveRow::Prompt { .. } | LiveRow::Output { .. } | LiveRow::Stopped => {}
+                LiveRow::Command { lifted, .. } | LiveRow::Output { lifted, .. } => *lifted = chosen(&b.id, &b.slots, &self.folds).1,
+                LiveRow::Prompt { .. } | LiveRow::Stopped => {}
             }
         }
         let extends = extends.map(|(e, slots)| {

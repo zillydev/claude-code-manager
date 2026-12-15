@@ -14,6 +14,9 @@ use crate::state::transcript::live::{Extension, LivePiece, LiveRow, drawn};
 use crate::state::transcript::{CardRef, Row, RowKind, Slot, TurnRow};
 use crate::tokens::size;
 
+#[cfg(test)]
+mod tests;
+
 pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
     match live {
         LiveRow::Prompt { text, thumbs } => {
@@ -27,7 +30,10 @@ pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
             let body = reply::body(row_, &tr, &blocks, *base, cx, embed);
             reply::reply(row_, &tr, model, effort, body, cx, embed)
         }
-        LiveRow::Output { text } => user::outcome(user::printed(text, cx), cx),
+        LiveRow::Output { text, lifted } => {
+            let tr = TurnRow { lifted: lifted.clone(), ..turn_row(Vec::new()) };
+            user::outcome(user::printed_under(row_, &tr, text, cx), cx)
+        }
         LiveRow::Command { command, output, lifted } => {
             let tr = TurnRow { lifted: lifted.clone(), ..turn_row(Vec::new()) };
             user::command(row_, &tr, command, Some(output), cx, embed)

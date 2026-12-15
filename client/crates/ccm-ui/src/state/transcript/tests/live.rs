@@ -312,6 +312,26 @@ fn a_live_commands_output_lifts_when_the_reader_asks() {
     assert_eq!(lifted(&tv), Some(("p1".to_owned(), vec![(None, Part::Body)])), "the press lifts it now");
 }
 
+/// A command's output that reaches the tail with no prompt of its own lifts like a command's, under its own key.
+#[test]
+fn a_live_standalone_output_lifts_when_the_reader_asks() {
+    let mut tv = opened(vec![user("u1", "go"), held(vec![text("Done.")])]);
+    let mut live = LiveTurn::new();
+    live.apply(&ChatEvent::CommandOutput { uuid: Some("o1".into()), text: "\u{1b}]0;t\u{7}Context\n".repeat(40) });
+    let mode = appearance::by_id("truncated");
+    tv.live(Some(&live), false, mode);
+    let lifted = |tv: &TranscriptView| {
+        tv.live_rows().iter().find_map(|r| match &r.kind {
+            RowKind::Live(LiveRow::Output { lifted, .. }) => Some((r.id.clone(), lifted.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(lifted(&tv), Some(("live:out:o1".to_owned(), Vec::new())), "a standalone output row, clamped: {:?}", tv.live_rows());
+    tv.folds.toggle_lift(FoldKey::new("live:out:o1", None, Part::Body));
+    tv.live(Some(&live), false, mode);
+    assert_eq!(lifted(&tv), Some(("live:out:o1".to_owned(), vec![(None, Part::Body)])), "the press lifts it now");
+}
+
 #[test]
 fn a_live_call_keeps_its_folds_when_the_next_call_settles_first() {
     let mut tv = opened(vec![user("u1", "go")]);
