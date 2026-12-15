@@ -15,7 +15,7 @@ use claude_code_manager_orch::config::OrchConfig;
 use claude_code_manager_orch::journal::Journal;
 use claude_code_manager_orch::protocol::{Request, Response};
 
-use crate::NEVER;
+use crate::{NEVER, Rig};
 
 /// Names the stand-in daemon's config (JSON) in its environment.
 const STAND_IN: &str = "ORCH_STAND_IN";
@@ -117,18 +117,31 @@ impl ChatDriver for Shell {
 }
 
 /// A stand-in daemon's process, killed when the test ends (its workers' groups go with it).
-struct Running(i32);
+pub(super) struct Running(i32);
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        // SAFETY: kill(2) on the stand-in daemon this test started; it reads no memory of ours.
-        unsafe { libc::kill(self.0, libc::SIGKILL) };
+impl Running {
+    fn child(cfg: &OrchConfig) -> Self {
+        let pid = Journal::new(&cfg.state_dir).read_index().pid;
+        assert!(
+            pid > 1 && pid != std::process::id(),
+            "expected a daemon child, got {pid}"
+        );
+        Self(i32::try_from(pid).unwrap())
     }
 }
 
-/// A stand-in daemon process on `cfg`, started as a client starts one; `markers` reach its environment past the
-/// client's own scrub (as a daemon started from inside a Claude Code session might have them).
-fn start(cfg: &OrchConfig, markers: &[(&str, &str)]) -> Running {
+impl Drop for Running {
+    fn drop(&mut self) {
+        // SAFETY: only signal and reap our own daemon child. A restart needs all its locks released.
+        unsafe {
+            libc::kill(self.0, libc::SIGKILL);
+            libc::waitpid(self.0, std::ptr::null_mut(), 0);
+        }
+    }
+}
+
+fn command(cfg: &OrchConfig, markers: &[(&str, &str)]) -> Command {
+    // env injects markers after the client's scrub, as when starting inside a Claude Code session.
     let mut command = Command::new("/usr/bin/env");
     command.args(markers.iter().map(|(k, v)| format!("{k}={v}")));
     command.arg(std::env::current_exe().unwrap()).args([
@@ -140,8 +153,21 @@ fn start(cfg: &OrchConfig, markers: &[(&str, &str)]) -> Running {
     command
         .env(STAND_IN, serde_json::to_string(cfg).unwrap())
         .env("CLAUDECODE", "1");
-    client::spawn_daemon(cfg, command).unwrap();
-    Running(i32::try_from(Journal::new(&cfg.state_dir).read_index().pid).unwrap())
+    command
+}
+
+pub(super) fn start(cfg: &OrchConfig, markers: &[(&str, &str)]) -> Running {
+    client::spawn_daemon(cfg, command(cfg, markers)).unwrap();
+    Running::child(cfg)
+}
+
+pub(super) fn one(cfg: &OrchConfig, request: &Request) -> Response {
+    client::request(cfg, request, None)
+        .unwrap()
+        .deadline(NEVER)
+        .next()
+        .unwrap()
+        .unwrap()
 }
 
 fn spawn(cfg: &OrchConfig, work: &str) -> String {
@@ -153,13 +179,7 @@ fn spawn(cfg: &OrchConfig, work: &str) -> String {
         effort: None,
         parent: Some("parent-x".into()),
     };
-    match client::request(cfg, &request, None)
-        .unwrap()
-        .deadline(NEVER)
-        .next()
-        .unwrap()
-        .unwrap()
-    {
+    match one(cfg, &request) {
         Response::Spawned { session, .. } => session,
         other => panic!("{other:?}"),
     }
@@ -209,13 +229,7 @@ fn a_worker_never_sees_its_callers_claude_code_markers_and_learns_its_parent() {
         sessions: Vec::new(),
         all: true,
     };
-    assert!(matches!(
-        client::request(&cfg, &close, None)
-            .unwrap()
-            .deadline(NEVER)
-            .next(),
-        Some(Ok(Response::Closed { .. }))
-    ));
+    assert!(matches!(one(&cfg, &close), Response::Closed { .. }));
 }
 
 #[test]
@@ -241,11 +255,73 @@ fn a_sigkilled_daemon_takes_every_worker_process_group_with_it() {
     );
     // Its locks died with it: a new daemon takes the runtime dir where the killed one ran.
     let _fresh = start(&cfg, &[]);
-    assert!(matches!(
-        client::request(&cfg, &Request::Ls, None)
-            .unwrap()
-            .deadline(NEVER)
-            .next(),
-        Some(Ok(Response::Listing(_)))
-    ));
+    assert!(matches!(one(&cfg, &Request::Ls), Response::Listing(_)));
+}
+
+#[test]
+fn a_second_runtime_cannot_recover_a_live_daemons_journal() {
+    let rig = Rig::start();
+    let (id, host) = rig.spawn(Provider::Claude, None);
+    let mut other = rig.cfg.clone();
+    other.runtime_dir = rig.dir.path().join("run2");
+    let index = other.state_dir.join("live.json");
+    let journal = other.state_dir.join(format!("journal/{id}.jsonl"));
+    let live = std::fs::read(&index).unwrap();
+    let records = std::fs::read(&journal).unwrap();
+    let result = client::request(&other, &Request::Ls, Some(&|| command(&other, &[])));
+    if result.is_ok() {
+        drop(Running::child(&other));
+    }
+    assert_eq!(
+        std::fs::read(&index).unwrap(),
+        live,
+        "a second daemon overwrote live.json"
+    );
+    assert_eq!(
+        std::fs::read(&journal).unwrap(),
+        records,
+        "only the owning daemon may recover a journal"
+    );
+    let why = result
+        .err()
+        .expect("a shared state directory must refuse startup");
+    assert!(
+        why.contains("CCM_ORCH_STATE_DIR") && why.contains(&other.state_dir.display().to_string()),
+        "{why}"
+    );
+    assert!(!other.socket().exists());
+    let Response::Listing(listing) = rig.one(Request::Ls) else {
+        panic!("no listing")
+    };
+    assert_eq!(listing.sessions[0].session, id);
+    assert!(listing.sessions[0].state.busy());
+    assert!(!host.closed());
+
+    other.runtime_dir.clone_from(&rig.cfg.state_dir);
+    let conflict = client::request(&other, &Request::Ls, Some(&|| command(&other, &[])));
+    assert!(
+        conflict.is_err_and(|why| why.contains("CCM_ORCH_STATE_DIR")),
+        "a state lock has no listening socket for a competing client"
+    );
+}
+
+#[test]
+fn one_directory_can_host_both_socket_and_state_even_through_a_symlink() {
+    for alias in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = OrchConfig::in_dir(dir.path());
+        if alias {
+            std::fs::create_dir(&cfg.runtime_dir).unwrap();
+            std::os::unix::fs::symlink(&cfg.runtime_dir, &cfg.state_dir).unwrap();
+        } else {
+            cfg.state_dir.clone_from(&cfg.runtime_dir);
+        }
+        let daemon = start(&cfg, &[]);
+        client::spawn_daemon(&cfg, command(&cfg, &[])).unwrap();
+        assert_eq!(
+            i32::try_from(Journal::new(&cfg.state_dir).read_index().pid).unwrap(),
+            daemon.0
+        );
+        assert!(matches!(one(&cfg, &Request::Ls), Response::Listing(_)));
+    }
 }

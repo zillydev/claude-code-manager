@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 
-use ccm_core::session_lock::SessionLock;
 use claude_code_manager_core::store::paths::Roots;
 
 use super::conn::{Msg, Reply};
@@ -19,6 +18,7 @@ use super::host::{Host, Reduce};
 use crate::clock::Clock;
 use crate::config::OrchConfig;
 use crate::journal::{Index, Journal, Live};
+use crate::lock::DaemonLocks;
 use crate::machine::{ConnId, Effect, Input, Machine, rows};
 use crate::protocol::{Envelope, Listing, Request, Response, line};
 
@@ -32,7 +32,7 @@ pub struct Daemon {
     replies: BTreeMap<ConnId, Sender<Reply>>,
     index: Option<Index>,
     reduce: Reduce,
-    _held: SessionLock,
+    _held: DaemonLocks,
     stop: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
 }
@@ -45,7 +45,7 @@ impl Daemon {
         machine: Machine,
         host: Host,
         journal: Journal,
-        held: SessionLock,
+        held: DaemonLocks,
         stop: Arc<AtomicBool>,
         accepting: JoinHandle<()>,
     ) -> Daemon {

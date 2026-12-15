@@ -209,7 +209,7 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         }
         if let Some(why) = text.strip_prefix(FAILED) {
             // Another client's daemon took the runtime dir first: it serves this client too.
-            return if why.contains("another daemon already serves") {
+            return if why.starts_with(crate::lock::RUNTIME_HELD) {
                 Ok(())
             } else {
                 Err(format!("the daemon could not start: {why}"))

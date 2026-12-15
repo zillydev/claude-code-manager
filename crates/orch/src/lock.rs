@@ -1,6 +1,7 @@
-//! The daemon's two locks, both ccm-core's `session_lock`: one daemon per runtime dir (`<run>/daemon.lock`, taken
-//! before the socket is bound, so two clients starting a daemon at once leave one), and the per-session locks it
-//! shares with the app (`<config>/locks`), so no session ever has two live CLIs.
+//! A daemon owns its socket and journal exclusively. Its per-session locks are shared with the app.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use ccm_core::session_lock::{LockDir, LockError, SessionLock};
 
@@ -17,23 +18,67 @@ pub fn sessions(cfg: &OrchConfig) -> LockDir {
     }
 }
 
-/// This runtime dir's one daemon: held for the daemon's life, free again the moment its process ends.
-pub fn daemon(cfg: &OrchConfig) -> Result<SessionLock, LockError> {
+pub(crate) const RUNTIME_HELD: &str = "another daemon already serves ";
+const STATE_OWNER: &str = "the ccm session daemon's state directory";
+
+pub(crate) struct DaemonLocks {
+    // Drop in this order so await_exit only wakes once a replacement can take the journal.
+    _state: Option<SessionLock>,
+    _runtime: SessionLock,
+}
+
+fn runtime(cfg: &OrchConfig) -> LockDir {
     LockDir {
         dir: cfg.runtime_dir.clone(),
         owner: OWNER.to_owned(),
     }
-    .acquire("daemon")
+}
+
+fn identity(dir: &Path) -> Result<(u64, u64), String> {
+    let meta = dir
+        .metadata()
+        .map_err(|e| format!("could not inspect {}: {e}", dir.display()))?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+pub(crate) fn daemon(cfg: &OrchConfig) -> Result<DaemonLocks, String> {
+    let runtime = runtime(cfg).acquire("daemon").map_err(|err| match err {
+        LockError::Held {
+            holder: Some(h), ..
+        } if h.owner == STATE_OWNER => format!(
+            "{} is another daemon's CCM_ORCH_STATE_DIR. Set CCM_ORCH_RUNTIME_DIR to a separate directory",
+            cfg.runtime_dir.display()
+        ),
+        LockError::Held { .. } => format!("{RUNTIME_HELD}{}", cfg.runtime_dir.display()),
+        LockError::Io(e) => format!("could not lock {}: {e}", cfg.runtime_dir.display()),
+    })?;
+    let dir = &cfg.state_dir;
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    let state = if identity(dir)? == identity(&cfg.runtime_dir)? {
+        None
+    } else {
+        let locks = LockDir {
+            dir: dir.clone(),
+            owner: STATE_OWNER.to_owned(),
+        };
+        Some(locks.acquire("daemon").map_err(|err| match err {
+            LockError::Held { .. } => format!(
+                "another daemon is using {}. Set CCM_ORCH_STATE_DIR to a separate directory or wait for that daemon to exit",
+                dir.display()
+            ),
+            LockError::Io(e) => format!("could not lock CCM_ORCH_STATE_DIR {}: {e}", dir.display()),
+        })?)
+    };
+    Ok(DaemonLocks {
+        _state: state,
+        _runtime: runtime,
+    })
 }
 
 /// Blocks until this runtime dir's daemon has exited (its lock freed), up to `timeout`; whether it did. The wait is
 /// a blocking flock on a thread of its own, so it ends the moment the daemon's process does.
 pub fn await_exit(cfg: &OrchConfig, timeout: std::time::Duration) -> bool {
-    let path = LockDir {
-        dir: cfg.runtime_dir.clone(),
-        owner: OWNER.to_owned(),
-    }
-    .path("daemon");
+    let path = runtime(cfg).path("daemon");
     let Ok(file) = std::fs::File::open(&path) else {
         return true;
     };

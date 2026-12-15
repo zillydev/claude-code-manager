@@ -55,12 +55,7 @@ pub fn start(
     std::fs::create_dir_all(&cfg.runtime_dir)
         .map_err(|e| format!("could not make {}: {e}", cfg.runtime_dir.display()))?;
     std::fs::set_permissions(&cfg.runtime_dir, std::fs::Permissions::from_mode(0o700)).ok();
-    let held = crate::lock::daemon(&cfg).map_err(|e| {
-        format!(
-            "another daemon already serves {}: {e}",
-            cfg.runtime_dir.display()
-        )
-    })?;
+    let held = crate::lock::daemon(&cfg)?;
     let socket = cfg.socket();
     // The lock is ours, so a socket file left here is a dead daemon's.
     std::fs::remove_file(&socket).ok();

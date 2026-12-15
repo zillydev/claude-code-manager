@@ -12,7 +12,7 @@ use claude_code_manager_orch::protocol::{
 };
 
 use crate::script::{Scripted, next};
-use crate::{Rig, send, wait};
+use crate::{OrchConfig, Rig, send, stand_in, wait};
 
 const MIN: u64 = 60_000;
 
@@ -634,39 +634,22 @@ fn a_wait_after_a_queued_or_interrupting_send_wakes_when_the_new_turn_ends() {
 
 #[test]
 fn a_session_resumed_from_disk_reads_as_interrupted_after_a_daemon_restart() {
-    let rig = Rig::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = OrchConfig::in_dir(dir.path());
     let id = "5c6d7e8f-0000-4000-8000-00000000beef";
-    claude_session_file(&rig, id);
-
+    claude_session_file(&cfg, &dir.path().display().to_string(), id);
+    let daemon = stand_in::start(&cfg, &[]);
     assert_eq!(
-        rig.one(send(id, "more", false)),
+        stand_in::one(&cfg, &send(id, "more", false)),
         Response::Sent {
             session: id.into(),
             action: SendAction::Resumed
         }
     );
-    let host = next(&rig.started);
-    host.handshake(None);
-    rig.sync();
-    let mut restart = rig.cfg.clone();
-    restart.runtime_dir = rig.dir.path().join("run2");
-    claude_code_manager_orch::daemon::start(
-        restart.clone(),
-        std::sync::Arc::new(claude_code_manager_orch::clock::VirtualClock::new()),
-        None,
-    )
-    .unwrap();
-    let spec = WaitSpec {
-        sessions: vec![id.into()],
-        ..WaitSpec::default()
-    };
-    let answer = claude_code_manager_orch::client::request(&restart, &Request::Wait(spec), None)
-        .unwrap()
-        .deadline(crate::NEVER)
-        .next()
-        .unwrap()
-        .unwrap();
-    let report = waited(answer);
+    drop(daemon);
+    cfg.runtime_dir = dir.path().join("run2");
+    let _restart = stand_in::start(&cfg, &[]);
+    let report = waited(stand_in::one(&cfg, &wait(&[id])));
     assert_eq!(
         report.sessions[0].read,
         format!("ccm session read {id} --from 1")
@@ -705,7 +688,7 @@ fn a_wait_whose_client_hung_up_never_takes_a_later_waits_note() {
 /// the worker is.
 #[test]
 fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
-    let rig = Rig::start();
+    let mut rig = Rig::start();
     let mut pending = rig.open(Request::Spawn {
         provider: Provider::Claude,
         cwd: rig.work(),
@@ -728,6 +711,8 @@ fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
         Response::Closed { .. }
     ));
 
+    rig.advance(rig.cfg.timers.daemon_idle_ms);
+    rig.exited();
     let mut restart = rig.cfg.clone();
     restart.runtime_dir = rig.dir.path().join("run2");
     let (factory, started) = crate::script::Factory::new();
@@ -757,11 +742,10 @@ fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
     }
 }
 
-/// A Claude session file for `id` holding one exchange, in the rig's Claude root.
-fn claude_session_file(rig: &Rig, id: &str) {
+fn claude_session_file(cfg: &OrchConfig, cwd: &str, id: &str) {
     let line = |kind: &str, n: u32, message: serde_json::Value| {
         serde_json::json!({ "type": kind, "uuid": format!("00000000-0000-4000-8000-{n:012}"), "sessionId": id,
-            "cwd": rig.work(), "timestamp": "2026-12-13T10:00:00Z", "isSidechain": false, "message": message })
+            "cwd": cwd, "timestamp": "2026-12-13T10:00:00Z", "isSidechain": false, "message": message })
         .to_string()
     };
     let text = serde_json::json!([{ "type": "text", "text": "earlier" }]);
@@ -777,7 +761,7 @@ fn claude_session_file(rig: &Rig, id: &str) {
             serde_json::json!({ "role": "assistant", "model": "m", "content": text }),
         ),
     ];
-    let file = rig.cfg.claude_root.join(format!("projects/-w/{id}.jsonl"));
+    let file = cfg.claude_root.join(format!("projects/-w/{id}.jsonl"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, body.join("\n") + "\n").unwrap();
 }
@@ -785,8 +769,12 @@ fn claude_session_file(rig: &Rig, id: &str) {
 #[test]
 fn a_prefix_two_sessions_share_is_refused_as_ambiguous() {
     let rig = Rig::start();
-    claude_session_file(&rig, "abcdef12-0000-4000-8000-000000000001");
-    claude_session_file(&rig, "abcdef12-0000-4000-8000-000000000002");
+    for id in [
+        "abcdef12-0000-4000-8000-000000000001",
+        "abcdef12-0000-4000-8000-000000000002",
+    ] {
+        claude_session_file(&rig.cfg, &rig.work(), id);
+    }
     for request in [send("abcdef12", "hi", false), wait(&["abcdef12"])] {
         let refused = rig.one(request);
         assert!(
