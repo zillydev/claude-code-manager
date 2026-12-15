@@ -190,7 +190,7 @@ impl Harness {
     }
 
     fn cli_busy(&self) -> bool {
-        self.running || self.card || self.written.iter().any(|w| w.wire != Wire::Started)
+        self.running || self.written.iter().any(|w| w.wire != Wire::Started)
     }
 
     /// A turn runs or its first prompt is on its way.
@@ -198,18 +198,14 @@ impl Harness {
         self.running || self.written.iter().any(|w| w.wire != Wire::Started && !w.behind())
     }
 
-    fn cli_turn_active(&self) -> bool {
-        self.turn_running() || self.card
-    }
-
     /// Agy has a prompt RPC open that will reply: a turn runs, or a prompt went out once the session was open.
     fn rpc_open(&self) -> bool {
-        self.agy && self.open && (self.running || self.written.iter().any(|w| w.wire != Wire::Started))
+        self.agy && self.open && self.cli_busy()
     }
 
     /// The client waits out a cancel: Agy's for its prompt RPC's reply, an Interrupt's for the stopped turn's end.
     fn awaiting_end(&self) -> bool {
-        let open = if self.agy { self.rpc_open() } else { self.running || self.written.iter().any(|w| w.wire != Wire::Started) };
+        let open = if self.agy { self.rpc_open() } else { self.cli_busy() };
         self.cancel_sent && open
     }
 
@@ -234,6 +230,13 @@ impl Harness {
         self.card = false;
         self.detached = false;
         self.cancel_sent = false;
+    }
+
+    fn run(&mut self, ops: impl IntoIterator<Item = Op>) {
+        for op in ops {
+            self.step(&op);
+            self.check(&op);
+        }
     }
 
     fn step(&mut self, op: &Op) {
@@ -283,12 +286,13 @@ impl Harness {
             Op::CliOpen if closed => self.open(),
             Op::CliStart(_) | Op::CliTakeAll | Op::CliEnd { .. } | Op::CliIdle | Op::CliDetachedCard | Op::CliDetached if closed => {}
             Op::CliDetachedCard if self.agy && !self.running && !self.card && self.written.is_empty() => {
+                // A request can be the first sign of detached work, before any background stream.
+                self.set_detached(true);
                 self.card = true;
                 self.feed(ChatEvent::Run { run: RunState::RequiresAction });
             }
             Op::CliDetached if self.agy && !self.running && self.written.is_empty() => {
-                self.detached = !self.detached;
-                self.feed(ChatEvent::Detached { active: self.detached });
+                self.set_detached(!self.detached);
             }
             Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
             Op::CliSteerLost(n) if self.codex && self.running => {
@@ -435,6 +439,30 @@ fn cli() -> impl Strategy<Value = Cli> {
     ]
 }
 
+#[test]
+fn agy_writes_past_a_detached_card_and_returns_the_unread_prompt_on_close() {
+    let mut h = Harness::new(Cli::Agy(Some("1.5.21"), true));
+    h.run([Op::CliOpen, Op::CliDetached, Op::CliDetachedCard, Op::Submit { blank: false, mode: SendMode::Queue }]);
+    assert!(matches!(h.written.as_slice(), [Written { place: Placement::Turn, .. }]), "a detached card has no prompt RPC to wait for");
+    h.run([Op::Close]);
+    assert_eq!(h.returned, [PromptId("q0".into())]);
+}
+
+#[test]
+fn an_agy_card_can_start_detached_work_and_survive_a_turn() {
+    let mut h = Harness::new(Cli::Agy(Some("1.5.21"), true));
+    h.run([
+        Op::CliOpen,
+        Op::CliDetachedCard,
+        Op::Submit { blank: false, mode: SendMode::Queue },
+        Op::CliStart(0),
+        Op::CliEnd { interrupted: false },
+    ]);
+    assert!(h.card && h.detached, "a detached card stays open across a foreground turn");
+    h.run([Op::Stop]);
+    assert!(!h.card, "Stop must still reach the detached card");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
@@ -445,10 +473,7 @@ proptest! {
         end in prop_oneof![Just(Op::Close), Just(Op::Quit), Just(Op::CliExit)],
     ) {
         let mut h = Harness::new(cli);
-        for op in ops.iter().chain([&end]) {
-            h.step(op);
-            h.check(op);
-        }
+        h.run(ops.into_iter().chain([end]));
         for (id, _) in &h.submitted {
             prop_assert!(h.returned.contains(id) != h.consumed.contains(id), "{:?} must end taken or returned, once", id);
         }

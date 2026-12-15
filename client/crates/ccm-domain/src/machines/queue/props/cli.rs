@@ -13,15 +13,21 @@ impl Harness {
         }
     }
 
+    pub(super) fn set_detached(&mut self, active: bool) {
+        if self.detached != active {
+            self.detached = active;
+            self.feed(ChatEvent::Detached { active });
+        }
+    }
+
     /// The CLI starts the i-th written prompt (Agy and Codex steer in a steer while their turn runs).
     pub(super) fn start(&mut self, i: usize) {
         let (id, place) = (self.written[i].id.clone(), self.written[i].place);
         self.written[i].wire = Wire::Started;
         self.consumed.insert(id.clone());
         let steer = (self.agy || self.codex) && place == Placement::Steer && self.running;
-        if self.detached && !steer {
-            self.detached = false;
-            self.feed(ChatEvent::Detached { active: false });
+        if !steer {
+            self.set_detached(false);
         }
         if !self.running {
             self.running = true;
@@ -67,9 +73,7 @@ impl Harness {
         self.cancel_sent = self.rpc_open();
     }
 
-    /// The running turn ends: Claude starts a starter it has not yet reported, Codex drops the steers it never showed,
-    /// Agy reports each steer's fate (a dropped one after `TurnEnded`), the started prompts complete, Agy's starters are answered by the prompt RPC's
-    /// reply, then `TurnEnded`. The model withdraws a detached card with the turn that ran over it.
+    // Agy reports dropped steers after TurnEnded, so a new turn can start before their cancellations arrive.
     pub(super) fn end_turn(&mut self, interrupted: bool) {
         if !self.agy {
             while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && !w.behind()) {
@@ -106,12 +110,15 @@ impl Harness {
         }
         self.running = false;
         self.turn_open = false;
-        self.card = false;
         self.cancel_sent = false;
         let fates = std::mem::take(&mut self.later);
         self.feed(ChatEvent::TurnEnded { ok: !interrupted, interrupted, local: false, text: None });
         for event in fates {
             self.feed(event);
+        }
+        // A surviving card makes detached work stoppable again after the foreground turn.
+        if self.card {
+            self.set_detached(true);
         }
     }
 }

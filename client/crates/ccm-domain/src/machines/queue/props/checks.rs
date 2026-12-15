@@ -23,7 +23,7 @@ impl Harness {
                     // An Interrupt's prompt goes ahead of Codex's paused queue, but never of a steer the CLI holds unread;
                     // any other waits for everything in flight.
                     Placement::Turn | Placement::Ahead if urgent => {
-                        assert!(!self.cli_turn_active(), "{prompt:?} started a turn over a running one");
+                        assert!(!self.turn_running(), "{prompt:?} started a turn over a running one");
                         let unread = self.written.iter().any(|w| w.place == Placement::Steer && w.wire != Wire::Started);
                         assert!(!unread, "{prompt:?} started a turn the CLI's unread steer would run ahead of");
                         assert_eq!(place == Placement::Ahead, urgent_after, "{prompt:?} is Ahead exactly when another Interrupt's follows");
@@ -49,9 +49,9 @@ impl Harness {
             }
             QueueEffect::Interrupt { for_prompts, cancel_steers, hold_queue } => {
                 assert!(!self.awaiting_end(), "a second interrupt before the cancelled turn ended");
-                assert!(self.cli_turn_active() || self.detached, "an interrupt with no turn or detached work running");
+                assert!(self.turn_running() || self.detached, "an interrupt with no turn or detached work running");
                 assert!(for_prompts.len() <= STOP_NAMES, "an interrupt names {} prompts", for_prompts.len());
-                let newest = if self.cli_turn_active() { &self.turn[self.turn.len().saturating_sub(STOP_NAMES)..] } else { &[] };
+                let newest = if self.turn_running() { &self.turn[self.turn.len().saturating_sub(STOP_NAMES)..] } else { &[] };
                 assert_eq!(for_prompts, newest, "an interrupt names prompts outside the running turn");
                 let waiting = |id: &PromptId| self.written.iter().any(|w| &w.id == id && w.behind() && w.wire != Wire::Started);
                 assert!(!for_prompts.iter().any(waiting), "an interrupt names a prompt still waiting");
