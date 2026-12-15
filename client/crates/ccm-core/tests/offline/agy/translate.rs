@@ -3,7 +3,7 @@
 use ccm_core::agy::{Output, Translator};
 use ccm_core::driver::{DriverError, DriverInput};
 use ccm_domain::backend::chat::{Applied, ChatEvent, PromptId, PromptStage, RunState};
-use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestSource};
+use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use serde_json::{Value, json};
 
 pub(super) fn parsed(lines: &[String]) -> Vec<Value> {
@@ -245,6 +245,7 @@ fn an_interaction_permission_is_a_single_choice_question() {
     let card = out.events.iter().find_map(|e| if let ChatEvent::Request { card } = e { Some(card.clone()) } else { None });
     let Some(card) = card else { panic!("{:?}", out.events) };
     assert_eq!(card.source, RequestSource::AgyInteraction);
+    assert!(!card.detached);
     let RequestBody::Questions { questions } = &card.body else { panic!("{card:?}") };
     let q = &questions[0];
     assert_eq!((q.key.as_str(), q.text.as_str(), q.multi_select), ("interaction_1", "Which color do you prefer?", false));
@@ -339,14 +340,14 @@ fn update(update: Value) -> String {
     line(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": update}}))
 }
 
-#[test]
-fn a_detached_card_outlives_the_next_turn_and_its_answer_leaves_the_run_idle() {
+fn detached_card_after_turn() -> (Translator, RequestCard) {
     let mut t = opened("1.5.22");
     let bg = t.on_line(&update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "bg"}})), 0);
     assert_eq!(bg.events[0], ChatEvent::Detached { active: true });
     let params = json!({"toolCall": {"toolCallId": "call_9", "title": "rm x"}, "options": [{"optionId": "allow", "kind": "allow_once"}]});
     let ask = t.on_line(&line(json!({"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": params})), 0);
     let Some(ChatEvent::Request { card }) = ask.events.iter().find(|e| matches!(e, ChatEvent::Request { .. })).cloned() else { panic!() };
+    assert!(card.detached, "the host must know which asks survive the next turn");
     // A prompt takes over from the detached stretch, in a message of its own.
     let start = input(&mut t, prompt("p1", "hi"));
     assert!(start.events.contains(&ChatEvent::Detached { active: false }), "{:?}", start.events);
@@ -355,9 +356,27 @@ fn a_detached_card_outlives_the_next_turn_and_its_answer_leaves_the_run_idle() {
     assert!(turn.events.iter().any(|e| matches!(e, ChatEvent::StreamStart { prompts, .. } if *prompts == [PromptId("p1".into())])));
     let end = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})), 0);
     assert!(!end.events.iter().any(|e| matches!(e, ChatEvent::RequestCancelled { .. })), "{:?}", end.events);
+    assert_eq!(end.events.last(), Some(&ChatEvent::Detached { active: true }));
+    (t, card)
+}
+
+#[test]
+fn a_detached_card_outlives_the_next_turn_and_its_answer_leaves_the_run_idle() {
+    let (mut t, card) = detached_card_after_turn();
     let answered = input(&mut t, DriverInput::Answer { card, answer: RequestAnswer::Permit { option: "allow".into(), reason: None } });
     assert_eq!(parsed(&answered.lines)[0]["result"], json!({"outcome": {"outcome": "selected", "optionId": "allow"}}));
     assert_eq!(answered.events.last(), Some(&ChatEvent::Run { run: RunState::Idle }));
+}
+
+#[test]
+fn stop_cancels_a_detached_card_after_the_next_turn_ends() {
+    let (mut t, card) = detached_card_after_turn();
+    let stop = input(&mut t, DriverInput::Interrupt { for_prompts: Vec::new() });
+    let lines = parsed(&stop.lines);
+    assert_eq!(lines[0]["method"], "session/cancel");
+    assert_eq!(lines[0]["params"]["sessionId"], "s-1");
+    assert_eq!(lines[1]["id"], card.id);
+    assert_eq!(stop.events, [ChatEvent::RequestCancelled { request: card.id }, ChatEvent::Run { run: RunState::Idle }]);
 }
 
 #[test]

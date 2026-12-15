@@ -25,7 +25,7 @@ fn ask(text: &str, labels: &[&str], multi: bool, other: bool) -> Question {
 }
 
 fn questions(source: RequestSource, questions: Vec<Question>) -> RequestCard {
-    RequestCard { id: "q".into(), source, body: RequestBody::Questions { questions }, agent: None }
+    RequestCard::new("q", source, RequestBody::Questions { questions }, None)
 }
 
 fn color() -> RequestCard {
@@ -43,7 +43,7 @@ fn opt(id: &str, kind: PermissionKind) -> PermissionOption {
 fn perm(source: RequestSource, strict: bool, options: Vec<PermissionOption>) -> RequestCard {
     let permission =
         Permission { tool: "Bash".into(), summary: "ls".into(), input_json: "{}".into(), reason: None, default_deny: strict, options };
-    RequestCard { id: "p".into(), source, body: RequestBody::Permission(permission), agent: None }
+    RequestCard::new("p", source, RequestBody::Permission(permission), None)
 }
 
 fn claude_perm(strict: bool) -> RequestCard {

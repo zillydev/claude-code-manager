@@ -238,12 +238,12 @@ pub fn question(id: &str) -> RequestCard {
         other: None,
         secret: false,
     };
-    RequestCard {
-        id: id.into(),
-        source: RequestSource::ClaudeQuestion,
-        body: RequestBody::Questions { questions: vec![q] },
-        agent: None,
-    }
+    RequestCard::new(
+        id,
+        RequestSource::ClaudeQuestion,
+        RequestBody::Questions { questions: vec![q] },
+        None,
+    )
 }
 
 pub fn permission(id: &str) -> RequestCard {
@@ -264,12 +264,12 @@ pub fn permission(id: &str) -> RequestCard {
             option("deny", PermissionKind::RejectOnce),
         ],
     };
-    RequestCard {
-        id: id.into(),
-        source: RequestSource::ClaudePermission,
-        body: RequestBody::Permission(body),
-        agent: None,
-    }
+    RequestCard::new(
+        id,
+        RequestSource::ClaudePermission,
+        RequestBody::Permission(body),
+        None,
+    )
 }
 
 pub fn model(id: &str, efforts: &[&str]) -> ModelChoice {

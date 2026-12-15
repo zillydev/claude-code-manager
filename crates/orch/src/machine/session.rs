@@ -207,14 +207,11 @@ impl Session {
                 }
             }
             Fact::Running => {
-                if matches!(
-                    self.state,
-                    State::Starting | State::Idle | State::BackgroundWork | State::Failed
-                ) {
-                    if self.state != State::Starting {
+                if self.state != State::Cold {
+                    if self.outcome != Outcome::None {
                         self.begin_turn(now);
                     }
-                    self.set(State::Running, now, said);
+                    self.set(self.turn_state(), now, said);
                 }
             }
             Fact::TurnEnded {
@@ -237,7 +234,7 @@ impl Session {
                     if self.stop_deadline.is_some() && self.outcome != Outcome::None {
                         self.background = 0;
                     }
-                    self.set(self.unblocked_state(), now, said);
+                    self.set(self.turn_state(), now, said);
                 }
             }
             Fact::Note { text, questions } => {
@@ -279,24 +276,27 @@ impl Session {
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
             said.push((WatchKind::Reply, text));
         }
-        self.cards.clear();
+        self.cards.retain(|card| card.detached);
         self.open_tool = None;
         self.step = None;
         self.quiet_alerted = None;
-        if !ok && !interrupted {
+        self.outcome = if !ok && !interrupted {
             let why = self
                 .failure
-                .clone()
+                .take()
                 .unwrap_or_else(|| "the turn failed".to_owned());
-            self.outcome = Outcome::Failed(why);
-            return self.set(State::Failed, now, said);
-        }
-        self.outcome = Outcome::Done;
-        self.set(self.unblocked_state(), now, said);
+            Outcome::Failed(why)
+        } else {
+            Outcome::Done
+        };
+        self.set(self.turn_state(), now, said);
     }
 
-    // Detached work can ask after the turn ends. Only an open turn has another TurnEnded to come.
-    fn unblocked_state(&self) -> State {
+    // A detached card takes priority over both a running turn and its settled outcome.
+    fn turn_state(&self) -> State {
+        if !self.cards.is_empty() {
+            return State::AwaitingInput;
+        }
         match self.outcome {
             Outcome::None => State::Running,
             _ if self.background > 0 => State::BackgroundWork,
@@ -306,9 +306,15 @@ impl Session {
     }
 
     pub(super) fn set_background(&mut self, count: u32, now: Millis, said: &mut Vec<Said>) {
+        if !self.warm() {
+            return;
+        }
         self.background = count;
-        if matches!(self.state, State::Idle | State::BackgroundWork) {
-            self.set(self.unblocked_state(), now, said);
+        if matches!(
+            self.state,
+            State::Idle | State::BackgroundWork | State::Failed
+        ) {
+            self.set(self.turn_state(), now, said);
         }
     }
 
@@ -324,7 +330,7 @@ impl Session {
         self.cards.clear();
         (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
         let mut why = why.unwrap_or_else(|| "the CLI exited".to_owned());
-        // `failure` outlives its turn until the next begins: only a turn still open (no outcome yet) owns it.
+        // Only an open turn can contribute a pending failure to the exit reason.
         if self.outcome == Outcome::None
             && let Some(failure) = &self.failure
         {
@@ -342,8 +348,10 @@ impl Session {
         } else if !closed {
             self.outcome = Outcome::HostDied(why);
             return self.set(State::Failed, now, said);
-        } else if matches!(was, State::Running | State::AwaitingInput) {
-            // Ended by a stop's escalation or a close mid-turn: interrupted, never a failure.
+        } else if self.outcome == Outcome::None
+            && matches!(was, State::Running | State::AwaitingInput)
+        {
+            // Closing interrupts an open turn, but a detached card can outlive its turn.
             self.outcome = Outcome::Done;
         }
         self.set(State::Cold, now, said);

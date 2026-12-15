@@ -394,10 +394,11 @@ impl Translator {
                 return;
             }
         };
-        let Some(ask) = ask else { return out.lines.push(rpc::result(&id, ask::declined())) };
+        let Some(mut ask) = ask else { return out.lines.push(rpc::result(&id, ask::declined())) };
         self.detach_if_idle(out, now_ms);
+        ask.card.detached = self.in_flight.is_empty();
         out.events.push(ChatEvent::Request { card: ask.card.clone() });
-        self.asks.push(OpenAsk { detached: self.in_flight.is_empty(), ..ask });
+        self.asks.push(ask);
         out.events.push(ChatEvent::Run { run: RunState::RequiresAction });
     }
 

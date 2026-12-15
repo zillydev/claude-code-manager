@@ -248,7 +248,7 @@ mod tests {
             default_deny: false,
             options: vec![allow],
         };
-        RequestCard { id: "r1".into(), source: RequestSource::ClaudePermission, body: RequestBody::Permission(body), agent: None }
+        RequestCard::new("r1", RequestSource::ClaudePermission, RequestBody::Permission(body), None)
     }
 
     #[test]

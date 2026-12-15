@@ -41,6 +41,16 @@ pub struct RequestCard {
     pub body: RequestBody,
     /// A subagent asked (Claude `agent_id`).
     pub agent: Option<String>,
+    /// Background work owns this request, so a turn ending cannot withdraw it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
+}
+
+impl RequestCard {
+    /// Requests belong to the turn unless the driver identifies detached work.
+    pub fn new(id: &str, source: RequestSource, body: RequestBody, agent: Option<String>) -> Self {
+        Self { id: id.to_owned(), source, body, agent, detached: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

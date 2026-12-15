@@ -75,6 +75,7 @@ pub enum Entry {
     Failed {
         why: String,
     },
+    FailureCleared,
     /// The journal continues under the CLI's own id.
     Rekeyed {
         to: String,
@@ -173,7 +174,17 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                 }
             }
             Entry::Failed { why } => r.failure = Some(why.clone()),
-            Entry::Sent { model, effort, .. } => {
+            Entry::FailureCleared => r.failure = None,
+            Entry::Sent {
+                action,
+                model,
+                effort,
+                ..
+            } => {
+                // A detached card can keep the session AwaitingInput through the start of a turn.
+                if *action == SendAction::Started {
+                    r.failure = None;
+                }
                 if model.is_some() {
                     r.model.clone_from(model);
                 }

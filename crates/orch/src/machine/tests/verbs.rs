@@ -1034,17 +1034,17 @@ fn a_card_of_several_questions_labels_each_line_with_its_question() {
         other: None,
         secret: false,
     };
-    let two = RequestCard {
-        id: "c".into(),
-        source: RequestSource::ClaudeQuestion,
-        body: RequestBody::Questions {
+    let two = RequestCard::new(
+        "c",
+        RequestSource::ClaudeQuestion,
+        RequestBody::Questions {
             questions: vec![
                 q("Which db?", &["sqlite", "pg"]),
                 q("Which port?", &["5432"]),
             ],
         },
-        agent: None,
-    };
+        None,
+    );
     let view = super::super::card_view(&two, "0-c");
     assert_eq!(view.text, "q1: Which db?\nq2: Which port?");
     assert_eq!(view.options, ["q1: 1. sqlite", "q1: 2. pg", "q2: 1. 5432"]);

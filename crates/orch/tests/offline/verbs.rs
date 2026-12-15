@@ -1,5 +1,6 @@
 //! Every live verb through the socket, the daemon's loop and ccm-core's `Hosts`, with scripted CLIs and virtual time.
 
+use ccm_core::agy::{Output, Translator};
 use ccm_core::driver::DriverInput;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, AsyncQuestion, ChatEvent, PromptStage, RunState};
@@ -382,14 +383,14 @@ fn an_answer_reaches_the_cli_and_a_stale_request_id_is_refused() {
         other: None,
         secret: false,
     };
-    let card = RequestCard {
-        id: "req-7".into(),
-        source: RequestSource::ClaudeQuestion,
-        body: RequestBody::Questions {
+    let card = RequestCard::new(
+        "req-7",
+        RequestSource::ClaudeQuestion,
+        RequestBody::Questions {
             questions: vec![question],
         },
-        agent: None,
-    };
+        None,
+    );
     host.say(ChatEvent::Run {
         run: RunState::RequiresAction,
     });
@@ -440,6 +441,114 @@ fn an_answer_reaches_the_cli_and_a_stale_request_id_is_refused() {
         host.inputs()
             .iter()
             .any(|i| matches!(i, DriverInput::Answer { card, .. } if card.id == "req-7"))
+    );
+}
+
+fn deliver(host: &Scripted, out: Output) {
+    for event in out.events {
+        host.say(event);
+    }
+}
+
+fn agy_detached_request_after_turn(rig: &Rig) -> (String, Scripted, Translator, String) {
+    use serde_json::{Value, json};
+
+    let (s, host) = rig.spawn(Provider::Agy, Some("agy-1"));
+    host.turn_ended("background task started");
+    let mut agy = Translator::new(host.spec.clone());
+    agy.start();
+    agy.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, 0);
+    agy.on_line(
+        r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}"#,
+        0,
+    );
+    let ask = json!({
+        "jsonrpc": "2.0", "id": "q", "method": "session/request_permission",
+        "params": {
+            "toolCall": {"toolCallId": "interaction_1", "title": "Which db?"},
+            "options": [{"optionId": "sqlite", "name": "SQLite", "kind": "allow_once"}]
+        }
+    });
+    deliver(&host, agy.on_line(&ask.to_string(), 0));
+    let report = waited(rig.one(wait(&[&s])));
+    let request = report.sessions[0].card.as_ref().unwrap().request.clone();
+    assert!(matches!(
+        rig.one(send(&s, "next", false)),
+        Response::Sent {
+            action: SendAction::Started,
+            ..
+        }
+    ));
+    let prompt = host.inputs().pop().unwrap();
+    let start = agy.input(prompt, 0).unwrap();
+    let rpc = serde_json::from_str::<Value>(&start.lines[0]).unwrap();
+    assert_eq!(rpc["method"], "session/prompt");
+    deliver(&host, start);
+    let end = json!({"jsonrpc":"2.0", "id":rpc["id"], "result":{"stopReason":"end_turn"}});
+    deliver(&host, agy.on_line(&end.to_string(), 0));
+
+    (s, host, agy, request)
+}
+
+#[test]
+fn an_agy_answer_reaches_the_detached_request_after_another_turn_ends() {
+    use serde_json::Value;
+
+    let rig = Rig::start();
+    let (s, host, mut agy, request) = agy_detached_request_after_turn(&rig);
+    let answer = rig.one(Request::Answer {
+        session: s.clone(),
+        request: request.clone(),
+        answer: AnswerSpec::Choose {
+            picks: vec!["1".into()],
+        },
+    });
+    assert_eq!(
+        answer,
+        Response::Answered {
+            session: s.clone(),
+            request
+        }
+    );
+    let reply = agy.input(host.inputs().pop().unwrap(), 0).unwrap();
+    let wire = serde_json::from_str::<Value>(&reply.lines[0]).unwrap();
+    assert_eq!(wire["id"], "q");
+    assert_eq!(wire["result"]["outcome"]["optionId"], "sqlite");
+    deliver(&host, reply);
+    assert_eq!(waited(rig.one(wait(&[&s]))).sessions[0].wake, Wake::Done);
+}
+
+#[test]
+fn stop_cancels_the_detached_request_after_another_turn_without_closing_agy() {
+    let rig = Rig::start();
+    let (s, host, mut agy, _) = agy_detached_request_after_turn(&rig);
+    let Response::Stopped {
+        interrupted: true,
+        escalate_after_ms,
+        ..
+    } = rig.one(Request::Stop { session: s.clone() })
+    else {
+        panic!("stop should interrupt detached work");
+    };
+    let interrupt = host.inputs().pop().unwrap();
+    assert!(
+        matches!(interrupt, DriverInput::Interrupt { .. }),
+        "restore detached work so the queue forwards stop"
+    );
+    deliver(&host, agy.input(interrupt, 0).unwrap());
+    assert_eq!(probe(&rig, &s), Wake::Done);
+    rig.advance(escalate_after_ms + 1);
+    rig.sync();
+    assert!(
+        !host.closed(),
+        "cancelling the card must disarm stop escalation"
+    );
+    assert_eq!(
+        rig.one(send(&s, "again", false)),
+        Response::Sent {
+            session: s,
+            action: SendAction::Started
+        }
     );
 }
 

@@ -35,10 +35,16 @@ impl Machine {
         }
         let before = s.outcome.clone();
         s.apply(fact, now, &mut said);
-        if s.outcome != before
-            && let Outcome::Failed(why) | Outcome::HostDied(why) = &s.outcome
-        {
-            let entry = Entry::Failed { why: why.clone() };
+        // A detached card can hide both the start and the end of a turn from state records.
+        let change = match (&before, &s.outcome) {
+            (old, new) if old == new => None,
+            (_, Outcome::Failed(why) | Outcome::HostDied(why)) => {
+                Some(Entry::Failed { why: why.clone() })
+            }
+            (Outcome::Failed(_) | Outcome::HostDied(_), _) => Some(Entry::FailureCleared),
+            _ => None,
+        };
+        if let Some(entry) = change {
             out.push(Effect::Journal {
                 session: id.clone(),
                 entry,

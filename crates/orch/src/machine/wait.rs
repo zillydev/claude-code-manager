@@ -87,8 +87,10 @@ pub fn verdict(s: &Session, idle: bool, quiet: Millis, now: Millis) -> Wake {
         return Wake::Note;
     }
     match s.state {
-        // A queued prompt starts the next turn: the one that ended is not the one this wait is about.
-        State::Idle | State::BackgroundWork if s.waiting > 0 => Wake::Pending,
+        // A queued prompt delays success, but a failure still needs attention.
+        State::Idle | State::BackgroundWork if s.waiting > 0 && s.outcome == Outcome::Done => {
+            Wake::Pending
+        }
         State::BackgroundWork if idle => Wake::Pending,
         State::Cold | State::Idle | State::Failed | State::BackgroundWork => match &s.outcome {
             Outcome::Failed(_) => Wake::Failed,

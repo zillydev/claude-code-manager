@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use ccm_domain::backend::request::RequestSource;
 use ccm_domain::session::Provider;
 use proptest::prelude::*;
 
@@ -36,12 +37,16 @@ fn op() -> impl Strategy<Value = Op> {
             prop::option::of(0u64..1_200_000)
         )
             .prop_map(|(s, a, i, t)| Op::Wait(s, a, i, t)),
-        (0u8..4, 0u8..10).prop_map(|(s, f)| Op::Fact(s, f)),
+        host_fact().prop_map(|(s, f)| Op::Fact(s, f)),
         (0u8..4).prop_map(Op::Stop),
         (0u8..4).prop_map(Op::Close),
         prop_oneof![Just(0u64), 0u64..120_000, 0u64..900_000].prop_map(Op::Advance),
         (0u8..40).prop_map(Op::Gone),
     ]
+}
+
+fn host_fact() -> impl Strategy<Value = (u8, u8)> {
+    (0u8..4, 0u8..=12)
 }
 
 fn fact(kind: u8) -> Fact {
@@ -70,10 +75,19 @@ fn fact(kind: u8) -> Fact {
         8 => Fact::Tool {
             name: "Bash".into(),
         },
-        _ => Fact::Exit {
-            closed: kind.is_multiple_of(2),
+        9 | 10 => Fact::Exit {
+            closed: kind == 10,
             at_start: false,
             why: None,
+        },
+        11 => {
+            let mut card = question("detached");
+            card.source = RequestSource::AgyInteraction;
+            card.detached = true;
+            Fact::Card(card)
+        }
+        _ => Fact::CardGone {
+            request: "detached".into(),
         },
     }
 }
@@ -116,8 +130,15 @@ proptest! {
             };
             let now = r.clock.now();
 
-            for s in r.m.sessions().filter(|s| s.state == State::Running) {
-                prop_assert_eq!(&s.outcome, &Outcome::None, "only an open turn can be running");
+            for s in r.m.sessions() {
+                prop_assert_eq!(s.state == State::AwaitingInput, !s.cards.is_empty(), "open cards take priority over the turn outcome");
+                if s.state == State::Running {
+                    prop_assert_eq!(&s.outcome, &Outcome::None, "only an open turn can be running");
+                }
+                if s.background > 0 && matches!(s.outcome, Outcome::Done | Outcome::Failed(_)) {
+                    prop_assert!(matches!(s.state, State::BackgroundWork | State::AwaitingInput), "keep a settled turn's host while background work runs");
+                    prop_assert!(s.reap_at(r.m.timers.idle_ttl_ms).is_none());
+                }
             }
             // Level-triggered: nothing left waiting would be answered by looking again now.
             for w in &r.m.waiters {
@@ -175,7 +196,7 @@ fn journaled() -> impl Strategy<Value = Journaled> {
         (0u8..3).prop_map(Journaled::Spawn),
         (0u8..4).prop_map(Journaled::Handshake),
         (0u8..4, any::<bool>(), any::<bool>()).prop_map(|(s, n, o)| Journaled::Send(s, n, o)),
-        (0u8..4, 0u8..10).prop_map(|(s, f)| Journaled::Fact(s, f)),
+        host_fact().prop_map(|(s, f)| Journaled::Fact(s, f)),
         (0u8..4).prop_map(Journaled::Stop),
         (0u8..4).prop_map(Journaled::Close),
         prop_oneof![Just(0u64), 0u64..900_000].prop_map(Journaled::Advance),

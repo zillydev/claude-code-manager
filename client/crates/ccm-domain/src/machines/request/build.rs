@@ -145,7 +145,7 @@ pub fn claude_question(id: &str, questions: Vec<RawQuestion>, agent: Option<Stri
             secret: false,
         })
         .collect();
-    Some(RequestCard { id: id.to_string(), source: RequestSource::ClaudeQuestion, body: RequestBody::Questions { questions }, agent })
+    Some(RequestCard::new(id, RequestSource::ClaudeQuestion, RequestBody::Questions { questions }, agent))
 }
 
 fn option(raw: RawOption) -> QuestionOption {
@@ -179,12 +179,7 @@ pub fn claude_permission(id: &str, raw: RawClaudePermission, input: RawToolInput
         default_deny: raw.default_to_no || raw.requires_user_interaction,
         options,
     };
-    RequestCard {
-        id: id.to_string(),
-        source: RequestSource::ClaudePermission,
-        body: RequestBody::Permission(permission),
-        agent: raw.agent_id,
-    }
+    RequestCard::new(id, RequestSource::ClaudePermission, RequestBody::Permission(permission), raw.agent_id)
 }
 
 /// Agy's `session/request_permission`: a tool call id starting `interaction_` is a single-choice question answered
@@ -210,7 +205,7 @@ pub fn agy_request_permission(id: &str, call: RawAgyToolCall, input_json: String
             secret: false,
         };
         let body = RequestBody::Questions { questions: vec![question] };
-        return RequestCard { id: id.to_string(), source: RequestSource::AgyInteraction, body, agent: None };
+        return RequestCard::new(id, RequestSource::AgyInteraction, body, None);
     }
     let title = call.title.unwrap_or_default();
     let permission = Permission {
@@ -221,7 +216,7 @@ pub fn agy_request_permission(id: &str, call: RawAgyToolCall, input_json: String
         default_deny: false,
         options: options.into_iter().filter_map(agy_option).collect(),
     };
-    RequestCard { id: id.to_string(), source: RequestSource::AgyPermission, body: RequestBody::Permission(permission), agent: None }
+    RequestCard::new(id, RequestSource::AgyPermission, RequestBody::Permission(permission), None)
 }
 
 /// `None` for a kind ACP does not define: what selecting it means is unknown (it may approve), so it is never offered.
@@ -265,7 +260,7 @@ pub fn agy_form(id: &str, fields: Vec<RawFormField>) -> Option<RequestCard> {
         return None;
     }
     let questions = questions.into_iter().map(|(_, q)| q).collect();
-    Some(RequestCard { id: id.to_string(), source: RequestSource::AgyForm, body: RequestBody::Questions { questions }, agent: None })
+    Some(RequestCard::new(id, RequestSource::AgyForm, RequestBody::Questions { questions }, None))
 }
 
 fn form_question(field: RawFormField, text_only: bool) -> Question {

@@ -4,7 +4,7 @@
 use ccm_domain::backend::request::RequestSource;
 use ccm_domain::session::Provider;
 
-use super::super::Fact;
+use super::super::{Fact, Input, Outcome};
 use super::{MIN, Rig, choose, exit, question, send};
 use crate::protocol::{Request, Response, SendAction, State, Wake, code};
 
@@ -111,6 +111,74 @@ fn background_work_wakes_a_plain_wait_holds_an_idle_one_and_is_never_reaped() {
 }
 
 #[test]
+fn background_work_reported_after_failure_holds_the_host_and_idle_wait() {
+    check_failed_background(false);
+}
+
+#[test]
+fn background_work_in_progress_at_failure_holds_the_host_and_idle_wait() {
+    check_failed_background(true);
+}
+
+fn check_failed_background(already_running: bool) {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    if already_running {
+        r.fact(&s, Fact::Background(1));
+    }
+    end_turn(&mut r, &s, false);
+    if !already_running {
+        assert_eq!(r.state(&s), State::Failed);
+        r.fact(&s, Fact::Background(1));
+    }
+    assert_eq!(r.state(&s), State::BackgroundWork);
+    let plain = r.wait(&[&s], |_| {});
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    assert_eq!(r.wakes(plain), Some((code::FAILED, vec![Wake::Failed])));
+    assert_eq!(
+        r.report(plain).unwrap().sessions[0].failure.as_deref(),
+        Some("rate limited")
+    );
+    r.fact(&s, Fact::Waiting(1));
+    let queued = r.wait(&[&s], |_| {});
+    assert_eq!(
+        r.wakes(queued),
+        r.wakes(plain),
+        "a queued prompt must not hide failure"
+    );
+    r.fact(&s, Fact::Waiting(0));
+    assert_eq!(r.m.session(&s).unwrap().reap_at(10 * MIN), None);
+    r.advance(30 * MIN);
+    assert_eq!(r.closes(&s), 0);
+    assert_eq!(r.report(idle), None);
+
+    r.fact(&s, Fact::Background(0));
+    assert_eq!(r.state(&s), State::Failed);
+    assert_eq!(r.wakes(idle), Some((code::FAILED, vec![Wake::Failed])));
+    assert_eq!(
+        r.report(idle).unwrap().sessions[0].failure.as_deref(),
+        Some("rate limited")
+    );
+    assert_eq!(
+        r.recovered().pop().unwrap().failure.as_deref(),
+        Some("rate limited")
+    );
+    r.advance(10 * MIN);
+    assert_eq!(r.closes(&s), 1);
+}
+
+#[test]
+fn background_activity_cannot_revive_a_crashed_host() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    r.fact(&s, exit(false));
+    r.fact(&s, Fact::Background(1));
+    assert!(!r.m.session(&s).unwrap().warm());
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    assert_eq!(r.wakes(idle), Some((code::FAILED, vec![Wake::HostDied])));
+}
+
+#[test]
 fn detached_agy_card_restores_the_turn_outcome() {
     check_detached_card(false, State::Idle, Wake::Done);
     check_detached_card(false, State::Failed, Wake::Failed);
@@ -120,6 +188,81 @@ fn detached_agy_card_restores_the_turn_outcome() {
 fn detached_agy_card_keeps_idle_wait_parked_until_background_work_ends() {
     check_detached_card(true, State::Idle, Wake::Done);
     check_detached_card(true, State::Failed, Wake::Failed);
+}
+
+#[test]
+fn closing_an_open_detached_card_preserves_the_failed_turn() {
+    let (mut r, s) = open_detached_card(true, false);
+    r.request(Request::Close {
+        sessions: vec![s.clone()],
+        all: false,
+    });
+    r.fact(&s, exit(true));
+    assert_eq!(r.state(&s), State::Cold);
+    let wait = r.wait(&[&s], |_| {});
+    assert_eq!(r.wakes(wait), Some((code::FAILED, vec![Wake::Failed])));
+    let report = r.report(wait).unwrap();
+    assert_eq!(report.sessions[0].failure.as_deref(), Some("rate limited"));
+    assert_eq!(
+        r.recovered().pop().unwrap().failure,
+        report.sessions[0].failure
+    );
+}
+
+#[test]
+fn closing_a_new_turn_behind_a_detached_card_does_not_recover_an_old_failure() {
+    let (mut r, s) = open_detached_card(true, false);
+    r.request(send(&s, "retry", false));
+    assert_eq!(r.state(&s), State::AwaitingInput);
+    r.fact(&s, exit(true));
+    let wait = r.wait(&[&s], |_| {});
+    assert_eq!(r.wakes(wait), Some((code::DONE, vec![Wake::Done])));
+    assert_eq!(r.recovered().pop().unwrap().failure, None);
+}
+
+#[test]
+fn a_success_behind_a_detached_card_clears_the_failure_even_without_running() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    r.fact(
+        &s,
+        Fact::TurnEnded {
+            ok: false,
+            interrupted: false,
+            text: None,
+        },
+    );
+    open_ask(&mut r, &s);
+    check_success_after_failure(r, &s);
+}
+
+#[test]
+fn a_host_started_turn_behind_a_detached_card_clears_the_failure_at_start() {
+    let (mut r, s) = open_detached_card(false, false);
+    r.fact(&s, Fact::Running);
+    assert_eq!(r.state(&s), State::AwaitingInput);
+    assert_eq!(r.m.session(&s).unwrap().outcome, Outcome::None);
+    assert_eq!(r.recovered()[0].failure, None);
+    check_success_after_failure(r, &s);
+}
+
+#[test]
+fn a_success_behind_a_detached_card_drops_the_previous_failure_message() {
+    let (r, s) = open_detached_card(false, false);
+    check_success_after_failure(r, &s);
+}
+
+fn check_success_after_failure(mut r: Rig, s: &str) {
+    end_turn(&mut r, s, true);
+    assert_eq!(r.state(s), State::AwaitingInput);
+    r.fact(s, exit(true));
+    let mut restarted = Rig::new();
+    restarted.input(Input::Recovered(r.recovered()));
+    for rig in [&mut r, &mut restarted] {
+        let wait = rig.wait(&[s], |_| {});
+        assert_eq!(rig.wakes(wait), Some((code::DONE, vec![Wake::Done])));
+        assert_eq!(rig.report(wait).unwrap().sessions[0].failure, None);
+    }
 }
 
 #[test]
@@ -166,6 +309,31 @@ fn sending_on_an_open_detached_agy_card_waits_for_the_new_turn() {
 }
 
 #[test]
+fn only_detached_cards_remain_answerable_when_another_turn_ends() {
+    for (ok, state, wake) in [
+        (true, State::Idle, Wake::Done),
+        (false, State::Failed, Wake::Failed),
+    ] {
+        let (mut r, s) = open_detached_card(false, !ok);
+        r.request(send(&s, "next", false));
+        r.fact(&s, Fact::Running);
+        let mut scoped = question("turn");
+        scoped.source = RequestSource::AgyInteraction;
+        r.fact(&s, Fact::Card(scoped));
+        end_turn(&mut r, &s, ok);
+
+        assert_eq!(r.state(&s), State::AwaitingInput);
+        let pending = r.wait(&[&s], |w| w.idle = true);
+        assert_eq!(r.wakes(pending), Some((code::INPUT, vec![Wake::Question])));
+        assert_eq!(r.m.session(&s).unwrap().cards.len(), 1);
+        answer_card(&mut r, &s);
+        assert_eq!(r.state(&s), state);
+        let wait = r.wait(&[&s], |_| {});
+        assert_eq!(r.wakes(wait), Some((wake.code(), vec![wake])));
+    }
+}
+
+#[test]
 fn stopping_on_an_open_detached_agy_card_settles_when_the_card_is_cancelled() {
     for (ok, state, wake) in [
         (true, State::Idle, Wake::Done),
@@ -190,34 +358,43 @@ fn stopping_on_an_open_detached_agy_card_settles_when_the_card_is_cancelled() {
     }
 }
 
-fn open_detached_card(background: bool, ok: bool) -> (Rig, String) {
-    let mut r = Rig::new();
-    let s = r.spawned(Provider::Agy, None);
+fn end_turn(r: &mut Rig, s: &str, ok: bool) {
     if !ok {
         r.fact(
-            &s,
+            s,
             Fact::Failure {
                 message: "rate limited".into(),
             },
         );
     }
     r.fact(
-        &s,
+        s,
         Fact::TurnEnded {
             ok,
             interrupted: false,
             text: None,
         },
     );
-    let mut card = question("q");
-    card.source = RequestSource::AgyInteraction;
-    r.fact(&s, Fact::Card(card));
+}
+
+fn open_detached_card(background: bool, ok: bool) -> (Rig, String) {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Agy, None);
+    end_turn(&mut r, &s, ok);
+    open_ask(&mut r, &s);
     let ask = r.wait(&[&s], |_| {});
     assert_eq!(r.wakes(ask), Some((code::INPUT, vec![Wake::Question])));
     if background {
         r.fact(&s, Fact::Background(1));
     }
     (r, s)
+}
+
+fn open_ask(r: &mut Rig, s: &str) {
+    let mut card = question("q");
+    card.source = RequestSource::AgyInteraction;
+    card.detached = true;
+    r.fact(s, Fact::Card(card));
 }
 
 fn card_gone(r: &mut Rig, s: &str) {
@@ -231,8 +408,13 @@ fn card_gone(r: &mut Rig, s: &str) {
 
 fn answer_detached_card(background: bool, ok: bool) -> (Rig, String) {
     let (mut r, s) = open_detached_card(background, ok);
+    answer_card(&mut r, &s);
+    (r, s)
+}
+
+fn answer_card(r: &mut Rig, s: &str) {
     let answer = r.request(Request::Answer {
-        session: s.clone(),
+        session: s.into(),
         request: "0-q".into(),
         answer: choose(&["1"]),
     });
@@ -240,8 +422,7 @@ fn answer_detached_card(background: bool, ok: bool) -> (Rig, String) {
         r.replies(answer).as_slice(),
         [Response::Answered { .. }]
     ));
-    card_gone(&mut r, &s);
-    (r, s)
+    card_gone(r, s);
 }
 
 fn check_detached_card(background: bool, settled: State, wake: Wake) {

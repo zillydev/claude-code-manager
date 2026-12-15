@@ -26,7 +26,7 @@ pub(super) fn card(id: &str) -> RequestCard {
         default_deny: false,
         options: vec![allow],
     };
-    RequestCard { id: id.into(), source: RequestSource::ClaudePermission, body: RequestBody::Permission(body), agent: None }
+    RequestCard::new(id, RequestSource::ClaudePermission, RequestBody::Permission(body), None)
 }
 
 pub(super) fn allow() -> RequestAnswer {

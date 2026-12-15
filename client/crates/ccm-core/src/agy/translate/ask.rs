@@ -20,8 +20,6 @@ pub(super) struct OpenAsk {
     pub card: RequestCard,
     /// The request's id exactly as agy sent it.
     pub wire: Value,
-    /// It came with no prompt RPC in flight: background work waits on it, so no turn's end withdraws it.
-    pub detached: bool,
 }
 
 /// The reply to an elicitation ccm shows no card for.
@@ -42,7 +40,7 @@ pub(super) fn permission(id: &Value, params: &Value) -> OpenAsk {
     let options: Vec<RawAgyOption> = options.filter_map(|o| serde_json::from_value(o.clone()).ok()).collect();
     let input = raw_input(call).cloned().unwrap_or(Value::Null);
     let card = agy_request_permission(&rpc::id_text(id), raw, input.to_string(), options);
-    OpenAsk { card, wire: id.clone(), detached: false }
+    OpenAsk { card, wire: id.clone() }
 }
 
 fn first_content_text(call: &Value) -> Option<String> {
@@ -55,7 +53,7 @@ pub(super) fn form(id: &Value, params: &Value) -> Option<OpenAsk> {
     let props = params.pointer("/requestedSchema/properties").and_then(Value::as_object)?;
     let fields = props.iter().map(|(key, prop)| form_field(key, prop)).collect();
     let card = agy_form(&rpc::id_text(id), fields)?;
-    Some(OpenAsk { card, wire: id.clone(), detached: false })
+    Some(OpenAsk { card, wire: id.clone() })
 }
 
 fn form_field(key: &str, prop: &Value) -> RawFormField {

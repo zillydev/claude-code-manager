@@ -87,7 +87,7 @@ pub fn codex_permission(id: &str, raw: RawCodexApproval, agent: Option<String>) 
         default_deny: false,
         options,
     };
-    RequestCard { id: id.to_owned(), source: RequestSource::CodexApproval, body: RequestBody::Permission(permission), agent }
+    RequestCard::new(id, RequestSource::CodexApproval, RequestBody::Permission(permission), agent)
 }
 
 /// `item/tool/requestUserInput`'s questions as one card, each answered by its `id`; `None` when it asks nothing.
@@ -122,5 +122,5 @@ pub fn codex_questions(id: &str, questions: Vec<RawCodexQuestion>, agent: Option
     if questions.is_empty() {
         return None;
     }
-    Some(RequestCard { id: id.to_owned(), source: RequestSource::CodexQuestion, body: RequestBody::Questions { questions }, agent })
+    Some(RequestCard::new(id, RequestSource::CodexQuestion, RequestBody::Questions { questions }, agent))
 }

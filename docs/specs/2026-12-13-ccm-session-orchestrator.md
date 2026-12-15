@@ -53,26 +53,35 @@ stateDiagram-v2
     Starting --> Running: handshake ok
     Starting --> Cold: startup error
     Running --> Idle: turn ok or stop (no bg work)
-    Running --> BackgroundWork: turn ok (bg cmds active)
+    Running --> BackgroundWork: turn settles with background work
     Running --> AwaitingInput: blocking RequestCard
-    Running --> Failed: turn error / host crash
-    AwaitingInput --> Running: answer
-    AwaitingInput --> Failed: crash
+    Running --> Failed: turn error without background work / host crash
+    Idle --> AwaitingInput: detached request
+    Failed --> AwaitingInput: detached request
+    BackgroundWork --> AwaitingInput: detached request
+    AwaitingInput --> AwaitingInput: turn ends with detached cards open
+    AwaitingInput --> Running: last card closes during turn
+    AwaitingInput --> BackgroundWork: last card closes with background work
+    AwaitingInput --> Idle: last card closes after successful turn
+    AwaitingInput --> Failed: last card closes after failed turn / crash
     AwaitingInput --> Cold: close / stop-kill
     BackgroundWork --> Running: bg done (auto-turn) / send
-    BackgroundWork --> Idle: bg done (no auto-turn)
+    BackgroundWork --> Idle: bg done after successful turn
+    BackgroundWork --> Failed: bg done after failed turn
     BackgroundWork --> Cold: close
+    Idle --> BackgroundWork: background work reported
     Idle --> Running: send
     Idle --> Cold: close / idle TTL (10m)
+    Failed --> BackgroundWork: warm host reports background work
     Failed --> Running: send (warm)
     Failed --> Starting: send (after crash)
     Failed --> Cold: close / idle TTL
 ```
 
-- **Level-triggered `wait`:** `send` marks the session `Running` before returning to the CLI, eliminating `send` → `wait` races. A `wait` started after a completion, failure, or blocking card returns immediately instead of hanging.
+- **Level-triggered `wait`** reports open cards first. An Agy request received with no prompt in flight belongs to detached work and keeps its request ID across later turns. A new `send` starts tracking the next turn immediately, even while the session stays in `AwaitingInput`. Once the last card closes, `wait` follows the latest turn or reports its settled outcome.
 - **Quiet timer (default `5m` wire silence):** Tracks time since last meaningful driver event while `Running`. Fires at most once per quiet interval (recording the last alerted marker so re-issuing `wait` never busy-loops), reporting elapsed silence and any open tool call. Never auto-kills or auto-continues.
 - **Codex asynchronous notes (`delivery: "async"`):** Parsed in `codex/translate` from `codex app-server` agent messages (`delivery: "async"` + optional `questions`) as a dedicated non-blocking `ChatEvent` rather than entering `RequestLock`. Wakes `wait` once with exit code `2` while keeping state `Running` (caller responds via `send --now` or ignores), logs to the journal, and repeats in the turn's final report.
-- **Background-work retention:** When a turn ends while provider-tracked background commands remain active (Claude background tasks, Agy detached work, Codex background exec once verified), the host transitions to `BackgroundWork`, wakes `wait`, and is exempt from idle reaping until background work finishes or `close`/`stop` runs.
+- **Background work** keeps a warm host in `BackgroundWork` between turns when no card is open, even if the host reports the work after the turn ends. Plain `wait` reports a failure immediately. Once the work finishes or stops, the session returns to `Idle` or `Failed`, `wait --idle` reports the turn outcome and the idle TTL starts.
 - **Single-writer lock:** At most one live host (daemon or `ccm-app`) holds a given session ID at any instant; lock acquisition is atomic and stale locks from dead PIDs are reclaimed safely.
 - **Crash honesty:** `ChildGroup` kernel-pipe watchdogs terminate worker process groups if the daemon dies. On restart, any journaled `Running` turn is marked `Interrupted` and never automatically replayed.
 

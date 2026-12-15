@@ -240,7 +240,7 @@ impl Translator {
         let turn = self.turn.take().unwrap_or_default();
         let prompts = turn.ids();
         // agy withdrew the turn's own cards with its prompt; a detached card still holds background work.
-        let (detached, withdrawn) = std::mem::take(&mut self.asks).into_iter().partition(|a| a.detached);
+        let (detached, withdrawn) = std::mem::take(&mut self.asks).into_iter().partition(|a| a.card.detached);
         self.asks = detached;
         for ask in withdrawn {
             out.events.push(ChatEvent::RequestCancelled { request: ask.card.id });
@@ -274,6 +274,10 @@ impl Translator {
         out.events.extend(prompts.into_iter().map(|p| stage(p, settled)));
         out.events.push(ChatEvent::Run { run: RunState::Idle });
         self.activity(out, None, 0);
+        // A surviving ask needs Stop to reach the driver even with no prompt in flight.
+        if !self.asks.is_empty() {
+            out.events.extend(self.continuation.step(AgyWire::Work));
+        }
     }
 
     /// `availableModels`, one choice per model: agy lists an id per thinking level (`gemini-4-neon-high`).
