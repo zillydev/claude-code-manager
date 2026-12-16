@@ -169,6 +169,12 @@ fn status(path: &Path) -> Option<(u64, Value)> {
     Some((inode, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))))
 }
 
+// Settings comes straight from the worker, after it applies every preceding window command.
+fn wait_for_window_commands(rig: &mut Rig, what: &str) {
+    rig.send(Command::LoadSettings);
+    rig.until(what, |e| matches!(e, Event::Settings(_)));
+}
+
 fn state_of(doc: &Value, session: &SessionId) -> Option<String> {
     doc["sessions"][session.as_str()]["state"].as_str().map(str::to_owned)
 }
@@ -230,9 +236,7 @@ fn a_window_number_learned_after_the_window_opened_reaches_the_status_file() {
     };
     assert_eq!(window(&path), (Some(true), None), "hosted, with no number yet");
     rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(77) });
-    // The worker takes commands in order, so once the settings asked after it arrive, the number has landed.
-    rig.send(Command::LoadSettings);
-    rig.until("the settings asked after the window number", |e| matches!(e, Event::Settings(_)));
+    wait_for_window_commands(&mut rig, "the window number");
     rig.backend.poll_now();
     assert_eq!(window(&path), (Some(true), Some(77)));
     rig.chat(&s, ChatCommand::Stop);
@@ -258,9 +262,7 @@ fn a_hosted_session_keeps_its_cli_and_badges_the_remaining_window_once_its_home_
     rig.prompt(&s, "rivers");
     rig.host_state(&s, SessionState::Running);
     let window = |rig: &mut Rig| {
-        // The worker takes commands in order: once the settings asked after them arrive, every window command landed.
-        rig.send(Command::LoadSettings);
-        rig.until("the settings asked after the window commands", |e| matches!(e, Event::Settings(_)));
+        wait_for_window_commands(rig, "the window commands");
         rig.backend.poll_now();
         let (_, doc) = status(&path).unwrap_or_else(|| panic!("no status file"));
         (doc["sessions"][s.as_str()]["hosted"].as_bool(), doc["sessions"][s.as_str()]["window"].as_i64())
@@ -296,13 +298,13 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     let file = rig.dirs().claude.join("projects/-work-app").join(format!("{LIVE}.jsonl"));
     let s = sid(LIVE);
     let state = |rig: &mut Rig, what: &str| {
-        // The worker takes commands in order: once the settings asked after them arrive, every window command landed.
-        rig.send(Command::LoadSettings);
-        rig.until(what, |e| matches!(e, Event::Settings(_)));
+        wait_for_window_commands(rig, what);
         rig.backend.poll_now();
         status(&path).and_then(|(_, doc)| state_of(&doc, &s))
     };
     let reply = |rig: &mut Rig, n: u8, second: u32| {
+        // The poller can discover the append before LoadSessions and mark it read under the old focus.
+        wait_for_window_commands(rig, "focus to leave the window before the reply");
         append(&file, &line(text_reply(&format!("msg_{n}"), "more"), LIVE, n, Some(n - 1), second));
         rig.send(Command::LoadSessions);
         rig.sessions_until("the newer reply", |rows| rows.iter().any(|r| r.id == s && r.last_event_ms == Some(at(i64::from(second)))));

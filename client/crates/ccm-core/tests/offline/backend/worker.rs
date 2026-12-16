@@ -1,5 +1,4 @@
-//! `send` only queues: while the worker is held inside a slow command, later sends return at once and their answers
-//! follow it in order. A window's close alone reaches the hosts' router at once, so the close guard never waits on it.
+//! The worker takes queued commands in order. A close reaches the router immediately for the close guard.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,13 +38,20 @@ fn a_held_worker_never_holds_up_send_and_answers_in_order_after() {
     rig.send(Command::OpenInZed { dir: work.clone() });
     asked.recv_timeout(NEVER).unwrap_or_else(|e| panic!("the worker never reached the opener: {e}"));
 
+    // Both answers take the host event queue. A direct worker reply (Settings) can overtake a host event.
     rig.send(Command::NewSession { cwd: work.clone(), ask: 1 });
-    rig.send(Command::LoadSettings);
-    assert!(!rig.drain().iter().any(|e| matches!(e, Event::SessionCreated { .. } | Event::Settings(_))), "both wait behind the open");
+    rig.send(Command::NewSession { cwd: work, ask: 2 });
+    let created = |e: &Event| matches!(e, Event::SessionCreated { .. });
+    assert!(
+        !rig.drain().iter().any(|e| created(e) || super::failed(e, "open in zed")),
+        "both sends must return while the opener still holds the worker"
+    );
 
     release.send(()).unwrap_or_else(|e| panic!("release: {e}"));
-    rig.until("the new session", |e| matches!(e, Event::SessionCreated { .. }));
-    rig.until("the settings after it", |e| matches!(e, Event::Settings(_)));
+    for expected in [1, 2] {
+        let Event::SessionCreated { ask, .. } = rig.until("a queued session", created) else { unreachable!() };
+        assert_eq!(ask, expected, "the worker must dispatch queued session requests in send order");
+    }
 }
 
 /// ⌘W on one window and then on the last while the worker is held in a slow command: the second close still asks

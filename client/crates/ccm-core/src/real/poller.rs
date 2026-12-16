@@ -86,8 +86,9 @@ pub(super) fn run(shared: &Arc<Shared>, wakes: &Receiver<Wake>, interval: Option
 }
 
 impl Shared {
-    /// One poller pass.
     pub(super) fn tick(&self) {
+        // An older background probe must never overwrite the status published by poll_now().
+        let _tick = lock(&self.tick_lock);
         if self.stopping() {
             return;
         }

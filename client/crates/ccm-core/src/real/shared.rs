@@ -48,6 +48,7 @@ pub(super) struct Runtime {
     pub(super) opener: Arc<dyn Opener>,
     pub(super) catalog: Catalog,
     pub(super) watch: Arc<HostWatch>,
+    pub(super) tick_lock: Mutex<()>,
     pub(super) status: Mutex<Status>,
     pub(super) offset_at: OffsetAt,
     pub(super) clock: Clock,
@@ -114,6 +115,7 @@ impl Shared {
             opener: cfg.opener,
             catalog: Catalog::default(),
             watch,
+            tick_lock: Mutex::new(()),
             status: Mutex::new(Status::new(
                 StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)),
                 cfg.config_dir.path().join("viewed.json"),
