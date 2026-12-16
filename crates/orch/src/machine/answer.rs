@@ -141,9 +141,10 @@ pub fn resolve(card: &RequestCard, spec: AnswerSpec) -> Result<RequestAnswer, St
         (AnswerSpec::Text { .. }, RequestBody::Permission(_)) => {
             Err("a permission takes --allow, --deny or an option".into())
         }
-        (AnswerSpec::Allow | AnswerSpec::Deny { .. }, RequestBody::Questions { .. }) => {
-            Err("the card asks questions: answer with options, --text or --json".into())
-        }
+        (AnswerSpec::Allow | AnswerSpec::Deny { .. }, RequestBody::Questions { .. }) => Err(
+            "the card asks questions: answer with option picks, --text, --stdin or --answers"
+                .into(),
+        ),
     }
 }
 
@@ -216,13 +217,30 @@ fn labels<'a>(labels: impl Iterator<Item = &'a str>) -> String {
         .join(", ")
 }
 
-/// A whole `RequestAnswer`, or `{"<question key or text>": "<pick>" | ["<pick>", …]}` fitted as picks are.
+/// A whole `RequestAnswer`, or `{"<question key or text>": "<pick>"}` fitted as picks are; a multi-select question
+/// also takes `["<pick>", …]`.
 fn json(value: serde_json::Value, body: &RequestBody) -> Result<RequestAnswer, String> {
     if let Ok(answer) = serde_json::from_value::<RequestAnswer>(value.clone()) {
         return Ok(answer);
     }
-    let (Some(map), RequestBody::Questions { questions }) = (value.as_object(), body) else {
-        return Err("--json takes a RequestAnswer, or an object of question → answer for a card of questions".into());
+    let questions = match body {
+        RequestBody::Questions { questions } => questions,
+        RequestBody::Permission(p) => {
+            return Err(format!(
+                "--answers on a permission takes a RequestAnswer: {{\"type\":\"permit\",\"option\":\"<id>\"}} with an id of {}",
+                p.options
+                    .iter()
+                    .map(|o| o.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    };
+    let Some(map) = value.as_object() else {
+        return Err(
+            "--answers takes {\"<question key or text>\": \"<pick>\"} (a multi-select question also takes [\"<pick>\", …]) or a RequestAnswer"
+                .into(),
+        );
     };
     let mut answers = Vec::new();
     for (key, v) in map {
