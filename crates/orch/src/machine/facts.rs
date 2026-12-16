@@ -4,7 +4,7 @@
 
 use super::record::Entry;
 use super::{Effect, Fact, Machine, Millis, Outcome};
-use crate::protocol::{Response, WatchKind, WatchLine};
+use crate::protocol::{Response, WatchKind};
 
 impl Machine {
     pub(super) fn fact(&mut self, session: &str, fact: Fact, now: Millis, out: &mut Vec<Effect>) {
@@ -57,7 +57,7 @@ impl Machine {
         if exit {
             self.spawn_failed(&id, out);
         }
-        self.said(&id, said, now, out);
+        self.said(&id, said, out);
         if warm || !exit {
             return;
         }
@@ -87,7 +87,6 @@ impl Machine {
         &mut self,
         session: &str,
         said: Vec<(WatchKind, String)>,
-        now: Millis,
         out: &mut Vec<Effect>,
     ) {
         for (kind, text) in said {
@@ -100,16 +99,11 @@ impl Machine {
                 .iter()
                 .filter(|w| (!w.tools_only || kind == WatchKind::Tool) && follows(w, session))
             {
-                let line = WatchLine {
-                    at_ms: now,
+                out.push(Effect::Watch {
+                    conn: w.conn,
                     session: session.to_owned(),
                     kind,
                     text: text.clone(),
-                };
-                out.push(Effect::Reply {
-                    conn: w.conn,
-                    response: Response::Watch(line),
-                    last: false,
                 });
             }
         }

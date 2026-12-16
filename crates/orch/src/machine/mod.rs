@@ -23,7 +23,7 @@ use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::session::Provider;
 
 use crate::config::Timers;
-use crate::protocol::{Request, Response, Wake};
+use crate::protocol::{Request, Response, Wake, WatchKind};
 
 pub use answer::{card_view, resolve as resolve_answer};
 pub use record::{Entry, Record, Recovered, fold};
@@ -94,6 +94,12 @@ pub enum Effect {
         conn: ConnId,
         response: Response,
         last: bool,
+    },
+    Watch {
+        conn: ConnId,
+        session: String,
+        kind: WatchKind,
+        text: String,
     },
     Host(HostCmd),
     Ui(Box<UiChat>),

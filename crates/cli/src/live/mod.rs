@@ -435,9 +435,7 @@ fn ls(cfg: &OrchConfig, json: bool) -> Result<ExitCode> {
             .map_err(|e| anyhow!(e))?
             .ok_or_else(|| anyhow!("the daemon closed without a listing"))?
     } else {
-        let now = claude_code_manager_orch::clock::Clock::now(
-            &claude_code_manager_orch::clock::SystemClock::new(),
-        );
+        let now = claude_code_manager_orch::clock::system_epoch_ms();
         Response::Listing(
             claude_code_manager_orch::journal::Journal::new(&cfg.state_dir).offline(now),
         )

@@ -1,10 +1,7 @@
-//! The daemon's loop: one thread owns the machine. It feeds the machine every request, every hosts event and every
-//! deadline (blocking only as long as the clock allows before the next one), and carries out what the machine says:
-//! replies, host commands, journal entries. What needs a file first (a session it never hosted, a cold session's lock,
-//! `ls`'s memory and disk) it reads here, so the machine stays pure.
+//! One thread owns the machine and handles I/O for its effects. The wall time shared by a journal entry and its
+//! watch lines is independent of the monotonic deadline that woke the loop.
 
 use std::collections::BTreeMap;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -21,7 +18,7 @@ use crate::config::OrchConfig;
 use crate::journal::{Index, Journal, Live};
 use crate::lock::DaemonLocks;
 use crate::machine::{ConnId, Effect, Input, Machine, UiChat, rows};
-use crate::protocol::{Envelope, Listing, Request, Response, line};
+use crate::protocol::{Envelope, Listing, Request, Response, WatchLine, line};
 use ccm_domain::{
     Command, Event,
     backend::{ChatCommand, ChatEvent, wire::*},
@@ -351,7 +348,7 @@ impl Daemon {
     }
 
     pub fn execute(&mut self, effects: Vec<Effect>) {
-        let now = self.clock.now();
+        let now = self.clock.epoch_ms();
         for effect in effects {
             match effect {
                 Effect::Reply {
@@ -359,6 +356,20 @@ impl Daemon {
                     response,
                     last,
                 } => self.reply(conn, response, last),
+                Effect::Watch {
+                    conn,
+                    session,
+                    kind,
+                    text,
+                } => {
+                    let line = WatchLine {
+                        at_ms: now,
+                        session,
+                        kind,
+                        text,
+                    };
+                    self.reply(conn, Response::Watch(line), false);
+                }
                 Effect::Ui(chat) => {
                     let UiChat {
                         conn,

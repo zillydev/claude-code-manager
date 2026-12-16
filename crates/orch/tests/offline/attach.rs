@@ -91,6 +91,102 @@ impl Ui {
 }
 
 #[test]
+fn a_fresh_agy_turn_after_sleep_starts_on_the_desktops_clock() {
+    use claude_code_manager_orch::{clock::Clock, journal::Journal};
+
+    let mut rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    let wall = 1_797_433_461_246_i64;
+    let asleep = 9_458_000;
+    rig.advance(wall as u64 - asleep);
+    rig.clock.advance_wall(asleep);
+    let id = ui.create(&rig);
+    ui.chat(
+        &id,
+        ChatCommand::SetProvider {
+            provider: Provider::Agy,
+        },
+    );
+    ui.chat(
+        &id,
+        ChatCommand::Send {
+            prompt: PromptId("first".into()),
+            text: "go".into(),
+            images: vec![],
+            mode: SendMode::Queue,
+        },
+    );
+    let host = script::next(&rig.started);
+    let native = SessionId::new("aabbccdd-0000-4000-8000-000000000002").unwrap();
+    let mut wire = ccm_core::agy::Translator::new(host.spec.clone());
+    let opened = serde_json::json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":native.as_str()}});
+    let stamp = rig.clock.epoch_ms() as i64;
+    wire.start();
+    wire.on_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, stamp);
+    for event in wire.on_line(&opened.to_string(), stamp).events {
+        host.say(event);
+    }
+    ui.until(|e| matches!(e, Event::SessionRekeyed { to, .. } if *to == native));
+    let mut watch = verbs::watch_session(&rig, native.as_str());
+    for input in host.inputs() {
+        for event in wire.input(input, stamp).unwrap().events {
+            host.say(event);
+        }
+    }
+    let Event::Chat(env) = ui.until(|e| {
+        matches!(e, Event::Chat(env) if env.session == native &&
+        matches!(&env.event, ChatEvent::Activity { activity } if activity.turn_since_ms.is_some()))
+    }) else {
+        panic!()
+    };
+    let ChatEvent::Activity { activity } = env.event else {
+        panic!()
+    };
+    assert_eq!((activity.label, activity.since_ms), (None, None));
+    assert_eq!(
+        activity.turn_since_ms,
+        Some(wall),
+        "stamp the turn with wall time even when sleep paused daemon timers"
+    );
+    let Response::Watch(step) = watch.next().unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(step.at_ms, wall as u64);
+    rig.sync();
+    let records = Journal::new(&rig.cfg.state_dir).records(native.as_str());
+    assert_eq!(records.last().unwrap().at_ms, wall as u64);
+    rig.advance(1_000);
+    let mut mirror = Ui::open(&rig, Some(&native));
+    let now = mirror.backend.welcome().server_now_ms;
+    assert_eq!(now, wall + 1_000);
+    let Event::Chat(env) = mirror.until(|e| {
+        matches!(e, Event::Chat(env) if env.session == native &&
+        matches!(&env.event, ChatEvent::Snapshot { snapshot } if snapshot.run == RunState::Running))
+    }) else {
+        panic!()
+    };
+    let ChatEvent::Snapshot { snapshot } = env.event else {
+        panic!()
+    };
+    let a = snapshot.activity;
+    assert_eq!(a.label.as_deref(), Some("requesting"));
+    assert_eq!((a.since_ms, a.turn_since_ms), (Some(wall), Some(wall)));
+    host.turn_ended("done");
+    rig.sync();
+    rig.clock.advance_wall(asleep);
+    rig.sync();
+    assert!(
+        !host.closed(),
+        "sleep must leave the idle host's monotonic TTL alone"
+    );
+    ui.backend.stop_sessions(&[native]).unwrap();
+    mirror.backend.detach();
+    ui.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
 fn a_ui_turn_survives_detach_with_one_prompt_one_driver_and_one_lock() {
     const READ: i64 = 1_797_155_999_000;
     let mut rig = Rig::start();

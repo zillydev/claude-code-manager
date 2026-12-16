@@ -1,11 +1,8 @@
-//! The daemon's time, injected: the machine reads `now` from it and the daemon's loop asks it how long it may block
-//! before the machine's next deadline. `SystemClock` is the real one; on a `VirtualClock` nothing passes until a test
-//! advances it, and each advance wakes the loop, so every timer (quiet, idle TTL, the daemon's own exit) is tested
-//! with no wall-clock wait at all.
+//! Daemon deadlines use monotonic time. Hosts, peers and journals share wall timestamps with the desktop.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::machine::Millis;
 
@@ -13,29 +10,36 @@ use crate::machine::Millis;
 pub type Wake = Box<dyn Fn() + Send + Sync>;
 
 pub trait Clock: Send + Sync {
+    /// Monotonic milliseconds for the machine's deadlines and intervals.
     fn now(&self) -> Millis;
+    /// Unix milliseconds for timestamps shared with other processes.
+    fn epoch_ms(&self) -> Millis;
     /// How long a loop may block for input before `deadline` (on this clock) passes; `None` blocks until input comes,
     /// which a virtual clock's advance sends.
     fn wait_budget(&self, deadline: Option<Millis>) -> Option<Duration>;
-    /// Calls `wake` on every later jump of time. A real clock never jumps.
+    /// A virtual clock wakes blocked loops when a test advances it.
     fn on_advance(&self, wake: Wake);
 }
 
-/// Epoch milliseconds that never go back: the wall clock read once at start, then the monotonic clock's progress, so
-/// journal stamps read as dates and a clock change never moves a deadline.
+/// On macOS, time asleep advances the wall clock while `Instant` stands still.
+pub fn system_epoch_ms() -> Millis {
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(epoch.as_millis()).unwrap_or(u64::MAX)
+}
+
 pub struct SystemClock {
     start: Instant,
-    epoch_ms: Millis,
+    // Host start times qualify request IDs across daemon restarts.
+    origin_ms: Millis,
 }
 
 impl SystemClock {
     pub fn new() -> SystemClock {
-        let epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
         SystemClock {
             start: Instant::now(),
-            epoch_ms: u64::try_from(epoch.as_millis()).unwrap_or(0),
+            origin_ms: system_epoch_ms(),
         }
     }
 }
@@ -48,8 +52,12 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn now(&self) -> Millis {
-        self.epoch_ms
+        self.origin_ms
             .saturating_add(u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn epoch_ms(&self) -> Millis {
+        system_epoch_ms()
     }
 
     fn wait_budget(&self, deadline: Option<Millis>) -> Option<Duration> {
@@ -65,12 +73,19 @@ impl Clock for SystemClock {
 #[derive(Clone, Default)]
 pub struct VirtualClock {
     now: Arc<AtomicU64>,
+    slept: Arc<AtomicU64>,
     wakes: Arc<Mutex<Vec<Wake>>>,
 }
 
 impl VirtualClock {
     pub fn new() -> VirtualClock {
         VirtualClock::default()
+    }
+
+    /// Simulates a Mac asleep while its monotonic clock stands still.
+    pub fn advance_wall(&self, ms: Millis) {
+        self.slept.fetch_add(ms, Ordering::SeqCst);
+        self.advance(0);
     }
 
     /// Moves time on by `ms` and wakes every loop waiting on this clock.
@@ -88,6 +103,10 @@ impl VirtualClock {
 }
 
 impl Clock for VirtualClock {
+    fn epoch_ms(&self) -> Millis {
+        self.now() + self.slept.load(Ordering::SeqCst)
+    }
+
     fn now(&self) -> Millis {
         self.now.load(Ordering::SeqCst)
     }
@@ -104,5 +123,26 @@ impl Clock for VirtualClock {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(wake);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_stamps_do_not_extrapolate_from_daemon_uptime() {
+        let mut clock = SystemClock::new();
+        clock.origin_ms -= 9_458_000;
+        let before = system_epoch_ms();
+        let stamp = clock.epoch_ms();
+        assert!(
+            (before..=system_epoch_ms()).contains(&stamp),
+            "sample wall time for each stamp, independent of daemon uptime"
+        );
+        assert!(
+            clock.now() < stamp,
+            "a clock jump must leave monotonic deadlines alone"
+        );
     }
 }

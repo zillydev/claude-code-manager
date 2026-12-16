@@ -182,7 +182,7 @@ fn duplex(
         .ok();
         return;
     }
-    welcome.server_now_ms = i64::try_from(clock.now()).unwrap_or(i64::MAX);
+    welcome.server_now_ms = i64::try_from(clock.epoch_ms()).unwrap_or(i64::MAX);
     let conn = welcome.client_id;
     let epoch = welcome.daemon_epoch.clone();
     if framing::write(&mut writer, &ServerFrame::Welcome(welcome)).is_err() {

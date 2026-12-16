@@ -71,7 +71,7 @@ impl Machine {
                     env,
                     prompt,
                 }));
-                self.said(&id, said, now, out);
+                self.said(&id, said, out);
             }
             Request::Send {
                 session,
@@ -159,7 +159,7 @@ impl Machine {
                             effort: s.effort.clone(),
                         },
                     });
-                    self.said(&id, said, now, out);
+                    self.said(&id, said, out);
                 }
                 ChatCommand::Answer { request, .. } => {
                     if let Some(card) = s.cards.iter().find(|card| card.id == *request) {
@@ -252,7 +252,7 @@ impl Machine {
             entry: sent,
         });
         out.push(Effect::Host(cmd));
-        self.said(&id, said, now, out);
+        self.said(&id, said, out);
         reply(
             out,
             conn,
@@ -353,7 +353,7 @@ impl Machine {
             State::BackgroundWork => s.set_background(0, now, &mut said),
             State::Idle | State::Failed | State::Cold => {}
         }
-        self.said(&id, said, now, out);
+        self.said(&id, said, out);
         reply(
             out,
             conn,

@@ -66,7 +66,7 @@ pub fn start(
     let time = clock.clone();
     let mut real = real(
         &cfg,
-        Arc::new(move || i64::try_from(time.now()).unwrap_or(i64::MAX)),
+        Arc::new(move || i64::try_from(time.epoch_ms()).unwrap_or(i64::MAX)),
     );
     real.local_offset = os_offset_at();
     if factory.is_none() {
